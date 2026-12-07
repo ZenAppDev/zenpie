@@ -6,11 +6,14 @@
 //!   （[`scan_root`]、[`digest_dir`]）；
 //! - **Stage 2**：同 id 冲突、宿主版本、独占槽位冲突与信任账本比对（[`gate()`]）；
 //! - **能力槽位总线**：`use_slots` 授权、防环与跳数上限、超时预算透传、独占槽位原子切流与排空、
-//!   single-flight 懒加载、多例实体 id 冲突守门（[`bus`]）。
-//!
+//!   single-flight 懒加载、多例实体 id 冲突守门（[`bus`]）；
 //! - **Stage 3–5（Track A）**：纯 Rust `wasmi` Core Wasm 运行时——常驻字节码、Stage 4 静态校验、
-//!   实例池、`call_resumable` 异步桥接、fuel 分片 + 墙钟超时、宿主导入与运行期能力守门（[`wasm`]）。
+//!   实例池、`call_resumable` 异步桥接、fuel 分片 + 墙钟超时、宿主导入与运行期能力守门（[`wasm`]）；
+//! - **Stage 3–6 编排**：按 `(id, sha256)` 缓存编译结果、`lazy` 待命与 single-flight 实例化、
+//!   旁路构建新一代后原子切流并排空退役（[`loader`]）；
+//! - **Stage 7**：单插件初始化崩溃探针隔离与 3 次 / 60 秒全局安全模式（[`probe`]）。
 //!
+//! Track B（`rust-dylib`）加载器尚未落地，见 [`loader`] 模块说明。
 //! Stage 0–2 全程**不执行任何插件代码**。
 
 #![forbid(unsafe_code)]
@@ -18,7 +21,9 @@
 pub mod bus;
 mod error;
 mod gate;
+pub mod loader;
 mod manifest;
+pub mod probe;
 mod scan;
 mod slot;
 pub mod wasm;
