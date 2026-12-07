@@ -19,9 +19,10 @@
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [docs/01-architecture.md](docs/01-architecture.md) | 总体架构、核心决策、槽位模型、三平台对等集成、技术栈、双仓库布局与里程碑 |
-| [docs/02-layout.md](docs/02-layout.md) | 桌面端视觉 Token、App Shell 主骨架、4 套标准页面模板、核心工作流与声明式组件映射 |
-| [docs/03-plugin-abi.md](docs/03-plugin-abi.md) | 纯 Rust + Wasm 双后端 ABI 契约（完整 WIT 与 `abi_stable` 骨架）、`zenpie-plugin` SDK、`plugin.toml` Schema、7 阶段加载器生命周期与一致性测试规范 |
+| [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md) | 总体架构、核心决策、槽位模型、三平台对等集成、技术栈、双仓库布局与里程碑 |
+| [docs/architecture/02-layout.md](docs/architecture/02-layout.md) | 桌面端视觉 Token、App Shell 主骨架、4 套标准页面模板、核心工作流与声明式组件映射 |
+| [docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md) | 纯 Rust + Wasm 双后端 ABI 契约（完整 WIT 与 `abi_stable` 骨架）、`zenpie-plugin` SDK、`plugin.toml` Schema、7 阶段加载器生命周期与一致性测试规范 |
+| [docs/INDEX.md](docs/INDEX.md) | 全仓文档与架构决策记录（ADR）索引 |
 
 ## 插件生态仓库
 
@@ -30,6 +31,17 @@
 - [https://github.com/ZenAppDev/zenpie-plugins](https://github.com/ZenAppDev/zenpie-plugins)
 
 社区开发者也可以直接建立自己的 GitHub 仓库发布 `.zenpie-plugin` 包，桌面端通过来源仓库 URL + SHA-256 + `plugin.toml` 最小权限清单人工确认即可安全安装。
+
+## 参与协作
+
+本项目采用 **GitHub 全家桶 + `Lazy Consensus` / `Do-ocracy` + 项目级 `docstrata` 上下文管理**。首次拉取仓库后请先完成本地 Context 工具初始化（需 Node.js >= 18）：
+
+```bash
+npm install
+npm run context:setup
+```
+
+详细协作流程、分支与 PR 约定请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 

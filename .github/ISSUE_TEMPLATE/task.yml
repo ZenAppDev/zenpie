@@ -1,0 +1,29 @@
+name: Task / Spike（任务与技术验证认领）
+description: 拆解可独立执行的开发任务或 M0 技术验证（Spike），方便成员认领防撞车
+title: "task: <简短任务标题>"
+labels: ["task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 这个任务/Spike 要解决什么问题？关联哪份架构/Spec？
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完成标准（Definition of Done）
+      description: 可验证的交付物（代码、测试、压测数据、截图或 ADR）
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 认领与协作说明
+      description: 依赖哪些前置任务、涉及哪些目录（防撞车）
+    validations:
+      required: false

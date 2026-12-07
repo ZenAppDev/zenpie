@@ -1,0 +1,14 @@
+# 0→1 探索期 CODEOWNERS：用于自动通知相关负责人抽查，不阻塞常规 PR 节奏
+# 后续模块拆出 crates/ 后，由各模块负责人自行补充对应路径归属
+
+# Context 管理、协作规范与 GitHub Harness（PM 维护）
+/AGENTS.md @linhai0872
+/CLAUDE.md @linhai0872
+/CONTRIBUTING.md @linhai0872
+/.docstrata/ @linhai0872
+/.github/ @linhai0872
+/docs/INDEX.md @linhai0872
+/docs/adr/ @linhai0872
+
+# 架构总览（变更须架构负责人/维护者显式 +1；确定架构 Owner 后补充对应 handle）
+/docs/architecture/ @jorben @linhai0872

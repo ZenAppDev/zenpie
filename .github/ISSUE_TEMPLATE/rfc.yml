@@ -1,0 +1,39 @@
+name: RFC / Proposal（方案提案与待决策）
+description: 发起新功能设计、接口约定、选型对比或待决策项（默认走 24h Lazy Consensus）
+title: "rfc: <一句话描述提案主题>"
+labels: ["rfc"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交后请把链接发到群里同步。默认采用 **24h Lazy Consensus**：窗口内无有效 `-1`（须附原因或替代方案）即视为通过。
+  - type: textarea
+    id: context
+    attributes:
+      label: 背景与问题
+      description: 为什么要讨论这件事？关联哪个架构章节或痛点？
+      placeholder: 例如：docs/architecture/01-architecture.md §11 待决策 #2 ...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 结论先行，给出清晰的推荐做法
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案与取舍
+      description: 还有哪些可选路径？各自优缺点是什么？
+    validations:
+      required: false
+  - type: input
+    id: deadline
+    attributes:
+      label: Lazy Consensus 截止时间
+      description: 默认为发布后 24 小时（写明日期与时间，便于大家核对）
+      placeholder: 例如：2026-12-08 18:00 (UTC+8)
+    validations:
+      required: true

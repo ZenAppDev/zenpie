@@ -1,0 +1,52 @@
+# ZenPie Agent Guide
+
+ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接入中心**（零 C/C++ 编译依赖，macOS / Windows / Linux 三平台对等；官方首批插件与索引维护在独立仓库 `ZenAppDev/zenpie-plugins`）。
+
+## 事实源地图（开工前先读）
+
+- **总体架构**：[docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)（核心边界、槽位基数、技术栈、里程碑与待决策项）
+- **桌面端布局规范**：[docs/architecture/02-layout.md](docs/architecture/02-layout.md)（视觉 Token、App Shell 骨架、页面模板与声明式组件映射）
+- **插件 ABI 与加载器**：[docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md)（WIT / `abi_stable` 契约、`plugin.toml` Schema、7 阶段生命周期）
+- **文档与决策索引**：[docs/INDEX.md](docs/INDEX.md)（全仓文档与 `docs/adr/` 索引）
+- **团队协作与提交流程**：[CONTRIBUTING.md](CONTRIBUTING.md)（0→1 探索期共识规则、PR/Commit 规范、AI 协作底线）
+
+## 核心开发红线
+
+1. **禁止直推 `main`**：所有代码与文档改动一律拉分支提 PR，统一 `Squash and merge`；PR 标题使用 Conventional Commits 英文前缀（如 `feat:`、`fix:`、`docs:`），描述中文优先、兼容英文。
+2. **中大型改动先对齐 Spec**：涉及跨模块边界、公共 API/ABI、新功能设计时，先提 Issue 或 Spec-only PR，走 **24h Lazy Consensus**；改动 `docs/architecture/` 或核心基线约束需架构负责人/维护者显式 `+1`。
+3. **文档与命名规范**：文档正文中文为主，**文件名与 ADR 标题使用英文**；文档须归入 `docs/` 规范子目录。
+4. **代码期架构守门**：严守 `01-architecture.md` 中的边界约束（纯 Rust 零 C 编译依赖、官方插件与社区插件零特权差异、前后端解耦）；若某项约束需调整，先发起共识并记录 ADR，不要在代码里悄悄绕过。
+5. **项目级 Context 工具**：本项目采用项目级 `docstrata` 管理 ADR 与文档索引，通过 `npm run context:check` 校验、`npm run context:index` 刷新索引；开发过程中遇到满足下方四条条件的不可逆技术决策时，使用 `npx docstrata record` 记录 ADR。
+
+<!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
+
+## 项目上下文（docstrata）
+
+### 记录
+
+定下方案取舍、测出关键数据或发现外部限制时，先把它写成测试、类型或代码旁的注释。写不进代码时，确认它同时满足下面四个条件，再用 `docstrata record` 记成一条 ADR：
+
+1. **改回去的代价高。** 换掉要花很多时间，例如数据库、鉴权方式和模块边界。
+2. **读代码的人会想知道原因。** 后来的人会疑惑为什么这样做，或者会重新提出被否决的方案。
+3. **有过真实的取舍。** 当时有别的可行方案。实测数据和外部限制也算，它们是取舍的依据。
+4. **现在仍然有效。**
+
+只记录你能确认四个条件都成立的内容。记录之后，在回复末尾用一句话告诉用户记了什么。写法见 `docstrata` skill。
+
+### 读取
+
+提出方案或修改代码之前，先看下面的清单。清单中有相关的 ADR，或者某条 ADR 的代码路径包含你要修改的文件时，打开全文，核对它记录的日期和测试条件：
+
+- **条件没有变化：** 引用原结论，并说明当时否决其他方案的原因。
+- **条件已经变化：** 说明原结论只适用于旧条件，建议先做一次小样本重测。
+- **结论已经被推翻：** 用 `docstrata record --supersedes <旧编号>` 记一条新 ADR，命令会删除旧文件。
+
+### 文档目录
+
+`docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。给人阅读的文档用中文文件名，被程序或其他团队按原名引用的文件保持原名。提交前运行 `docstrata check`。
+
+### ADR 清单
+
+还没有 ADR。
+
+<!-- docstrata:end -->
