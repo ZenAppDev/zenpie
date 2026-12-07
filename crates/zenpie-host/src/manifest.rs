@@ -1,0 +1,474 @@
+//! `plugin.toml` 清单结构（03-plugin-abi.md §6.3 的完整 Schema）。
+//!
+//! 字段名与线上形态严格对齐规范：这里改一个名字就是改清单格式，
+//! 会让已发布的插件全部装不上。
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Cardinality, ManifestError, Slot};
+
+/// 插件形态（§1.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginKind {
+    /// 纯声明包（无代码）。
+    Declarative,
+    /// WebAssembly 组件（`wasm32-wasip2`）。
+    Wasm,
+    /// 纯 Rust 稳定 ABI 动态库。
+    RustDylib,
+}
+
+impl PluginKind {
+    /// 该形态对应的产物文件名；`declarative` 没有单一产物。
+    pub const fn entry_name(self) -> Option<&'static str> {
+        match self {
+            PluginKind::Declarative => None,
+            PluginKind::Wasm => Some("plugin.wasm"),
+            PluginKind::RustDylib => Some("plugin.dylib"),
+        }
+    }
+
+    /// 动态库形态是否被当前宿主策略允许（§7 Stage 2 的 `--allow-dylib-plugins`）。
+    pub const fn is_dylib(self) -> bool {
+        matches!(self, PluginKind::RustDylib)
+    }
+}
+
+/// 激活时机（§6.3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activation {
+    /// 随宿主即刻实例化。
+    Eager,
+    /// 首次命中才实例化。
+    Lazy,
+}
+
+/// 导航槽位（§6.3）：只有独占槽位能进「能力中心」主侧边栏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavSlot {
+    /// 进「能力中心」。
+    Capability,
+    /// 不进侧边栏（多例插件一律走这里）。
+    None,
+}
+
+/// 声明式界面的页面声明（§6.3 的 `[ui]`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ui {
+    /// 导航槽位。
+    pub nav_slot: NavSlot,
+    /// 页面模板，取值与 `zenpie-decl` 的 `PageLayout` 一致。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    /// 侧边栏与页面标题。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 图标文件名，默认 `icon.svg`。
+    #[serde(default = "default_icon")]
+    pub icon: String,
+}
+
+fn default_icon() -> String {
+    "icon.svg".to_string()
+}
+
+/// 模块声明（`[[modules]]`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleDecl {
+    /// 槽位。
+    pub slot: Slot,
+    /// 模块名，同一插件内唯一。
+    pub name: String,
+    /// 基数，必须等于槽位内置约束。
+    pub cardinality: Cardinality,
+}
+
+/// 最小权限声明（§6.3 的 `[capabilities]`）。
+///
+/// 全部字段默认空/`false`：**未声明即拒绝**，这是权限模型的核心。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capabilities {
+    /// HTTPS 主机白名单，只写主机名。
+    pub http_allow_hosts: Vec<String>,
+    /// 可经能力总线调用的槽位。
+    pub use_slots: Vec<Slot>,
+    /// 是否开放 `data/` 隔离 KV。
+    pub storage: bool,
+    /// 本地只读探测路径白名单（仅 `skills` / `agent` 可用）。
+    pub agent_paths: Vec<String>,
+    /// 允许探测版本的 CLI 二进制名（仅本地槽位可用）。
+    pub probe_binaries: Vec<String>,
+}
+
+impl Capabilities {
+    /// 该声明是否为空（用于判断「权限是否扩张」）。
+    pub fn is_empty(&self) -> bool {
+        self.http_allow_hosts.is_empty()
+            && self.use_slots.is_empty()
+            && !self.storage
+            && self.agent_paths.is_empty()
+            && self.probe_binaries.is_empty()
+    }
+}
+
+/// 插件自声明资源期望（§6.3 的 `[limits]`），受宿主硬上限钳制。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    /// 期望内存上限（MiB）。
+    pub max_memory_mb: Option<u32>,
+    /// 单次调用超时（毫秒）。
+    pub call_timeout_ms: Option<u32>,
+    /// 闲置回收时间（秒）。
+    pub idle_reclaim_secs: Option<u32>,
+}
+
+/// 一份完整的 `plugin.toml`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    /// 清单格式版本，当前固定 `1`。
+    pub schema_version: u32,
+    /// 全局唯一插件标识。
+    pub id: String,
+    /// 展示名称。
+    pub name: String,
+    /// 语义化版本号。
+    pub version: String,
+    /// 兼容的 `zenpie-abi` 主次版本。
+    pub abi_version: String,
+    /// 声明式 UI 协议版本；无 UI 可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decl_version: Option<String>,
+    /// 插件形态。
+    pub kind: PluginKind,
+    /// 激活时机。
+    pub activation: Activation,
+    /// 来源 GitHub 仓库地址。
+    pub repository: String,
+    /// 一句话说明。
+    pub description: String,
+    /// SPDX 许可证标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// 最低宿主版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_host_version: Option<String>,
+    /// 模块声明，至少 1 项。
+    #[serde(default = "Vec::new")]
+    pub modules: Vec<ModuleDecl>,
+    /// 声明式界面。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<Ui>,
+    /// 最小权限声明。
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    /// 资源期望。
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// 插件 id 的合法字符集：`^[a-z0-9][a-z0-9-]{1,62}$`。
+fn valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    match bytes {
+        [] => false,
+        _ => {
+            let len_ok = (2..=63).contains(&bytes.len());
+            let head_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
+            let rest_ok = bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+            len_ok && head_ok && rest_ok
+        }
+    }
+}
+
+/// 主机名是否合法：只允许域名/IP 字面量，不允许 scheme、端口、路径。
+fn valid_allow_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.contains("://") || host.contains('/') || host.contains(':') || host.contains('*') {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    })
+}
+
+impl Manifest {
+    /// 从 TOML 文本解析。
+    pub fn parse(text: &str) -> Result<Self, ManifestError> {
+        toml_edit::de::from_str(text).map_err(|e| ManifestError::Toml(e.to_string()))
+    }
+
+    /// 跑 Stage 0/1 的全部静态校验。
+    ///
+    /// `host` 提供宿主侧策略，便于测试与远端无头实例分别验证。
+    pub fn validate(&self, host: &HostPolicy) -> Result<(), ManifestError> {
+        if self.schema_version != crate::SCHEMA_VERSION {
+            return Err(ManifestError::UnsupportedSchemaVersion {
+                actual: self.schema_version,
+                expected: crate::SCHEMA_VERSION,
+            });
+        }
+        if !abi_compatible(&self.abi_version, crate::ABI_VERSION) {
+            return Err(ManifestError::IncompatibleAbiVersion {
+                actual: self.abi_version.clone(),
+                expected: crate::ABI_VERSION.to_string(),
+            });
+        }
+        if let Some(decl) = &self.decl_version
+            && !abi_compatible(decl, crate::DECL_VERSION)
+        {
+            return Err(ManifestError::IncompatibleDeclVersion {
+                actual: decl.clone(),
+                expected: crate::DECL_VERSION.to_string(),
+            });
+        }
+        if !valid_id(&self.id) {
+            return Err(ManifestError::InvalidId {
+                actual: self.id.clone(),
+                reason: "只允许小写字母、数字与连字符，且以字母或数字开头".to_string(),
+            });
+        }
+        if self.name.is_empty() || self.name.chars().count() > 64 {
+            return Err(ManifestError::InvalidField {
+                field: "name".to_string(),
+                reason: "长度必须在 1–64 字符之间".to_string(),
+            });
+        }
+        if self.description.is_empty() || self.description.chars().count() > 200 {
+            return Err(ManifestError::InvalidField {
+                field: "description".to_string(),
+                reason: "长度必须在 1–200 字符之间".to_string(),
+            });
+        }
+        if !self.repository.starts_with("https://") {
+            return Err(ManifestError::InvalidRepository {
+                actual: self.repository.clone(),
+            });
+        }
+        if self.modules.is_empty() {
+            return Err(ManifestError::NoModules);
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        for module in &self.modules {
+            if !seen.insert(module.name.as_str()) {
+                return Err(ManifestError::DuplicateModuleName {
+                    name: module.name.clone(),
+                });
+            }
+            let expected = module.slot.cardinality();
+            if module.cardinality != expected {
+                return Err(ManifestError::CardinalityMismatch {
+                    slot: module.slot.as_str().to_string(),
+                    expected,
+                    actual: module.cardinality,
+                });
+            }
+        }
+
+        self.validate_ui()?;
+        self.validate_capabilities()?;
+        self.validate_limits(host)?;
+        Ok(())
+    }
+
+    fn validate_ui(&self) -> Result<(), ManifestError> {
+        let Some(ui) = &self.ui else {
+            return Ok(());
+        };
+        if ui.nav_slot == NavSlot::Capability {
+            // 只有独占槽位能进「能力中心」（02-layout.md §2.3 的防膨胀规则）。
+            let all_exclusive = self
+                .modules
+                .iter()
+                .all(|m| m.slot.cardinality() == Cardinality::Exclusive);
+            if !all_exclusive {
+                return Err(ManifestError::InvalidNavSlot {
+                    slot: self
+                        .modules
+                        .first()
+                        .map_or("unknown", |m| m.slot.as_str())
+                        .to_string(),
+                });
+            }
+            if ui.layout.is_none() {
+                return Err(ManifestError::InvalidField {
+                    field: "ui.layout".to_string(),
+                    reason: "进能力中心的插件必须声明页面模板".to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_capabilities(&self) -> Result<(), ManifestError> {
+        let local_only = [Slot::Skills, Slot::Agent];
+        let slots: Vec<Slot> = self.modules.iter().map(|m| m.slot).collect();
+        let has_local_slot = slots.iter().any(|s| local_only.contains(s));
+
+        for host in &self.capabilities.http_allow_hosts {
+            if !valid_allow_host(host) {
+                return Err(ManifestError::InvalidAllowHost { host: host.clone() });
+            }
+        }
+
+        if !has_local_slot {
+            if !self.capabilities.agent_paths.is_empty() {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: "agent_paths".to_string(),
+                    slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                    allowed: local_only.iter().map(|s| s.as_str().to_string()).collect(),
+                });
+            }
+            if !self.capabilities.probe_binaries.is_empty() {
+                return Err(ManifestError::CapabilityNotAllowedForSlot {
+                    capability: "probe_binaries".to_string(),
+                    slot: slots.first().map_or("unknown", |s| s.as_str()).to_string(),
+                    allowed: local_only.iter().map(|s| s.as_str().to_string()).collect(),
+                });
+            }
+        }
+
+        for path in &self.capabilities.agent_paths {
+            if !(path.starts_with("$HOME/") || path.starts_with("~/")) {
+                return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+            }
+            if path.contains("..") {
+                return Err(ManifestError::InvalidAgentPath { path: path.clone() });
+            }
+        }
+
+        for binary in &self.capabilities.probe_binaries {
+            if binary.contains('/') || binary.contains('\\') || binary.is_empty() {
+                return Err(ManifestError::InvalidProbeBinary {
+                    name: binary.clone(),
+                });
+            }
+        }
+
+        // 能力总线不得指向自己所在的独占槽位，避免自环。
+        if let Some(first) = self.modules.first()
+            && self.modules.len() == 1
+            && self.capabilities.use_slots.contains(&first.slot)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "use_slots".to_string(),
+                slot: first.slot.as_str().to_string(),
+                allowed: vec!["其它槽位".to_string()],
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_limits(&self, host: &HostPolicy) -> Result<(), ManifestError> {
+        // 插件自声明的期望只做基本合理性检查，真正的钳制在 Stage 4 由宿主执行。
+        if let Some(0) = self.limits.max_memory_mb {
+            return Err(ManifestError::InvalidField {
+                field: "limits.max_memory_mb".to_string(),
+                reason: "必须大于 0".to_string(),
+            });
+        }
+        if let Some(0) = self.limits.call_timeout_ms {
+            return Err(ManifestError::InvalidField {
+                field: "limits.call_timeout_ms".to_string(),
+                reason: "必须大于 0".to_string(),
+            });
+        }
+        if host.allow_dylib_plugins {
+            return Ok(());
+        }
+        if self.kind.is_dylib() {
+            // §7 Stage 2：远端无头实例默认 --allow-dylib-plugins=false。
+            return Err(ManifestError::InvalidField {
+                field: "kind".to_string(),
+                reason: "当前宿主策略不允许 rust-dylib 插件".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 主槽位（第一个模块的槽位），用于路由与基数判定。
+    pub fn primary_slot(&self) -> Option<Slot> {
+        self.modules.first().map(|m| m.slot)
+    }
+
+    /// 声明登记的产物文件（Stage 0 存在性检查用）。
+    ///
+    /// 图标只在「能力中心」侧边栏展示，因此仅 `nav_slot = "capability"` 的插件需要它；
+    /// 聚合进固定工作区的多例插件（`nav_slot = "none"`）不需要额外图标文件。
+    pub fn entry_files(&self) -> Vec<&'static str> {
+        let mut files = Vec::new();
+        if let Some(entry) = self.kind.entry_name() {
+            files.push(entry);
+        }
+        if self
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.nav_slot == NavSlot::Capability)
+        {
+            files.push("icon.svg");
+        }
+        files
+    }
+}
+
+/// 宿主侧策略开关（对应 `zenpied` 的启动参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostPolicy {
+    /// 是否允许 `rust-dylib` 插件；官方 Docker 镜像默认 `false`。
+    pub allow_dylib_plugins: bool,
+}
+
+impl Default for HostPolicy {
+    fn default() -> Self {
+        Self {
+            // 本地桌面宿主默认允许；远端无头由 CLI 显式关掉。
+            allow_dylib_plugins: true,
+        }
+    }
+}
+
+impl HostPolicy {
+    /// 远端无头实例的默认策略（01-architecture.md §11 第 3 条）。
+    pub const fn headless() -> Self {
+        Self {
+            allow_dylib_plugins: false,
+        }
+    }
+}
+
+/// `0.x` 允许次版本调整；`1.0` 之后要求主版本一致。
+///
+/// 这里只做 Stage 2 的粗筛，详细签名兼容由 Stage 4 的布局核验负责。
+fn abi_compatible(actual: &str, expected: &str) -> bool {
+    let major = |v: &str| v.split('.').next().unwrap_or("").to_string();
+    if major(actual) != major(expected) {
+        return false;
+    }
+    let actual_major: u32 = major(actual).parse().unwrap_or(u32::MAX);
+    if actual_major >= 1 {
+        // 1.0 之后：次版本只允许「插件要求 <= 宿主提供」。
+        let minor = |v: &str| -> u32 {
+            v.split('.')
+                .nth(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        };
+        return minor(actual) <= minor(expected);
+    }
+    true
+}
