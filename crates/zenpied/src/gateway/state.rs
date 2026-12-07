@@ -89,6 +89,12 @@ pub struct Shared {
     pub(crate) inference_addr: Mutex<String>,
     pub(crate) admin_addr: Mutex<String>,
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
+    /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置）。
+    pub(crate) http: reqwest::Client,
+    /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
+    pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
+    /// 开发模式：允许 `http://` 与本机回环上的订阅源（仅 `--dev-allow-private-network`）。
+    pub(crate) dev_network: bool,
 }
 
 impl std::fmt::Debug for Shared {
@@ -137,6 +143,8 @@ impl Shared {
             }
             net
         };
+        let discovery_http =
+            zenpie_core::net::http_client(&net).map_err(|e| GatewayError::Config(e.to_string()))?;
         let transport =
             ReqwestTransport::from_config(&net).map_err(|e| GatewayError::Config(e.to_string()))?;
         let services = HostServices {
@@ -179,6 +187,9 @@ impl Shared {
             inference_addr: Mutex::new(String::new()),
             admin_addr: Mutex::new(String::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
+            http: discovery_http,
+            staged: Mutex::new(BTreeMap::new()),
+            dev_network: http_policy.allow_plain_http,
         });
         shared.rebuild_keypools()?;
         Ok(shared)
@@ -265,7 +276,7 @@ impl Shared {
         Ok(())
     }
 
-    fn save_ledger(&self) -> Result<(), GatewayError> {
+    pub(crate) fn save_ledger(&self) -> Result<(), GatewayError> {
         let text = lock(&self.ledger).to_toml().map_err(GatewayError::Config)?;
         zenpie_x::atomic_write(&self.dirs.data.join("trust-ledger.toml"), text.as_bytes())
             .map_err(|e| GatewayError::Config(e.to_string()))

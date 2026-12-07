@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bus;
+pub mod discovery;
 mod error;
 mod gate;
 pub mod loader;

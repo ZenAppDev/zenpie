@@ -51,6 +51,16 @@ impl Reply {
         }
     }
 
+    /// 二进制正文。
+    pub fn bytes(status: u16, body: impl Into<Bytes>) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type".into(), "application/octet-stream".into())],
+            chunks: vec![body.into()],
+            delay: Duration::ZERO,
+        }
+    }
+
     /// 附加响应头。
     #[must_use]
     pub fn header(mut self, k: &str, v: &str) -> Self {
@@ -103,6 +113,7 @@ struct Inner {
 pub struct Upstream {
     addr: SocketAddr,
     inner: Arc<Mutex<Inner>>,
+    tls: bool,
     _task: Arc<tokio::task::JoinHandle<()>>,
 }
 
@@ -167,13 +178,43 @@ async fn handle(State(inner): State<Arc<Mutex<Inner>>>, req: Request) -> Respons
     builder.body(Body::from_stream(stream)).unwrap_or_default()
 }
 
+/// TLS 监听：握手失败的连接直接丢弃，继续等下一个。
+struct TlsListener {
+    tcp: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            let Ok((tcp, addr)) = self.tcp.accept().await else {
+                continue;
+            };
+            if let Ok(tls) = self.acceptor.accept(tcp).await {
+                return (tls, addr);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.tcp.local_addr()
+    }
+}
+
 impl Upstream {
-    /// 启动。
+    fn router(inner: &Arc<Mutex<Inner>>) -> axum::Router {
+        axum::Router::new()
+            .fallback(handle)
+            .with_state(Arc::clone(inner))
+    }
+
+    /// 启动（明文 HTTP）。
     pub async fn start() -> Self {
         let inner = Arc::new(Mutex::new(Inner::default()));
-        let app = axum::Router::new()
-            .fallback(handle)
-            .with_state(Arc::clone(&inner));
+        let app = Self::router(&inner);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -184,6 +225,30 @@ impl Upstream {
         Self {
             addr,
             inner,
+            tls: false,
+            _task: Arc::new(task),
+        }
+    }
+
+    /// 启动 HTTPS（测试 CA 签发、SAN `localhost`；被测方需信任 [`crate::netfakes::test_ca_pem`]）。
+    pub async fn start_tls() -> Self {
+        let inner = Arc::new(Mutex::new(Inner::default()));
+        let app = Self::router(&inner);
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = tcp.local_addr().expect("addr");
+        let listener = TlsListener {
+            tcp,
+            acceptor: crate::netfakes::tls_acceptor(),
+        };
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            addr,
+            inner,
+            tls: true,
             _task: Arc::new(task),
         }
     }
@@ -192,9 +257,13 @@ impl Upstream {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `http://127.0.0.1:<port>`。
+    /// `http://127.0.0.1:<port>`；HTTPS 模式为 `https://localhost:<port>`（证书 SAN）。
     pub fn base_url(&self) -> String {
-        format!("http://{}", self.addr)
+        if self.tls {
+            format!("https://localhost:{}", self.addr.port())
+        } else {
+            format!("http://{}", self.addr)
+        }
     }
 
     /// 排队一次性响应。

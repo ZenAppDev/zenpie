@@ -142,6 +142,59 @@ enum PluginsCommand {
         /// 插件 id。
         id: String,
     },
+    /// 管理索引订阅源。
+    Sources {
+        #[command(subcommand)]
+        command: SourcesCommand,
+    },
+    /// 浏览订阅源中的插件（只展示，绝不自动安装）。
+    Discover {
+        /// 只看某个源。
+        #[arg(long)]
+        source: Option<String>,
+        /// 只列出新上架的插件，并在浏览后标记为已读。
+        #[arg(long)]
+        new: bool,
+    },
+    /// 检查已安装插件的更新（只比对最初安装来源）。
+    CheckUpdates,
+    /// 从索引安装插件：先展示权限 Diff，需 `--sha256` 回传确认的联合摘要才会落盘。
+    Install {
+        /// 插件 id。
+        id: String,
+        /// 订阅源（缺省官方源）。
+        #[arg(long)]
+        source: Option<String>,
+        /// 确认的联合 SHA-256（来自 Diff 的 `new_combined_sha256`）。
+        #[arg(long)]
+        sha256: Option<String>,
+    },
+    /// 更新插件：不带 `--sha256` 时只展示 Diff；`--yes-unchanged-perms` 批量放行权限未扩张的更新。
+    Update {
+        /// 插件 id（与 `--yes-unchanged-perms` 二选一）。
+        id: Option<String>,
+        /// 确认的联合 SHA-256。
+        #[arg(long)]
+        sha256: Option<String>,
+        /// 无头批量：只放行权限未扩张且未升格 rust-dylib 的更新。
+        #[arg(long, conflicts_with = "id")]
+        yes_unchanged_perms: bool,
+    },
+    /// 回退到上一版本（保留 `data/`）。
+    Rollback {
+        /// 插件 id。
+        id: String,
+    },
+    /// 锁定版本（不再提示更新）。
+    Pin {
+        /// 插件 id。
+        id: String,
+    },
+    /// 解除版本锁定。
+    Unpin {
+        /// 插件 id。
+        id: String,
+    },
     /// 把插件目录打成确定性 `.zenpie-plugin`（纯 Rust tar + gzip），输出 SHA-256。
     Pack {
         /// 插件目录。
@@ -149,6 +202,27 @@ enum PluginsCommand {
         /// 输出文件；缺省为 `<id>-<version>.zenpie-plugin`。
         #[arg(short, long)]
         output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SourcesCommand {
+    /// 列出订阅源。
+    List,
+    /// 添加订阅源。
+    Add {
+        /// 源 id。
+        id: String,
+        /// 仓库地址（https）。
+        repository: String,
+        /// `registry.json` 地址；缺省按 GitHub 约定推导。
+        #[arg(long)]
+        index_url: Option<String>,
+    },
+    /// 删除订阅源。
+    Remove {
+        /// 源 id。
+        id: String,
     },
 }
 
@@ -376,6 +450,30 @@ fn ipc_print(home: Option<&PathBuf>, request: serde_json::Value) -> ExitCode {
     }
 }
 
+/// 暂存并展示 Diff；给了 `--sha256` 且与暂存一致才落盘（CLI 等价于原生确认框）。
+fn preview_then_apply(
+    home: Option<&PathBuf>,
+    id: &str,
+    source: Option<&str>,
+    sha256: Option<&str>,
+) -> ExitCode {
+    let diff = match ipc(
+        home,
+        serde_json::json!({"cmd": "plugins.preview", "id": id, "source": source}),
+    ) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let Some(confirmed) = sha256 else {
+        eprintln!("核对下面的权限 Diff 后，用 --sha256 <new_combined_sha256> 确认：");
+        return print_json(&diff);
+    };
+    ipc_print(
+        home,
+        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": confirmed}),
+    )
+}
+
 fn serve(
     home: Option<&PathBuf>,
     inference_addr: std::net::SocketAddr,
@@ -519,6 +617,65 @@ fn main() -> ExitCode {
             ),
             PluginsCommand::Reload { id } => {
                 ipc_print(home, serde_json::json!({"cmd": "plugins.reload", "id": id}))
+            }
+            PluginsCommand::Sources { command } => ipc_print(
+                home,
+                match command {
+                    SourcesCommand::List => serde_json::json!({"cmd": "sources.list"}),
+                    SourcesCommand::Add {
+                        id,
+                        repository,
+                        index_url,
+                    } => {
+                        serde_json::json!({"cmd": "sources.add", "id": id, "repository": repository, "index_url": index_url})
+                    }
+                    SourcesCommand::Remove { id } => {
+                        serde_json::json!({"cmd": "sources.remove", "id": id})
+                    }
+                },
+            ),
+            PluginsCommand::Discover { source, new } => match ipc(
+                home,
+                serde_json::json!({"cmd": "plugins.discover", "source": source, "mark_seen": new}),
+            ) {
+                Ok(mut v) if new => {
+                    if let Some(list) = v.get_mut("plugins").and_then(|p| p.as_array_mut()) {
+                        list.retain(|p| {
+                            p.get("new_in_registry") == Some(&serde_json::Value::Bool(true))
+                        });
+                    }
+                    print_json(&v)
+                }
+                Ok(v) => print_json(&v),
+                Err(e) => fail(e),
+            },
+            PluginsCommand::CheckUpdates => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.check-updates"}))
+            }
+            PluginsCommand::Install { id, source, sha256 } => {
+                preview_then_apply(home, &id, source.as_deref(), sha256.as_deref())
+            }
+            PluginsCommand::Update {
+                yes_unchanged_perms: true,
+                ..
+            } => ipc_print(home, serde_json::json!({"cmd": "plugins.update-unchanged"})),
+            PluginsCommand::Update { id: None, .. } => {
+                fail("需要插件 id，或使用 --yes-unchanged-perms 批量更新")
+            }
+            PluginsCommand::Update {
+                id: Some(id),
+                sha256,
+                ..
+            } => preview_then_apply(home, &id, None, sha256.as_deref()),
+            PluginsCommand::Rollback { id } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "plugins.rollback", "id": id}),
+            ),
+            PluginsCommand::Pin { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.pin", "id": id}))
+            }
+            PluginsCommand::Unpin { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.unpin", "id": id}))
             }
             PluginsCommand::Pack { dir, output } => pack(&dir, output),
         },

@@ -97,6 +97,57 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .await
                 .map(|()| json!("refreshed"))
                 .map_err(|e| e.to_string()),
+            "sources.list" => s.sources().map(|v| json!(v)).map_err(|e| e.to_string()),
+            "sources.add" => s
+                .add_source(
+                    str_arg(&req, "id")?,
+                    str_arg(&req, "repository")?,
+                    req.get("index_url").and_then(Value::as_str),
+                )
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "sources.remove" => s
+                .remove_source(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "plugins.discover" => s
+                .discover(
+                    req.get("source").and_then(Value::as_str),
+                    req.get("mark_seen")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.check-updates" => s
+                .check_updates()
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.preview" => s
+                .preview(
+                    str_arg(&req, "id")?,
+                    req.get("source").and_then(Value::as_str),
+                )
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.apply" => s
+                .apply_staged(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.update-unchanged" => {
+                s.update_unchanged_perms().await.map_err(|e| e.to_string())
+            }
+            "plugins.rollback" => s
+                .rollback_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|v| json!({"version": v}))
+                .map_err(|e| e.to_string()),
+            "plugins.pin" | "plugins.unpin" => s
+                .set_pinned(str_arg(&req, "id")?, cmd == "plugins.pin")
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
             other => Err(format!("未知命令 {other}")),
         }
     }

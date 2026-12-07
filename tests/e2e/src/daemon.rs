@@ -95,6 +95,9 @@ pub fn spawn_raw(home: &Path, opts: &DaemonOptions) -> Child {
         .env("ZENPIE_MASTER_KEY", &opts.master_key)
         .env("ZENPIE_NO_UPDATE", "1")
         .env("ZENPIE_LOG", "warn")
+        // 本机 Fake 服务一律直连，不受开发机 / CI 代理环境变量影响
+        .env("NO_PROXY", "localhost,127.0.0.1")
+        .env("no_proxy", "localhost,127.0.0.1")
         .env_remove("ZENPIE_HOME")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -174,6 +177,28 @@ impl Daemon {
                 String::from_utf8_lossy(&out.stderr)
             ),
         )
+    }
+
+    /// 运行 CLI 并把 stdout 解析为 JSON（stderr 只用于失败信息）。
+    pub fn cli_json(&self, args: &[&str]) -> Value {
+        let out = Command::new(zenpied_bin())
+            .arg("--home")
+            .arg(&self.home)
+            .args(args)
+            .env_remove("ZENPIE_HOME")
+            .output()
+            .expect("运行 CLI");
+        assert!(
+            out.status.success(),
+            "zenpied {args:?} 失败：{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "zenpied {args:?} 输出不是 JSON（{e}）：{}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        })
     }
 
     /// 请求优雅停机并等待退出，返回退出码是否为 0。

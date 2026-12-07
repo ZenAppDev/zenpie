@@ -48,25 +48,35 @@ pub struct TlsServer {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// 测试 CA 签发的 `localhost` 服务端 TLS（纯 Rust graviola，只协商 HTTP/1.1）。
+pub fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
+    let certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(tls_dir().join("server.pem"))
+            .expect("server.pem")
+            .collect::<Result<_, _>>()
+            .expect("证书");
+    let key =
+        PrivateKeyDer::from_pem_file(tls_dir().join("server.key.pem")).expect("server.key.pem");
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("协议版本")
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .expect("服务端证书");
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    tokio_rustls::TlsAcceptor::from(Arc::new(config))
+}
+
+/// 测试 CA 文件路径（写进被测网关的 `net.extra_roots`）。
+pub fn test_ca_path() -> PathBuf {
+    tls_dir().join("ca.pem")
+}
+
 impl TlsServer {
     /// 启动。
     pub async fn start() -> Self {
-        let certs: Vec<CertificateDer<'static>> =
-            CertificateDer::pem_file_iter(tls_dir().join("server.pem"))
-                .expect("server.pem")
-                .collect::<Result<_, _>>()
-                .expect("证书");
-        let key =
-            PrivateKeyDer::from_pem_file(tls_dir().join("server.key.pem")).expect("server.key.pem");
-        let provider = Arc::new(rustls_graviola::default_provider());
-        let mut config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("协议版本")
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .expect("服务端证书");
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let acceptor = tls_acceptor();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let task = tokio::spawn(async move {
