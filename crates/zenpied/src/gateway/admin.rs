@@ -77,6 +77,10 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             "/api/v1/plugins/{id}/settings/{module}",
             get(get_settings).put(put_settings),
         )
+        .route(
+            "/api/v1/plugins/{id}/granted-hosts",
+            get(get_grants).put(put_grants),
+        )
         .route(paths::ADMIN_KEYS, get(list_admin_keys).post(add_admin_key))
         .route("/api/v1/admin-keys/{id}", delete(remove_admin_key))
         .route(paths::API_KEYS, get(list_api_keys).post(add_api_key))
@@ -619,4 +623,50 @@ async fn logs(State(s): State<Arc<Shared>>) -> Json<Value> {
             .map(|l| json!({"plugin": l.plugin_id, "level": l.level, "target": l.target, "message": l.message}))
             .collect(),
     ))
+}
+
+async fn get_grants(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> Json<Vec<String>> {
+    Json(
+        s.config()
+            .granted_hosts
+            .get(&id)
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
+#[derive(Deserialize)]
+struct GrantsReq {
+    hosts: Vec<String>,
+}
+
+/// 用户为插件授权额外主机（原生界面添加自建服务时调用）。主机名格式与清单白名单相同。
+async fn put_grants(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+    Json(req): Json<GrantsReq>,
+) -> AdminResult<Value> {
+    let mut hosts: Vec<String> = req
+        .hosts
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .collect();
+    if let Some(bad) = hosts.iter().find(|h| !zenpie_host::valid_allow_host(h)) {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("主机名 {bad} 不合法：只写主机名，不带 scheme、端口或路径"),
+        ));
+    }
+    hosts.sort();
+    hosts.dedup();
+    s.mutate_config("plugin.granted_hosts", |cfg| {
+        if hosts.is_empty() {
+            cfg.granted_hosts.remove(&id);
+        } else {
+            cfg.granted_hosts.insert(id.clone(), hosts.clone());
+        }
+        Ok(())
+    })?;
+    Ok(Json(json!({"ok": true, "hosts": hosts})))
 }

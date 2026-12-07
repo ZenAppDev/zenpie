@@ -142,6 +142,14 @@ enum PluginsCommand {
         /// 插件 id。
         id: String,
     },
+    /// 把插件目录打成确定性 `.zenpie-plugin`（纯 Rust tar + gzip），输出 SHA-256。
+    Pack {
+        /// 插件目录。
+        dir: PathBuf,
+        /// 输出文件；缺省为 `<id>-<version>.zenpie-plugin`。
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -417,6 +425,28 @@ fn serve(
         running.wait().await;
         ExitCode::SUCCESS
     })
+}
+
+fn pack(dir: &std::path::Path, output: Option<PathBuf>) -> ExitCode {
+    let (bytes, sha) = match zenpie_host::package::pack(dir) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let out = output.unwrap_or_else(|| {
+        let m = std::fs::read_to_string(dir.join("plugin.toml"))
+            .ok()
+            .and_then(|t| zenpie_host::Manifest::parse(&t).ok());
+        let name = m.map_or_else(
+            || "plugin".to_string(),
+            |m| format!("{}-{}", m.id, m.version),
+        );
+        PathBuf::from(format!("{name}.{}", zenpie_host::package::EXTENSION))
+    });
+    if let Err(e) = std::fs::write(&out, &bytes) {
+        return fail(format!("写入 {} 失败：{e}", out.display()));
+    }
+    println!("{sha}  {}", out.display());
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {

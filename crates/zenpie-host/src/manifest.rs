@@ -188,7 +188,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// 主机名是否合法：只允许域名/IP 字面量，不允许 scheme、端口、路径。
-fn valid_allow_host(host: &str) -> bool {
+pub fn valid_allow_host(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
     }

@@ -148,6 +148,9 @@ pub struct GatewayConfig {
     /// KeyPool：`plugin_id → pool_id → 配置`。
     #[serde(default)]
     pub keypools: BTreeMap<String, BTreeMap<String, PoolSpec>>,
+    /// 用户运行期为插件授权的额外主机：`plugin_id → [host]`（如自建 MCP 服务、OpenAI 兼容端点）。
+    #[serde(default)]
+    pub granted_hosts: BTreeMap<String, Vec<String>>,
     /// 出站网络。
     #[serde(default)]
     pub net: NetSettings,
@@ -162,6 +165,7 @@ impl Default for GatewayConfig {
             active_plugins: Vec::new(),
             plugin_settings: BTreeMap::new(),
             keypools: BTreeMap::new(),
+            granted_hosts: BTreeMap::new(),
             net: NetSettings::default(),
         }
     }

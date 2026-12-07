@@ -34,9 +34,9 @@ pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY};
 pub use instance::{CallError, CallOptions};
 pub use net::ReqwestTransport;
 pub use services::{
-    DirStorage, EventSink, FsLocalProbe, HostKeyPools, HostServices, HttpPolicy, HttpTransport,
-    InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord, LogSink,
-    MemorySettings, MemorySink, OutboundRequest, PluginStorage, SettingsProvider,
+    DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools, HostServices, HttpPolicy,
+    HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord,
+    LogSink, MemorySettings, MemorySink, OutboundRequest, PluginStorage, SettingsProvider,
     validate_storage_key,
 };
 pub use validate::{AbiSection, LoadError, validate_module};

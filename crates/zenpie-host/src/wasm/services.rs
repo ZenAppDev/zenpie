@@ -72,11 +72,16 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验 URL：scheme、`http_allow_hosts` 白名单与私有 IP 策略。
+    /// 核验 URL：scheme、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
     ///
     /// **已知边界**：只拦截 IP 字面量形式的私有地址；域名解析到私有地址（DNS 重绑定）
     /// 需要在传输层按解析结果再判一次，随 M1 的 `zenpied` 出站客户端落地。
-    pub fn check(&self, url: &str, caps: &Capabilities) -> Result<(), PluginError> {
+    pub fn check(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+    ) -> Result<(), PluginError> {
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
@@ -106,6 +111,7 @@ impl HttpPolicy {
         let allowed = caps
             .http_allow_hosts
             .iter()
+            .chain(granted)
             .any(|h| h.eq_ignore_ascii_case(&host));
         if allowed {
             Ok(())
@@ -148,6 +154,14 @@ impl HttpPolicy {
             Ok(())
         }
     }
+}
+
+/// 用户在运行期为插件授权的额外主机（例如在 MCP Hub 里添加自建 MCP 服务时一并授权其主机）。
+///
+/// 这是「人工确认」在运行期的延伸：主机由用户在宿主原生界面里显式添加，插件无法自行扩权。
+pub trait HostGrants: Send + Sync + 'static {
+    /// 某个插件被授权的额外主机。
+    fn granted_hosts(&self, plugin_id: &str) -> Vec<String>;
 }
 
 // ------------------------------------------------------------------ 设置 / 事件 / 日志
@@ -700,6 +714,8 @@ pub struct HostServices {
     pub http: Option<Arc<dyn HttpTransport>>,
     /// 出站策略。
     pub http_policy: HttpPolicy,
+    /// 用户运行期授权的额外主机。
+    pub host_grants: Option<Arc<dyn HostGrants>>,
     /// 设置。
     pub settings: Option<Arc<dyn SettingsProvider>>,
     /// 事件。
@@ -721,6 +737,7 @@ impl fmt::Debug for HostServices {
         f.debug_struct("HostServices")
             .field("http", &self.http.is_some())
             .field("http_policy", &self.http_policy)
+            .field("host_grants", &self.host_grants.is_some())
             .field("settings", &self.settings.is_some())
             .field("events", &self.events.is_some())
             .field("logs", &self.logs.is_some())
@@ -747,29 +764,40 @@ mod tests {
     fn http_policy_enforces_allowlist_scheme_and_private_ip() {
         let strict = HttpPolicy::default();
         let c = caps(&["api.tavily.com", "127.0.0.1"]);
-        assert!(strict.check("https://api.tavily.com/search", &c).is_ok());
-        assert!(strict.check("https://API.Tavily.com/search", &c).is_ok());
+        assert!(
+            strict
+                .check("https://api.tavily.com/search", &c, &[])
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check("https://API.Tavily.com/search", &c, &[])
+                .is_ok()
+        );
         let deny = |r: Result<(), PluginError>| r.expect_err("must deny").code;
         assert_eq!(
-            deny(strict.check("https://evil.com/", &c)),
+            deny(strict.check("https://evil.com/", &c, &[])),
             ErrorCode::CapabilityDenied
         );
         assert_eq!(
-            deny(strict.check("http://api.tavily.com/", &c)),
+            deny(strict.check("http://api.tavily.com/", &c, &[])),
             ErrorCode::CapabilityDenied
         );
         assert_eq!(
-            deny(strict.check("https://127.0.0.1/", &c)),
+            deny(strict.check("https://127.0.0.1/", &c, &[])),
             ErrorCode::CapabilityDenied
         );
         assert_eq!(
-            deny(strict.check("https://u:p@api.tavily.com/", &c)),
+            deny(strict.check("https://u:p@api.tavily.com/", &c, &[])),
             ErrorCode::InvalidInput
         );
-        assert_eq!(deny(strict.check("not a url", &c)), ErrorCode::InvalidInput);
+        assert_eq!(
+            deny(strict.check("not a url", &c, &[])),
+            ErrorCode::InvalidInput
+        );
         assert!(
             HttpPolicy::permissive_for_tests()
-                .check("http://127.0.0.1:8080/x", &c)
+                .check("http://127.0.0.1:8080/x", &c, &[])
                 .is_ok()
         );
     }

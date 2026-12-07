@@ -45,6 +45,21 @@ impl SettingsProvider for ConfigSettings {
     }
 }
 
+/// 用户授权主机：直接读网关配置。
+pub(crate) struct ConfigGrants(pub(crate) Arc<RwLock<GatewayConfig>>);
+
+impl zenpie_host::wasm::HostGrants for ConfigGrants {
+    fn granted_hosts(&self, plugin_id: &str) -> Vec<String> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .granted_hosts
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// 网关里一个插件的记录。
 #[derive(Debug, Clone)]
 pub(crate) struct PluginRecord {
@@ -127,6 +142,7 @@ impl Shared {
         let services = HostServices {
             http: Some(Arc::new(transport)),
             http_policy,
+            host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
             settings: Some(Arc::new(ConfigSettings(Arc::clone(&config)))),
             events: Some(logs.clone()),
             logs: Some(logs.clone()),
