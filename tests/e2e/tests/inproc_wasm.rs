@@ -14,8 +14,8 @@ use zenpie_core::{KeyId, KeySlot, ManualClock, PoolConfig, Strategy};
 use zenpie_e2e::{FakeHttp, FakeResponse, GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError, SlotBus};
 use zenpie_host::wasm::{
-    CallError, DirStorage, FsLocalProbe, HostKeyPools, HostServices, HttpPolicy, LoadError,
-    MemorySink, RuntimeConfig, WasmPlugin, WasmRuntime,
+    CallError, DirStorage, HostKeyPools, HostServices, HttpPolicy, LoadError, MemorySink,
+    RuntimeConfig, WasmPlugin, WasmRuntime,
 };
 use zenpie_host::{Manifest, Slot};
 
@@ -478,6 +478,8 @@ async fn e2e_loader_009_wasm_plugins_on_the_slot_bus() {
 #[cfg(unix)]
 #[tokio::test]
 async fn e2e_loader_009_local_probe_whitelist_and_symlink_escape() {
+    use zenpie_host::wasm::FsLocalProbe;
+
     let rt = runtime();
     let home = tempfile::tempdir().expect("home");
     let outside = tempfile::tempdir().expect("outside");

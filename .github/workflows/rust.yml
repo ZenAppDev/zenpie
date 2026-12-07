@@ -78,6 +78,13 @@ jobs:
           # e2e 夹具插件现场编译成 Core Wasm（tests/e2e/fixtures/guest）
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build dependencies
+        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0001）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets
       - name: Unit and contract tests
@@ -94,3 +101,45 @@ jobs:
           path: ${{ runner.temp }}/zenpie-e2e-artifacts
           if-no-files-found: ignore
           retention-days: 7
+
+  desktop-smoke:
+    # E2E-DESKTOP-001 图形轨道：三平台拉起真实窗口，截取 4 套模板并校验干净退出。
+    name: Desktop Smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 \
+            mesa-vulkan-drivers xvfb imagemagick fonts-noto-cjk
+      - name: Build zenpie-desktop
+        run: cargo build -p desktop --bin zenpie-desktop
+      - name: Smoke (Linux, Xvfb + lavapipe)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1280x860x24" .github/scripts/desktop-smoke.sh target/debug/zenpie-desktop shots linux
+      - name: Smoke (macOS)
+        if: runner.os == 'macOS'
+        run: .github/scripts/desktop-smoke.sh target/debug/zenpie-desktop shots macos
+      - name: Smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/desktop-smoke.ps1 -Bin target\debug\zenpie-desktop.exe -Out shots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-screenshots-${{ matrix.os }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 14
