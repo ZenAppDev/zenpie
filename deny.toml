@@ -6,7 +6,16 @@
 # - tests/deps 面向「本平台实际编译树 + 工作区分层」，两者互补。
 
 [graph]
-# 目标平台在 CI 矩阵里通过 --target 覆盖；这里只保留默认全集。
+# 只检查我们真正发布的三平台目标。不限定时 cargo-deny 会把 wasm 等目标专属依赖也算进来
+# （例如 gpui-kit 资源包只在 wasm 上用 reqwest + rustls/ring），产生假阳性。
+targets = [
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+]
 all-features = false
 
 [advisories]
@@ -21,6 +30,8 @@ version = 2
 allow = [
   "MIT",
   "MIT-0",
+  # 零条款 BSD（OSI 认证，比 MIT 更宽松）；gpui-component → enum-iterator 使用
+  "0BSD",
   "Apache-2.0",
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
@@ -63,8 +74,9 @@ deny = [
   { name = "bzip2-sys" },
   # 自带 C 源码的数据库驱动
   { name = "libsqlite3-sys" },
-  # 自带 C 源码的字体栈
-  { name = "freetype-sys" },
+  # 自带 C 源码的字体栈：ADR-0001 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
+  # 网关树由 tests/deps 的 gateway-zero-c 规则另行拦截，不受这里的 wrappers 影响。
+  { name = "freetype-sys", wrappers = ["zed-font-kit"] },
 ]
 
 skip-tree = []

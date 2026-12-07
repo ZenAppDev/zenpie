@@ -3,53 +3,101 @@
 //! 这一层不重复规则逻辑，只负责把 `cargo metadata` 的真结果喂给
 //! `zenpie_deps_guard`，因此规则单测（`src/lib.rs`）失败时这里一定也失败。
 
-use zenpie_deps_guard::{Violation, check_all, workspace_crate_names};
+use zenpie_deps_guard::{PLATFORMS, Violation, check_all_for, workspace_crate_names};
+
+fn manifest() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("Cargo.toml")
+}
 
 fn workspace_metadata() -> cargo_metadata::Metadata {
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("Cargo.toml");
-    // 不传 --all-features：默认视角即「本平台实际会编译的依赖树」，
-    // 跨平台差异由 deny.toml 的 [[bans]] 与 CI 三平台矩阵兜住。
     cargo_metadata::MetadataCommand::new()
-        .manifest_path(manifest)
+        .manifest_path(manifest())
         .exec()
         .expect("必须能读取工作区元数据")
 }
 
-fn report(violations: &[Violation]) -> String {
-    violations
+/// 三个目标平台各取一份「该平台实际会编译」的元数据（`--filter-platform`）。
+///
+/// 不过滤时元数据包含 wasm 等我们从不构建的目标专属依赖（例如 gpui-kit 资源包在 wasm 上才用的
+/// reqwest + ring），会让守门报假阳性。
+fn platform_metadata() -> Vec<(&'static str, cargo_metadata::Metadata)> {
+    PLATFORMS
         .iter()
-        .map(|v| format!("[{}] {}", v.rule, v.detail))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(|(triple, os)| {
+            let md = cargo_metadata::MetadataCommand::new()
+                .manifest_path(manifest())
+                .other_options(vec!["--filter-platform".to_string(), (*triple).to_string()])
+                .exec()
+                .unwrap_or_else(|e| panic!("读取 {triple} 元数据失败：{e}"));
+            (*os, md)
+        })
+        .collect()
+}
+
+fn check(filter: impl Fn(&Violation) -> bool) -> Vec<String> {
+    platform_metadata()
+        .into_iter()
+        .flat_map(|(os, md)| {
+            check_all_for(&md, Some(os))
+                .into_iter()
+                .filter(|v| filter(v))
+                .map(move |v| format!("[{os}][{}] {}", v.rule, v.detail))
+        })
+        .collect()
+}
+
+/// `cargo tree --target <triple>`（resolver v2，与真实构建一致）。
+fn cargo_tree(triple: &str, packages: &[&str]) -> zenpie_deps_guard::tree::TreeGraph {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = std::process::Command::new(cargo);
+    cmd.arg("tree").arg("--manifest-path").arg(manifest());
+    if packages.is_empty() {
+        cmd.args(["--workspace", "-e", "normal,build,dev"]);
+    } else {
+        for p in packages {
+            cmd.args(["-p", p]);
+        }
+        cmd.args(["-e", "normal,build"]);
+    }
+    cmd.args(["--target", triple, "--prefix", "depth", "-f", "{p}"]);
+    let out = cmd.output().expect("无法运行 cargo tree");
+    assert!(
+        out.status.success(),
+        "cargo tree 失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    zenpie_deps_guard::tree::parse(&String::from_utf8_lossy(&out.stdout))
 }
 
 #[test]
 fn workspace_builds_with_zero_c_dependencies() {
-    let md = workspace_metadata();
-    let violations: Vec<_> = check_all(&md)
-        .into_iter()
-        .filter(|v| v.rule == "banned-crate")
-        .collect();
+    let mut violations = Vec::new();
+    for (triple, os) in PLATFORMS {
+        let gateway = cargo_tree(triple, zenpie_deps_guard::GATEWAY_ROOTS);
+        let workspace = cargo_tree(triple, &[]);
+        for v in zenpie_deps_guard::tree::check_zero_c(&gateway, os, true)
+            .into_iter()
+            .chain(zenpie_deps_guard::tree::check_zero_c(&workspace, os, false))
+        {
+            violations.push(format!("[{os}][{}] {}", v.rule, v.detail));
+        }
+    }
     assert!(
         violations.is_empty(),
-        "依赖树违反 §7 零 C 编译红线：\n{}",
-        report(&violations)
+        "依赖树违反 §7 零 C 编译红线（ADR-0001）：\n{}",
+        violations.join("\n")
     );
 }
 
 #[test]
 fn workspace_respects_module_layering() {
-    let md = workspace_metadata();
-    let violations: Vec<_> = check_all(&md)
-        .into_iter()
-        .filter(|v| v.rule != "banned-crate")
-        .collect();
+    let violations = check(|v| v.rule == "layering" || v.rule == "headless-daemon");
     assert!(
         violations.is_empty(),
         "工作区违反 §8 分层约束：\n{}",
-        report(&violations)
+        violations.join("\n")
     );
 }
 
