@@ -13,6 +13,6 @@
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
-- [knowledge/零C编译依赖实测报告.md](knowledge/零C编译依赖实测报告.md)
+- [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
 
 <!-- docstrata:end -->
