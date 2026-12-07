@@ -1,696 +1,687 @@
-# zenpie 架构：桌面端 + Daemon（Rust）
+# zenpie 架构：微内核插件化 Agent 接入中心与模型/MCP 网关（纯 Rust）
 
-> 状态：草案 v0（2026-12-07）。本文只记当前结论，标了「待决策」的地方需要确认。
-> 参考：birdie 的 [architecture.md](../../../jorben/birdie/docs/architecture.md)（Go + MyGo）。**产品层面的决策**（实例、鉴权、Agent 接入、订阅授权）默认沿用 birdie，表中标【沿用】，只写结论和 Rust 下的差别；**Rust 技术方案**和**插件对桌面端的影响**是本文的重点，标【新】。
-> 选型依据：Rust 能否胜任、gpui 与 cpui 的比较，见前期评估（已确认：Rust + gpui/gpui-kit + Caddy 式插件构建）。
+> 状态：草案 v2（2026-12-07）。本文记录当前确定的技术架构与工程规范，待确认事项集中在 §11。
+> 核心架构：**微内核宿主 + 万物皆插件**。全栈 100% 纯 Rust 实现（**零 C/C++ 代码与零 C 编译依赖**），基于 `tokio` / `hyper` 同构流式网络栈、`gpui` 原生桌面端，以及参考 Zed 的 **WebAssembly 组件 + `abi_stable` 纯 Rust 动态库双后端插件系统**；所有模型上游、路由策略、MCP、Skills 和每一家 Agent 适配器全部以独立插件交付，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的决策
 
-**架构与边界**
-
-| # | 决策 | 来源 |
-| --- | --- | --- |
-| D1 | 架构是**桌面端 + Daemon**。桌面端可以连本地 Daemon，也可以同时连多个远端实例 | 沿用 |
-| D2 | **Daemon 只负责网关核心**；本地 Agent 的管理归桌面端，Daemon 不碰任何 Agent | 沿用 |
-| D3 | 本地 Daemon 和远端实例是**同一套代码、同一个二进制**，差别只在启动配置 | 沿用 |
-| D4 | Daemon **不提供 Web UI**，唯一的界面是桌面端 | 沿用 |
-| D5 | **全部用 Rust**：Daemon、桌面端、构建工具、插件接口在同一个 Cargo workspace 里；`rust-toolchain.toml` 固定一个 stable 版本，CI、Docker 构建镜像和 `zenpie-build` 都用它 | 新 |
-| D6 | 桌面端用 **gpui**（Zed 的 GPU 渲染 UI 框架）+ **gpui-kit**（longbridge 的组件库，它锁定配套的 gpui 版本）。页面只调用 zenpie 自己的 `desktop::ui` 封装层，不直接调用组件库 | 新 |
-| D7 | **不做独立的客户端 CLI**；`zenpied` 只保留几个运维子命令（§2.3） | 沿用 |
-
-**插件（Caddy 式构建）**
-
-| # | 决策 | 来源 |
-| --- | --- | --- |
-| D8 | 插件采用 **Caddy 式构建**：插件是独立仓库里的独立 crate，用 `zenpie-build` 生成一个临时 Cargo 工程，把插件**静态编进** `zenpied`。不做动态库插件（Rust 没有稳定 ABI），不做独立进程插件（§3） | 新 |
-| D9 | **插件接口是独立发版的 crate `zenpie-plugin`**，只依赖少数长期稳定的公共 crate（§3.2 的白名单），公开接口里不出现 tokio、hyper、reqwest 的类型。v0 不承诺兼容，用真实插件验证后发 v1 | 新 |
-| D10 | **注册是显式的**：插件 crate 导出一个注册函数，由 `zenpie-build` 生成的 `main.rs` 逐个调用。不用 `inventory` / `linkme` 这类链接期自动注册 | 新 |
-| D11 | **插件 id 绑定 crate**：注册函数在宿主给出的“crate 作用域”里执行，作用域（crate 名、版本、来源、校验和）来自 `zenpie-build` 根据 `Cargo.lock` 生成的构建清单，不是插件自报的；两个 crate 注册同一个 id 时启动失败 | 新（对应 birdie D24） |
-| D12 | **插件分种类，id 带命名空间**（参照 Caddy 的模块 id）：`upstream.<name>`（订阅上游，首批唯一开放的种类），预留 `middleware.*`、`router.*`、`observer.*`。一个 crate 可以注册多个模块 | 新 |
-| D13 | **所有插件都按社区插件对待**，每个都有安全提示；要求确认的只有**构建**和**启用（按 crate 确认）**两处，确认前不调用它的工厂函数 | 沿用（birdie D25、D26） |
-| D14 | **调用插件的每个入口都隔离 panic**（`catch_unwind`），所以带插件的构建**必须** `panic = "unwind"`；Daemon 启动时检查，不满足就不加载插件 | 新 |
-| D15 | **连续崩溃保护**：进程级崩溃（abort、栈溢出、OOM）隔离不了；Daemon 连续几次启动后很快崩溃时，下一次以**安全模式**启动，所有插件不加载，桌面端显示原因（§3.6） | 新 |
-
-**插件与桌面端**
-
-| # | 决策 | 来源 |
-| --- | --- | --- |
-| D16 | **插件永远不改桌面端代码**：插件的界面需求全部以数据声明，桌面端用通用渲染器在固定的**插槽**里显示。官方桌面端适用于任何插件组合 | 沿用并扩展（birdie D27） |
-| D17 | **声明类型放在独立 crate `zenpie-decl`**（纯数据，只依赖 serde）。桌面端只依赖 `zenpie-api` 和 `zenpie-decl`，**不依赖 `zenpie-plugin`**，更不依赖任何插件；用依赖测试守住 | 新 |
-| D18 | 声明除了 birdie 已有的（信息、授权方式、设置项、额度、进度、错误），再加两类：**动作**（按钮，经 Daemon 回到插件执行）和**受限视图**（固定节点集合的视图树，不能执行代码）（§4） | 新 |
-| D19 | **两道校验**：Daemon 加载插件时校验声明，不合法则插件状态为 `error`；桌面端渲染前再校验一遍，因为远端实例可能是别人构建的 | 新 |
-| D20 | **逐节点降级**：声明有独立的版本号 `declVersion`；桌面端遇到不认识的节点、授权方式或设置类型，只把这一处替换成“需要更新桌面端”，其余照常显示；保存设置时**不丢弃不认识的值** | 新 |
-| D21 | **插件界面有边界**：插件的内容只出现在带“社区插件 · <插件名>”标识的框里，不能画到框外，也不能模仿系统级对话框（插件确认、构建确认、管理 header 输入）；这些系统界面从不由声明生成 | 新 |
-| D22 | 授权只有 `paste` 和可选的 `device` 两种通用流程；**桌面端不监听任何本机回调端口**，只打开 `https://` 地址，打开前显示域名 | 沿用（birdie D35） |
-
-**实例、网络与认证**【沿用 birdie D7–D18、D34、D36】
+**定位、微内核边界与纯 Rust 铁律**
 
 | # | 决策 |
 | --- | --- |
-| D23 | 桌面端同时管理本地实例和多个远端实例；实例是单用户多设备；每个 Agent 先选目标实例再选模型，不合并多个实例的模型，不做经本地 Daemon 转发 |
-| D24 | Daemon 只说明文 HTTP，不做 TLS；推理面和管理面**分开端口**，默认只监听 `127.0.0.1`（官方 Docker 镜像例外）；两个端口都有免认证的 `GET /healthz` |
-| D25 | 管理面用 **HTTP header 键值**认证，多组（每台设备一组），只存哈希；推理面用 **API Key**，归属签发它的那组管理 header |
-| D26 | **Daemon 是数据目录唯一的写入者**；运维子命令只经本机控制 socket（Unix socket 0600 / Windows named pipe，只允许当前用户）请 Daemon 执行 |
+| D1 | **双核定位**：zenpie 是独立自研的**模型与 MCP 统一网关** + **本机通用 Agent 全维度接入中心**（统一编排模型路由、MCP、Skills 与 `AGENTS.md` 指令规则） |
+| D2 | **微内核 + 万物皆插件**：宿主内核不硬编码任何具体模型厂商、路由算法、MCP 工具、技能源或具体 Agent 配置逻辑。**Upstream、Router、MCP、Skills、每个 Agent 适配器、Middleware、Observer 全部是独立插件**；官方首批内置能力只是随包预装的“第一批插件”，与社区插件使用完全相同的插件接口，无内核特权后门 |
+| D3 | **每个 Agent 独立一个插件**：市面上 Agent 数量多、配置演进快（Claude Code、Codex、Cursor、Zed、Gemini CLI、Antigravity、Windsurf、OpenCode 等），每家 Agent 拆为独立插件仓库/包（如 `agent-claude-code`、`agent-codex`），初期官方提供首批种子插件，后期由社区各自独立维护与热更新，无需重发桌面端 |
+| D4 | **桌面端 + 守护进程（`zenpied`）硬边界**：`zenpied` 只负责网关面（模型推理 + MCP 聚合，可无头运行在远端服务器/Docker，绝不触碰用户本机 Agent 目录）；本机 Agent 探测与配置同步全部运行在桌面端内嵌的 **`zenpie-agent` 本地宿主**中；本地与远端 `zenpied` 是同一份纯净二进制 |
+| D5 | **100% 纯 Rust + 零 C 编译依赖**：全工程（HTTP、TLS、加解密、签名、压缩、存储、插件 ABI 与宿主）严禁引入任何需要 `cc` / `cmake` / NASM 编译的依赖（禁用 `ring`、`aws-lc-rs`、`openssl-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`），由 `cargo-deny` 与依赖测试强制拦截 |
+| D6 | **HTTP 栈完全统一于 `tokio` 官方生态**：服务端用 `tokio` + `axum` + `hyper` 1.x + `tower`，客户端用自封装 `zenpie-http`（`tokio` + `hyper` 1.x + `hyper-util` + `tokio-rustls`，**不用 `reqwest`**），收发共享同一套 `http_body::Body` 流式抽象 |
+| D7 | **原生桌面端**：用 `gpui`（macOS Metal / Windows DirectX / Linux Vulkan 原生 GPU 渲染）+ `gpui-component`（Apache-2.0 组件库，锁定配套版本），业务页面只调 `desktop::ui` 隔离封装层；Daemon 不提供 Web UI |
 
-**构建、发布与升级**
+**插件系统：纯 Rust `abi_stable` + WebAssembly 双后端与加载器（参考 Zed）**
 
-| # | 决策 | 来源 |
-| --- | --- | --- |
-| D27 | **官方只发布纯净版**：官方 `zenpied`、桌面端安装包里带的 `zenpied`、Docker 镜像都不含插件 | 沿用 |
-| D28 | 自定义构建有四种方式：Docker → 镜像、Docker → 二进制（`cargo-zigbuild` 交叉编译）、本机 Rust 工具链、**GitHub Actions 模板仓库**（三个平台用原生 runner 构建，解决 macOS 交叉编译和用户机器不装工具链的问题）（§3.5） | 新 |
-| D29 | Daemon 核心和插件**尽量不依赖 C 工具链和系统库**：TLS 用 rustls，根证书用 `webpki-roots` 加可配置的额外 CA，不链接 OpenSSL 和系统证书库；不可避免要 C 编译器的 crate（如 ring 的汇编）由构建镜像里的 zig 提供 | 新 |
-| D30 | 本地 Daemon 升级不做监听 socket 交接，等没有进行中的请求再重启；新版本起不来就回滚 | 沿用 |
-
-## 1. 与 birdie 的区别
-
-| | birdie（Go） | zenpie（Rust） |
-| --- | --- | --- |
-| 桌面端 UI | MyGo 原生 UI + Onevra | gpui + gpui-kit |
-| 契约 | `pkg/api` 的 Go 类型 | `zenpie-api` crate 的 serde 类型 |
-| 插件注册 | `init()` 里 `Register` + 匿名 import | 插件导出注册函数，生成的 `main.rs` 显式调用 |
-| 插件 id 绑定模块 | `runtime.Caller` + `debug.ReadBuildInfo` | 宿主给注册函数一个 crate 作用域；构建清单由 `zenpie-build` 从 `Cargo.lock` 生成并编进二进制 |
-| 插件接口能依赖什么 | 只有 Go 标准库（标准库里有 `net/http`、`slog`） | 标准库没有 HTTP，所以白名单是 `http`、`bytes`、`futures-core`、`serde`、`serde_json`、`tracing`；HTTP 客户端由宿主经 trait 提供 |
-| 构建前检查 | `go list -deps`、`go mod graph` | `cargo metadata`（完整的包依赖图和解析结果） |
-| 插件种类 | 只有订阅上游 | 命名空间化的模块 id，首批开放 `upstream`，其余预留 |
-| 插件出错隔离 | `recover` | `catch_unwind`，要求 `panic = "unwind"`；另加连续崩溃后的安全模式 |
-| 取消语义 | context 取消 | **future 被 drop 就是取消**：不能随请求取消的操作（刷新、Finish）一律 `spawn` 成独立任务 |
-| 插件界面 | 信息、授权、设置、额度、进度、错误 | 另加动作和受限视图、插槽和防伪造边框、逐节点降级、按实例缓存 |
-| 交叉编译 | `CGO_ENABLED=0` 即可 | `cargo-zigbuild`；macOS 目标有限制，另提供 GitHub Actions 原生构建 |
-| 用户自己构建的代价 | 几十秒，Go 工具链约 200 MB | 冷编译要几分钟，工具链以 GB 计；靠 Docker 缓存、持久的 `target` 目录和 CI 模板缓解 |
-
-## 2. 组件
-
-```
-┌──────────────────────── 用户电脑 ─────────────────────────────┐
-│                                                              │
-│  ┌──────────────── ZenPie Desktop（gpui）─────────────────┐   │
-│  │ 页面（gpui-kit，经 desktop::ui 封装）                     │   │
-│  │ 插件界面渲染器 desktop::decl ← 只认 zenpie-decl 的数据     │   │
-│  │ 实例管理（钥匙串） · 本地 Agent 管理 · 本地 Daemon 管理     │──写配置──┐
-│  │ zenpie-client（管理 API 客户端，类型来自 zenpie-api）       │   │      │
-│  └──────┬──────────────────────────┬──────────────────────┘   │      ▼
-│         │ 管理 API + SSE            │ 管理 API + SSE      Claude Code / Codex / …
-│         ▼                          │                          │推理请求
-│  ┌─ zenpied（本地，纯净版或自定义）─┐ │                          │
-│  │ 127.0.0.1:3625 / 3626          │◀┼──────────────────────────┘
-│  │ 插件宿主 ← 编进来的插件 crate     │ │
-│  └────────────────────────────────┘ │
-└─────────────────────────────────────┼─────────────────────────────────┘
-                                      │ 用户自己的反向代理（可选 HTTPS）
-                                      ▼
-                         ┌── zenpied（远端，同一个二进制）──┐
-                         │ 推理面 /v1/*   管理面 /api/v1/* │
-                         └────────────────────────────────┘
-```
-
-默认端口：推理面 3625、管理面 3626（dev 构建 3635 / 3636），避开 magpie 的 3425 和 birdie 的 3525/3526，迁移期间可以并存。
-
-### 2.1 Daemon：`zenpied`
-
-| 模块 | 内容 |
+| # | 决策 |
 | --- | --- |
-| 推理面 | `/v1/chat/completions`、`/v1/responses`、`/v1/messages`（含 `count_tokens`）、Gemini、`/v1/models`；IR 和协议转换、候选、回退、冷却、亲和、并发 |
-| 上游 | provider、key、预设、模型目录、路由组；订阅账号由 `upstream` 插件提供 |
-| 用量 | 账本和计价 |
-| 插件宿主 | 构建清单、注册表、确认与启用、账号与凭证、刷新的 single-flight、panic 隔离、声明校验、视图和动作的转发（§3、§4） |
-| 管理面 | `/api/v1/*` REST + SSE 事件流 `/api/v1/events` |
-| 认证 | 管理 header（管理面）和 API Key（推理面），互相独立 |
-| 存储 | 数据目录，原子写（临时文件 + fsync + rename）、文件锁、`lastgood` 回退；每个 JSON 顶层带 `version` |
+| D8 | **运行时动态加载，永不重编宿主**：官方只发布单一、签名的微内核二进制；所有插件（含官方首批插件与社区插件）放在插件目录按需加载、独立升级，宿主升级绝不丢失插件 |
+| D9 | **纯 Rust + Wasm 双执行引擎，不要 C ABI**：插件支持三种交付形态，共用 `plugin.toml` 清单——① **纯声明包**（无代码，静态配置/技能/规则包）；② **WebAssembly 组件**（`wasm32-wasip2`，`wasmtime` + `wit-bindgen`，单文件跨 macOS/Windows/Linux 通用强沙箱，社区首选，参考 Zed）；③ **纯 Rust 稳定 ABI 动态库**（`.dylib` / `.dll` / `.so`，基于 **`abi_stable` + `async_ffi`**，加载期自动校验 Rust 类型布局哈希，纯 Rust 编写，无需手写任何 C 代码或 `extern "C"` 裸指针） |
+| D10 | **一套源码，双端编译（`zenpie-plugin` SDK）**：插件作者只面向 `zenpie-plugin` 编写普通异步 Rust trait；编译目标选 `wasm32-wasip2` 自动生成 WIT 组件，选原生 `cdylib` 自动生成 `abi_stable` `RootModule` 动态库（§3.3） |
+| D11 | **静态清单先行与最小权限能力模型（Capabilities）**：加载任何代码前只解析 `plugin.toml`（声明导出的插件种类、ABI 版本、允许访问的域名白名单 `http_allow_hosts`、专属存储开关、Agent 受限探测路径）。宿主运行期强制拦截未声明的越权调用 |
+| D12 | **分级信任与权限变更重确认**：官方签名预装插件默认受信任；第三方插件按 `(id, version, sha256, capabilities)` 确认，界面区分 **Wasm 沙箱插件** 与 **原生 Rust 动态库插件（共享进程空间，受 macOS Hardened Runtime 签名约束，高风险提示）**；插件升级若扩大权限自动退回 `unconfirmed` |
+| D13 | **故障隔离与热更新**：Wasm 插件靠线性内存上限、`Store` 实例池与 Epoch 时间片中断隔离（Trap 只销毁单次实例，支持零重启热替换与彻底卸载）；Rust 动态库靠 `abi_stable` 布局核验与 `#[sabi_extern_fn]` 边界拦截 panic，采用**独立缓存副本加载 + 排空退役**（避开 macOS Apple Silicon 原地覆写 `SIGKILL/SIGBUS` 与 Windows `.dll` 文件锁，运行期不调 `dlclose`/`FreeLibrary`），辅以单插件初始化崩溃探针隔离与连续崩溃全局安全模式（§3.4） |
 
-技术栈见 §9。Daemon 的入口是库函数 `zenpied::main(build)`：主仓库的 `zenpied` bin 传入空的构建清单（纯净版），`zenpie-build` 生成的 `main.rs` 传入带插件的清单。Windows 上另有一个 bin `zenpiedw`（`#![windows_subsystem = "windows"]`，服务运行它，不弹控制台窗口），两个 bin 调用同一个入口。
+**声明式界面与四维通用 Agent 接入**
 
-### 2.2 桌面端：ZenPie Desktop
+| # | 决策 |
+| --- | --- |
+| D14 | **插件不碰 UI 代码（`zenpie-decl`）**：所有种类插件的配置表单、授权引导、额度、监控面板和交互动作一律用 `zenpie-decl` 纯数据声明，由桌面端在固定插槽渲染；支持 `declVersion` 逐节点优雅降级 |
+| D15 | **四维正交 Agent 同步**：对每个已安装的 `agent.*` 插件，用户可独立开关 4 项同步能力：**模型与路由网关**、**MCP 服务**、**Skills 技能集**、**`AGENTS.md` 指令规则** |
+| D16 | **MCP 双模式 + Eager/Lazy 按需暴露**：支持汇聚所有 `mcp.*` 插件与上游 MCP 为单一 `/mcp` Streamable HTTP 端点（及 `zenpied mcp` stdio 桥），提供 Lazy 延迟暴露工具 Schema 以节省上下文 Token；也支持直接由 `agent.*` 插件下发目标 Agent 原生直连配置 |
+| D17 | **`agent.*` 插件 `Plan-Only` 沙箱与无损编辑**：`agent.*` 插件只有白名单路径只读探测权，只输出结构化 `SyncPlan`；由宿主统一用 `zenpie-edit`（保注释/保格式改 JSONC/TOML/YAML/Env）和 `<!-- zenpie:begin/end -->` 受管区块引擎（带哈希漂移保护）原子落盘，自动备份并支持 Diff 预览与一键回滚 |
 
-- **原生 UI**：gpui + gpui-kit。页面只调用 `desktop::ui`；gpui-kit 的 API 变化或停止维护时只改这一层。gpui-kit 的版本锁死，按固定节奏统一升级。
-- **插件界面**：所有插件相关的界面都由 `desktop::decl` 根据 Daemon 返回的声明渲染，桌面端没有任何插件专属代码（§4）。
-- **实例管理**、**本地 Agent 管理**、**本地 Daemon 管理**：职责同 birdie §2.2。本地 Agent 管理同样用声明扩展（birdie D37）；它和插件声明是两套东西（Agent 声明在桌面端本机，插件声明来自 Daemon），但共享渲染约束（纯文本、https 链接、来源标识）。
-- **桌面集成**：gpui 不带这些，按下表组合：
+**网络、纯 Rust 密码学与三平台对等规范**
 
-  | 能力 | 做法 |
-  | --- | --- |
-  | 托盘、菜单 | `tray-icon`、`muda` |
-  | 钥匙串 | `keyring` |
-  | 单实例 | 自己用本机 socket 实现（同时把第二次启动的参数转给第一个实例） |
-  | 通知 | 各平台的通知 crate，封装在 `desktop::platform` |
-  | 打包、签名、自动更新 | `cargo-packager` 及其更新器（更新包签名校验）；安装包里带同版本的纯净版 `zenpied` |
+| # | 决策 |
+| --- | --- |
+| D18 | 推理/MCP 面（默认 `127.0.0.1:3625`）与管理面（默认 `127.0.0.1:3626`）分端口物理隔离；管理面用多设备组 HTTP header 哈希鉴权，推理/MCP 面用 API Key 哈希鉴权；Daemon 是自身数据目录唯一写入者 |
+| D19 | **全栈纯 Rust 密码学**：TLS 用 `tokio-rustls` + `rustls`（`default-features = false`）+ 纯 Rust `CryptoProvider`（`rustls-graviola` 或 `RustCrypto`）；落盘加密、哈希与签名全用 `RustCrypto` / `dalek`（`aes-gcm`、`chacha20poly1305`、`hkdf`、`sha2`、`hmac`、`ed25519-dalek`） |
+| D20 | **macOS · Windows · Linux 三端原生体验对等**：统一抽象目录规范、系统钥匙串/主密钥保护、用户态后台驻留（`launchd` / 当前用户无窗口进程 / `systemd --user`）、安全本机 IPC、免提权 Skills 目录链接与子进程组生命周期回收（§2.4） |
 
-- **bundle id**：正式版和 dev 构建各一个，dev 构建管理一套独立的本地 Daemon（服务名、数据目录、端口、钥匙串条目都分开）。具体 id 待决策（§13）。
+---
 
-### 2.3 运维子命令
+## 1. 万物皆插件：全景插件矩阵
+
+宿主微内核只提供 **网络与流管道、插件加载与沙箱调度、加密存储、保格式文件执行器（`zenpie-edit`）、通用声明渲染器（`desktop::decl`）** 五项底座能力。所有业务扩展全部建立在统一的插件契约之上：
+
+| 插件种类 | 运行宿主 | 核心职责 | 官方首批种子插件（示例） | 社区扩展方向 |
+| --- | --- | --- | --- | --- |
+| `upstream.*` | `zenpied` | 模型与订阅上游：OAuth/Key 鉴权、刷新、列模型、流式推理 `call`、额度查询 | `upstream.openai`、`upstream.anthropic`、`upstream.gemini`、首批订阅上游插件 | 国内外各家云厂商、私有推理集群、各类新兴订阅账号桥接 |
+| `router.*` | `zenpied` | 候选模型路由策略：根据延迟、错误率、额度、会话键与请求特征选择上游候选序列 | `router.failover`（主备回退）、`router.weighted`（权重轮询）、`router.sticky`（会话亲和） | 最低成本路由、按 Prompt 复杂度分级路由、跨区域延迟自适应路由 |
+| `mcp.*` | `zenpied` | MCP 工具/资源提供者与外部协议桥接：在沙箱内直接提供 MCP 能力或包装第三方 API | `mcp.http-bridge`、`mcp.stdio-bridge`、首批官方基础工具插件 | 各类 SaaS / 数据库 / 文档检索沙箱 MCP 插件（免用户装 Node/Python） |
+| `skill.*` | `zenpie-agent` | Skills 技能包与动态技能源：提供标准化 `SKILL.md` 资产包，或从外部源拉取/编译技能方言 | `skill.local-library`、`skill.git-sync`、官方精选基础技能包 | 垂直领域技能包、第三方技能市场同步器、特定框架技能生成器 |
+| `agent.*` | `zenpie-agent` | **单 Agent 专属接入器**（一 Agent 一插件）：探测安装状态，生成模型/MCP/Skills/指令四维 `SyncPlan` | `agent.claude-code`、`agent.codex`、`agent.cursor`、`agent.zed`、`agent.gemini`、`agent.antigravity`、`agent.opencode` | 任何新出现的 CLI / IDE / 桌面 Agent、内部自研 Agent 接入插件 |
+| `middleware.*` | `zenpied` | 推理与 MCP 调用链路的请求/响应拦截：PII 脱敏、提示词注入防护、审计与参数改写 | `middleware.redact`（敏感信息打码） | 企业合规审计、自定义缓存、特定模型参数自动修补 |
+| `observer.*` | `zenpied` | 只读事件订阅：推理账本、延迟指标与错误流的异步消费导出 | `observer.local-ledger` | OpenTelemetry 导出、Prometheus 指标、Webhook 预算告警 |
+
+---
+
+## 2. 组件架构与三平台系统集成
+
+```
+┌────────────────────────────────── 用户电脑（macOS / Windows / Linux）──────────────────────────────────┐
+│                                                                                                        │
+│  ┌──────────────────────────────────── ZenPie Desktop（gpui）───────────────────────────────────────┐  │
+│  │ 通用 UI 层（desktop::ui ← gpui-component） · 插件声明式界面渲染器（desktop::decl ← zenpie-decl） │  │
+│  │ 多实例连接与钥匙串 · 本地守护进程管理（daemonctl）                                               │  │
+│  │ zenpie-agent 本地微内核：                                                                        │  │
+│  │   ├─ 统一插件宿主（zenpie-host）──▶ 加载 skill.* 插件 与 各家独立 agent.* 插件（Wasm / abi_stable）│  │
+│  │   ├─ 统一能力编排（Profile：模型路由源 + MCP 集合 + Skills 集合 + AGENTS.md 指令片段）           │  │
+│  │   └─ 安全落盘执行器（校验 SyncPlan 路径 → 快照备份 → zenpie-edit 保格式改写 / 受管块 / 目录映射）│  │
+│  └───────────┬─────────────────────────────────────────┬──────────────────────────────┬─────────────┘  │
+│              │ 管理 API + SSE                          │ 管理 API + SSE               │ 无损写配置      │
+│              ▼                                         │                              ▼                │
+│  ┌────── zenpied（本地微内核，单一纯净二进制）───────┐ │        Claude Code / Codex / Cursor / Zed /   │
+│  │ 127.0.0.1:3625（推理 /v1/* + 统一 /mcp）          │◀┼─────── Gemini / Antigravity / 社区任意 Agent  │
+│  │ 127.0.0.1:3626（管理 /api/v1/* + SSE）            │ │          （直连推理端口 + /mcp 或 stdio 桥）  │
+│  │ zenpie-http（tokio + hyper 1.x + 纯 Rust TLS）    │ │                                               │
+│  │ zenpie-host 插件加载器（Wasm + abi_stable 动态库）│ │                                               │
+│  │   └─ 运行：upstream.* / router.* / mcp.* /        │ │                                               │
+│  │            middleware.* / observer.*              │ │                                               │
+│  └───────────────────────────────────────────────────┘ │                                               │
+└────────────────────────────────────────────────────────┼───────────────────────────────────────────────┘
+                                                         │ HTTPS（反向代理终结 TLS）
+                                                         ▼
+                                    ┌─── zenpied（远端，同一份微内核二进制）───┐
+                                    │ /v1/* + /mcp  ·  /api/v1/*               │
+                                    │ 按需加载网关侧插件（默认仅开放 Wasm）    │
+                                    └──────────────────────────────────────────┘
+```
+
+### 2.1 网关微内核：`zenpied`
+
+- **协议转换与统一 IR**：内置仅保留多协议（OpenAI Chat/Responses、Anthropic Messages、Gemini）与内部强类型 IR 的无状态互转管道（未知 JSON 字段原样透传）及 MCP JSON-RPC 2.0 核心帧协议；**具体发往哪家上游（`upstream.*`）、按什么策略选路回退（`router.*`）、暴露哪些工具（`mcp.*`）、前后做什么过滤（`middleware.*`）全部由已激活插件驱动**。
+- **同构流式 HTTP（`zenpie-http`）**：服务端 `axum` 与客户端 `hyper` 1.x 共享同一套 `tokio` 运行时和 `http_body::Body` 流式通道，上游 SSE 响应到下游 Agent 之间零中间缓冲。
+- **管理面与安全控制通道**：`/api/v1/*` REST + `/api/v1/events` SSE（重连自带全局状态版本号校验防漏事件）；本机 CLI 子命令一律经平台安全 IPC 通道委托运行中的 `zenpied` 执行，保证数据目录单写者约束。
+
+### 2.2 桌面端微内核：ZenPie Desktop
+
+- **零插件硬编码界面**：插件中心、模型上游授权、路由策略参数表单、MCP 配置页、Agent 接入设置页全部根据对应插件导出的 `zenpie-decl` 数据动态渲染。
+- **本地 Agent 宿主（`zenpie-agent`）**：复用同一套 `zenpie-host` 插件加载器，专门加载 `agent.*` 与 `skill.*` 插件；自身持有能力库、备份快照库与 `zenpie-edit` 保格式写入器。
+
+### 2.3 `zenpied` 子命令
 
 | 子命令 | 作用 |
 | --- | --- |
-| `zenpied serve` | 启动（默认） |
-| `zenpied admin-header list\|add\|remove\|rotate` | 管理各组管理 header；`add` / `rotate` 的明文只输出这一次 |
-| `zenpied plugins list\|confirm <crate>@<version>` | 列出编进来的插件和确认状态；在服务器上直接确认 |
-| `zenpied stop` | 请 Daemon 优雅退出 |
-| `zenpied version [--json]` | 版本、`apiVersion`、`declVersion`、构建类型和插件清单 |
-| `zenpied safe-mode clear` | 清除连续崩溃记录，下次正常加载插件（§3.6） |
+| `zenpied serve` | 启动守护进程 |
+| `zenpied mcp [--profile <name>]` | 本机 stdio 到 `/mcp` Streamable HTTP 的轻量流式桥接，兼容仅支持 stdio 的客户端 |
+| `zenpied admin-header list\|add\|remove\|rotate` | 管理多设备组管理 header（明文仅创建/轮换时输出一次） |
+| `zenpied plugins list\|install <pkg-or-url>\|install --dev <dir>` | 列出插件；安装 `.zenpie-plugin` 包或挂载本地开发目录（新装第三方插件默认停在 `unconfirmed`） |
+| `zenpied plugins confirm <id>@<ver>\|enable <id>\|disable <id>\|reload <id>\|remove <id>` | 确认权限、启停、热重载、卸载插件 |
+| `zenpied plugins pack <dir> [--sign <key>]` | 插件作者工具：校验清单，纯 Rust 打包 `.zenpie-plugin`（`.tar.gz`）并可选生成 Ed25519 签名 |
+| `zenpied stop` / `zenpied safe-mode status\|clear` / `zenpied version [--json]` | 优雅排空退出、查询或解除崩溃安全模式、输出系统与 ABI 版本摘要 |
 
-除 `version` 的本地部分外，都经控制 socket 请运行中的 Daemon 执行，自己不读写数据文件（D26）。CLI 用 `clap`，不认识的参数直接报错退出。
+### 2.4 三平台系统集成规范（macOS · Windows · Linux 对等设计）
 
-## 3. 插件：Caddy 式构建（Rust）
+封装在 `zenpie-x` 与 `desktop::platform` 中，彻底屏蔽三大操作系统底层差异：
 
-### 3.1 种类与命名空间
-
-一个插件 crate 可以注册多个**模块**，每个模块的 id 是 `<种类>.<名字>`：
-
-| 种类 | 用途 | 开放时间 | 对桌面端的影响 |
+| 维度 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| `upstream` | 订阅上游：授权、刷新、列模型、发请求、额度 | 首批（`zenpie-plugin` v0.1） | 账号、授权流程、账号设置、额度、动作、面板 |
-| `middleware` | 请求和回复的处理：脱敏、改写、审计 | 预留 | 插件级设置、面板、状态 |
-| `router` | 路由策略 | 预留 | 路由组编辑器里多一种策略，策略参数用设置 schema |
-| `observer` | 只读的事件订阅：用量导出、告警 | 预留 | 插件级设置、状态 |
+| **图形渲染与高分屏** | Metal + CoreText（Retina 自适应） | DirectX + DirectWrite（`PerMonitorV2` DPI Manifest，RDP/虚拟机自动回退 WARP） | Vulkan + Wayland / X11 |
+| **后台驻留与自启动** | 用户级 `LaunchAgent`（`~/Library/LaunchAgents/*.plist`）；关主窗驻留菜单栏 Status Bar | 当前用户会话 `HKCU\...\Run` / 用户计划任务 + `CREATE_NO_WINDOW` 拉起单一 `zenpied.exe`（零黑框、免 UAC）；关主窗驻留托盘 | `systemd --user` 服务 + StatusNotifierItem 托盘 |
+| **标准目录划分** | `~/Library/Application Support/ZenPie`、`~/Library/Caches/ZenPie`、`~/Library/Logs/ZenPie` | `%LOCALAPPDATA%\ZenPie\{data,cache,logs}`（不用漫游目录；外部配置路径剥离 `\\?\` 前缀） | XDG：`~/.local/share/zenpie`、`~/.cache/zenpie`、`~/.local/state/zenpie` |
+| **本机 IPC 与单实例** | Unix Domain Socket（权限 `0600`，启动前探测清理失活陈旧 socket） | Named Pipe（`\\.\pipe\zenpie-<sid>-*`，`FILE_FLAG_FIRST_PIPE_INSTANCE` + 禁远程 + 当前用户 SID DACL；唤醒配 `AllowSetForegroundWindow`） | Unix Domain Socket（`$XDG_RUNTIME_DIR/zenpie-*.sock`，权限 `0600`） |
+| **主密钥与钥匙串** | Keychain（Security.framework，合并单条根主密钥 + 固定签名 Team ID，防止升级连环弹窗授权） | DPAPI（`CurrentUser` 封装主密钥文件）+ Credential Manager（单条 `< 256 B`） | Secret Service（libsecret / KWallet）或强制 `0600` 校验的 `master.key` |
+| **文件原子写与升级** | 同目录写新文件 `fsync` 后 `rename` 切换新 inode（**严禁原地覆写已映射的二进制或 `.dylib`，防止 Apple Silicon 内核代码签名缓存失效触发 `SIGKILL` / `SIGBUS`**） | 全程带 `FILE_SHARE_DELETE` 打开，刷盘关句柄后退避 `rename`；升级时将运行中 `.exe` 改名为 `.exe.old` 后移入新文件，失败回滚 | 同目录临时文件 `fsync` + 原子 `rename` + 目录 `fsync` |
+| **公证签名与动态加载** | 开启 **Hardened Runtime** 通过 Apple Notarization：声明 `com.apple.security.cs.allow-jit` 供 `wasmtime` JIT 使用；因 Library Validation 限制未签名第三方 `.dylib`，**macOS 社区插件默认走免签名阻碍的 Wasm 后端** | 用户态安装到 `%LOCALAPPDATA%\Programs\ZenPie`（装卸升级免 UAC），Authenticode 代码签名过 SmartScreen | AppImage / `.deb` / `.rpm` + Ed25519 更新包签名核验 |
+| **本地子进程与 PATH** | 启动时解析用户 Login Shell 环境补齐 `PATH`（解决从 Dock/Finder 启动找不到 `/opt/homebrew/bin`、`~/.cargo/bin`、`uv`/`npx` 的问题）；独立进程组统一回收 | 按 `PATHEXT` 解析 `.exe`/`.cmd`，带 `CREATE_NO_WINDOW` 并绑入 `KILL_ON_JOB_CLOSE` 的 Job Object 防僵尸进程树 | 独立进程组 / `PR_SET_PDEATHSIG` 随父进程优雅清理 |
+| **Skills 目录免提权映射** | 同卷免改写用 `symlink`，需方言转换用带 SHA-256 清单的受管副本 | 同卷免改写用免管理员权限的 **NTFS Junction**，需方言转换或跨卷用带哈希清单的受管副本 | 同卷免改写用 `symlink`，需方言转换用带哈希清单的受管副本 |
 
-- 名字的规则同 provider id；`upstream` 模块提供的模型写作 `<名字>/<模型>`（例如 `codex/gpt-5-codex`），名字不能和已有的 provider 同名。
-- 预留的种类在接口里先不出现，等第一个真实需求出现时再加进 `zenpie-plugin`，同时在 `zenpie-decl` 里加对应的插槽（§4.3）。命名空间在 v0 就定下来，以后加种类不需要改 id 规则。
-- **确认按 crate 进行**：确认一个 crate 就是确认它注册的所有模块。
+---
 
-### 3.2 插件接口：`zenpie-plugin`
+## 3. 插件 ABI 系统与运行时加载器（纯 Rust + Wasm）
 
-在主仓库的 `crates/zenpie-plugin`，独立发版（tag 形如 `zenpie-plugin-v0.1.0`），不依赖主仓库的其他 crate（`zenpie-decl` 除外，它同样独立发版）。
+### 3.1 为什么采用“Wasm 组件 + `abi_stable` 纯 Rust 动态库”双引擎
 
-**依赖白名单**（公开接口里只能出现这些 crate 的类型）：
+zenpie **完全不需要任何 C 代码或手写 C ABI**：
 
-| crate | 理由 |
-| --- | --- |
-| `http` 1.x | 请求、回复、header 的通用类型，大版本多年不变 |
-| `bytes` 1.x | 流式 body 的块 |
-| `futures-core` 0.3 | `Stream` trait |
-| `serde` 1.x、`serde_json` 1.x | 设置值、协议 body |
-| `tracing` 0.1 | 日志门面；宿主装的 layer 负责加 `plugin=<id>` 和凭证打码 |
-| `zenpie-decl` | 界面声明 |
+1. **WebAssembly 组件后端（`kind = "wasm"`，默认主力，参考 Zed）**：
+   - 编译为 `wasm32-wasip2` 标准组件，由宿主 `wasmtime` 执行。
+   - **一次编译，三端通用**：一份 `plugin.wasm`（通常几百 KB）无需重编即可在 macOS（ARM64/x64）、Windows（x64/ARM64）、Linux（glibc/musl）上直接运行，且天然绕开 macOS Gatekeeper 对未签名第三方 `.dylib` 的拦截。
+   - **硬件/语言级强沙箱**：独立线性内存上限、Epoch 超时打断防死循环、零隐式文件与网络访问。
+2. **纯 Rust 稳定 ABI 动态库后端（`kind = "rust-dylib"`，基于 `abi_stable` + `async_ffi`）**：
+   - 面向官方内置高性能插件、企业内网私有部署或本机开发者原生调试，编译为 Rust `cdylib`（`.dylib` / `.dll` / `.so`）。
+   - **100% 纯 Rust 稳定 ABI**：基于成熟的 **`abi_stable`** 框架——利用 `#[derive(StableAbi)]`、`#[sabi_trait]`、`RootModule` 和 `RString` / `RVec` / `RResult` / `RArc`，在**动态库加载瞬间自动递归校验所有结构体字段、枚举变体与虚表的方法签名内存布局**（哪怕宿主和插件用不同版本 `rustc` 编译，布局一致即可安全运行，不一致则优雅返回版本错误绝不崩溃）；`RVec` / `RString` 自带原模块析构虚表，彻底解决跨动态库内存释放问题；配合 **`async_ffi`**（`BorrowingFfiFuture`）零额外线程直接由宿主 `tokio` 轮询异步任务。
 
-插件自己的实现可以依赖别的 crate，包括 `tokio` 1.x（宿主使用同一个 tokio 1.x 运行时），但它们不能出现在公开接口里；插件也不能依赖主仓库的其他 crate（`zenpie-build` 检查，§3.4）。
+### 3.2 插件包目录结构与静态清单 `plugin.toml`
 
-**HTTP 由宿主提供**：插件不自己建 `reqwest::Client`。这样代理（环境变量、按 provider 指定）、额外 CA、超时、日志打码都在宿主统一处理，插件也不会把 reqwest 的大版本绑进接口。
+每个插件（无论官方预装还是第三方安装）都是一个遵循相同规范的独立目录或 `<id>-<version>.zenpie-plugin`（纯 Rust `.tar.gz`）包：
+
+```text
+<plugins-dir>/agent-claude-code/
+├── plugin.toml              # 静态清单：加载任何代码前，宿主只读此文件
+├── icon.svg                 # 可选静态图标（经 usvg 净化去脚本后渲染）
+├── plugin.sig               # Ed25519 分离签名（官方预装插件必带，社区插件可选）
+├── plugin.wasm              # kind = "wasm" 时的跨平台组件
+├── lib/                     # kind = "rust-dylib" 时按 target triple 存放纯 Rust 动态库
+│   ├── aarch64-apple-darwin/libplugin.dylib
+│   ├── x86_64-pc-windows-msvc/plugin.dll
+│   └── x86_64-unknown-linux-gnu/libplugin.so
+├── assets/                  # 纯声明或混合插件携带的静态资产（如 SKILL.md、规则模板）
+└── data/                    # 宿主挂载的专属可写目录（仅 capabilities.storage = true 时开放）
+```
+
+**`plugin.toml` 规范（参考 Zed `extension.toml`）**：
+
+```toml
+schema_version = 1
+id = "agent-claude-code"                  # 唯一包 id（kebab-case，与目录名一致）
+name = "Claude Code Adapter"
+version = "0.2.0"
+abi_version = "0.1"                       # 目标 zenpie-abi 版本
+decl_version = "0.1"                      # 最低 zenpie-decl 版本
+kind = "wasm"                             # "declarative" | "wasm" | "rust-dylib"
+description = "Auto-discover and sync models, MCP, skills, and CLAUDE.md for Claude Code"
+repository = "https://github.com/zenappdev/zenpie-plugins"
+
+# 静态声明此包导出的所有模块；实例化后若实际注册列表不符，宿主直接报错拒绝激活
+[[modules]]
+kind = "agent"                            # upstream | router | mcp | skill | agent | middleware | observer
+name = "claude-code"
+
+# 最小权限能力声明：未声明的能力在宿主侧一律拒绝，权限扩大时强制要求用户重确认
+[capabilities]
+http_allow_hosts = []                     # upstream / mcp 插件在此列出允许访问的 HTTPS 域名白名单
+storage = false                           # 是否允许读写自身 data/ 目录
+agent_paths = [                           # 仅 agent.* / skill.* 插件可用：限定只读探测与 SyncPlan 允许落盘的路径范围
+    "~/.claude.json",
+    "~/.claude/settings.json",
+    "~/.claude/CLAUDE.md",
+    "~/.claude/skills/**",
+    "$WORKSPACE/CLAUDE.md",
+    "$WORKSPACE/.mcp.json",
+    "$WORKSPACE/.claude/**",
+]
+probe_binaries = ["claude"]               # 仅允许宿主代查指定可执行文件的路径与版本号
+```
+
+### 3.3 统一 ABI 接口设计：`zenpie-abi` 与 `zenpie-plugin`
+
+```
+       插件源码（纯 Rust：实现 Upstream / Router / Mcp / Skill / Agent / Middleware / Observer）
+                                                │
+                                     crates/zenpie-plugin（SDK）
+                          ┌─────────────────────┴─────────────────────┐
+           target = wasm32-wasip2                            target = native cdylib
+         （wit-bindgen 生成组件导出）                   （abi_stable RootModule + async_ffi 导出）
+                          │                                           │
+                          ▼                                           ▼
+              WIT Component Canonical ABI                  Pure-Rust StableAbi Trait Layout
+             （wit/zenpie-plugin.wit）                    （zenpie_abi::sabi 布局校验接口）
+                          │                                           │
+                          ▼                                           ▼
+               wasmtime 组件宿主引擎                         abi_stable 动态库宿主引擎
+                          └─────────────────────┬─────────────────────┘
+                                     crates/zenpie-host（统一加载器与调度器）
+```
+
+**数据过边界与流式零拷贝机制**：
+
+- **控制面走规范 JSON 字节**：插件元信息、设置 Schema、额度、受限视图树 `View`、路由上下文、Agent `SyncPlan` 等结构以 UTF-8 JSON 字节（Wasm `list<u8>` / `abi_stable` `RVec<u8>`）传输，`declVersion` 新增字段永远不会破坏底层 ABI 布局。
+- **流式推理与 MCP 数据面走 `BodyHandle` 零拷贝直通**：宿主 `zenpie-http` 持有的 `hyper::body::Incoming` 网络流在宿主句柄表中映射为 `BodyHandle`（`u32`）。只做鉴权签名与请求头改写的 `upstream` / `middleware` 插件原样把 `BodyHandle` 交回宿主——宿主直接在底层 `hyper` 客户端流与 `axum` 响应流之间零拷贝管道直通，**流式 SSE 全程零字节拷入 Wasm 内存**；需要改写流内容的插件则通过 `body_new_pipe()` 按块异步读写。
+
+#### 3.3.1 Track A：WebAssembly 组件契约（`wit/zenpie-plugin.wit`）
+
+```wit
+package zenpie:plugin@0.1.0;
+
+interface types {
+    type json-bytes = list<u8>;
+    type body-handle = u32;
+    type body-writer-handle = u32;
+
+    enum error-code {
+        needs-reauth, quota-exhausted, refused, device-unavailable,
+        state-mismatch, auth-expired, invalid-input, unauthorized,
+        capability-denied, timeout, unsupported, internal,
+    }
+
+    record plugin-error {
+        code: error-code,
+        message: string,
+        retry-after-ms: option<u64>,
+    }
+
+    record http-header { name: string, value: list<u8> }
+
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<http-header>,
+        body: option<body-handle>,
+        timeout-ms: option<u32>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<http-header>,
+        body: body-handle,
+    }
+}
+
+/// 宿主注入给插件的受控基础能力
+interface host {
+    use types.{json-bytes, body-handle, body-writer-handle, http-request, http-response, plugin-error};
+
+    log: func(level: u8, target: string, message: string, fields: json-bytes);
+    settings: func(module-id: string, scope-id: option<string>) -> result<json-bytes, plugin-error>;
+    emit: func(module-id: string, event: json-bytes);
+    sleep-ms: func(ms: u64);
+
+    // 经宿主 zenpie-http 发送，强制校验 http_allow_hosts 白名单、代理设置与凭证打码
+    http-send: func(req: http-request) -> result<http-response, plugin-error>;
+
+    // 流式 Body 资源句柄操作
+    body-from-bytes: func(data: list<u8>) -> body-handle;
+    body-read-chunk: func(body: body-handle, max-bytes: u32) -> result<option<list<u8>>, plugin-error>;
+    body-new-pipe: func() -> tuple<body-handle, body-writer-handle>;
+    body-write-chunk: func(writer: body-writer-handle, chunk: list<u8>) -> result<_, plugin-error>;
+    body-finish: func(writer: body-writer-handle, err: option<plugin-error>);
+    body-drop: func(body: body-handle);
+
+    // 受 capabilities.storage 守门的专属键值/文件存储
+    storage-read: func(key: string) -> result<option<list<u8>>, plugin-error>;
+    storage-write: func(key: string, data: list<u8>) -> result<_, plugin-error>;
+    storage-delete: func(key: string) -> result<_, plugin-error>;
+}
+
+/// 仅本地 zenpie-agent 宿主向 agent.* / skill.* 开放的受限只读探测能力
+interface host-local-probe {
+    use types.{json-bytes, plugin-error};
+
+    path-exists: func(virtual-path: string) -> result<bool, plugin-error>;
+    read-text-file: func(virtual-path: string, max-bytes: u32) -> result<option<string>, plugin-error>;
+    list-dir: func(virtual-path: string) -> result<list<string>, plugin-error>;
+    probe-binary: func(binary-name: string) -> result<option<json-bytes>, plugin-error>;
+}
+
+interface upstream {
+    use types.{json-bytes, http-request, http-response, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    authorize: func(module: string, method: string) -> result<json-bytes, plugin-error>;
+    finish: func(module: string, auth-id: string, input: string) -> result<json-bytes, plugin-error>;
+    refresh: func(module: string, cred: json-bytes) -> result<json-bytes, plugin-error>;
+    models: func(module: string, cred: json-bytes) -> result<json-bytes, plugin-error>;
+    call: func(module: string, cred: json-bytes, req: http-request) -> result<http-response, plugin-error>;
+    quota: func(module: string, cred: json-bytes) -> result<json-bytes, plugin-error>;
+    view: func(module: string, query: json-bytes) -> result<json-bytes, plugin-error>;
+    action: func(module: string, call: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+interface router {
+    use types.{json-bytes, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    // 输入请求特征与候选健康状态快照，输出有序候选列表与回退策略
+    select-candidates: func(module: string, route-ctx: json-bytes) -> result<json-bytes, plugin-error>;
+    on-outcome: func(module: string, outcome: json-bytes);
+}
+
+interface mcp {
+    use types.{json-bytes, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    list-tools: func(module: string, ctx: json-bytes) -> result<json-bytes, plugin-error>;
+    call-tool: func(module: string, ctx: json-bytes, tool: string, args: json-bytes) -> result<json-bytes, plugin-error>;
+    list-resources: func(module: string, ctx: json-bytes) -> result<json-bytes, plugin-error>;
+    read-resource: func(module: string, ctx: json-bytes, uri: string) -> result<json-bytes, plugin-error>;
+}
+
+interface middleware {
+    use types.{json-bytes, http-request, http-response, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    on-request: func(module: string, ctx: json-bytes, req: http-request) -> result<http-request, plugin-error>;
+    on-response: func(module: string, ctx: json-bytes, resp: http-response) -> result<http-response, plugin-error>;
+}
+
+interface observer {
+    use types.{json-bytes, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    on-events: func(module: string, batch: json-bytes) -> result<_, plugin-error>;
+}
+
+interface skill {
+    use types.{json-bytes, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    list-skills: func(module: string) -> result<json-bytes, plugin-error>;
+    load-skill: func(module: string, skill-id: string) -> result<json-bytes, plugin-error>;
+}
+
+interface agent {
+    use types.{json-bytes, plugin-error};
+    info: func(module: string) -> result<json-bytes, plugin-error>;
+    detect: func(module: string) -> result<json-bytes, plugin-error>;
+    plan-sync: func(module: string, input: json-bytes) -> result<json-bytes, plugin-error>;
+    plan-unsync: func(module: string, input: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+world gateway-plugin {
+    import host;
+    export upstream;
+    export router;
+    export mcp;
+    export middleware;
+    export observer;
+}
+
+world local-plugin {
+    import host;
+    import host-local-probe;
+    export skill;
+    export agent;
+}
+```
+
+#### 3.3.2 Track B：纯 Rust 稳定 ABI 动态库契约（`zenpie-abi::sabi`）
+
+使用纯 Rust 的 `abi_stable` + `async_ffi`，**零手写 C 头文件或裸指针算术**：
+
+- **自动递归布局校验**：加载动态库时调用 `ZenpieRootModule_Ref::load_from_file(path)`，`abi_stable` 自动比对宿主与插件两侧整棵类型树（`StableAbi` 类型指纹、对齐、大小、枚举判别式和 trait 虚表），任何不兼容在加载期直接返回 `LibraryError`，杜绝内存错位崩溃。
+- **向后兼容扩展（Prefix Types）**：`ZenpieRootModule` 标 `#[sabi(kind(Prefix(prefix_ref = ZenpieRootModule_Ref)))]`，次版本在末尾追加新能力字段时旧版插件无需重编直接兼容。
+- **跨库内存与 Panic 安全**：统一使用 `RStr`、`RString`、`RVec<u8>`、`RResult<T, RPluginError>`、`ROption<T>`；所有导出函数标 `#[sabi_extern_fn]`，自动在插件边界内捕获 Rust panic 并转换为错误，绝不跨动态库边界栈展开；宿主能力通过 `SabiHost_TO<'static, RArc<()>>` trait 对象反向注入插件，无需反向链接宿主可执行文件符号。
 
 ```rust
-// crate zenpie-plugin（示意）
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-pub type Body = Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>;
+// crate zenpie-abi::sabi（100% 纯 Rust 稳定 ABI 定义示意）
+use abi_stable::{
+    library::RootModule,
+    sabi_trait,
+    sabi_types::VersionStrings,
+    std_types::{RArc, RBox, ROption, RResult, RSlice, RStr, RString, RVec},
+    StableAbi,
+};
+use async_ffi::BorrowingFfiFuture;
 
-/// 宿主给插件的能力
-pub trait Host: Send + Sync {
-    fn data_dir(&self) -> &Path;                         // <data-dir>/plugins/<crate>/，已创建
-    fn http(&self) -> Arc<dyn HttpClient>;               // 遵循代理设置；没有总超时，由调用方控制
-    fn settings(&self, scope: Scope<'_>) -> Settings;    // 插件级或账号级设置，已补默认值、已解密
-    fn emit(&self, event: decl::Event);                  // 进度、状态变化、界面失效（§4.6）
-    fn sleep(&self, d: Duration) -> BoxFuture<'static, ()>;
+#[repr(C)]
+#[derive(StableAbi)]
+pub struct RPluginError {
+    pub code: u16,
+    pub message: RString,
+    pub retry_after_ms: ROption<u64>,
 }
 
-pub trait HttpClient: Send + Sync {
-    fn send(&self, req: http::Request<Body>)
-        -> BoxFuture<'_, Result<http::Response<Body>, Error>>;
+/// 宿主通过 abi_stable 安全注入给动态库插件的能力对象
+#[sabi_trait]
+pub trait SabiHost: Send + Sync + 'static {
+    fn log(&self, level: u8, target: RStr<'_>, message: RStr<'_>, fields_json: RSlice<'_, u8>);
+    fn settings(&self, module: RStr<'_>, scope: ROption<RStr<'_>>) -> RResult<RVec<u8>, RPluginError>;
+    fn emit(&self, module: RStr<'_>, event_json: RSlice<'_, u8>);
+    fn sleep_ms(&self, ms: u64) -> BorrowingFfiFuture<'_, ()>;
+    fn http_send(&self, req: RHttpRequest) -> BorrowingFfiFuture<'_, RResult<RHttpResponse, RPluginError>>;
+    // 以及 body_* / storage_* / local_probe_* 等同构方法
 }
 
-/// 注册：宿主在 crate 作用域里调用插件的注册函数
-pub struct Registrar { /* 宿主私有 */ }
-impl Registrar {
-    pub fn upstream<F>(&mut self, name: &str, factory: F)
-    where F: Fn(Arc<dyn Host>) -> Result<Box<dyn Upstream>, Error> + Send + Sync + 'static;
+/// 插件导出的模块实例（Upstream / Router / Mcp / Skill / Agent 等均通过 #[sabi_trait] 定义）
+#[sabi_trait]
+pub trait SabiPluginInstance: Send + Sync + 'static {
+    fn registered_modules(&self) -> RVec<RModuleDescriptor>;
+    fn call_upstream<'a>(
+        &'a self,
+        module: RStr<'a>,
+        cred_json: RSlice<'a, u8>,
+        req: RHttpRequest,
+    ) -> BorrowingFfiFuture<'a, RResult<RHttpResponse, RPluginError>>;
+    fn select_route<'a>(
+        &'a self,
+        module: RStr<'a>,
+        ctx_json: RSlice<'a, u8>,
+    ) -> BorrowingFfiFuture<'a, RResult<RVec<u8>, RPluginError>>;
+    fn call_mcp_tool<'a>(
+        &'a self,
+        module: RStr<'a>,
+        ctx_json: RSlice<'a, u8>,
+        tool: RStr<'a>,
+        args_json: RSlice<'a, u8>,
+    ) -> BorrowingFfiFuture<'a, RResult<RVec<u8>, RPluginError>>;
+    fn plan_agent_sync<'a>(
+        &'a self,
+        module: RStr<'a>,
+        input_json: RSlice<'a, u8>,
+    ) -> BorrowingFfiFuture<'a, RResult<RVec<u8>, RPluginError>>;
+    // 其余 info / authorize / finish / refresh / view / action / skill / middleware / observer 方法同构
 }
 
-pub trait Upstream: Send + Sync {
-    fn info(&self) -> decl::UpstreamInfo;  // 名称、协议、授权方式、设置 schema、能力、动作、面板（§4.4）
-    fn authorize<'a>(&'a self, method: &'a str) -> BoxFuture<'a, Result<AuthStart, Error>>;
-    /// paste：input 是用户粘贴的原文；device：input 为空，插件轮询厂商直到完成或过期
-    fn finish<'a>(&'a self, auth_id: &'a str, input: &'a str) -> BoxFuture<'a, Result<Credential, Error>>;
-    fn refresh<'a>(&'a self, c: &'a Credential) -> BoxFuture<'a, Result<Credential, Error>>;
-    fn models<'a>(&'a self, c: &'a Credential) -> BoxFuture<'a, Result<Vec<Model>, Error>>;
-    fn call<'a>(&'a self, c: &'a Credential, req: Request) -> BoxFuture<'a, Result<http::Response<Body>, Error>>;
+#[repr(C)]
+#[derive(StableAbi)]
+#[sabi(kind(Prefix(prefix_ref = ZenpieRootModule_Ref)))]
+#[sabi(missing_field(panic))]
+pub struct ZenpieRootModule {
+    #[sabi(last_prefix_field)]
+    pub instantiate: extern "C" fn(
+        host: SabiHost_TO<'static, RArc<()>>,
+    ) -> RResult<SabiPluginInstance_TO<'static, RBox<()>>, RPluginError>,
+}
 
-    // 可选能力：默认 Unsupported；info().capabilities 必须和实际实现一致，宿主加载时核对
-    fn quota<'a>(&'a self, _c: &'a Credential) -> BoxFuture<'a, Result<decl::Quota, Error>> { unsupported() }
-    fn view<'a>(&'a self, _q: ViewQuery<'a>) -> BoxFuture<'a, Result<decl::View, Error>> { unsupported() }
-    fn action<'a>(&'a self, _a: ActionCall<'a>) -> BoxFuture<'a, Result<decl::ActionResult, Error>> { unsupported() }
+impl RootModule for ZenpieRootModule_Ref {
+    abi_stable::declare_root_module_statics! { ZenpieRootModule_Ref }
+    const BASE_NAME: &'static str = "zenpie_plugin";
+    const NAME: &'static str = "zenpie_plugin";
+    const VERSION_STRINGS: VersionStrings = abi_stable::package_version_strings!();
 }
 ```
 
-- **为什么用 `BoxFuture` 而不是 `async fn`**：宿主要把插件当 trait 对象（`Box<dyn Upstream>`）保存，原生的 `async fn` in trait 不能做成 trait 对象。插件作者可以用 `async-trait` 之类的宏少写样板，接口本身不依赖它。
-- **`Credential`**、**`AuthStart`**、**统一错误**（`needs_reauth`、带 `retry_after` 的 `quota_exhausted`、`refused`、`device_unavailable`、`state_mismatch`、`auth_expired`、`invalid_input`、`unauthorized`）、`parse_callback`、PKCE 辅助：字段和语义同 birdie `pkg/plugin` v0.1。错误码定义在 `zenpie-decl`，桌面端据此显示。
-- **插件 crate 的写法**：
+#### 3.3.3 插件作者统一 SDK：`zenpie-plugin`
 
-  ```rust
-  // zenpie-plugin-x 的 lib.rs（示意）
-  zenpie_plugin::export! {
-      fn register(r: &mut Registrar) {
-          r.upstream("codex", |host| Ok(Box::new(Codex::new(host)?)));
-      }
-  }
-  ```
-
-  `export!` 只生成一个固定名字的公开函数 `__zenpie_register`，以及插件编译时的 `zenpie-plugin` 版本常量 `__ZENPIE_PLUGIN_API`（宿主核对）。没有链接期魔法。
-
-**版本策略**：v0 阶段不承诺兼容，插件要求的 `zenpie-plugin` 次版本必须和 `zenpied` 用的一致；用真实插件跑通（含一个需要会话复用的上游）之后发 v1，此后按语义化版本，同一主版本只加不改。Cargo 允许同一个 crate 的两个不兼容版本同时出现在依赖图里，那样会在编译时报难懂的“类型不匹配”；所以 `zenpie-build` 在编译前先检查并给出明确的提示（§3.4）。
-
-### 3.3 构建清单与 id 绑定（D11）
-
-Rust 没有 Go 的 `debug.ReadBuildInfo`，所以由 `zenpie-build` 生成构建清单，编进二进制：
+无论是写 `upstream`、`router`、`mcp` 还是写某个社区 `agent` 插件，作者只需依赖 `zenpie-plugin`，完全感知不到底层是 WIT 还是 `abi_stable`：
 
 ```rust
-// zenpie-build 生成的 main.rs（勿手改）
-fn main() -> std::process::ExitCode {
-    zenpied::main(zenpied::Build {
-        kind: zenpied::BuildKind::Custom,
-        // 所有插件 crate 的名字、版本、来源、校验和，取自 Cargo.lock
-        manifest: include_str!("zenpie-build.manifest.json"),
-        plugins: &[
-            zenpied::PluginCrate {
-                name: "zenpie-plugin-codex",
-                register: zenpie_plugin_codex::__zenpie_register,
-                plugin_api: zenpie_plugin_codex::__ZENPIE_PLUGIN_API,
-            },
-        ],
-    })
+// 示例：独立插件 zenpie-plugin-agent-codex 的 src/lib.rs
+use zenpie_plugin::prelude::*;
+
+pub struct CodexAgent {
+    host: LocalHostHandle,
+}
+
+impl AgentPlugin for CodexAgent {
+    fn info(&self) -> decl::AgentAdapterInfo {
+        decl::AgentAdapterInfo::new("codex", "OpenAI Codex CLI")
+            .supports([Dimension::Model, Dimension::Mcp, Dimension::Skills, Dimension::Instructions])
+    }
+
+    fn detect<'a>(&'a self) -> BoxFuture<'a, Result<AgentDetection, Error>> {
+        Box::pin(async move {
+            let bin = self.host.probe_binary("codex").await?;
+            let has_cfg = self.host.path_exists("~/.codex/config.toml").await?;
+            Ok(AgentDetection { installed: bin.is_some() || has_cfg, binary: bin })
+        })
+    }
+
+    fn plan_sync<'a>(&'a self, input: &'a AgentSyncInput) -> BoxFuture<'a, Result<SyncPlan, Error>> {
+        Box::pin(async move {
+            let mut plan = SyncPlan::new();
+            // 1. 模型网关写入 ~/.codex/config.toml（由宿主 zenpie-edit 保注释、保格式执行）
+            if let Some(model_cfg) = &input.model {
+                plan.edit_toml("~/.codex/config.toml", |t| {
+                    t.set("model_provider", "zenpie");
+                    t.set("model_providers.zenpie.base_url", &model_cfg.base_url);
+                    t.set("model_providers.zenpie.env_key", "ZENPIE_API_KEY");
+                });
+            }
+            // 2. MCP、Skills 目录与 ~/.codex/AGENTS.md 受管区块同步同理加入 plan
+            Ok(plan)
+        })
+    }
+}
+
+zenpie_plugin::export_plugin! {
+    fn register(r: &mut Registrar) {
+        r.agent("codex", |host| Ok(Box::new(CodexAgent { host })));
+    }
 }
 ```
 
-- 宿主为每个 `PluginCrate` 建一个 `Registrar`，作用域就是这个 crate；它注册的所有模块 id 都记在这个 crate 名下。插件没法替别的 crate 注册，也没法冒充别的 crate。
-- 启动时拒绝：同一个 id 被两个 crate 注册；同一个 crate 重复注册同一个 id；id 不合法；`plugin_api` 和宿主的 `zenpie-plugin` 次版本不一致（v0）。拒绝时列出相关的 crate。
-- **来源**：crates.io（名字 + 版本 + 校验和）、git（URL + commit）、本地路径。本地路径的插件内容不固定，清单里标为 `path`，插件页和启动日志都显示“本地路径构建，内容未固定”。
-- `GET /api/v1/info` 的 `build` 和 `plugins` 来自这份清单，不是插件自己报的。另外用 `cargo auditable` 把完整的依赖列表嵌进二进制，第三方工具也能核对。
-
-### 3.4 构建工具 `zenpie-build`
-
-```sh
-zenpie-build --zenpie 0.4.0 \
-  --with zenpie-plugin-codex@0.3.1 \
-  --with zenpie-plugin-x=git+https://github.com/<org>/zenpie-plugin-x?rev=<commit> \
-  --with zenpie-plugin-y=../zenpie-plugin-y \
-  --out ./zenpied
-# 或者用一份可提交、可复现的清单：
-zenpie-build --config plugins.toml --out ./zenpied
-```
-
-做的事：
-
-1. 在 `<out>.build/` 生成一个 Cargo 工程：`Cargo.toml`（`zenpied = "=<版本>"` 精确版本、各插件依赖、`[profile.release]` 里 `panic = "unwind"`）、`main.rs`、Windows 上另有 `zenpiedw` 的 bin。
-2. 生成 `Cargo.lock`，再跑 `cargo metadata` 做构建前检查（见下表）。
-3. 列出插件（解析后的 crate、版本、来源）和风险说明，要求确认：终端里输入 `yes`；非交互时必须带 `--accept-community-plugins=yes`，否则失败，什么都不构建。
-4. `cargo build --release --locked`，然后把 `Cargo.toml`、`Cargo.lock`、`main.rs`、构建清单留在 `<out>.build/`，用于复现。
-5. 没有 `--with` 时直接编主仓库的 `zenpied`，产物和官方纯净版相同（`build: official`）。
-
-**构建前检查**（全部基于 `cargo metadata` 的解析结果）：
-
-| 检查 | 做法 |
-| --- | --- |
-| 插件不依赖主仓库 | 插件的依赖子图里出现 `zenpied`、`zenpie-core`、`zenpie-api` 等主仓库 crate 就失败，列出谁依赖了什么；只允许 `zenpie-plugin` 和 `zenpie-decl` |
-| `zenpie-plugin` 只有一个版本 | 图里出现两个不兼容的版本时失败，说明是哪个插件要求了哪个版本，而不是让 rustc 报类型不匹配 |
-| 用的就是要的 zenpied | 解析出的 `zenpied` 版本必须等于 `--zenpie` |
-| v0 次版本一致 | 插件要求的 `zenpie-plugin` 的 `0.Y` 必须和 `zenpied` 的一致 |
-| 交叉编译可行（提示） | 目标是另一个平台、而插件的依赖里有 `links` 字段或用 `cc` / `cmake` 的构建脚本时，提示“可能需要目标平台的 C 工具链”并列出这些 crate；目标是 macOS 且依赖链接了系统 framework 时，提示改用方式 C 或 D |
-| `panic = "unwind"` | 生成的工程固定这样写；用户手写工程时，由 Daemon 启动检查兜底（D14） |
-
-**编译时间**：带插件的构建用 `lto = "thin"`、适中的 `codegen-units`，不追求极限体积；构建向导和 Docker 都使用持久的 `target` 目录和 cargo 注册表缓存，第二次构建只编改动的 crate。
-
-### 3.5 构建方式与发布（D27、D28）
-
-| 方式 | 需要 | 产出 | 说明 |
-| --- | --- | --- | --- |
-| A. Docker → 镜像 | Docker（BuildKit） | 自定义 `zenpied` 镜像 | 远端部署；镜像架构跟随 `--platform` |
-| B. Docker → 二进制 | Docker（BuildKit） | 任意平台的 `zenpied` | 构建镜像里有固定版本的 Rust、`zenpie-build`、zig 和 `cargo-zigbuild`。Linux（glibc / musl）、Windows（`*-windows-gnu`）可以直接交叉编译；macOS 目标只有在依赖不链接系统 framework 时才行（D29），M0 验证 |
-| C. 本机 Rust | 与主仓库相同的工具链 | 本机平台的 `zenpied` | 直接运行 `zenpie-build` |
-| D. GitHub Actions 模板 | GitHub 账号 | 三个平台的二进制（可选镜像） | 主仓库提供模板仓库：改 `plugins.toml`、推送，原生 runner 分别构建；本机不需要装任何东西，也不受 macOS 交叉编译的限制 |
-
-官方产物一律是纯净版，不经过 `zenpie-build`。安全提示在四种方式里同样生效：非交互构建必须显式带 `ACCEPT_COMMUNITY_PLUGINS=yes` / `--accept-community-plugins=yes`。
-
-`Dockerfile` 的结构同 birdie §2.4（`build` → `bin`（scratch）→ 运行镜像），差别是构建阶段装的是 Rust、zig、`cargo-zigbuild`，并用 BuildKit 的 cache mount 缓存 `~/.cargo/registry` 和 `target`。
-
-### 3.6 运行时：确认、启用、隔离
-
-**确认和启用**【沿用 birdie §2.5】：
-
-- 新出现的 crate（第一次编进来，或者同一个模块 id 换成了别的 crate）状态为 `unconfirmed`：不调用工厂函数，读不到 `info()`，请求返回 `plugin_unconfirmed`。`GET /api/v1/plugins` 对它只返回构建清单里的内容。
-- 三种确认方式：桌面端（`PUT /api/v1/plugins/{crate}`，请求带上要确认的 crate、版本和来源，和正在运行的不一致返回 `409`）、`zenpied plugins confirm`、环境变量 `ZENPIE_TRUSTED_PLUGINS="crate@version ..."`（`*` 表示任意版本）。
-- 同一 crate 换版本：照常服务，记下 `previousVersion`，启动日志和插件页显示版本变化。
-- 确认和启用是两个状态；关掉的插件账号保留、模型不列出、请求 404。
-
-**插件状态**（按顺序判断）：`conflict` → `unconfirmed` → `error` → `disabled` → `ready`。另有 `missing`：数据目录里有某个插件的账号或设置，但当前二进制里没有这个插件（例如重建时漏了）；账号保留、不可用，桌面端提示“重建时加入 <crate> 即可恢复”（§4.8）。
-
-**panic 隔离**：
-
-- 调用插件的每个入口都包一层：同步调用用 `std::panic::catch_unwind`，future 用 `AssertUnwindSafe(fut).catch_unwind()`，插件返回的回复体包一层 `Stream`，在 `poll_next` 里捕获 panic。覆盖工厂函数、`info`、`authorize`、`finish`、`refresh`、`models`、`call`、`quota`、`view`、`action`，以及回复体的读取和 drop。
-- panic 时记日志（带回溯）、把账号标为 `error`（仍是候选，下次成功自动恢复）、返回 `plugin_error`；其他请求不受影响。
-- 启动时用 `cfg!(panic = "unwind")` 检查；为 `abort` 时不加载任何插件，插件状态都是 `error`，原因写明。
-
-**取消语义（Rust 特有）**：future 被 drop 就等于取消。所以：
-
-- `refresh` 由宿主 `spawn` 成独立任务（最多 30 秒），同一账号同一时间只有一个，其他请求等它的结果；触发它的请求被取消时只是不再等，刷新照样完成，并且先写盘再使用。
-- paste 的 `finish` 同样 `spawn`（最多 1 分钟）；device 的 `finish` 在后台任务里跑，直到完成、过期或被用户取消。
-- 插件内部也要遵守：拿到新 refresh token 之后不能再有会被取消的等待点。这条写进 `zenpie-plugin` 的文档和 `zenpie-plugin-test`。
-
-**阻塞与超时**：插件在异步代码里做阻塞 IO 会占住运行时的工作线程。宿主对每类调用设上限（`models`、`quota`、`view`、`action` 各自的超时），并在 `zenpie-plugin-test` 里检测明显的阻塞；是否把插件的 future 放到独立的 tokio 运行时（独立线程池）运行，M1 评估（§11）。
-
-**连续崩溃保护（D15）**：Daemon 启动时写一个启动标记，正常运行 60 秒后清掉。连续 3 次启动后 60 秒内退出（标记没清掉）时，下一次以**安全模式**启动：不加载任何插件，其余功能照常；`GET /api/v1/info` 带 `safeMode: {reason, crashes}`，桌面端顶部显示横幅和“重新加载插件”按钮（等同 `zenpied safe-mode clear` 后重启）。服务管理器的自动重启（launchd、systemd、任务计划）保证进程能回来。
-
-## 4. 插件对桌面端的影响：声明式界面
-
-### 4.1 问题
-
-插件只运行在 Daemon 里，但它不可避免地影响桌面端：
-
-- **直接影响**：授权流程、账号设置、额度、后台任务进度、错误提示，以及插件自己想展示的信息和操作。
-- **间接影响**：插件的模型出现在模型列表、路由组、Agent 的模型选择里；插件账号出现在用量记录里；插件被关掉、移除或换版本后，这些地方都要有合理的显示。
-- **多实例**：桌面端同时连着多个实例，每个实例编进来的插件和版本都可能不同，同一个插件在两个实例上可能是两个版本。
-- **来源不可信**：远端实例可能是别人构建的，它返回的声明不能当作可信的输入。
-- **桌面端不能加载代码**：它是签名、公证、打包的 gpui 原生程序，插件没法往里加界面代码；如果某个插件需要改桌面端，用户就得连桌面端一起构建，这条路不可接受。
-
-### 4.2 原则
-
-| # | 原则 |
-| --- | --- |
-| P1 | **桌面端不认识任何具体插件**。没有插件 id 的硬编码，没有厂商相关的逻辑；`desktop` crate 不依赖 `zenpie-plugin` |
-| P2 | **一切经 Daemon**。桌面端从不直接和插件或厂商通信；唯一的例外是在系统浏览器里打开 `https://` 授权地址 |
-| P3 | **插件只描述，不执行**。只有数据：没有脚本、HTML、远程资源、自定义组件、自定义颜色 |
-| P4 | **两道校验**（D19）。Daemon 校验插件给的声明；桌面端对 Daemon 给的声明再校验一遍 |
-| P5 | **按实例隔离**。声明缓存的键是（实例，crate，版本，声明哈希）；切换实例就切换整套插件界面 |
-| P6 | **逐节点降级**（D20）。看不懂的部分只影响它自己，不让整页失败 |
-| P7 | **有边界、可辨认**（D21）。插件内容只出现在固定插槽里、带来源标识的框内；系统级的确认和输入从不由声明生成 |
-| P8 | **插件拿不到桌面端的东西**。插件看不到桌面端本机的文件、钥匙串、Agent 配置；桌面端交给 Daemon 的只有用户在插件表单里填的值和粘贴的授权内容 |
-
-### 4.3 插槽
-
-插件的界面只能出现在下面这些位置。每个插槽有固定的布局和可用的声明类型，插件不能新开页面或改导航。
-
-| 插槽 | 位置 | 插件能提供 | 系统固定提供（插件不能改） |
-| --- | --- | --- | --- |
-| 插件卡片 | 插件页列表 | 名称、描述、图标、主页 | “社区插件”标记、crate、版本、来源、校验和、状态、确认和启用开关、风险说明 |
-| 插件详情 · 设置 | 插件页 | 插件级设置的 schema（`middleware` 等种类用） | 保存按钮、并发修改的冲突处理 |
-| 插件详情 · 面板 | 插件页的一个标签页 | 一个受限视图（§4.4）和其中的动作 | 外框、标题栏的来源标识、刷新按钮 |
-| 授权流程 | “添加账号”对话框 | 授权方式列表、每种的说明文字 | paste / device 的通用流程、域名显示、“浏览器显示无法访问是正常的”等说明、风险提示 |
-| 账号列表 | 账号页 | 显示名、状态、状态说明 | 来源插件标识、重新授权、删除 |
-| 账号详情 | 账号页 | 账号设置 schema、额度、一个受限视图、动作 | 外框；凭证从不显示 |
-| 模型 | 模型列表、路由组、Agent 选模型 | 模型的显示名、上下文长度等元数据 | `kind=plugin` 标识、不计价说明 |
-| 用量 | 用量页 | — | 插件账号列（显示名） |
-| 进度与通知 | 全局 | 进度事件（标题、百分比、说明）、动作结果的提示文字 | 位置、样式、频率上限 |
-| 错误 | 各处 | 统一错误码 + 原文 | 对应的按钮（重新授权、查看额度、去设置） |
-| 路由策略（预留） | 路由组编辑器 | `router` 模块的名称和参数 schema | 编辑器本身 |
-
-### 4.4 声明模型：`zenpie-decl`
-
-`zenpie-decl` 是独立发版的纯数据 crate，只依赖 `serde`。`zenpie-plugin`（插件写）、`zenpie-api`（Daemon 传）、`desktop`（桌面端读）都用它，三方用的是同一份类型定义。
-
-**组成**：
-
-| 类型 | 内容 |
-| --- | --- |
-| `UpstreamInfo` | 名称、描述、主页、图标、协议（chat / responses / anthropic / gemini）、授权方式、设置 schema（区分插件级和账号级）、能力（quota / view / action）、面板列表、动作列表、用到的最低 `declVersion` |
-| `AuthMethod` | id、种类（`paste` / `device`）、标签、说明 |
-| `Setting` | key、标签、说明、类型（string / number / bool / enum / secret / string_list）、默认值、校验（必填、范围、长度、枚举值）、作用域（plugin / account） |
-| `Quota` | 套餐名、若干窗口（名称、已用比例或数量、上限、单位、重置时间） |
-| `Event` | `Progress`、`StatusChanged`、`Invalidate { slot }` |
-| `View` | 受限视图：节点树（见下） |
-| `Action` | id、标签、样式、可选的输入表单（`Setting` 列表）、可选的二次确认文案、是否危险 |
-| `ActionResult` | 提示文字、要刷新的插槽、可选的新视图、可选的要打开的 `https://` 地址、错误 |
-| `Text` | 本地化文本：`default`（英文）+ 各语言的译文 |
-| `ErrorCode` | 统一错误码 |
-
-**受限视图**：固定的节点集合，桌面端用 gpui-kit 组件一一对应地渲染。
-
-```rust
-// crate zenpie-decl（示意）
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Node {
-    Section  { title: Text, children: Vec<Node> },
-    Text     { text: Text, tone: Tone },               // 纯文本；Tone 只有 normal / muted / info / success / warning / danger
-    KeyValue { items: Vec<KeyValue> },
-    Table    { columns: Vec<Column>, rows: Vec<Vec<Cell>> },
-    Meter    { label: Text, percent: f32, hint: Option<Text> },
-    Chart    { kind: ChartKind, series: Vec<Series> }, // 折线 / 柱状，数据点有上限
-    Badge    { text: Text, tone: Tone },
-    Button   { action: ActionId },                     // 只能指向 UpstreamInfo 里声明过的动作
-    Form     { fields: Vec<Setting>, submit: ActionId },
-    Link     { label: Text, url: HttpsUrl },
-    #[serde(other)]
-    Unknown,                                           // 新版本的节点：旧桌面端显示“需要更新桌面端”
-}
-```
-
-**限制**（Daemon 和桌面端各检查一次；超出时 Daemon 把插件或这次视图标为错误，桌面端拒绝渲染那一部分）：
-
-| 项 | 上限 |
-| --- | --- |
-| 图标 | SVG，32 KB |
-| 单段文本 | 2,000 字符；标签 80 字符 |
-| 视图 | 节点 300 个、深度 6 层、表格 500 行、图表每个序列 1,000 个点；更多数据用分页动作 |
-| 动作 | 每个模块 32 个；一次动作输入 64 KB |
-| 事件 | 每个账号每秒 4 次，多余的由 Daemon 合并 |
-| 视图和动作的调用 | 各自的超时（默认 10 秒 / 30 秒），超时显示“插件没有响应” |
-
-### 4.5 动作回路
+### 3.4 加载器（Loader）与 7 阶段生命周期（`zenpie-host::loader`）
 
 ```
-用户点插件面板里的按钮（或提交表单）
-  → 桌面端：动作带二次确认文案时，先显示标准确认框（标题栏带插件名和“社区插件”标识）
-  → POST /api/v1/plugins/{crate}/modules/{id}/actions/{action} {account?, input}
-  → Daemon：动作是否声明过；input 按动作的表单 schema 校验（类型、必填、范围），不合格直接 400
-  → Daemon：带超时调用插件的 action()，panic 隔离
-  → Daemon：校验 ActionResult（文本长度、视图限制、URL 只能是带主机名的 https）
-  → 桌面端：显示提示文字；刷新列出的插槽；有新视图就替换面板；
-           有 URL 时显示域名，用户确认后交给系统浏览器打开
+[1. 静态扫描] ──▶ [2. 签名与权限守门] ──▶ [3. 产物准备与缓存] ──▶ [4. 布局核验与作用域实例化]
+  只解析 plugin.toml   官方签名包直接放行       Wasm: 自管 .cwasm 缓存    Wasm: StorePool + 内存/时间片限制
+  计算联合 SHA-256     社区包核对确认与能力集   Dylib: 复制新 inode 副本  Dylib: abi_stable 自动校验类型布局
+  零代码执行！         权限扩大自动退回待确认                             核对实际导出模块 == plugin.toml
+                                                                                  │
+     ┌────────────────────────────────────────────────────────────────────────────┘
+     ▼
+[5. 运行期隔离执行] ──▶ [6. 热更新与排空退役] ──────────────────▶ [7. 单插件隔离探针与安全模式]
+  强制拦截越权域名/路径   Wasm: 原子切流，排空后 100% 释放内存      加载前写探针：初始化崩则下次精准隔离该插件
+  BodyHandle 零拷贝流     Dylib: 切流排空后析构实例，保留库至退出   连续 3 次 60s 内异常退出进全局安全模式
 ```
 
-- 动作只能回到**同一个插件**，不能调用 Daemon 的其他管理 API，也不能指挥桌面端做别的事。
-- 动作的 `input` 只包含用户在这个表单里填的值，桌面端不附带任何其他数据。
-- 密文字段（`secret`）提交后不回显；`ActionResult` 里出现疑似凭证的字符串（`Bearer …`、JWT、`sk-` 前缀等）时 Daemon 打码。
-- 动作和视图请求都记进 Daemon 日志（动作 id、账号、结果码、耗时），不记 input 的值。
+1. **零 C 依赖预编译与独立缓存副本（阶段 3）**：
+   - **Wasm 预编译**：关闭 `wasmtime` 内置会引入 `zstd-sys` C 编译的 `cache` 特性，由 `zenpie-host` 直接调用 `Engine::precompile_component` 将 `.wasm` 预编译为 `<cache-dir>/wasm/<sha256>.cwasm`，二次启动加载耗时 `< 5 ms`。
+   - **动态库独立缓存副本**：加载 `rust-dylib` 前，先校验哈希并复制到 `<cache-dir>/dylib/<id>-<sha256>-<gen>.{dylib,dll,so}` 全新文件节点再加载——**一举解决 macOS Apple Silicon 原地覆盖运行中 `.dylib` 触发内核代码签名强杀（`SIGKILL`/`SIGBUS`）以及 Windows `.dll` 文件被内核锁死无法升级卸载的两大跨平台难题**。
+2. **并发实例池与防死循环（阶段 4–5）**：
+   - Wasm 插件采用轻量 `StorePool`（基于预编译 `InstancePre`，按请求借用独立 `Store`，默认内存上限 64 MB，挂接 Epoch 超时中断）：某次请求 panic 或死循环触发 `Trap` 时只销毁该 `Store`，绝不拖垮同插件其他并发流。
+   - 不能随前端请求断开而半途中断的操作（OAuth `refresh` single-flight、`finish` 换取凭证、Agent 配置原子回滚）一律由宿主 `spawn` 独立完成，拿到新凭证先加密落盘再返回。
+3. **热重载与动态库安全退役（阶段 6）**：
+   - **Wasm 插件与纯声明插件**：支持完全零重启热安装、热升级、热重载（`zenpied plugins reload <id>`）与彻底卸载释放内存。
+   - **Rust 动态库插件**：停用、升级或卸载时，路由表切走并等待在途流排空后释放 `SabiPluginInstance_TO` 业务对象，但**故意保留底层动态库句柄至进程退出，不调用 `dlclose` / `FreeLibrary`**（规避线程本地存储 TLS 析构器悬垂崩溃），磁盘原目录文件因缓存副本机制可立即删改。
+4. **单插件崩溃隔离 + 全局安全模式（阶段 7）**：
+   - 加载每个 `rust-dylib` 前写 `loading-plugin.marker`，若初始化段错误导致进程秒退，下次启动精准将该插件置为 `quarantined` 跳过加载，不影响官方与其余正常插件；若启动 60 秒内仍连续崩溃 3 次，自动以全局 `safeMode` 启动（仅启动微内核管理面，供桌面端一键排障）。
 
-### 4.6 事件与刷新
+---
 
-- 插件经 `Host::emit` 推送事件，Daemon 校验、限流、合并后转成 SSE：`plugin.progress`、`plugin.status`、`plugin.invalidate`（带插槽和账号），以及宿主自己发的 `plugin.changed`（确认、启用、状态变化）、`account.changed`。
-- 桌面端收到 `invalidate` 只是把对应插槽标为过期，**用户正看着它时才重新请求**；没打开的面板不请求。插件因此没法用事件让桌面端高频请求 Daemon。
-- 桌面端和每个实例各有一条 SSE；断线重连后，以 `GET /api/v1/plugins` 返回的声明哈希为准，变了就整套刷新。
+## 4. 插件与桌面端：声明式界面（`zenpie-decl`）
 
-### 4.7 版本协商与降级（D20）
+- **统一插槽渲染**：桌面端不为任何具体 Upstream、Router、MCP、Skill 或 Agent 写死专属页面。插件卡片、权限确认摘要、订阅授权框、路由器策略参数编辑器、MCP 设置、Agent 专项配置与监控面板全部由 `desktop::decl` 根据 `zenpie-decl` 数据在固定插槽内渲染。
+- **受限视图树（`View`）与动作回路（`Action`）**：提供 `Section`、`Text`、`KeyValue`、`Table`、`Meter`、`Chart`、`Badge`、`Button`、`Form`、`Link`（仅允许 `https://`，打开前展示 punycode 真实域名确认）固定组件集；严格限制 SVG 图标（≤ 32 KB，经 `usvg` 清洗去脚本）、节点数（≤ 300）、嵌套深度（≤ 6）和事件推送频率（≤ 4 次/秒，未打开面板只标脏不发请求）。
+- **防伪造与优雅降级**：第三方插件内容始终框定在带来源与沙箱等级徽标的边框内；权限确认、管理密钥、Agent 配置 Diff 审批永远是系统原生界面。`zenpie-decl` 所有枚举带 `#[non_exhaustive]` 与 `Unknown` 分支，旧桌面端遇到高版本插件的新节点仅局部提示升级，绝不整页报错。
 
-- **两个版本号**：`apiVersion`（管理 API）和 `declVersion`（声明格式），都写成 `主.次`，在 `GET /api/v1/info` 里返回。声明的变化比管理 API 频繁，分开之后加一种节点不需要动管理 API 的版本。开发期（M1–M3）两者都是 `0.x`，桌面端和 Daemon 必须同版本；M3 发布时定为 `1.0`，此后同一主版本只增不改。
-- **每个插件声明自己用到的最低 `declVersion`**；Daemon 加载时检查，高于 Daemon 支持的版本就把插件标为 `error`。桌面端支持的版本低于插件用的时，不拒绝整个插件，而是逐节点降级：
+---
 
-  | 看不懂的东西 | 桌面端怎么做 |
-  | --- | --- |
-  | 视图里的节点 | 这一处显示“此部分需要更新桌面端（需要 decl x.y）”，其余照常 |
-  | 授权方式的种类 | 这种方式置灰并说明；其他方式照常可用 |
-  | 设置项的类型 | 这一项只读显示原始值并说明；**保存时原样保留它的值**（设置更新用“只改提交的键”的语义，Daemon 不会因为桌面端没提交就删掉它） |
-  | 动作结果里的字段 | 忽略这个字段，显示其余部分 |
-  | 错误码 | 显示原文，按钮用通用的“查看详情” |
+## 5. 通用 Agent 接入中心：四维编排与 `Plan-Only` 安全落盘
 
-- `zenpie-decl` 的枚举都标 `#[non_exhaustive]` 并带 `#[serde(other)] Unknown`；结构体忽略未知字段。桌面端的这些行为都有测试：用一份“来自未来版本”的声明 fixture 渲染所有插槽，确认没有任何一处整页失败。
+### 5.1 统一能力编排（Profile）
 
-### 4.8 插件变化时的界面
+用户在桌面端将已装插件提供的能力组合成 **Global Profile**（全局默认）或 **Project Profile**（工作区级覆盖）：
 
-| 情况 | Daemon | 桌面端 |
+1. **模型与路由**：选择目标 `zenpied` 实例以及由 `upstream.*` + `router.*` 插件暴露的模型或路由组。
+2. **MCP 集合**：选择由 `mcp.*` 插件提供的服务；可配置走 **`zenpied` `/mcp` 统一聚合端点**（支持 **Eager / Lazy 按需工具 Schema 暴露**，避免几十个工具撑爆上下文窗口，第三方密钥集中加密保存在网关），或按需选择**原生直连下发**。
+3. **Skills 技能集**：从 `skill.*` 插件提供的技能库中勾选要投递到目标 Agent 的技能。
+4. **`AGENTS.md` 指令规则集**：组合全局规范与项目规则片段，准备投递到各家 Agent 对应的指令文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`.cursor/rules/*.mdc` 等）。
+
+### 5.2 独立 `agent.*` 插件与宿主无损执行器协作
+
+每家 Agent 对应一个独立的 `agent.<name>` 插件。为保证哪怕安装了社区编写的 `agent.*` 插件也绝不会损坏用户硬盘或窃取隐私，严格实行 **`Plan-Only` 职责分离**：
+
+1. **受限只读探测**：`agent.*` 插件只能通过 `host-local-probe` 查询自己在 `plugin.toml` 中声明并经用户确认过的 `agent_paths` 与 `probe_binaries`，拿不到其他目录或系统钥匙串。
+2. **产出 `SyncPlan` 数据**：插件根据当前 Profile 计算出结构化同步计划，仅包含四类安全原语：
+   - `EditStructured`（指定 JSON / JSONC / TOML / YAML / Env 文件与键值变更路径）→ 由宿主 **`zenpie-edit`** 执行 CST / 行级保格式修改，100% 保留用户原有注释、缩进、键顺序、BOM 与换行符。
+   - `EditManagedMarkdown`（指定 Markdown 文件与受管块 ID）→ 由宿主受管块引擎只更新 `<!-- zenpie:begin ... sha256="..." -->` 与 `<!-- zenpie:end -->` 之间内容；若检测到块内文本被用户手改过（哈希漂移），暂停自动覆盖并弹出合并对比。
+   - `SyncSkill`（指定技能源与目标目录及可选 Frontmatter 方言补丁）→ 由宿主跨平台映射器建立符号链接 / NTFS Junction，或写入带 SHA-256 清单的受管副本（更新/解绑前校验哈希，绝不误删用户手改文件）。
+   - `ManageOwnedFile`（仅限在插件受管子目录下维护 zenpie 专属独立规则文件）。
+3. **路径白名单复核、快照备份与一键回滚**：宿主核验 `SyncPlan` 中每条路径合法后，先自动备份原文件到 `<data>/backups/<timestamp>-<agent>/`，支持界面预览完整 Diff 再应用，随时可一键还原或干净解绑。
+
+---
+
+## 6. 通信、鉴权与纯 Rust 密钥体系
+
+- **双监听平面隔离**：
+  - **推理与 MCP 面**（默认 `127.0.0.1:3625`）：`/v1/*` 各模型协议路径 + `/mcp`（Streamable HTTP）+ `/healthz`，使用 `Authorization: Bearer <api-key>` 认证（只存 SHA-256 哈希，支持按模型范围与 MCP Profile 收窄权限，绑定签发设备组）。
+  - **管理面**（默认 `127.0.0.1:3626`）：`/api/v1/*` REST（实例握手、插件安装/确认/热重载、路由组、MCP 编排、账号授权、用量查询）+ `/api/v1/events` SSE + `/healthz`，使用 `X-Zenpie-Admin-Key` 多设备组哈希认证（纯 Rust `subtle` 常量时间比较）。
+- **纯 Rust 加密落盘（`enc:v1:`）**：所有上游凭证、插件 `secret` 设置和 MCP 密钥统一由宿主用纯 Rust `aes-gcm`（AES-256-GCM）+ `hkdf` 加密存储；根主密钥按平台优先从 `ZENPIE_MASTER_KEY` 环境变量、macOS Keychain、Windows DPAPI 或 Linux Secret Service / `0600` 密钥文件加载。鉴权状态文件读取失败一律拒绝启动（失败关闭）。
+
+---
+
+## 7. 纯 Rust 技术栈（零 C 编译规范）
+
+| 领域 | 技术选型 | 纯 Rust / 零 C 编译约束说明 |
 | --- | --- | --- |
-| 新插件，未确认 | 只给构建清单的内容 | 插件卡片显示 crate、版本、来源和风险说明，名称和图标显示为“确认后可见”；确认框是系统界面 |
-| 换了版本 | 照常服务，返回 `previousVersion` | 插件卡片提示“v0.3.1 → v0.4.0”和仓库链接；声明哈希变了，丢掉缓存重新渲染 |
-| 被关掉 | 账号保留，模型不列出 | 账号和模型置灰；路由组里引用它的成员标出“插件已关闭” |
-| 二进制里没有了（`missing`） | 账号和设置保留，不可用 | 账号置灰，提示重建时加入哪个 crate；构建向导预填这个 crate |
-| 加载失败（`error`） | 给出原因 | 插件卡片显示原因；账号不可用；路由组里标出 |
-| 声明不合法 | 插件标为 `error`，原因写明是哪一项 | 同上，插件开发者能直接看到哪一项超限 |
-| 安全模式 | 所有插件不加载 | 顶部横幅、原因、“重新加载插件” |
-| 不同实例上同一插件的版本不同 | 各自返回 | 按实例分别缓存和渲染，互不影响 |
+| 异步运行时 | `tokio`（多线程） | 宿主持有；跨 `abi_stable` 动态库通过 `async_ffi` 直接轮询 |
+| HTTP 服务端 | `axum` + `hyper` 1.x + `tower` | `tokio` 官方服务端栈 |
+| HTTP 客户端 | 自封装 `zenpie-http`：`tokio` + `hyper` 1.x + `hyper-util` + `http-body-util` + `tokio-rustls` | **不用 `reqwest`**；与 `axum` 共享 `http_body::Body` 实现流式零适配直通 |
+| TLS | `tokio-rustls` + `rustls`（`default-features = false`）+ **`rustls-graviola`**（或 `RustCrypto` Provider）+ `rustls-native-certs` + `webpki-roots` | **严禁启用 `ring`、`aws-lc-rs` 或 OpenSSL**；纯 `rustc` 编译，兼容系统证书与企业自定义 CA |
+| 加解密、哈希与签名 | `aes-gcm`、`chacha20poly1305`、`hkdf`、`sha2`、`hmac`、`ed25519-dalek`、`subtle`、`getrandom` | 全套 **RustCrypto / dalek 纯 Rust 实现**，零 C/汇编构建脚本 |
+| 归档与压缩 | `tar` + `flate2`（纯 Rust `miniz_oxide` / `zlib-rs` 后端） | **禁止引入 `zstd-sys`、`libz-sys`、`bzip2-sys`** |
+| Wasm 插件引擎 | `wasmtime`（`default-features = false`，开启 `runtime`、`cranelift`、`component-model`、`async`）+ `wit-bindgen` | **显式关闭会拉入 `zstd-sys` 的内置 `cache` 特性**，宿主自管 `.cwasm` 预编译缓存 |
+| 纯 Rust 动态库 ABI | **`abi_stable`** + **`async_ffi`** + `libloading` | 100% 纯 Rust 类型布局自动核验、安全容器与异步 Future 跨库调用，**零 C 代码** |
+| 保格式编辑 | `toml_edit`、JSONC CST 解析编辑器、纯 Rust 行级 YAML 键值编辑器、Markdown 受管块编辑器 | 封装在 `zenpie-edit`，完整保留注释、缩进、BOM 与换行风格 |
+| 系统原语与存储 | `tempfile`、`fs4`、`dunce`、各平台原生系统 API 绑定（不编译第三方 C 源码） | 封装在 `zenpie-x`；状态与账本用纯 Rust 分片文件存储，不引 `libsqlite3-sys` |
+| 桌面 UI 与集成 | `gpui-component`（锁定 `gpui`）、`tray-icon`、`muda`、`keyring`、`cargo-packager`、`usvg`/`resvg` | 业务代码只调 `desktop::ui` 与 `desktop::platform` |
+| 测试与供应链守门 | `cargo-nextest`、`insta`、`cargo-deny`、`cargo auditable` | macOS / Windows / Linux 三平台 CI 实跑测试与 `clippy`，强制封禁 C 编译构建依赖 |
 
-### 4.9 安全
+---
 
-| 风险 | 处理 |
-| --- | --- |
-| 插件让桌面端打开任意链接 | 所有 URL（授权地址、`Link`、动作结果）只接受带主机名的 `https://`；Daemon 和桌面端各查一次；打开前显示域名（国际化域名同时显示 punycode 原文），用户确认后交给系统浏览器 |
-| 恶意 SVG | Daemon 用 `usvg` 解析并重新序列化成规范化的 SVG，去掉脚本、外部引用、`<image>`、`foreignObject`；桌面端渲染前再解析一次，只当静态矢量图渲染 |
-| 富文本注入 | 所有文本按纯文本显示；不支持 Markdown 和 HTML（以后要加，用自己实现的白名单子集，不加载图片） |
-| 伪造系统界面 | 插件内容只出现在带“社区插件 · <插件名>”标识的框内；插件确认、构建确认、管理 header 和代理认证的输入框、Agent 接入的确认都是系统界面，声明里没有对应的能力 |
-| 钓鱼式输入 | 插件的表单只能出现在插件面板、设置、动作输入框里，都在带来源标识的框内；表单提交只回到这个插件 |
-| 凭证泄露到界面 | 凭证从不出现在管理 API 的响应里；密文设置只写不读（响应里只有 `secretsSet`）；视图、动作结果和事件里疑似凭证的字符串打码 |
-| 刷屏、拖慢桌面端 | §4.4 的上限；事件限流和合并；只渲染可见的插槽 |
-| 远端实例本身不可信 | 桌面端对远端返回的所有声明执行与 Daemon 相同的校验；远端实例的插件页另外说明“此实例的构建者不是你本人时，插件代码来源未知” |
-
-### 4.10 本地化
-
-- 所有用户可见的文本用 `Text { default, tr }`：`default` 是英文，`tr` 是语言标签到译文的表（`zh-Hans` 等）。桌面端按当前语言取，没有就用 `default`。
-- 长度限制按每种语言分别检查。
-- 插件提供的文本在界面上和 zenpie 自己的文案有区分（位于插件框内），避免用户误以为是官方文案。
-
-### 4.11 渲染实现与插件作者的工具
-
-- `desktop::decl` 是唯一的渲染器：每种节点对应 `desktop::ui` 里的一个组件，不直接调用 gpui-kit。新增节点时，渲染器、校验和降级测试一起改。
-- **页面测试**：用 gpui 的无窗口测试驱动渲染器，按中、英和伪语言（`en-XA`，看截断）各跑一遍；覆盖每种节点、每个上限的边界和“来自未来版本”的 fixture。
-- **插件作者的预览**：`zenpie-plugin-test` 提供 `dump_decl()`，把插件的 `UpstreamInfo` 和示例视图导出成 JSON；桌面端的开发工具 `zenpie-preview --decl <file>`（同 birdie 的 `birdie-preview`，用 mock 数据）直接渲染。插件作者不用构建 Daemon 就能看到自己的界面，也能看到校验报出的问题。
-- **依赖守门**（D17）：一个 `cargo metadata` 驱动的测试确认 `desktop` 的依赖图里没有 `zenpie-plugin`、`zenpied` 和任何插件；`zenpied` 的依赖图里没有 gpui、gpui-kit。
-
-### 4.12 明确不支持
-
-- 插件自带页面、自定义组件、WebView、脚本、样式和颜色。
-- 插件让桌面端读写本机文件、钥匙串、Agent 配置，或者监听端口。
-- 插件之间互相调用，或者插件调用 Daemon 的管理 API。
-
-需要新的界面能力时：在 `zenpie-decl` 加一种声明类型，Daemon 和桌面端一起实现，`declVersion` 升次版本，旧桌面端按 §4.7 降级。
-
-## 5. 实例与 Agent【沿用 birdie §3】
-
-- **Agent 在实例之间切换**：每个 Agent 先选目标实例再选模型；切换时先检测推理地址连通且 `/healthz` 返回的 `instanceId` 一致，再签发新 key、改写配置、清理旧 key；不同 Agent 可以用不同实例；目标实例离线时不自动切换。流程和失败处理同 birdie §3.1。
-- **能力归属**：provider、key、路由组、用量、插件、订阅账号归 Daemon；Agent 发现和配置改写归桌面端；订阅新授权的浏览器一侧归桌面端，token 和 PKCE 在 Daemon。
-- **Agent 用声明扩展**：一个 Agent 是一份声明，桌面端有通用引擎；非内置的声明按“等同代码”对待，要确认，内容变了重新确认。和插件声明一样，桌面端的引擎是唯一的执行者，声明不能自带代码。
-- **保格式编辑**：JSON / JSONC、TOML、YAML、env。TOML 用 `toml_edit`；JSONC 用支持 CST 编辑的解析器；YAML 的保格式编辑在 Rust 生态里较弱，需要自己实现一个只改指定键的编辑器，或者从 magpie / birdie 的 `edit` 移植算法（§11）。BOM、CRLF、注释、尾逗号、解析失败时原文件不动等测试照 birdie 的 `pkg/edit` 移植。
-
-## 6. 通信与 API【沿用 birdie §4，只写 Rust 下的差别】
-
-### 6.1 两个平面
-
-| 平面 | 路径 | 凭证 | 默认监听 |
-| --- | --- | --- | --- |
-| 推理面 | `/v1/*` 等各协议路径 + `/healthz` | API Key | `127.0.0.1:3625` |
-| 管理面 | `/api/v1/*` + `/healthz` | 管理 header | `127.0.0.1:3626` |
-
-- 两个平面各自一个 axum `Router`、各自一个 listener，路由层面互不可达。
-- 流式响应：`X-Accel-Buffering: no`、`Cache-Control: no-cache`，每个事件立即 flush；开始输出后上游 15 秒无内容发心跳；首字节前最多等 55 秒（`firstByteTimeout`）。管理面 SSE 同样处理。
-- `/healthz` 只有在所有状态加载完、所有 listener 都在监听之后才返回 200。
-
-### 6.2 管理 API 约定
-
-- REST + JSON，SSE 推送。**契约就是 Rust 类型**：请求和响应结构放在 `zenpie-api`（引用 `zenpie-decl`），`zenpie-client` 是桌面端用的客户端。以后要对外开放时，用 `utoipa` 一类的工具从类型导出 OpenAPI。
-- 握手：`GET /api/v1/info` 返回 `version`、`apiVersion`、`declVersion`、`capabilities`、`instanceId`、`hostname`、`build`、`plugins`、`safeMode`。
-- 兼容规则同 birdie §4.2；`zenpie-api` 的结构体忽略未知字段，枚举带 `Unknown`。
-
-### 6.3 插件相关的管理 API
-
-| 方法和路径 | 说明 |
-| --- | --- |
-| `GET /plugins`、`GET /plugins/{crate}` | crate、版本、来源、校验和、状态、确认方式、模块列表；确认后带每个模块的声明和声明哈希 |
-| `PUT /plugins/{crate}` | `{confirm?: {crate, version, source}, enabled?}` |
-| `GET` / `PUT /plugins/{crate}/modules/{id}/settings` | 插件级设置（按 schema 校验，带 `revision`） |
-| `GET /plugins/{crate}/modules/{id}/views/{panel}?account=` | 受限视图 |
-| `POST /plugins/{crate}/modules/{id}/actions/{action}` | 动作 |
-| `GET /accounts`、`GET /accounts/{id}` | 账号，不含凭证 |
-| `POST /accounts/authorize`、`POST /accounts/authorize/{authId}/paste`、`DELETE /accounts/authorize/{authId}` | 新授权 |
-| `PUT /accounts/{id}/settings`、`DELETE /accounts/{id}` | 账号设置、删除 |
-| `GET /accounts/{id}/quota` | 额度（插件实现了 `quota` 才有） |
-
-控制 socket 只开放 `GET /plugins`、`PUT /plugins/{crate}` 和安全模式相关的操作。
-
-## 7. 鉴权【沿用 birdie §4.3】
-
-- 管理面：header 键值，默认 `X-Zenpie-Admin-Key`，多组，只存哈希（常量时间比较）；第一组由 `zenpied admin-header add` 生成；本地实例由桌面端安装服务后生成并存进钥匙串；`remove --revoke-keys` 连带吊销这台设备签发的 API Key；`rotate` 保持组 id 不变。
-- 推理面：API Key，只存哈希，可以限定模型（限制在解析后的规范名上检查，覆盖 `count_tokens`、路由组成员等所有写法），归属签发它的组 id；清理旧 key 用 `name + keep` 两步。
-- 状态文件读不出来时一律拒绝（不当作空），Daemon 拒绝启动。
-- 日志、错误信息里不出现管理 header 的值和 API Key。
-
-## 8. 订阅账号【沿用 birdie §5，供应商待定】
-
-- 订阅上游都由 `upstream` 插件提供；账号只做**独立的新授权**（`paste` / `device`），不导入本机 Agent 已登录的账号，桌面端不读任何 Agent 的凭证文件。
-- 账号按（模块 id，`Subject`）识别；凭证加密存储（`enc:v1:`），解不开的账号变成 `needs-reauth`，Daemon 照常启动。
-- 插件的结果转成普通的上游回复：`needs_reauth` → 401（账号同时变成 `needs-reauth`）、`quota_exhausted` → 带 `Retry-After` 的 429、`refused` → 403、panic → 502。
-- 首批对接哪些订阅（Codex / Claude 等），以及需要会话复用的上游（类似 birdie 的 Claude 订阅桥）在 `zenpie-plugin` 里怎么表达，待决策（§13）；后者确定之前 `zenpie-plugin` 不发 v1。
-
-## 9. Rust 技术栈
-
-| 领域 | 选择 | 说明 |
-| --- | --- | --- |
-| 异步运行时 | `tokio`（多线程） | |
-| HTTP 服务端 | `axum` + `hyper` 1.x、`tower` | 两个平面两个 Router |
-| HTTP 客户端 | `reqwest`（关闭默认特性，用 rustls） | 只在宿主内部用；插件经 `HttpClient` trait |
-| TLS | `rustls` + `webpki-roots`，支持额外 CA 文件 | 不链接 OpenSSL 和系统证书库（D29）；企业代理的自签 CA 用配置加入 |
-| 序列化 | `serde`、`serde_json` | 协议转换的 IR 用强类型，未知字段原样透传 |
-| 保格式编辑 | `toml_edit`、JSONC 的 CST 解析器、自己实现的 YAML 键编辑 | 桌面端用（§5） |
-| 状态文件 | 自己封装：`tempfile` 写临时文件 + fsync + rename、`fs4` 文件锁、`lastgood` | Windows 的 rename 窗口期照 birdie 的 `steady` 处理 |
-| 控制 socket | `interprocess`：Unix socket（0600）/ Windows named pipe（DACL 只允许当前用户） | |
-| 日志 | `tracing` + 自定义打码 layer + 按大小轮转的文件输出 | 插件的日志带 `plugin=<crate>/<id>` |
-| CLI | `clap` | |
-| 错误 | 库用 `thiserror`，bin 用 `anyhow` | |
-| 桌面 UI | `gpui-kit`（锁定 gpui） | 经 `desktop::ui` 封装 |
-| 桌面集成 | `tray-icon`、`muda`、`keyring`、`cargo-packager` | §2.2 |
-| SVG | `usvg`（Daemon 规范化）、`resvg`（桌面端渲染） | |
-| 本地化 | Fluent 或同类方案（桌面端）；插件文本用 `Text` | |
-| 测试 | `cargo-nextest`、`insta`（快照）、本地假厂商服务器（用保存下来的真实字节） | 测试不访问网络、不碰真实的用户目录 |
-| 供应链 | `cargo-deny`（许可证、重复版本、已知漏洞）、`cargo auditable` | CI 必跑 |
-| 交叉编译 | `cargo-zigbuild`（Docker 构建镜像里） | §3.5 |
-
-**工程规则**（从 birdie / magpie 的 lessons 继承，Rust 下同样成立）：
-
-- 读失败、解析失败一律当作“未知”，不当作“空”；守门用的列表读不出来按拒绝处理。
-- 不能随请求取消的操作一律 `spawn`（§3.6）；持锁时不 `.await`（clippy 的 `await_holding_lock` 设为 deny）。
-- 测试结束前停掉它启动的任务和进程；测试等它要检查的状态，不等更早的信号。
-- CI 在 macOS、Windows、Linux 上真的跑测试（不只是编译）；`cargo clippy` 三个平台各跑一遍。
-- 用户可见的文字都经过翻译函数；页面测试按两种语言跑。
-- 修复要带一个“没有修复就失败”的测试。
-
-## 10. 仓库布局（建议）
+## 8. 仓库布局（建议）
 
 ```
-zenpie/                         # Cargo workspace，主仓库不含任何订阅代码
+zenpie/                             # Cargo workspace：微内核宿主 + 插件契约 + 官方首批种子插件
 ├── rust-toolchain.toml
-├── Cargo.toml                  # [workspace]，统一的依赖版本
+├── Cargo.toml
+├── deny.toml                       # cargo-deny：许可证核验 + 封禁 ring/aws-lc-sys/openssl-sys/zstd-sys/cc 等
+├── wit/
+│   └── zenpie-plugin.wit           # WebAssembly 组件模型插件契约真源
 ├── crates/
-│   ├── zenpie-decl/            # 独立发版：界面声明（纯数据，只依赖 serde）
-│   ├── zenpie-plugin/          # 独立发版：插件接口、Host、Registrar、错误、OAuth 辅助
-│   ├── zenpie-plugin-test/     # 独立发版：插件一致性测试、假厂商服务器、dump_decl
-│   ├── zenpie-api/             # 管理 API 的请求和响应类型（引用 zenpie-decl）
-│   ├── zenpie-client/          # 管理 API 客户端（桌面端用）
-│   ├── zenpie-core/            # Daemon 核心：gateway、provider、group、usage、auth、store
-│   ├── zenpie-host/            # 插件宿主：清单、注册表、确认、账号、隔离、声明校验
-│   ├── zenpied/                # lib：zenpied::main(build)；bin：zenpied、zenpiedw（Windows）
-│   ├── zenpie-build/           # 构建工具（对应 xcaddy）
-│   ├── zenpie-edit/            # 保格式编辑
-│   ├── zenpie-x/               # 两边共用的小工具（原子写、文件锁、lastgood、steady）
-│   └── desktop/                # 桌面端
-│       └── src/
-│           ├── ui/             # 对 gpui-kit 的封装
-│           ├── decl/           # 插件界面渲染器（§4.11）
-│           ├── pages/
-│           ├── instances/      # 实例管理、钥匙串
-│           ├── agents/         # Agent 声明引擎（只改写 Agent 配置，不读凭证）
-│           ├── daemonctl/      # 本地 Daemon 的安装、升级、构建向导
-│           └── platform/       # 托盘、单实例、通知、更新
-├── tools/zenpie-preview/       # 界面预览（mock 数据，含插件声明预览）
+│   ├── zenpie-decl/                # 独立发版：插件界面与 SyncPlan 纯数据声明（只依赖 serde）
+│   ├── zenpie-abi/                 # 独立发版：WIT 绑定与 abi_stable 纯 Rust 动态库契约定义
+│   ├── zenpie-plugin/              # 独立发版：插件作者纯 Rust SDK（一套源码可编 wasm32-wasip2 与 rust-dylib）
+│   ├── zenpie-plugin-test/         # 独立发版：插件一致性测试套件、假宿主、越权/阻塞检测、dump_decl
+│   ├── zenpie-api/                 # 管理 API 请求/响应与 SSE 事件契约（引用 zenpie-decl）
+│   ├── zenpie-http/                # 基于 tokio + hyper 1.x + tokio-rustls（纯 Rust TLS）的流式 HTTP 客户端
+│   ├── zenpie-client/              # 管理 API 客户端（基于 zenpie-http，桌面端与 CLI 共用）
+│   ├── zenpie-edit/                # 保格式配置编辑器（JSONC / TOML / YAML / Env / Markdown 受管块）
+│   ├── zenpie-x/                   # 三平台系统原语（原子写、纯 Rust 加密封装、钥匙串/DPAPI、IPC、子进程组）
+│   ├── zenpie-host/                # 统一插件加载器与沙箱调度（wasmtime 实例池 + abi_stable 缓存副本加载）
+│   ├── zenpie-core/                # 网关微内核：多协议 IR 管道、MCP 协议帧与 Eager/Lazy 调度器、账本与存储
+│   ├── zenpied/                    # 守护进程二进制入口与子命令
+│   ├── zenpie-agent/               # 本地 Agent 接入微内核（Profile 编排、加载 agent.*/skill.*、执行 SyncPlan）
+│   └── desktop/                    # 桌面端微内核（gpui + desktop::ui + desktop::decl 通用渲染器）
+├── plugins/                        # 官方首批种子插件（全部只依赖 zenpie-plugin，无内核后门，后期可拆独立仓库）
+│   ├── upstream-std/               # 标准 OpenAI / Anthropic / Gemini API 上游插件
+│   ├── router-core/                # failover / weighted / sticky 首批路由策略插件
+│   ├── mcp-bridges/                # HTTP / stdio MCP 桥接与官方基础工具插件
+│   ├── skill-library/              # 本地技能库与 Git 技能源插件
+│   ├── agent-claude-code/          # Claude Code 独立接入插件
+│   ├── agent-codex/                # Codex 独立接入插件
+│   ├── agent-cursor/               # Cursor 独立接入插件
+│   ├── agent-zed/                  # Zed 独立接入插件
+│   └── agent-gemini/               # Gemini CLI / Antigravity 独立接入插件
+├── tools/zenpie-preview/           # 插件声明界面离线预览工具（mock 数据）
 ├── tests/
-│   ├── deps/                   # 依赖守门测试（cargo metadata）
-│   ├── e2e/                    # Daemon 端到端（含编进测试插件的构建）
-│   └── fakeplugin/             # 测试用插件 crate
-├── build/                      # Dockerfile、VERSION
-├── templates/custom-build/     # GitHub Actions 自定义构建模板
+│   ├── deps/                       # cargo metadata 依赖边界与“零 C 编译依赖 / 插件零内核特权”守门测试
+│   └── e2e/                        # Wasm + abi_stable 双后端加载、热重载、崩溃隔离与四维同步端到端测试
+├── build/                          # 官方 Dockerfile 与三平台打包配置
 └── docs/
-
-zenpie-plugin-*/                # 独立仓库，社区插件
 ```
 
-**依赖规则**（`tests/deps` 用 `cargo metadata` 守住）：
+**自动化架构守门规则（`tests/deps` 基于 `cargo metadata` 强制执行）**：
 
-- `zenpie-decl` 只依赖 `serde`；`zenpie-plugin` 只依赖 §3.2 的白名单；两者都不依赖主仓库的其他 crate。
-- `desktop` 不依赖 `zenpie-core`、`zenpie-host`、`zenpied`、`zenpie-plugin`，只经 `zenpie-client` 访问 Daemon，只用 `zenpie-decl` 的类型渲染插件界面。
-- `zenpie-core`、`zenpie-host`、`zenpied` 不依赖 `desktop`、gpui、gpui-kit 和 Agent 相关代码。
-- 主仓库不依赖任何插件（`tests/fakeplugin` 只在测试里用）；插件只依赖 `zenpie-plugin` 和 `zenpie-decl`（`zenpie-build` 检查）。
-- `zenpie-x` 不依赖任何业务 crate。
+1. **零 C 编译守门**：`zenpied`、`zenpie-core`、`zenpie-http`、`zenpie-host`、`zenpie-agent`、`zenpie-plugin` 及 `plugins/*` 的依赖树中**严禁出现 `cc`、`cmake`、`ring`、`aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`**。
+2. **万物皆插件无特权守门**：`plugins/*` 下的所有官方首批插件**只能依赖 `zenpie-plugin` 与 `zenpie-decl`**，严禁依赖 `zenpie-core`、`zenpie-host`、`zenpie-agent` 或 `desktop` 内部模块——从编译层面保证官方插件与社区插件地位完全平等。
+3. **前后端解耦守门**：`desktop` UI 层不依赖 `zenpie-core`、`zenpied`、`zenpie-plugin`；`zenpie-core` 与 `zenpied` 不依赖 `desktop`、`gpui`、`gpui-component` 和 `zenpie-agent`。
 
-**版本**：`zenpie-decl`、`zenpie-plugin`、`zenpie-plugin-test` 各自打 tag 发布到 crates.io；其余 crate 跟随主版本。`zenpie-build` 需要的 `zenpied` 发布到 crates.io，或者构建时以 git tag 作为来源（§13）。
+---
 
-## 11. 风险与验证
+## 9. 风险与验证
 
-| 风险 | 对策 / 验证 |
+| 风险 | 对策 / 验证方式 |
 | --- | --- |
-| gpui 跟着 Zed 演进，API 变化快；gpui-kit 仓库的许可证字段未标明 | 锁定 gpui-kit 版本、按节奏统一升级，页面只调用 `desktop::ui`；M0 核实许可证 |
-| GPU 渲染在虚拟机、远程桌面、没有 Vulkan 的老 Linux 上可能出问题 | M0 在三个平台和一台虚拟机里实测；界面和 Daemon 解耦，必要时可以换渲染框架（cpui 作为备选） |
-| 托盘、单实例、更新等要自己组合 | M0 的技术验证覆盖托盘、钥匙串、单实例、打包和一次自动更新 |
-| 自定义构建慢、工具链大 | Docker 缓存、持久 `target`、GitHub Actions 模板；M0 实测冷编译和增量编译的时间 |
-| macOS 目标的交叉编译 | M0 用 `cargo-zigbuild` 在 Linux 上编出 macOS 的 `zenpied` 并在真机运行；不行就让 macOS 的自定义构建只走方式 C / D |
-| 插件阻塞运行时 | M1 评估把插件 future 放到独立 tokio 运行时的成本（流式 body 要跨运行时转发）；至少保证每类调用有超时 |
-| 进程级崩溃无法隔离 | 连续崩溃后的安全模式（D15）；风险说明里写明 |
-| YAML 保格式编辑的生态弱 | M2 前评估现有 crate，不够就自己实现只改指定键的编辑器 |
-| `zenpie-plugin` 接口没被真实的复杂上游验证 | v0 不承诺兼容；需要会话复用的上游确定之后再发 v1 |
+| 纯 Rust TLS 后端对各类商业上游与企业自签 CA 的兼容性 | M0 用 `rustls`（`default-features = false`）+ `rustls-graviola`（及 `RustCrypto` 备选）实测主流模型 API 与企业代理握手及并发吞吐，`tests/deps` 校验零 `cc` |
+| 微内核全插件化后的流式推理附加延迟 | `router.*` 选路走内存级快照，`upstream.*` 走 `BodyHandle` 零拷贝直通 + `.cwasm` 预编译缓存；M0 压测全插件链路附加开销（目标 `< 1 ms`） |
+| macOS Hardened Runtime 公证对 JIT 与第三方 `.dylib` 的限制 | 桌面端与本地安装包签名携带 `com.apple.security.cs.allow-jit` 并通过 Apple Notarization 实测；社区跨平台分发默认统一走 `.wasm`，不受 macOS Library Validation 阻碍 |
+| 各家 Agent 版本升级频繁导致配置结构变化 | 每个 Agent 独立一个轻量 Wasm 插件，配置格式变了只需单独热更新对应 `agent-*` 插件包（几十 KB），无需发版宿主；`zenpie-edit` + 受管块哈希校验 + 快照备份保证零数据丢失 |
+| `gpui` 在不同系统窗口环境（macOS Retina、Windows RDP、Linux Wayland）的表现 | 锁死 `gpui-component` 版本并隔离在 `desktop::ui`；M0 在三平台实机与远程桌面/虚拟机环境逐一跑通验证 |
 
-## 12. 分期
+---
+
+## 10. 分期
 
 | 阶段 | 内容 | 完成标准 |
 | --- | --- | --- |
-| M0 技术验证 | gpui-kit 窗口外壳（侧边栏、表格、图表、设置页）在三个平台运行；托盘、钥匙串、单实例、打包；`zenpie-build` 原型：生成工程 → 检查 → 构建，编进一个最小插件；插件声明的端到端：插件 `info()` → Daemon 校验 → API → 桌面端渲染一个面板和一个动作；`cargo-zigbuild` 交叉编译三个平台 | 每一项有明确结论；三个平台的截图；冷编译和增量编译的时间 |
-| M1 Daemon | 推理面核心、API Key 类 provider、路由组、用量、管理 API（独立端口）、两套认证、运维子命令、控制 socket；`zenpie-decl` 和 `zenpie-plugin` v0、插件宿主（清单、确认、隔离、安全模式）、`zenpie-build`；用一个私有的插件原型验证接口 | 手动配置 Agent 后能用；curl 加管理 header 能完成所有管理操作；`zenpie-build` 编进插件原型并完成新授权和一次对话；人为制造 panic、阻塞、未确认、不合法声明，都有测试报错 |
-| M2 桌面端 + 本地 | 桌面端主要页面、`desktop::ui`、本地 Daemon 的安装和升级、Agent 声明引擎和首批 Agent；插件页、授权流程、账号设置、额度（`desktop::decl` 的基础插槽）；`zenpie-preview` | 新用户只用桌面端就能完成安装、添加 provider、接入 Agent；插件原型的界面完全由声明生成 |
-| M3 多实例 + 插件生态 | 多实例、Agent 在实例间切换；首个公开的订阅插件；受限视图和动作、逐节点降级、“来自未来版本”的测试；构建向导、Dockerfile、GitHub Actions 模板；`apiVersion`、`declVersion` 定为 `1.0` | 一个桌面端同时管理本地和两个以上远端实例；两个实例上同一插件的不同版本各自正确显示；旧桌面端连新 Daemon 时，插件界面只在新节点处降级 |
-| M4 扩展 | 需要会话复用的订阅上游、`zenpie-plugin` v1；按需开放 `middleware` / `router` / `observer` 种类及其插槽 | — |
+| M0 微内核与双插件引擎验证 | ① **零 C 编译底座**：`zenpie-http`（`tokio` + `hyper` 1.x + 纯 Rust TLS）与 `tests/deps` 零 `cc` 守门通过；② **`zenpie-abi` + `zenpie-host` 原型**：同一份插件源码同时编出 `plugin.wasm` 与 `abi_stable` 动态库（`.dylib`/`.dll`/`.so`），跑通静态清单解析、能力白名单拦截、`BodyHandle` 零拷贝流直通、独立缓存副本热重载与异常隔离；③ `gpui-component` 在 macOS / Windows / Linux 跑通外壳、托盘/菜单栏、安全 IPC 与 `zenpie-decl` 面板渲染 | 三平台实测截图；`cargo tree` 确认核心与插件零 `cc`；Wasm `.cwasm` 加载耗时 `< 5 ms`、流式转发附加延迟 `< 1 ms`；macOS 公证与 Windows/Linux 热替换零报错 |
+| M1 网关微内核 + 首批网关插件 | `zenpied` 多协议 IR 核心、MCP 聚合协议核（`/mcp` + `zenpied mcp` stdio 桥 + Eager/Lazy 调度）、双平面鉴权与纯 Rust `aes-gcm` 主密钥体系、7 阶段插件加载器；首批官方插件：`upstream-std`、首个订阅 `upstream` 插件、`router-core`、`mcp-bridges` | 微内核不带插件时为空壳管理面；装入首批网关插件后模型流式推理、路由回退与 `/mcp` 工具调用全通；越权拦截、死循环超时与崩溃隔离测试全绿 |
+| M2 桌面端 + Agent 接入微内核 + 首批 Agent 插件 | 桌面端主界面、`daemonctl` 三平台后台托管与平滑回滚升级；`zenpie-agent` 与 `zenpie-edit`（保格式编辑、受管区块、免提权目录映射、快照回滚）；首批独立 Agent 插件（`agent-claude-code`、`agent-codex`、`agent-cursor`、`agent-zed`、`agent-gemini`）与 `skill-library` 插件；`zenpie-preview` | 用户在 macOS / Windows / Linux 安装桌面端后，即可通过插件完成订阅授权，并将模型、MCP、Skills、`AGENTS.md` 四维无损同步至各家 Agent，支持 Diff 预览与一键还原 |
+| M3 多实例与开放社区插件生态 | 多实例并发管理与跨实例切换；插件在线安装/更新、纯 Rust Ed25519 签名工具链与社区插件开发模板仓库；受限视图完整组件集与跨版本降级测试；`apiVersion`、`abiVersion`、`declVersion` 定版 `1.0` | 同时管理本地与多个远端实例；社区开发者不拉取主仓库源码，仅凭 `zenpie-plugin` 即可在数分钟内开发、预览并发布一个新的 `agent-*` 或 `mcp-*` / `upstream-*` 插件 |
+| M4 生态深化 | 开放更多高级 `middleware.*`、`observer.*`、`router.*` 与远程技能源插件；按社区反馈迭代插件索引与协作机制 | — |
 
-## 13. 待决策事项
+---
 
-1. **命名**：本文暂用 `zenpied`（Daemon）、`zenpie-build`、ZenPie Desktop、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 3625/3626（dev 3635/3636）。bundle id 建议正式版 `io.github.zenappdev.zenpie`，dev 构建加 `.dev`。
-2. **产品范围**：是否完整沿用 birdie 的 Agent 接入（声明引擎）、多实例、订阅授权；首批对接哪些订阅。
-3. **`zenpied` 的发布渠道**：发布到 crates.io（`zenpie-build` 解析版本最简单），还是只以 git tag 作为来源（不占 crates.io 的名字，但构建要访问 GitHub）。
-4. **插件 future 是否放到独立 tokio 运行时**：M1 评估后定。
-5. **Daemon 和桌面端是否分开发版**：同 birdie 待决策的第 1 条，M3 前根据发版频率再定。
+## 11. 待决策事项
+
+1. **命名与标识**：暂用 `zenpied`（Daemon）、ZenPie Desktop、插件包后缀 `.zenpie-plugin`、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 `3625` / `3626`（dev `3635` / `3636`），bundle id 建议 `io.github.zenappdev.zenpie`（dev 加 `.dev`）。
+2. **官方首批种子插件的仓库组织**：开发期（M0–M2）放在主仓库 `plugins/*` 下统一用 `tests/deps` 守住“只依赖 `zenpie-plugin`”，M3 `abiVersion 1.0` 定版后是否将各 `agent-*` 插件拆到独立 GitHub 仓库交由社区 PR 维护。
+3. **首批官方覆盖的 `agent-*` 插件名单**：建议 M2 首批提供 `claude-code`、`codex`、`cursor`、`zed`、`gemini`（含 Antigravity）、`opencode`；是否首期加入 `windsurf`、`cline`、`github-copilot`。
+4. **社区插件索引机制**：初期支持直接从 URL / GitHub Releases 导入 `.zenpie-plugin`，是否同步建立一个类似 Zed `extensions` 的官方精选插件索引仓库（自动构建 Wasm 并附加签名）。
+5. **远端无头实例的默认后端策略**：建议官方 Docker 镜像默认只启用 `declarative` 与 `wasm` 沙箱插件（`--allow-dylib-plugins=false`），需加载 `abi_stable` 原生动态库时显式开启。
