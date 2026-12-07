@@ -9371,6 +9371,17 @@ dependencies = [
 [[package]]
 name = "zenpie-agent"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zenpie-decl",
+ "zenpie-edit",
+ "zenpie-host",
+ "zenpie-x",
+]
 
 [[package]]
 name = "zenpie-api"
