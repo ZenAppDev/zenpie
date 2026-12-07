@@ -15,6 +15,7 @@ members = [
   "crates/zenpie-agent",
   "crates/desktop",
   "tests/deps",
+  "tests/e2e",
 ]
 exclude = ["spikes"]
 default-members = ["crates/zenpied", "crates/zenpie-agent", "crates/desktop"]

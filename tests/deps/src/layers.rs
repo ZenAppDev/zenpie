@@ -106,11 +106,27 @@ pub const LAYERS: &[Layer] = &[
             "zenpie-x",
         ],
     },
-    // 仓库自带的守门测试：只读元数据，不依赖任何工作区 crate。
+    // 仓库自带的测试承载 crate：不对外发布，也不代表运行时结构。
     Layer {
         name: "zenpie-deps-guard",
         role: "架构守门测试（仅本仓库，不发布）",
         allows: &[],
+    },
+    Layer {
+        name: "zenpie-e2e",
+        role: "端到端测试承载 crate（仅本仓库，不发布）",
+        allows: &[
+            "zenpie-abi",
+            "zenpie-agent",
+            "zenpie-api",
+            "zenpie-client",
+            "zenpie-core",
+            "zenpie-decl",
+            "zenpie-edit",
+            "zenpie-host",
+            "zenpie-plugin",
+            "zenpie-x",
+        ],
     },
     // 桌面端：只能经管理 API 契约与网关通信；内嵌 zenpie-agent 见 D5；
     // 不得依赖 zenpie-core / zenpied / zenpie-plugin（§8 红线）。

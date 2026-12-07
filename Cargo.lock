@@ -420,6 +420,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenpie-e2e"
+version = "0.0.0"
+
+[[package]]
 name = "zenpie-edit"
 version = "0.0.0"
 

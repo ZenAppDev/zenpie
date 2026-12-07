@@ -18,6 +18,7 @@
 
 ## 其他文档
 
+- [guides/dev-environment.md](guides/dev-environment.md)
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
