@@ -9239,6 +9239,8 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "tempfile",
+ "zenpie-host",
 ]
 
 [[package]]
