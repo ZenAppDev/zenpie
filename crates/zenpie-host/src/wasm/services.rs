@@ -1,0 +1,849 @@
+//! 宿主能力服务：宿主导入背后的真实实现（03-plugin-abi.md §3.1 `interface host`）。
+//!
+//! 运行时只依赖这里的 trait，具体实现由进程装配：`zenpied` 注入纯 Rust `reqwest` 传输与加密存储，
+//! 测试注入内存假实现。**能力授权在宿主导入处判定**（core-wasm-abi.md §7 第 5 条），
+//! 这些服务只负责「被允许之后怎么做」。
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::body::Body;
+use crate::Capabilities;
+use crate::bus::{BoxFuture, ErrorCode, PluginError, SlotBus};
+
+// ------------------------------------------------------------------ HTTP
+
+/// 插件发出的 HTTP 请求（WIT `http-request`，请求体已从句柄表取出）。
+#[derive(Debug)]
+pub struct OutboundRequest {
+    /// 方法。
+    pub method: String,
+    /// 完整 URL。
+    pub url: String,
+    /// 请求头（值为原始字节）。
+    pub headers: Vec<(String, Vec<u8>)>,
+    /// 请求体。
+    pub body: Option<Body>,
+    /// 单次超时。
+    pub timeout: Option<Duration>,
+}
+
+/// 上游响应（WIT `http-response`，响应体以流交付）。
+#[derive(Debug)]
+pub struct InboundResponse {
+    /// 状态码。
+    pub status: u16,
+    /// 响应头。
+    pub headers: Vec<(String, Vec<u8>)>,
+    /// 响应体。
+    pub body: Body,
+}
+
+/// 受控 HTTP 传输：`http-send` 经授权检查后交给它。
+pub trait HttpTransport: Send + Sync + 'static {
+    /// 发出请求。
+    fn send(
+        &self,
+        req: OutboundRequest,
+    ) -> BoxFuture<'static, Result<InboundResponse, PluginError>>;
+}
+
+/// `http-send` 的出站策略（03-plugin-abi.md §7 Stage 5）。默认最严格。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HttpPolicy {
+    /// 是否允许明文 `http://`（仅测试与本地开发）。
+    pub allow_plain_http: bool,
+    /// 是否允许 IP 字面量指向私有、回环或链路本地地址（仅测试）。
+    pub allow_private_ip: bool,
+}
+
+impl HttpPolicy {
+    /// 测试用：允许本地回环上的明文假上游。
+    pub const fn permissive_for_tests() -> Self {
+        Self {
+            allow_plain_http: true,
+            allow_private_ip: true,
+        }
+    }
+
+    /// 核验 URL：scheme、`http_allow_hosts` 白名单与私有 IP 策略。
+    ///
+    /// **已知边界**：只拦截 IP 字面量形式的私有地址；域名解析到私有地址（DNS 重绑定）
+    /// 需要在传输层按解析结果再判一次，随 M1 的 `zenpied` 出站客户端落地。
+    pub fn check(&self, url: &str, caps: &Capabilities) -> Result<(), PluginError> {
+        let parsed = url::Url::parse(url)
+            .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
+        match parsed.scheme() {
+            "https" => {}
+            "http" if self.allow_plain_http => {}
+            other => {
+                return Err(PluginError::capability_denied(format!(
+                    "只允许 https，当前为 `{other}`"
+                )));
+            }
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(PluginError::invalid_input("URL 不允许携带用户名或密码"));
+        }
+        let host = match parsed.host() {
+            Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
+            Some(url::Host::Ipv4(ip)) => {
+                self.check_ip(IpAddr::V4(ip))?;
+                ip.to_string()
+            }
+            Some(url::Host::Ipv6(ip)) => {
+                self.check_ip(IpAddr::V6(ip))?;
+                ip.to_string()
+            }
+            None => return Err(PluginError::invalid_input("URL 缺少主机名")),
+        };
+        let allowed = caps
+            .http_allow_hosts
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&host));
+        if allowed {
+            Ok(())
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "主机 `{host}` 不在 http_allow_hosts 白名单内"
+            )))
+        }
+    }
+
+    fn check_ip(&self, ip: IpAddr) -> Result<(), PluginError> {
+        if self.allow_private_ip {
+            return Ok(());
+        }
+        let private = match ip {
+            IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    // 100.64.0.0/10 运营商级 NAT
+                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xFE00) == 0xFC00
+                    || (v6.segments()[0] & 0xFFC0) == 0xFE80
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| v4.is_private() || v4.is_loopback())
+            }
+        };
+        if private {
+            Err(PluginError::capability_denied(format!(
+                "不允许访问私有或回环地址 `{ip}`"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 设置 / 事件 / 日志
+
+/// `settings` 导入的数据源。
+pub trait SettingsProvider: Send + Sync + 'static {
+    /// 读取插件某个模块在某个作用域下的设置 JSON。
+    fn settings(
+        &self,
+        plugin_id: &str,
+        module_id: &str,
+        scope_id: Option<&str>,
+    ) -> Result<Value, PluginError>;
+}
+
+/// 内存设置表，键为 `(plugin_id, module_id)`；找不到时返回空对象。
+#[derive(Debug, Default)]
+pub struct MemorySettings {
+    values: Mutex<BTreeMap<(String, String), Value>>,
+}
+
+impl MemorySettings {
+    /// 写入一项设置。
+    pub fn set(&self, plugin_id: &str, module_id: &str, value: Value) {
+        self.values
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((plugin_id.to_string(), module_id.to_string()), value);
+    }
+}
+
+impl SettingsProvider for MemorySettings {
+    fn settings(
+        &self,
+        plugin_id: &str,
+        module_id: &str,
+        _scope_id: Option<&str>,
+    ) -> Result<Value, PluginError> {
+        Ok(self
+            .values
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(plugin_id.to_string(), module_id.to_string()))
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default())))
+    }
+}
+
+/// `emit` 导入的事件去向。
+pub trait EventSink: Send + Sync + 'static {
+    /// 发布一条插件事件。
+    fn emit(&self, plugin_id: &str, module_id: &str, event: Value);
+}
+
+/// 插件日志的一条记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRecord {
+    /// 插件 id。
+    pub plugin_id: String,
+    /// 级别：0=trace 1=debug 2=info 3=warn 4=error。
+    pub level: u8,
+    /// 目标。
+    pub target: String,
+    /// 消息（已打码）。
+    pub message: String,
+}
+
+/// 插件日志的去向。默认只写 `tracing`；测试可以接一个收集器断言诊断信息。
+pub trait LogSink: Send + Sync + 'static {
+    /// 记录一条日志。
+    fn log(&self, record: LogRecord);
+}
+
+/// 收集到内存的日志与事件，测试与诊断用。
+#[derive(Debug, Default)]
+pub struct MemorySink {
+    logs: Mutex<Vec<LogRecord>>,
+    events: Mutex<Vec<(String, String, Value)>>,
+}
+
+impl MemorySink {
+    /// 已收集的日志。
+    pub fn logs(&self) -> Vec<LogRecord> {
+        self.logs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 已收集的事件 `(plugin_id, module_id, event)`。
+    pub fn events(&self) -> Vec<(String, String, Value)> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl LogSink for MemorySink {
+    fn log(&self, record: LogRecord) {
+        self.logs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record);
+    }
+}
+
+impl EventSink for MemorySink {
+    fn emit(&self, plugin_id: &str, module_id: &str, event: Value) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((plugin_id.to_string(), module_id.to_string(), event));
+    }
+}
+
+// ------------------------------------------------------------------ 存储
+
+/// 插件隔离 KV 存储（`capabilities.storage = true` 时开放）。
+pub trait PluginStorage: Send + Sync + 'static {
+    /// 读；键不存在返回 `None`。
+    fn read(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
+    /// 写（覆盖）。
+    fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError>;
+    /// 删除；键不存在视为成功。
+    fn delete(&self, plugin_id: &str, key: &str) -> Result<(), PluginError>;
+}
+
+/// 键名约束：1–128 字节，只允许 `[A-Za-z0-9._-]`，不允许以 `.` 开头（防 `..` 与隐藏文件）。
+pub fn validate_storage_key(key: &str) -> Result<(), PluginError> {
+    let ok = !key.is_empty()
+        && key.len() <= 128
+        && !key.starts_with('.')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(PluginError::invalid_input(format!(
+            "存储键 `{key}` 不合法：1–128 字节，只允许字母、数字与 . _ -，且不能以 . 开头"
+        )))
+    }
+}
+
+/// 落在 `<plugins-dir>/<id>/data/` 下的文件存储（03-plugin-abi.md §6.1）；每个键一个文件，原子写入。
+#[derive(Debug, Clone)]
+pub struct DirStorage {
+    plugins_dir: PathBuf,
+}
+
+impl DirStorage {
+    /// 以插件根目录构造。
+    pub fn new(plugins_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            plugins_dir: plugins_dir.into(),
+        }
+    }
+
+    fn path(&self, plugin_id: &str, key: &str) -> PathBuf {
+        self.plugins_dir.join(plugin_id).join("data").join(key)
+    }
+}
+
+fn io_err(e: &std::io::Error) -> PluginError {
+    PluginError::internal(format!("存储 IO 失败：{e}"))
+}
+
+impl PluginStorage for DirStorage {
+    fn read(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        match std::fs::read(self.path(plugin_id, key)) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err(&e)),
+        }
+    }
+
+    fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
+        zenpie_x::atomic_write(&self.path(plugin_id, key), data).map_err(|e| io_err(&e))
+    }
+
+    fn delete(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
+        zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))
+    }
+}
+
+// ------------------------------------------------------------------ KeyPool
+
+/// 从池里领到的一把 Key。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyLease {
+    /// 池内稳定标识（可以写日志）。
+    pub key_id: String,
+    /// Key 明文（只交给插件，不写日志）。
+    pub secret: String,
+}
+
+/// 插件回报的一次 Key 使用结果（`keypool-report` 的 `outcome`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// 成功。
+    Ok,
+    /// `429` / 额度耗尽，带上游建议的等待。
+    RateLimited(Option<Duration>),
+    /// `5xx` / 超时等暂时性错误。
+    TransientError,
+    /// `401` / `403` 凭证失效。
+    Unauthorized,
+}
+
+impl KeyOutcome {
+    /// 解析线上形态 `{"outcome": "...", "retry-after-ms": n}`；不认识的结果按暂时性错误处理。
+    pub fn from_wire(value: &Value) -> Self {
+        let retry = value
+            .get("retry-after-ms")
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis);
+        match value.get("outcome").and_then(Value::as_str) {
+            Some("ok") => KeyOutcome::Ok,
+            Some("rate-limited" | "quota-exhausted") => KeyOutcome::RateLimited(retry),
+            Some("unauthorized") => KeyOutcome::Unauthorized,
+            _ => KeyOutcome::TransientError,
+        }
+    }
+}
+
+/// 宿主 KeyPool 注册表：池按插件隔离，插件只能领自己的池。
+pub trait KeyPoolRegistry: Send + Sync + 'static {
+    /// 领一把健康 Key。
+    fn acquire(&self, plugin_id: &str, pool_id: &str) -> Result<KeyLease, PluginError>;
+    /// 回报使用结果，驱动冷却状态机。
+    fn report(&self, plugin_id: &str, pool_id: &str, key_id: &str, outcome: KeyOutcome);
+    /// 日志打码：把活跃池里出现的 Key 明文替换掉（03-plugin-abi.md §2.3「凭证保护」）。
+    fn redact(&self, text: &str) -> String {
+        text.to_string()
+    }
+}
+
+struct PoolEntry {
+    pool: zenpie_core::KeyPool,
+    secrets: BTreeMap<u64, String>,
+}
+
+/// 基于 [`zenpie_core::KeyPool`] 的注册表。
+#[derive(Default)]
+pub struct HostKeyPools {
+    pools: Mutex<BTreeMap<(String, String), Arc<PoolEntry>>>,
+}
+
+impl fmt::Debug for HostKeyPools {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        f.debug_struct("HostKeyPools")
+            .field("pools", &pools.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl HostKeyPools {
+    /// 为插件登记一个池。`keys` 为 `(配置, 明文)`，配置里的 `KeyId` 作为对外 `key-id`。
+    pub fn insert(
+        &self,
+        plugin_id: &str,
+        pool_id: &str,
+        config: zenpie_core::PoolConfig,
+        keys: Vec<(zenpie_core::KeySlot, String)>,
+        clock: Arc<dyn zenpie_core::Clock>,
+    ) {
+        let secrets = keys
+            .iter()
+            .map(|(slot, s)| (slot.id.0, s.clone()))
+            .collect();
+        let slots = keys.into_iter().map(|(slot, _)| slot).collect();
+        let entry = PoolEntry {
+            pool: zenpie_core::KeyPool::new(config, slots, clock),
+            secrets,
+        };
+        self.pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (plugin_id.to_string(), pool_id.to_string()),
+                Arc::new(entry),
+            );
+    }
+
+    fn entry(&self, plugin_id: &str, pool_id: &str) -> Option<Arc<PoolEntry>> {
+        self.pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(plugin_id.to_string(), pool_id.to_string()))
+            .cloned()
+    }
+
+    /// 某个池的健康快照。
+    pub fn snapshot(&self, plugin_id: &str, pool_id: &str) -> Vec<zenpie_core::KeySlot> {
+        self.entry(plugin_id, pool_id)
+            .map(|e| e.pool.snapshot())
+            .unwrap_or_default()
+    }
+}
+
+impl KeyPoolRegistry for HostKeyPools {
+    fn acquire(&self, plugin_id: &str, pool_id: &str) -> Result<KeyLease, PluginError> {
+        let entry = self.entry(plugin_id, pool_id).ok_or_else(|| {
+            PluginError::invalid_input(format!(
+                "插件 `{plugin_id}` 没有名为 `{pool_id}` 的 KeyPool"
+            ))
+        })?;
+        let id = entry.pool.acquire().map_err(|e| match e {
+            zenpie_core::AcquireError::Exhausted => {
+                PluginError::new(ErrorCode::QuotaExhausted, e.to_string())
+            }
+            _ => PluginError::new(ErrorCode::NeedsReauth, e.to_string()),
+        })?;
+        let secret = entry
+            .secrets
+            .get(&id.0)
+            .cloned()
+            .ok_or_else(|| PluginError::internal("KeyPool 缺少明文"))?;
+        Ok(KeyLease {
+            key_id: id.0.to_string(),
+            secret,
+        })
+    }
+
+    fn report(&self, plugin_id: &str, pool_id: &str, key_id: &str, outcome: KeyOutcome) {
+        let (Some(entry), Ok(id)) = (self.entry(plugin_id, pool_id), key_id.parse::<u64>()) else {
+            return;
+        };
+        let report = match outcome {
+            KeyOutcome::Ok => zenpie_core::Report::Success,
+            KeyOutcome::RateLimited(retry_after) => zenpie_core::Report::Cooling { retry_after },
+            KeyOutcome::TransientError => zenpie_core::Report::Cooling { retry_after: None },
+            KeyOutcome::Unauthorized => zenpie_core::Report::InvalidCredential,
+        };
+        entry.pool.report(zenpie_core::KeyId(id), report);
+    }
+
+    fn redact(&self, text: &str) -> String {
+        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out = text.to_string();
+        for entry in pools.values() {
+            for secret in entry.secrets.values() {
+                if secret.len() >= 4 && out.contains(secret.as_str()) {
+                    out = out.replace(secret.as_str(), "••••");
+                }
+            }
+        }
+        out
+    }
+}
+
+// ------------------------------------------------------------------ 本地只读探测
+
+/// `host-local-probe` 的实现（仅 `zenpie-agent` 本地加载器注入，§3.1）。
+pub trait LocalProbe: Send + Sync + 'static {
+    /// 路径是否存在。
+    fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError>;
+    /// 读文本文件（截断到 `max_bytes`）；不存在返回 `None`。
+    fn read_text_file(
+        &self,
+        caps: &Capabilities,
+        virtual_path: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, PluginError>;
+    /// 列目录。
+    fn list_dir(&self, caps: &Capabilities, virtual_path: &str)
+    -> Result<Vec<String>, PluginError>;
+    /// 在 `PATH` 里找二进制；找不到返回 `None`。
+    fn probe_binary(&self, caps: &Capabilities, binary: &str)
+    -> Result<Option<Value>, PluginError>;
+}
+
+/// 以真实文件系统实现的只读探测，按 `agent_paths` 白名单与规范化后的真实路径守门（§7 Stage 5）。
+#[derive(Debug, Clone)]
+pub struct FsLocalProbe {
+    home: PathBuf,
+    path_env: Option<std::ffi::OsString>,
+}
+
+impl FsLocalProbe {
+    /// 以指定的 `$HOME` 构造（测试传沙箱目录，严禁触碰真实用户目录）。
+    pub fn new(home: impl Into<PathBuf>) -> Self {
+        Self {
+            home: home.into(),
+            path_env: std::env::var_os("PATH"),
+        }
+    }
+
+    /// 覆盖 `PATH`（测试用）。
+    #[must_use]
+    pub fn with_path_env(mut self, path: Option<std::ffi::OsString>) -> Self {
+        self.path_env = path;
+        self
+    }
+
+    /// 把 `$HOME/...` / `~/...` 展开成真实路径；拒绝 `..` 与绝对路径。
+    fn expand(&self, virtual_path: &str) -> Result<PathBuf, PluginError> {
+        let rest = virtual_path
+            .strip_prefix("$HOME/")
+            .or_else(|| virtual_path.strip_prefix("~/"))
+            .or_else(|| (virtual_path == "$HOME" || virtual_path == "~").then_some(""))
+            .ok_or_else(|| PluginError::invalid_input("虚拟路径必须以 $HOME/ 或 ~/ 开头"))?;
+        let rel = Path::new(rest);
+        if rel
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(PluginError::invalid_input("虚拟路径不允许 .. 或绝对路径"));
+        }
+        Ok(self.home.join(rel))
+    }
+
+    /// 白名单前缀：`$HOME/.codex/**` → `<home>/.codex`。
+    fn allowed_roots(&self, caps: &Capabilities) -> Vec<PathBuf> {
+        caps.agent_paths
+            .iter()
+            .filter_map(|p| {
+                let trimmed = p.trim_end_matches("/**").trim_end_matches("/*");
+                self.expand(trimmed).ok()
+            })
+            .collect()
+    }
+
+    /// 核验并返回规范化后的真实路径；不存在时返回 `Ok(None)`。
+    ///
+    /// 先在规范化之前比一次（防 `..`），再对存在的路径 `canonicalize` 后比一次（防符号链接逃逸）。
+    fn resolve(
+        &self,
+        caps: &Capabilities,
+        virtual_path: &str,
+    ) -> Result<Option<PathBuf>, PluginError> {
+        let path = self.expand(virtual_path)?;
+        let roots = self.allowed_roots(caps);
+        if !roots.iter().any(|r| path.starts_with(r)) {
+            return Err(PluginError::capability_denied(format!(
+                "`{virtual_path}` 不在 agent_paths 白名单内"
+            )));
+        }
+        let real = match std::fs::canonicalize(&path) {
+            Ok(p) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_err(&e)),
+        };
+        let real_roots: Vec<PathBuf> = roots
+            .iter()
+            .filter_map(|r| std::fs::canonicalize(r).ok())
+            .collect();
+        if real_roots.iter().any(|r| real.starts_with(r)) {
+            Ok(Some(real))
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "`{virtual_path}` 解析到白名单之外（符号链接逃逸）"
+            )))
+        }
+    }
+}
+
+impl LocalProbe for FsLocalProbe {
+    fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError> {
+        Ok(self.resolve(caps, virtual_path)?.is_some())
+    }
+
+    fn read_text_file(
+        &self,
+        caps: &Capabilities,
+        virtual_path: &str,
+        max_bytes: u32,
+    ) -> Result<Option<String>, PluginError> {
+        let Some(real) = self.resolve(caps, virtual_path)? else {
+            return Ok(None);
+        };
+        let bytes = std::fs::read(&real).map_err(|e| io_err(&e))?;
+        let end = bytes.len().min(max_bytes as usize);
+        Ok(Some(String::from_utf8_lossy(&bytes[..end]).into_owned()))
+    }
+
+    fn list_dir(
+        &self,
+        caps: &Capabilities,
+        virtual_path: &str,
+    ) -> Result<Vec<String>, PluginError> {
+        let Some(real) = self.resolve(caps, virtual_path)? else {
+            return Ok(Vec::new());
+        };
+        let mut names: Vec<String> = std::fs::read_dir(&real)
+            .map_err(|e| io_err(&e))?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    fn probe_binary(
+        &self,
+        caps: &Capabilities,
+        binary: &str,
+    ) -> Result<Option<Value>, PluginError> {
+        if !caps.probe_binaries.iter().any(|b| b == binary) {
+            return Err(PluginError::capability_denied(format!(
+                "`{binary}` 不在 probe_binaries 白名单内"
+            )));
+        }
+        // M0 只定位、不执行：执行外部二进制取版本号需要子进程回收与超时（zenpie-x，M2）。
+        let Some(path_env) = &self.path_env else {
+            return Ok(None);
+        };
+        let exts: Vec<String> = if cfg!(windows) {
+            std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
+                .split(';')
+                .map(str::to_ascii_lowercase)
+                .collect()
+        } else {
+            vec![String::new()]
+        };
+        for dir in std::env::split_paths(path_env) {
+            for ext in &exts {
+                let candidate = dir.join(format!("{binary}{ext}"));
+                if candidate.is_file() {
+                    return Ok(Some(serde_json::json!({
+                        "name": binary,
+                        "path": candidate.display().to_string(),
+                    })));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+// ------------------------------------------------------------------ 装配
+
+/// 一个插件运行时可用的全部宿主服务。缺省的服务对应导入一律返回 `unsupported`。
+#[derive(Clone, Default)]
+pub struct HostServices {
+    /// 出站 HTTP。
+    pub http: Option<Arc<dyn HttpTransport>>,
+    /// 出站策略。
+    pub http_policy: HttpPolicy,
+    /// 设置。
+    pub settings: Option<Arc<dyn SettingsProvider>>,
+    /// 事件。
+    pub events: Option<Arc<dyn EventSink>>,
+    /// 日志；缺省只写 `tracing`。
+    pub logs: Option<Arc<dyn LogSink>>,
+    /// 隔离存储。
+    pub storage: Option<Arc<dyn PluginStorage>>,
+    /// KeyPool。
+    pub keypools: Option<Arc<dyn KeyPoolRegistry>>,
+    /// 能力槽位总线（`bus-invoke`）。
+    pub bus: Option<Arc<SlotBus>>,
+    /// 本地只读探测（仅 `zenpie-agent`）。
+    pub local_probe: Option<Arc<dyn LocalProbe>>,
+}
+
+impl fmt::Debug for HostServices {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostServices")
+            .field("http", &self.http.is_some())
+            .field("http_policy", &self.http_policy)
+            .field("settings", &self.settings.is_some())
+            .field("events", &self.events.is_some())
+            .field("logs", &self.logs.is_some())
+            .field("storage", &self.storage.is_some())
+            .field("keypools", &self.keypools.is_some())
+            .field("bus", &self.bus.is_some())
+            .field("local_probe", &self.local_probe.is_some())
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps(hosts: &[&str]) -> Capabilities {
+        Capabilities {
+            http_allow_hosts: hosts.iter().map(|s| s.to_string()).collect(),
+            ..Capabilities::default()
+        }
+    }
+
+    #[test]
+    fn http_policy_enforces_allowlist_scheme_and_private_ip() {
+        let strict = HttpPolicy::default();
+        let c = caps(&["api.tavily.com", "127.0.0.1"]);
+        assert!(strict.check("https://api.tavily.com/search", &c).is_ok());
+        assert!(strict.check("https://API.Tavily.com/search", &c).is_ok());
+        let deny = |r: Result<(), PluginError>| r.expect_err("must deny").code;
+        assert_eq!(
+            deny(strict.check("https://evil.com/", &c)),
+            ErrorCode::CapabilityDenied
+        );
+        assert_eq!(
+            deny(strict.check("http://api.tavily.com/", &c)),
+            ErrorCode::CapabilityDenied
+        );
+        assert_eq!(
+            deny(strict.check("https://127.0.0.1/", &c)),
+            ErrorCode::CapabilityDenied
+        );
+        assert_eq!(
+            deny(strict.check("https://u:p@api.tavily.com/", &c)),
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(deny(strict.check("not a url", &c)), ErrorCode::InvalidInput);
+        assert!(
+            HttpPolicy::permissive_for_tests()
+                .check("http://127.0.0.1:8080/x", &c)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn storage_keys_are_constrained() {
+        assert!(validate_storage_key("state.json").is_ok());
+        for bad in ["", "../x", ".hidden", "a/b", "a\\b", &"x".repeat(129)] {
+            assert!(validate_storage_key(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn key_outcome_parsing() {
+        use serde_json::json;
+        assert_eq!(
+            KeyOutcome::from_wire(&json!({"outcome":"ok"})),
+            KeyOutcome::Ok
+        );
+        assert_eq!(
+            KeyOutcome::from_wire(&json!({"outcome":"rate-limited","retry-after-ms":1500})),
+            KeyOutcome::RateLimited(Some(Duration::from_millis(1500)))
+        );
+        assert_eq!(
+            KeyOutcome::from_wire(&json!({"outcome":"unauthorized"})),
+            KeyOutcome::Unauthorized
+        );
+        assert_eq!(
+            KeyOutcome::from_wire(&json!({})),
+            KeyOutcome::TransientError
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_probe_blocks_symlink_escape() {
+        let home = tempfile::tempdir().expect("home");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::write(outside.path().join("secret.txt"), "top secret").expect("write");
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).expect("mkdir");
+        std::fs::write(codex.join("config.toml"), "model = \"x\"").expect("write");
+        std::os::unix::fs::symlink(outside.path(), codex.join("escape")).expect("symlink");
+
+        let probe = FsLocalProbe::new(home.path());
+        let c = Capabilities {
+            agent_paths: vec!["$HOME/.codex/**".to_string()],
+            ..Capabilities::default()
+        };
+        assert_eq!(
+            probe
+                .read_text_file(&c, "$HOME/.codex/config.toml", 1024)
+                .expect("read"),
+            Some("model = \"x\"".to_string())
+        );
+        assert_eq!(
+            probe
+                .read_text_file(&c, "$HOME/.codex/escape/secret.txt", 1024)
+                .expect_err("escape")
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+        assert_eq!(
+            probe
+                .path_exists(&c, "$HOME/.ssh/id_rsa")
+                .expect_err("outside")
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+        assert_eq!(
+            probe
+                .path_exists(&c, "$HOME/.codex/../.ssh")
+                .expect_err("dotdot")
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(
+            !probe
+                .path_exists(&c, "$HOME/.codex/missing")
+                .expect("missing")
+        );
+        assert_eq!(
+            probe.list_dir(&c, "$HOME/.codex").expect("list"),
+            vec!["config.toml", "escape"]
+        );
+    }
+}

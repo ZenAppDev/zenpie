@@ -1,0 +1,223 @@
+//! Stage 4 静态校验的负向用例（core-wasm-abi.md §7）。用手写 WAT 精确构造每一种违规。
+
+use zenpie_host::Manifest;
+use zenpie_host::wasm::{LoadError, WasmRuntime};
+
+fn manifest(slot: &str) -> Manifest {
+    let cardinality = match slot {
+        "router" | "mcp" | "websearch" | "skills" => "exclusive",
+        _ => "multi",
+    };
+    Manifest::parse(&format!(
+        r#"
+schema_version = 1
+id = "wat-fixture"
+name = "wat"
+version = "0.1.0"
+abi_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/example/wat"
+description = "wat fixture"
+
+[[modules]]
+slot = "{slot}"
+name = "default"
+cardinality = "{cardinality}"
+"#
+    ))
+    .expect("manifest")
+}
+
+const ABI_OBSERVER: &str =
+    r#"{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":["observer-plugin"],"sdk":"wat"}"#;
+
+/// 一个合法的 observer 插件骨架；`extra` 插进模块体，`section` 覆盖自定义段。
+fn module(extra: &str, section: Option<&str>) -> Vec<u8> {
+    let section = section.map_or_else(
+        || {
+            format!(
+                "(@custom \"zenpie:abi\" \"{}\")",
+                ABI_OBSERVER.replace('"', "\\\"")
+            )
+        },
+        str::to_string,
+    );
+    let wat = format!(
+        r#"(module
+  {section}
+  {extra}
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+)"#
+    );
+    wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT 不合法：{e}\n{wat}"))
+}
+
+fn check(bytes: &[u8], slot: &str) -> Result<(), LoadError> {
+    WasmRuntime::default()
+        .compile(bytes, &manifest(slot))
+        .map(|_| ())
+}
+
+#[test]
+fn valid_skeleton_passes() {
+    check(&module("", None), "observer").expect("合法骨架");
+}
+
+#[test]
+fn rejects_missing_or_duplicate_section() {
+    assert_eq!(
+        check(&module("", Some("")), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_section_missing"
+    );
+    let dup = format!(
+        "(@custom \"zenpie:abi\" \"{0}\") (@custom \"zenpie:abi\" \"{0}\")",
+        ABI_OBSERVER.replace('"', "\\\"")
+    );
+    assert_eq!(
+        check(&module("", Some(&dup)), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_section_duplicate"
+    );
+    assert_eq!(
+        check(
+            &module("", Some("(@custom \"zenpie:abi\" \"not json\")")),
+            "observer"
+        )
+        .expect_err("必须被拒")
+        .code(),
+        "abi_section_invalid"
+    );
+}
+
+#[test]
+fn rejects_wasi_and_wasm_bindgen_imports() {
+    for import in [
+        r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#,
+        r#"(import "env" "abort" (func))"#,
+        r#"(import "__wbindgen_placeholder__" "__wbindgen_describe" (func (param i32)))"#,
+        r#"(import "zenpie:plugin/host@0.1.0" "no-such-function" (func (param i32 i32) (result i64)))"#,
+    ] {
+        let err = check(&module(import, None), "observer").expect_err(import);
+        assert_eq!(err.code(), "abi_import_unknown", "{import}");
+        assert!(
+            err.to_string().contains("WASI"),
+            "诊断要提示改用 zenpie-plugin：{err}"
+        );
+    }
+}
+
+#[test]
+fn rejects_import_signature_mismatch_and_non_function_imports() {
+    let bad_sig =
+        r#"(import "zenpie:plugin/host@0.1.0" "http-send" (func (param i32) (result i64)))"#;
+    assert_eq!(
+        check(&module(bad_sig, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_import_signature"
+    );
+    let raw_wrong = r#"(import "zenpie:plugin/host@0.1.0" "body-read-chunk" (func (param i32 i32) (result i64)))"#;
+    assert_eq!(
+        check(&module(raw_wrong, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_import_signature"
+    );
+    let global = r#"(import "zenpie:plugin/host@0.1.0" "log" (global i32))"#;
+    assert_eq!(
+        check(&module(global, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_import_signature"
+    );
+}
+
+#[test]
+fn gateway_plugin_cannot_import_local_probe() {
+    let probe = r#"(import "zenpie:plugin/host-local-probe@0.1.0" "read-text-file" (func (param i32 i32) (result i64)))"#;
+    assert_eq!(
+        check(&module(probe, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_import_unknown"
+    );
+}
+
+#[test]
+fn rejects_start_section() {
+    let start = "(func $init) (start $init)";
+    assert_eq!(
+        check(&module(start, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "start_section_forbidden"
+    );
+}
+
+#[test]
+fn rejects_missing_or_mistyped_exports() {
+    let no_flush = r#"(module
+  (@custom "zenpie:abi" "{\"abi\":\"0.1\",\"wit\":\"zenpie:plugin@0.1.0\",\"worlds\":[\"observer-plugin\"]}")
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 0)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
+)"#;
+    let err = check(&wat::parse_str(no_flush).expect("wat"), "observer").expect_err("必须被拒");
+    assert_eq!(err.code(), "abi_export_missing");
+    assert!(err.to_string().contains("#flush"));
+
+    let bad_alloc = no_flush.replace(
+        r#"(func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 0)"#,
+        r#"(func (export "zenpie_alloc") (param i32) (result i32) i32.const 0)"#,
+    );
+    assert_eq!(
+        check(&wat::parse_str(&bad_alloc).expect("wat"), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_export_signature"
+    );
+}
+
+#[test]
+fn rejects_world_not_covering_manifest_slots_and_oversized_memory() {
+    assert_eq!(
+        check(&module("", None), "provider")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_world_missing"
+    );
+    // 默认上限 64 MiB = 1024 页，构造 2000 页初始内存
+    let wat = format!(
+        r#"(module
+  (@custom "zenpie:abi" "{}")
+  (memory (export "memory") 2000)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 0)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+)"#,
+        ABI_OBSERVER.replace('"', "\\\"")
+    );
+    let err = check(&wat::parse_str(&wat).expect("wat"), "observer").expect_err("必须被拒");
+    assert_eq!(err.code(), "memory_too_large", "{err}");
+}
+
+#[test]
+fn rejects_simd_and_memory64_at_compile_time() {
+    let simd = "(func (result v128) v128.const i64x2 0 0)";
+    assert_eq!(
+        check(&module(simd, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "wasm_compile_failed"
+    );
+}

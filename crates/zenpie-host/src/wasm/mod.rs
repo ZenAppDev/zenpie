@@ -1,0 +1,591 @@
+//! Track A：纯 Rust `wasmi` Core Wasm 运行时（03-plugin-abi.md §3、§7 Stage 3–5，ADR-0002、ADR-0003）。
+//!
+//! ```text
+//! WasmRuntime ──compile()──▶ WasmModule（Stage 3：Arc<Module> 常驻；Stage 4 前半：静态校验）
+//!      │
+//!      └──plugin()──▶ WasmPlugin（实例池 + 能力环境）──handler()──▶ SlotHandler（接入能力槽位总线）
+//!                        │
+//!                        └─ call()：取实例 → call_resumable 驱动（fuel 分片 + 墙钟超时）→ 归还 / 作废
+//! ```
+//!
+//! **实例池与状态模型**（core-wasm-abi.md §9 待决项，本实现的取舍）：多实例、实例本身不承诺状态——
+//! 每次调用独占一个实例，用完归还；陷阱即作废；并发度受 `max_instances` 约束。
+//! 需要跨调用状态的插件用 `storage-*`。实测实例化 25 µs、单实例 384 KB（实测报告 M2/M11），代价很低。
+
+mod body;
+mod imports;
+mod instance;
+mod services;
+mod validate;
+
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::time::Instant;
+use wasmi::{CompilationMode, Config, Engine, Linker, Module};
+use zenpie_abi::core;
+
+pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY};
+pub use instance::{CallError, CallOptions};
+pub use services::{
+    DirStorage, EventSink, FsLocalProbe, HostKeyPools, HostServices, HttpPolicy, HttpTransport,
+    InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord, LogSink,
+    MemorySettings, MemorySink, OutboundRequest, PluginStorage, SettingsProvider,
+    validate_storage_key,
+};
+pub use validate::{AbiSection, LoadError, validate_module};
+
+use crate::bus::{BoxFuture, BusError, CallContext, ErrorCode, PluginError, SlotHandler};
+use crate::{Manifest, Slot};
+use imports::{CallScope, HostState, PluginEnv, lock};
+use instance::Instance;
+
+/// Wasm 线性内存页大小。
+const WASM_PAGE: u64 = 64 * 1024;
+
+/// 运行时配置（宿主硬上限；插件 `[limits]` 只能在这之内收窄或声明期望）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeConfig {
+    /// fuel 分片，默认 1 M（实测报告 M8）。
+    pub fuel_slice: u64,
+    /// 分配/释放等运行时函数的 fuel 上限。
+    pub runtime_fuel: u64,
+    /// 默认单次调用超时（`[limits].call_timeout_ms` 缺省时）。
+    pub default_call_timeout: Duration,
+    /// 单次调用超时的宿主硬上限。
+    pub max_call_timeout: Duration,
+    /// 提前返回后的无进展超时（§5.6 第 4 条）。
+    pub stream_idle_timeout: Duration,
+    /// 默认线性内存上限（MiB，§3 默认 64）。
+    pub default_memory_mb: u32,
+    /// 线性内存的宿主硬上限（MiB）。
+    pub max_memory_mb: u32,
+    /// 单插件最大并发实例数。
+    pub max_instances: usize,
+    /// 默认闲置回收时间（`[limits].idle_reclaim_secs` 缺省时）。
+    pub default_idle_reclaim: Duration,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            fuel_slice: 1_000_000,
+            runtime_fuel: 50_000_000,
+            default_call_timeout: Duration::from_secs(15),
+            max_call_timeout: Duration::from_secs(120),
+            stream_idle_timeout: Duration::from_secs(60),
+            default_memory_mb: 64,
+            max_memory_mb: 256,
+            max_instances: 8,
+            default_idle_reclaim: Duration::from_secs(300),
+        }
+    }
+}
+
+/// `wasmi` 引擎 + 共享链接器。一个进程一个即可。
+#[derive(Clone)]
+pub struct WasmRuntime {
+    engine: Engine,
+    linker: Arc<Linker<HostState>>,
+    config: RuntimeConfig,
+    compiles: Arc<AtomicU64>,
+}
+
+impl fmt::Debug for WasmRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WasmRuntime")
+            .field("config", &self.config)
+            .field("compiles", &self.compiles())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for WasmRuntime {
+    fn default() -> Self {
+        Self::new(RuntimeConfig::default())
+    }
+}
+
+impl WasmRuntime {
+    /// 新建运行时：`LazyTranslation`（§7 第 6 条）+ fuel 计量。
+    pub fn new(config: RuntimeConfig) -> Self {
+        let mut c = Config::default();
+        c.consume_fuel(true)
+            .compilation_mode(CompilationMode::LazyTranslation);
+        let engine = Engine::new(&c);
+        // 链接器只注册固定的宿主函数，失败属于宿主自身缺陷。
+        let linker =
+            imports::build_linker(&engine).unwrap_or_else(|e| panic!("宿主导入注册失败：{e}"));
+        Self {
+            engine,
+            linker: Arc::new(linker),
+            config,
+            compiles: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// 运行时配置。
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    /// 累计 `Module::new` 次数（性能不变量：同一插件只编译一次，06-e2e-testing.md §3.7）。
+    pub fn compiles(&self) -> u64 {
+        self.compiles.load(Ordering::Relaxed)
+    }
+
+    fn memory_limit_mb(&self, manifest: &Manifest) -> u32 {
+        manifest
+            .limits
+            .max_memory_mb
+            .unwrap_or(self.config.default_memory_mb)
+            .min(self.config.max_memory_mb)
+    }
+
+    /// Stage 3 + Stage 4 前半：编译为常驻字节码并做静态校验。不执行任何插件代码。
+    pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
+        let started = std::time::Instant::now();
+        let module =
+            Module::new(&self.engine, bytes).map_err(|e| LoadError::Compile(e.to_string()))?;
+        self.compiles.fetch_add(1, Ordering::Relaxed);
+        let compile_time = started.elapsed();
+        let pages = u64::from(self.memory_limit_mb(manifest)) * 1024 * 1024 / WASM_PAGE;
+        let abi = validate_module(&module, bytes, manifest, pages)?;
+        Ok(WasmModule {
+            inner: Arc::new(ModuleInner {
+                module,
+                abi,
+                compile_time,
+                size: bytes.len(),
+            }),
+        })
+    }
+
+    /// 以已确认的清单与宿主服务构造可调用的插件（此时还没有任何实例）。
+    pub fn plugin(
+        &self,
+        module: WasmModule,
+        manifest: &Manifest,
+        services: HostServices,
+    ) -> Arc<WasmPlugin> {
+        let limits = &manifest.limits;
+        let timeout = limits
+            .call_timeout_ms
+            .map_or(self.config.default_call_timeout, |ms| {
+                Duration::from_millis(u64::from(ms))
+            })
+            .min(self.config.max_call_timeout);
+        let idle = limits
+            .idle_reclaim_secs
+            .map_or(self.config.default_idle_reclaim, |s| {
+                Duration::from_secs(u64::from(s))
+            });
+        let memory_limit = self.memory_limit_mb(manifest) as usize * 1024 * 1024;
+        Arc::new(WasmPlugin {
+            runtime: self.clone(),
+            module,
+            env: Arc::new(PluginEnv {
+                plugin_id: manifest.id.clone(),
+                caps: manifest.capabilities.clone(),
+                services,
+            }),
+            slots: manifest.modules.iter().map(|m| m.slot).collect(),
+            call_timeout: timeout,
+            idle_reclaim: idle,
+            memory_limit,
+            pool: Mutex::new(Vec::new()),
+            permits: Arc::new(Semaphore::new(self.config.max_instances)),
+            stats: Stats::default(),
+        })
+    }
+}
+
+struct ModuleInner {
+    module: Module,
+    abi: AbiSection,
+    compile_time: Duration,
+    size: usize,
+}
+
+/// 已编译、已通过静态校验的模块：`Arc<wasmi::Module>` 常驻内存，克隆零成本。
+#[derive(Clone)]
+pub struct WasmModule {
+    inner: Arc<ModuleInner>,
+}
+
+impl fmt::Debug for WasmModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WasmModule")
+            .field("abi", &self.inner.abi)
+            .field("compile_time", &self.inner.compile_time)
+            .field("size", &self.inner.size)
+            .finish()
+    }
+}
+
+impl WasmModule {
+    /// 解析后的 `zenpie:abi` 段。
+    pub fn abi(&self) -> &AbiSection {
+        &self.inner.abi
+    }
+
+    /// `Module::new` 耗时。
+    pub fn compile_time(&self) -> Duration {
+        self.inner.compile_time
+    }
+
+    /// 字节码大小。
+    pub fn size(&self) -> usize {
+        self.inner.size
+    }
+
+    /// 观察模块是否已被全部释放（Stage 6「100% 回收」断言用）。
+    pub fn downgrade(&self) -> WeakModule {
+        WeakModule(Arc::downgrade(&self.inner))
+    }
+}
+
+/// [`WasmModule`] 的弱引用。
+#[derive(Clone)]
+pub struct WeakModule(std::sync::Weak<ModuleInner>);
+
+impl fmt::Debug for WeakModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("WeakModule").field(&self.is_alive()).finish()
+    }
+}
+
+impl WeakModule {
+    /// 模块是否仍被持有。
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+#[derive(Debug, Default)]
+struct Stats {
+    instantiations: AtomicU64,
+    calls: AtomicU64,
+    traps: AtomicU64,
+    last_used_ms: AtomicU64,
+}
+
+struct Idle {
+    instance: Instance,
+    since: Instant,
+}
+
+/// 一个已加载的 Wasm 插件：实例池 + 能力环境。
+pub struct WasmPlugin {
+    runtime: WasmRuntime,
+    module: WasmModule,
+    env: Arc<PluginEnv>,
+    slots: Vec<Slot>,
+    call_timeout: Duration,
+    idle_reclaim: Duration,
+    memory_limit: usize,
+    pool: Mutex<Vec<Idle>>,
+    permits: Arc<Semaphore>,
+    stats: Stats,
+}
+
+impl fmt::Debug for WasmPlugin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WasmPlugin")
+            .field("plugin_id", &self.env.plugin_id)
+            .field("slots", &self.slots)
+            .field("idle_instances", &self.idle_instances())
+            .field("instantiations", &self.instantiations())
+            .finish_non_exhaustive()
+    }
+}
+
+/// 一次导出调用的结果。
+///
+/// 持有本次调用的句柄表：调用方从里面取走响应体（[`CallOutput::take_body`]）；
+/// 本对象析构即回收全部未取走的句柄（03-plugin-abi.md §3.2「防泄漏兜底」）。
+#[derive(Debug)]
+pub struct CallOutput {
+    /// WIT 返回值的 JSON（含 `result` 信封）；无返回值时为 `None`。
+    pub value: Option<Value>,
+    bodies: Arc<Mutex<BodyTable>>,
+}
+
+impl CallOutput {
+    /// 取走读句柄对应的流。
+    pub fn take_body(&self, handle: u32) -> Option<Body> {
+        lock(&self.bodies).take(handle)
+    }
+
+    /// 本次调用仍存活的句柄数。
+    pub fn live_handles(&self) -> usize {
+        lock(&self.bodies).live()
+    }
+
+    /// 把 `{"ok": v}` / `{"err": e}` 信封拆开。
+    pub fn into_result(self) -> Result<Value, PluginError> {
+        unwrap_result(self.value.unwrap_or(Value::Null))
+    }
+}
+
+/// 拆开 WIT `result` 信封；不是信封的值原样当作成功值。
+pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
+    match value {
+        Value::Object(mut map) if map.len() == 1 && map.contains_key("ok") => {
+            Ok(map.remove("ok").unwrap_or(Value::Null))
+        }
+        Value::Object(map) if map.len() == 1 && map.contains_key("err") => Err(
+            PluginError::from_wire(map.get("err").unwrap_or(&Value::Null)),
+        ),
+        other => Ok(other),
+    }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl WasmPlugin {
+    /// 插件 id。
+    pub fn id(&self) -> &str {
+        &self.env.plugin_id
+    }
+
+    /// 底层模块。
+    pub fn module(&self) -> &WasmModule {
+        &self.module
+    }
+
+    /// 累计实例化次数。
+    pub fn instantiations(&self) -> u64 {
+        self.stats.instantiations.load(Ordering::Relaxed)
+    }
+
+    /// 累计调用次数。
+    pub fn calls(&self) -> u64 {
+        self.stats.calls.load(Ordering::Relaxed)
+    }
+
+    /// 累计陷阱（实例作废）次数。
+    pub fn traps(&self) -> u64 {
+        self.stats.traps.load(Ordering::Relaxed)
+    }
+
+    /// 池内空闲实例数。
+    pub fn idle_instances(&self) -> usize {
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// 池内空闲实例的线性内存总字节数。
+    pub fn idle_memory_bytes(&self) -> usize {
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|i| i.instance.memory_size())
+            .sum()
+    }
+
+    /// 生效的闲置回收时间。
+    pub fn idle_reclaim(&self) -> Duration {
+        self.idle_reclaim
+    }
+
+    /// Stage 5 闲置回收：释放空闲超过 `idle` 的实例，保留 `Arc<Module>` 以便瞬时重新实例化。
+    pub fn reclaim_idle(&self, idle: Duration) -> usize {
+        let now = Instant::now();
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = pool.len();
+        pool.retain(|i| now.duration_since(i.since) < idle);
+        before - pool.len()
+    }
+
+    /// 预热一个实例（Stage 4 后半：实例化可行性核验，同时摊掉首次调用的实例化成本）。
+    pub fn warm_up(&self) -> Result<(), CallError> {
+        let inst = self.instantiate()?;
+        self.release(inst);
+        Ok(())
+    }
+
+    fn instantiate(&self) -> Result<Instance, CallError> {
+        let inst = Instance::new(
+            &self.runtime.engine,
+            &self.runtime.linker,
+            &self.module.inner.module,
+            Arc::clone(&self.env),
+            self.memory_limit,
+            self.runtime.config.runtime_fuel,
+        )?;
+        self.stats.instantiations.fetch_add(1, Ordering::Relaxed);
+        Ok(inst)
+    }
+
+    fn release(&self, instance: Instance) {
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Idle {
+                instance,
+                since: Instant::now(),
+            });
+    }
+
+    fn checkout(&self) -> Result<Instance, CallError> {
+        let idle = self
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        match idle {
+            Some(i) => Ok(i.instance),
+            None => self.instantiate(),
+        }
+    }
+
+    /// 调用一个导出：`interface` / `function` 为 WIT 名，`args` 为参数对象 JSON（§4）。
+    ///
+    /// 调用在独立 tokio 任务里执行：提前返回（§5.6）时本函数先返回，插件在后台继续写管道；
+    /// 调用方 drop 返回的 future 不会打断插件，插件由超时或下游关闭结束。
+    pub async fn call(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        interface: &str,
+        function: &str,
+        args: Vec<u8>,
+    ) -> Result<CallOutput, CallError> {
+        let export = core::export_name(interface, function);
+        let timeout_deadline = Instant::now() + self.call_timeout;
+        let deadline = ctx
+            .deadline()
+            .map_or(timeout_deadline, |d| d.min(timeout_deadline));
+        let permit = tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned())
+            .await
+            .map_err(|_| CallError::Busy)?
+            .map_err(|_| CallError::Busy)?;
+        let mut inst = self.checkout()?;
+
+        // 插件内部再发起的总线调用以「本插件」身份进入（use_slots 授权与防环都基于调用链）。
+        let inner_ctx = if ctx.caller() == Some(self.id()) {
+            ctx.clone()
+        } else {
+            ctx.enter(self.id())
+        };
+        let bodies = Arc::new(Mutex::new(BodyTable::default()));
+        inst.store.data_mut().scope = Some(CallScope {
+            ctx: inner_ctx,
+            bodies: Arc::clone(&bodies),
+            returned: false,
+        });
+        let opts = CallOptions {
+            deadline,
+            fuel_slice: self.runtime.config.fuel_slice,
+            stream_idle_timeout: self.runtime.config.stream_idle_timeout,
+        };
+        self.stats.calls.fetch_add(1, Ordering::Relaxed);
+        self.stats.last_used_ms.store(epoch_ms(), Ordering::Relaxed);
+
+        let (tx, rx) = oneshot::channel();
+        let this = Arc::clone(self);
+        let task_bodies = Arc::clone(&bodies);
+        tokio::spawn(async move {
+            let mut early = Some(tx);
+            let result = inst.call(&export, &args, opts, &mut early).await;
+            let failed = result.as_ref().err().cloned();
+            if let Some(tx) = early.take() {
+                let _ = tx.send(result);
+            }
+            {
+                let mut table = lock(&task_bodies);
+                match &failed {
+                    // 提前返回之后陷阱：以 body-finish(err) 语义结束全部管道（§5.6 第 5 条）。
+                    Some(e) => {
+                        let err = e.clone().into_plugin_error();
+                        for w in table.writer_handles() {
+                            table.finish(w, Some(err.clone()));
+                        }
+                    }
+                    None => table.close_writers(),
+                }
+            }
+            let data = inst.store.data_mut();
+            data.scope = None;
+            data.inbox = None;
+            data.pending = None;
+            if failed.is_some() {
+                this.stats.traps.fetch_add(1, Ordering::Relaxed);
+                // 陷阱的实例直接丢弃（§5.5）。
+            } else {
+                this.release(inst);
+            }
+            drop(permit);
+        });
+
+        let value = rx
+            .await
+            .map_err(|_| CallError::Trap("驱动任务意外结束".into()))??;
+        let value = match value {
+            Some(bytes) => Some(
+                serde_json::from_slice(&bytes)
+                    .map_err(|e| CallError::Trap(format!("返回值不是合法 JSON：{e}")))?,
+            ),
+            None => None,
+        };
+        Ok(CallOutput { value, bodies })
+    }
+
+    /// 接入能力槽位总线的处理器（槽位决定导出接口）。
+    pub fn handler(self: &Arc<Self>, slot: Slot) -> Option<Arc<dyn SlotHandler>> {
+        let iface = core::slot_interface(slot.as_str())?;
+        self.slots.contains(&slot).then(|| {
+            Arc::new(WasmSlotHandler {
+                plugin: Arc::clone(self),
+                interface: iface,
+            }) as Arc<dyn SlotHandler>
+        })
+    }
+}
+
+/// 总线处理器：`bus-invoke(slot, method, payload)` → 该槽位接口的同名导出。
+struct WasmSlotHandler {
+    plugin: Arc<WasmPlugin>,
+    interface: &'static core::ExportInterface,
+}
+
+impl SlotHandler for WasmSlotHandler {
+    fn invoke<'a>(
+        &'a self,
+        ctx: &'a CallContext,
+        method: &'a str,
+        payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+        Box::pin(async move {
+            if !self.interface.functions.contains(&method) {
+                return Err(BusError::Plugin(PluginError::new(
+                    ErrorCode::Unsupported,
+                    format!("接口 `{}` 没有方法 `{method}`", self.interface.name),
+                )));
+            }
+            let args = if payload.is_empty() {
+                b"{}".to_vec()
+            } else {
+                payload.to_vec()
+            };
+            let out = self
+                .plugin
+                .call(ctx, self.interface.name, method, args)
+                .await
+                .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
+            let value = out.into_result().map_err(BusError::Plugin)?;
+            Ok(serde_json::to_vec(&value).unwrap_or_default())
+        })
+    }
+}

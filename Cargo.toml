@@ -66,8 +66,13 @@ subtle = "2"
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
-# 插件双引擎（§7）
-wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
+# 插件双引擎（§7；Track A 定案 wasmi，见 ADR-0002）
+# 关闭默认特性：不要 wat / memory64 / simd，与 core-wasm-abi.md §1 的特性基线一致
+wasmi = { version = "=2.0.5", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
+# 与 wasmi 2.0.5 内部使用的版本保持一致，只用来预扫 start 段（core-wasm-abi.md §7 第 4 条）
+wasmparser = { version = "0.228", default-features = false, features = ["std"] }
+# 仅测试用：手写 WAT 负向用例
+wat = { version = "1.228", default-features = false }
 abi_stable = "0.11"
 async-ffi = "0.5"
 libloading = "0.9"
@@ -79,6 +84,9 @@ tempfile = "3"
 fs4 = { version = "1", features = ["sync"] }
 dunce = "1"
 arc-swap = "1"
+bytes = "1"
+base64 = "0.22"
+url = "2"
 
 # 通用
 anyhow = "1"
