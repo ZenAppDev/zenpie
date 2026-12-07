@@ -74,7 +74,7 @@ libloading = "0.9"
 wit-parser = { version = "0.264", default-features = false, features = ["std"] }
 
 # 保格式编辑与系统原语
-toml_edit = "0.25"
+toml_edit = { version = "0.25", features = ["serde", "parse"] }
 tempfile = "3"
 fs4 = { version = "1", features = ["sync"] }
 dunce = "1"
