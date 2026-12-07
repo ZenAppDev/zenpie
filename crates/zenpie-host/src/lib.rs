@@ -6,11 +6,16 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod gate;
 mod manifest;
 mod scan;
 mod slot;
 
 pub use error::{ManifestError, ScanError};
+pub use gate::{
+    Candidate, CapabilityDelta, GateEntry, GateOutcome, GateRejection, GateReport, InvalidVersion,
+    PendingReason, TrustLedger, TrustRecord, Version, gate,
+};
 pub use manifest::{
     Activation, Capabilities, HostPolicy, Limits, Manifest, ModuleDecl, NavSlot, PluginKind, Ui,
 };
