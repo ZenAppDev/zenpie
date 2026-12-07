@@ -362,7 +362,16 @@ mod local {
         None
     }
 
-    fn plan_sync(_: Value) -> Option<Value> {
-        result(Ok(json!({"ops": [{"kind": "edit_structured", "path": "$HOME/.codex/config.toml"}]})))
+    /// 返回标准 `SyncPlan`：MCP 地址写进 TOML，规则写进 `AGENTS.md` 受管区块。
+    fn plan_sync(args: Value) -> Option<Value> {
+        let input = &args["input"];
+        result(Ok(json!({
+            "agent": "agent-codex",
+            "operations": [
+                {"kind": "edit_structured", "path": "$HOME/.codex/config.toml", "format": "toml",
+                 "edits": [{"keys": ["mcp_servers", "zenpie", "url"], "value": input["mcp_url"]}]},
+                {"kind": "edit_managed_markdown", "path": "$HOME/.codex/AGENTS.md", "body": input["rules"]}
+            ]
+        })))
     }
 }

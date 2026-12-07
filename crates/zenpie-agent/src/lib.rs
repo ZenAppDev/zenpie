@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+mod host;
 mod sync;
+
+pub use host::{HostError, LocalHost, LocalPlugin, LocalState};
 
 pub use sync::{FileChange, Preview, SKILL_MANIFEST, SyncError, SyncExecutor};
