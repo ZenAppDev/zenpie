@@ -14,7 +14,7 @@ pub use error::{ManifestError, ScanError};
 pub use manifest::{
     Activation, Capabilities, HostPolicy, Limits, Manifest, ModuleDecl, NavSlot, PluginKind, Ui,
 };
-pub use scan::{PluginDir, ScanReport, combine_sha256, scan_dir, scan_root};
+pub use scan::{PluginDir, ScanReport, combine_sha256, digest_dir, scan_dir, scan_root};
 pub use slot::{Cardinality, Slot};
 
 /// 当前支持的清单格式版本（§6.3：固定为 `1`）。
