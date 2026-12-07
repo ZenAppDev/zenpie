@@ -1,0 +1,16 @@
+{
+  "name": "zenpie-workspace-tools",
+  "private": true,
+  "description": "Project-level context & governance tooling for zenpie (docstrata)",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "context:setup": "docstrata init",
+    "context:check": "docstrata check --no-write",
+    "context:index": "docstrata index"
+  },
+  "devDependencies": {
+    "docstrata": "https://github.com/linhai0872/docstrata/tarball/main"
+  }
+}

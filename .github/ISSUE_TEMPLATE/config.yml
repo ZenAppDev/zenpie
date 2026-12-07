@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 开放讨论 / 想法脑暴（GitHub Discussions）
+    url: https://github.com/ZenAppDev/zenpie/discussions
+    about: 尚未成型的新想法、方向探讨或开放式问答请发到 Discussions，避免污染 Issue 列表

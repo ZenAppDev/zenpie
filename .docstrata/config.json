@@ -1,0 +1,26 @@
+{
+  "stopHook": "off",
+  "autoMigrateMaxFiles": 5,
+  "autoMigrateMaxLines": 300,
+  "agentsInlineMax": 30,
+  "docGovernance": true,
+  "docDirs": [
+    "adr",
+    "specs",
+    "guides",
+    "architecture",
+    "knowledge",
+    "archive"
+  ],
+  "keepOriginalNames": [
+    "README.md",
+    "INDEX.md",
+    "prd.md",
+    "GLOSSARY.md",
+    "GLOSSARY-MAP.md",
+    "CONTEXT.md",
+    "*.openapi.*",
+    "apifox-*",
+    "01-architecture.md"
+  ]
+}

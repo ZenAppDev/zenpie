@@ -1,0 +1,50 @@
+name: Project Harness
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    name: PR Title (Conventional Commits)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title prefix
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node -e '
+            const title = process.env.PR_TITLE || "";
+            const re = /^(feat|fix|docs|refactor|test|perf|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: \S+/;
+            if (!re.test(title)) {
+              console.error(`Invalid PR title: "${title}"`);
+              console.error("Expected: <type>(optional-scope): <description>");
+              console.error("Allowed types: feat, fix, docs, refactor, test, perf, build, ci, chore, revert");
+              process.exit(1);
+            }
+            console.log(`PR title OK: ${title}`);
+          '
+
+  docstrata:
+    name: Context Check (docstrata)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install project-level docstrata
+        run: npm install --no-audit --no-fund
+
+      - name: Run docstrata check
+        run: npm run context:check
