@@ -2,8 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod jsonc;
 mod markdown;
 mod toml;
 
+pub use jsonc::{JsoncEditError, edit_jsonc};
 pub use markdown::{BlockError, edit_managed_markdown};
 pub use toml::{TomlEditError, edit_toml};
