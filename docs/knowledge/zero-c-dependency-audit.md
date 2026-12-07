@@ -13,7 +13,7 @@
 | 网关（`zenpied` / `zenpie-host` / `zenpie-core`） | 三平台 | 无 | 无；`CC=/usr/bin/false` 构建通过 |
 | 桌面（`desktop`） | macOS | `embed-resource` | 无（仅 Windows 编 `.rc`） |
 | 桌面 | Linux | `embed-resource`、`freetype-sys`、`wayland-backend` | FreeType C 源码；`log_shim.c` |
-| 桌面 | Windows | `embed-resource`、`vswhom-sys` | `.rc` 资源；一个 C++ 小文件 |
+| 桌面 | Windows（及任何在 Windows 主机上的构建） | `embed-resource`、`vswhom-sys` | `.rc` 资源；一个 C++ 小文件 |
 
 `ring` 只出现在 wasm 目标（gpui-kit 资源包在 wasm 上依赖 `reqwest`），三平台实际构建树里都没有；
 但 `cargo metadata` 会把它算进三平台的元数据（特性跨目标统一计算），这是 `tests/deps` 改用 `cargo tree` 的原因。

@@ -59,8 +59,9 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     },
     AuditedCc {
         name: "vswhom-sys",
-        os: &["windows"],
-        reason: "embed-resource 在 MSVC 下定位 Visual Studio 安装目录，编译一个 C++ 小文件；仅桌面 Windows",
+        // build-dependency 按**构建主机**解析：在 Windows 主机上为任何目标交叉构建桌面端都会出现
+        os: &["windows", "macos", "linux"],
+        reason: "embed-resource 的构建脚本依赖：仅当构建主机是 Windows MSVC 时编译一个定位 Visual Studio 的 C++ 小文件",
     },
     AuditedCc {
         name: "freetype-sys",

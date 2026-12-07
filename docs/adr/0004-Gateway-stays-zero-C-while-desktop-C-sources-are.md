@@ -40,7 +40,7 @@ gpui-kit 升级导致 C 来源增减、网关新增依赖引入构建工具，�
 | `freetype-sys`（经 `zed-font-kit`） | 仅 Linux | FreeType C 源码 |
 | `wayland-backend`（gpui 开启 `log` 特性） | 仅 Linux | `log_shim.c` |
 | `embed-resource` | 仅 Windows 生效 | `.rc` 应用清单（不编 C） |
-| `vswhom-sys` | 仅 Windows | 定位 VS 安装目录的 C++ 小文件 |
+| `vswhom-sys` | 仅 Windows 构建主机（build-dependency 按主机解析） | 定位 VS 安装目录的 C++ 小文件 |
 
 `ring` 只出现在 wasm 目标（gpui-kit 资源包在 wasm 上用 `reqwest`）。守门落点：`tests/deps` 对三个目标分别跑 `cargo tree`，
 网关树走 `gateway-zero-c` 规则（不看白名单）；`deny.toml` 用 `[graph] targets` 限定三平台，`freetype-sys` 只允许经 `zed-font-kit` 引入。

@@ -502,9 +502,6 @@ impl WasmPlugin {
             let mut early = Some(tx);
             let result = inst.call(&export, &args, opts, &mut early).await;
             let failed = result.as_ref().err().cloned();
-            if let Some(tx) = early.take() {
-                let _ = tx.send(result);
-            }
             {
                 let mut table = lock(&task_bodies);
                 match &failed {
@@ -529,6 +526,11 @@ impl WasmPlugin {
                 this.release(inst);
             }
             drop(permit);
+            // 先归还实例、释放许可，再交付结果：调用方恢复执行时，池状态已经确定。
+            // 提前返回的调用早在 §5.6 的 `return` 处交付过结果，这里 `early` 已为空。
+            if let Some(tx) = early.take() {
+                let _ = tx.send(result);
+            }
         });
 
         let value = rx
