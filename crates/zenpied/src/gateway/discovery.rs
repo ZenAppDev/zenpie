@@ -202,6 +202,7 @@ impl Shared {
         id: &str,
         source: Option<&str>,
     ) -> Result<UpdateDiff, GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
         let dir = self.dirs.plugins().join(id);
         let current = read_manifest(&dir);
         let state = InstallState::load(&self.dirs.data, id);
@@ -320,6 +321,7 @@ impl Shared {
 
     /// 回退到最近一份快照，并恢复当时的信任记录。
     pub async fn rollback_plugin(self: &Arc<Self>, id: &str) -> Result<String, GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
         let root = self.dirs.plugins().join(".rollback").join(id);
         let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
             .ok()

@@ -83,6 +83,15 @@ pub enum DiscoveryError {
     Io(String),
 }
 
+/// 检查来自管理请求或索引的插件标识，供构造本地路径前调用。
+pub fn check_plugin_id(id: &str) -> Result<(), DiscoveryError> {
+    if crate::manifest::valid_id(id) {
+        Ok(())
+    } else {
+        Err(DiscoveryError::Index(format!("无效的插件 id {id:?}")))
+    }
+}
+
 fn io(e: impl std::fmt::Display) -> DiscoveryError {
     DiscoveryError::Io(e.to_string())
 }
@@ -258,6 +267,7 @@ impl RegistryIndex {
         }
         let mut ids = BTreeSet::new();
         for p in &index.plugins {
+            check_plugin_id(&p.id)?;
             if !ids.insert(p.id.as_str()) {
                 return Err(DiscoveryError::Index(format!("索引中 id {} 重复", p.id)));
             }
@@ -446,11 +456,13 @@ fn state_path(data_dir: &Path, id: &str) -> PathBuf {
 impl InstallState {
     /// 读取。
     pub fn load(data_dir: &Path, id: &str) -> Option<Self> {
+        check_plugin_id(id).ok()?;
         serde_json::from_slice(&std::fs::read(state_path(data_dir, id)).ok()?).ok()
     }
 
     /// 写入。
     pub fn save(&self, data_dir: &Path, id: &str) -> Result<(), DiscoveryError> {
+        check_plugin_id(id)?;
         zenpie_x::atomic_write(
             &state_path(data_dir, id),
             &serde_json::to_vec_pretty(self).map_err(io)?,
@@ -823,6 +835,7 @@ pub fn stage_archive(
     current: Option<(&Manifest, &str)>,
     policy: &HostPolicy,
 ) -> Result<Staged, DiscoveryError> {
+    check_plugin_id(&entry.id)?;
     validate_download_url(&source.repository, &entry.tag, &entry.download_url)?;
     let actual = package::sha256_hex(archive);
     if actual != entry.sha256 {
@@ -939,6 +952,7 @@ pub fn apply(
         });
     }
     let id = &staged.manifest.id;
+    check_plugin_id(id)?;
     let target = plugins_dir.join(id);
     let previous = InstallState::load(data_dir, id);
     let mut snapshot = None;
@@ -947,6 +961,15 @@ pub fn apply(
             Manifest::parse(&std::fs::read_to_string(target.join("plugin.toml")).map_err(io)?)
                 .map(|m| m.version)
                 .unwrap_or_else(|_| "unknown".into());
+        if !old_version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+'))
+            || !old_version.starts_with(|c: char| c.is_ascii_digit())
+        {
+            return Err(DiscoveryError::State(format!(
+                "无法为版本 {old_version:?} 建立快照"
+            )));
+        }
         let root = rollback_root(plugins_dir, id);
         // 只保留最近 1 个回退点
         if root.exists() {
@@ -992,6 +1015,7 @@ pub fn rollback(
     data_dir: &Path,
     id: &str,
 ) -> Result<(String, Option<InstallState>), DiscoveryError> {
+    check_plugin_id(id)?;
     let root = rollback_root(plugins_dir, id);
     let snap = std::fs::read_dir(&root)
         .map_err(|_| DiscoveryError::State(format!("插件 {id} 没有可回退的快照")))?
@@ -1116,11 +1140,11 @@ mod tests {
     #[test]
     fn index_rejects_foreign_repository_and_duplicates() {
         let src = Sources::default().sources[0].clone();
-        let good = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("a", "1.0.0")]});
+        let good = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("aa", "1.0.0")]});
         RegistryIndex::parse(&serde_json::to_vec(&good).expect("json"), &src).expect("ok");
         let foreign = serde_json::json!({"schema_version": 1, "repository": "https://github.com/evil/x", "plugins": []});
         assert!(RegistryIndex::parse(&serde_json::to_vec(&foreign).expect("json"), &src).is_err());
-        let dup = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("a", "1.0.0"), entry("a", "2.0.0")]});
+        let dup = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("aa", "1.0.0"), entry("aa", "2.0.0")]});
         assert!(RegistryIndex::parse(&serde_json::to_vec(&dup).expect("json"), &src).is_err());
     }
 }

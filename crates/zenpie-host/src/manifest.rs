@@ -172,7 +172,7 @@ pub struct Manifest {
 }
 
 /// 插件 id 的合法字符集：`^[a-z0-9][a-z0-9-]{1,62}$`。
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     match bytes {
         [] => false,
