@@ -22,6 +22,7 @@
 | [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md) | 总体架构、核心决策、槽位模型、三平台对等集成、技术栈、双仓库布局与里程碑 |
 | [docs/architecture/02-layout.md](docs/architecture/02-layout.md) | 桌面端视觉 Token、App Shell 主骨架、4 套标准页面模板、核心工作流与声明式组件映射 |
 | [docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md) | 纯 Rust + Wasm 双后端 ABI 契约（完整 WIT 与 `abi_stable` 骨架）、`zenpie-plugin` SDK、`plugin.toml` Schema、7 阶段加载器生命周期与一致性测试规范 |
+| [docs/architecture/04-cicd-ota.md](docs/architecture/04-cicd-ota.md) | 三平台 CI 质量门禁、`[release]` 受控发版流水线、产物矩阵与分阶段签名策略、双进程纯 Rust OTA 自更新与多仓发版协同 |
 | [docs/INDEX.md](docs/INDEX.md) | 全仓文档与架构决策记录（ADR）索引 |
 
 ## 插件生态仓库
