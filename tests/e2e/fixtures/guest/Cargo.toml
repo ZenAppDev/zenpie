@@ -1,0 +1,28 @@
+[package]
+name = "zenpie-fixture-guest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "E2E 夹具插件：用 zenpie-plugin SDK 编译出的真实 Core Wasm 模块（06-e2e-testing.md §5.2）"
+
+# 独立于主工作区：由 tests/e2e 在测试时按需编译到 wasm32-unknown-unknown
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+zenpie-plugin = { path = "../../../../crates/zenpie-plugin" }
+serde_json = "1"
+
+[features]
+# 本地加载器变体：额外实现 agent-plugin（导入 host-local-probe）
+local = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
