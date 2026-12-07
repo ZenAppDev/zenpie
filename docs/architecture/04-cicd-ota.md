@@ -37,7 +37,7 @@
 | `context` | `ubuntu-latest` | PR 标题 Conventional Commits 正则校验；`npm run context:check`（`docstrata` 目录、失效链接与索引同步） | 拦住不合规标题、散放文档与断链 |
 | `fmt-lint` | `ubuntu-latest`、`windows-latest` | `cargo fmt --all -- --check`；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`；`cargo clippy --workspace --all-targets --locked -- -D warnings`；未用代码检查 | 拦住格式漂移、文档断链、编译警告与死代码 |
 | `deps-guard` | `ubuntu-latest` | `cargo-deny check bans licenses sources`；`cargo test -p zenpie-deps-guard`（`tests/deps` 架构分层与 C 依赖审计）；`cargo auditable` 构建元数据 | 拦住违规许可证、越层依赖与未登记的 C 源码依赖 |
-| `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行网关侧构建断言 | 验证无头网关全树（含 `wasmi`）真·零 C 编译（ADR-0001、ADR-0002） |
+| `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行网关侧构建断言 | 验证无头网关全树（含 `wasmi`）真·零 C 编译（ADR-0004、ADR-0002） |
 | `contract-package` | `ubuntu-latest` | `cargo package --locked` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
 | `check-platforms` | `windows-latest`（x64）、`windows-11-arm`（ARM64）、`macos-latest`（Apple Silicon）、`ubuntu-24.04`（x64） | 原生执行 `cargo test --workspace --locked`（可接入 `cargo-nextest` 与 `insta` 快照校验）；Linux / Windows 增跑桌面端无头布局测试 | 验证三平台原生编译、平台封装与桌面布局一致 |
 | `check-release` | `ubuntu-latest` | 执行发版与打包脚本的 `--self-test` 回归测试（版本仲裁、Changelog 校验、Release Notes 组装、无强推主干推进、crates.io 网络重试识别与打包路径校验） | 拦住改坏发版脚本，避免等到真正发版时才暴露 |
@@ -46,7 +46,7 @@
 - **Linux（`ubuntu-24.04`）**：桌面端 `gpui` 需经统一依赖脚本安装 `pkg-config`、`libfontconfig1-dev`、`libfreetype6-dev`、`fonts-dejavu-core`、`libxcb*`、`libxkbcommon*`、`libwayland-dev`、`libvulkan-dev` 与 `mesa-vulkan-drivers`；**严禁因网络层引入 `libssl-dev`**（HTTP/TLS 全走纯 Rust `rustls-graviola`）。
 - **macOS**：完整 Xcode 可离线编译 Metal shader；仅装 CommandLineTools 的环境（含轻量开发机）通过 `gpui` 的 `runtime_shaders` 特性兜底构建。
 
-### 2.3 零 C 编译分层守门（对齐 ADR-0001 与 ADR-0002）
+### 2.3 零 C 编译分层守门（对齐 ADR-0004 与 ADR-0002）
 
 - **网关侧（硬红线）**：Wasm 插件引擎已定案采用 100% 纯 Rust 的 `wasmi`（ADR-0002），因此整个网关依赖树（`zenpied` + `zenpie-core` + `zenpie-host` 含 `wasmi`）在 macOS / Windows / Linux 三平台均无 C 源码编译，`gateway-zero-c` 作业对全网关强制执行 `CC=/bin/false CXX=/bin/false` 全通过，且严禁引入 `ring`。
 - **桌面侧（受控白名单）**：仅因 `gpui` 图形栈引入三个已审计来源——`freetype-sys`（仅限 Linux）、`psm`（只汇编）、`embed-resource`（仅限 Windows）；`tests/deps` 强制校验 macOS / Windows 构建树不得出现 `freetype-sys`，任何新增 `cc`/`cmake`/`bindgen` 使用者未登记审计结论即拦截。

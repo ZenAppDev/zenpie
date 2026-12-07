@@ -9,6 +9,7 @@
 //!   `zenpied` 不依赖图形框架与 `zenpie-agent`。
 
 pub mod layers;
+pub mod tree;
 
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,17 +36,63 @@ pub const BANNED_FFI_CRATES: &[&str] = &[
 /// 因此用 `AUDITED_CC_CONSUMERS` 白名单防守，新增一个就报错。
 pub const BUILD_TOOL_CRATES: &[&str] = &["cc", "cmake", "bindgen"];
 
-/// 允许间接引入 `cc` 的第三方 crate，键为 crate 名，值为审计结论。
+/// 一条 C 构建工具使用者的审计结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditedCc {
+    /// crate 名。
+    pub name: &'static str,
+    /// 允许出现的目标操作系统（`cfg(target_os)` 取值）。
+    pub os: &'static [&'static str],
+    /// 审计结论：编译的是什么、为什么去不掉。
+    pub reason: &'static str,
+}
+
+/// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0004 的桌面侧白名单）。
 ///
-/// 目前为空：工作区还没有真正接线图形与插件运行时。
-/// 将来接入 `gpui`（psm 汇编、Windows 资源）、`wasmtime`（`helpers.c`）时，
-/// 必须在这里逐条写明「编译的是什么、为什么不能去掉」，
-/// 否则 `cc_consumer_must_be_audited` 会失败。
-pub const AUDITED_CC_CONSUMERS: &[(&str, &str)] = &[];
+/// 只对**桌面树**生效：网关根（[`GATEWAY_ROOTS`]）可达范围内出现任何构建工具使用者都直接失败，
+/// 不看这张表（[`check_gateway_zero_c`]）。新增条目必须同步更新 ADR 与零 C 实测报告。
+pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
+    AuditedCc {
+        name: "embed-resource",
+        os: &["windows", "macos", "linux"],
+        reason: "gpui-pre 的 build-dependency：只在 Windows 用 rc.exe 编译 .rc 应用清单，不编译 C；其他平台为空操作",
+    },
+    AuditedCc {
+        name: "vswhom-sys",
+        // build-dependency 按**构建主机**解析：在 Windows 主机上为任何目标交叉构建桌面端都会出现
+        os: &["windows", "macos", "linux"],
+        reason: "embed-resource 的构建脚本依赖：仅当构建主机是 Windows MSVC 时编译一个定位 Visual Studio 的 C++ 小文件",
+    },
+    AuditedCc {
+        name: "freetype-sys",
+        os: &["linux"],
+        reason: "gpui 经 zed-font-kit 在 Linux 上做字体栅格化，编译 FreeType C 源码；关不掉，仅桌面 Linux",
+    },
+    AuditedCc {
+        name: "wayland-backend",
+        os: &["linux"],
+        reason: "gpui 开启了 log 特性，编译 log_shim.c 转发 libwayland 日志；仅桌面 Linux",
+    },
+];
+
+/// 在指定平台的桌面树里豁免 [`BANNED_FFI_CRATES`] 的条目：`(crate, target_os)`。
+pub const DESKTOP_BANNED_EXCEPTIONS: &[(&str, &str)] = &[("freetype-sys", "linux")];
+
+/// 网关侧根 crate：从它们可达的依赖必须真·零 C（ADR-0004、ADR-0002）。
+pub const GATEWAY_ROOTS: &[&str] = &["zenpied", "zenpie-host", "zenpie-core"];
+
+/// CI 三平台矩阵对应的目标：`(target triple, target_os)`。
+pub const PLATFORMS: &[(&str, &str)] = &[
+    ("aarch64-apple-darwin", "macos"),
+    ("x86_64-unknown-linux-gnu", "linux"),
+    ("x86_64-pc-windows-msvc", "windows"),
+];
 
 /// `desktop` 允许使用的图形框架；`zenpied` 侧一旦出现即视为越界。
 pub const GRAPHICS_CRATES: &[&str] = &[
     "gpui",
+    "gpui-pre",
+    "gpui-kit",
     "gpui-component",
     "tray-icon",
     "muda",
@@ -63,10 +110,101 @@ fn name_of(pkg_name: &str) -> &str {
     pkg_name
 }
 
+/// 一条依赖边是否真的被激活。
+///
+/// `cargo metadata` 的 resolve 图会把**弱依赖特性**（`feat = ["dep?/feat"]`）指向的可选依赖也列成边，
+/// 即使该可选依赖根本没有启用。实测例子：`rustls-webpki` 的 `alloc = ["ring?/alloc"]` 会让 `ring`
+/// 出现在图里，但 `cargo tree --target all` 里没有它，也不会被编译。
+///
+/// 判定：只要父包对该依赖有一条非可选声明就算激活；全是可选声明时，必须有已启用的特性
+/// 显式开启它（同名特性、`dep:x`、`x` 或 `x/feat`），`x?/feat` 不算。
+fn edge_is_active(
+    parent: &Package,
+    enabled: &[cargo_metadata::FeatureName],
+    child: &Package,
+) -> bool {
+    let decls: Vec<&cargo_metadata::Dependency> = parent
+        .dependencies
+        .iter()
+        .filter(|d| d.name == child.name.as_str())
+        .collect();
+    if decls.is_empty() || decls.iter().any(|d| !d.optional) {
+        return true;
+    }
+    decls.iter().any(|d| {
+        let key = d.rename.as_deref().unwrap_or(&d.name);
+        let dep_prefix = format!("{key}/");
+        enabled.iter().any(|f| {
+            f.as_str() == key
+                || parent.features.get(f.as_str()).is_some_and(|entries| {
+                    entries.iter().any(|e| {
+                        e == key || *e == format!("dep:{key}") || e.starts_with(&dep_prefix)
+                    })
+                })
+        })
+    })
+}
+
+/// 从工作区成员出发、只沿真正被激活的边可达的包（及其激活的子边）。
+///
+/// 没有 resolve 信息时保守地把全部包当作激活。
+pub fn active_graph(metadata: &Metadata) -> BTreeMap<&PackageId, Vec<&PackageId>> {
+    let by_id: BTreeMap<&PackageId, &Package> =
+        metadata.packages.iter().map(|p| (&p.id, p)).collect();
+    let Some(resolve) = metadata.resolve.as_ref() else {
+        return metadata
+            .packages
+            .iter()
+            .map(|p| (&p.id, Vec::new()))
+            .collect();
+    };
+    let nodes: BTreeMap<&PackageId, &cargo_metadata::Node> =
+        resolve.nodes.iter().map(|n| (&n.id, n)).collect();
+    let mut graph: BTreeMap<&PackageId, Vec<&PackageId>> = BTreeMap::new();
+    let mut stack: Vec<&PackageId> = metadata.workspace_members.iter().collect();
+    while let Some(id) = stack.pop() {
+        if graph.contains_key(id) {
+            continue;
+        }
+        let mut children = Vec::new();
+        if let (Some(node), Some(parent)) = (nodes.get(id), by_id.get(id)) {
+            for dep in &node.deps {
+                let Some(child) = by_id.get(&dep.pkg) else {
+                    continue;
+                };
+                if edge_is_active(parent, &node.features, child) {
+                    children.push(&dep.pkg);
+                    stack.push(&dep.pkg);
+                }
+            }
+        }
+        graph.insert(id, children);
+    }
+    graph
+}
+
 /// 规则 1：依赖树中不得出现会编译 C/C++ 源码的 crate。
 pub fn check_banned_crates(metadata: &Metadata) -> Vec<Violation> {
+    check_banned_crates_for(metadata, None)
+}
+
+/// 规则 1（按平台）：`os` 为该元数据对应的 `target_os`，用来套用 [`DESKTOP_BANNED_EXCEPTIONS`]；
+/// 网关树里的同名 crate 由 [`check_gateway_zero_c`] 另行拦截，不受豁免影响。
+pub fn check_banned_crates_for(metadata: &Metadata, os: Option<&str>) -> Vec<Violation> {
+    let active = active_graph(metadata);
     let mut out = Vec::new();
     for pkg in &metadata.packages {
+        if !active.contains_key(&pkg.id) {
+            continue;
+        }
+        let exempt = os.is_some_and(|os| {
+            DESKTOP_BANNED_EXCEPTIONS
+                .iter()
+                .any(|(name, allowed)| *name == pkg.name.as_str() && *allowed == os)
+        });
+        if exempt {
+            continue;
+        }
         if BANNED_FFI_CRATES.contains(&name_of(&pkg.name)) {
             out.push(Violation {
                 rule: "banned-crate",
@@ -85,24 +223,53 @@ pub fn check_banned_crates(metadata: &Metadata) -> Vec<Violation> {
 /// 白名单为空时，只要树里出现构建工具就会失败；
 /// 这是故意的——接入新依赖时强制写下审计结论，而不是静默放行。
 pub fn check_cc_consumers(metadata: &Metadata) -> Vec<Violation> {
-    let Some(resolve) = metadata.resolve.as_ref() else {
-        return Vec::new();
-    };
+    check_cc_consumers_for(metadata, None)
+}
+
+/// 直接拉到构建工具的包（只看激活的边）。
+fn cc_consumers(metadata: &Metadata) -> BTreeMap<String, &PackageId> {
     let by_id: BTreeMap<&PackageId, &Package> =
         metadata.packages.iter().map(|p| (&p.id, p)).collect();
-
-    // 反向闭包：从构建工具出发，找出所有直接或间接拉到它的包。
-    let mut consumers: BTreeSet<String> = BTreeSet::new();
-    for node in &resolve.nodes {
-        let Some(pkg) = by_id.get(&node.id) else {
+    let mut out = BTreeMap::new();
+    for (id, children) in active_graph(metadata) {
+        let Some(pkg) = by_id.get(id) else {
             continue;
         };
         if BUILD_TOOL_CRATES.contains(&pkg.name.as_str()) {
             continue;
         }
-        let pulls_build_tool = node.deps.iter().any(|dep| {
+        let pulls = children.iter().any(|child| {
             by_id
-                .get(&dep.pkg)
+                .get(child)
+                .is_some_and(|dep| BUILD_TOOL_CRATES.contains(&dep.name.as_str()))
+        });
+        if pulls {
+            out.insert(pkg.name.to_string(), id);
+        }
+    }
+    out
+}
+
+/// 规则 1b（按平台）：审计条目只在其声明的 `os` 上生效；`os` 为 `None` 时任一平台的条目都算。
+pub fn check_cc_consumers_for(metadata: &Metadata, os: Option<&str>) -> Vec<Violation> {
+    if metadata.resolve.is_none() {
+        return Vec::new();
+    }
+    let by_id: BTreeMap<&PackageId, &Package> =
+        metadata.packages.iter().map(|p| (&p.id, p)).collect();
+
+    // 只看真正被激活的边：哪些包直接拉到了构建工具。
+    let mut consumers: BTreeSet<String> = BTreeSet::new();
+    for (id, children) in active_graph(metadata) {
+        let Some(pkg) = by_id.get(id) else {
+            continue;
+        };
+        if BUILD_TOOL_CRATES.contains(&pkg.name.as_str()) {
+            continue;
+        }
+        let pulls_build_tool = children.iter().any(|child| {
+            by_id
+                .get(child)
                 .is_some_and(|dep_pkg| BUILD_TOOL_CRATES.contains(&dep_pkg.name.as_str()))
         });
         if pulls_build_tool {
@@ -110,7 +277,11 @@ pub fn check_cc_consumers(metadata: &Metadata) -> Vec<Violation> {
         }
     }
 
-    let audited: BTreeSet<&str> = AUDITED_CC_CONSUMERS.iter().map(|(n, _)| *n).collect();
+    let audited: BTreeSet<&str> = AUDITED_CC_CONSUMERS
+        .iter()
+        .filter(|a| os.is_none_or(|os| a.os.contains(&os)))
+        .map(|a| a.name)
+        .collect();
     consumers
         .into_iter()
         .filter(|name| !audited.contains(name.as_str()))
@@ -214,11 +385,57 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
     out
 }
 
-/// 所有规则一起跑。
-pub fn check_all(metadata: &Metadata) -> Vec<Violation> {
+/// 规则 4：网关根可达范围内不得有任何会编 C 的 crate 或构建工具使用者，审计白名单也不豁免
+/// （ADR-0004：网关侧真·零 C，`CC=/bin/false` 可构建）。
+pub fn check_gateway_zero_c(metadata: &Metadata) -> Vec<Violation> {
+    let graph = active_graph(metadata);
+    let by_id: BTreeMap<&PackageId, &Package> =
+        metadata.packages.iter().map(|p| (&p.id, p)).collect();
+    let consumers: BTreeSet<&PackageId> = cc_consumers(metadata).into_values().collect();
     let mut out = Vec::new();
-    out.extend(check_banned_crates(metadata));
-    out.extend(check_cc_consumers(metadata));
+    for root in GATEWAY_ROOTS {
+        let Some(start) = metadata
+            .packages
+            .iter()
+            .find(|p| p.name.as_str() == *root && metadata.workspace_members.contains(&p.id))
+        else {
+            continue;
+        };
+        let mut stack = vec![&start.id];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(pkg) = by_id.get(id)
+                && (BANNED_FFI_CRATES.contains(&pkg.name.as_str()) || consumers.contains(id))
+            {
+                out.push(Violation {
+                    rule: "gateway-zero-c",
+                    detail: format!("网关根 {root} 可达 {}，违反 ADR-0004 网关零 C", pkg.name),
+                });
+            }
+            if let Some(children) = graph.get(id) {
+                stack.extend(children.iter().copied());
+            }
+        }
+    }
+    out.sort_by(|a, b| a.detail.cmp(&b.detail));
+    out.dedup();
+    out
+}
+
+/// 所有规则一起跑（不区分平台，合成数据单测用）。
+pub fn check_all(metadata: &Metadata) -> Vec<Violation> {
+    check_all_for(metadata, None)
+}
+
+/// 所有规则一起跑；`os` 为元数据经 `--filter-platform` 过滤后的 `target_os`。
+pub fn check_all_for(metadata: &Metadata, os: Option<&str>) -> Vec<Violation> {
+    let mut out = Vec::new();
+    out.extend(check_banned_crates_for(metadata, os));
+    out.extend(check_cc_consumers_for(metadata, os));
+    out.extend(check_gateway_zero_c(metadata));
     out.extend(check_forbidden_edges(metadata));
     out.extend(check_daemon_is_headless(metadata));
     out
@@ -370,10 +587,126 @@ mod tests {
         assert!(violations[0].detail.contains("unvetted-sys"));
     }
 
-    /// 审计白名单是唯一的放行口，接入图形/插件运行时前必须保持为空。
+    /// 弱依赖特性（`dep?/feat`）不会激活可选依赖；显式开启（`dep:x` 或同名特性）才算。
     #[test]
-    fn audited_cc_consumer_list_starts_empty() {
-        assert!(AUDITED_CC_CONSUMERS.is_empty());
+    fn weak_optional_dependency_is_not_active() {
+        let parent = |features: &str| {
+            format!(
+                r#"{{"name":"webpki","version":"1.0.0","id":"webpki","license":null,
+                "license_file":null,"description":null,"source":null,
+                "dependencies":[{{"name":"ring","source":null,"req":"^0.17","kind":null,
+                  "rename":null,"optional":true,"uses_default_features":false,"features":[],
+                  "target":null,"registry":null,"path":null}}],
+                "targets":[],"features":{features},
+                "manifest_path":"/tmp/webpki/Cargo.toml","metadata":null,
+                "publish":null,"authors":[],"categories":[],"keywords":[],
+                "readme":null,"repository":null,"homepage":null,
+                "documentation":null,"edition":"2024","links":null,
+                "default_run":null,"rust_version":null}}"#
+            )
+        };
+        let build = |features: &str, enabled: &str| {
+            metadata_from_json(&format!(
+                r#"{{
+                  "packages": [{},{},{}],
+                  "workspace_members": ["zenpied"],
+                  "workspace_default_members": ["zenpied"],
+                  "resolve": {{ "root": null, "nodes": [
+                    {{"id":"zenpied","dependencies":[],"features":[],
+                      "deps":[{{"name":"webpki","pkg":"webpki","dep_kinds":[{{"kind":null,"target":null}}]}}]}},
+                    {{"id":"webpki","dependencies":[],"features":[{enabled}],
+                      "deps":[{{"name":"ring","pkg":"ring","dep_kinds":[{{"kind":null,"target":null}}]}}]}},
+                    {{"id":"ring","dependencies":[],"deps":[],"features":[]}}
+                  ]}},
+                  "target_directory": "/tmp/target",
+                  "version": 1,
+                  "workspace_root": "/tmp"
+                }}"#,
+                package("zenpied", "zenpied"),
+                parent(features),
+                package("ring", "ring")
+            ))
+        };
+        let weak = build(r#"{"alloc":["ring?/alloc"]}"#, r#""alloc""#);
+        assert!(check_banned_crates(&weak).is_empty(), "弱依赖不应视为激活");
+        let strong = build(
+            r#"{"alloc":["ring?/alloc"],"ring":["dep:ring"]}"#,
+            r#""alloc","ring""#,
+        );
+        assert_eq!(check_banned_crates(&strong).len(), 1, "显式开启必须拦截");
+        let via_sub = build(r#"{"fast":["ring/alloc"]}"#, r#""fast""#);
+        assert_eq!(
+            check_banned_crates(&via_sub).len(),
+            1,
+            "`ring/alloc` 会激活 ring"
+        );
+    }
+
+    /// 审计白名单的每一条都要写清平台与结论，且只允许 ADR-0004 里的桌面来源。
+    #[test]
+    fn audited_cc_consumers_are_documented_desktop_sources() {
+        for a in AUDITED_CC_CONSUMERS {
+            assert!(!a.os.is_empty() && a.reason.chars().count() > 10, "{a:?}");
+            assert!(
+                a.os.iter()
+                    .all(|os| ["macos", "linux", "windows"].contains(os)),
+                "{a:?}"
+            );
+        }
+        let names: Vec<&str> = AUDITED_CC_CONSUMERS.iter().map(|a| a.name).collect();
+        assert_eq!(
+            names,
+            [
+                "embed-resource",
+                "vswhom-sys",
+                "freetype-sys",
+                "wayland-backend"
+            ]
+        );
+    }
+
+    /// 平台豁免只在对应平台生效。
+    #[test]
+    fn desktop_exceptions_are_platform_scoped() {
+        let md = metadata(
+            &format!(
+                "{},{}",
+                package("desktop", "desktop"),
+                package("freetype-sys", "freetype-sys")
+            ),
+            &node("desktop", &["freetype-sys"]),
+            r#""desktop""#,
+        );
+        assert!(check_banned_crates_for(&md, Some("linux")).is_empty());
+        assert_eq!(check_banned_crates_for(&md, Some("macos")).len(), 1);
+        assert_eq!(check_banned_crates_for(&md, None).len(), 1);
+    }
+
+    /// 网关根可达的构建工具使用者，即使在审计白名单里也必须失败。
+    #[test]
+    fn gateway_tree_has_no_exemptions() {
+        let md = metadata(
+            &format!(
+                "{},{},{}",
+                package("zenpied", "zenpied"),
+                package("embed-resource", "embed-resource"),
+                package("cc", "cc")
+            ),
+            &format!(
+                "{},{},{}",
+                node("zenpied", &["embed-resource"]),
+                node("embed-resource", &["cc"]),
+                node("cc", &[])
+            ),
+            r#""zenpied""#,
+        );
+        assert!(
+            check_cc_consumers_for(&md, Some("windows")).is_empty(),
+            "白名单放行桌面使用"
+        );
+        let v = check_gateway_zero_c(&md);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].rule, "gateway-zero-c");
     }
 
     #[test]

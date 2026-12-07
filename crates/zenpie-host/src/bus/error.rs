@@ -53,6 +53,14 @@ impl ErrorCode {
         ErrorCode::Internal,
     ];
 
+    /// 按 WIT 名字解析；未知的 case 按 core-wasm-abi.md §4 归为 `internal`。
+    pub fn from_wit(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.as_wit() == name)
+            .unwrap_or(ErrorCode::Internal)
+    }
+
     /// WIT 中的名字。
     pub const fn as_wit(self) -> &'static str {
         match self {
@@ -91,6 +99,57 @@ impl PluginError {
             code,
             message: message.into(),
             retry_after_ms: None,
+        }
+    }
+
+    /// 附上重试建议。
+    #[must_use]
+    pub fn with_retry_after(mut self, ms: Option<u64>) -> Self {
+        self.retry_after_ms = ms;
+        self
+    }
+
+    /// `capability-denied` 的快捷构造。
+    pub fn capability_denied(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::CapabilityDenied, message)
+    }
+
+    /// `internal` 的快捷构造。
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Internal, message)
+    }
+
+    /// `invalid-input` 的快捷构造。
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidInput, message)
+    }
+
+    /// WIT `plugin-error` 的 JSON 线上形态（core-wasm-abi.md §4，字段名 kebab-case）。
+    pub fn to_wire(&self) -> serde_json::Value {
+        serde_json::json!({
+            "code": self.code.as_wit(),
+            "message": self.message,
+            "retry-after-ms": self.retry_after_ms,
+        })
+    }
+
+    /// 从 JSON 线上形态解析；字段缺失或类型不对时尽量降级，不让诊断信息丢失。
+    pub fn from_wire(value: &serde_json::Value) -> Self {
+        let code = value
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .map_or(ErrorCode::Internal, ErrorCode::from_wit);
+        let message = value
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(|| value.to_string(), str::to_string);
+        let retry_after_ms = value
+            .get("retry-after-ms")
+            .and_then(serde_json::Value::as_u64);
+        Self {
+            code,
+            message,
+            retry_after_ms,
         }
     }
 }

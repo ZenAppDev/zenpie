@@ -1,6 +1,8 @@
-# 固定工具链：零 C 依赖的结论（ADR-0001）与 CI 结果都绑定在这个版本上。
+# 固定工具链：零 C 依赖的结论（ADR-0004）与 CI 结果都绑定在这个版本上。
 # 升级时同步改这里，并重跑 docs/knowledge/zero-c-dependency-audit.md 里的验证命令。
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
+# e2e 测试会把 tests/e2e/fixtures/guest 现场编译成 Core Wasm 插件（06-e2e-testing.md §5.2）
+targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

@@ -8,13 +8,29 @@
 ```bash
 git clone git@github.com:ZenAppDev/zenpie.git
 cd zenpie
+rustup target add wasm32-unknown-unknown   # e2e 会把夹具插件现场编译成 Core Wasm
 cargo test --workspace        # 第一次会自动安装 1.100.1 工具链
 npm install                   # 项目级 docstrata，用于 docs 校验
 npm run context:check
 ```
 
+常用入口：
+
+| 目的 | 命令 |
+| --- | --- |
+| 运行桌面端原型 | `cargo run -p desktop -- --page capability:mcp-hub`（页面：`overview` / `models` / `agents` / `capability:<id>` / `plugins` / `usage` / `settings`，可加 `--theme dark`、`--drawer`、`--size 1440x860`） |
+| 插件目录 Stage 0–2 体检 | `cargo run -p zenpied -- plugins list --plugins-dir <dir>` |
+| 安全模式修复入口 | `cargo run -p zenpied -- safe-mode --state-dir <dir> status` |
+| M0 性能基准 | `cargo bench -p zenpie-e2e --bench m0_perf`（CI 用 `-- --quick` 冒烟） |
+| 零 C 守门 | `cargo test -p zenpie-deps-guard` 与 `cargo deny check bans licenses sources` |
+
 `spikes/` 里是可复现的探针，已被根 `Cargo.toml` 的 `exclude` 挡在工作区外。
 它们有自己的 `Cargo.lock`，跑起来不影响主工作区的依赖树。
+
+## 桌面端依赖：gpui-kit
+
+桌面端用 `gpui-kit` 0.13（`gpui-pre` + `gpui-component` 的官方门面，版本在根 `Cargo.toml` 锁定为 `=0.13.0`）。
+它会把少数 C 来源带进**桌面树**，按平台审计见 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)；网关树不受影响。
 
 ## macOS
 
@@ -40,8 +56,16 @@ xcrun: error: unable to find utility "metal", not a developer tool or in PATH
 
 ## Linux
 
-`gpui` 走 Wayland / X11，系统需要典型图形开发包；`zed-font-kit` 会编译 FreeType C 源码，
-因此**必须装 C 编译器**（这是 `desktop` 特有，`zenpied` 不需要，见 ADR-0001）。
+`gpui` 走 Wayland / X11，系统需要典型图形开发包；`zed-font-kit` 会编译 FreeType C 源码、
+`wayland-backend` 会编译日志转发 shim，因此**必须装 C 编译器**（这是 `desktop` 特有，`zenpied` 不需要，见 ADR-0004）。
+
+Debian / Ubuntu（与 CI 一致）：
+
+```bash
+sudo apt-get install -y pkg-config libfontconfig-dev libwayland-dev libx11-xcb-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+# 无显卡环境跑窗口（CI desktop-smoke 同款）：mesa-vulkan-drivers xvfb，中文字体 fonts-noto-cjk
+```
 
 ## Windows
 

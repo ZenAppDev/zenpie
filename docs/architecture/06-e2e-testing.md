@@ -9,7 +9,7 @@
 
 ### 1.1 为什么放在 `docs/architecture/06-e2e-testing.md`
 
-E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）、桌面外壳与本地加载器（`desktop` + `zenpie-agent`）、跨仓公开合规套件（`zenpie-plugin-test`）以及双进程 OTA 更新器（[04-cicd-ota.md](04-cicd-ota.md)），同时受零 C 编译红线（[ADR-0001](../adr/0001-Zero-C-dependency-applies-to-the-gateway-not-the.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)）与模块分层守门（[`tests/deps`](../../tests/deps)）约束，属于全仓统一的架构级验收契约，因此延续 `01`–`05` 架构规范序列编号为 `06`。
+E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）、桌面外壳与本地加载器（`desktop` + `zenpie-agent`）、跨仓公开合规套件（`zenpie-plugin-test`）以及双进程 OTA 更新器（[04-cicd-ota.md](04-cicd-ota.md)），同时受零 C 编译红线（[ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)、[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)）与模块分层守门（[`tests/deps`](../../tests/deps)）约束，属于全仓统一的架构级验收契约，因此延续 `01`–`05` 架构规范序列编号为 `06`。
 
 **与单 crate 测试的边界**：
 - **单 crate `tests/`**（如 `crates/zenpie-host/tests/*`、`crates/zenpie-core/tests/*`、`crates/zenpie-decl/tests/*`）：验证单个模块内部的语法边界、状态机穷举分支与算法不变量。
@@ -56,12 +56,12 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 
 | 里程碑 | `runnable` 数量 | `blocked` 数量 | 小计 | 当前覆盖焦点 |
 | --- | --- | --- | --- | --- |
-| **M0 加载器与布局原型** | **10** | **8** | 18 | 已覆盖 Stage 0–2 全链路与能力槽位总线；待解锁 Stage 3–7、`wasmi` 与 `gpui` 骨架 |
+| **M0 加载器与布局原型** | **17** | **1** | 18 | 已覆盖 Stage 0–7（`wasmi`）、纯 Rust 出站客户端、性能基准与 `gpui-kit` 主骨架；仅 `rust-dylib` 后端（E2E-LOADER-008）待解锁 |
 | **M1 网关与首批网关插件** | **0** | **7** | 7 | 待解锁 `zenpied` 双平面、`KeyPool` 网关接线、首批网关插件、`registry.json` 自发现与发版打包 |
 | **M2 桌面端与首批 6 家 Agent** | **0** | **4** | 4 | 待解锁三维矩阵 UI、`zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与三平台实机 OTA |
 | **M3 多实例与社区生态** | **0** | **4** | 4 | 待解锁远端无头多实例、多社区订阅源、`zenpie-plugin-test` 全套双后端与 `1.0` 契约 |
 | **M4 生态深化** | **0** | **2** | 2 | `01` 文档完成标准列当前为 `—`，按核心交付预留中间件/观察者链与跨设备同步验收 |
-| **合计** | **10** | **25** | **35** | — |
+| **合计** | **17** | **18** | **35** | — |
 
 ### 2.2 M0 加载器与布局原型
 
@@ -79,14 +79,14 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-BUS-003` | 独占槽位 `ArcSwap` 无停机原子切换与旧代排空 | Layer A (`inproc`) | 旧代存在在途请求时原子切流至新独占插件：新请求即刻落入新代，旧代在途请求零丢包跑完后 `Retired::drain` 归零退役 | 无 | `runnable` |
 | `E2E-BUS-004` | `lazy` 插件 `Dormant` 待命、Single-Flight 懒加载与失败重试 | Layer A (`inproc`) | `activate_lazy` 初始 `instantiated == false`；首次实例化失败不缓存错误；恢复后多并发同时命中严格只实例化 1 次（`init_count == 1`） | 无 | `runnable` |
 | `E2E-BUS-005` | 多例槽位并存激活、实体 ID 冲突守门与卸载释放 | Layer A (`inproc`) | 多例插件同时通过 Stage 2 并存激活；跨插件抢注同一 `entity_id` 返回 `EntityError::Conflict`，同插件重放幂等，卸载释放后允许新插件接管 | 无 | `runnable` |
-| `E2E-LOADER-006` | 网关全树（含 `wasmi` + 纯 Rust `reqwest`）`CC=/bin/false` 全绿与代理连通 | Layer A (`inproc`) + CI | 接入 `wasmi` 与 `rustls-graviola` 后，`CC=/bin/false CXX=/bin/false` 构建网关全树通过，且经本地 HTTP/SOCKS5 Fake 代理及自签 CA 完成 TLS 握手 | `zenpie-host` 接入 `wasmi`；`zenpie-client` 纯 Rust `reqwest` 封装 | `blocked: wasmi 与 zenpie-client 纯 Rust HTTP 客户端尚未接线` |
-| `E2E-LOADER-007` | Stage 3/4 Core Wasm（`wasmi`）实例化、沙箱限额与异步桥接 | Layer A (`inproc`) | 加载真实 `plugin.wasm`，核验导出模块匹配 `plugin.toml`；死循环被 Fuel 预算安全中止，内存暴涨被 `ResourceLimiter` 拦截，`ResumableCall` 正确挂起/恢复异步宿主调用 | Stage 3–4 `wasmi` 运行时与 WIT 宿主桥接 | `blocked: Stage 3–4 wasmi 运行时后端尚未落地` |
+| `E2E-LOADER-006` | 网关全树（含 `wasmi` + 纯 Rust `reqwest`）`CC=/bin/false` 全绿与代理连通 | Layer A (`inproc`) + CI | 接入 `wasmi` 与 `rustls-graviola` 后，`CC=/bin/false CXX=/bin/false` 构建网关全树通过，且经本地 HTTP/SOCKS5 Fake 代理及自签 CA 完成 TLS 握手 | 无（`tests/e2e/tests/inproc_net.rs`；构建侧由 CI `gateway-zero-c` 与 `tests/deps` 三平台 `cargo tree` 守门） | `runnable` |
+| `E2E-LOADER-007` | Stage 3/4 Core Wasm（`wasmi`）实例化、沙箱限额与异步桥接 | Layer A (`inproc`) | 加载真实 `plugin.wasm`，核验导出模块匹配 `plugin.toml`；死循环被 Fuel 预算安全中止，内存暴涨被 `ResourceLimiter` 拦截，`ResumableCall` 正确挂起/恢复异步宿主调用 | 无（`inproc_wasm.rs`、`inproc_lifecycle.rs`） | `runnable` |
 | `E2E-LOADER-008` | Stage 3/4 `rust-dylib` 独立 inode 副本加载与布局核验 | Layer A (`inproc`) | 动态库复制到 `<cache-dir>/dylib/<id>-<sha256>-<gen>.*` 后加载，原文件可安全覆盖/删除；`abi_stable` 拦截不兼容布局且捕获初始化 panic 不击穿宿主 | Stage 3–4 `rust-dylib` 加载器与 `zenpie-abi::sabi` | `blocked: Stage 3–4 rust-dylib 加载器与 sabi 契约尚未落地` |
-| `E2E-LOADER-009` | Stage 5 运行期越权能力拦截与 `lazy` 闲置自动回收 | Layer A (`inproc`) | 插件运行期访问未授权域名/私有 IP、未开启 `storage` 或符号链接逃逸 `agent_paths` 均被宿主拒绝；超过 `idle_reclaim_secs` 无调用自动释放 `StorePool` 实例并保留 `Arc<wasmi::Module>` | Stage 5 宿主导入守门与闲置回收器 | `blocked: Stage 5 宿主导入桥接与闲置回收尚未落地` |
-| `E2E-LOADER-010` | Stage 6 Wasm / `rust-dylib` 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存；`rust-dylib` 析构业务实例但保留 OS 库句柄（不调用 `dlclose`/`FreeLibrary`），连续多代重载无悬空崩溃 | Stage 3–6 双后端完整实例生命周期 | `blocked: Stage 3–6 Wasm/Dylib 实例生命周期尚未落地` |
-| `E2E-LOADER-011` | Stage 7 单插件初始化崩溃探针隔离与 3 次/60s 全局 Safe Mode | Layer B (`daemon`) | 初始化崩溃残留 `loading-probe.json` 时下次启动自动将该 `(id, sha256)` 标为 `Quarantined` 跳过；60s 内连续 3 次异常退出后自动进入全局 Safe Mode 并支持 `safe-mode clear` 恢复 | Stage 7 崩溃探针状态机与 `zenpied` 启动恢复 | `blocked: Stage 7 崩溃探针与 Safe Mode 尚未落地` |
-| `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | Stage 3–5 `wasmi`、`BodyHandle` 直通与 `zenpied` 数据面 | `blocked: wasmi 运行时、BodyHandle 流式直通与 zenpied 代理面尚未落地` |
-| `E2E-DESKTOP-001` | `gpui-component` 主骨架与 4 套标准模板三平台实跑与截图 | Layer C (`desktop`) | 桌面端渲染三段式固定主骨架（仅独占进能力中心、多例聚合工作区）及 `MasterDetail`/`GridCards`/`FormSettings`/`Dashboard` 4 套模板，三平台无头/窗口冒烟产出截图 | `crates/desktop` `gpui-component` 骨架与 4 模板实现 | `blocked: crates/desktop 仍为命令行占位骨架` |
+| `E2E-LOADER-009` | Stage 5 运行期越权能力拦截与 `lazy` 闲置自动回收 | Layer A (`inproc`) | 插件运行期访问未授权域名/私有 IP、未开启 `storage` 或符号链接逃逸 `agent_paths` 均被宿主拒绝；超过 `idle_reclaim_secs` 无调用自动释放 `StorePool` 实例并保留 `Arc<wasmi::Module>` | 无（`inproc_wasm.rs`） | `runnable` |
+| `E2E-LOADER-010` | Stage 6 Wasm / `rust-dylib` 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存；`rust-dylib` 析构业务实例但保留 OS 库句柄（不调用 `dlclose`/`FreeLibrary`），连续多代重载无悬空崩溃 | Wasm 部分无（`inproc_lifecycle.rs`）；`rust-dylib` 部分随 E2E-LOADER-008 | `runnable` |
+| `E2E-LOADER-011` | Stage 7 单插件初始化崩溃探针隔离与 3 次/60s 全局 Safe Mode | Layer B (`daemon`) | 初始化崩溃残留 `loading-probe.json` 时下次启动自动将该 `(id, sha256)` 标为 `Quarantined` 跳过；60s 内连续 3 次异常退出后自动进入全局 Safe Mode 并支持 `safe-mode clear` 恢复 | 无（`inproc_lifecycle.rs` + `crates/zenpied/tests/cli.rs`；常驻进程启动恢复随 M1 `zenpied serve`） | `runnable` |
+| `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/m0_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
+| `E2E-DESKTOP-001` | `gpui-component` 主骨架与 4 套标准模板三平台实跑与截图 | Layer C (`desktop`) | 桌面端渲染三段式固定主骨架（仅独占进能力中心、多例聚合工作区）及 `MasterDetail`/`GridCards`/`FormSettings`/`Dashboard` 4 套模板，三平台无头/窗口冒烟产出截图 | 无（无头：`crates/desktop/tests/layout.rs`；窗口：CI `desktop-smoke` 三平台截图） | `runnable` |
 
 ### 2.3 M1 网关与首批网关插件
 
@@ -209,7 +209,7 @@ tests/e2e/
 
 2026-12-07 在 `rustc 1.100.1`（Apple Silicon macOS）上对最新稳定版 **`cucumber = "0.23.0"`**（默认 `macros` 特性）执行独立依赖树与许可证探针实测，结果如下：
 
-1. **零 C 编译红线（[ADR-0001](../adr/0001-Zero-C-dependency-applies-to-the-gateway-not-the.md)）**：
+1. **零 C 编译红线（[ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)）**：
    - `cucumber 0.23.0` 全树解析出 **130 个传递依赖包**（含 `gherkin 0.16.0`、`cucumber-codegen 0.23.0`、`cucumber-expressions 0.5.0`、`inventory 0.3.25` 等）；
    - 实测全树**不引入** `cc`、`cmake`、`bindgen`，也**不包含** [`deny.toml`](../../deny.toml) 封禁的 9 个 C 源码 crate（`ring`、`aws-lc-sys`、`openssl-sys`、`libz-sys` 等），本身不会破坏 `CC=/bin/false` 零 C 构建。
 2. **`cargo deny` 与工作区依赖卫生实测（存在直接阻断与明显膨胀）**：

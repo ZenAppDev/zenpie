@@ -4,6 +4,22 @@
 > 实测环境：macOS 26（Apple Silicon, aarch64-apple-darwin）、rustc 1.100.1、cargo 1.100.1。
 > 探针代码见 [spikes/](../../spikes/README.md)，可复现。
 
+## 2026-12-08 增补：接入 wasmi、纯 Rust reqwest 与 gpui-kit 0.13 之后
+
+结论与守门方式的变化已记为 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)，这里只补数据。
+
+| 树 | 平台 | `cc` 直接使用者（resolver v2，`cargo tree --target`） | 实际编译 |
+| --- | --- | --- | --- |
+| 网关（`zenpied` / `zenpie-host` / `zenpie-core`） | 三平台 | 无 | 无；`CC=/usr/bin/false` 构建通过 |
+| 桌面（`desktop`） | macOS | `embed-resource` | 无（仅 Windows 编 `.rc`） |
+| 桌面 | Linux | `embed-resource`、`freetype-sys`、`wayland-backend` | FreeType C 源码；`log_shim.c` |
+| 桌面 | Windows（及任何在 Windows 主机上的构建） | `embed-resource`、`vswhom-sys` | `.rc` 资源；一个 C++ 小文件 |
+
+`ring` 只出现在 wasm 目标（gpui-kit 资源包在 wasm 上依赖 `reqwest`），三平台实际构建树里都没有；
+但 `cargo metadata` 会把它算进三平台的元数据（特性跨目标统一计算），这是 `tests/deps` 改用 `cargo tree` 的原因。
+
+下文为 2026-12-07 基于 `gpui` 0.2 的原始实测，保留作对照。
+
 ## 一句话结论
 
 **D6「零 C 编译依赖」按当前技术栈无法字面成立，但可以收窄成一个可守门的事实**：

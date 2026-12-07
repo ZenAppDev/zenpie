@@ -1,19 +1,124 @@
 //! ZenPie Desktop 入口。
 //!
-//! M0 只提供命令行自检入口；gpui 主骨架与 4 套页面模板按 02-layout.md 在后续落地。
+//! ```text
+//! zenpie-desktop [--page <overview|models|agents|capability:mcp-hub|plugins|usage|settings>]
+//!                [--theme light|dark] [--drawer] [--size 1240x800] [--exit-after-ms N]
+//! zenpie-desktop --version
+//! ```
+//!
+//! `--exit-after-ms` 供三平台窗口冒烟与截图脚本使用：渲染若干帧后自动干净退出。
 
 use std::process::ExitCode;
+use std::time::Duration;
 
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--version" | "-V") => {
-            println!("zenpie-desktop {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        _ => {
-            eprintln!("ZenPie Desktop 尚未实现，见 docs/architecture/01-architecture.md §10 M0/M2");
-            ExitCode::FAILURE
+use desktop::shell::PageId;
+use desktop::tokens::{ThemeMode, size};
+use desktop::ui::{ShellView, apply_theme};
+use gpui_kit::component::TitleBar;
+use gpui_kit::*;
+
+#[derive(Debug)]
+struct Args {
+    page: PageId,
+    theme: ThemeMode,
+    drawer: bool,
+    size: (f32, f32),
+    exit_after: Option<Duration>,
+}
+
+fn parse() -> Result<Option<Args>, String> {
+    let mut args = Args {
+        page: PageId::Overview,
+        theme: ThemeMode::Light,
+        drawer: false,
+        size: size::DEFAULT_WINDOW,
+        exit_after: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{a} 需要参数"));
+        match a.as_str() {
+            "--version" | "-V" => {
+                println!("zenpie-desktop {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--page" => {
+                let v = value()?;
+                args.page = PageId::parse(&v).ok_or_else(|| format!("未知页面 `{v}`"))?;
+            }
+            "--theme" => {
+                args.theme = match value()?.as_str() {
+                    "light" => ThemeMode::Light,
+                    "dark" => ThemeMode::Dark,
+                    other => return Err(format!("未知主题 `{other}`")),
+                }
+            }
+            "--drawer" => args.drawer = true,
+            "--size" => {
+                let v = value()?;
+                let (w, h) = v
+                    .split_once('x')
+                    .ok_or_else(|| format!("尺寸 `{v}` 应形如 1240x800"))?;
+                let parse = |s: &str| s.parse::<f32>().map_err(|_| format!("尺寸 `{v}` 不合法"));
+                args.size = (
+                    parse(w)?.max(size::MIN_WINDOW.0),
+                    parse(h)?.max(size::MIN_WINDOW.1),
+                );
+            }
+            "--exit-after-ms" => {
+                let v = value()?;
+                let ms = v.parse::<u64>().map_err(|_| format!("`{v}` 不是毫秒数"))?;
+                args.exit_after = Some(Duration::from_millis(ms));
+            }
+            other => return Err(format!("未知参数 `{other}`")),
         }
     }
+    Ok(Some(args))
+}
+
+fn main() -> ExitCode {
+    let args = match parse() {
+        Ok(Some(a)) => a,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("zenpie-desktop: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            apply_theme(args.theme, None, cx);
+            let bounds =
+                Bounds::centered(None, gpui_kit::size(px(args.size.0), px(args.size.1)), cx);
+            // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
+            // macOS 红绿灯垂直居中于 44px 顶部栏
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(gpui_kit::size(
+                    px(size::MIN_WINDOW.0),
+                    px(size::MIN_WINDOW.1),
+                )),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("ZenPie".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(12.), px(15.))),
+                }),
+                ..TitleBar::window_options()
+            };
+            let (page, theme, drawer) = (args.page.clone(), args.theme, args.drawer);
+            gpui_kit::open_window(options, cx, move |_, cx| {
+                cx.new(|_| ShellView::new(page, theme, drawer))
+            })
+            .detach_and_log_err(cx);
+            if let Some(after) = args.exit_after {
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(after).await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
+    ExitCode::SUCCESS
 }

@@ -1,0 +1,227 @@
+//! `BodyHandle` 句柄表（03-plugin-abi.md §3.2）。
+//!
+//! - **直通路径**：`http-send` 返回的上游响应体以 [`Body::Channel`] 存进句柄表，插件把句柄原样塞进
+//!   返回值，宿主取出后直接转发，数据帧不进入 Wasm 线性内存。
+//! - **改写路径**：`body-new-pipe` 建一对读写句柄，插件逐块读上游、写管道。
+//! - **防泄漏**：句柄表的生命周期就是一次导出调用（含提前返回后的流式阶段），
+//!   作用域结束时整张表连同未释放句柄一起丢弃。
+
+use std::collections::{BTreeMap, VecDeque};
+
+use bytes::Bytes;
+use tokio::sync::mpsc;
+
+use crate::bus::PluginError;
+
+/// 单次调用内最多同时存活的句柄数（§3.2 默认 64）。
+pub const MAX_LIVE_HANDLES: usize = 64;
+
+/// 管道容量（块数）。写满后 `body-write-chunk` 挂起插件，形成背压。
+pub const PIPE_CAPACITY: usize = 16;
+
+/// 一段字节流。
+#[derive(Debug)]
+pub enum Body {
+    /// 已在内存中的若干块。
+    Bytes(VecDeque<Bytes>),
+    /// 异步到达的块；发送端关闭即流结束，`Err` 表示带错误结束。
+    Channel(mpsc::Receiver<Result<Bytes, PluginError>>),
+}
+
+impl Body {
+    /// 空流。
+    pub fn empty() -> Self {
+        Body::Bytes(VecDeque::new())
+    }
+
+    /// 单块字节。
+    pub fn from_bytes(bytes: impl Into<Bytes>) -> Self {
+        let bytes = bytes.into();
+        let mut q = VecDeque::new();
+        if !bytes.is_empty() {
+            q.push_back(bytes);
+        }
+        Body::Bytes(q)
+    }
+
+    /// 建一个通道流，返回写端与流本身。
+    pub fn channel(capacity: usize) -> (mpsc::Sender<Result<Bytes, PluginError>>, Body) {
+        let (tx, rx) = mpsc::channel(capacity.max(1));
+        (tx, Body::Channel(rx))
+    }
+
+    /// 读下一块；`None` 为流结束。
+    pub async fn next_chunk(&mut self) -> Option<Result<Bytes, PluginError>> {
+        match self {
+            Body::Bytes(q) => q.pop_front().map(Ok),
+            Body::Channel(rx) => rx.recv().await,
+        }
+    }
+
+    /// 读完整条流。
+    pub async fn collect(mut self) -> Result<Vec<u8>, PluginError> {
+        let mut out = Vec::new();
+        while let Some(chunk) = self.next_chunk().await {
+            out.extend_from_slice(&chunk?);
+        }
+        Ok(out)
+    }
+
+    /// 把读多了的尾巴放回流头（`body-read-chunk` 的缓冲区比块小时）。
+    pub(crate) fn push_front(self, rest: Bytes) -> Self {
+        match self {
+            Body::Bytes(mut q) => {
+                q.push_front(rest);
+                Body::Bytes(q)
+            }
+            Body::Channel(rx) => {
+                // 通道流不能「放回」，改成「先吐剩余、再接通道」的组合。
+                let (tx, combined) = Body::channel(PIPE_CAPACITY);
+                tokio::spawn(forward(rest, rx, tx));
+                combined
+            }
+        }
+    }
+}
+
+async fn forward(
+    head: Bytes,
+    mut rx: mpsc::Receiver<Result<Bytes, PluginError>>,
+    tx: mpsc::Sender<Result<Bytes, PluginError>>,
+) {
+    if tx.send(Ok(head)).await.is_err() {
+        return;
+    }
+    while let Some(item) = rx.recv().await {
+        if tx.send(item).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// 一次导出调用的句柄表。
+#[derive(Debug, Default)]
+pub struct BodyTable {
+    bodies: BTreeMap<u32, Body>,
+    writers: BTreeMap<u32, mpsc::Sender<Result<Bytes, PluginError>>>,
+    next: u32,
+    created: u64,
+}
+
+impl BodyTable {
+    fn alloc(&mut self) -> Result<u32, PluginError> {
+        if self.bodies.len() + self.writers.len() >= MAX_LIVE_HANDLES {
+            return Err(PluginError::new(
+                crate::bus::ErrorCode::Refused,
+                format!("活跃句柄超过上限 {MAX_LIVE_HANDLES}"),
+            ));
+        }
+        self.next = self.next.wrapping_add(1).max(1);
+        self.created += 1;
+        Ok(self.next)
+    }
+
+    /// 放入一段流，返回读句柄。
+    pub fn insert(&mut self, body: Body) -> Result<u32, PluginError> {
+        let h = self.alloc()?;
+        self.bodies.insert(h, body);
+        Ok(h)
+    }
+
+    /// 新建管道，返回 `(读句柄, 写句柄)`。
+    pub fn new_pipe(&mut self) -> Result<(u32, u32), PluginError> {
+        let (tx, body) = Body::channel(PIPE_CAPACITY);
+        let r = self.insert(body)?;
+        let w = self.alloc()?;
+        self.writers.insert(w, tx);
+        Ok((r, w))
+    }
+
+    /// 取走读句柄对应的流（取走后句柄失效）。
+    pub fn take(&mut self, handle: u32) -> Option<Body> {
+        self.bodies.remove(&handle)
+    }
+
+    /// 放回读句柄（异步读完一块后）。
+    pub(crate) fn put_back(&mut self, handle: u32, body: Body) {
+        self.bodies.insert(handle, body);
+    }
+
+    /// 写端。
+    pub(crate) fn writer(&self, handle: u32) -> Option<mpsc::Sender<Result<Bytes, PluginError>>> {
+        self.writers.get(&handle).cloned()
+    }
+
+    /// 关闭写端；`err` 非空时下游先收到错误再结束。
+    pub(crate) fn finish(&mut self, handle: u32, err: Option<PluginError>) {
+        if let Some(tx) = self.writers.remove(&handle)
+            && let Some(err) = err
+        {
+            // 管道满时尽力而为：错误收尾丢了也会以「流提前结束」呈现给下游。
+            let _ = tx.try_send(Err(err));
+        }
+    }
+
+    /// 丢弃读句柄。
+    pub(crate) fn drop_body(&mut self, handle: u32) {
+        self.bodies.remove(&handle);
+    }
+
+    /// 当前仍存活的句柄数（读 + 写）。用于泄漏断言（03-plugin-abi.md §8.2 第 5 条）。
+    pub fn live(&self) -> usize {
+        self.bodies.len() + self.writers.len()
+    }
+
+    /// 本次调用累计创建过的句柄数。
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+
+    /// 全部仍打开的写句柄。
+    pub(crate) fn writer_handles(&self) -> Vec<u32> {
+        self.writers.keys().copied().collect()
+    }
+
+    /// 关闭全部写端（导出调用结束或作废时）：下游读端随之看到流结束。
+    pub(crate) fn close_writers(&mut self) {
+        self.writers.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pipe_roundtrip_and_finish_with_error() {
+        let mut table = BodyTable::default();
+        let (r, w) = table.new_pipe().expect("pipe");
+        let tx = table.writer(w).expect("writer");
+        tx.send(Ok(Bytes::from_static(b"a"))).await.expect("send");
+        table.finish(w, Some(PluginError::internal("boom")));
+        drop(tx);
+        let mut body = table.take(r).expect("reader");
+        assert_eq!(body.next_chunk().await.expect("chunk").expect("ok"), "a");
+        assert!(body.next_chunk().await.expect("err item").is_err());
+        assert!(body.next_chunk().await.is_none());
+        assert_eq!(table.live(), 0);
+    }
+
+    #[tokio::test]
+    async fn push_front_on_channel_keeps_order() {
+        let (tx, body) = Body::channel(4);
+        tx.send(Ok(Bytes::from_static(b"cd"))).await.expect("send");
+        drop(tx);
+        let body = body.push_front(Bytes::from_static(b"ab"));
+        assert_eq!(body.collect().await.expect("collect"), b"abcd");
+    }
+
+    #[test]
+    fn handle_limit_is_enforced() {
+        let mut table = BodyTable::default();
+        for _ in 0..MAX_LIVE_HANDLES {
+            table.insert(Body::empty()).expect("insert");
+        }
+        assert!(table.insert(Body::empty()).is_err());
+    }
+}

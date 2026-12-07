@@ -72,7 +72,7 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 
 ## 3. Track A：纯 Rust WebAssembly 运行时契约（`wasmi` + Core Wasm）
 
-为坚守网关侧真·零 C 编译红线（ADR-0001、ADR-0002）并规避 macOS JIT 权限与平台相关 AOT 缓存复杂度，zenpie 选用 **100% 纯 Rust 的 `wasmi` 解释器**作为跨平台默认 Wasm 执行引擎：
+为坚守网关侧真·零 C 编译红线（ADR-0004、ADR-0002）并规避 macOS JIT 权限与平台相关 AOT 缓存复杂度，zenpie 选用 **100% 纯 Rust 的 `wasmi` 解释器**作为跨平台默认 Wasm 执行引擎：
 
 - **纯 Rust 零 C 编译与无 JIT**：`wasmi` 不依赖 `cc`/`cmake` 或 Cranelift JIT，`CC=/bin/false` 在三平台全通过，且 macOS 公证无需 `com.apple.security.cs.allow-jit`。
 - **Core Wasm 承载 + WIT 接口真源**：`wit/zenpie-plugin.wit` 作为语言无关的逻辑接口真源（定义全部宿主导入、槽位导出与错误码）；因 `wasmi` 执行 Core WebAssembly 模块（`wasm32-unknown-unknown`），`zenpie-plugin::export_plugin!` 宏将作者的一套纯 Rust 异步代码编译为标准 Core Wasm 模块，按线性内存 `(ptr, len)` 传递 UTF-8 JSON 控制载荷与 `u32` `BodyHandle` 数据流句柄，作者无需手写任何指针或 ABI 胶水。

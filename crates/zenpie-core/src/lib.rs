@@ -1,4 +1,6 @@
-//! 宿主通用 `KeyPool` 多凭据调度原语（03-plugin-abi.md §2.3）。
+//! 网关核心原语：宿主通用 `KeyPool` 多凭据调度（03-plugin-abi.md §2.3）与纯 Rust 出站 HTTP 客户端（[`net`]）。
+//!
+//! ## KeyPool
 //!
 //! 模型 `provider` 与 `websearch` 共用这一层：跨源回退（多源）× 单源多 Key 池。
 //! 设计要点：
@@ -11,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod clock;
+pub mod net;
 mod pool;
 mod strategy;
 

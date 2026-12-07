@@ -8,7 +8,7 @@ created: 2026-12-07
 
 ## 背景
 
-[ADR-0001](0001-Zero-C-dependency-applies-to-the-gateway-not-the.md) 与 [zero-c-dependency-audit.md](../knowledge/zero-c-dependency-audit.md) 实测表明，`wasmtime` 51 的 `build.rs` 会无条件编译 `helpers.c`（Windows 另编 `windows.c`）。这直接打破了网关侧 `CC=/bin/false` 零 C 编译红线。
+[ADR-0004](0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) 与 [zero-c-dependency-audit.md](../knowledge/zero-c-dependency-audit.md) 实测表明，`wasmtime` 51 的 `build.rs` 会无条件编译 `helpers.c`（Windows 另编 `windows.c`）。这直接打破了网关侧 `CC=/bin/false` 零 C 编译红线。
 
 同时，Cranelift JIT 会迫使 macOS 公证申请 `com.apple.security.cs.allow-jit`，并引入平台相关的 `.cwasm` AOT 磁盘缓存。在落地 `zenpie-host` Stage 3–7 运行时原型前，须先定案 Wasm 引擎。
 

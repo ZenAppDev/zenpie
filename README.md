@@ -4,9 +4,10 @@
 
 内核本身不写死任何具体模型供应商、Agent 适配逻辑、MCP 服务、Skills 或搜索引擎，而是通过统一 ABI 动态加载插件，将模型路由、MCP、Skills、联网搜索与多 Agent 配置管理收束到一套克制、统一且完全可控的工作台中。
 
-> 当前状态：**M0 进行中**。Rust 工作区骨架、依赖红线守门、WIT 契约、`zenpie-decl` 声明式契约、
-> `plugin.toml` 清单解析与加载器 Stage 0–2、能力槽位总线、宿主通用 `KeyPool` 已落地；
-> Wasm 引擎已定案采用纯 Rust `wasmi`（ADR-0002），加载器 Stage 3–7 与桌面端主骨架按架构文档中的 M0–M4 里程碑推进。
+> 当前状态：**M0 收尾**。加载器 Stage 0–7 已基于纯 Rust `wasmi` 落地（静态校验、实例池、`ResumableCall` 异步桥接、
+> fuel 分片 + 墙钟超时、运行期能力守门、懒加载、热重载排空、崩溃隔离与安全模式），插件 SDK 提供最小 Wasm 端，
+> 纯 Rust `reqwest` + `rustls-graviola` 出站客户端、`gpui-kit` 桌面主骨架与 4 套页面模板可三平台运行；
+> `rust-dylib`（Track B）后端与网关双平面按架构文档的 M1–M3 推进。
 > 开发环境见 [docs/guides/dev-environment.md](docs/guides/dev-environment.md)。
 
 ## 核心特点

@@ -52,8 +52,8 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
-- ADR-0001 Zero C dependency applies to the gateway, not the desktop · `crates/**` +2
 - ADR-0002 Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4
 - ADR-0003 Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/specs/core-wasm-abi.md` +4
+- ADR-0004 Gateway stays zero C while desktop C sources are audited per platform · `crates/**` +2
 
 <!-- docstrata:end -->
