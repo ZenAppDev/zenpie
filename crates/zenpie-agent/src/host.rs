@@ -21,7 +21,7 @@ use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
 use zenpie_host::discovery::InstallState;
 use zenpie_host::loader::Loader;
-use zenpie_host::wasm::{FsLocalProbe, HostServices, WasmRuntime};
+use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, MemorySettings, WasmRuntime};
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, PluginKind, Slot, TrustLedger, Version, digest_dir, gate,
     scan_root,
@@ -137,6 +137,7 @@ pub struct LocalHost {
     active: Mutex<BTreeSet<String>>,
     records: Mutex<BTreeMap<String, Record>>,
     refresh_lock: tokio::sync::Mutex<()>,
+    settings: Arc<MemorySettings>,
 }
 
 impl fmt::Debug for LocalHost {
@@ -162,8 +163,11 @@ impl LocalHost {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let settings = Arc::new(MemorySettings::default());
         let services = HostServices {
             local_probe: Some(Arc::new(probe.clone())),
+            settings: Some(Arc::clone(&settings) as Arc<dyn zenpie_host::wasm::SettingsProvider>),
+            storage: Some(Arc::new(DirStorage::new(data_dir.join("plugins")))),
             ..HostServices::default()
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
@@ -175,7 +179,42 @@ impl LocalHost {
             active: Mutex::new(active),
             records: Mutex::new(BTreeMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
+            settings,
         })
+    }
+
+    /// 写入插件某个模块的设置（桌面端能力中心同步过来的配置，插件经 `settings` 导入读取）。
+    pub fn set_settings(&self, plugin_id: &str, module_id: &str, value: Value) {
+        self.settings.set(plugin_id, module_id, value);
+    }
+
+    /// 当前上线的 `skills` 独占插件 id。
+    pub fn skills_hub(&self) -> Option<String> {
+        lock(&self.records).iter().find_map(|(id, r)| {
+            let c = r.candidate.as_ref()?;
+            (r.state == LocalState::Active
+                && c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+            .then(|| id.clone())
+        })
+    }
+
+    /// 调用 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）。
+    pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
+        let id = self
+            .skills_hub()
+            .ok_or_else(|| HostError::NotFound("skills-hub".into()))?;
+        let plugin = self
+            .loader
+            .plugin(&id)
+            .await
+            .map_err(|e| HostError::Plugin(e.to_string()))?;
+        let bytes = serde_json::to_vec(&args).map_err(io)?;
+        plugin
+            .call(&CallContext::host(), "skills-hub", function, bytes)
+            .await
+            .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
+            .into_result()
+            .map_err(|e| HostError::Plugin(e.to_string()))
     }
 
     fn plugins_dir(&self) -> PathBuf {

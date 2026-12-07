@@ -387,8 +387,16 @@ impl SyncExecutor {
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let id = format!("{millis}-{}", preview.agent);
-        let snap_dir = self.snapshots.join(&id);
+        // 同一毫秒内连续落盘（如同步后立即解绑）时加序号，绝不覆盖已有快照
+        let mut seq = 0u32;
+        let (id, snap_dir) = loop {
+            let id = format!("{millis:013}-{seq:03}-{}", preview.agent);
+            let dir = self.snapshots.join(&id);
+            if !dir.exists() {
+                break (id, dir);
+            }
+            seq += 1;
+        };
         let snap = Snapshot {
             id: id.clone(),
             agent: preview.agent.clone(),
