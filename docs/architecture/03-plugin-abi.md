@@ -1,6 +1,6 @@
 # zenpie 插件 ABI 契约与运行时加载器规范
 
-> 状态：草案 v1（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)。
+> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的二进制契约、打包分发格式、能力隔离边界与加载器生命周期。
 
 ---
@@ -20,7 +20,7 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 | 形态（`kind`） | 产物形式 | 运行引擎 | 跨平台与沙箱 | 适用场景与热卸载能力 |
 | --- | --- | --- | --- | --- |
 | **`declarative`** | 静态模板 / Skills / 规则文件（无代码） | 宿主静态解析 | 天然跨平台，零代码执行风险 | 纯技能包、指令片段、预设供应商模板；即时热换与完全卸载 |
-| **`wasm`**（默认主力） | 单文件 `plugin.wasm`（`wasm32-wasip2` 组件） | `wasmtime` + `wit-bindgen`（参考 Zed 扩展模型） | 一份产物通吃 macOS / Windows / Linux；线性内存上限 + Epoch 超时打断 + 零隐式 IO | 绝大多数社区与官方插件首选；支持零重启热重载与 100% 内存卸载 |
+| **`wasm`**（默认主力） | 单文件 `plugin.wasm`（Core Wasm `wasm32-unknown-unknown`） | **`wasmi`** 纯 Rust 解释器 + `wit/zenpie-plugin.wit` 接口真源（ADR-0002） | 一份产物通吃 macOS / Windows / Linux；100% 零 C 编译与无 JIT；线性内存上限 + Fuel 指令计费 + 零隐式 IO | 绝大多数社区与官方插件首选；支持零重启热重载与 100% 内存卸载 |
 | **`rust-dylib`** | 原生 `cdylib`（`.dylib` / `.dll` / `.so`） | `abi_stable` + `async_ffi` + `libloading` | 按 target triple 分发；加载期自动递归核验 Rust 布局；与宿主同进程共享地址空间 | 需原生系统调用或极限吞吐的高级插件；热重载走排空退役，远端无头模式默认关闭 |
 
 ---
@@ -70,15 +70,14 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 
 ---
 
-## 3. Track A：WebAssembly 组件模型契约（`wasm32-wasip2`）
+## 3. Track A：纯 Rust WebAssembly 运行时契约（`wasmi` + Core Wasm）
 
-> **实现前置说明**：下文基于 `wasmtime` 的 AOT `.cwasm < 5 ms` 与 §7 Stage 3–7 Wasm 运行时原型，取决于 [01-architecture.md §11](01-architecture.md) 中的 **`wasmtime` 三选一** 决策；在该决策定案前，WIT 契约与 Stage 0–2 先行落地，运行时后端按最终选型适配。
+为坚守网关侧真·零 C 编译红线（ADR-0001、ADR-0002）并规避 macOS JIT 权限与平台相关 AOT 缓存复杂度，zenpie 选用 **100% 纯 Rust 的 `wasmi` 解释器**作为跨平台默认 Wasm 执行引擎：
 
-参考 Zed 扩展体系，zenpie 选用 **WebAssembly Component Model（`wasm32-wasip2`）** 作为跨平台默认执行引擎：
-
-- **纯 Rust 零 C 依赖集成**：宿主引入 `wasmtime` 时强制 `default-features = false`，仅启用 `runtime`、`cranelift`、`component-model`、`async`，**显式关闭会拉入 `zstd-sys` 的内置 `cache` 特性**。
-- **自管 `.cwasm` AOT 预编译缓存**：宿主调用 `Engine::precompile_component` 将 `.wasm` 预编译为平台原生机器码并落盘至 `<cache-dir>/wasm/<host-fingerprint>-<sha256>.cwasm`（`<host-fingerprint>` 包含 `wasmtime` 版本、目标三元组与 CPU 特性摘要），二次启动冷加载耗时 `< 5 ms`。
-- **强沙箱边界**：组件默认无任何文件系统、网络、环境变量或时钟权限；所有对外 IO 均由宿主通过 WIT `import` 接口按 `plugin.toml` 能力逐项注入。
+- **纯 Rust 零 C 编译与无 JIT**：`wasmi` 不依赖 `cc`/`cmake` 或 Cranelift JIT，`CC=/bin/false` 在三平台全通过，且 macOS 公证无需 `com.apple.security.cs.allow-jit`。
+- **Core Wasm 承载 + WIT 接口真源**：`wit/zenpie-plugin.wit` 作为语言无关的逻辑接口真源（定义全部宿主导入、槽位导出与错误码）；因 `wasmi` 执行 Core WebAssembly 模块（`wasm32-unknown-unknown`），`zenpie-plugin::export_plugin!` 宏将作者的一套纯 Rust 异步代码编译为标准 Core Wasm 模块，按线性内存 `(ptr, len)` 传递 UTF-8 JSON 控制载荷与 `u32` `BodyHandle` 数据流句柄，作者无需手写任何指针或 ABI 胶水。
+- **内存字节码复用（免 `.cwasm` 平台序列化）**：`wasmi::Module::new` 在毫秒级将 `.wasm` 编译为紧凑的寄存器字节码并常驻 `Arc<wasmi::Module>`，由 `StorePool` 多实例复用，彻底省去与 CPU/引擎版本强绑定的磁盘 `.cwasm` 缓存失效问题。
+- **强沙箱、Fuel 计费与 `ResumableCall` 异步桥接**：组件默认无任何文件系统、网络、环境变量或 WASI 权限；宿主启用 `Config::consume_fuel(true)` 与 `ResourceLimiter`（默认线性内存上限 `64 MiB`），通过 `Func::call_resumable` 在插件调用 `http-send` / `bus-invoke` / `sleep-ms` 时挂起 Wasm 栈、交由宿主 `tokio` 异步完成后 `.resume()` 恢复，不阻塞工作线程。
 
 ### 3.1 完整 WIT 契约（`wit/zenpie-plugin.wit`）
 
@@ -485,7 +484,7 @@ impl RootModule for ZenpieRootModule_Ref {
                                  zenpie_plugin::export_plugin!
                          ┌────────────────────┴────────────────────┐
         cfg(target_arch = "wasm32")                       cfg(not(target_arch = "wasm32"))
-        wit-bindgen 组件导出胶水                           abi_stable RootModule + async_ffi 胶水
+        Core Wasm (wasmi) 桥接胶水（对齐 WIT）             abi_stable RootModule + async_ffi 胶水
                          │                                         │
                          ▼                                         ▼
            plugin.wasm（跨三平台）                     lib/<triple>/*.{dylib,dll,so}
@@ -561,8 +560,8 @@ zenpie_plugin::export_plugin!(
 同一份源码的双端构建命令：
 
 ```powershell
-# 1. 编译跨平台 WebAssembly 组件（默认推荐分发形态）
-cargo build --target wasm32-wasip2 --release
+# 1. 编译跨平台 Core WebAssembly 模块（默认推荐分发形态，由 wasmi 执行）
+cargo build --target wasm32-unknown-unknown --release
 
 # 2. 按需编译当前平台纯 Rust 稳定 ABI 动态库
 cargo build --release
@@ -595,7 +594,9 @@ cargo build --release
 └── data/                    # 运行期由宿主按需创建的隔离数据目录（仅 storage = true）
 ```
 
-### 6.2 GitHub 仓库分发与无密钥签名信任模型
+### 6.2 GitHub 仓库分发、索引自发现与无密钥签名信任模型
+
+> 完整的 `registry.json` 自动生成流水线、客户端新插件自发现、已装插件版本比对、权限 Diff 审批与秒级回滚流程详见 **[05-plugin-discovery-update.md](05-plugin-discovery-update.md)**。
 
 zenpie 采用去中心化的 **GitHub 仓库分发模式**，官方与社区使用完全相同的安装路径：
 
@@ -728,18 +729,16 @@ idle_reclaim_secs = 300
 
 ## 7. 7 阶段加载器生命周期（`zenpie-host::loader`）
 
-> Stage 0–2 静态扫描、摘要与权限/基数守门独立于运行时引擎先行实现；**Wasm 路径的 Stage 3–7 运行时原型（含 `.cwasm < 5 ms` 目标）取决于 [01-architecture.md §11](01-architecture.md) 的 `wasmtime` 三选一决策**。
-
 ```text
 [Stage 0/1: 静态扫描] ──▶ [Stage 2: 权限/哈希/基数守门] ──▶ [Stage 3: 懒准备与平台缓存]
   只读 plugin.toml          校验 ABI/独占冲突/宿主策略        lazy 停在 Dormant 待命态
-  计算联合 SHA-256          比对信任账本，未确认则停在         Wasm: 自管 .cwasm AOT 缓存
+  计算联合 SHA-256          比对信任账本，未确认则停在         Wasm: wasmi::Module 内存字节码
   零代码执行！              PendingConfirmation               Dylib: 独立 inode 副本拷贝
                                                                          │
       ┌──────────────────────────────────────────────────────────────────┘
       ▼
 [Stage 4: 布局核验与实例化] ──▶ [Stage 5: 隔离执行与闲置回收] ──▶ [Stage 6: 热重载与排空退役]
-  Wasm: StorePool + 内存/Epoch    逐次拦截越权网络/总线/探测         侧建 gen+1，原子切流
+  Wasm: StorePool + Fuel/内存     逐次拦截越权网络/总线/探测         侧建 gen+1，原子切流
   Dylib: abi_stable 布局核验      lazy 实例闲置超时自动休眠          Wasm: 排空后 100% 释放
   校验实际模块 == plugin.toml                                        Dylib: 析构实例，不 dlclose
                                                                          │
@@ -762,27 +761,27 @@ idle_reclaim_secs = 300
 
 ### Stage 3：懒加载准备与三平台缓存
 - **懒加载待命（`Dormant`）**：`activation = "lazy"` 的插件在启动期只注册元数据与路由/菜单声明，不分配运行时内存；首次命中时通过 single-flight 锁触发实例化，防止并发请求重复初始化。
-- **Wasm 自管 `.cwasm` 缓存**：未命中 `<cache-dir>/wasm/<host-fingerprint>-<sha256>.cwasm` 时调用 `Engine::precompile_component` 并原子落盘；命中则直接反序列化加载（`< 5 ms`）。
+- **Wasm `wasmi::Module` 字节码共享缓存**：首次加载时调用 `wasmi::Module::new` 在毫秒级编译为紧凑寄存器字节码并常驻 `Arc<Module>` 供 `StorePool` 复用（冷启 `< 5 ms`，零磁盘平台指纹序列化）。
 - **动态库独立 inode 副本加载**：加载 `rust-dylib` 前复核 SHA-256，并将二进制复制到全新文件路径 `<cache-dir>/dylib/<id>-<sha256>-<gen>.{dylib,dll,so}` 后再调用 `libloading` 加载：
   - **macOS Apple Silicon**：彻底避免原地覆写已映射的 `.dylib` 触发内核代码签名页失效导致进程直接被 `SIGKILL` / `SIGBUS` 强杀。
   - **Windows**：彻底避免正在运行的 `.dll` 文件锁死导致无法覆盖升级或卸载源目录文件。
   - 旧代缓存文件在下次进程冷启动时自动清扫。
 
 ### Stage 4：布局核验与实例化
-- **Wasm 路径**：按 `[capabilities]` 仅绑定已授权的宿主导入函数，构造带 `ResourceLimiter`（默认线性内存上限 `64 MiB`、表大小上限）与 `wasmtime` Epoch 计时器的 `StorePool` 实例池。
+- **Wasm 路径**：按 `[capabilities]` 仅绑定已授权的宿主导入函数，构造带 `ResourceLimiter`（默认线性内存上限 `64 MiB`、表大小上限）与 `Config::consume_fuel(true)` 计费预算的 `StorePool` 实例池，经 `Func::call_resumable` 桥接异步宿主调用。
 - **`rust-dylib` 路径**：调用 `abi_stable::library::lib_header_from_path` 执行整棵 Rust 类型树递归布局核验 → 取出 `ZenpieRootModule_Ref` → 在 panic 围栏内调用 `instantiate(host)` 拿到 `SabiPluginInstance_TO`。
 - **声明一致性核验**：实例化后立即比对插件导出的接口/模块列表与 `plugin.toml` 的 `[[modules]]`，不匹配则拒绝上线，防止清单伪报。
 
 ### Stage 5：隔离执行与闲置回收
 - 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）及 `host-local-probe`（核验规范化后的真实路径在 `agent_paths` 白名单内，防符号链接逃逸）均由宿主侧守门。
-- 每次调用受超时约束：Wasm 靠 Epoch 周期自增在指令边界安全打断；`rust-dylib` 靠宿主 `tokio::time::timeout` 包裹 `BorrowingFfiFuture`。
-- **闲置回收**：`lazy` 插件在连续 `idle_reclaim_secs` 无调用后自动释放 `StorePool` 实例（及 `mcp-hub` 懒启动的 stdio 子进程），保留 `.cwasm` 缓存以便下次瞬时冷启。
+- 每次调用受资源与超时约束：Wasm 靠 Fuel 指令预算耗尽在解释器指令边界安全中止，并在宿主异步挂起期间叠加 `tokio::time::timeout`；`rust-dylib` 靠宿主 `tokio::time::timeout` 包裹 `BorrowingFfiFuture`。
+- **闲置回收**：`lazy` 插件在连续 `idle_reclaim_secs` 无调用后自动释放 `StorePool` 实例（及 `mcp-hub` 懒启动的 stdio 子进程），保留内存中的 `Arc<wasmi::Module>` 以便下次瞬时实例化。
 
 ### Stage 6：无停机热重载与排空退役
 - 触发 `reload`、升级或独占槽位切换时，加载器先在旁路完整走完新版本（`gen + 1`）的 Stage 1–4；任何一步失败均不切换现有流量。
 - 就绪后通过 `ArcSwap` 原子切换路由指针，新请求落入 `gen + 1`，旧代 `gen` 依据在途请求计数器等待排空（带排空上限超时）。
 - **排空后清理**：
-  - **Wasm**：在途归零后直接 `drop` 整个 `StorePool` 与 `Component`，100% 回收内存与句柄。
+  - **Wasm**：在途归零后直接 `drop` 整个 `StorePool` 与 `Module`，100% 回收内存与句柄。
   - **`rust-dylib`**：在途归零后 `drop(SabiPluginInstance_TO)` 释放业务状态，**刻意保留操作系统动态库句柄直至宿主进程退出，绝不在运行期调用 `dlclose` / `FreeLibrary`**（规避线程局部存储析构、异步任务悬空函数指针与已卸载代码页崩溃）；若同一会话累计重载代数过多（如 `>= 8`），在界面温和提示适时重启宿主。
 
 ### Stage 7：单插件初始化崩溃探针与 3 次全局安全模式

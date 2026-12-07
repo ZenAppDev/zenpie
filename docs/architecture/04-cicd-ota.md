@@ -1,6 +1,6 @@
 # zenpie CI/CD 发版计划与 OTA 自更新规范
 
-> 状态：草案 v1（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)。
+> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的三平台 CI 质量门禁、人工克制触发的自动化发版流水线、产物矩阵与分阶段代码签名策略、双进程（`zenpie-desktop` + `zenpied`）纯 Rust OTA 自更新状态机，以及契约 crate 与独立插件仓库 `ZenAppDev/zenpie-plugins` 的发版协同。
 
 ---
@@ -37,7 +37,7 @@
 | `context` | `ubuntu-latest` | PR 标题 Conventional Commits 正则校验；`npm run context:check`（`docstrata` 目录、失效链接与索引同步） | 拦住不合规标题、散放文档与断链 |
 | `fmt-lint` | `ubuntu-latest`、`windows-latest` | `cargo fmt --all -- --check`；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`；`cargo clippy --workspace --all-targets --locked -- -D warnings`；未用代码检查 | 拦住格式漂移、文档断链、编译警告与死代码 |
 | `deps-guard` | `ubuntu-latest` | `cargo-deny check bans licenses sources`；`cargo test -p zenpie-deps-guard`（`tests/deps` 架构分层与 C 依赖审计）；`cargo auditable` 构建元数据 | 拦住违规许可证、越层依赖与未登记的 C 源码依赖 |
-| `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行网关侧构建断言 | 验证无头网关真·零 C 编译（受 `wasmtime` 三选一约束，见 §2.3） |
+| `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行网关侧构建断言 | 验证无头网关全树（含 `wasmi`）真·零 C 编译（ADR-0001、ADR-0002） |
 | `contract-package` | `ubuntu-latest` | `cargo package --locked` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
 | `check-platforms` | `windows-latest`（x64）、`windows-11-arm`（ARM64）、`macos-latest`（Apple Silicon）、`ubuntu-24.04`（x64） | 原生执行 `cargo test --workspace --locked`（可接入 `cargo-nextest` 与 `insta` 快照校验）；Linux / Windows 增跑桌面端无头布局测试 | 验证三平台原生编译、平台封装与桌面布局一致 |
 | `check-release` | `ubuntu-latest` | 执行发版与打包脚本的 `--self-test` 回归测试（版本仲裁、Changelog 校验、Release Notes 组装、无强推主干推进、crates.io 网络重试识别与打包路径校验） | 拦住改坏发版脚本，避免等到真正发版时才暴露 |
@@ -46,14 +46,10 @@
 - **Linux（`ubuntu-24.04`）**：桌面端 `gpui` 需经统一依赖脚本安装 `pkg-config`、`libfontconfig1-dev`、`libfreetype6-dev`、`fonts-dejavu-core`、`libxcb*`、`libxkbcommon*`、`libwayland-dev`、`libvulkan-dev` 与 `mesa-vulkan-drivers`；**严禁因网络层引入 `libssl-dev`**（HTTP/TLS 全走纯 Rust `rustls-graviola`）。
 - **macOS**：完整 Xcode 可离线编译 Metal shader；仅装 CommandLineTools 的环境（含轻量开发机）通过 `gpui` 的 `runtime_shaders` 特性兜底构建。
 
-### 2.3 零 C 编译守门与 `wasmtime` 三选一联动
+### 2.3 零 C 编译分层守门（对齐 ADR-0001 与 ADR-0002）
 
-由于桌面端图形栈（`gpui`）在 Linux 依赖 `freetype-sys`、全平台依赖汇编栈扩容 `psm`、Windows 依赖 `.rc` 资源编排 `embed-resource`，而网关侧的 Wasm 引擎选型仍在 [01-architecture.md §11](01-architecture.md) 待决，`gateway-zero-c` 与 `deps-guard` 采用分层守门：
-
-- **桌面侧**：允许经 `tests/deps` 逐条审计登记的白名单构建来源（`freetype-sys` 仅限 Linux、`psm`、`embed-resource`）；macOS / Windows 构建树严禁出现 `freetype-sys`。
-- **网关侧（随 `01-architecture.md §11` 的 `wasmtime` 三选一收敛）**：
-  - 若定案 **方案 A（纯 Rust Wasm 解释器）** 或 **方案 C（网关侧不内嵌 Wasm）**：`gateway-zero-c` 对整个 `zenpied` + `zenpie-core` + `zenpie-host` 强制执行 `CC=/bin/false CXX=/bin/false` 全通过。
-  - 若定案 **方案 B（保留 `wasmtime` 以获得 WASI P2 与 `.cwasm < 5 ms`）**：`gateway-zero-c` 针对网关核心（HTTP/TLS/密码学/归档/配置编辑与存储，即不含 `wasmtime` 的核心 crate 集）强制 `CC=/bin/false` 通过，并在 `tests/deps` 中仅对 `wasmtime` 极小 C 辅助文件（`helpers.c` 与 Windows `windows.c`）登记带重查条件的白名单，其余 C 源码 crate 一律封禁。
+- **网关侧（硬红线）**：Wasm 插件引擎已定案采用 100% 纯 Rust 的 `wasmi`（ADR-0002），因此整个网关依赖树（`zenpied` + `zenpie-core` + `zenpie-host` 含 `wasmi`）在 macOS / Windows / Linux 三平台均无 C 源码编译，`gateway-zero-c` 作业对全网关强制执行 `CC=/bin/false CXX=/bin/false` 全通过，且严禁引入 `ring`。
+- **桌面侧（受控白名单）**：仅因 `gpui` 图形栈引入三个已审计来源——`freetype-sys`（仅限 Linux）、`psm`（只汇编）、`embed-resource`（仅限 Windows）；`tests/deps` 强制校验 macOS / Windows 构建树不得出现 `freetype-sys`，任何新增 `cc`/`cmake`/`bindgen` 使用者未登记审计结论即拦截。
 
 ---
 
@@ -181,7 +177,7 @@
 | 阶段 | macOS 策略 | Windows 策略 | 用户侧说明 |
 | --- | --- | --- | --- |
 | **阶段 1：0→1 内部打磨（M0–M2）** | `codesign --force --deep --sign -`（ad-hoc 签名），零外部密钥阻塞 | 未签名，附 `.sha256` 摘要 | 文档如实告知未公证，macOS 首次通过右键「打开」或清除 quarantine 放行 |
-| **阶段 2：公开版本（`v0.1+`，配置证书 Secret 后）** | 在 `make_dmg.sh` 同一 `codesign` 节点切入 Developer ID Application + `--options runtime`（Hardened Runtime）；若 `wasmtime` 选型保留 Cranelift JIT 则附 `com.apple.security.cs.allow-jit` Entitlements；执行 `xcrun notarytool submit --wait` 与 `stapler staple` | 切入 Authenticode / Trusted Signing 对 `.exe` 签名 | 消除 Gatekeeper 与 SmartScreen 拦截警告 |
+| **阶段 2：公开版本（`v0.1+`，配置证书 Secret 后）** | 在 `make_dmg.sh` 同一 `codesign` 节点切入 Developer ID Application + `--options runtime`（Hardened Runtime，因 `wasmi` 纯解释无 JIT，**无需申请 `com.apple.security.cs.allow-jit`**）；执行 `xcrun notarytool submit --wait` 与 `stapler staple` | 切入 Authenticode / Trusted Signing 对 `.exe` 签名 | 消除 Gatekeeper 与 SmartScreen 拦截警告 |
 
 ---
 
@@ -282,7 +278,7 @@ ZenPie 桌面端通过 `daemonctl` 托管本机 `zenpied`，升级必须保证�
 
 1. **优雅排空本机 `zenpied`**：桌面端在触发重启更新（或退出钩子）时，先经平台安全 IPC 向托管的本地 `zenpied` 发送 `stop` 排空指令（等待在途请求与插件状态安全落盘，带超时兜底），释放 `zenpied` 进程句柄与 Windows 文件锁。
 2. **整组验证与原子替换**：替换器按「全部源文件哈希校验 → 全部拷贝至目标同目录 `.zenpie-incoming` 并校验 → 逐个备份至 `.zenpie-previous` → 逐个原子 `rename` 到位 → 全部复验目标哈希」执行；**任一文件替换或校验失败，立即按备份整组回滚**，恢复至升级前一致版本。
-3. **清理与重拉起**：全部校验通过后删除 `.zenpie-previous`（避免旧二进制堆积）；若 `relaunch = true` 则重新启动 `zenpie-desktop`，由其 `daemonctl` 拉起新版本 `zenpied`。升级过程**绝不触碰任何本地 Agent 配置文件**；若内嵌 Wasm 引擎版本变化，`.cwasm` 缓存因 `<host-fingerprint>` 变化自动失效重建（见 [03-plugin-abi.md §3](03-plugin-abi.md)）。
+3. **清理与重拉起**：全部校验通过后删除 `.zenpie-previous`（避免旧二进制堆积）；若 `relaunch = true` 则重新启动 `zenpie-desktop`，由其 `daemonctl` 拉起新版本 `zenpied`。升级过程**绝不触碰任何本地 Agent 配置文件**；`wasmi` 字节码仅驻留内存，重启后直接重新解析已装 `plugin.wasm`，无跨版本磁盘 AOT 缓存失效问题（见 [03-plugin-abi.md §3](03-plugin-abi.md)）。
 
 #### 2. Windows 平台替换器（Self-Copy Detached Helper）
 
@@ -340,9 +336,9 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 | --- | --- | --- | --- | --- |
 | **微内核运行时**<br>（`zenpie-desktop` + `zenpied`） | `ZenAppDev/zenpie` | 工作区统一 SemVer，Tag `vX.Y.Z` | GitHub Releases（归档 + `.dmg` + `.sha256`）+ GHCR 镜像 | 内建纯 Rust OTA / `zenpied update` / Docker tag |
 | **4 个公开契约 Crate**<br>（`zenpie-decl`、`zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test`） | `ZenAppDev/zenpie` | 遵循 [03-plugin-abi.md §8.1](03-plugin-abi.md) 三维版本演进，独立于桌面端 UI 补丁发版（如 `sdk-vX.Y.Z`） | crates.io（PR 期由 `contract-package` 强制守护独立打包） | 插件作者按 SemVer 升级依赖；微内核补丁发布不迫使插件重编 |
-| **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `sha256`、`abi_version`、`min_host_version`） | 桌面端插件中心或 `zenpied plugins` 热重载 + 权限/哈希人工再确认（[03-plugin-abi.md §6–§7](03-plugin-abi.md)） |
+| **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `revision`、`sha256`、`abi_version`、`min_host_version`） | 基于 `registry.json` 索引自发现与权限 Diff 热更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） |
 
-> **插件仓 CI 流水线要点**：每个插件变更时自动编译 `wasm32-wasip2`（及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并校验更新 `registry.json`。
+> **插件仓 CI 流水线要点**：每个插件变更时自动编译 Core Wasm（`wasm32-unknown-unknown`，及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并自动重建校验 `registry.json`（详见 [05-plugin-discovery-update.md §2](05-plugin-discovery-update.md)）。
 
 ---
 
@@ -352,7 +348,7 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 
 | 阶段 | CI/CD 与发版交付 | OTA 与签名交付 | 验收标准 |
 | --- | --- | --- | --- |
-| **M0–M1 早期内部打磨** | 落地全平台检查矩阵、`deps-guard` / `gateway-zero-c`（随 `wasmtime` 三选一收敛）、`contract-package`、`check-release` 与 `[release]` 四段流水线 | 跑通三平台归档 + macOS ad-hoc `.dmg` + 纯 Rust OTA 下载/四重校验/替换器单元测试与内部冒烟 | PR 全平台零警告；`[release]` 干跑与真发版全通；脚本 `--self-test` 全绿；不对外推广 |
+| **M0–M1 早期内部打磨** | 落地全平台检查矩阵、`deps-guard` / `gateway-zero-c`（含 `wasmi` 全通过）、`contract-package`、`check-release` 与 `[release]` 四段流水线 | 跑通三平台归档 + macOS ad-hoc `.dmg` + 纯 Rust OTA 下载/四重校验/替换器单元测试与内部冒烟 | PR 全平台零警告；`[release]` 干跑与真发版全通；脚本 `--self-test` 全绿；不对外推广 |
 | **M2 / `v0.1` 首个公开版本** | 正式对外发布三平台桌面套件、`zenpied` 二进制与多架构 Docker 镜像；`ZenAppDev/zenpie-plugins` 同步发布首批核心与 6 家 Agent 插件 | 双进程协调排空替换、启动崩溃对账（3 次熔断）、设置页更新控制全通；具备证书后切入 Developer ID 公证与 Authenticode 签名 | 三平台实机完成 `v0.1.x -> v0.1.y` 在线 OTA 升级，本地 Agent 配置与凭据零损坏 |
 | **M3 稳定生态** | `zenpie-decl` / `zenpie-abi` / `zenpie-plugin` / `zenpie-plugin-test` 定版 `1.0` 发布 crates.io | 按需增补 Linux `.AppImage`/`.deb` 及包管理器配方（Homebrew / Scoop / AUR，编译期关闭内建 OTA） | 社区插件独立发版与宿主 OTA 跨版本兼容全绿 |
 
@@ -362,7 +358,7 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 
 | 风险 | 对策与自动化验证方式 |
 | --- | --- |
-| **macOS 公证（Hardened Runtime）与 Apple Silicon 代码签名失效** | 阶段 1 用 ad-hoc 签名并明确文档提示；阶段 2 切入 Developer ID + 公证（若保留 `wasmtime` 则附 `allow-jit`）；OTA 强制走同文件系统新 inode 原子 `mv`，绝不原地写已映射代码页 |
+| **macOS 公证（Hardened Runtime）与 Apple Silicon 代码签名失效** | 阶段 1 用 ad-hoc 签名并明确文档提示；阶段 2 切入 Developer ID + 公证（因 `wasmi` 无 JIT 无需 `allow-jit`）；OTA 强制走同文件系统新 inode 原子 `mv`，绝不原地写已映射代码页 |
 | **Windows 进程锁、PID 复用、双替换器竞态与杀软瞬时占用** | 脱离自拷贝 helper 用 `OpenProcess` + `WaitForSingleObject` 避免 PID 复用；持久化 `.zenpie-update-lock` 串行化并发替换器并做幂等校验；`.incoming`/`.previous` 回滚与重试清理；单元测试覆盖锁竞争与中断清理 |
 | **构建期间 `main` 前进导致版本冲突或分支保护阻断** | 版本提交隔离在临时引用 `ci/release-<ver>-<run_id>`；`advance_main.py` 仅在三份版本文件内安全重放、保留新 `Unreleased` 条目且绝不强推；失败时 `release-cleanup` 必删临时引用；PR 期 `check-release` 跑真实本地裸仓 git 回归测试 |
 | **恶意归档（路径穿越 / 压缩炸弹 / URL 篡改）与无限重启循环** | 强制 Release 下载 URL 精确前缀与字符白名单；四重流式 SHA-256 校验；解压按实际写入字节限流并拒绝 `..`/盘符/符号链接/非白名单文件名；启动重装弹先递增 `attempts` 并在 `MAX_PENDING_ATTEMPTS = 3` 熔断丢弃 |
