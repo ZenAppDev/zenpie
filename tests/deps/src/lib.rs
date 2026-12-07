@@ -8,13 +8,13 @@
 //! - §8 布局：`desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`；
 //!   `zenpied` 不依赖图形框架与 `zenpie-agent`。
 
-use cargo_metadata::{DependencyKind, Metadata, PackageId, Target};
+use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// 直接触发 C/C++ 编译的构建工具与封装（§7 封禁清单）。
-pub const BANNED_BUILD_TOOLS: &[&str] = &["cc", "cmake", "embassy-build"];
-
-/// 自带 C 源码、必须编译 C 的加密与压缩实现（§7 封禁清单）。
+/// 确实会编译 C/C++ 源码、且无法通过特性开关关掉的 crate（§7 硬封禁清单）。
+///
+/// 判据是「crate 内含 `.c`/`.cc` 源文件并由 `cc` 编译」，不是「依赖树里出现过 `cc`」：
+/// `psm` 只汇编 `.s`、`embed-resource` 只编 Windows 资源，二者都依赖 `cc` 但不编 C。
 pub const BANNED_FFI_CRATES: &[&str] = &[
     "ring",
     "aws-lc-sys",
@@ -26,6 +26,20 @@ pub const BANNED_FFI_CRATES: &[&str] = &[
     "libsqlite3-sys",
     "freetype-sys",
 ];
+
+/// 构建期 C/C++ 编译器调用者（`cc` / `cmake` / `bindgen`）。
+///
+/// 这些本身不是 C 依赖，但每一个使用者都必须人工审计过，
+/// 因此用 `AUDITED_CC_CONSUMERS` 白名单防守，新增一个就报错。
+pub const BUILD_TOOL_CRATES: &[&str] = &["cc", "cmake", "bindgen"];
+
+/// 允许间接引入 `cc` 的第三方 crate，键为 crate 名，值为审计结论。
+///
+/// 目前为空：工作区还没有真正接线图形与插件运行时。
+/// 将来接入 `gpui`（psm 汇编、Windows 资源）、`wasmtime`（`helpers.c`）时，
+/// 必须在这里逐条写明「编译的是什么、为什么不能去掉」，
+/// 否则 `cc_consumer_must_be_audited` 会失败。
+pub const AUDITED_CC_CONSUMERS: &[(&str, &str)] = &[];
 
 /// 打包脚本里通过 `\0` 分隔字符串声明的分层依赖禁止边：`(from, to)`。
 pub const FORBIDDEN_EDGES: &[(&str, &str)] = &[
@@ -58,31 +72,64 @@ fn name_of(pkg_name: &str) -> &str {
     pkg_name
 }
 
-/// 规则 1：依赖树中不得出现会触发 C/C++ 编译的 crate。
+/// 规则 1：依赖树中不得出现会编译 C/C++ 源码的 crate。
 pub fn check_banned_crates(metadata: &Metadata) -> Vec<Violation> {
     let mut out = Vec::new();
     for pkg in &metadata.packages {
-        let mut banned: Vec<&str> = Vec::new();
-        if BANNED_BUILD_TOOLS.contains(&name_of(&pkg.name)) {
-            banned.push("build-tool");
-        }
         if BANNED_FFI_CRATES.contains(&name_of(&pkg.name)) {
-            banned.push("c-ffi");
-        }
-        if !banned.is_empty() {
             out.push(Violation {
                 rule: "banned-crate",
                 detail: format!(
-                    "{} v{} ({}) 出现在依赖树中：{}",
-                    pkg.name,
-                    pkg.version,
-                    banned.join("/"),
-                    pkg.manifest_path
+                    "{} v{} 会编译 C 源码，违反 §7 零 C 红线（{}）",
+                    pkg.name, pkg.version, pkg.manifest_path
                 ),
             });
         }
     }
     out
+}
+
+/// 规则 1b：每一个间接引入 `cc`/`cmake`/`bindgen` 的 crate 都必须在白名单里。
+///
+/// 白名单为空时，只要树里出现构建工具就会失败；
+/// 这是故意的——接入新依赖时强制写下审计结论，而不是静默放行。
+pub fn check_cc_consumers(metadata: &Metadata) -> Vec<Violation> {
+    let Some(resolve) = metadata.resolve.as_ref() else {
+        return Vec::new();
+    };
+    let by_id: BTreeMap<&PackageId, &Package> =
+        metadata.packages.iter().map(|p| (&p.id, p)).collect();
+
+    // 反向闭包：从构建工具出发，找出所有直接或间接拉到它的包。
+    let mut consumers: BTreeSet<String> = BTreeSet::new();
+    for node in &resolve.nodes {
+        let Some(pkg) = by_id.get(&node.id) else {
+            continue;
+        };
+        if BUILD_TOOL_CRATES.contains(&pkg.name.as_str()) {
+            continue;
+        }
+        let pulls_build_tool = node.deps.iter().any(|dep| {
+            by_id
+                .get(&dep.pkg)
+                .is_some_and(|dep_pkg| BUILD_TOOL_CRATES.contains(&dep_pkg.name.as_str()))
+        });
+        if pulls_build_tool {
+            consumers.insert(pkg.name.to_string());
+        }
+    }
+
+    let audited: BTreeSet<&str> = AUDITED_CC_CONSUMERS.iter().map(|(n, _)| *n).collect();
+    consumers
+        .into_iter()
+        .filter(|name| !audited.contains(name.as_str()))
+        .map(|name| Violation {
+            rule: "unaudited-cc-consumer",
+            detail: format!(
+                "{name} 会调用 C/C++ 构建工具，但未在 AUDITED_CC_CONSUMERS 登记审计结论"
+            ),
+        })
+        .collect()
 }
 
 /// 规则 2：工作区成员之间不得出现 §8 禁止的分层依赖边。
@@ -166,6 +213,7 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
 pub fn check_all(metadata: &Metadata) -> Vec<Violation> {
     let mut out = Vec::new();
     out.extend(check_banned_crates(metadata));
+    out.extend(check_cc_consumers(metadata));
     out.extend(check_forbidden_edges(metadata));
     out.extend(check_daemon_is_headless(metadata));
     out
@@ -243,27 +291,34 @@ mod tests {
     }
 
     #[test]
-    fn flags_banned_build_tool() {
+    fn flags_banned_c_crate() {
         let md = metadata(
-            &format!("{},{}", package("cc", "cc"), package("zenpied", "zenpied")),
-            &node("zenpied", &["cc"]),
+            &format!(
+                "{},{}",
+                package("ring", "ring"),
+                package("zenpied", "zenpied")
+            ),
+            &node("zenpied", &["ring"]),
             r#""zenpied""#,
         );
         let violations = check_banned_crates(&md);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].rule, "banned-crate");
-        assert!(violations[0].detail.contains("cc v1.0.0"));
+        assert!(violations[0].detail.contains("ring v1.0.0"));
     }
 
     #[test]
     fn flags_each_crypto_and_compression_offender() {
         let names = [
             "ring",
+            "aws-lc-rs",
             "aws-lc-sys",
             "openssl-sys",
             "zstd-sys",
             "libz-sys",
+            "bzip2-sys",
             "libsqlite3-sys",
+            "freetype-sys",
         ];
         for name in names {
             let md = metadata(
@@ -273,6 +328,47 @@ mod tests {
             );
             assert_eq!(check_banned_crates(&md).len(), 1, "{name} 必须被拦截");
         }
+    }
+
+    /// `cc` 本身不报 banned-crate：它是构建工具，不代表真的编译了 C。
+    #[test]
+    fn build_tool_itself_is_not_a_banned_crate() {
+        let md = metadata(
+            &format!("{},{}", package("cc", "cc"), package("zenpied", "zenpied")),
+            &node("zenpied", &["cc"]),
+            r#""zenpied""#,
+        );
+        assert!(check_banned_crates(&md).is_empty());
+    }
+
+    /// 但只要拉了 `cc` 又没登记审计结论，就必须报出来。
+    #[test]
+    fn flags_unaudited_cc_consumer() {
+        let md = metadata(
+            &format!(
+                "{},{},{}",
+                package("zenpied", "zenpied"),
+                package("unvetted-sys", "unvetted-sys"),
+                package("cc", "cc")
+            ),
+            &format!(
+                "{},{},{}",
+                node("zenpied", &["unvetted-sys"]),
+                node("unvetted-sys", &["cc"]),
+                node("cc", &[])
+            ),
+            r#""zenpied""#,
+        );
+        let violations = check_cc_consumers(&md);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].rule, "unaudited-cc-consumer");
+        assert!(violations[0].detail.contains("unvetted-sys"));
+    }
+
+    /// 审计白名单是唯一的放行口，接入图形/插件运行时前必须保持为空。
+    #[test]
+    fn audited_cc_consumer_list_starts_empty() {
+        assert!(AUDITED_CC_CONSUMERS.is_empty());
     }
 
     #[test]

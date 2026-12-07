@@ -43,13 +43,15 @@ wildcards = "deny"
 highlight = "all"
 
 # §7 零 C 编译红线的封禁清单。
-# 这些 crate 会直接调用系统 C/C++ 编译器或链接预置的 C 库，
-# 与「100% 纯 Rust、零 C 编译依赖」的核心定位冲突。
+# 这些 crate 自带 C/C++ 源码，会被构建期编译器编译，
+# 与「100% 纯 Rust、零 C 编译依赖」的核心定位冲突，因此一律 deny。
+#
+# 注意：`cc` / `cmake` / `bindgen` 本身不在这里。
+# 它们是构建工具，不代表真的编了 C（`psm` 只汇编 `.s`、`embed-resource` 只编
+# Windows 资源），把它们 deny 会让守门失去信号。这三个由 `tests/deps` 的
+# `check_cc_consumers` 接管：任何 crate 间接引入它们，都必须在
+# `AUDITED_CC_CONSUMERS` 里写明审计结论，否则测试失败。
 deny = [
-  # 触发构建期 C/C++ 编译
-  { name = "cc" },
-  { name = "cmake" },
-  { name = "bindgen" },
   # 自带 C 源码的加密实现
   { name = "ring" },
   { name = "aws-lc-sys" },
