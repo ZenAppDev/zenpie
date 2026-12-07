@@ -1,4 +1,4 @@
-//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0001）。
+//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0004）。
 //!
 //! 为什么不用 `cargo metadata`：metadata 的特性是**跨全部目标平台统一**计算的，即使加了
 //! `--filter-platform` 也一样。gpui-kit 资源包只在 wasm 上依赖 `reqwest + rustls/ring`，
@@ -69,7 +69,7 @@ impl TreeGraph {
 /// 零 C 判定。
 ///
 /// - `gateway = true`：网关树（`zenpied` / `zenpie-host` / `zenpie-core`），不看任何白名单；
-/// - `gateway = false`：全工作区（含桌面），按 `os` 套用 ADR-0001 的桌面白名单。
+/// - `gateway = false`：全工作区（含桌面），按 `os` 套用 ADR-0004 的桌面白名单。
 pub fn check_zero_c(tree: &TreeGraph, os: &str, gateway: bool) -> Vec<Violation> {
     let mut out = Vec::new();
     let scope = if gateway { "网关" } else { "工作区" };

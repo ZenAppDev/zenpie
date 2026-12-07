@@ -191,6 +191,8 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 1. `zenpie:abi` 段存在且唯一、JSON 合法、`abi` 兼容、`worlds` 覆盖 `plugin.toml` 的全部槽位（§2）。
 2. 导入模块只属于 §3 的三类；每个导入都在所声明 world 的导入集合内，Core 签名与 §5 完全一致。`zenpie:plugin/host-local-probe` 只对 `local-base` 系列 world 开放，网关插件导入它直接拒绝。
 3. 导出包含 `memory`、`zenpie_alloc`、`zenpie_free`，以及所声明 world 的全部导出函数，签名一致。
+   `ui-decl` 的三个导出只在清单声明了 `[ui]` 或 `decl_version` 时强制要求：多数无界面插件（`provider` / `observer`）不必为凑 world 导出空实现。
+   模块额外实现了清单没声明的 world 不算违规（那些导出永远不会被调用）；反过来清单声明了模块没实现的槽位，以 `abi_world_missing` 拒绝。
 4. 无 `start` 段，无 memory / table / global 导入，内存初始页数不超过宿主上限。`wasmi` 不暴露 `start` 段信息，用 `wasmparser`（`wasmi` 已依赖）预扫一遍。
 5. **能力授权在调用时判定**：world 内的导入全部链接；未在 `[capabilities]` 授权的调用返回 `capability-denied`（JSON 约定放进 `err` 信封，数据面返回 `ERR`）。这细化了 [03-plugin-abi.md §7 Stage 4](../architecture/03-plugin-abi.md) 中「仅绑定已授权导入」的表述：链接期拒绝会让权限调整变成「插件无法加载」，调用期拒绝则与 `zenpie-plugin-test` 越权用例（§8.2 第 2 条）的预期一致。
 6. 引擎固定用 `CompilationMode::LazyTranslation`：加载时完整校验字节码，函数首次调用时才翻译；不用连校验都推迟的 `Lazy` 模式（[实测报告 M1](../knowledge/wasmi-spike-results.md)）。
@@ -208,9 +210,9 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 
 | 待决项 | 关联 | 说明 |
 | --- | --- | --- |
-| 实例池与插件状态模型 | §5.4 | 多实例无状态，还是单实例排队；实例化成本与单实例内存见实测报告 M2 / M11 |
+| ~~实例池与插件状态模型~~ | §5.4 | **已定（M0 实现）**：多实例、实例不承诺状态，每次导出调用独占一个实例、用完归还池，陷阱即作废；并发度受宿主 `max_instances`（默认 8）约束；需要跨调用状态的插件用 `storage-*`。见 `crates/zenpie-host/src/wasm/mod.rs` |
 | 时钟 / 随机数宿主导入 | §1 | `wasm32-unknown-unknown` 无时钟与随机源，`getrandom` 默认无法编译 |
-| 性能指标口径、流式无进展超时默认值 | §5.5、§5.6 | 数据与建议口径见 [实测报告](../knowledge/wasmi-spike-results.md) |
+| 性能指标口径、流式无进展超时默认值 | §5.5、§5.6 | 口径已按 06-e2e-testing.md §3.7 落地为 `tests/e2e/benches/m0_perf.rs`；无进展超时暂取 60 s（`RuntimeConfig::stream_idle_timeout`），待 M1 真实上游数据校准 |
 
 ## 10. 否决的方案
 

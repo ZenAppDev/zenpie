@@ -1,4 +1,4 @@
-//! 纯 Rust 出站 HTTP 客户端（01-architecture.md D7 / §7，ADR-0001）。
+//! 纯 Rust 出站 HTTP 客户端（01-architecture.md D7 / §7，ADR-0004）。
 //!
 //! `reqwest`（关闭默认特性，`rustls-no-provider`）+ `rustls`（关闭默认特性）+ **`rustls-graviola`**
 //! 纯 Rust `CryptoProvider`：整棵树没有 `ring` / `aws-lc-sys` / `openssl-sys`，`CC=/bin/false` 可构建。

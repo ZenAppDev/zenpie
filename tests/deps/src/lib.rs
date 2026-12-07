@@ -47,7 +47,7 @@ pub struct AuditedCc {
     pub reason: &'static str,
 }
 
-/// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0001 的桌面侧白名单）。
+/// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0004 的桌面侧白名单）。
 ///
 /// 只对**桌面树**生效：网关根（[`GATEWAY_ROOTS`]）可达范围内出现任何构建工具使用者都直接失败，
 /// 不看这张表（[`check_gateway_zero_c`]）。新增条目必须同步更新 ADR 与零 C 实测报告。
@@ -77,7 +77,7 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
 /// 在指定平台的桌面树里豁免 [`BANNED_FFI_CRATES`] 的条目：`(crate, target_os)`。
 pub const DESKTOP_BANNED_EXCEPTIONS: &[(&str, &str)] = &[("freetype-sys", "linux")];
 
-/// 网关侧根 crate：从它们可达的依赖必须真·零 C（ADR-0001、ADR-0002）。
+/// 网关侧根 crate：从它们可达的依赖必须真·零 C（ADR-0004、ADR-0002）。
 pub const GATEWAY_ROOTS: &[&str] = &["zenpied", "zenpie-host", "zenpie-core"];
 
 /// CI 三平台矩阵对应的目标：`(target triple, target_os)`。
@@ -385,7 +385,7 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
 }
 
 /// 规则 4：网关根可达范围内不得有任何会编 C 的 crate 或构建工具使用者，审计白名单也不豁免
-/// （ADR-0001：网关侧真·零 C，`CC=/bin/false` 可构建）。
+/// （ADR-0004：网关侧真·零 C，`CC=/bin/false` 可构建）。
 pub fn check_gateway_zero_c(metadata: &Metadata) -> Vec<Violation> {
     let graph = active_graph(metadata);
     let by_id: BTreeMap<&PackageId, &Package> =
@@ -411,7 +411,7 @@ pub fn check_gateway_zero_c(metadata: &Metadata) -> Vec<Violation> {
             {
                 out.push(Violation {
                     rule: "gateway-zero-c",
-                    detail: format!("网关根 {root} 可达 {}，违反 ADR-0001 网关零 C", pkg.name),
+                    detail: format!("网关根 {root} 可达 {}，违反 ADR-0004 网关零 C", pkg.name),
                 });
             }
             if let Some(children) = graph.get(id) {
@@ -641,7 +641,7 @@ mod tests {
         );
     }
 
-    /// 审计白名单的每一条都要写清平台与结论，且只允许 ADR-0001 里的桌面来源。
+    /// 审计白名单的每一条都要写清平台与结论，且只允许 ADR-0004 里的桌面来源。
     #[test]
     fn audited_cc_consumers_are_documented_desktop_sources() {
         for a in AUDITED_CC_CONSUMERS {

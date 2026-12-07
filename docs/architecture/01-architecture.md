@@ -12,7 +12,7 @@
 | D3 | **界面可控的三维矩阵**：`mcp`、`skills`、`websearch` 三个独立独占总控插件将「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」全部交给用户在桌面端自由勾选（§1.2） |
 | D4 | **宿主通用 `KeyPool` 原语**：模型 `provider` 与 `websearch` 共用宿主两层调度引擎（跨源回退 + 单源多 API Key 池），内置 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却（§1.3） |
 | D5 | **守护进程与桌面端硬边界**：`zenpied` 仅承载网关侧插件（可无头跑在远端/Docker，绝不触碰本机 Agent 目录）；本机 `skills` 与各独立 `agent.*` 插件运行在桌面端内嵌的 `zenpie-agent` 本地加载器中；本地与远端 `zenpied` 为同一纯净二进制（§2） |
-| D6 | **网关真·零 C 编译 + 桌面白名单守门**：网关侧（`zenpied` / `zenpie-core` / `zenpie-host` 含 `wasmi`）100% 纯 Rust 零 C 编译，CI 以 `CC=/bin/false` 断言；桌面侧仅白名单豁免 `gpui` 图形依赖（`freetype-sys` 仅限 Linux、`psm`、`embed-resource`）；全仓封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`，网关严禁 `ring`（ADR-0001、ADR-0002、§7、§8） |
+| D6 | **网关真·零 C 编译 + 桌面白名单守门**：网关侧（`zenpied` / `zenpie-core` / `zenpie-host` 含 `wasmi`）100% 纯 Rust 零 C 编译，CI 以 `CC=/bin/false` 断言；桌面侧仅白名单豁免 `gpui` 图形依赖（`freetype-sys` 仅限 Linux、`psm`、`embed-resource`）；全仓封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`，网关严禁 `ring`（ADR-0004、ADR-0002、§7、§8） |
 | D7 | **纯 Rust `tokio` HTTP 栈**：服务端用 `axum` + `hyper` 1.x + `tower`；客户端用 **`reqwest`（关闭默认特性，启用 `rustls-tls-no-provider` / `http2` / `stream` 并注入纯 Rust `CryptoProvider`）**，统一代理、白名单与打码（§7） |
 | D8 | **独立 GitHub 仓库分发与索引自发现**：主仓库只发纯净微内核；官方与社区插件经 [`ZenAppDev/zenpie-plugins`](https://github.com/ZenAppDev/zenpie-plugins)（含 `registry.json` 索引）及任意社区 GitHub 仓库分发 `.zenpie-plugin`（`.tar.gz`），客户端基于 `registry.json` 自发现新上架插件与已装插件新版本，不设复杂密钥签名体系，靠来源仓库 URL + SHA-256 + `plugin.toml` 权限 Diff 人工确认守门（§3、[03-plugin-abi.md](03-plugin-abi.md)、[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） |
 | D9 | **纯 Rust `wasmi` + 稳定 ABI 动态库双后端与统一 SDK**：支持 `declarative`、纯 Rust Core Wasm 解释器（**`wasmi`** + `wasm32-unknown-unknown`，以 `wit/zenpie-plugin.wit` 为接口契约真源，零 C 编译且无需 JIT，见 ADR-0002）与纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`），不要 C ABI；作者用 `zenpie-plugin` 一套纯 Rust 源码双端编译（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
@@ -182,7 +182,7 @@ zenpie-plugins/
 └── registry.json                   # 目录索引（经 path 指向源码目录与 Release 包；本地仍平铺安装至 <plugins-dir>/<id>/）
 ```
 
-**自动化架构守门（`tests/deps`）**：① 网关侧零 C 编译（`CC=/bin/false` 可过，含 `wasmi`），全仓封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`，桌面侧仅白名单豁免 `gpui` 图形来源（ADR-0001、ADR-0002）；② 插件与主仓库物理分离，天然杜绝内核特权；③ `desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`，`zenpied` 不依赖图形框架与 `zenpie-agent`。
+**自动化架构守门（`tests/deps`）**：① 网关侧零 C 编译（`CC=/bin/false` 可过，含 `wasmi`），全仓封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`，桌面侧仅白名单豁免 `gpui` 图形来源（ADR-0004、ADR-0002）；② 插件与主仓库物理分离，天然杜绝内核特权；③ `desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`，`zenpied` 不依赖图形框架与 `zenpie-agent`。
 
 ### 8.2 CI/CD 发版、宿主 OTA 与插件自发现总览
 

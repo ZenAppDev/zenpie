@@ -74,7 +74,7 @@ deny = [
   { name = "bzip2-sys" },
   # 自带 C 源码的数据库驱动
   { name = "libsqlite3-sys" },
-  # 自带 C 源码的字体栈：ADR-0001 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
+  # 自带 C 源码的字体栈：ADR-0004 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
   # 网关树由 tests/deps 的 gateway-zero-c 规则另行拦截，不受这里的 wrappers 影响。
   { name = "freetype-sys", wrappers = ["zed-font-kit"] },
 ]

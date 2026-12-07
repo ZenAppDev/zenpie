@@ -86,7 +86,7 @@ fn workspace_builds_with_zero_c_dependencies() {
     }
     assert!(
         violations.is_empty(),
-        "依赖树违反 §7 零 C 编译红线（ADR-0001）：\n{}",
+        "依赖树违反 §7 零 C 编译红线（ADR-0004）：\n{}",
         violations.join("\n")
     );
 }

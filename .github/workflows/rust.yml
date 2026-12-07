@@ -36,7 +36,7 @@ jobs:
       - run: cargo test -p zenpie-deps-guard
 
   gateway-zero-c:
-    # ADR-0001：网关侧必须在不存在的 C 编译器下也能构建成功。
+    # ADR-0004：网关侧必须在不存在的 C 编译器下也能构建成功。
     name: Gateway Build (no C compiler)
     runs-on: ubuntu-latest
     steps:
@@ -79,7 +79,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux desktop build dependencies
-        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0001）
+        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0004）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
