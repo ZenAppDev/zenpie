@@ -246,21 +246,31 @@ impl MemorySink {
     }
 }
 
+/// [`MemorySink`] 最多保留的日志与事件条数（超出后丢弃最旧的一半）。
+pub const MEMORY_SINK_CAPACITY: usize = 2000;
+
+fn push_bounded<T>(v: &mut Vec<T>, item: T) {
+    if v.len() >= MEMORY_SINK_CAPACITY {
+        v.drain(..MEMORY_SINK_CAPACITY / 2);
+    }
+    v.push(item);
+}
+
 impl LogSink for MemorySink {
     fn log(&self, record: LogRecord) {
-        self.logs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(record);
+        push_bounded(
+            &mut self.logs.lock().unwrap_or_else(PoisonError::into_inner),
+            record,
+        );
     }
 }
 
 impl EventSink for MemorySink {
     fn emit(&self, plugin_id: &str, module_id: &str, event: Value) {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((plugin_id.to_string(), module_id.to_string(), event));
+        push_bounded(
+            &mut self.events.lock().unwrap_or_else(PoisonError::into_inner),
+            (plugin_id.to_string(), module_id.to_string(), event),
+        );
     }
 }
 

@@ -81,6 +81,11 @@ impl KeySlot {
     pub fn health(&self) -> Health {
         self.health
     }
+
+    /// 冷却到期时间（仅 `Cooldown` 状态有值）。
+    pub fn cooldown_until(&self) -> Option<Instant> {
+        self.cooldown_until
+    }
 }
 
 /// 池配置。

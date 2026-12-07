@@ -1,13 +1,12 @@
 //! zenpied 命令行入口（01-architecture.md §2.1）。
 //!
-//! M0 落地不依赖网关双平面的部分：
+//! - `serve`：双端口双平面网关（推理面 3625 / 管理面 3626）+ 本机 IPC；
+//! - `stop`、`status`、`admin-header list|add|remove|rotate`、`plugins confirm|enable|disable|reload`：
+//!   经本机 IPC 委托运行中的 `zenpied`（§2.1，数据目录唯一写入者）；
+//! - `plugins list`：守护进程在运行时经 IPC 查询，否则（或给了 `--plugins-dir`）离线跑 Stage 0–2；
+//! - `safe-mode status|clear|release`：Stage 7 修复入口，直接读写状态目录（安全模式下也必须可用）。
 //!
-//! - `version [--json]`；
-//! - `plugins list`：对插件目录跑 Stage 0–2（零代码执行），列出每个插件的判定；
-//! - `safe-mode status|clear`、`safe-mode release <id>`：Stage 7 安全模式与隔离的修复入口。
-//!
-//! 按 §2.1，这些子命令最终应经平台安全 IPC 委托运行中的 `zenpied` 执行（数据目录唯一写入者）；
-//! M0 还没有常驻进程，直接读写 `--state-dir` / `--plugins-dir`。`serve` 随 M1 落地。
+//! 全局 `--home <dir>` 等价于 `ZENPIE_HOME`，把全部数据收拢到该目录（测试、便携、容器）。
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -24,6 +23,9 @@ use zenpie_host::{
 #[derive(Debug, Parser)]
 #[command(name = "zenpied", version, about, long_about = None)]
 struct Cli {
+    /// 实例根目录（等价于 `ZENPIE_HOME`）。
+    #[arg(long, global = true, env = "ZENPIE_HOME")]
+    home: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -36,8 +38,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// 启动网关（M1 落地）。
-    Serve,
+    /// 启动网关：双端口双平面 + 本机 IPC。
+    Serve {
+        /// 推理面监听地址。
+        #[arg(long, default_value = "127.0.0.1:3625")]
+        inference_addr: std::net::SocketAddr,
+        /// 管理面监听地址。
+        #[arg(long, default_value = "127.0.0.1:3626")]
+        admin_addr: std::net::SocketAddr,
+        /// 远端无头策略：拒绝 `rust-dylib` 插件，且主密钥必须由 `ZENPIE_MASTER_KEY` 或已有密钥文件提供。
+        #[arg(long)]
+        headless: bool,
+        /// 允许插件访问本机回环 / 私有地址与明文 HTTP（仅开发调试）。
+        #[arg(long, hide = true)]
+        dev_allow_private_network: bool,
+    },
+    /// 让运行中的网关排空后退出。
+    Stop,
+    /// 查看运行中网关的状态。
+    Status,
+    /// 管理面多设备管理 Key（`X-Zenpie-Admin-Key`）。
+    AdminHeader {
+        #[command(subcommand)]
+        command: AdminHeaderCommand,
+    },
     /// 插件管理。
     Plugins {
         #[command(subcommand)]
@@ -54,12 +78,34 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum AdminHeaderCommand {
+    /// 列出管理 Key。
+    List,
+    /// 签发一把新管理 Key（明文只输出这一次）。
+    Add {
+        /// 备注（设备名）。
+        #[arg(long, default_value = "cli")]
+        label: String,
+    },
+    /// 吊销。
+    Remove {
+        /// Key id。
+        id: String,
+    },
+    /// 轮换：签发同名新 Key 并吊销旧 Key。
+    Rotate {
+        /// Key id。
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum PluginsCommand {
-    /// 对插件目录跑 Stage 0–2 并列出判定（不执行任何插件代码）。
+    /// 列出插件：守护进程运行时经 IPC 查询；给了 `--plugins-dir` 时离线跑 Stage 0–2（不执行任何插件代码）。
     List {
-        /// 插件根目录。
+        /// 插件根目录（离线模式）。
         #[arg(long, env = "ZENPIE_PLUGINS_DIR")]
-        plugins_dir: PathBuf,
+        plugins_dir: Option<PathBuf>,
         /// 信任账本（`trust-ledger.toml`）；缺省时视为空账本。
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -72,6 +118,29 @@ enum PluginsCommand {
         /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
+    },
+    /// 确认插件当前的权限与摘要（写入信任账本）。
+    Confirm {
+        /// 插件 id。
+        id: String,
+        /// 用户核对过的联合 SHA-256。
+        #[arg(long)]
+        sha256: String,
+    },
+    /// 启用插件。
+    Enable {
+        /// 插件 id。
+        id: String,
+    },
+    /// 停用插件。
+    Disable {
+        /// 插件 id。
+        id: String,
+    },
+    /// 热重载插件（旁路构建新一代、原子切流）。
+    Reload {
+        /// 插件 id。
+        id: String,
     },
 }
 
@@ -256,14 +325,109 @@ fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCode {
     }
 }
 
+fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, String> {
+    match home {
+        Some(h) => Ok(zenpie_x::dirs::Dirs::under(h)),
+        None => zenpie_x::dirs::Dirs::resolve(None).map_err(|e| e.to_string()),
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
+}
+
+/// 经本机 IPC 调用运行中的网关。
+fn ipc(home: Option<&PathBuf>, request: serde_json::Value) -> Result<serde_json::Value, String> {
+    let d = dirs(home)?;
+    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
+    let raw = runtime()
+        .block_on(zenpie_x::ipc::call(
+            &endpoint,
+            &serde_json::to_vec(&request).unwrap_or_default(),
+        ))
+        .map_err(|e| format!("无法连接运行中的 zenpied（{}）：{e}", endpoint.display()))?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    match (v.get("ok"), v.get("err")) {
+        (Some(ok), _) => Ok(ok.clone()),
+        (_, Some(e)) => Err(e.as_str().unwrap_or("未知错误").to_string()),
+        _ => Err("IPC 响应格式错误".into()),
+    }
+}
+
+fn ipc_print(home: Option<&PathBuf>, request: serde_json::Value) -> ExitCode {
+    match ipc(home, request) {
+        Ok(serde_json::Value::String(s)) => {
+            println!("{s}");
+            ExitCode::SUCCESS
+        }
+        Ok(v) => print_json(&v),
+        Err(e) => fail(e),
+    }
+}
+
+fn serve(
+    home: Option<&PathBuf>,
+    inference_addr: std::net::SocketAddr,
+    admin_addr: std::net::SocketAddr,
+    headless: bool,
+    dev_allow_private_network: bool,
+) -> ExitCode {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("ZENPIE_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .try_init();
+    let d = match dirs(home) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let mut opts = zenpied::gateway::GatewayOptions::local(d);
+    opts.inference_addr = inference_addr;
+    opts.admin_addr = admin_addr;
+    if headless {
+        opts.host_policy = HostPolicy::headless();
+        opts.create_master_key = false;
+    }
+    if dev_allow_private_network {
+        opts.http_policy = zenpie_host::wasm::HttpPolicy::permissive_for_tests();
+    }
+    opts.bootstrap_admin_key = std::env::var("ZENPIE_ADMIN_KEY")
+        .ok()
+        .filter(|k| !k.is_empty());
+    runtime().block_on(async move {
+        let running = match zenpied::gateway::start(opts).await {
+            Ok(r) => r,
+            Err(e) => return fail(e),
+        };
+        // 机器可读的就绪行：daemonctl / e2e 读取实际端口
+        println!(
+            "{}",
+            serde_json::json!({"event": "ready", "inference": running.inference_addr.to_string(), "admin": running.admin_addr.to_string()})
+        );
+        let shared = std::sync::Arc::clone(&running.shared);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            shared.request_shutdown();
+        });
+        running.wait().await;
+        ExitCode::SUCCESS
+    })
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let home = cli.home.as_ref();
     match cli.command {
         Command::Version { json } => {
             let info = VersionInfo {
                 name: "zenpied",
                 version: env!("CARGO_PKG_VERSION"),
-                stage: "m0-loader",
+                stage: "m2",
             };
             if json {
                 print_json(&info)
@@ -272,17 +436,61 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Command::Serve => fail("serve 尚未实现，见 docs/architecture/01-architecture.md §10 M1"),
-        Command::Plugins {
-            command:
-                PluginsCommand::List {
-                    plugins_dir,
-                    ledger,
-                    active,
-                    headless,
-                    json,
-                },
-        } => plugins_list(plugins_dir, ledger, active, headless, json),
+        Command::Serve {
+            inference_addr,
+            admin_addr,
+            headless,
+            dev_allow_private_network,
+        } => serve(
+            home,
+            inference_addr,
+            admin_addr,
+            headless,
+            dev_allow_private_network,
+        ),
+        Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),
+        Command::Status => ipc_print(home, serde_json::json!({"cmd": "status"})),
+        Command::AdminHeader { command } => ipc_print(
+            home,
+            match command {
+                AdminHeaderCommand::List => serde_json::json!({"cmd": "admin-key.list"}),
+                AdminHeaderCommand::Add { label } => {
+                    serde_json::json!({"cmd": "admin-key.add", "label": label})
+                }
+                AdminHeaderCommand::Remove { id } => {
+                    serde_json::json!({"cmd": "admin-key.remove", "id": id})
+                }
+                AdminHeaderCommand::Rotate { id } => {
+                    serde_json::json!({"cmd": "admin-key.rotate", "id": id})
+                }
+            },
+        ),
+        Command::Plugins { command } => match command {
+            PluginsCommand::List {
+                plugins_dir: Some(plugins_dir),
+                ledger,
+                active,
+                headless,
+                json,
+            } => plugins_list(plugins_dir, ledger, active, headless, json),
+            PluginsCommand::List {
+                plugins_dir: None, ..
+            } => ipc_print(home, serde_json::json!({"cmd": "plugins.list"})),
+            PluginsCommand::Confirm { id, sha256 } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "plugins.confirm", "id": id, "sha256": sha256}),
+            ),
+            PluginsCommand::Enable { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.enable", "id": id}))
+            }
+            PluginsCommand::Disable { id } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "plugins.disable", "id": id}),
+            ),
+            PluginsCommand::Reload { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.reload", "id": id}))
+            }
+        },
         Command::SafeMode { state_dir, command } => safe_mode(state_dir, command),
     }
 }

@@ -1,5 +1,347 @@
-//! 管理 API 的纯 Rust reqwest 客户端。
+//! 管理 API 的纯 Rust `reqwest` 客户端（桌面端与 e2e 共用）。
 //!
-//! 目前仅为工作区骨架，正式实现按 docs/architecture/01-architecture.md §10 的里程碑推进。
+//! 只依赖 `zenpie-api` 契约；远端 HTTPS 同样注入纯 Rust `rustls-graviola` provider（ADR-0004）。
 
 #![forbid(unsafe_code)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use thiserror::Error;
+use zenpie_api::{
+    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, Event, KeySummary, NewKeyRequest,
+    NewKeyResponse, PluginInfo, PoolStatus, Status, paths,
+};
+
+/// 客户端错误。
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ClientError {
+    /// 网络 / TLS。
+    #[error("请求失败：{0}")]
+    Http(String),
+    /// 服务端返回错误。
+    #[error("[{status}] {code}: {message}")]
+    Api {
+        /// HTTP 状态。
+        status: u16,
+        /// 错误码。
+        code: String,
+        /// 说明。
+        message: String,
+    },
+    /// 响应格式错误。
+    #[error("响应格式错误：{0}")]
+    Decode(String),
+}
+
+fn json_body<B: Serialize + ?Sized>(
+    req: reqwest::RequestBuilder,
+    body: &B,
+) -> Result<reqwest::RequestBuilder, ClientError> {
+    let bytes = serde_json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
+    Ok(req.header("content-type", "application/json").body(bytes))
+}
+
+fn http_err(e: &reqwest::Error) -> ClientError {
+    ClientError::Http(e.to_string())
+}
+
+/// 管理面客户端。
+#[derive(Debug, Clone)]
+pub struct AdminClient {
+    base: String,
+    admin_key: String,
+    http: reqwest::Client,
+}
+
+fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| ClientError::Http(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut b = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5));
+    if let Some(t) = timeout {
+        b = b.timeout(t);
+    }
+    b.build().map_err(|e| http_err(&e))
+}
+
+impl AdminClient {
+    /// `base` 形如 `http://127.0.0.1:3626`。
+    pub fn new(base: impl Into<String>, admin_key: impl Into<String>) -> Result<Self, ClientError> {
+        Ok(Self {
+            base: base.into().trim_end_matches('/').to_string(),
+            admin_key: admin_key.into(),
+            http: build_http(None)?,
+        })
+    }
+
+    /// 管理面基础地址。
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<T, ClientError> {
+        let resp = req
+            .header(ADMIN_HEADER, &self.admin_key)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
+        if status >= 400 {
+            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
+                code: "http_error".into(),
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+            return Err(ClientError::Api {
+                status,
+                code: e.code,
+                message: e.message,
+            });
+        }
+        serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    /// GET。
+    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        self.send(self.http.get(format!("{}{path}", self.base)))
+            .await
+    }
+
+    /// POST JSON。
+    pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        self.send(json_body(
+            self.http.post(format!("{}{path}", self.base)),
+            body,
+        )?)
+        .await
+    }
+
+    /// PUT JSON。
+    pub async fn put<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        self.send(json_body(
+            self.http.put(format!("{}{path}", self.base)),
+            body,
+        )?)
+        .await
+    }
+
+    /// DELETE。
+    pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        self.send(self.http.delete(format!("{}{path}", self.base)))
+            .await
+    }
+
+    /// 健康检查（无需鉴权）。
+    pub async fn healthz(&self) -> Result<bool, ClientError> {
+        let resp = self
+            .http
+            .get(format!("{}{}", self.base, paths::HEALTHZ))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        Ok(resp.status().is_success())
+    }
+
+    /// 状态。
+    pub async fn status(&self) -> Result<Status, ClientError> {
+        self.get(paths::STATUS).await
+    }
+
+    /// 插件列表。
+    pub async fn plugins(&self) -> Result<Vec<PluginInfo>, ClientError> {
+        self.get(paths::PLUGINS).await
+    }
+
+    /// 确认插件。
+    pub async fn confirm(&self, id: &str, sha256: &str) -> Result<Value, ClientError> {
+        self.post(
+            &paths::plugin(id, "confirm"),
+            &ConfirmRequest {
+                expected_sha256: sha256.into(),
+            },
+        )
+        .await
+    }
+
+    /// 启用插件。
+    pub async fn enable(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "enable"), &json!({})).await
+    }
+
+    /// 停用插件。
+    pub async fn disable(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "disable"), &json!({})).await
+    }
+
+    /// 读插件模块设置。
+    pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
+        self.get(&paths::settings(id, module)).await
+    }
+
+    /// 写插件模块设置。
+    pub async fn put_settings(
+        &self,
+        id: &str,
+        module: &str,
+        value: &Value,
+    ) -> Result<Value, ClientError> {
+        self.put(&paths::settings(id, module), value).await
+    }
+
+    /// 签发推理面 API Key。
+    pub async fn add_api_key(&self, req: &NewKeyRequest) -> Result<NewKeyResponse, ClientError> {
+        self.post(paths::API_KEYS, req).await
+    }
+
+    /// 推理面 API Key 列表。
+    pub async fn api_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
+        self.get(paths::API_KEYS).await
+    }
+
+    /// 签发管理 Key。
+    pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
+        self.post(
+            paths::ADMIN_KEYS,
+            &NewKeyRequest {
+                label: label.into(),
+                agent: None,
+                models: Vec::new(),
+            },
+        )
+        .await
+    }
+
+    /// KeyPool 概览。
+    pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
+        self.get(paths::KEYPOOLS).await
+    }
+
+    /// 往 KeyPool 加 Key。
+    pub async fn add_pool_key(
+        &self,
+        plugin: &str,
+        pool: &str,
+        req: &AddPoolKeyRequest,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::pool_keys(plugin, pool), req).await
+    }
+
+    /// 请求网关排空退出。
+    pub async fn shutdown(&self) -> Result<Value, ClientError> {
+        self.post(paths::SHUTDOWN, &json!({})).await
+    }
+
+    /// 订阅事件流（SSE）。
+    pub async fn events(&self) -> Result<EventStream, ClientError> {
+        let resp = build_http(None)?
+            .get(format!("{}{}", self.base, paths::EVENTS))
+            .header(ADMIN_HEADER, &self.admin_key)
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        if !resp.status().is_success() {
+            return Err(ClientError::Api {
+                status: resp.status().as_u16(),
+                code: "events_failed".into(),
+                message: "无法订阅事件流".into(),
+            });
+        }
+        Ok(EventStream {
+            resp,
+            buf: Vec::new(),
+        })
+    }
+}
+
+/// SSE 事件流。
+#[derive(Debug)]
+pub struct EventStream {
+    resp: reqwest::Response,
+    buf: Vec<u8>,
+}
+
+impl EventStream {
+    /// 下一条事件；连接结束返回 `None`。
+    pub async fn next(&mut self) -> Option<Result<Event, ClientError>> {
+        loop {
+            if let Some(pos) = find_frame_end(&self.buf) {
+                let frame: Vec<u8> = self.buf.drain(..pos).collect();
+                // 吃掉分隔空行
+                while self.buf.first().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                    self.buf.remove(0);
+                }
+                if let Some(ev) = parse_frame(&frame) {
+                    return Some(ev);
+                }
+                continue;
+            }
+            match self.resp.chunk().await {
+                Ok(Some(chunk)) => self.buf.extend_from_slice(&chunk),
+                Ok(None) => return None,
+                Err(e) => return Some(Err(http_err(&e))),
+            }
+        }
+    }
+}
+
+fn find_frame_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(2)
+        .position(|w| w == b"\n\n")
+        .or_else(|| buf.windows(4).position(|w| w == b"\r\n\r\n"))
+}
+
+fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
+    let text = String::from_utf8_lossy(frame);
+    let data: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data:").map(str::trim_start))
+        .collect();
+    if data.is_empty() {
+        return None; // 注释 / keep-alive
+    }
+    Some(
+        serde_json::from_str::<Event>(&data.join("\n"))
+            .map_err(|e| ClientError::Decode(e.to_string())),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_frames() {
+        let f = b"event: config.changed\ndata: {\"event\":\"config.changed\",\"revision\":3,\"data\":{}}";
+        let ev = parse_frame(f).expect("frame").expect("event");
+        assert_eq!(ev.revision, 3);
+        assert!(parse_frame(b": keep-alive").is_none());
+        assert_eq!(find_frame_end(b"a\n\nb"), Some(1));
+    }
+}

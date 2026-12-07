@@ -24,7 +24,7 @@ fn version_json_reports_stage() {
     assert!(ok, "{out}");
     let v: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert_eq!(v["name"], "zenpied");
-    assert_eq!(v["stage"], "m0-loader");
+    assert_eq!(v["stage"], "m2");
 }
 
 /// E2E-LOADER-011（CLI 修复入口）：安全模式与隔离的查看、清除、解除。

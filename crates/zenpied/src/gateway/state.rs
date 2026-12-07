@@ -1,0 +1,493 @@
+//! 网关共享状态：配置、插件生命周期、KeyPool、事件。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Instant;
+
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, watch};
+use zenpie_api::{Event, PluginInfo, PluginState, PluginUi, SlotInfo};
+use zenpie_core::config::GatewayConfig;
+use zenpie_core::crypto::MasterKey;
+use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
+use zenpie_host::bus::{PluginError, SlotBus};
+use zenpie_host::loader::Loader;
+use zenpie_host::probe::CrashGuard;
+use zenpie_host::wasm::{
+    DirStorage, HostKeyPools, HostServices, HttpPolicy, MemorySink, ReqwestTransport,
+    SettingsProvider, WasmRuntime,
+};
+use zenpie_host::{
+    Candidate, GateOutcome, HostPolicy, NavSlot, PluginKind, TrustLedger, Version, digest_dir,
+    gate, scan_root,
+};
+use zenpie_x::dirs::Dirs;
+
+use super::GatewayError;
+
+/// 设置提供者：直接读网关配置（插件经 `settings` 导入读取自己的模块设置）。
+pub(crate) struct ConfigSettings(pub(crate) Arc<RwLock<GatewayConfig>>);
+
+impl SettingsProvider for ConfigSettings {
+    fn settings(
+        &self,
+        plugin_id: &str,
+        module_id: &str,
+        _scope: Option<&str>,
+    ) -> Result<Value, PluginError> {
+        Ok(self
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .settings(plugin_id, module_id))
+    }
+}
+
+/// 网关里一个插件的记录。
+#[derive(Debug, Clone)]
+pub(crate) struct PluginRecord {
+    pub(crate) candidate: Option<Candidate>,
+    pub(crate) dir: PathBuf,
+    pub(crate) state: PluginState,
+}
+
+/// 网关共享状态。
+pub struct Shared {
+    pub(crate) dirs: Dirs,
+    pub(crate) key: MasterKey,
+    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) revision: AtomicU64,
+    pub(crate) events: broadcast::Sender<Event>,
+    pub(crate) loader: Loader,
+    pub(crate) bus: Arc<SlotBus>,
+    pub(crate) keypools: Arc<HostKeyPools>,
+    pub(crate) ledger: Mutex<TrustLedger>,
+    pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
+    pub(crate) guard: Arc<CrashGuard>,
+    pub(crate) host_policy: HostPolicy,
+    pub(crate) started: Instant,
+    pub(crate) shutdown: watch::Sender<bool>,
+    pub(crate) logs: Arc<MemorySink>,
+    pub(crate) safe_mode: bool,
+    pub(crate) inference_addr: Mutex<String>,
+    pub(crate) admin_addr: Mutex<String>,
+    pub(crate) refresh_lock: tokio::sync::Mutex<()>,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("dirs", &self.dirs)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 网关运行在本机还是远端无头（决定能否加载本地槽位插件等）。
+pub(crate) fn host_version() -> Version {
+    env!("CARGO_PKG_VERSION")
+        .parse()
+        .unwrap_or(Version::new(0, 0, 0))
+}
+
+impl Shared {
+    pub(crate) fn new(
+        dirs: Dirs,
+        key: MasterKey,
+        config: GatewayConfig,
+        host_policy: HostPolicy,
+        http_policy: HttpPolicy,
+        guard: Arc<CrashGuard>,
+        safe_mode: bool,
+    ) -> Result<Arc<Self>, GatewayError> {
+        let config = Arc::new(RwLock::new(config));
+        let bus = Arc::new(SlotBus::new());
+        let keypools = Arc::new(HostKeyPools::default());
+        let logs = Arc::new(MemorySink::default());
+        let net = {
+            let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
+            let mut net = zenpie_core::net::NetConfig {
+                proxy: cfg.net.proxy.clone(),
+                ..zenpie_core::net::NetConfig::default()
+            };
+            for path in &cfg.net.extra_roots {
+                net.extra_roots_pem.push(std::fs::read(path).map_err(|e| {
+                    GatewayError::Config(format!("读取根证书 {} 失败：{e}", path.display()))
+                })?);
+            }
+            net
+        };
+        let transport =
+            ReqwestTransport::from_config(&net).map_err(|e| GatewayError::Config(e.to_string()))?;
+        let services = HostServices {
+            http: Some(Arc::new(transport)),
+            http_policy,
+            settings: Some(Arc::new(ConfigSettings(Arc::clone(&config)))),
+            events: Some(logs.clone()),
+            logs: Some(logs.clone()),
+            storage: Some(Arc::new(DirStorage::new(dirs.plugins()))),
+            keypools: Some(keypools.clone()),
+            bus: Some(Arc::clone(&bus)),
+            local_probe: None,
+        };
+        let loader = Loader::new(WasmRuntime::default(), Arc::clone(&bus), services)
+            .with_crash_guard(Arc::clone(&guard));
+        let ledger = match std::fs::read_to_string(dirs.data.join("trust-ledger.toml")) {
+            Ok(text) => TrustLedger::from_toml(&text).map_err(GatewayError::Config)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
+            Err(e) => return Err(GatewayError::Config(e.to_string())),
+        };
+        let (events, _) = broadcast::channel(256);
+        let shared = Arc::new(Self {
+            dirs,
+            key,
+            config,
+            revision: AtomicU64::new(1),
+            events,
+            loader,
+            bus,
+            keypools,
+            ledger: Mutex::new(ledger),
+            plugins: Mutex::new(BTreeMap::new()),
+            guard,
+            host_policy,
+            started: Instant::now(),
+            shutdown: watch::channel(false).0,
+            logs,
+            safe_mode,
+            inference_addr: Mutex::new(String::new()),
+            admin_addr: Mutex::new(String::new()),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        });
+        shared.rebuild_keypools()?;
+        Ok(shared)
+    }
+
+    /// 请求优雅停机（管理面 `/api/v1/shutdown`、IPC `stop`、信号处理共用）。
+    pub fn request_shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
+
+    /// 当前配置修订号。
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// 广播一条事件（无订阅者时静默丢弃）。
+    pub(crate) fn emit(&self, event: &str, data: Value) {
+        let _ = self.events.send(Event {
+            event: event.to_string(),
+            revision: self.revision(),
+            data,
+        });
+    }
+
+    /// 修改配置：闭包里改，成功后落盘、递增修订号并广播 `config.changed`。
+    pub(crate) fn mutate_config<T>(
+        &self,
+        what: &str,
+        f: impl FnOnce(&mut GatewayConfig) -> Result<T, GatewayError>,
+    ) -> Result<T, GatewayError> {
+        let out = {
+            let mut cfg = self.config.write().unwrap_or_else(PoisonError::into_inner);
+            let mut next = cfg.clone();
+            let out = f(&mut next)?;
+            next.save(&self.dirs.data.join("gateway.json"))
+                .map_err(|e| GatewayError::Config(e.to_string()))?;
+            *cfg = next;
+            out
+        };
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.emit("config.changed", json!({ "what": what }));
+        Ok(out)
+    }
+
+    /// 读配置快照。
+    pub(crate) fn config(&self) -> GatewayConfig {
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 按配置重建 KeyPool（保留未变化池的运行期健康状态由插件回报重新建立）。
+    pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
+        let cfg = self.config();
+        for (plugin, pools) in &cfg.keypools {
+            for (pool, spec) in pools {
+                let keys = cfg
+                    .pool_keys(&self.key, plugin, pool)
+                    .map_err(|e| GatewayError::Config(e.to_string()))?;
+                let slots = keys
+                    .into_iter()
+                    .map(|k| {
+                        (
+                            KeySlot::new(KeyId(k.id))
+                                .with_weight(k.weight)
+                                .with_priority(k.priority),
+                            k.secret,
+                        )
+                    })
+                    .collect();
+                self.keypools.insert(
+                    plugin,
+                    pool,
+                    PoolConfig {
+                        strategy: spec.strategy,
+                        ..PoolConfig::default()
+                    },
+                    slots,
+                    Arc::new(SystemClock),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn save_ledger(&self) -> Result<(), GatewayError> {
+        let text = lock(&self.ledger).to_toml().map_err(GatewayError::Config)?;
+        zenpie_x::atomic_write(&self.dirs.data.join("trust-ledger.toml"), text.as_bytes())
+            .map_err(|e| GatewayError::Config(e.to_string()))
+    }
+
+    /// Stage 0–2 → 上线：扫描插件目录、守门、按启用集合激活 / 重载 / 停用。
+    ///
+    /// 只管网关槽位插件；`skills` / `agent` 插件由桌面端的 `zenpie-agent` 加载（D5）。
+    pub async fn refresh_plugins(self: &Arc<Self>) -> Result<(), GatewayError> {
+        let _serial = self.refresh_lock.lock().await;
+        let scan = scan_root(&self.dirs.plugins(), &self.host_policy);
+        let mut records: BTreeMap<String, PluginRecord> = BTreeMap::new();
+        let mut candidates = Vec::new();
+        for dir in &scan.plugins {
+            let local_only = dir
+                .manifest
+                .modules
+                .iter()
+                .any(|m| !m.slot.runs_in_gateway());
+            if local_only {
+                continue;
+            }
+            let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
+                .unwrap_or_else(|| dir.manifest.repository.clone());
+            match digest_dir(&dir.path, &dir.manifest) {
+                Ok(sha256) => {
+                    let c = Candidate {
+                        manifest: dir.manifest.clone(),
+                        sha256,
+                        source,
+                    };
+                    records.insert(
+                        c.id().to_string(),
+                        PluginRecord {
+                            candidate: Some(c.clone()),
+                            dir: dir.path.clone(),
+                            state: PluginState::Inactive,
+                        },
+                    );
+                    candidates.push(c);
+                }
+                Err(e) => {
+                    records.insert(
+                        dir.manifest.id.clone(),
+                        PluginRecord {
+                            candidate: None,
+                            dir: dir.path.clone(),
+                            state: PluginState::Rejected {
+                                reason: e.to_string(),
+                            },
+                        },
+                    );
+                }
+            }
+        }
+        let active: BTreeSet<String> = self.config().active_plugins.into_iter().collect();
+        let report = {
+            let ledger = lock(&self.ledger);
+            gate(&candidates, &active, &ledger, host_version())
+        };
+
+        let loaded: BTreeMap<String, String> = self
+            .loader
+            .loaded()
+            .into_iter()
+            .map(|l| (l.id, l.sha256))
+            .collect();
+        let mut keep = BTreeSet::new();
+        for (id, rec) in &mut records {
+            let Some(c) = rec.candidate.clone() else {
+                continue;
+            };
+            match report.outcome(id) {
+                Some(GateOutcome::Ready) if self.safe_mode => {
+                    rec.state = PluginState::Failed {
+                        reason: "宿主处于安全模式，跳过插件加载".into(),
+                    };
+                }
+                Some(GateOutcome::Ready) if c.manifest.kind == PluginKind::Declarative => {
+                    rec.state = PluginState::Active { instantiated: true };
+                }
+                Some(GateOutcome::Ready) => {
+                    let result = match loaded.get(id) {
+                        Some(sha) if *sha == c.sha256 => Ok(()),
+                        Some(_) => self.loader.reload(&rec.dir, &c).await.map(|_| ()),
+                        None => self.loader.activate(&rec.dir, &c).await.map(|_| ()),
+                    };
+                    rec.state = match result {
+                        Ok(()) => {
+                            keep.insert(id.clone());
+                            let instantiated = self
+                                .loader
+                                .loaded()
+                                .iter()
+                                .any(|l| &l.id == id && l.instantiated);
+                            PluginState::Active { instantiated }
+                        }
+                        Err(e) if e.code() == "quarantined" => PluginState::Quarantined,
+                        Err(e) => PluginState::Failed {
+                            reason: e.to_string(),
+                        },
+                    };
+                }
+                Some(GateOutcome::PendingConfirmation(reasons)) => {
+                    rec.state = PluginState::PendingConfirmation {
+                        reasons: reasons.iter().map(|r| format!("{r:?}")).collect(),
+                    };
+                }
+                Some(GateOutcome::Rejected(r)) => {
+                    rec.state = PluginState::Rejected {
+                        reason: format!("{r:?}"),
+                    };
+                }
+                _ => rec.state = PluginState::Inactive,
+            }
+        }
+        for id in loaded.keys() {
+            if !keep.contains(id) {
+                self.loader.deactivate(id).await;
+            }
+        }
+        let changed: Vec<Value> = records
+            .iter()
+            .map(|(id, r)| json!({"id": id, "state": serde_json::to_value(&r.state).unwrap_or(Value::Null)}))
+            .collect();
+        *lock(&self.plugins) = records;
+        self.emit("plugin.state_changed", Value::Array(changed));
+        Ok(())
+    }
+
+    /// 插件概览。
+    pub fn plugin_infos(&self) -> Vec<PluginInfo> {
+        let active: BTreeSet<String> = self.config().active_plugins.into_iter().collect();
+        lock(&self.plugins)
+            .iter()
+            .map(|(id, rec)| {
+                let m = rec.candidate.as_ref().map(|c| &c.manifest);
+                PluginInfo {
+                    id: id.clone(),
+                    name: m.map_or_else(|| id.clone(), |m| m.name.clone()),
+                    version: m.map_or_else(String::new, |m| m.version.clone()),
+                    kind: m.map_or_else(String::new, |m| format!("{:?}", m.kind).to_lowercase()),
+                    slots: m.map_or_else(Vec::new, |m| {
+                        m.modules
+                            .iter()
+                            .map(|md| SlotInfo {
+                                slot: md.slot.as_str().to_string(),
+                                cardinality: format!("{:?}", md.cardinality).to_lowercase(),
+                            })
+                            .collect()
+                    }),
+                    sha256: rec.candidate.as_ref().map(|c| c.sha256.clone()),
+                    source: rec
+                        .candidate
+                        .as_ref()
+                        .map_or_else(String::new, |c| c.source.clone()),
+                    enabled: active.contains(id),
+                    state: rec.state.clone(),
+                    ui: m.and_then(|m| m.ui.as_ref()).map(|ui| PluginUi {
+                        nav_slot: match ui.nav_slot {
+                            NavSlot::Capability => "capability".into(),
+                            NavSlot::None => "none".into(),
+                        },
+                        layout: ui.layout.clone(),
+                        label: ui.label.clone(),
+                    }),
+                    capabilities: m
+                        .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
+                        .unwrap_or(Value::Null),
+                }
+            })
+            .collect()
+    }
+
+    /// 用户确认当前摘要：写入信任账本。`expected_sha256` 必须等于当前扫描结果（防 TOCTOU）。
+    pub async fn confirm_plugin(
+        self: &Arc<Self>,
+        id: &str,
+        expected_sha256: &str,
+    ) -> Result<(), GatewayError> {
+        let candidate = lock(&self.plugins)
+            .get(id)
+            .and_then(|r| r.candidate.clone())
+            .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+        if candidate.sha256 != expected_sha256 {
+            return Err(GatewayError::Invalid(format!(
+                "确认的摘要 {expected_sha256} 与当前包 {} 不一致，请重新查看权限",
+                candidate.sha256
+            )));
+        }
+        lock(&self.ledger).confirm(&candidate);
+        self.save_ledger()?;
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.refresh_plugins().await
+    }
+
+    /// 启用 / 停用插件。
+    pub async fn set_enabled(
+        self: &Arc<Self>,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), GatewayError> {
+        if !lock(&self.plugins).contains_key(id) {
+            return Err(GatewayError::NotFound(format!("插件 {id}")));
+        }
+        self.mutate_config(
+            if enabled {
+                "plugin.enabled"
+            } else {
+                "plugin.disabled"
+            },
+            |cfg| {
+                cfg.active_plugins.retain(|p| p != id);
+                if enabled {
+                    cfg.active_plugins.push(id.to_string());
+                    cfg.active_plugins.sort();
+                }
+                Ok(())
+            },
+        )?;
+        self.refresh_plugins().await
+    }
+
+    /// 强制热重载（同一摘要也重建新一代）。
+    pub async fn reload_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
+        let (dir, candidate) = {
+            let plugins = lock(&self.plugins);
+            let rec = plugins
+                .get(id)
+                .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+            (rec.dir.clone(), rec.candidate.clone())
+        };
+        let c = candidate.ok_or_else(|| GatewayError::Invalid(format!("插件 {id} 不可加载")))?;
+        self.loader
+            .reload(&dir, &c)
+            .await
+            .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        self.emit("plugin.reloaded", json!({"id": id}));
+        Ok(())
+    }
+}

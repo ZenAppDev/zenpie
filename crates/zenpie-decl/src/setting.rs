@@ -43,3 +43,99 @@ impl LoadMode {
         }
     }
 }
+
+/// 「给哪个 Agent」（01-architecture.md §1.2 第二维，`SettingType::AgentTargets` 的数据形态）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Targets {
+    /// 全局默认：对所有 Agent 生效。
+    #[default]
+    Global,
+    /// 只对列出的 Agent 生效。
+    Specific {
+        /// Agent id（`claude`、`codex` …）。
+        agents: Vec<String>,
+    },
+}
+
+impl Targets {
+    /// 某个 Agent 是否命中。`agent` 为 `None`（未绑定 Agent 的调用方）只命中全局默认。
+    pub fn includes(&self, agent: Option<&str>) -> bool {
+        match self {
+            Targets::Global => true,
+            Targets::Specific { agents } => agent.is_some_and(|a| agents.iter().any(|x| x == a)),
+        }
+    }
+}
+
+/// 能力中心里的一个条目：加载什么（`enabled`）× 给谁（`targets`）× 静态还是动态（`load_mode`）。
+///
+/// 约定：独占总控插件（`mcp` / `skills` / `websearch`）把条目列表存在模块设置的 `assignments` 字段里，
+/// 宿主与桌面端按这个形态渲染 `AgentTargets` / `LoadMode` 控件并据此过滤可见范围。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    /// 条目 id（MCP Server / Skill / 搜索源）。
+    pub id: String,
+    /// 展示名。
+    #[serde(default)]
+    pub label: String,
+    /// 是否加载。
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// 给哪些 Agent。
+    #[serde(default)]
+    pub targets: Targets,
+    /// 静态常驻还是动态渐进。
+    #[serde(default)]
+    pub load_mode: LoadMode,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Assignment {
+    /// 该条目对某个 Agent 是否可见（已启用且命中目标）。
+    pub fn visible_to(&self, agent: Option<&str>) -> bool {
+        self.enabled && self.targets.includes(agent)
+    }
+}
+
+/// 从模块设置 JSON 中取出 `assignments`；缺失或格式不对时为空。
+pub fn assignments_of(settings: &serde_json::Value) -> Vec<Assignment> {
+    settings
+        .get("assignments")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_and_visibility() {
+        let a: Assignment = serde_json::from_value(serde_json::json!({
+            "id": "context7", "targets": {"mode": "specific", "agents": ["claude", "pi"]}, "load_mode": "dynamic"
+        }))
+        .expect("parse");
+        assert!(a.enabled);
+        assert!(a.visible_to(Some("claude")));
+        assert!(!a.visible_to(Some("codex")));
+        assert!(!a.visible_to(None));
+        let g = Assignment {
+            targets: Targets::Global,
+            ..a.clone()
+        };
+        assert!(g.visible_to(None));
+        let off = Assignment {
+            enabled: false,
+            ..g
+        };
+        assert!(!off.visible_to(Some("claude")));
+        let s = serde_json::json!({"assignments": [serde_json::to_value(&a).expect("ser")]});
+        assert_eq!(assignments_of(&s), vec![a]);
+        assert!(assignments_of(&serde_json::json!({})).is_empty());
+    }
+}

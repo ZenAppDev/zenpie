@@ -464,6 +464,20 @@ impl WasmPlugin {
         function: &str,
         args: Vec<u8>,
     ) -> Result<CallOutput, CallError> {
+        self.call_with_bodies(ctx, interface, function, Vec::new(), |_| args)
+            .await
+    }
+
+    /// 带输入流的调用：先把 `inputs` 放进本次调用的句柄表，再用分到的句柄号构造参数
+    /// （网关把客户端请求体作为 `http-request.body` 交给 provider 插件时使用）。
+    pub async fn call_with_bodies(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        interface: &str,
+        function: &str,
+        inputs: Vec<Body>,
+        build_args: impl FnOnce(&[u32]) -> Vec<u8>,
+    ) -> Result<CallOutput, CallError> {
         let export = core::export_name(interface, function);
         let timeout_deadline = Instant::now() + self.call_timeout;
         let deadline = ctx
@@ -481,7 +495,13 @@ impl WasmPlugin {
         } else {
             ctx.enter(self.id())
         };
-        let bodies = Arc::new(Mutex::new(BodyTable::default()));
+        let mut table = BodyTable::default();
+        let mut handles = Vec::with_capacity(inputs.len());
+        for body in inputs {
+            handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
+        }
+        let args = build_args(&handles);
+        let bodies = Arc::new(Mutex::new(table));
         inst.store.data_mut().scope = Some(CallScope {
             ctx: inner_ctx,
             bodies: Arc::clone(&bodies),
