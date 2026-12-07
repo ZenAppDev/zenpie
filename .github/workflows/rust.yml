@@ -34,6 +34,20 @@ jobs:
           command: check bans licenses sources
       - run: cargo test -p zenpie-deps-guard
 
+  gateway-zero-c:
+    # ADR-0001：网关侧必须在不存在的 C 编译器下也能构建成功。
+    name: Gateway Build (no C compiler)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build gateway crates with CC disabled
+        env:
+          CC: /bin/false
+          CXX: /bin/false
+        run: cargo build -p zenpied -p zenpie-host -p zenpie-core
+
   test:
     name: Test (${{ matrix.os }})
     strategy:
