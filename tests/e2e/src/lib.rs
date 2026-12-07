@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact;
+pub mod daemon;
 pub mod fakes;
 pub mod fixture;
 pub mod guest;

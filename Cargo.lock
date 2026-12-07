@@ -9413,6 +9413,7 @@ name = "zenpie-e2e"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "reqwest",
  "rustls",
  "rustls-graviola",
  "serde",
@@ -9421,7 +9422,10 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml_edit 0.25.21+spec-1.1.0",
+ "zenpie-api",
+ "zenpie-client",
  "zenpie-core",
+ "zenpie-decl",
  "zenpie-host",
 ]
 

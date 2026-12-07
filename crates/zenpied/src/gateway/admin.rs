@@ -156,30 +156,34 @@ async fn events(
         revision: s.revision(),
         data: Value::Null,
     };
-    let stream = futures_util::stream::unfold((Some(hello), rx), |(first, mut rx)| async move {
-        let ev = match first {
-            Some(ev) => ev,
-            None => loop {
-                match rx.recv().await {
-                    Ok(ev) => break ev,
-                    // 落后太多：告诉客户端整体刷新
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        break zenpie_api::Event {
-                            event: "resync".into(),
-                            revision: 0,
-                            data: Value::Null,
-                        };
+    let stop = s.shutdown.subscribe();
+    // 停机时结束事件流，否则长连接会让优雅停机一直等下去
+    let stream = futures_util::stream::unfold(
+        (Some(hello), rx, stop),
+        |(first, mut rx, mut stop)| async move {
+            let ev = match first {
+                Some(ev) => ev,
+                None => loop {
+                    tokio::select! {
+                        _ = stop.wait_for(|v| *v) => return None,
+                        received = rx.recv() => match received {
+                            Ok(ev) => break ev,
+                            // 落后太多：告诉客户端整体刷新
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                break zenpie_api::Event { event: "resync".into(), revision: 0, data: Value::Null };
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                        },
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                }
-            },
-        };
-        let data = serde_json::to_string(&ev).unwrap_or_default();
-        Some((
-            Ok(SseEvent::default().event(ev.event).data(data)),
-            (None, rx),
-        ))
-    });
+                },
+            };
+            let data = serde_json::to_string(&ev).unwrap_or_default();
+            Some((
+                Ok(SseEvent::default().event(ev.event).data(data)),
+                (None, rx, stop),
+            ))
+        },
+    );
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
