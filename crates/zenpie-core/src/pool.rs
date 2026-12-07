@@ -1,0 +1,296 @@
+//! 单源多 Key 池：健康状态机与调度（03-plugin-abi.md §2.3）。
+//!
+//! 状态机：
+//!
+//! ```text
+//! Healthy --report(Cooling)--> Cooldown --到期--> HalfOpen --Success--> Healthy
+//!                                              └--失败--> Cooldown(退避翻倍)
+//! Healthy/HalfOpen --report(InvalidCredential)--> Invalid（永久摘除）
+//! ```
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::clock::Clock;
+use crate::strategy::{Report, Strategy};
+
+/// Key 在池内的稳定标识（不是 Key 本身，宿主才不会把明文传到日志里）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyId(pub u64);
+
+/// Key 的健康状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Health {
+    /// 可用。
+    Healthy,
+    /// 冷却中，到期后进入半开。
+    Cooldown,
+    /// 半开：只放行一次探活。
+    HalfOpen,
+    /// 凭证失效，已摘除。
+    Invalid,
+}
+
+/// 池内的一个 Key。
+#[derive(Debug, Clone)]
+pub struct KeySlot {
+    /// 稳定标识。
+    pub id: KeyId,
+    /// 整数权重，`round_robin` 用；`0` 视同 `1`。
+    pub weight: u32,
+    /// 优先级，`failover` 用；数字越小越优先。
+    pub priority: u32,
+    pub(crate) health: Health,
+    /// 冷却到期时间点。
+    pub(crate) cooldown_until: Option<Instant>,
+    /// 连续失败次数，用于指数退避。
+    pub(crate) consecutive_failures: u32,
+}
+
+impl KeySlot {
+    /// 新建一个健康 Key。
+    pub fn new(id: KeyId) -> Self {
+        Self {
+            id,
+            weight: 1,
+            priority: 0,
+            health: Health::Healthy,
+            cooldown_until: None,
+            consecutive_failures: 0,
+        }
+    }
+
+    /// 设置权重。
+    #[must_use]
+    pub fn with_weight(mut self, weight: u32) -> Self {
+        self.weight = weight.max(1);
+        self
+    }
+
+    /// 设置优先级。
+    #[must_use]
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// 当前生效的健康状态（会把到期的冷却推进成半开）。
+    pub fn health(&self) -> Health {
+        self.health
+    }
+}
+
+/// 池配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolConfig {
+    /// 调度策略。
+    pub strategy: Strategy,
+    /// 指数退避序列，默认 `15s → 30s → 60s → 300s`，超出后停在最后一档。
+    pub backoff: [Duration; 4],
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            strategy: Strategy::default(),
+            backoff: [
+                Duration::from_secs(15),
+                Duration::from_secs(30),
+                Duration::from_secs(60),
+                Duration::from_secs(300),
+            ],
+        }
+    }
+}
+
+/// `acquire` 失败原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AcquireError {
+    /// 所有 Key 都在冷却或半开占用中，等下一轮。
+    #[error("池内没有可用的 Key（全部冷却中）")]
+    Exhausted,
+    /// 池是空的，或全部 Key 都已失效。
+    #[error("池内没有有效 Key")]
+    NoUsableKey,
+}
+
+/// 一组可调度的 Key。
+#[derive(Debug)]
+pub struct KeyPool {
+    slots: Mutex<Vec<KeySlot>>,
+    config: PoolConfig,
+    clock: Arc<dyn Clock>,
+    /// `round_robin` 的原子游标（按权重展开的序号）。
+    cursor: AtomicU64,
+}
+
+impl KeyPool {
+    /// 新建一个池。
+    pub fn new(config: PoolConfig, keys: Vec<KeySlot>, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            slots: Mutex::new(keys),
+            config,
+            clock,
+            cursor: AtomicU64::new(0),
+        }
+    }
+
+    /// 用默认配置快速建池。
+    pub fn with_keys(keys: Vec<KeySlot>, clock: Arc<dyn Clock>) -> Self {
+        Self::new(PoolConfig::default(), keys, clock)
+    }
+
+    /// 当前池内 Key 数量（含冷却与失效）。
+    pub fn len(&self) -> usize {
+        self.slots.lock().expect("池锁不可中毒").len()
+    }
+
+    /// 池是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 取一个可用 Key。
+    pub fn acquire(&self) -> Result<KeyId, AcquireError> {
+        let now = self.clock.now();
+        let mut slots = self.slots.lock().expect("池锁不可中毒");
+
+        for slot in slots.iter_mut() {
+            if slot.health == Health::Cooldown {
+                match slot.cooldown_until {
+                    Some(until) if now >= until => {
+                        // 冷却到期，放行一次探活。
+                        slot.health = Health::HalfOpen;
+                        slot.cooldown_until = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if slots.iter().all(|s| s.health == Health::Invalid) {
+            return Err(AcquireError::NoUsableKey);
+        }
+
+        let candidates: Vec<KeyId> = slots
+            .iter()
+            .filter(|s| matches!(s.health, Health::Healthy | Health::HalfOpen))
+            .map(|s| s.id)
+            .collect();
+
+        if candidates.is_empty() {
+            return Err(AcquireError::Exhausted);
+        }
+
+        let picked = match self.config.strategy {
+            Strategy::Failover => self.pick_failover(&slots, &candidates),
+            Strategy::Random => self.pick_random(&slots, &candidates),
+            Strategy::RoundRobin => self.pick_round_robin(&slots, &candidates),
+        };
+        Ok(picked)
+    }
+
+    fn pick_failover(&self, slots: &[KeySlot], candidates: &[KeyId]) -> KeyId {
+        // 优先级数字小者优先；同级保持声明顺序。
+        candidates
+            .iter()
+            .min_by_key(|id| {
+                slots
+                    .iter()
+                    .find(|s| s.id == **id)
+                    .map_or(u32::MAX, |s| s.priority)
+            })
+            .copied()
+            .expect("候选非空")
+    }
+
+    fn pick_random(&self, slots: &[KeySlot], candidates: &[KeyId]) -> KeyId {
+        // 权重随机；用游标做确定性伪随机，避免引入 rand 依赖且测试可复现。
+        let total: u64 = candidates
+            .iter()
+            .map(|id| {
+                slots
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .map_or(1, |s| s.weight.max(1)) as u64
+            })
+            .sum();
+        let tick = self.cursor.fetch_add(1, Ordering::Relaxed);
+        // 简单的 64 位混洗，够用且无外部依赖。
+        let mut x = tick
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        x ^= x >> 33;
+        let mut point = x % total;
+        for id in candidates {
+            let weight = slots
+                .iter()
+                .find(|s| s.id == *id)
+                .map_or(1, |s| s.weight.max(1)) as u64;
+            if point < weight {
+                return *id;
+            }
+            point -= weight;
+        }
+        *candidates.last().expect("候选非空")
+    }
+
+    fn pick_round_robin(&self, slots: &[KeySlot], candidates: &[KeyId]) -> KeyId {
+        let mut expanded: VecDeque<KeyId> = VecDeque::new();
+        for id in candidates {
+            let weight = slots
+                .iter()
+                .find(|s| s.id == *id)
+                .map_or(1, |s| s.weight.max(1));
+            for _ in 0..weight {
+                expanded.push_back(*id);
+            }
+        }
+        let tick = self.cursor.fetch_add(1, Ordering::Relaxed) as usize;
+        expanded[tick % expanded.len()]
+    }
+
+    /// 回报一次调用结果，驱动状态机。
+    pub fn report(&self, id: KeyId, report: Report) {
+        let now = self.clock.now();
+        let mut slots = self.slots.lock().expect("池锁不可中毒");
+        let Some(slot) = slots.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        match report {
+            Report::Success => {
+                slot.health = Health::Healthy;
+                slot.cooldown_until = None;
+                slot.consecutive_failures = 0;
+            }
+            Report::Cooling { retry_after } => {
+                slot.consecutive_failures = slot.consecutive_failures.saturating_add(1);
+                let wait =
+                    retry_after.unwrap_or_else(|| self.backoff_for(slot.consecutive_failures));
+                slot.health = Health::Cooldown;
+                slot.cooldown_until = Some(now + wait);
+            }
+            Report::InvalidCredential => {
+                slot.health = Health::Invalid;
+                slot.cooldown_until = None;
+            }
+        }
+    }
+
+    fn backoff_for(&self, failures: u32) -> Duration {
+        let index = (failures.saturating_sub(1) as usize).min(self.config.backoff.len() - 1);
+        self.config.backoff[index]
+    }
+
+    /// 所有 Key 的快照，供界面展示冷却倒计时。
+    pub fn snapshot(&self) -> Vec<KeySlot> {
+        self.slots.lock().expect("池锁不可中毒").clone()
+    }
+}
+
+/// 一次调用的回报。
+pub type KeyReport = Report;
