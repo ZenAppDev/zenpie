@@ -75,5 +75,19 @@ jobs:
           toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets
-      - run: cargo test --workspace
+      - name: Lint workspace
+        run: cargo clippy --workspace --all-targets
+      - name: Unit and contract tests
+        run: cargo test --workspace --exclude zenpie-e2e
+      - name: E2E scenarios (zenpie-e2e)
+        env:
+          ZENPIE_E2E_ARTIFACT_DIR: ${{ runner.temp }}/zenpie-e2e-artifacts
+        run: cargo test -p zenpie-e2e
+      - name: Upload E2E diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-diagnostics-${{ matrix.os }}
+          path: ${{ runner.temp }}/zenpie-e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7

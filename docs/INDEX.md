@@ -31,6 +31,7 @@
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
 - [architecture/04-cicd-ota.md](architecture/04-cicd-ota.md)
 - [architecture/05-plugin-discovery-update.md](architecture/05-plugin-discovery-update.md)
+- [architecture/06-e2e-testing.md](architecture/06-e2e-testing.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
 
 <!-- docstrata:end -->
