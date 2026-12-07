@@ -9454,6 +9454,12 @@ dependencies = [
 [[package]]
 name = "zenpie-edit"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "toml_edit 0.25.21+spec-1.1.0",
+]
 
 [[package]]
 name = "zenpie-host"
