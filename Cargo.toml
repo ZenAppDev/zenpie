@@ -63,6 +63,7 @@ hkdf = "0.12"
 sha2 = "0.10"
 hmac = "0.12"
 subtle = "2"
+getrandom = "0.3"
 
 # 归档（§7：严禁 zstd-sys / libz-sys / bzip2-sys）
 tar = { version = "0.4", default-features = false }

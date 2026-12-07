@@ -1,9 +1,15 @@
 //! 三平台系统原语：原子写、标准目录、IPC、钥匙串与进程回收。
 //!
-//! 已落地：[`atomic_write`]（01-architecture.md §2.2「原子写与动态加载」一行）。
-//! 其余原语按 docs/architecture/01-architecture.md §10 的里程碑推进。
+//! 已落地：
+//!
+//! - [`atomic_write`]：原子写（§2.2「原子写与动态加载」）；
+//! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离；
+//! - [`ipc`]：本机 IPC 与单实例（Unix 域套接字 / Windows 命名管道）。
 
 #![forbid(unsafe_code)]
+
+pub mod dirs;
+pub mod ipc;
 
 use std::fs::{self, File};
 use std::io::{self, Write};

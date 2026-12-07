@@ -13,6 +13,8 @@
 #![forbid(unsafe_code)]
 
 mod clock;
+pub mod config;
+pub mod crypto;
 pub mod net;
 mod pool;
 mod strategy;
