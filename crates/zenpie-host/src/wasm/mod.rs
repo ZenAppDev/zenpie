@@ -15,6 +15,7 @@
 mod body;
 mod imports;
 mod instance;
+mod net;
 mod services;
 mod validate;
 
@@ -31,6 +32,7 @@ use zenpie_abi::core;
 
 pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY};
 pub use instance::{CallError, CallOptions};
+pub use net::ReqwestTransport;
 pub use services::{
     DirStorage, EventSink, FsLocalProbe, HostKeyPools, HostServices, HttpPolicy, HttpTransport,
     InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord, LogSink,

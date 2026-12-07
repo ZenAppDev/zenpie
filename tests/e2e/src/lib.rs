@@ -19,6 +19,7 @@ pub mod artifact;
 pub mod fakes;
 pub mod fixture;
 pub mod guest;
+pub mod netfakes;
 pub mod world;
 
 pub use artifact::{ArtifactPolicy, DiagnosticSnapshot};

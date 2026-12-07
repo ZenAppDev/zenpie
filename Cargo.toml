@@ -53,6 +53,8 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 # TLS 与密码学（§7：严禁 ring / aws-lc-rs / openssl-sys）
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
 rustls-graviola = "0.4"
+# 仅测试：本地 TLS 服务端（关闭默认的 aws_lc_rs）
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }
 rustls-native-certs = "0.8"
 webpki-roots = "1"
 aes-gcm = "0.10"

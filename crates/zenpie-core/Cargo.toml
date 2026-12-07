@@ -10,8 +10,13 @@ publish.workspace = true
 
 
 [dependencies]
+reqwest.workspace = true
+rustls.workspace = true
+rustls-graviola.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

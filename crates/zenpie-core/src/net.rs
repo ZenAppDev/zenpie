@@ -1,0 +1,165 @@
+//! 纯 Rust 出站 HTTP 客户端（01-architecture.md D7 / §7，ADR-0001）。
+//!
+//! `reqwest`（关闭默认特性，`rustls-no-provider`）+ `rustls`（关闭默认特性）+ **`rustls-graviola`**
+//! 纯 Rust `CryptoProvider`：整棵树没有 `ring` / `aws-lc-sys` / `openssl-sys`，`CC=/bin/false` 可构建。
+//!
+//! 关键点（零 C 依赖实测报告 §2）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use thiserror::Error;
+
+/// 构建客户端失败。
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum NetError {
+    /// 根证书 PEM 无法解析或不被接受。
+    #[error("根证书不合法：{0}")]
+    RootCert(String),
+    /// TLS 配置失败。
+    #[error("TLS 配置失败：{0}")]
+    Tls(String),
+    /// 代理地址不合法。
+    #[error("代理地址 `{url}` 不合法：{reason}")]
+    Proxy {
+        /// 代理地址。
+        url: String,
+        /// 原因。
+        reason: String,
+    },
+    /// 客户端构建失败。
+    #[error("HTTP 客户端构建失败：{0}")]
+    Build(String),
+}
+
+/// 出站客户端配置。
+#[derive(Debug, Clone)]
+pub struct NetConfig {
+    /// 显式代理：`http://`、`https://`、`socks5://`、`socks5h://`；`None` 时遵循系统环境变量。
+    pub proxy: Option<String>,
+    /// 完全禁用代理（包括环境变量）。
+    pub no_proxy: bool,
+    /// 额外信任的根证书（PEM，可含多张），用于企业自签 CA。
+    pub extra_roots_pem: Vec<Vec<u8>>,
+    /// 是否加载系统根证书。
+    pub native_roots: bool,
+    /// 是否加载内置 Mozilla 根证书（`webpki-roots`）。
+    pub webpki_roots: bool,
+    /// 连接超时。
+    pub connect_timeout: Duration,
+    /// User-Agent。
+    pub user_agent: String,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self {
+            proxy: None,
+            no_proxy: false,
+            extra_roots_pem: Vec::new(),
+            native_roots: true,
+            webpki_roots: true,
+            connect_timeout: Duration::from_secs(10),
+            user_agent: concat!("zenpie/", env!("CARGO_PKG_VERSION")).to_string(),
+        }
+    }
+}
+
+/// 纯 Rust `CryptoProvider`（graviola）。
+pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls_graviola::default_provider())
+}
+
+/// 按配置组装根证书库。
+pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError> {
+    let mut store = rustls::RootCertStore::empty();
+    if config.webpki_roots {
+        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    if config.native_roots {
+        // 系统证书库读失败不致命：容器里常常没有，webpki-roots 兜底。
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = store.add(cert);
+        }
+    }
+    for pem in &config.extra_roots_pem {
+        let mut added = 0;
+        for cert in CertificateDer::pem_slice_iter(pem) {
+            let cert = cert.map_err(|e| NetError::RootCert(e.to_string()))?;
+            store
+                .add(cert)
+                .map_err(|e| NetError::RootCert(e.to_string()))?;
+            added += 1;
+        }
+        if added == 0 {
+            return Err(NetError::RootCert("PEM 中没有证书".into()));
+        }
+    }
+    Ok(store)
+}
+
+/// 用 graviola provider 构建 `rustls` 客户端配置。
+pub fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> {
+    let roots = root_store(config)?;
+    let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| NetError::Tls(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(tls)
+}
+
+/// 构建出站 `reqwest` 客户端。
+pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
+    let mut builder = reqwest::Client::builder()
+        .use_preconfigured_tls(tls_config(config)?)
+        .connect_timeout(config.connect_timeout)
+        .user_agent(config.user_agent.clone());
+    if config.no_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(url) = &config.proxy {
+        let proxy = reqwest::Proxy::all(url).map_err(|e| NetError::Proxy {
+            url: url.clone(),
+            reason: e.to_string(),
+        })?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| NetError::Build(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_with_graviola_and_rejects_bad_inputs() {
+        let cfg = NetConfig {
+            native_roots: false,
+            ..NetConfig::default()
+        };
+        http_client(&cfg).expect("默认配置可构建");
+        let socks = NetConfig {
+            proxy: Some("socks5h://127.0.0.1:1080".into()),
+            ..cfg.clone()
+        };
+        http_client(&socks).expect("socks5h 代理可构建");
+        let bad_proxy = NetConfig {
+            proxy: Some("::not a url::".into()),
+            ..cfg.clone()
+        };
+        assert!(matches!(
+            http_client(&bad_proxy),
+            Err(NetError::Proxy { .. })
+        ));
+        let bad_pem = NetConfig {
+            extra_roots_pem: vec![b"not pem".to_vec()],
+            ..cfg
+        };
+        assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
+    }
+}

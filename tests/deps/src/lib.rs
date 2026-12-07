@@ -63,10 +63,87 @@ fn name_of(pkg_name: &str) -> &str {
     pkg_name
 }
 
+/// 一条依赖边是否真的被激活。
+///
+/// `cargo metadata` 的 resolve 图会把**弱依赖特性**（`feat = ["dep?/feat"]`）指向的可选依赖也列成边，
+/// 即使该可选依赖根本没有启用。实测例子：`rustls-webpki` 的 `alloc = ["ring?/alloc"]` 会让 `ring`
+/// 出现在图里，但 `cargo tree --target all` 里没有它，也不会被编译。
+///
+/// 判定：只要父包对该依赖有一条非可选声明就算激活；全是可选声明时，必须有已启用的特性
+/// 显式开启它（同名特性、`dep:x`、`x` 或 `x/feat`），`x?/feat` 不算。
+fn edge_is_active(
+    parent: &Package,
+    enabled: &[cargo_metadata::FeatureName],
+    child: &Package,
+) -> bool {
+    let decls: Vec<&cargo_metadata::Dependency> = parent
+        .dependencies
+        .iter()
+        .filter(|d| d.name == child.name.as_str())
+        .collect();
+    if decls.is_empty() || decls.iter().any(|d| !d.optional) {
+        return true;
+    }
+    decls.iter().any(|d| {
+        let key = d.rename.as_deref().unwrap_or(&d.name);
+        let dep_prefix = format!("{key}/");
+        enabled.iter().any(|f| {
+            f.as_str() == key
+                || parent.features.get(f.as_str()).is_some_and(|entries| {
+                    entries.iter().any(|e| {
+                        e == key || *e == format!("dep:{key}") || e.starts_with(&dep_prefix)
+                    })
+                })
+        })
+    })
+}
+
+/// 从工作区成员出发、只沿真正被激活的边可达的包（及其激活的子边）。
+///
+/// 没有 resolve 信息时保守地把全部包当作激活。
+pub fn active_graph(metadata: &Metadata) -> BTreeMap<&PackageId, Vec<&PackageId>> {
+    let by_id: BTreeMap<&PackageId, &Package> =
+        metadata.packages.iter().map(|p| (&p.id, p)).collect();
+    let Some(resolve) = metadata.resolve.as_ref() else {
+        return metadata
+            .packages
+            .iter()
+            .map(|p| (&p.id, Vec::new()))
+            .collect();
+    };
+    let nodes: BTreeMap<&PackageId, &cargo_metadata::Node> =
+        resolve.nodes.iter().map(|n| (&n.id, n)).collect();
+    let mut graph: BTreeMap<&PackageId, Vec<&PackageId>> = BTreeMap::new();
+    let mut stack: Vec<&PackageId> = metadata.workspace_members.iter().collect();
+    while let Some(id) = stack.pop() {
+        if graph.contains_key(id) {
+            continue;
+        }
+        let mut children = Vec::new();
+        if let (Some(node), Some(parent)) = (nodes.get(id), by_id.get(id)) {
+            for dep in &node.deps {
+                let Some(child) = by_id.get(&dep.pkg) else {
+                    continue;
+                };
+                if edge_is_active(parent, &node.features, child) {
+                    children.push(&dep.pkg);
+                    stack.push(&dep.pkg);
+                }
+            }
+        }
+        graph.insert(id, children);
+    }
+    graph
+}
+
 /// 规则 1：依赖树中不得出现会编译 C/C++ 源码的 crate。
 pub fn check_banned_crates(metadata: &Metadata) -> Vec<Violation> {
+    let active = active_graph(metadata);
     let mut out = Vec::new();
     for pkg in &metadata.packages {
+        if !active.contains_key(&pkg.id) {
+            continue;
+        }
         if BANNED_FFI_CRATES.contains(&name_of(&pkg.name)) {
             out.push(Violation {
                 rule: "banned-crate",
@@ -85,24 +162,24 @@ pub fn check_banned_crates(metadata: &Metadata) -> Vec<Violation> {
 /// 白名单为空时，只要树里出现构建工具就会失败；
 /// 这是故意的——接入新依赖时强制写下审计结论，而不是静默放行。
 pub fn check_cc_consumers(metadata: &Metadata) -> Vec<Violation> {
-    let Some(resolve) = metadata.resolve.as_ref() else {
+    if metadata.resolve.is_none() {
         return Vec::new();
-    };
+    }
     let by_id: BTreeMap<&PackageId, &Package> =
         metadata.packages.iter().map(|p| (&p.id, p)).collect();
 
-    // 反向闭包：从构建工具出发，找出所有直接或间接拉到它的包。
+    // 只看真正被激活的边：哪些包直接拉到了构建工具。
     let mut consumers: BTreeSet<String> = BTreeSet::new();
-    for node in &resolve.nodes {
-        let Some(pkg) = by_id.get(&node.id) else {
+    for (id, children) in active_graph(metadata) {
+        let Some(pkg) = by_id.get(id) else {
             continue;
         };
         if BUILD_TOOL_CRATES.contains(&pkg.name.as_str()) {
             continue;
         }
-        let pulls_build_tool = node.deps.iter().any(|dep| {
+        let pulls_build_tool = children.iter().any(|child| {
             by_id
-                .get(&dep.pkg)
+                .get(child)
                 .is_some_and(|dep_pkg| BUILD_TOOL_CRATES.contains(&dep_pkg.name.as_str()))
         });
         if pulls_build_tool {
@@ -368,6 +445,61 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].rule, "unaudited-cc-consumer");
         assert!(violations[0].detail.contains("unvetted-sys"));
+    }
+
+    /// 弱依赖特性（`dep?/feat`）不会激活可选依赖；显式开启（`dep:x` 或同名特性）才算。
+    #[test]
+    fn weak_optional_dependency_is_not_active() {
+        let parent = |features: &str| {
+            format!(
+                r#"{{"name":"webpki","version":"1.0.0","id":"webpki","license":null,
+                "license_file":null,"description":null,"source":null,
+                "dependencies":[{{"name":"ring","source":null,"req":"^0.17","kind":null,
+                  "rename":null,"optional":true,"uses_default_features":false,"features":[],
+                  "target":null,"registry":null,"path":null}}],
+                "targets":[],"features":{features},
+                "manifest_path":"/tmp/webpki/Cargo.toml","metadata":null,
+                "publish":null,"authors":[],"categories":[],"keywords":[],
+                "readme":null,"repository":null,"homepage":null,
+                "documentation":null,"edition":"2024","links":null,
+                "default_run":null,"rust_version":null}}"#
+            )
+        };
+        let build = |features: &str, enabled: &str| {
+            metadata_from_json(&format!(
+                r#"{{
+                  "packages": [{},{},{}],
+                  "workspace_members": ["zenpied"],
+                  "workspace_default_members": ["zenpied"],
+                  "resolve": {{ "root": null, "nodes": [
+                    {{"id":"zenpied","dependencies":[],"features":[],
+                      "deps":[{{"name":"webpki","pkg":"webpki","dep_kinds":[{{"kind":null,"target":null}}]}}]}},
+                    {{"id":"webpki","dependencies":[],"features":[{enabled}],
+                      "deps":[{{"name":"ring","pkg":"ring","dep_kinds":[{{"kind":null,"target":null}}]}}]}},
+                    {{"id":"ring","dependencies":[],"deps":[],"features":[]}}
+                  ]}},
+                  "target_directory": "/tmp/target",
+                  "version": 1,
+                  "workspace_root": "/tmp"
+                }}"#,
+                package("zenpied", "zenpied"),
+                parent(features),
+                package("ring", "ring")
+            ))
+        };
+        let weak = build(r#"{"alloc":["ring?/alloc"]}"#, r#""alloc""#);
+        assert!(check_banned_crates(&weak).is_empty(), "弱依赖不应视为激活");
+        let strong = build(
+            r#"{"alloc":["ring?/alloc"],"ring":["dep:ring"]}"#,
+            r#""alloc","ring""#,
+        );
+        assert_eq!(check_banned_crates(&strong).len(), 1, "显式开启必须拦截");
+        let via_sub = build(r#"{"fast":["ring/alloc"]}"#, r#""fast""#);
+        assert_eq!(
+            check_banned_crates(&via_sub).len(),
+            1,
+            "`ring/alloc` 会激活 ring"
+        );
     }
 
     /// 审计白名单是唯一的放行口，接入图形/插件运行时前必须保持为空。
