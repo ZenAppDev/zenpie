@@ -1,10 +1,18 @@
-//! `plugin.toml` 清单的类型与校验（03-plugin-abi.md §6.3）。
+//! 核心加载器与能力槽位总线（03-plugin-abi.md §2、§6.3、§7）。
 //!
-//! 这是 Stage 0/1 的全部输入：宿主只读这份清单，**绝不执行插件代码**。
-//! 因此这里的校验必须足够严——它是权限模型的第一道也是唯一一道静态关口。
+//! 已落地：
+//!
+//! - **Stage 0/1**：`plugin.toml` 解析与静态校验、目录扫描、确定性联合 SHA-256
+//!   （[`scan_root`]、[`digest_dir`]）；
+//! - **Stage 2**：同 id 冲突、宿主版本、独占槽位冲突与信任账本比对（[`gate()`]）；
+//! - **能力槽位总线**：`use_slots` 授权、防环与跳数上限、超时预算透传、独占槽位原子切流与排空、
+//!   single-flight 懒加载、多例实体 id 冲突守门（[`bus`]）。
+//!
+//! Stage 0–2 全程**不执行任何插件代码**；Stage 3–7 依赖 Wasm 运行时选型，尚未开始。
 
 #![forbid(unsafe_code)]
 
+pub mod bus;
 mod error;
 mod gate;
 mod manifest;
