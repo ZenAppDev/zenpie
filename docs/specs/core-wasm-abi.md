@@ -1,6 +1,6 @@
 # Core Wasm ABI 规范（`zenpie:plugin@0.1.0` on `wasmi`）
 
-> 状态：草案 v0.1（2026-12-07），变更档位 **L2（公共 ABI）**。
+> 状态：草案 v0.2（2026-12-07，已由 spike 验证），变更档位 **L2（公共 ABI）**。
 > 上位约束：[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[03-plugin-abi.md §3 / §7](../architecture/03-plugin-abi.md)。
 > 实测依据：[wasmi spike 实测报告](../knowledge/wasmi-spike-results.md)（`spikes/wasmi/`）。
 
@@ -63,7 +63,7 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 | --- | --- | --- |
 | 宿主导入（WIT `import` 接口） | 模块 `zenpie:plugin/<interface>@<version>`，字段为 WIT 函数名（kebab-case） | `("zenpie:plugin/host@0.1.0", "http-send")` |
 | 插件导出（WIT `export` 接口） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/websearch@0.1.0#search` |
-| ABI 运行时导入（不在 WIT 内） | 模块 `zenpie:abi@0.1`，见 §5.2 | `("zenpie:abi@0.1", "take")` |
+| ABI 运行时导入（不在 WIT 内） | 模块 `zenpie:abi@0.1`：`take`（§5.2）、`return`（§5.6） | `("zenpie:abi@0.1", "take")` |
 
 **只允许上述三类导入模块**。出现 `env`、`wasi_snapshot_preview1`、`__wbindgen_placeholder__` 等任何其他模块，Stage 4 以 `abi_import_unknown` 拒绝，并在诊断中提示「插件依赖了 WASI / wasm-bindgen，请改用 `zenpie-plugin` 提供的宿主能力」。
 
@@ -116,7 +116,7 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 3. `n > 0` 时，插件分配 `n` 字节并调用 `("zenpie:abi@0.1", "take")(ptr: i32, len: i32)` 取回；`len` 必须等于 `n`，取回后收件箱清空。
 4. 插件在取回前又发起下一次导入调用时，宿主丢弃未取回的内容；导出调用结束时收件箱一并清空。
 
-**为什么用收件箱而不让宿主直接写插件内存**：宿主要写插件内存，就得先调用插件的 `zenpie_alloc`。而此时插件正挂起在导入调用里，`ResumableCall` 尚未完成——这等于重入一个挂起中的实例，插件分配器状态与 `wasmi` 的挂起语义都需要额外论证。收件箱只多一次 `take` 调用（实测开销见报告），换来「插件挂起期间宿主绝不调用插件」这条简单不变量。
+**为什么用收件箱而不让宿主直接写插件内存**：宿主要写插件内存，就得先调用插件的 `zenpie_alloc`，而此时插件正挂起在导入调用里。实测 `wasmi` 允许这种重入（[实测报告 M10](../knowledge/wasmi-spike-results.md)），但两种方案都要多一次边界穿越与一次拷贝，开销相同。收件箱换来「插件挂起期间宿主不执行任何插件代码」这条不变量：fuel 计量与陷阱归属都只对应一次导出调用，也不要求非 Rust 语言的插件运行时保证分配器在挂起点可重入。
 
 ### 5.3 宿主导入：数据面原始字节约定
 
@@ -151,10 +151,25 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 
 ### 5.5 Fuel、陷阱与实例作废
 
-- 宿主在每次导出调用前设置 fuel 预算，并利用 `wasmi` 可恢复的 `OutOfFuel` 做时间片切换（分片后让出 tokio 线程、核对墙钟超时再续）；具体预算与墙钟的换算见 [实测报告](../knowledge/wasmi-spike-results.md)。
+- **fuel 只当分片计数器，超时一律看墙钟**：宿主每次进入或恢复插件执行前设置 **1 M fuel** 的分片；分片用尽时 `wasmi` 产生可恢复的 `OutOfFuel`，宿主核对墙钟超时，未超时则让出 tokio 线程后续上下一片。实测 fuel 与墙钟的换算随负载变化约 2 倍（6–11 M fuel/ms），用总 fuel 表达超时并不可靠；而 1 M 分片下同线程其他任务的调度延迟与空载基线无差别，分片开销可以忽略（[实测报告 M7 / M8](../knowledge/wasmi-spike-results.md)）。
+- 超时在分片边界与挂起点判定，超出量不超过一个分片（约 0.1–0.2 ms）。
 - 插件陷阱（`unreachable`、越界访问、栈溢出、超时中止）一律转为 `plugin-error`：超时类为 `timeout`，其余为 `internal`。**发生陷阱的实例立即作废，不再复用**，下次调用从 `Arc<wasmi::Module>` 重新实例化。
 - Rust 插件在 `wasm32-unknown-unknown` 上 `panic = abort`，panic 即陷阱。SDK 安装 panic hook，在陷阱前经 `log` 导入把 panic 信息交给宿主，保证诊断不丢。
 - **ABI 违规**（越界指针、非 UTF-8、非法 JSON、`take` 长度不符、未知导入模块）一律按陷阱处理，不尝试容错。
+
+### 5.6 提前返回与流式改写
+
+WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-response`，而流式改写需要在**返回响应头之后继续写响应体**。如果插件只能在导出函数结束时返回，响应头就要等整条流处理完才能发出，流式输出退化成整体返回。
+
+为此提供 ABI 运行时导入 **`("zenpie:abi@0.1", "return")(ptr: i32, len: i32)`**，语义与 Component Model 的 `task.return` 一致：
+
+1. 插件在导出执行中途调用 `return`，把该函数完整的 WIT 返回值 JSON（与 §5.1 的返回载荷格式相同）交给宿主。宿主复制后即可把结果交给调用方（例如立刻向客户端发出响应头），插件继续执行。
+2. 调用过 `return` 的导出，函数本身必须返回 `0`；同一次导出调用内第二次调用 `return`，或调用过 `return` 后又返回非 `0`，都属于 ABI 违规。
+3. `return` 之后实例仍被本次调用占用，直到导出函数真正返回；典型用法是继续 `body-read-chunk` → 转换 → `body-write-chunk`，最后 `body-finish`。管道写满时 `body-write-chunk` 挂起插件，形成背压。
+4. **超时语义**：调用 `return` 之前适用 `call_timeout_ms`。之后进入流式阶段，改为「无进展超时」：连续一段时间既没有读到上游分片、也没有写出分片才判定超时（默认值随第 5 项一并确定）。流式阶段整体时长不设上限，由上游或客户端断开来结束。
+5. 插件在 `return` 之后发生陷阱时，宿主以该次调用的 `body-finish(err)` 语义结束管道（下游收到带错误的流结尾），实例照常作废。
+
+实测：2000 个 SSE 事件的改写中，响应头 70 µs 即交还宿主，每个事件附加约 15 µs（[实测报告 M6](../knowledge/wasmi-spike-results.md)）。
 
 ## 6. 内存所有权总表
 
@@ -165,6 +180,7 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 | 导入参数 | 插件 | 插件，在导入返回后 |
 | 导入返回值（收件箱） | 宿主（宿主内存） | `take` 复制进插件缓冲区后由宿主清空 |
 | `body-read-chunk` 缓冲区 | 插件 | 插件 |
+| `return` 载荷（§5.6） | 插件 | 插件，在 `return` 返回后（宿主已复制） |
 
 宿主不得跨挂起点持有插件内存的切片：恢复执行后线性内存可能已增长，必须重新借用。
 
@@ -175,8 +191,9 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 1. `zenpie:abi` 段存在且唯一、JSON 合法、`abi` 兼容、`worlds` 覆盖 `plugin.toml` 的全部槽位（§2）。
 2. 导入模块只属于 §3 的三类；每个导入都在所声明 world 的导入集合内，Core 签名与 §5 完全一致。`zenpie:plugin/host-local-probe` 只对 `local-base` 系列 world 开放，网关插件导入它直接拒绝。
 3. 导出包含 `memory`、`zenpie_alloc`、`zenpie_free`，以及所声明 world 的全部导出函数，签名一致。
-4. 无 `start` 段，无 memory / table / global 导入，内存初始页数不超过宿主上限。
+4. 无 `start` 段，无 memory / table / global 导入，内存初始页数不超过宿主上限。`wasmi` 不暴露 `start` 段信息，用 `wasmparser`（`wasmi` 已依赖）预扫一遍。
 5. **能力授权在调用时判定**：world 内的导入全部链接；未在 `[capabilities]` 授权的调用返回 `capability-denied`（JSON 约定放进 `err` 信封，数据面返回 `ERR`）。这细化了 [03-plugin-abi.md §7 Stage 4](../architecture/03-plugin-abi.md) 中「仅绑定已授权导入」的表述：链接期拒绝会让权限调整变成「插件无法加载」，调用期拒绝则与 `zenpie-plugin-test` 越权用例（§8.2 第 2 条）的预期一致。
+6. 引擎固定用 `CompilationMode::LazyTranslation`：加载时完整校验字节码，函数首次调用时才翻译；不用连校验都推迟的 `Lazy` 模式（[实测报告 M1](../knowledge/wasmi-spike-results.md)）。
 
 ## 8. WIT ↔ ABI 一致性守门
 
@@ -191,9 +208,9 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 
 | 待决项 | 关联 | 说明 |
 | --- | --- | --- |
-| 实例池与插件状态模型 | §5.4 | 多实例无状态，还是单实例排队 |
+| 实例池与插件状态模型 | §5.4 | 多实例无状态，还是单实例排队；实例化成本与单实例内存见实测报告 M2 / M11 |
 | 时钟 / 随机数宿主导入 | §1 | `wasm32-unknown-unknown` 无时钟与随机源，`getrandom` 默认无法编译 |
-| 性能指标口径与 fuel 预算 | §5.5 | 数据见 [实测报告](../knowledge/wasmi-spike-results.md) |
+| 性能指标口径、流式无进展超时默认值 | §5.5、§5.6 | 数据与建议口径见 [实测报告](../knowledge/wasmi-spike-results.md) |
 
 ## 10. 否决的方案
 
