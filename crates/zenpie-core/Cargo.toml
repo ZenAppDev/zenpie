@@ -1,0 +1,13 @@
+[package]
+name = "zenpie-core"
+description = "网关双平面、KeyPool 与加密存储"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+
+[lints]
+workspace = true

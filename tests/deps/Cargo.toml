@@ -1,0 +1,16 @@
+[package]
+name = "zenpie-deps-guard"
+version = "0.0.0"
+publish = false
+license.workspace = true
+edition.workspace = true
+
+# 架构守门测试（对应 docs/architecture/01-architecture.md §7、§8）
+# 只在本包内允许依赖 cargo_metadata；主工作区其余 crate 不引入该依赖。
+
+[lints]
+workspace = true
+
+[dependencies]
+cargo_metadata = "0.23"
+serde_json = "1"

@@ -1,0 +1,13 @@
+[package]
+name = "zenpie-plugin-test"
+description = "FakeHost、越权/基数冲突检测与 dump_decl 一致性套件"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+
+[lints]
+workspace = true

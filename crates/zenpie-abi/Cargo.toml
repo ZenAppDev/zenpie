@@ -1,0 +1,13 @@
+[package]
+name = "zenpie-abi"
+description = "WIT 绑定与 abi_stable 纯 Rust 稳定 ABI 契约"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+
+[lints]
+workspace = true

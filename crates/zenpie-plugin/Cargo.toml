@@ -1,0 +1,13 @@
+[package]
+name = "zenpie-plugin"
+description = "插件作者统一 SDK（一套源码双端编译）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+
+[lints]
+workspace = true
