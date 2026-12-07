@@ -87,8 +87,11 @@ fs4 = { version = "1", features = ["sync"] }
 dunce = "1"
 arc-swap = "1"
 bytes = "1"
-base64 = "0.22"
+base64 = "0.23"
 url = "2"
+
+# 桌面 UI（ADR-0001：仅桌面树允许 gpui 的 C 来源白名单）
+gpui-kit = "=0.13.0"
 
 # 通用
 anyhow = "1"

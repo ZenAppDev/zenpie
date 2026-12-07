@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "zenpie-desktop"
 path = "src/main.rs"
@@ -17,10 +20,14 @@ path = "src/main.rs"
 # 这条红线由 tests/deps 的 layering 规则强制。
 
 [dependencies]
-# D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑）。
-# 目前入口还是占位，尚未真正调用，故先关掉未使用依赖告警。
+# D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑），M2 接线。
 zenpie-agent = { workspace = true }
+zenpie-decl = { workspace = true }
+# gpui + gpui-component + 默认图标资源；版本锁定理由见 docs/guides/dev-environment.md
+gpui-kit = { workspace = true }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true
-

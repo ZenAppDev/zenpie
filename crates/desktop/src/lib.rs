@@ -1,0 +1,15 @@
+//! ZenPie Desktop：gpui-kit 外壳（01-architecture.md §4，02-layout.md）。
+//!
+//! - [`tokens`]：视觉 Token（纯数据）；
+//! - [`shell`]：App Shell 导航与模板映射（纯 Rust，可无头测试）；
+//! - [`pages`]：4 套标准模板的视图模型与 M0 原型数据；
+//! - [`ui`]：gpui-kit 渲染层。
+//!
+//! M0 交付主骨架与 4 套模板的原型；接入管理 API、`zenpie-agent` 落盘与插件声明渲染在 M2。
+
+#![forbid(unsafe_code)]
+
+pub mod pages;
+pub mod shell;
+pub mod tokens;
+pub mod ui;
