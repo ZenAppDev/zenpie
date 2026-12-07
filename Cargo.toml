@@ -126,3 +126,8 @@ unwrap_used = "warn"
 lto = "thin"
 codegen-units = 16
 panic = "abort"
+
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+strip = "debuginfo"

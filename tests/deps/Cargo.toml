@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-deps-guard"
-version = "0.0.0"
+version.workspace = true
 publish = false
 license.workspace = true
 edition.workspace = true

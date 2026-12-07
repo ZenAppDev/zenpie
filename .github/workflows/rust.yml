@@ -170,3 +170,132 @@ jobs:
           path: shots
           if-no-files-found: ignore
           retention-days: 14
+
+  check-release:
+    name: Release scripts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/e2e/release_pipeline.py
+
+  release-plan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+    needs: check-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/release_plan.py --before "$BEFORE" --head "$GITHUB_SHA"
+
+  release-build:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, target: aarch64-apple-darwin}
+          - {os: windows-latest, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
+          - {os: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
+          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-auditable
+      - run: python scripts/release/cargo_release_build.py --target "$TARGET" -p desktop -p zenpied
+      - run: |
+          for family in zenpie-desktop zenpied; do
+            python scripts/release/package.py --family "$family" --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
+          done
+      - if: runner.os == 'macOS'
+        run: bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/dist" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  release-publish:
+    needs: [release-plan, release-build, fmt, deps, gateway-zero-c, publishable, test, desktop-smoke, check-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+      PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$TAG" = "v$VERSION"
+          python3 -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+          python3 scripts/release/verify_assets.py dist "$VERSION"
+          python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
+          gh release create "$TAG" dist/* --target "$SHA" --prerelease --title "ZenPie $TAG" --notes-file release-notes.md
+          python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
+
+  release-cleanup:
+    if: always() && needs.release-plan.outputs.cleanup_ref != ''
+    needs: [release-plan, release-build, release-publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
+        run: |
+          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]
+          git push origin --delete "$TEMP_REF"

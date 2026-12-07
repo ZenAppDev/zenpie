@@ -57,11 +57,11 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | 里程碑 | `runnable` 数量 | `blocked` 数量 | 小计 | 当前覆盖焦点 |
 | --- | --- | --- | --- | --- |
 | **M0 加载器与布局原型** | **17** | **1** | 18 | 已覆盖 Stage 0–7（`wasmi`）、纯 Rust 出站客户端、性能基准与 `gpui-kit` 主骨架；仅 `rust-dylib` 后端（E2E-LOADER-008）待解锁 |
-| **M1 网关与首批网关插件** | **6** | **1** | 7 | 已覆盖 `zenpied` 双平面、`KeyPool` 网关接线、首批网关插件与 `registry.json` 自发现 / 更新 / 回滚；待解锁发版打包 |
+| **M1 网关与首批网关插件** | **7** | **0** | 7 | 覆盖双平面、KeyPool、网关插件、索引更新与回滚，以及三平台发版打包自测 |
 | **M2 桌面端与首批 6 家 Agent** | **0** | **4** | 4 | 待解锁三维矩阵 UI、`zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与三平台实机 OTA |
 | **M3 多实例与社区生态** | **0** | **4** | 4 | 待解锁远端无头多实例、多社区订阅源、`zenpie-plugin-test` 全套双后端与 `1.0` 契约 |
 | **M4 生态深化** | **0** | **2** | 2 | `01` 文档完成标准列当前为 `—`，按核心交付预留中间件/观察者链与跨设备同步验收 |
-| **合计** | **23** | **12** | **35** | — |
+| **合计** | **24** | **11** | **35** | — |
 
 ### 2.2 M0 加载器与布局原型
 
@@ -98,7 +98,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-GATEWAY-004` | 独占 `websearch-hub` 联网搜索与按 Agent 可见性过滤 | Layer B (`daemon`) | 装入 `websearch-hub` 对接本地 Fake Search API 完成多源搜索与 Key 池轮换；未勾选开放搜索的 Agent API Key 完全不可见搜索工具 | `zenpied` Agent 作用域过滤与 `websearch-hub` 插件 | `runnable`（`daemon_plugins.rs`） |
 | `E2E-GATEWAY-005` | 独占 `mcp-hub` 静态与动态渐进 MCP 全通 | Layer B (`daemon`) | `static` 模式直出完整工具 Schema；`dynamic` 模式仅暴露检索入口，检索命中后展开目标工具 Schema、懒启动本地 Fake stdio/HTTP MCP 服务并在闲置后回收 | `zenpied /mcp` 桥接与 `mcp-hub` 插件 | `runnable`（`daemon_plugins.rs`） |
 | `E2E-DISCOVERY-001` | `registry.json` 索引自发现、权限 Diff 更新与原子回滚 | Layer B (`daemon`) | 对接本地 Fake Registry Server：验证 `ETag` `304` 缓存、`NewInRegistry` 新插件差集发现（零自动安装）、跨源防劫持、Stage 0 `UpdateDiff` 权限扩张拦截、保留 `data/` 热更新及失败回退 `.rollback/` | `zenpie-host::discovery` / `updater` 与 `zenpied plugins` CLI/API | `runnable`（`daemon_discovery.rs`） |
-| `E2E-OTA-001` | `[release]` 发版流水线自测与三平台归档打包冒烟 | Layer E (`ota-release`) | `release-plan` / `advance-main` 在临时裸 Git 仓通过快进、三文件重放与空 `CHANGELOG` 拦截回归；打包脚本产出合规三平台归档、macOS ad-hoc `.dmg` 与 `.sha256` sidecar | `scripts/` 发版仲裁、主干推进与三平台打包脚本 | `blocked: 发版与三平台打包脚本尚未落地` |
+| `E2E-OTA-001` | `[release]` 发版流水线自测与三平台归档打包冒烟 | Layer E (`ota-release`) | `release-plan` / `advance-main` 在临时裸 Git 仓通过快进、三文件重放与空 `CHANGELOG` 拦截回归；打包脚本产出合规三平台归档、macOS ad-hoc `.dmg` 与 `.sha256` sidecar | `scripts/` 发版仲裁、主干推进与三平台打包脚本 | `runnable`（`tests/e2e/release_pipeline.py`） |
 
 ### 2.4 M2 桌面端与首批 6 家 Agent
 
