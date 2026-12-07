@@ -25,12 +25,14 @@
 
 ## 其他文档
 
+- [specs/core-wasm-abi.md](specs/core-wasm-abi.md)
 - [guides/dev-environment.md](guides/dev-environment.md)
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
 - [architecture/04-cicd-ota.md](architecture/04-cicd-ota.md)
 - [architecture/05-plugin-discovery-update.md](architecture/05-plugin-discovery-update.md)
+- [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
 
 <!-- docstrata:end -->
