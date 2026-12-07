@@ -1,0 +1,22 @@
+[package]
+name = "desktop-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui = { version = "0.2", features = ["runtime_shaders"] }
+gpui-component = "0.12"
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tempfile = "3"
+fs4 = { version = "1", features = ["sync"] }
+dunce = "1"
+keyring = "4"
+tray-icon = { version = "0.28", default-features = false }
+muda = { version = "0.22", default-features = false }
+usvg = { version = "0.50", default-features = false }
+resvg = { version = "0.50", default-features = false }
+shlex = "1"
