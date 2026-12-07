@@ -41,7 +41,7 @@ async fn read_head(stream: &mut (impl AsyncReadExt + Unpin)) -> std::io::Result<
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// 本地 HTTPS 服务：对任意请求返回 `tls-ok <path>`。
+/// 本地 HTTPS 服务：对任意请求返回 `tls-ok <path>`；`/redirect` 返回指向私有地址的 302。
 #[derive(Debug)]
 pub struct TlsServer {
     addr: SocketAddr,
@@ -78,11 +78,16 @@ impl TlsServer {
                     };
                     let head = read_head(&mut tls).await.unwrap_or_default();
                     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-                    let body = format!("tls-ok {path}");
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                    let resp = if path == "/redirect" {
+                        // 302 到私有地址：客户端若自动跟随就构成 SSRF
+                        "HTTP/1.1 302 Found\r\nlocation: https://10.0.0.1/admin\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+                    } else {
+                        let body = format!("tls-ok {path}");
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
                     let _ = tls.write_all(resp.as_bytes()).await;
                     let _ = tls.shutdown().await;
                 });

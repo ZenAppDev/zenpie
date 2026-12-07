@@ -114,3 +114,13 @@ async fn e2e_loader_006_http_connect_and_socks5_proxies() {
         "socks5h 应由代理解析域名"
     );
 }
+
+/// 出站不跟随重定向：上游 302 到私有地址时，插件拿到的是 302 本身，下一跳必须重新经过白名单。
+#[tokio::test]
+async fn e2e_loader_006_redirects_are_not_followed() {
+    let server = TlsServer::start().await;
+    let out = get(&plugin(&net(None, true)), &server.url("/redirect"))
+        .await
+        .expect("302 原样交给插件");
+    assert_eq!(out["status"], 302, "{out}");
+}

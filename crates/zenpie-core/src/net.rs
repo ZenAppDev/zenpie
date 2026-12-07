@@ -52,6 +52,9 @@ pub struct NetConfig {
     pub connect_timeout: Duration,
     /// User-Agent。
     pub user_agent: String,
+    /// 最多跟随的重定向次数。默认 `0`：插件出站不跟随重定向，3xx 原样交给插件，
+    /// 下一跳由插件重新发起、重新经过 `http_allow_hosts` 白名单（否则上游可 302 到内网或白名单外主机）。
+    pub max_redirects: usize,
 }
 
 impl Default for NetConfig {
@@ -64,6 +67,7 @@ impl Default for NetConfig {
             webpki_roots: true,
             connect_timeout: Duration::from_secs(10),
             user_agent: concat!("zenpie/", env!("CARGO_PKG_VERSION")).to_string(),
+            max_redirects: 0,
         }
     }
 }
@@ -119,7 +123,11 @@ pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
     let mut builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config(config)?)
         .connect_timeout(config.connect_timeout)
-        .user_agent(config.user_agent.clone());
+        .user_agent(config.user_agent.clone())
+        .redirect(match config.max_redirects {
+            0 => reqwest::redirect::Policy::none(),
+            n => reqwest::redirect::Policy::limited(n),
+        });
     if config.no_proxy {
         builder = builder.no_proxy();
     } else if let Some(url) = &config.proxy {

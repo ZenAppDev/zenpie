@@ -200,6 +200,26 @@ fn decode_headers(value: &Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
         .collect()
 }
 
+/// 由宿主负责、插件不得自设的请求头：改写虚拟主机或制造请求走私。
+const RESERVED_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "keep-alive",
+];
+
+fn reserved_header(headers: &[(String, Vec<u8>)]) -> Option<&str> {
+    headers
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .find(|n| RESERVED_HEADERS.iter().any(|r| r.eq_ignore_ascii_case(n)))
+}
+
 pub(crate) fn encode_headers(headers: &[(String, Vec<u8>)]) -> Value {
     Value::Array(
         headers
@@ -317,10 +337,14 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             let body_handle = req.get("body").and_then(Value::as_u64);
 
             let env = Arc::clone(&c.data().env);
+            let reserved = reserved_header(&headers).map(|h| {
+                PluginError::invalid_input(format!("请求头 `{h}` 由宿主管理，插件不得设置"))
+            });
             let denied = match (
                 &env.services.http,
                 env.services.http_policy.check(&url, &env.caps),
             ) {
+                _ if reserved.is_some() => reserved,
                 (_, Err(e)) => Some(e),
                 (None, Ok(())) => Some(unsupported("http-send")),
                 (Some(_), Ok(())) => None,

@@ -329,6 +329,13 @@ async fn e2e_loader_009_runtime_capability_enforcement() {
         let err = event(&locked, "http", get(url)).await.expect_err(url);
         assert_eq!(err.code, code, "{url}: {err}");
     }
+    // 插件不得自设 Host / Content-Length 等由宿主管理的请求头
+    let smuggle = json!({"req": {"method": "GET", "url": "https://api.allowed.dev/ok",
+        "headers": [{"name": "Host", "value": "aW50ZXJuYWw="}], "body": null}});
+    let err = event(&locked, "http", smuggle)
+        .await
+        .expect_err("Host 头必须被拒");
+    assert_eq!(err.code, ErrorCode::InvalidInput, "{err}");
     assert_eq!(http.recorded().len(), 1, "被拒绝的请求不得到达上游");
 
     // storage 未开启
