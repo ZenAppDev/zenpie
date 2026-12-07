@@ -19,7 +19,8 @@ pub fn plugins_repo() -> PathBuf {
 }
 
 fn patches() -> Vec<String> {
-    let root = std::fs::canonicalize(workspace_root()).unwrap_or_else(|_| workspace_root());
+    // Windows 上 std 的 canonicalize 返回 `\\?\D:\...`，cargo 不认这种 patch 路径；dunce 会还原成普通路径
+    let root = dunce::canonicalize(workspace_root()).unwrap_or_else(|_| workspace_root());
     [
         "zenpie-plugin",
         "zenpie-decl",
