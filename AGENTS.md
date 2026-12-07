@@ -4,6 +4,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 
 ## 事实源地图（开工前先读）
 
+- **产品定位与原则（最高产品优先级）**：[PRODUCT.md](PRODUCT.md)（产品范围、Core/Plugin 边界、目标用户、设计原则、明确不做的事与评审自查）
 - **总体架构**：[docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)（核心边界、槽位基数、技术栈、里程碑与待决策项）
 - **桌面端布局规范**：[docs/architecture/02-layout.md](docs/architecture/02-layout.md)（视觉 Token、App Shell 骨架、页面模板与声明式组件映射）
 - **插件 ABI 与加载器**：[docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md)（WIT / `abi_stable` 契约、`plugin.toml` Schema、7 阶段生命周期）
