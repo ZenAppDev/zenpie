@@ -46,6 +46,102 @@ pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// Stage 1：计算插件目录的确定性联合 SHA-256。
+///
+/// 纳入摘要的文件（§7 Stage 0/1）：`plugin.toml`、清单登记的产物（[`Manifest::entry_files`]）
+/// 与 `assets/` 下的全部文件。
+///
+/// - `data/` 是插件运行期的隔离 KV，内容随使用变化，**必须排除**，否则每次运行后都会触发重新确认。
+/// - 相对路径一律用 `/` 拼接，保证 Windows 与 Unix 上同一份插件得到同一个哈希。
+/// - 遇到符号链接直接拒绝：它可能指向插件目录之外，让摘要覆盖不到实际加载的内容。
+pub fn digest_dir(path: &Path, manifest: &Manifest) -> Result<String, ScanError> {
+    let mut files = BTreeMap::new();
+    read_regular_file(&path.join("plugin.toml"), "plugin.toml", &mut files)?;
+    for entry in manifest.entry_files() {
+        read_regular_file(&path.join(entry), entry, &mut files)?;
+    }
+
+    let assets = path.join("assets");
+    match std::fs::symlink_metadata(&assets) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(ScanError::Symlink {
+                path: assets.display().to_string(),
+            });
+        }
+        Ok(meta) if meta.is_dir() => collect_dir(&assets, "assets", &mut files)?,
+        Ok(_) => {
+            return Err(ScanError::Io {
+                path: assets.display().to_string(),
+                reason: "assets 必须是目录".to_string(),
+            });
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(&assets, &e)),
+    }
+    Ok(combine_sha256(&files))
+}
+
+fn io_error(path: &Path, err: &std::io::Error) -> ScanError {
+    ScanError::Io {
+        path: path.display().to_string(),
+        reason: err.to_string(),
+    }
+}
+
+fn read_regular_file(
+    abs: &Path,
+    rel: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), ScanError> {
+    let meta = std::fs::symlink_metadata(abs).map_err(|e| io_error(abs, &e))?;
+    if meta.file_type().is_symlink() {
+        return Err(ScanError::Symlink {
+            path: abs.display().to_string(),
+        });
+    }
+    if !meta.is_file() {
+        return Err(ScanError::Io {
+            path: abs.display().to_string(),
+            reason: "不是普通文件".to_string(),
+        });
+    }
+    let bytes = std::fs::read(abs).map_err(|e| io_error(abs, &e))?;
+    files.insert(rel.to_string(), bytes);
+    Ok(())
+}
+
+fn collect_dir(
+    dir: &Path,
+    rel: &str,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), ScanError> {
+    let entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error(dir, &e))?;
+        let abs = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(ScanError::Io {
+                path: abs.display().to_string(),
+                reason: "文件名不是合法 UTF-8，无法得到跨平台一致的摘要".to_string(),
+            });
+        };
+        let child = format!("{rel}/{name}");
+        // file_type() 不跟随符号链接，正好用来识别它。
+        let file_type = entry.file_type().map_err(|e| io_error(&abs, &e))?;
+        if file_type.is_symlink() {
+            return Err(ScanError::Symlink {
+                path: abs.display().to_string(),
+            });
+        } else if file_type.is_dir() {
+            collect_dir(&abs, &child, files)?;
+        } else {
+            read_regular_file(&abs, &child, files)?;
+        }
+    }
+    Ok(())
+}
+
 /// 扫描一个插件目录：解析清单、校验合法性、检查产物存在性。
 ///
 /// 返回 `(清单, 联合哈希输入)`，哈希输入由调用方决定要不要真的算

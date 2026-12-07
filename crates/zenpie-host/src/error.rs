@@ -102,6 +102,10 @@ pub enum ScanError {
     #[error("`{path}` 声明的 `{entry}` 不存在")]
     MissingEntry { path: String, entry: String },
 
+    /// 摘要范围内出现符号链接（可能指向插件目录之外）。
+    #[error("`{path}` 是符号链接，插件包内不允许出现")]
+    Symlink { path: String },
+
     /// 读取文件失败。
     #[error("读取 `{path}` 失败：{reason}")]
     Io { path: String, reason: String },

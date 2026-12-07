@@ -1,0 +1,252 @@
+//! 能力槽位总线（03-plugin-abi.md §2.2，01-architecture.md §9 的 `ArcSwap` 原子切流）。
+//!
+//! 插件之间不直接链接，一切跨插件协作都经 `bus-invoke(slot, method, payload)`：
+//!
+//! 1. **白名单授权**：调用方必须在 `[capabilities].use_slots` 中声明目标槽位，否则 `capability-denied`；
+//!    授权检查先于一切，未授权的调用方连目标槽位是否启用都探测不到。
+//! 2. **后端透明**：总线只认 [`SlotHandler`]，不关心目标是 Wasm 还是 `rust-dylib`。
+//! 3. **防环、跳数上限与超时透传**：调用链出现重复插件或超过最大跳数立即 `invalid-input`；
+//!    截止时间逐跳原样透传，下游只能缩短不能延长。
+//!
+//! 独占槽位的切换用 `ArcSwap` 原子替换路由指针：新请求立刻落到新代，旧代以 [`Retired`] 交还
+//! 调用方排空。懒加载插件首次命中时 single-flight 实例化。
+//!
+//! **范围**：目前只能路由到独占槽位。多例槽位（`provider` / `agent` / …）需要在调用时指定实体 id，
+//! 而 WIT 的 `bus-invoke` 只有 `slot` 参数，寻址方式属于 ABI 改动，待 Spec 共识后再加；
+//! 在那之前多例槽位返回 [`BusError::MultiSlotNotRoutable`]。
+
+mod context;
+mod entity;
+mod error;
+mod route;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use arc_swap::ArcSwapOption;
+use tokio::time::Instant;
+
+pub use context::{CallContext, DEFAULT_MAX_HOPS};
+pub use entity::{EntityError, EntityRegistry};
+pub use error::{BusError, ErrorCode, PluginError};
+pub use route::{BoxFuture, HandlerFactory, Retired, SlotHandler};
+
+use crate::{Cardinality, Slot};
+use route::Route;
+
+/// 某个独占槽位当前生效的路由快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveRoute {
+    /// 插件 id。
+    pub plugin_id: String,
+    /// 代数，每次激活（含同一插件热重载）单调递增。
+    pub generation: u64,
+    /// 是否已经实例化（懒加载插件首次命中前为 `false`）。
+    pub instantiated: bool,
+}
+
+/// 能力槽位总线。
+pub struct SlotBus {
+    routes: BTreeMap<Slot, ArcSwapOption<Route>>,
+    grants: RwLock<BTreeMap<String, BTreeSet<Slot>>>,
+    entities: EntityRegistry,
+    max_hops: usize,
+    next_generation: AtomicU64,
+}
+
+impl fmt::Debug for SlotBus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let active: BTreeMap<Slot, Option<ActiveRoute>> = self
+            .routes
+            .keys()
+            .map(|slot| (*slot, self.active(*slot)))
+            .collect();
+        f.debug_struct("SlotBus")
+            .field("active", &active)
+            .field("max_hops", &self.max_hops)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SlotBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SlotBus {
+    /// 默认最大跳数的总线。
+    pub fn new() -> Self {
+        Self::with_max_hops(DEFAULT_MAX_HOPS)
+    }
+
+    /// 指定最大跳数的总线。
+    pub fn with_max_hops(max_hops: usize) -> Self {
+        let routes = Slot::ALL
+            .into_iter()
+            .filter(|slot| slot.cardinality() == Cardinality::Exclusive)
+            .map(|slot| (slot, ArcSwapOption::empty()))
+            .collect();
+        Self {
+            routes,
+            grants: RwLock::new(BTreeMap::new()),
+            entities: EntityRegistry::default(),
+            max_hops,
+            next_generation: AtomicU64::new(0),
+        }
+    }
+
+    /// 登记插件可调用的槽位（来自已确认清单的 `[capabilities].use_slots`），覆盖旧值。
+    pub fn grant(&self, plugin_id: &str, use_slots: &[Slot]) {
+        let mut grants = self.grants.write().unwrap_or_else(PoisonError::into_inner);
+        grants.insert(plugin_id.to_string(), use_slots.iter().copied().collect());
+    }
+
+    /// 收回插件的全部总线授权。
+    pub fn revoke(&self, plugin_id: &str) {
+        let mut grants = self.grants.write().unwrap_or_else(PoisonError::into_inner);
+        grants.remove(plugin_id);
+    }
+
+    /// 把独占槽位原子切到一个已实例化的处理器，返回被换下的旧代（如有）。
+    pub fn activate(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+        handler: Arc<dyn SlotHandler>,
+    ) -> Result<Option<Retired>, BusError> {
+        self.install(slot, |generation| {
+            Route::ready(slot, plugin_id, generation, handler)
+        })
+    }
+
+    /// 把独占槽位原子切到一个懒加载插件：首次命中时才调用 `factory` 实例化。
+    pub fn activate_lazy(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+        factory: HandlerFactory,
+    ) -> Result<Option<Retired>, BusError> {
+        self.install(slot, |generation| {
+            Route::lazy(slot, plugin_id, generation, factory)
+        })
+    }
+
+    /// 停用独占槽位，返回被换下的旧代（如有）。
+    pub fn deactivate(&self, slot: Slot) -> Result<Option<Retired>, BusError> {
+        Ok(self.route_cell(slot)?.swap(None).map(Retired::new))
+    }
+
+    /// 某个独占槽位当前生效的路由。
+    pub fn active(&self, slot: Slot) -> Option<ActiveRoute> {
+        let cell = self.routes.get(&slot)?;
+        let route = cell.load_full()?;
+        Some(ActiveRoute {
+            plugin_id: route.plugin_id.clone(),
+            generation: route.generation,
+            instantiated: route.is_instantiated(),
+        })
+    }
+
+    /// 多例槽位的实体 id 归属表。
+    pub fn entities(&self) -> &EntityRegistry {
+        &self.entities
+    }
+
+    /// `bus-invoke` 的宿主侧入口：槽位以字符串传入（来自插件）。
+    pub async fn invoke_raw(
+        &self,
+        ctx: &CallContext,
+        slot: &str,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, BusError> {
+        let slot = Slot::parse(slot).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
+        self.invoke(ctx, slot, method, payload).await
+    }
+
+    /// 调用独占槽位当前生效的插件。
+    pub async fn invoke(
+        &self,
+        ctx: &CallContext,
+        slot: Slot,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, BusError> {
+        self.check_grant(ctx, slot)?;
+        let cell = self.route_cell(slot)?;
+
+        let (route, _guard) = loop {
+            let Some(route) = cell.load_full() else {
+                return Err(BusError::NoActivePlugin(slot));
+            };
+            let guard = route.enter();
+            let current = cell.load();
+            if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
+                break (route, guard);
+            }
+            // 切流恰好发生在「取路由」与「计入在途」之间：放弃旧代重新取，
+            // 保证旧代一旦被判定排空，就不会再有新请求落上去。
+        };
+
+        if ctx.chain().iter().any(|id| *id == route.plugin_id) {
+            let mut path = ctx.chain().to_vec();
+            path.push(route.plugin_id.clone());
+            return Err(BusError::CycleDetected { path });
+        }
+        if ctx.hops() >= self.max_hops {
+            return Err(BusError::MaxHopsExceeded { max: self.max_hops });
+        }
+
+        let child = ctx.enter(&route.plugin_id);
+        let call = async {
+            let handler = route.handler().await?;
+            handler.invoke(&child, method, payload).await
+        };
+        match child.deadline() {
+            None => call.await,
+            Some(deadline) if deadline <= Instant::now() => Err(BusError::Timeout),
+            Some(deadline) => tokio::time::timeout_at(deadline, call)
+                .await
+                .unwrap_or(Err(BusError::Timeout)),
+        }
+    }
+
+    fn install(
+        &self,
+        slot: Slot,
+        build: impl FnOnce(u64) -> Route,
+    ) -> Result<Option<Retired>, BusError> {
+        let cell = self.route_cell(slot)?;
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(cell
+            .swap(Some(Arc::new(build(generation))))
+            .map(Retired::new))
+    }
+
+    fn route_cell(&self, slot: Slot) -> Result<&ArcSwapOption<Route>, BusError> {
+        self.routes
+            .get(&slot)
+            .ok_or(BusError::MultiSlotNotRoutable(slot))
+    }
+
+    fn check_grant(&self, ctx: &CallContext, slot: Slot) -> Result<(), BusError> {
+        let Some(caller) = ctx.caller() else {
+            return Ok(());
+        };
+        let grants = self.grants.read().unwrap_or_else(PoisonError::into_inner);
+        if grants
+            .get(caller)
+            .is_some_and(|slots| slots.contains(&slot))
+        {
+            Ok(())
+        } else {
+            Err(BusError::CapabilityDenied {
+                caller: caller.to_string(),
+                slot,
+            })
+        }
+    }
+}

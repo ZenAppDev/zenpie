@@ -26,6 +26,23 @@ pub enum Slot {
 }
 
 impl Slot {
+    /// 全部 8 类槽位。
+    pub const ALL: [Slot; 8] = [
+        Slot::Router,
+        Slot::Mcp,
+        Slot::Websearch,
+        Slot::Skills,
+        Slot::Provider,
+        Slot::Agent,
+        Slot::Middleware,
+        Slot::Observer,
+    ];
+
+    /// 从线上形态的字符串解析（总线的 `bus-invoke(slot: string, ..)` 用）。
+    pub fn parse(s: &str) -> Option<Slot> {
+        Slot::ALL.into_iter().find(|slot| slot.as_str() == s)
+    }
+
     /// 该槽位内置的基数约束。
     ///
     /// 这是**宿主规则**，不是插件可声明的：`router` 永远是独占，
