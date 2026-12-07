@@ -4,8 +4,9 @@
 
 内核本身不写死任何具体模型供应商、Agent 适配逻辑、MCP 服务、Skills 或搜索引擎，而是通过统一 ABI 动态加载插件，将模型路由、MCP、Skills、联网搜索与多 Agent 配置管理收束到一套克制、统一且完全可控的工作台中。
 
-> 当前状态：**M0 进行中**。Rust 工作区骨架、依赖红线守门与 WIT 契约已落地；
-> 加载器、`KeyPool` 与桌面端主骨架尚未开始，按架构文档中的 M0–M4 里程碑推进。
+> 当前状态：**M0 进行中**。Rust 工作区骨架、依赖红线守门、WIT 契约、`zenpie-decl` 声明式契约、
+> `plugin.toml` 清单解析与加载器 Stage 0/1、宿主通用 `KeyPool` 已落地；
+> 加载器 Stage 2–7（Wasm 运行时待选型）与桌面端主骨架尚未开始，按架构文档中的 M0–M4 里程碑推进。
 > 开发环境见 [docs/guides/dev-environment.md](docs/guides/dev-environment.md)。
 
 ## 核心特点

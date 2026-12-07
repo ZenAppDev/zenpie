@@ -1,0 +1,474 @@
+//! `plugin.toml` 与 Stage 0/1 的外部验收测试。
+//!
+//! 用例全部取自 03-plugin-abi.md §6.3 的规范原文，包括那份完整的
+//! `websearch-hub` 示例清单——如果我们的解析器装不下规范给的例子，就是实现错了。
+
+use zenpie_host::{
+    Activation, Cardinality, HostPolicy, Manifest, ManifestError, NavSlot, PluginKind, Slot,
+    combine_sha256, scan_dir,
+};
+
+/// §6.3 的完整示例，原样照抄。
+const WEBSEARCH_HUB: &str = r#"
+schema_version = 1
+id = "websearch-hub"
+name = "WebSearch Hub"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+license = "MIT"
+description = "Unified web search hub with multi-provider and multi-key pool scheduling"
+
+[[modules]]
+slot = "websearch"
+name = "default"
+cardinality = "exclusive"
+
+[ui]
+nav_slot = "capability"
+layout = "master_detail"
+label = "WebSearch"
+icon = "icon.svg"
+
+[capabilities]
+http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]
+use_slots = []
+storage = true
+agent_paths = []
+probe_binaries = []
+
+[limits]
+max_memory_mb = 64
+call_timeout_ms = 15000
+idle_reclaim_secs = 300
+"#;
+
+/// §6.3 末尾描述的本地 Agent 插件形态。
+const AGENT_CODEX: &str = r#"
+schema_version = 1
+id = "agent-codex"
+name = "Codex Agent"
+version = "0.1.0"
+abi_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Codex 配置适配"
+
+[[modules]]
+slot = "agent"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+
+[capabilities]
+http_allow_hosts = []
+agent_paths = ["$HOME/.codex/**"]
+probe_binaries = ["codex"]
+"#;
+
+fn parse_ok(text: &str) -> Manifest {
+    let m = Manifest::parse(text).expect("清单必须能解析");
+    m.validate(&HostPolicy::default())
+        .expect("清单必须通过校验");
+    m
+}
+
+// ---------- 规范原文示例 ----------
+
+#[test]
+fn parses_the_spec_example_verbatim() {
+    let m = parse_ok(WEBSEARCH_HUB);
+    assert_eq!(m.id, "websearch-hub");
+    assert_eq!(m.kind, PluginKind::Wasm);
+    assert_eq!(m.activation, Activation::Lazy);
+    assert_eq!(m.primary_slot(), Some(Slot::Websearch));
+    assert_eq!(m.capabilities.http_allow_hosts.len(), 3);
+    assert!(m.capabilities.storage);
+    assert_eq!(m.limits.max_memory_mb, Some(64));
+    assert_eq!(m.ui.as_ref().map(|u| u.nav_slot), Some(NavSlot::Capability));
+}
+
+#[test]
+fn parses_local_agent_example() {
+    let m = parse_ok(AGENT_CODEX);
+    assert_eq!(m.primary_slot(), Some(Slot::Agent));
+    assert_eq!(
+        m.modules[0].cardinality,
+        Cardinality::Multi,
+        "agent 槽位是多例"
+    );
+    assert_eq!(m.ui.as_ref().map(|u| u.nav_slot), Some(NavSlot::None));
+    assert_eq!(m.capabilities.agent_paths, vec!["$HOME/.codex/**"]);
+    assert_eq!(m.capabilities.probe_binaries, vec!["codex"]);
+}
+
+// ---------- 槽位与基数 ----------
+
+#[test]
+fn slot_cardinality_is_a_host_rule() {
+    for exclusive in [Slot::Router, Slot::Mcp, Slot::Websearch, Slot::Skills] {
+        assert_eq!(exclusive.cardinality(), Cardinality::Exclusive);
+    }
+    for multi in [
+        Slot::Provider,
+        Slot::Agent,
+        Slot::Middleware,
+        Slot::Observer,
+    ] {
+        assert_eq!(multi.cardinality(), Cardinality::Multi);
+    }
+}
+
+#[test]
+fn rejects_lying_about_cardinality() {
+    // 清单伪报：独占槽位声明成 multi，必须拒绝（§6.3）。
+    let text = WEBSEARCH_HUB.replace(r#"cardinality = "exclusive""#, r#"cardinality = "multi""#);
+    let m = Manifest::parse(&text).expect("语法仍合法");
+    let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
+    assert!(matches!(err, ManifestError::CardinalityMismatch { .. }));
+}
+
+#[test]
+fn local_slots_do_not_run_in_gateway() {
+    assert!(!Slot::Skills.runs_in_gateway());
+    assert!(!Slot::Agent.runs_in_gateway());
+    assert!(Slot::Provider.runs_in_gateway());
+    assert!(Slot::Websearch.runs_in_gateway());
+}
+
+// ---------- 版本兼容 ----------
+
+#[test]
+fn rejects_wrong_schema_version() {
+    let text = WEBSEARCH_HUB.replace("schema_version = 1", "schema_version = 2");
+    let m = Manifest::parse(&text).expect("语法合法");
+    let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
+    assert!(matches!(
+        err,
+        ManifestError::UnsupportedSchemaVersion { actual: 2, .. }
+    ));
+}
+
+#[test]
+fn rejects_incompatible_abi_major() {
+    let text = WEBSEARCH_HUB.replace(r#"abi_version = "0.1""#, r#"abi_version = "1.0""#);
+    let m = Manifest::parse(&text).expect("语法合法");
+    let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
+    assert!(matches!(err, ManifestError::IncompatibleAbiVersion { .. }));
+}
+
+#[test]
+fn accepts_newer_minor_abi_in_zero_series() {
+    // 0.x 阶段允许次版本调整。
+    let text = WEBSEARCH_HUB.replace(r#"abi_version = "0.1""#, r#"abi_version = "0.9""#);
+    let m = Manifest::parse(&text).expect("语法合法");
+    m.validate(&HostPolicy::default())
+        .expect("0.x 次版本应兼容");
+}
+
+// ---------- 字段校验 ----------
+
+#[test]
+fn rejects_bad_plugin_ids() {
+    for bad in ["", "A", "1", "-abc", "a b", "ab_c", &"x".repeat(64)] {
+        let text = WEBSEARCH_HUB.replace(r#"id = "websearch-hub""#, &format!(r#"id = "{bad}""#));
+        let Ok(m) = Manifest::parse(&text) else {
+            continue;
+        };
+        let err = m
+            .validate(&HostPolicy::default())
+            .expect_err("必须拒绝该 id");
+        assert!(
+            matches!(err, ManifestError::InvalidId { .. }),
+            "id {bad:?} 应报 InvalidId，实际 {err:?}"
+        );
+    }
+}
+
+#[test]
+fn accepts_two_char_id_at_the_lower_bound() {
+    let text = WEBSEARCH_HUB.replace(r#"id = "websearch-hub""#, r#"id = "ab""#);
+    parse_ok(&text);
+}
+
+#[test]
+fn rejects_non_https_repository() {
+    let text = WEBSEARCH_HUB.replace(
+        r#"repository = "https://github.com/ZenAppDev/zenpie-plugins""#,
+        r#"repository = "http://example.com/x""#,
+    );
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::InvalidRepository { .. }
+    ));
+}
+
+#[test]
+fn rejects_manifest_without_modules() {
+    let text = r#"
+schema_version = 1
+id = "empty"
+name = "Empty"
+version = "0.1.0"
+abi_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/x/y"
+description = "没有模块"
+"#;
+    let m = Manifest::parse(text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::NoModules
+    ));
+}
+
+#[test]
+fn rejects_duplicate_module_names() {
+    let text = WEBSEARCH_HUB.replace(
+        r#"[[modules]]
+slot = "websearch"
+name = "default"
+cardinality = "exclusive""#,
+        r#"[[modules]]
+slot = "websearch"
+name = "default"
+cardinality = "exclusive"
+
+[[modules]]
+slot = "websearch"
+name = "default"
+cardinality = "exclusive""#,
+    );
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::DuplicateModuleName { .. }
+    ));
+}
+
+// ---------- 导航槽位防膨胀 ----------
+
+#[test]
+fn multi_slot_plugin_cannot_enter_capability_sidebar() {
+    // 02-layout.md §2.3：多例插件不得直插主侧边栏。
+    let text = AGENT_CODEX.replace(r#"nav_slot = "none""#, r#"nav_slot = "capability""#);
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::InvalidNavSlot { .. }
+    ));
+}
+
+#[test]
+fn capability_plugin_must_declare_a_layout() {
+    let text = WEBSEARCH_HUB.replace(r#"layout = "master_detail""#, "");
+    let m = Manifest::parse(&text).expect("语法合法");
+    let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
+    assert!(matches!(err, ManifestError::InvalidField { field, .. } if field == "ui.layout"));
+}
+
+// ---------- 最小权限 ----------
+
+#[test]
+fn capabilities_default_to_nothing() {
+    let caps = zenpie_host::Capabilities::default();
+    assert!(caps.is_empty());
+    assert!(!caps.storage);
+}
+
+#[test]
+fn rejects_agent_paths_outside_home() {
+    let text = AGENT_CODEX.replace(
+        r#"agent_paths = ["$HOME/.codex/**"]"#,
+        r#"agent_paths = ["/etc/**"]"#,
+    );
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::InvalidAgentPath { .. }
+    ));
+}
+
+#[test]
+fn rejects_agent_paths_with_traversal() {
+    let text = AGENT_CODEX.replace(
+        r#"agent_paths = ["$HOME/.codex/**"]"#,
+        r#"agent_paths = ["$HOME/../etc/**"]"#,
+    );
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::InvalidAgentPath { .. }
+    ));
+}
+
+#[test]
+fn rejects_probe_binaries_with_path_separators() {
+    let text = AGENT_CODEX.replace(
+        r#"probe_binaries = ["codex"]"#,
+        r#"probe_binaries = ["/usr/bin/codex"]"#,
+    );
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(matches!(
+        m.validate(&HostPolicy::default()).expect_err("必须拒绝"),
+        ManifestError::InvalidProbeBinary { .. }
+    ));
+}
+
+#[test]
+fn non_local_slot_cannot_claim_agent_paths() {
+    let text = WEBSEARCH_HUB.replace(
+        r#"agent_paths = []"#,
+        r#"agent_paths = ["$HOME/.codex/**"]"#,
+    );
+    let m = Manifest::parse(&text).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("websearch 槽位不得探测本地路径");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. } if capability == "agent_paths"
+    ));
+}
+
+#[test]
+fn rejects_allow_hosts_with_scheme_or_port() {
+    for bad in [
+        "https://api.tavily.com",
+        "api.tavily.com:443",
+        "api.tavily.com/v1",
+        "*.tavily.com",
+    ] {
+        let text = WEBSEARCH_HUB.replace(
+            r#"http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]"#,
+            &format!(r#"http_allow_hosts = ["{bad}"]"#),
+        );
+        let m = Manifest::parse(&text).expect("语法合法");
+        let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
+        assert!(
+            matches!(err, ManifestError::InvalidAllowHost { .. }),
+            "{bad} 应报 InvalidAllowHost，实际 {err:?}"
+        );
+    }
+}
+
+#[test]
+fn accepts_plain_hostnames() {
+    parse_ok(WEBSEARCH_HUB);
+}
+
+// ---------- 宿主策略 ----------
+
+#[test]
+fn headless_host_rejects_dylib_plugins() {
+    // §7 Stage 2：远端无头默认 --allow-dylib-plugins=false。
+    let text = WEBSEARCH_HUB.replace(r#"kind = "wasm""#, r#"kind = "rust-dylib""#);
+    let m = Manifest::parse(&text).expect("语法合法");
+    assert!(
+        m.validate(&HostPolicy::headless()).is_err(),
+        "无头宿主必须拒绝 dylib 插件"
+    );
+    m.validate(&HostPolicy::default())
+        .expect("桌面宿主允许 dylib");
+}
+
+// ---------- Stage 0/1 扫描 ----------
+
+fn write_plugin(dir: &std::path::Path, manifest: &str, files: &[&str]) {
+    std::fs::create_dir_all(dir).expect("建目录");
+    std::fs::write(dir.join("plugin.toml"), manifest).expect("写清单");
+    for file in files {
+        let path = dir.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("建子目录");
+        }
+        std::fs::write(path, b"stub").expect("写产物");
+    }
+}
+
+#[test]
+fn scan_reports_missing_manifest() {
+    let tmp = tempfile::tempdir().expect("临时目录");
+    let dir = tmp.path().join("empty");
+    std::fs::create_dir(&dir).expect("建目录");
+    let err = scan_dir(&dir, &HostPolicy::default()).expect_err("必须报错");
+    assert!(format!("{err}").contains("plugin.toml"));
+}
+
+#[test]
+fn scan_reports_missing_wasm_entry() {
+    let tmp = tempfile::tempdir().expect("临时目录");
+    let dir = tmp.path().join("websearch-hub");
+    write_plugin(&dir, WEBSEARCH_HUB, &[]);
+    let err = scan_dir(&dir, &HostPolicy::default()).expect_err("缺 plugin.wasm 必须报错");
+    assert!(format!("{err}").contains("plugin.wasm"), "实际：{err}");
+}
+
+#[test]
+fn scan_succeeds_when_all_entries_present() {
+    let tmp = tempfile::tempdir().expect("临时目录");
+    let dir = tmp.path().join("websearch-hub");
+    write_plugin(&dir, WEBSEARCH_HUB, &["plugin.wasm", "icon.svg"]);
+    let (plugin, manifest) = scan_dir(&dir, &HostPolicy::default()).expect("应当扫描成功");
+    assert_eq!(manifest.id, "websearch-hub");
+    assert!(plugin.dir_name_matches_id);
+}
+
+#[test]
+fn scan_does_not_require_icon_when_ui_absent() {
+    let tmp = tempfile::tempdir().expect("临时目录");
+    let dir = tmp.path().join("agent-codex");
+    write_plugin(&dir, AGENT_CODEX, &["plugin.wasm"]);
+    scan_dir(&dir, &HostPolicy::default()).expect("无 UI 的插件不需要 icon.svg");
+}
+
+#[test]
+fn scan_root_is_isolated_per_plugin() {
+    // 一个坏插件不能拖垮整次扫描。
+    let tmp = tempfile::tempdir().expect("临时目录");
+    write_plugin(
+        &tmp.path().join("websearch-hub"),
+        WEBSEARCH_HUB,
+        &["plugin.wasm", "icon.svg"],
+    );
+    write_plugin(
+        &tmp.path().join("agent-codex"),
+        AGENT_CODEX,
+        &["plugin.wasm"],
+    );
+    std::fs::create_dir(tmp.path().join("broken")).expect("建目录");
+
+    let report = zenpie_host::scan_root(tmp.path(), &HostPolicy::default());
+    assert_eq!(report.plugins.len(), 2, "两个好插件都应加载");
+    assert_eq!(report.failures.len(), 1, "坏目录应被单独记录");
+}
+
+#[test]
+fn combined_hash_is_deterministic_across_scans() {
+    let tmp = tempfile::tempdir().expect("临时目录");
+    let dir = tmp.path().join("websearch-hub");
+    write_plugin(&dir, WEBSEARCH_HUB, &["plugin.wasm", "icon.svg"]);
+
+    let read = |dir: &std::path::Path| {
+        let mut map = std::collections::BTreeMap::new();
+        for name in ["plugin.toml", "plugin.wasm", "icon.svg"] {
+            map.insert(
+                name.to_string(),
+                std::fs::read(dir.join(name)).expect("读文件"),
+            );
+        }
+        combine_sha256(&map)
+    };
+    let first = read(&dir);
+    let second = read(&dir);
+    assert_eq!(first, second);
+    assert_eq!(first.len(), 64, "SHA-256 十六进制应为 64 字符");
+}
