@@ -30,3 +30,6 @@ package-lock.json
 # OS files
 .DS_Store
 
+
+# Pi harness 运行态（后台任务日志等）
+.pi/
