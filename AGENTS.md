@@ -43,7 +43,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 
 ### 文档目录
 
-`docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。给人阅读的文档用中文文件名，被程序或其他团队按原名引用的文件保持原名。提交前运行 `docstrata check`。
+`docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
 ### ADR 清单
 
