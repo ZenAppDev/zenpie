@@ -7,7 +7,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Theme, ThemeMode as KitThemeMode};
+use gpui_kit::component::{ActiveTheme, Theme, ThemeMode as KitThemeMode, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenpie_decl::{DeclNode, LoadMode};
@@ -163,17 +163,15 @@ impl ShellView {
             ThemeMode::Light => "深色",
             ThemeMode::Dark => "浅色",
         };
-        div()
-            .h(px(size::TOPBAR_H))
-            .w_full()
+        // TitleBar 在 Windows / Linux 自绘最小化 / 最大化 / 关闭按钮并接管拖动（02-layout.md §2.2）；
+        // macOS 上红绿灯由系统绘制，这里只负责避让。
+        let content = div()
+            .flex_1()
+            .h_full()
             .flex()
             .items_center()
             .justify_between()
-            .pl(px(left_pad))
             .pr(px(16.))
-            .bg(c(p.sidebar))
-            .border_b_1()
-            .border_color(c(p.hairline))
             .child(
                 div()
                     .flex()
@@ -215,7 +213,14 @@ impl ShellView {
                         apply_theme(this.mode, Some(window), cx);
                         cx.notify();
                     })),
-            )
+            );
+        TitleBar::new()
+            .h(px(size::TOPBAR_H))
+            .pl(px(left_pad))
+            .bg(c(p.sidebar))
+            .border_b_1()
+            .border_color(c(p.hairline))
+            .child(content)
     }
 
     fn sidebar(&self, collapsed: bool, cx: &mut Context<Self>) -> impl IntoElement {

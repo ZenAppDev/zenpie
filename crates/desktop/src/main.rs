@@ -14,6 +14,7 @@ use std::time::Duration;
 use desktop::shell::PageId;
 use desktop::tokens::{ThemeMode, size};
 use desktop::ui::{ShellView, apply_theme};
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 #[derive(Debug)]
@@ -91,6 +92,8 @@ fn main() -> ExitCode {
             apply_theme(args.theme, None, cx);
             let bounds =
                 Bounds::centered(None, gpui_kit::size(px(args.size.0), px(args.size.1)), cx);
+            // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
+            // macOS 红绿灯垂直居中于 44px 顶部栏
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(gpui_kit::size(
@@ -100,9 +103,9 @@ fn main() -> ExitCode {
                 titlebar: Some(TitlebarOptions {
                     title: Some("ZenPie".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.), px(14.))),
+                    traffic_light_position: Some(point(px(12.), px(15.))),
                 }),
-                ..WindowOptions::default()
+                ..TitleBar::window_options()
             };
             let (page, theme, drawer) = (args.page.clone(), args.theme, args.drawer);
             gpui_kit::open_window(options, cx, move |_, cx| {
