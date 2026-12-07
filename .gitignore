@@ -33,3 +33,6 @@ package-lock.json
 
 # Pi harness 运行态（后台任务日志等）
 .pi/
+
+# Spike 探针的锁文件：独立 workspace，每次实测重新生成即可，不入库
+spikes/**/Cargo.lock
