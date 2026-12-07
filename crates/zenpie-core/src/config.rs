@@ -176,6 +176,19 @@ pub fn key_context(plugin_id: &str, pool_id: &str, key_id: u64) -> String {
     format!("keypools/{plugin_id}/{pool_id}/{key_id}")
 }
 
+/// 新增一把池 Key 的参数。
+#[derive(Debug, Clone, Copy)]
+pub struct NewPoolKey<'a> {
+    /// 备注。
+    pub label: &'a str,
+    /// 明文。
+    pub secret: &'a str,
+    /// 权重。
+    pub weight: u32,
+    /// 优先级。
+    pub priority: u32,
+}
+
 /// 解密后的一把 Key。
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlainKey {
@@ -285,11 +298,14 @@ impl GatewayConfig {
         key: &MasterKey,
         plugin_id: &str,
         pool_id: &str,
-        label: &str,
-        secret: &str,
-        weight: u32,
-        priority: u32,
+        new: NewPoolKey<'_>,
     ) -> Result<u64, ConfigError> {
+        let NewPoolKey {
+            label,
+            secret,
+            weight,
+            priority,
+        } = new;
         let pool = self
             .keypools
             .entry(plugin_id.to_string())
@@ -332,7 +348,17 @@ mod tests {
         let key = MasterKey::generate().expect("key");
         let mut cfg = GatewayConfig::default();
         let id = cfg
-            .add_pool_key(&key, "provider-std", "openai", "main", "sk-live-1", 1, 0)
+            .add_pool_key(
+                &key,
+                "provider-std",
+                "openai",
+                NewPoolKey {
+                    label: "main",
+                    secret: "sk-live-1",
+                    weight: 1,
+                    priority: 0,
+                },
+            )
             .expect("add");
         cfg.save(&path).expect("save");
         let raw = std::fs::read_to_string(&path).expect("read");

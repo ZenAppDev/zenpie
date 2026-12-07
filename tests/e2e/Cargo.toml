@@ -12,7 +12,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+axum.workspace = true
 bytes.workspace = true
+futures-util.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true

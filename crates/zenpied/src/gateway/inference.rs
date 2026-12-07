@@ -336,7 +336,9 @@ async fn proxy(
             }
         };
         let status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
-        if (status == 429 || status >= 500) && has_next {
+        // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
+        // 其余 4xx 是请求本身的问题，原样返回给客户端
+        if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
             report_outcome(&s, candidate, false, &format!("status {status}")).await;
             continue;
         }
@@ -403,6 +405,8 @@ struct CatalogEntry {
     load_mode: LoadMode,
     schema: Option<Value>,
     source: ToolSource,
+    /// mcp-hub 对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
+    placeholder: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,10 +444,18 @@ fn websearch_exposure(s: &Shared, agent: Option<&str>) -> Option<Assignment> {
     }
 }
 
-async fn catalog(s: &Shared, agent: Option<&str>) -> Result<Vec<CatalogEntry>, PluginError> {
+/// 工具目录。`include_dynamic` 为假时动态服务只给占位、不连接上游（命中才展开）。
+async fn catalog(
+    s: &Shared,
+    agent: Option<&str>,
+    include_dynamic: bool,
+) -> Result<Vec<CatalogEntry>, PluginError> {
     let mut out = Vec::new();
     if s.bus.active(Slot::Mcp).is_some() {
-        let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}})).unwrap_or_default();
+        let payload = serde_json::to_vec(
+            &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic}}),
+        )
+        .unwrap_or_default();
         let v = s
             .bus
             .invoke(
@@ -477,6 +489,10 @@ async fn catalog(s: &Shared, agent: Option<&str>) -> Result<Vec<CatalogEntry>, P
                 .unwrap_or_default(),
                 schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
                 source: ToolSource::Mcp,
+                placeholder: t
+                    .get("placeholder")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             });
         }
     }
@@ -490,6 +506,7 @@ async fn catalog(s: &Shared, agent: Option<&str>) -> Result<Vec<CatalogEntry>, P
                 "query": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1, "maximum": 20}
             }, "required": ["query"]})),
             source: ToolSource::WebSearch,
+            placeholder: false,
         });
         out.push(CatalogEntry {
             id: "fetch".into(),
@@ -498,6 +515,7 @@ async fn catalog(s: &Shared, agent: Option<&str>) -> Result<Vec<CatalogEntry>, P
             load_mode: exposure.load_mode,
             schema: Some(json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]})),
             source: ToolSource::WebFetch,
+            placeholder: false,
         });
     }
     Ok(out)
@@ -598,7 +616,7 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
         ),
         m if m.starts_with("notifications/") => StatusCode::ACCEPTED.into_response(),
         "ping" => rpc_ok(&id, json!({})),
-        "tools/list" => match catalog(&s, agent).await {
+        "tools/list" => match catalog(&s, agent, false).await {
             Ok(entries) => {
                 let mut tools = Vec::new();
                 let mut any_dynamic = false;
@@ -625,8 +643,9 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let entries = match catalog(&s, agent).await {
-                Ok(e) => e,
+            // 检索与调用才展开动态服务（会连接其上游）；占位条目本身不可调用
+            let entries: Vec<CatalogEntry> = match catalog(&s, agent, true).await {
+                Ok(e) => e.into_iter().filter(|e| !e.placeholder).collect(),
                 Err(e) => return rpc_err(&id, -32603, e.to_string()),
             };
             if name == "zenpie_find_tools" {

@@ -17,7 +17,7 @@ use zenpie_api::{
     ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NewKeyRequest,
     NewKeyResponse, PoolKeyStatus, PoolStatus, Status, mask_secret, paths,
 };
-use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord};
+use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::{Health, Strategy};
 use zenpie_host::bus::CallContext;
@@ -167,18 +167,16 @@ async fn events(
         |(first, mut rx, mut stop)| async move {
             let ev = match first {
                 Some(ev) => ev,
-                None => loop {
-                    tokio::select! {
-                        _ = stop.wait_for(|v| *v) => return None,
-                        received = rx.recv() => match received {
-                            Ok(ev) => break ev,
-                            // 落后太多：告诉客户端整体刷新
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                break zenpie_api::Event { event: "resync".into(), revision: 0, data: Value::Null };
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                        },
-                    }
+                None => tokio::select! {
+                    _ = stop.wait_for(|v| *v) => return None,
+                    received = rx.recv() => match received {
+                        Ok(ev) => ev,
+                        // 落后太多：告诉客户端整体刷新
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            zenpie_api::Event { event: "resync".into(), revision: 0, data: Value::Null }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    },
                 },
             };
             let data = serde_json::to_string(&ev).unwrap_or_default();
@@ -463,10 +461,12 @@ async fn add_pool_key(
             &key,
             &plugin,
             &pool,
-            &req.label,
-            &req.secret,
-            req.weight,
-            req.priority,
+            NewPoolKey {
+                label: &req.label,
+                secret: &req.secret,
+                weight: req.weight,
+                priority: req.priority,
+            },
         )
         .map_err(|e| GatewayError::Config(e.to_string()))
     })?;
@@ -596,8 +596,18 @@ async fn finish(
         req.label
     };
     let id = s.mutate_config("keypool.changed", |cfg| {
-        cfg.add_pool_key(&key, &plugin, &provider, &label, &secret, 1, 0)
-            .map_err(|e| GatewayError::Config(e.to_string()))
+        cfg.add_pool_key(
+            &key,
+            &plugin,
+            &provider,
+            NewPoolKey {
+                label: &label,
+                secret: &secret,
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))
     })?;
     s.rebuild_keypools()?;
     s.emit(
