@@ -144,10 +144,20 @@ fn sync_plan_has_four_operation_kinds() {
 #[test]
 fn sync_plan_operation_kinds_are_stable_strings() {
     let plan = SyncPlan::new("agent-claude")
-        .push(zenpie_decl::SyncOp::EditStructured { path: "/x".into() })
-        .push(zenpie_decl::SyncOp::EditManagedMarkdown { path: "/y".into() })
-        .push(zenpie_decl::SyncOp::SyncSkill { name: "pdf".into() })
-        .push(zenpie_decl::SyncOp::ManageOwnedFile { path: "/z".into() });
+        .push(SyncPlan::edit_structured("~/x.toml"))
+        .push(zenpie_decl::SyncOp::EditManagedMarkdown {
+            path: "~/y.md".into(),
+            body: None,
+        })
+        .push(zenpie_decl::SyncOp::SyncSkill {
+            name: "pdf".into(),
+            target: "~/.claude/skills".into(),
+            files: Default::default(),
+        })
+        .push(zenpie_decl::SyncOp::ManageOwnedFile {
+            path: "~/z".into(),
+            content: None,
+        });
     let kinds: Vec<String> = plan
         .operations
         .iter()
@@ -175,4 +185,27 @@ fn errors_are_typed() {
     let err = UiDeclError::DepthExceeded { depth: 7, max: 6 };
     assert!(err.to_string().contains('7'));
     assert!(err.to_string().contains('6'));
+}
+
+#[test]
+fn sync_plan_accepts_legacy_minimal_operations() {
+    // 只带 kind + path 的旧载荷仍可解析，缺省字段取空。
+    let plan: SyncPlan = serde_json::from_value(serde_json::json!({
+        "agent": "agent-codex",
+        "operations": [
+            {"kind": "edit_structured", "path": "~/.codex/config.toml"},
+            {"kind": "edit_managed_markdown", "path": "~/.codex/AGENTS.md", "body": "rules"},
+            {"kind": "edit_structured", "path": "~/a.json", "format": "jsonc",
+             "edits": [{"keys": ["a"], "value": 1}, {"keys": ["b"]}]}
+        ]
+    }))
+    .expect("解析 SyncPlan");
+    assert_eq!(plan.operations.len(), 3);
+    match &plan.operations[2] {
+        zenpie_decl::SyncOp::EditStructured { format, edits, .. } => {
+            assert_eq!(*format, zenpie_decl::StructuredFormat::Jsonc);
+            assert_eq!(edits[1].value, None);
+        }
+        other => panic!("{other:?}"),
+    }
 }

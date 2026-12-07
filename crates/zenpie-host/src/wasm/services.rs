@@ -705,6 +705,81 @@ impl FsLocalProbe {
     }
 }
 
+/// 规范化路径；不存在的尾段原样拼回（它们还不存在，不可能是符号链接）。
+fn canonical_lenient(path: &Path) -> std::io::Result<PathBuf> {
+    let mut rest = Vec::new();
+    let mut cur = path;
+    loop {
+        match std::fs::canonicalize(cur) {
+            Ok(base) => {
+                let mut out = base;
+                for seg in rest.iter().rev() {
+                    out.push(seg);
+                }
+                return Ok(out);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let name = cur
+                    .file_name()
+                    .ok_or_else(|| std::io::Error::other("路径没有可规范化的祖先"))?;
+                rest.push(name.to_os_string());
+                cur = cur
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("路径没有可规范化的祖先"))?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+impl FsLocalProbe {
+    /// 写入前的白名单复核：返回真实路径（目标或父目录可以尚不存在）。
+    ///
+    /// 与只读探测同样两次比较：展开后的字面路径必须在白名单前缀内（防 `..`），
+    /// 已存在部分规范化后也必须在规范化的白名单前缀内（防符号链接逃逸）。
+    pub fn resolve_for_write(
+        &self,
+        caps: &Capabilities,
+        virtual_path: &str,
+    ) -> Result<PathBuf, PluginError> {
+        let path = self.expand(virtual_path)?;
+        // (根, 是否目录通配)：通配条目只放行其下的路径，精确条目只放行它自己
+        let entries: Vec<(PathBuf, bool)> = caps
+            .agent_paths
+            .iter()
+            .filter_map(|p| {
+                let glob = p.ends_with("/**") || p.ends_with("/*");
+                let trimmed = p.trim_end_matches("/**").trim_end_matches("/*");
+                self.expand(trimmed).ok().map(|r| (r, glob))
+            })
+            .collect();
+        let allowed = |p: &Path, r: &Path, glob: bool| {
+            if glob {
+                p.starts_with(r) && p != r
+            } else {
+                p == r
+            }
+        };
+        if !entries.iter().any(|(r, g)| allowed(&path, r, *g)) {
+            return Err(PluginError::capability_denied(format!(
+                "`{virtual_path}` 不在 agent_paths 白名单内"
+            )));
+        }
+        let real = canonical_lenient(&path).map_err(|e| io_err(&e))?;
+        let real_entries: Vec<(PathBuf, bool)> = entries
+            .iter()
+            .filter_map(|(r, g)| canonical_lenient(r).ok().map(|r| (r, *g)))
+            .collect();
+        if real_entries.iter().any(|(r, g)| allowed(&real, r, *g)) {
+            Ok(real)
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "`{virtual_path}` 解析到白名单之外（符号链接逃逸）"
+            )))
+        }
+    }
+}
+
 impl LocalProbe for FsLocalProbe {
     fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError> {
         Ok(self.resolve(caps, virtual_path)?.is_some())
@@ -903,6 +978,45 @@ mod tests {
             KeyOutcome::from_wire(&json!({})),
             KeyOutcome::TransientError
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_for_write_allows_new_files_but_blocks_escape() {
+        let home = tempfile::tempdir().expect("home");
+        let outside = tempfile::tempdir().expect("outside");
+        let probe = FsLocalProbe::new(home.path());
+        let c = Capabilities {
+            agent_paths: vec![
+                "$HOME/.codex/config.toml".to_string(),
+                "$HOME/.codex/skills/**".to_string(),
+            ],
+            ..Capabilities::default()
+        };
+        // 目录都还不存在：仍可解析到白名单内的新文件
+        let p = probe
+            .resolve_for_write(&c, "~/.codex/skills/pdf/SKILL.md")
+            .expect("new file");
+        assert!(p.ends_with(".codex/skills/pdf/SKILL.md"), "{}", p.display());
+        probe
+            .resolve_for_write(&c, "~/.codex/config.toml")
+            .expect("exact entry");
+        for bad in ["~/.codex/other.toml", "~/.codex/skills", "~/.ssh/config"] {
+            assert_eq!(
+                probe.resolve_for_write(&c, bad).expect_err(bad).code,
+                ErrorCode::CapabilityDenied,
+                "{bad}"
+            );
+        }
+        // 白名单根之下的符号链接指向外部：写入被拒
+        // （白名单根自身是用户建的符号链接时照常跟随，与只读 `resolve` 一致，兼容 dotfiles 管理器）
+        std::fs::create_dir_all(home.path().join(".codex/skills")).expect("mkdir");
+        std::os::unix::fs::symlink(outside.path(), home.path().join(".codex/skills/pdf"))
+            .expect("symlink");
+        let err = probe
+            .resolve_for_write(&c, "~/.codex/skills/pdf/SKILL.md")
+            .expect_err("escape");
+        assert_eq!(err.code, ErrorCode::CapabilityDenied);
     }
 
     #[cfg(unix)]
