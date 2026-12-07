@@ -70,7 +70,9 @@ pub enum ManifestError {
     InvalidAllowHost { host: String },
 
     /// `agent_paths` 里出现了未以 `$HOME` 或 `~` 开头的相对路径。
-    #[error("agent_paths 中的 `{path}` 不合法：必须以 `$HOME/` 或 `~/` 开头")]
+    #[error(
+        "agent_paths 中的 `{path}` 不合法：必须以 `$HOME/`、`~/`、`$CONFIG_DIR/` 或 `$WORKSPACE/` 开头"
+    )]
     InvalidAgentPath { path: String },
 
     /// `probe_binaries` 里出现了路径分隔符，等于绕过 PATH 探测。

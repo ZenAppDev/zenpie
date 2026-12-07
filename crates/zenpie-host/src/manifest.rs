@@ -344,7 +344,8 @@ impl Manifest {
         }
 
         for path in &self.capabilities.agent_paths {
-            if !(path.starts_with("$HOME/") || path.starts_with("~/")) {
+            let known = ["$HOME/", "~/", "$CONFIG_DIR/", "$WORKSPACE/"];
+            if !known.iter().any(|k| path.starts_with(k)) {
                 return Err(ManifestError::InvalidAgentPath { path: path.clone() });
             }
             if path.contains("..") {

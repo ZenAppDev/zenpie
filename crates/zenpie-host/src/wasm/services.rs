@@ -546,20 +546,87 @@ pub trait LocalProbe: Send + Sync + 'static {
     -> Result<Option<Value>, PluginError>;
 }
 
+/// 虚拟路径的根。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VirtualRoot {
+    Home,
+    Config,
+    Workspace,
+}
+
+fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
+    for (prefix, root) in [
+        ("$HOME", VirtualRoot::Home),
+        ("~", VirtualRoot::Home),
+        ("$CONFIG_DIR", VirtualRoot::Config),
+        ("$WORKSPACE", VirtualRoot::Workspace),
+    ] {
+        if p == prefix {
+            return Some((root, ""));
+        }
+        if let Some(rest) = p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) {
+            return Some((root, rest));
+        }
+    }
+    None
+}
+
 /// 以真实文件系统实现的只读探测，按 `agent_paths` 白名单与规范化后的真实路径守门（§7 Stage 5）。
 #[derive(Debug, Clone)]
 pub struct FsLocalProbe {
     home: PathBuf,
+    config_dir: PathBuf,
+    workspace: Option<PathBuf>,
     path_env: Option<std::ffi::OsString>,
+}
+
+/// 平台配置目录：Windows `%APPDATA%`；其余平台 `$XDG_CONFIG_HOME` 或 `~/.config`
+/// （opencode、zed 等 CLI 工具在 macOS 上同样使用 `~/.config`）。
+fn default_config_dir(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(a);
+        }
+        return home.join("AppData/Roaming");
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from)
 }
 
 impl FsLocalProbe {
     /// 以指定的 `$HOME` 构造（测试传沙箱目录，严禁触碰真实用户目录）。
     pub fn new(home: impl Into<PathBuf>) -> Self {
+        let home = home.into();
         Self {
-            home: home.into(),
+            config_dir: home.join(".config"),
+            home,
+            workspace: None,
             path_env: std::env::var_os("PATH"),
         }
+    }
+
+    /// 以当前用户真实目录构造（`$CONFIG_DIR` 按平台规则解析）。生产路径专用。
+    pub fn for_current_user(home: impl Into<PathBuf>) -> Self {
+        let home = home.into();
+        Self {
+            config_dir: default_config_dir(&home),
+            ..Self::new(home)
+        }
+    }
+
+    /// 覆盖 `$CONFIG_DIR`。
+    #[must_use]
+    pub fn with_config_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config_dir = dir.into();
+        self
+    }
+
+    /// 设置 `$WORKSPACE`（Project Profile 的项目根目录）；未设置时 `$WORKSPACE/...` 一律拒绝。
+    #[must_use]
+    pub fn with_workspace(mut self, dir: Option<PathBuf>) -> Self {
+        self.workspace = dir;
+        self
     }
 
     /// 覆盖 `PATH`（测试用）。
@@ -569,13 +636,20 @@ impl FsLocalProbe {
         self
     }
 
-    /// 把 `$HOME/...` / `~/...` 展开成真实路径；拒绝 `..` 与绝对路径。
+    /// 把 `$HOME/` / `~/` / `$CONFIG_DIR/` / `$WORKSPACE/` 开头的虚拟路径展开成真实路径；拒绝 `..` 与绝对路径。
     fn expand(&self, virtual_path: &str) -> Result<PathBuf, PluginError> {
-        let rest = virtual_path
-            .strip_prefix("$HOME/")
-            .or_else(|| virtual_path.strip_prefix("~/"))
-            .or_else(|| (virtual_path == "$HOME" || virtual_path == "~").then_some(""))
-            .ok_or_else(|| PluginError::invalid_input("虚拟路径必须以 $HOME/ 或 ~/ 开头"))?;
+        let (base, rest) = split_virtual(virtual_path).ok_or_else(|| {
+            PluginError::invalid_input(
+                "虚拟路径必须以 $HOME/、~/、$CONFIG_DIR/ 或 $WORKSPACE/ 开头",
+            )
+        })?;
+        let base = match base {
+            VirtualRoot::Home => self.home.clone(),
+            VirtualRoot::Config => self.config_dir.clone(),
+            VirtualRoot::Workspace => self.workspace.clone().ok_or_else(|| {
+                PluginError::capability_denied("当前没有打开项目（$WORKSPACE 未设置）")
+            })?,
+        };
         let rel = Path::new(rest);
         if rel
             .components()
@@ -583,7 +657,7 @@ impl FsLocalProbe {
         {
             return Err(PluginError::invalid_input("虚拟路径不允许 .. 或绝对路径"));
         }
-        Ok(self.home.join(rel))
+        Ok(base.join(rel))
     }
 
     /// 白名单前缀：`$HOME/.codex/**` → `<home>/.codex`。
@@ -883,5 +957,48 @@ mod tests {
             probe.list_dir(&c, "$HOME/.codex").expect("list"),
             vec!["config.toml", "escape"]
         );
+    }
+}
+
+#[cfg(test)]
+mod virtual_root_tests {
+    use super::*;
+
+    #[test]
+    fn config_dir_and_workspace_roots() {
+        let home = tempfile::tempdir().expect("home");
+        let ws = tempfile::tempdir().expect("ws");
+        std::fs::create_dir_all(home.path().join(".config/zed")).expect("mkdir");
+        std::fs::write(home.path().join(".config/zed/settings.json"), "{}").expect("write");
+        std::fs::write(ws.path().join("AGENTS.md"), "rules").expect("write");
+        let caps = Capabilities {
+            agent_paths: vec![
+                "$CONFIG_DIR/zed/settings.json".into(),
+                "$WORKSPACE/AGENTS.md".into(),
+            ],
+            ..Capabilities::default()
+        };
+        let probe = FsLocalProbe::new(home.path());
+        assert_eq!(
+            probe
+                .read_text_file(&caps, "$CONFIG_DIR/zed/settings.json", 64)
+                .expect("read"),
+            Some("{}".into())
+        );
+        assert_eq!(
+            probe
+                .path_exists(&caps, "$WORKSPACE/AGENTS.md")
+                .expect_err("无项目")
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+        let probe = probe.with_workspace(Some(ws.path().to_path_buf()));
+        assert_eq!(
+            probe
+                .read_text_file(&caps, "$WORKSPACE/AGENTS.md", 64)
+                .expect("read"),
+            Some("rules".into())
+        );
+        assert!(split_virtual("$WORKSPACEX/a").is_none(), "前缀必须完整匹配");
     }
 }
