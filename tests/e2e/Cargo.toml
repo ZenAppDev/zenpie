@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-e2e"
-description = "端到端测试：跨 crate 的集成行为（§8 tests/e2e）"
+description = "端到端测试：跨 crate 的集成行为与分层验收套件（06-e2e-testing.md）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+toml_edit.workspace = true
+zenpie-host.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
