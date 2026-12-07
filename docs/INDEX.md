@@ -22,6 +22,7 @@
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
+- [architecture/04-cicd-ota.md](architecture/04-cicd-ota.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
 
 <!-- docstrata:end -->

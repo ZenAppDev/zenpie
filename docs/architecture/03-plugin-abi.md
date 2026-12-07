@@ -1,6 +1,6 @@
 # zenpie 插件 ABI 契约与运行时加载器规范
 
-> 状态：草案 v1（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)。
+> 状态：草案 v1（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的二进制契约、打包分发格式、能力隔离边界与加载器生命周期。
 
 ---
@@ -71,6 +71,8 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 ---
 
 ## 3. Track A：WebAssembly 组件模型契约（`wasm32-wasip2`）
+
+> **实现前置说明**：下文基于 `wasmtime` 的 AOT `.cwasm < 5 ms` 与 §7 Stage 3–7 Wasm 运行时原型，取决于 [01-architecture.md §11](01-architecture.md) 中的 **`wasmtime` 三选一** 决策；在该决策定案前，WIT 契约与 Stage 0–2 先行落地，运行时后端按最终选型适配。
 
 参考 Zed 扩展体系，zenpie 选用 **WebAssembly Component Model（`wasm32-wasip2`）** 作为跨平台默认执行引擎：
 
@@ -725,6 +727,8 @@ idle_reclaim_secs = 300
 ---
 
 ## 7. 7 阶段加载器生命周期（`zenpie-host::loader`）
+
+> Stage 0–2 静态扫描、摘要与权限/基数守门独立于运行时引擎先行实现；**Wasm 路径的 Stage 3–7 运行时原型（含 `.cwasm < 5 ms` 目标）取决于 [01-architecture.md §11](01-architecture.md) 的 `wasmtime` 三选一决策**。
 
 ```text
 [Stage 0/1: 静态扫描] ──▶ [Stage 2: 权限/哈希/基数守门] ──▶ [Stage 3: 懒准备与平台缓存]

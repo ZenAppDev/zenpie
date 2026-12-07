@@ -1,6 +1,6 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v5（2026-12-07），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)。
+> 状态：草案 v6（2026-12-07），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)。
 > 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务、Skills 或搜索引擎，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的核心决策
@@ -15,11 +15,12 @@
 | D6 | **100% 纯 Rust + 零 C 编译依赖**：全栈严禁引入需 `cc`/`cmake`/NASM 的依赖（封禁 `ring`、`aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`），由 `cargo-deny` 与 `tests/deps` 强制拦截（§7、§8） |
 | D7 | **纯 Rust `tokio` HTTP 栈**：服务端用 `axum` + `hyper` 1.x + `tower`；客户端用 **`reqwest`（关闭默认特性，启用 `rustls-tls-no-provider` / `http2` / `stream` 并注入纯 Rust `CryptoProvider`）**，统一代理、白名单与打码（§7） |
 | D8 | **独立 GitHub 仓库分发与透明信任模型**：主仓库只发纯净微内核；官方与社区插件经 [`ZenAppDev/zenpie-plugins`](https://github.com/ZenAppDev/zenpie-plugins)（含 `registry.json`）及任意社区 GitHub 仓库分发 `.zenpie-plugin`（`.tar.gz`），不设复杂密钥签名体系，靠来源仓库 URL + SHA-256 + `plugin.toml` 权限人工确认守门（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
-| D9 | **纯 Rust + Wasm 双后端与统一 SDK**：支持 `declarative`、WebAssembly 组件（`wasm32-wasip2` + `wasmtime` + `wit-bindgen`，参考 Zed）与纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`），不要 C ABI；作者用 `zenpie-plugin` 一套纯 Rust 源码双端编译（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
+| D9 | **纯 Rust + Wasm 双后端与统一 SDK**：支持 `declarative`、WebAssembly 组件（`wasm32-wasip2` + `wit-bindgen`，参考 Zed；Wasm 运行时后端待 §11 `wasmtime` 三选一定案）与纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`），不要 C ABI；作者用 `zenpie-plugin` 一套纯 Rust 源码双端编译（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
 | D10 | **最小权限、热重载与崩溃隔离**：Stage 0 仅扫 `plugin.toml`（零代码执行）；强制拦截越权网络/总线/探测；Wasm 支持零重启热换与 100% 内存回收，动态库采用独立 inode 副本加载与排空退役（不调 `dlclose`/`FreeLibrary`），配单插件初始化崩溃探针隔离与 3 次连续崩溃安全模式（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
 | D11 | **三层插件化桌面端布局**：基于 `gpui` + `gpui-component` 提供固定主骨架（仅独占插件进「能力中心」，多例插件聚合进固定工作区）、4 套标准页面模板及 3 个内置高阶声明组件（§4、[02-layout.md](02-layout.md)） |
 | D12 | **首批 6 家独立 `agent` 插件 + `Plan-Only` 安全落盘**：首批仅覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件）；插件只有白名单只读探测权并输出 `SyncPlan`，由宿主 `zenpie-edit` 原子写入、自动备份与一键回滚（§5） |
 | D13 | **双端口鉴权、纯 Rust 密码学与三平台对等**：推理/MCP 面（`3625`）与管理面（`3626`）分端口鉴权；落盘凭据用纯 Rust `aes-gcm` + `hkdf` 加密；图形、后台驻留、目录、IPC、钥匙串/DPAPI、原子写与子进程回收三平台对等封装（§2.2、§6） |
+| D14 | **人工克制发版与双进程纯 Rust OTA**：PR 仅全量验证不发版，仅含 `[release]` 标记的 `main` 推送经临时引用统一构建三平台产物与 `.sha256` 并无强推回写主干；`zenpie-desktop` 与 `zenpied` 基于 GitHub Releases、四重流式 SHA-256、持久化暂存与平台原生原子替换完成自更新（§8.2、[04-cicd-ota.md](04-cicd-ota.md)） |
 
 ---
 
@@ -75,7 +76,7 @@
 
 ### 2.1 双进程分工与 `zenpied` CLI
 
-- **`zenpied`（网关加载器）**：内置双端口 `axum`、纯 Rust `reqwest` 受控客户端、通用 `KeyPool`、加密存储与 `zenpie-host`；本机 CLI 子命令经平台安全 IPC 委托运行中的 `zenpied` 执行，确保数据目录唯一写入者。核心子命令：`serve`、`mcp [--profile <name>]`（stdio→`/mcp` 桥接）、`admin-header list|add|remove|rotate`、`plugins list|install <repo-or-pkg>|install --dev <dir>|confirm|activate|disable|reload|remove|pack`、`stop`、`safe-mode status|clear`、`version [--json]`。
+- **`zenpied`（网关加载器）**：内置双端口 `axum`、纯 Rust `reqwest` 受控客户端、通用 `KeyPool`、加密存储与 `zenpie-host`；本机 CLI 子命令经平台安全 IPC 委托运行中的 `zenpied` 执行，确保数据目录唯一写入者。核心子命令：`serve`、`mcp [--profile <name>]`（stdio→`/mcp` 桥接）、`admin-header list|add|remove|rotate`、`plugins list|install <repo-or-pkg>|install --dev <dir>|confirm|activate|disable|reload|remove|pack`、`update check|apply`、`stop`、`safe-mode status|clear`、`version [--json]`。
 - **ZenPie Desktop（外壳与本地加载器）**：负责渲染插件声明 UI、多实例管理与 `daemonctl` 托管；内嵌 `zenpie-agent` 运行 `skills` 与 `agent.*` 插件并执行 `Plan-Only` 安全落盘。
 
 ### 2.2 三平台系统集成对等表（macOS · Windows · Linux）
@@ -89,9 +90,11 @@
 | **标准目录划分** | `~/Library/{Application Support,Caches,Logs}/ZenPie` | `%LOCALAPPDATA%\ZenPie\{data,cache,logs}`（落盘前剥离 `\\?\`） | XDG `~/.local/share`、`~/.cache`、`~/.local/state` |
 | **本机 IPC / 单实例** | Unix Domain Socket（`0600`） | Named Pipe（当前用户 SID DACL + `FIRST_PIPE_INSTANCE`） | Unix Domain Socket（`$XDG_RUNTIME_DIR`，`0600`） |
 | **主密钥与钥匙串** | Keychain（Security.framework，单根主密钥） | DPAPI（`CurrentUser`）+ Credential Manager | Secret Service（libsecret / KWallet）或 `0600` 文件 |
-| **原子写与动态加载** | 写新文件 `fsync` + `rename` 新 inode（防 Apple Silicon 签名失效 `SIGKILL`/`SIGBUS`）；Hardened Runtime 带 `allow-jit` | `FILE_SHARE_DELETE` + 退避 `rename`；运行中 `.exe` 改名 `.exe.old` 升级；独立副本加载 `.dll` 防锁死 | 同目录临时文件 `fsync` + 原子 `rename` + 目录 `fsync` |
+| **原子写与动态加载** | 写新文件 `fsync` + `rename` 新 inode（防 Apple Silicon 签名失效 `SIGKILL`/`SIGBUS`） | `FILE_SHARE_DELETE` + 退避 `rename`；独立副本加载 `.dll` 防锁死 | 同目录临时文件 `fsync` + 原子 `rename` + 目录 `fsync` |
 | **子进程与 PATH** | 解析 Login Shell 补齐 `PATH`；独立进程组回收 | 按 `PATHEXT` 解析 + `CREATE_NO_WINDOW` + `KILL_ON_JOB_CLOSE` Job Object | 独立进程组 / `PR_SET_PDEATHSIG` 自动清理 |
 | **Skills 目录映射** | 同卷 `symlink`，需转换用带 SHA-256 受管副本 | 同卷免提权 **NTFS Junction**，跨卷/转换用带哈希受管副本 | 同卷 `symlink`，需转换用带哈希受管副本 |
+
+> 三平台安装打包、分阶段代码签名/公证（含 macOS Hardened Runtime）与运行中二进制 OTA 原子替换详见 [04-cicd-ota.md](04-cicd-ota.md)。
 
 ---
 
@@ -143,11 +146,13 @@
 | 归档与压缩 | `tar` + `flate2`（纯 Rust `miniz_oxide` / `zlib-rs` 后端） | 打包 `.zenpie-plugin`（`.tar.gz`），**严禁 `zstd-sys`、`libz-sys`、`bzip2-sys`** |
 | 插件双引擎 | `wasmtime`（禁默认特性与 `cache`，开 `runtime`/`cranelift`/`component-model`/`async`）+ `wit-bindgen`；**`abi_stable` + `async_ffi` + `libloading`** | 自管 `.cwasm` 缓存；纯 Rust 布局核验与异步 FFI，零 C 代码 |
 | 保格式编辑与系统原语 | `zenpie-edit`（`toml_edit` / JSONC CST / 行级 YAML / Markdown 受管块）；`zenpie-x`（`tempfile`、`fs4`、`dunce`、OS 原生绑定与纯 Rust 文件存储） | 零第三方 C 源码编译，**不引 `libsqlite3-sys`** |
-| 桌面 UI 与质量守门 | `gpui-component`（锁 `gpui`）、`tray-icon`、`muda`、`keyring`、`usvg`/`resvg`、`cargo-packager`；`cargo-nextest`、`insta`、`cargo-deny`、`cargo auditable` | 业务仅调 `desktop::ui` 与 `desktop::platform`；三平台 CI 实跑 |
+| 桌面 UI 封装 | `gpui-component`（锁 `gpui`）、`tray-icon`、`muda`、`keyring`、`usvg`/`resvg` | 业务仅调 `desktop::ui` 与 `desktop::platform`；CI 门禁、打包与 OTA 工具链见 [04-cicd-ota.md](04-cicd-ota.md) |
 
 ---
 
-## 8. 双仓库布局与自动化守门
+## 8. 双仓库布局、自动化守门与发版 / OTA 总览
+
+### 8.1 双仓库布局与架构守门
 
 ```text
 # 仓库 1：ZenAppDev/zenpie（主仓库：纯加载器底座 + ABI 契约 + 桌面端外壳）
@@ -177,7 +182,16 @@ zenpie-plugins/
 └── registry.json                   # 目录索引（经 path 指向源码目录与 Release 包；本地仍平铺安装至 <plugins-dir>/<id>/）
 ```
 
-**自动化架构守门（`tests/deps`）**：① 依赖树严禁出现 `cc`、`cmake`、`ring`、`aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`；② 插件与主仓库物理分离，天然杜绝内核特权；③ `desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`，`zenpied` 不依赖图形框架与 `zenpie-agent`。
+**自动化架构守门（`tests/deps`）**：① 依赖树严禁引入未审计的 C 源码依赖（封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`，网关侧严禁 `ring`，`wasmtime` 选型见 §11）；② 插件与主仓库物理分离，天然杜绝内核特权；③ `desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`，`zenpied` 不依赖图形框架与 `zenpie-agent`。
+
+### 8.2 CI/CD 发版与 OTA 自更新总览
+
+完整三平台 CI 矩阵、发版脚本门禁、打包签名策略、双进程纯 Rust OTA 状态机及多仓协同详见 **[04-cicd-ota.md](04-cicd-ota.md)**。核心设计要点：
+
+- **受控 `[release]` 四段发版流水线**：PR 仅做三平台全量检查与发版脚本自测，永不发版；仅当 `main` 推送（非 bot）包含 `[release]` 标记且 `CHANGELOG.md` 具备真实变更说明时，才在临时引用 `ci/release-<ver>-<run_id>` 上统一锁定版本并并行构建三平台产物，全绿后发布 GitHub Release 与 `.sha256` sidecar，再无强推推进 `main` 并回收临时引用（[04-cicd-ota.md §2–§3](04-cicd-ota.md)）。
+- **三平台对等产物与分阶段签名**：同步产出桌面套件（`zenpie-desktop` + 同版本 `zenpied`）与独立无头 `zenpied`（含多架构 OCI 镜像）；早期 0→1 阶段免外部证书依赖（macOS ad-hoc `.dmg` + 全量 `.sha256`），公开版本 `v0.1+` 切入 Developer ID 公证与 Authenticode 签名（[04-cicd-ota.md §4](04-cicd-ota.md)）。
+- **双进程纯 Rust OTA 与崩溃韧性对账**：复用纯 Rust `reqwest` + `rustls-graviola` + 流式四重 SHA-256 校验，将验证后的双二进制持久暂存至 `<data-dir>/update/` 并立即装弹替换器（Windows 自拷贝脱离 helper + 排他锁；Unix 严格单引号原子 `mv` 新 inode）；替换前经 `daemonctl` 优雅排空本地 `zenpied`，启动期自动对账（3 次失败熔断防死循环），默认不越界且无遥测（[04-cicd-ota.md §5](04-cicd-ota.md)）。
+- **三类产物解耦协同**：主仓运行时（`vX.Y.Z`）、4 个独立发版契约 crate（crates.io）与 `ZenAppDev/zenpie-plugins`（`<plugin-id>-v<ver>` + `registry.json`）各自按语义版本独立演进（[04-cicd-ota.md §6](04-cicd-ota.md)）。
 
 ---
 
@@ -189,7 +203,8 @@ zenpie-plugins/
 | 全插件化与跨槽位总线延迟开销 | `BodyHandle` 零拷贝直通 + `.cwasm` 预编译缓存 + 内存态总线；M0 压测附加开销 `< 1 ms` |
 | 独占切换或静/动态模式即时切换并发竞态 | `ArcSwap` 原子切流 + single-flight 懒加载 + 变更即时触发目标 Profile 重新同步 |
 | 插件 UI 体验割裂或侧栏膨胀 | 强制固定主骨架 + 仅独占总控进能力中心 + 4 套标准模板 + 原生系统弹窗 |
-| macOS 公证（Hardened Runtime）与三平台差异 | M0 实测 macOS 公证（带 `allow-jit`）、Windows 动态库副本与 RDP WARP、Linux Wayland/X11 |
+| 三平台运行期系统差异 | M0 实测 Windows 动态库副本与 RDP WARP、Linux Wayland/X11（macOS 公证、打包签名与 OTA 替换风险见 [04-cicd-ota.md §8](04-cicd-ota.md)） |
+| `wasmtime` 极小 C 编译与零 C 边界冲突 | `wasmtime` 构建会编 `helpers.c`（Windows 另编 `windows.c`），无法靠 feature 关闭；M0 先收敛 §11 的 `wasmtime` 三选一再落地 Wasm 运行时原型（Stage 3–7） |
 
 ---
 
@@ -197,9 +212,9 @@ zenpie-plugins/
 
 | 阶段 | 核心交付 | 完成标准 |
 | --- | --- | --- |
-| **M0 加载器与布局原型** | 纯 Rust `reqwest` + `tests/deps` 守门；`zenpie-host` 双引擎加载器、独占互斥、总线、懒加载与 `KeyPool`；`gpui-component` 主骨架与 4 套模板三平台实跑 | `cargo tree` 零 `cc`；`.cwasm < 5 ms`、流式开销 `< 1 ms`；独占互斥与故障隔离全绿；三平台截图 |
-| **M1 网关与首批网关插件** | `zenpied` 双平面底座与加密存储；建 `ZenAppDev/zenpie-plugins` 交付 `router-core`、`provider-std`、首个订阅插件、`mcp-hub`、`websearch-hub` | 装入插件后模型流式推理、多 Key 冷却回退、联网搜索与静/动态 MCP 全通 |
-| **M2 桌面端与首批 6 家 Agent** | 桌面端主骨架、能力中心导航与 `daemonctl`；`zenpie-agent` 与 `zenpie-edit`；`skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}` | 三平台界面自由勾选 MCP/Skills/WebSearch 分配与静/动态模式，Diff 预览落盘与回滚全通 |
+| **M0 加载器与布局原型** | 纯 Rust `reqwest` + `tests/deps` 与三平台 CI 守门；`zenpie-host` Stage 0–2 静态扫描、独占互斥、总线与 `KeyPool`；`gpui-component` 主骨架与 4 套模板三平台实跑；**Wasm 运行时原型（[03-plugin-abi.md §7](03-plugin-abi.md) 的 Stage 3–7、`.cwasm < 5 ms`）取决于 §11 的 `wasmtime` 三选一决策** | 网关零 C 守门按决策口径全绿；Stage 0–2、独占互斥与 `KeyPool` 全绿；`wasmtime` 三选一定案后补齐 Wasm Stage 3–7（`.cwasm < 5 ms`、流式开销 `< 1 ms`）与故障隔离；三平台截图 |
+| **M1 网关与首批网关插件** | `zenpied` 双平面底座与加密存储；建 `ZenAppDev/zenpie-plugins` 交付 `router-core`、`provider-std`、首个订阅插件、`mcp-hub`、`websearch-hub`；落地 `[release]` 发版流水线与脚本自测 | 装入插件后模型流式推理、多 Key 冷却回退、联网搜索与静/动态 MCP 全通；内部干跑三平台发版与 OTA 冒烟 |
+| **M2 桌面端与首批 6 家 Agent** | 桌面端主骨架、能力中心导航与 `daemonctl`；`zenpie-agent` 与 `zenpie-edit`；`skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}`；双进程 OTA 原子替换与启动对账（[04-cicd-ota.md §7](04-cicd-ota.md)） | 三平台界面自由勾选 MCP/Skills/WebSearch 分配与静/动态模式，Diff 预览落盘与回滚全通；三平台实机 OTA 升级全通（首个公开版 `v0.1`） |
 | **M3 多实例与社区生态** | 多实例管理；对接 `registry.json` 与任意社区 GitHub 仓库一键安装/独占切换；`zenpie-preview`；`api`/`abi`/`decl` 定版 `1.0` | 社区新建 GitHub 仓库数分钟即可开发发布新供应商、新 Agent 或替代型独占插件 |
 | **M4 生态深化** | 开放更多 `middleware.*`、`observer.*` 插件与跨设备配置同步 | — |
 
@@ -210,3 +225,7 @@ zenpie-plugins/
 1. **命名与标识**：暂用 `zenpied`、ZenPie Desktop、`.zenpie-plugin`、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 `3625`/`3626`（dev `3635`/`3636`），bundle id 建议 `io.github.zenappdev.zenpie`（dev 加 `.dev`）。
 2. **`websearch-hub` 内部扩展粒度**：是在 `websearch-hub` 内置常见搜索源 + 自定义 HTTP 模板与 `KeyPool` 调度，还是进一步支持挂接二级搜索引擎子插件？
 3. **远端无头实例默认后端策略**：建议官方 Docker 镜像默认只开放 `declarative` 与 `wasm` 插件（`--allow-dylib-plugins=false`），需加载 `rust-dylib` 时显式开启。
+4. **`wasmtime` 三选一（决定 Wasm 运行时原型 [03-plugin-abi.md §7](03-plugin-abi.md) 的 Stage 3–7 与 `.cwasm < 5 ms` 实现路径）**：实测 `wasmtime` 构建期会编译极少量 C 辅助代码（`helpers.c`，Windows 上另含 `wasmtime-internal-fiber` 的 `windows.c`），无法靠 feature 关掉，须在落地 Wasm 运行时原型前从三条路线中定案：
+   - **方案 A（换纯 Rust Wasm 引擎，如 `wasmi`）**：保持网关全树 `CC=/bin/false` 真·零 C 编译；代价是无 Cranelift 原生 AOT，需重新评估 `.cwasm < 5 ms` 目标与 WASI P2 Component Model 完整度。
+   - **方案 B（保留 `wasmtime`，对极小 C 辅助文件登记白名单）**：完整保留 WASI P2 Component Model 与 `.cwasm < 5 ms` AOT 预编译；代价是将零 C 红线收窄为「网关核心（HTTP/TLS/密码学/归档/存储）零 C，审计白名单豁免 `wasmtime` 极小 C 辅助文件」（同时 macOS 公证需附 `allow-jit`）。
+   - **方案 C（网关侧仅跑 `declarative` + `rust-dylib`，Wasm 下沉桌面端或独立执行器）**：保持无头 `zenpied` 真·零 C 编译；代价是与待决策项 #3（远端 Docker 默认仅开放 `declarative`/`wasm`）存在张力，需重新权衡远端无头扩展形态。
