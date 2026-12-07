@@ -69,6 +69,7 @@ wasmtime = { version = "51", default-features = false, features = ["runtime", "c
 abi_stable = "0.11"
 async-ffi = "0.5"
 libloading = "0.9"
+wit-parser = { version = "0.264", default-features = false, features = ["std"] }
 
 # 保格式编辑与系统原语
 toml_edit = "0.25"
