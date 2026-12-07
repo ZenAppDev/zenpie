@@ -187,7 +187,7 @@ tests/e2e/
 
 ### 3.7 性能类验收的可复现基准规范（`< 5 ms` 与 `< 1 ms`）
 
-[01-architecture.md §10](01-architecture.md) M0 要求 **`wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms`**。由于公共 CI 共享虚拟 Runner 存在宿主机调度抖动，直接把 `< 1 ms` 写成普通 `#[test]` 墙钟断言会导致严重假阳性，放宽阈值又会失去守门作用。统一采用**“常驻结构不变量测试 + 独立配对差分基准”**双轨验证：
+[01-architecture.md §10](01-architecture.md) M0 要求 **`wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms`**（M0 Spike 探针基线数据见 [core-wasm-abi.md](../specs/core-wasm-abi.md) 与 [wasmi-spike-results.md](../knowledge/wasmi-spike-results.md)）。由于公共 CI 共享虚拟 Runner 存在宿主机调度抖动，直接把 `< 1 ms` 写成普通 `#[test]` 墙钟断言会导致严重假阳性，放宽阈值又会失去守门作用。待 `zenpie-host` 与 `zenpied` 正式接入后，统一采用**“常驻结构不变量测试 + 独立配对差分基准”**双轨验证：
 
 1. **结构与复杂度不变量（进常驻 `tests/e2e`，零抖动）**：
    - 断言流式 `BodyHandle` 转发 1,000 个 SSE chunk 期间，Wasm 实例线性内存增长为 `0` 页，且跨边界控制面调用次数为常数 $O(1)$（不随 chunk 数量线性增长）；
