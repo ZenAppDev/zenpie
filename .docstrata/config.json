@@ -1,4 +1,6 @@
 {
+  "locale": "zh",
+  "docNaming": "ascii",
   "stopHook": "off",
   "autoMigrateMaxFiles": 5,
   "autoMigrateMaxLines": 300,
@@ -20,9 +22,6 @@
     "GLOSSARY-MAP.md",
     "CONTEXT.md",
     "*.openapi.*",
-    "apifox-*",
-    "01-architecture.md",
-    "02-layout.md",
-    "03-plugin-abi.md"
+    "apifox-*"
   ]
 }
