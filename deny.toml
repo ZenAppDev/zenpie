@@ -1,0 +1,76 @@
+# cargo-deny 配置：§7 零 C 编译红线的第一道守门。
+#
+# 用法：`cargo deny check`（本地）与 CI 三平台矩阵。
+# 与 `tests/deps` 的分工：
+# - deny.toml 面向「整棵依赖树」，覆盖未启用 feature 的分支与跨平台 cfg；
+# - tests/deps 面向「本平台实际编译树 + 工作区分层」，两者互补。
+
+[graph]
+# 目标平台在 CI 矩阵里通过 --target 覆盖；这里只保留默认全集。
+all-features = false
+
+[advisories]
+version = 2
+# 0→1 阶段不因 yanked 版本或未修复的 RUSTSEC 立刻阻断，但必须显式登记例外。
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+# 只允许宽松许可；遇到 GPL/AGPL 等强著佐权许可直接失败。
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "Zlib",
+  "MPL-2.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "OpenSSL",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+# §7 零 C 编译红线的封禁清单。
+# 这些 crate 自带 C/C++ 源码，会被构建期编译器编译，
+# 与「100% 纯 Rust、零 C 编译依赖」的核心定位冲突，因此一律 deny。
+#
+# 注意：`cc` / `cmake` / `bindgen` 本身不在这里。
+# 它们是构建工具，不代表真的编了 C（`psm` 只汇编 `.s`、`embed-resource` 只编
+# Windows 资源），把它们 deny 会让守门失去信号。这三个由 `tests/deps` 的
+# `check_cc_consumers` 接管：任何 crate 间接引入它们，都必须在
+# `AUDITED_CC_CONSUMERS` 里写明审计结论，否则测试失败。
+deny = [
+  # 自带 C 源码的加密实现
+  { name = "ring" },
+  { name = "aws-lc-sys" },
+  { name = "aws-lc-rs" },
+  { name = "openssl-sys" },
+  # 自带 C 源码的压缩实现
+  { name = "zstd-sys" },
+  { name = "libz-sys" },
+  { name = "bzip2-sys" },
+  # 自带 C 源码的数据库驱动
+  { name = "libsqlite3-sys" },
+  # 自带 C 源码的字体栈
+  { name = "freetype-sys" },
+]
+
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

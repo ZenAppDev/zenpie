@@ -1,0 +1,14 @@
+[package]
+name = "zenpie-plugin"
+description = "插件作者统一 SDK（一套源码双端编译）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# §8：独立发版，插件作者与社区直接依赖 crates.io 上的版本
+publish = ["crates.io"]
+
+
+[lints]
+workspace = true

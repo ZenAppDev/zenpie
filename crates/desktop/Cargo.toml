@@ -1,0 +1,26 @@
+[package]
+name = "desktop"
+description = "ZenPie Desktop 外壳（gpui + gpui-component）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "zenpie-desktop"
+path = "src/main.rs"
+
+# §8 分层约束：desktop UI 层只能经由管理 API 契约（zenpie-api / zenpie-client）
+# 与网关通信，不得依赖 zenpie-core / zenpied / zenpie-plugin / zenpie-host。
+# 这条红线由 tests/deps 的 layering 规则强制。
+
+[dependencies]
+# D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑）。
+# 目前入口还是占位，尚未真正调用，故先关掉未使用依赖告警。
+zenpie-agent = { workspace = true }
+
+[lints]
+workspace = true
+

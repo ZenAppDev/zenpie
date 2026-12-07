@@ -4,6 +4,8 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-还没有 ADR。
+有效 1 条，共 1 条。
+
+- [ADR-0001](0001-Zero-C-dependency-applies-to-the-gateway-not-the.md) Zero C dependency applies to the gateway, not the desktop · `crates/**` +2 · 重查：gpui or wasmtime upgrade removes the C source dependency
 
 <!-- docstrata:end -->

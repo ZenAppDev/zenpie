@@ -1,0 +1,195 @@
+package zenpie:plugin@0.1.0;
+
+interface types {
+    type json-bytes = list<u8>;
+    type body-handle = u32;
+    type body-writer-handle = u32;
+
+    enum error-code {
+        needs-reauth,
+        quota-exhausted,
+        refused,
+        device-unavailable,
+        state-mismatch,
+        auth-expired,
+        invalid-input,
+        unauthorized,
+        capability-denied,
+        timeout,
+        unsupported,
+        internal,
+    }
+
+    record plugin-error {
+        code: error-code,
+        message: string,
+        retry-after-ms: option<u64>,
+    }
+
+    record http-header {
+        name: string,
+        value: list<u8>,
+    }
+
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<http-header>,
+        body: option<body-handle>,
+        timeout-ms: option<u32>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<http-header>,
+        body: body-handle,
+    }
+}
+
+interface host {
+    use types.{
+        json-bytes, body-handle, body-writer-handle,
+        http-request, http-response, plugin-error,
+    };
+
+    // 基础诊断、配置读取、事件发布与受控休眠
+    log:      func(level: u8, target: string, message: string, fields: json-bytes);
+    settings: func(module-id: string, scope-id: option<string>) -> result<json-bytes, plugin-error>;
+    emit:     func(module-id: string, event: json-bytes);
+    sleep-ms: func(ms: u64);
+
+    // 经宿主纯 Rust reqwest 发送，强制校验 http_allow_hosts 白名单、代理与凭据打码
+    http-send:        func(req: http-request) -> result<http-response, plugin-error>;
+    body-from-bytes:  func(data: list<u8>) -> body-handle;
+    body-read-chunk:  func(body: body-handle, max-bytes: u32) -> result<option<list<u8>>, plugin-error>;
+    body-new-pipe:    func() -> tuple<body-handle, body-writer-handle>;
+    body-write-chunk: func(writer: body-writer-handle, chunk: list<u8>) -> result<_, plugin-error>;
+    body-finish:      func(writer: body-writer-handle, err: option<plugin-error>);
+    body-drop:        func(body: body-handle);
+
+    // 宿主通用 KeyPool 调度原语（random / round_robin / failover + 自动冷却）
+    keypool-acquire: func(pool-id: string) -> result<json-bytes, plugin-error>;
+    keypool-report:  func(pool-id: string, key-id: string, outcome: json-bytes);
+
+    // 跨插件能力总线（仅允许调用 [capabilities].use_slots 中声明并获批的槽位）
+    bus-invoke: func(slot: string, method: string, payload: json-bytes) -> result<json-bytes, plugin-error>;
+
+    // 插件专属隔离 KV 存储（仅 capabilities.storage = true 时开放）
+    storage-read:   func(key: string) -> result<option<list<u8>>, plugin-error>;
+    storage-write:  func(key: string, data: list<u8>) -> result<_, plugin-error>;
+    storage-delete: func(key: string) -> result<_, plugin-error>;
+}
+
+// 仅 zenpie-agent 本地加载器向 local 槽位插件提供；无写入能力，受 agent_paths / probe_binaries 严格白名单约束
+interface host-local-probe {
+    use types.{json-bytes, plugin-error};
+
+    path-exists:    func(virtual-path: string) -> result<bool, plugin-error>;
+    read-text-file: func(virtual-path: string, max-bytes: u32) -> result<option<string>, plugin-error>;
+    list-dir:       func(virtual-path: string) -> result<list<string>, plugin-error>;
+    probe-binary:   func(binary-name: string) -> result<option<json-bytes>, plugin-error>;
+}
+
+// 声明式 UI 契约（所有具 UI 插件共用，载荷遵循 zenpie-decl JSON Schema）
+interface ui-decl {
+    use types.{json-bytes, plugin-error};
+
+    describe:      func(module: string) -> result<json-bytes, plugin-error>;
+    render-view:   func(module: string, query: json-bytes) -> result<json-bytes, plugin-error>;
+    invoke-action: func(module: string, call: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+interface provider {
+    use types.{json-bytes, http-request, http-response, plugin-error};
+
+    list-providers: func() -> result<json-bytes, plugin-error>;
+    authorize:      func(provider-id: string, method: string) -> result<json-bytes, plugin-error>;
+    finish:         func(provider-id: string, auth-id: string, input: string) -> result<json-bytes, plugin-error>;
+    refresh:        func(provider-id: string, cred: json-bytes) -> result<json-bytes, plugin-error>;
+    models:         func(provider-id: string, cred: json-bytes) -> result<json-bytes, plugin-error>;
+    call:           func(provider-id: string, cred: json-bytes, req: http-request) -> result<http-response, plugin-error>;
+    quota:          func(provider-id: string, cred: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+interface router {
+    use types.{json-bytes, plugin-error};
+
+    select-candidates: func(route-ctx: json-bytes) -> result<json-bytes, plugin-error>;
+    on-outcome:        func(outcome: json-bytes);
+}
+
+interface mcp-hub {
+    use types.{json-bytes, plugin-error};
+
+    // 按目标 Agent 与用户在界面勾选的静态/动态模式返回对应目录视图
+    discover-catalog: func(ctx: json-bytes) -> result<json-bytes, plugin-error>;
+    load-tool-schema: func(ctx: json-bytes, tool-id: string) -> result<json-bytes, plugin-error>;
+    call-tool:        func(ctx: json-bytes, tool-id: string, args: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+interface websearch {
+    use types.{json-bytes, plugin-error};
+
+    search: func(query: json-bytes) -> result<json-bytes, plugin-error>;
+    fetch:  func(req: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+interface skills-hub {
+    use types.{json-bytes, plugin-error};
+
+    // 按目标 Agent 与静/动态模式返回 L1 轻索引、L2 正文与 L3 附属资产
+    list-index: func(scope: json-bytes) -> result<json-bytes, plugin-error>;
+    load-skill: func(skill-id: string) -> result<json-bytes, plugin-error>;
+    load-asset: func(skill-id: string, rel-path: string) -> result<list<u8>, plugin-error>;
+}
+
+interface agent {
+    use types.{json-bytes, plugin-error};
+
+    list-agents: func() -> result<json-bytes, plugin-error>;
+    detect:      func(agent-id: string) -> result<json-bytes, plugin-error>;
+    plan-sync:   func(agent-id: string, input: json-bytes) -> result<json-bytes, plugin-error>;
+    plan-unsync: func(agent-id: string, input: json-bytes) -> result<json-bytes, plugin-error>;
+}
+
+interface middleware {
+    use types.{json-bytes, http-request, http-response, plugin-error};
+
+    record request-outcome {
+        req: option<http-request>,
+        short-circuit: option<http-response>,
+        meta: option<json-bytes>,
+    }
+
+    on-request:  func(ctx: json-bytes, req: http-request) -> result<request-outcome, plugin-error>;
+    on-response: func(ctx: json-bytes, resp: http-response) -> result<http-response, plugin-error>;
+}
+
+interface observer {
+    use types.{json-bytes, plugin-error};
+
+    on-event: func(event-type: string, payload: json-bytes) -> result<_, plugin-error>;
+    flush:    func() -> result<_, plugin-error>;
+}
+
+// ---------- Worlds 声明 ----------
+
+world gateway-base {
+    import host;
+    export ui-decl;
+}
+
+world local-base {
+    import host;
+    import host-local-probe;
+    export ui-decl;
+}
+
+world provider-plugin   { include gateway-base; export provider; }
+world router-plugin     { include gateway-base; export router; }
+world mcp-hub-plugin    { include gateway-base; export mcp-hub; }
+world websearch-plugin  { include gateway-base; export websearch; }
+world middleware-plugin { include gateway-base; export middleware; }
+world observer-plugin   { include gateway-base; export observer; }
+world skills-hub-plugin { include local-base;   export skills-hub; }
+world agent-plugin      { include local-base;   export agent; }

@@ -1,0 +1,13 @@
+[package]
+name = "zenpie-x"
+description = "三平台系统原语（原子写、目录、IPC、钥匙串封装）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+
+[lints]
+workspace = true
