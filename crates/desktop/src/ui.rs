@@ -4,8 +4,7 @@
 //! [`crate::tokens`]，插件不能传像素或 CSS（§3）。交互控件用 gpui-component（开关、复选框、分段按钮），
 //! 布局与排版用 gpui 原语，保证与 Token 精确一致。
 
-use gpui_kit::base::Selectable;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode as KitThemeMode};
@@ -80,6 +79,9 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     theme.background = c(p.canvas);
     theme.foreground = c(p.text_primary);
     theme.muted_foreground = c(p.text_secondary);
+    // 分段控件的选中指示用强调色（02-layout.md §1.1「分段选中指示」）
+    theme.accent = c(p.accent).opacity(0.14);
+    theme.accent_foreground = c(p.accent);
     // 控件实际读取的是 gpui-base 的 Token（开关、复选框、主按钮），两套都要对齐。
     let tokens = &mut theme.tokens;
     tokens.primary = c(p.accent).into();
@@ -94,6 +96,8 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     tokens.background = c(p.canvas).into();
     tokens.foreground = c(p.text_primary).into();
     tokens.muted_foreground = c(p.text_secondary).into();
+    tokens.accent = c(p.accent).opacity(0.14).into();
+    tokens.accent_foreground = c(p.accent).into();
 }
 
 /// 主窗口视图：顶部栏 + 左侧导航 + 主内容区。
@@ -300,7 +304,7 @@ impl ShellView {
         match content {
             PageContent::MasterDetail(md) => self.master_detail(&title, md, cx).into_any_element(),
             PageContent::GridCards(g) => self.grid_cards(&title, g, window, cx).into_any_element(),
-            PageContent::FormSettings(f) => self.form_settings(&title, f).into_any_element(),
+            PageContent::FormSettings(f) => self.form_settings(&title, f, cx).into_any_element(),
             PageContent::Dashboard(d) => self.dashboard(&title, d).into_any_element(),
             PageContent::Unsupported => self.unsupported(&title).into_any_element(),
         }
@@ -315,6 +319,52 @@ impl ShellView {
             .flex_col()
     }
 
+    /// 连通分段控件（02-layout.md §1.3）：轨道 `bg.hover`，选中段抬升底色 + 强调色文字。
+    fn segmented(
+        &self,
+        id: &str,
+        options: &[String],
+        selected: usize,
+        on_select: impl Fn(&mut Self, usize) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let mut track = div()
+            .flex()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(7.))
+            .bg(c(p.hover));
+        for (i, label) in options.iter().enumerate() {
+            let active = i == selected;
+            let f = on_select.clone();
+            track = track.child(
+                div()
+                    .id(SharedString::from(format!("{id}-{i}")))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(c(p.elevated)).shadow_sm())
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if active { p.accent } else { p.text_secondary },
+                            label.clone(),
+                        )
+                        .when(active, |d| d.font_weight(weight(600))),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        f(this, i);
+                        cx.notify();
+                    })),
+            );
+        }
+        div().flex().child(track)
+    }
+
     // ------------------------------------------------------------------ 模板 A：MasterDetail
 
     fn master_detail(
@@ -324,20 +374,13 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = self.palette();
-        let filters = ButtonGroup::new("md-filter")
-            .outline()
-            .compact()
-            .children(md.filters.iter().enumerate().map(|(i, f)| {
-                Button::new(SharedString::from(format!("filter-{i}")))
-                    .label(f.clone())
-                    .selected(i == self.filter)
-            }))
-            .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
-                if let Some(i) = sel.first() {
-                    this.filter = *i;
-                    cx.notify();
-                }
-            }));
+        let filters = self.segmented(
+            "md-filter",
+            &md.filters,
+            self.filter,
+            |this, i| this.filter = i,
+            cx,
+        );
         let mut list = div()
             .w(px(size::MASTER_LIST_W))
             .h_full()
@@ -467,23 +510,13 @@ impl ShellView {
                     ))
             }));
 
-        let scope = ButtonGroup::new("agent-scope")
-            .outline()
-            .compact()
-            .child(
-                Button::new("scope-global")
-                    .label("全局默认")
-                    .selected(!self.targets_specific),
-            )
-            .child(
-                Button::new("scope-specific")
-                    .label("指定 Agent")
-                    .selected(self.targets_specific),
-            )
-            .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
-                this.targets_specific = sel.first() == Some(&1);
-                cx.notify();
-            }));
+        let scope = self.segmented(
+            "agent-scope",
+            &["全局默认".to_string(), "指定 Agent".to_string()],
+            usize::from(self.targets_specific),
+            |this, i| this.targets_specific = i == 1,
+            cx,
+        );
         let mut grid = div().flex().flex_wrap().gap(px(12.)).w(px(420.));
         for (i, (name, checked)) in self.agents.iter().enumerate() {
             grid = grid.child(
@@ -500,27 +533,22 @@ impl ShellView {
                 ),
             );
         }
-        let mode = ButtonGroup::new("load-mode")
-            .outline()
-            .compact()
-            .child(
-                Button::new("mode-static")
-                    .label("静态常驻 Static")
-                    .selected(self.load_mode == LoadMode::Static),
-            )
-            .child(
-                Button::new("mode-dynamic")
-                    .label("动态渐进 Dynamic")
-                    .selected(self.load_mode == LoadMode::Dynamic),
-            )
-            .on_click(cx.listener(|this, sel: &Vec<usize>, _, cx| {
-                this.load_mode = if sel.first() == Some(&1) {
+        let mode = self.segmented(
+            "load-mode",
+            &[
+                "静态常驻 Static".to_string(),
+                "动态渐进 Dynamic".to_string(),
+            ],
+            usize::from(self.load_mode == LoadMode::Dynamic),
+            |this, i| {
+                this.load_mode = if i == 1 {
                     LoadMode::Dynamic
                 } else {
                     LoadMode::Static
                 };
-                cx.notify();
-            }));
+            },
+            cx,
+        );
 
         let mut body = div()
             .id("detail-body")
@@ -849,7 +877,12 @@ impl ShellView {
 
     // ------------------------------------------------------------------ 模板 C：FormSettings
 
-    fn form_settings(&self, title: &str, f: FormSettingsPage) -> impl IntoElement {
+    fn form_settings(
+        &self,
+        title: &str,
+        f: FormSettingsPage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = self.palette();
         let mut form = div()
             .w_full()
@@ -873,14 +906,8 @@ impl ShellView {
                     Control::Switch(on) => Switch::new(SharedString::from(id))
                         .checked(*on)
                         .into_any_element(),
-                    Control::Segmented(opts, sel) => ButtonGroup::new(SharedString::from(id))
-                        .outline()
-                        .compact()
-                        .children(opts.iter().enumerate().map(|(k, o)| {
-                            Button::new(SharedString::from(format!("form-{gi}-{ri}-{k}")))
-                                .label(o.clone())
-                                .selected(k == *sel)
-                        }))
+                    Control::Segmented(opts, sel) => self
+                        .segmented(&id, opts, *sel, |_, _| {}, cx)
                         .into_any_element(),
                     Control::Text(v) => mono(p.text_primary, v.clone()).into_any_element(),
                 };
