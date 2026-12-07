@@ -520,6 +520,7 @@ fn main() -> ExitCode {
             PluginsCommand::Reload { id } => {
                 ipc_print(home, serde_json::json!({"cmd": "plugins.reload", "id": id}))
             }
+            PluginsCommand::Pack { dir, output } => pack(&dir, output),
         },
         Command::SafeMode { state_dir, command } => safe_mode(state_dir, command),
     }
