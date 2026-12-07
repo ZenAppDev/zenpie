@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# 同一分支 / PR 的新推送取消旧运行，避免 Runner 积压
+concurrency:
+  group: rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
