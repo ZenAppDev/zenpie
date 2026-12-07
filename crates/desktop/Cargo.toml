@@ -17,6 +17,10 @@ path = "src/main.rs"
 # 这条红线由 tests/deps 的 layering 规则强制。
 
 [dependencies]
+# D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑）。
+# 目前入口还是占位，尚未真正调用，故先关掉未使用依赖告警。
+zenpie-agent = { workspace = true }
 
 [lints]
 workspace = true
+

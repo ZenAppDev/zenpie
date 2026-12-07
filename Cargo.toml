@@ -25,6 +25,7 @@ edition = "2024"
 rust-version = "1.97"
 license = "MIT"
 repository = "https://github.com/ZenAppDev/zenpie"
+# 默认不发布；§8 列为「独立发版」的契约 crate 在各自的 Cargo.toml 里单独开
 publish = false
 
 [workspace.dependencies]
@@ -91,6 +92,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 全部批准依赖集中声明在 workspace.dependencies，按 crate 逐步接线；
 # 未接线的条目由 deny.toml + tests/deps 统一守门，不需要逐条告警。
 unused_workspace_dependencies = "allow"
+# 骨架期允许「已声明但尚未调用」的依赖（如 desktop 的 zenpie-agent，D5 要求先接线）；
+# 接入完成后应逐 crate 收紧。注意这条 lint 要求 `package.workspace` 已设置才生效。
+unused_dependencies = "allow"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

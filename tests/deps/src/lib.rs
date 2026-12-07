@@ -8,6 +8,8 @@
 //! - §8 布局：`desktop` UI 层不依赖 `zenpie-core`/`zenpied`/`zenpie-plugin`；
 //!   `zenpied` 不依赖图形框架与 `zenpie-agent`。
 
+pub mod layers;
+
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,17 +42,6 @@ pub const BUILD_TOOL_CRATES: &[&str] = &["cc", "cmake", "bindgen"];
 /// 必须在这里逐条写明「编译的是什么、为什么不能去掉」，
 /// 否则 `cc_consumer_must_be_audited` 会失败。
 pub const AUDITED_CC_CONSUMERS: &[(&str, &str)] = &[];
-
-/// 打包脚本里通过 `\0` 分隔字符串声明的分层依赖禁止边：`(from, to)`。
-pub const FORBIDDEN_EDGES: &[(&str, &str)] = &[
-    ("desktop", "zenpie-core"),
-    ("desktop", "zenpied"),
-    ("desktop", "zenpie-plugin"),
-    ("desktop", "zenpie-host"),
-    ("zenpied", "zenpie-agent"),
-    ("zenpied", "desktop"),
-    ("zenpie-agent", "zenpied"),
-];
 
 /// `desktop` 允许使用的图形框架；`zenpied` 侧一旦出现即视为越界。
 pub const GRAPHICS_CRATES: &[&str] = &[
@@ -132,7 +123,9 @@ pub fn check_cc_consumers(metadata: &Metadata) -> Vec<Violation> {
         .collect()
 }
 
-/// 规则 2：工作区成员之间不得出现 §8 禁止的分层依赖边。
+/// 规则 2：依赖边必须落在 `layers` 分层表的允许集内。
+///
+/// 用允许集而非禁止边，新增 crate 默认什么都依赖不了，必须显式登记。
 pub fn check_forbidden_edges(metadata: &Metadata) -> Vec<Violation> {
     let members: BTreeSet<&PackageId> = metadata.workspace_members.iter().collect();
     let mut out = Vec::new();
@@ -147,17 +140,29 @@ pub fn check_forbidden_edges(metadata: &Metadata) -> Vec<Violation> {
         let Some(from) = metadata.packages.iter().find(|p| p.id == node.id) else {
             continue;
         };
+        let Some(from_layer) = layers::layer_of(from.name.as_str()) else {
+            out.push(Violation {
+                rule: "layering",
+                detail: format!("{} 未登记在 layers 分层表中", from.name),
+            });
+            continue;
+        };
         for dep in &node.deps {
             let Some(to) = metadata.packages.iter().find(|p| p.id == dep.pkg) else {
                 continue;
             };
-            for (forbidden_from, forbidden_to) in FORBIDDEN_EDGES {
-                if from.name.as_str() == *forbidden_from && to.name.as_str() == *forbidden_to {
-                    out.push(Violation {
-                        rule: "layering",
-                        detail: format!("{} → {} 违反 §8 分层约束", from.name, to.name),
-                    });
-                }
+            // 只约束工作区内部边；第三方 crate 由 deny.toml 与 banned-crate 规则负责
+            if !members.contains(&to.id) {
+                continue;
+            }
+            if !from_layer.allows.contains(&to.name.as_str()) {
+                out.push(Violation {
+                    rule: "layering",
+                    detail: format!(
+                        "{}（{}）不允许依赖 {}，见 §8 与 tests/deps/src/layers.rs",
+                        from.name, from_layer.role, to.name
+                    ),
+                });
             }
         }
     }
@@ -404,7 +409,10 @@ mod tests {
         let violations = check_forbidden_edges(&md);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].rule, "layering");
-        assert!(violations[0].detail.contains("desktop → zenpie-core"));
+        assert!(
+            violations[0].detail.contains("desktop")
+                && violations[0].detail.contains("zenpie-core")
+        );
     }
 
     #[test]
