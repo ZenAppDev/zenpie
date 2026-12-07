@@ -21,6 +21,8 @@
     "CONTEXT.md",
     "*.openapi.*",
     "apifox-*",
-    "01-architecture.md"
+    "01-architecture.md",
+    "02-layout.md",
+    "03-plugin-abi.md"
   ]
 }

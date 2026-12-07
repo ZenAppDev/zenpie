@@ -1,35 +1,48 @@
-# ZenPie
+# zenpie
 
-纯 Rust 实现的**微内核插件化 Agent 接入中心 + 模型/MCP 统一网关**。
+**zenpie** 是一个 **100% 纯 Rust 微内核插件加载器与通用 Agent 接入中心**（零 C/C++ 编译依赖，macOS · Windows · Linux 三平台对等）。
 
-> 当前状态：**M0 探索期（架构验证与底座搭建阶段）**
+内核本身不写死任何具体模型供应商、Agent 适配逻辑、MCP 服务、Skills 或搜索引擎，而是通过统一 ABI 动态加载插件，将模型路由、MCP、Skills、联网搜索与多 Agent 配置管理收束到一套克制、统一且完全可控的工作台中。
 
-## 核心定位
+> 当前状态：架构与规范设计阶段，Rust 工作区代码将按架构文档中的 M0–M4 里程碑推进。
 
-- **`zenpied`（网关微内核）**：统一模型多协议推理（OpenAI / Anthropic / Gemini）与 `/mcp` 聚合网关，支持无头部署在本地或远端服务器。
-- **`ZenPie Desktop`（原生桌面端）**：基于 `gpui` 的三平台原生桌面端（macOS / Windows / Linux），内嵌 `zenpie-agent` 实现模型、MCP、Skills、`AGENTS.md` 四维无损同步。
-- **插件化扩展**：`upstream`、`router`、`mcp`、`skill`、`agent`、`middleware`、`observer` 均通过统一插件契约独立演进。
+## 核心特点
 
-## 关键文档
+- **纯加载器微内核与插槽基数约束**：独占槽位（`router`、`mcp`、`skills`、`websearch`）全局严格互斥并支持原子切换；多例槽位（`provider`、`agent`、`middleware`、`observer`）可自由并存。
+- **全界面可控的三维分配**：针对 `MCP`、`Skills`、`WebSearch`，用户在桌面端按条目自由勾选「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」。
+- **纯 Rust + Wasm 双插件运行时（无 C ABI）**：默认主力为跨平台 WebAssembly 组件（`wasm32-wasip2` + `wasmtime` + `wit-bindgen`），同时支持纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`）；插件作者通过 `zenpie-plugin` 一套源码双端编译。
+- **宿主通用 `KeyPool` 调度**：模型供应商与联网搜索共用跨源回退 + 单源多 Key 池（支持 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却）。
+- **首批 6 家独立 Agent 插件 + `Plan-Only` 安全落盘**：首批覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件），插件仅具白名单只读探测权，所有配置文件改写均经 Diff 预览、自动备份与保格式编辑器（`zenpie-edit`）安全落盘并支持一键回滚。
+- **100% 纯 Rust 零 C 编译依赖**：基于 `tokio`、`axum`、纯 Rust `reqwest`（`rustls-tls-no-provider`）、RustCrypto、`tar` + `flate2` 与 `gpui` / `gpui-component`，由 `cargo-deny` 与依赖测试强制守门。
 
-- [架构设计总览](docs/architecture/01-architecture.md)
-- [项目文档与决策索引](docs/INDEX.md)
-- [协作指南与开发约束](CONTRIBUTING.md)
-- [AI Coding Agent 上下文入口](AGENTS.md)
+## 架构与设计文档
+
+| 文档 | 内容说明 |
+| --- | --- |
+| [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md) | 总体架构、核心决策、槽位模型、三平台对等集成、技术栈、双仓库布局与里程碑 |
+| [docs/architecture/02-layout.md](docs/architecture/02-layout.md) | 桌面端视觉 Token、App Shell 主骨架、4 套标准页面模板、核心工作流与声明式组件映射 |
+| [docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md) | 纯 Rust + Wasm 双后端 ABI 契约（完整 WIT 与 `abi_stable` 骨架）、`zenpie-plugin` SDK、`plugin.toml` Schema、7 阶段加载器生命周期与一致性测试规范 |
+| [docs/INDEX.md](docs/INDEX.md) | 全仓文档与架构决策记录（ADR）索引 |
+
+## 插件生态仓库
+
+官方首批插件（`router-core`、`mcp-hub`、`skills-hub`、`websearch-hub`、`provider-std` 及 6 家独立 Agent 插件）与插件目录索引 `registry.json` 维护在独立仓库：
+
+- [https://github.com/ZenAppDev/zenpie-plugins](https://github.com/ZenAppDev/zenpie-plugins)
+
+社区开发者也可以直接建立自己的 GitHub 仓库发布 `.zenpie-plugin` 包，桌面端通过来源仓库 URL + SHA-256 + `plugin.toml` 最小权限清单人工确认即可安全安装。
 
 ## 参与协作
 
-本项目采用 **GitHub 全家桶 + `Lazy Consensus` / `Do-ocracy` + 项目级 `docstrata` 上下文管理**。
-
-首次拉取仓库后，先完成项目级 Context 工具初始化（需 Node.js >= 18）：
+本项目采用 **GitHub 全家桶 + `Lazy Consensus` / `Do-ocracy` + 项目级 `docstrata` 上下文管理**。首次拉取仓库后请先完成本地 Context 工具初始化（需 Node.js >= 18）：
 
 ```bash
 npm install
 npm run context:setup
 ```
 
-详细协作约定、分支与 PR 流程请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+详细协作流程、分支与 PR 约定请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。
 
-## License
+## 许可证
 
-[MIT](LICENSE)
+本项目采用 [MIT License](LICENSE) 开源。

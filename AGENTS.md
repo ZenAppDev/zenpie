@@ -1,10 +1,12 @@
 # ZenPie Agent Guide
 
-ZenPie 是纯 Rust 实现的**微内核插件化 Agent 接入中心 + 模型/MCP 统一网关**（`zenpied` 网关守护进程 + `ZenPie Desktop` 原生桌面端 + 独立插件体系）。
+ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接入中心**（零 C/C++ 编译依赖，macOS / Windows / Linux 三平台对等；官方首批插件与索引维护在独立仓库 `ZenAppDev/zenpie-plugins`）。
 
 ## 事实源地图（开工前先读）
 
-- **架构总览**：[docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)（核心边界、插件契约、分期与待决策项）
+- **总体架构**：[docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)（核心边界、槽位基数、技术栈、里程碑与待决策项）
+- **桌面端布局规范**：[docs/architecture/02-layout.md](docs/architecture/02-layout.md)（视觉 Token、App Shell 骨架、页面模板与声明式组件映射）
+- **插件 ABI 与加载器**：[docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md)（WIT / `abi_stable` 契约、`plugin.toml` Schema、7 阶段生命周期）
 - **文档与决策索引**：[docs/INDEX.md](docs/INDEX.md)（全仓文档与 `docs/adr/` 索引）
 - **团队协作与提交流程**：[CONTRIBUTING.md](CONTRIBUTING.md)（0→1 探索期共识规则、PR/Commit 规范、AI 协作底线）
 
