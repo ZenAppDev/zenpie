@@ -221,3 +221,50 @@ fn rejects_simd_and_memory64_at_compile_time() {
         "wasm_compile_failed"
     );
 }
+
+#[tokio::test]
+async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
+    // 构造一个被调用的内部大函数：若翻译按字节扣 fuel，小分片下首次进入会撞上
+    // wasmi 2.0.5 的 ResumableOutOfFuelError 非可恢复陷阱。
+    let nops = "nop\n".repeat(400);
+    let wat = format!(
+        r#"(module
+  (@custom "zenpie:abi" "{abi}")
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func $big
+    {nops}
+  )
+  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64)
+    (local $i i32)
+    (loop $l
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $l (i32.lt_u (local.get $i) (i32.const 40)))
+    )
+    (call $big)
+    (i64.const 0)
+  )
+  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+)"#,
+        abi = ABI_OBSERVER.replace('"', "\\\"")
+    );
+    let bytes = wat::parse_str(&wat).expect("wat");
+    let m = manifest("observer");
+    let rt = WasmRuntime::new(zenpie_host::wasm::RuntimeConfig {
+        fuel_slice: 50,
+        ..zenpie_host::wasm::RuntimeConfig::default()
+    });
+    let compiled = rt.compile(&bytes, &m).expect("compile");
+    let plugin = rt.plugin(compiled, &m, zenpie_host::wasm::HostServices::default());
+    let out = plugin
+        .call(
+            &zenpie_host::bus::CallContext::host(),
+            "observer",
+            "on-event",
+            b"{}".to_vec(),
+        )
+        .await
+        .expect("lazy translation must not trap");
+    assert!(out.value.is_none());
+}

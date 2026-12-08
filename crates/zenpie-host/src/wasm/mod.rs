@@ -27,7 +27,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
-use wasmi::{CompilationMode, Config, Engine, Linker, Module};
+use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
 
 pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY};
@@ -117,7 +117,15 @@ impl WasmRuntime {
     pub fn new(config: RuntimeConfig) -> Self {
         let mut c = Config::default();
         c.consume_fuel(true)
-            .compilation_mode(CompilationMode::LazyTranslation);
+            .compilation_mode(CompilationMode::LazyTranslation)
+            .fuel_cost(CustomFuelCosts {
+                bytes_copied_per_fuel: 64,
+                // wasmi 2.0.5 在懒翻译时若剩余 fuel 低于翻译成本，compile_or_get_func_entry
+                // 会把 ResumableOutOfFuelError 包装成普通 Error 陷阱而不是可恢复的 OutOfFuel；
+                // 模块已在 Stage 3 完成校验，翻译成本不再从执行分片中扣除。
+                fuel_per_bytes_translated: 0,
+                fuel_per_bytes_validated: 0,
+            });
         let engine = Engine::new(&c);
         // 链接器只注册固定的宿主函数，失败属于宿主自身缺陷。
         let linker =
