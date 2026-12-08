@@ -154,21 +154,12 @@ fn validate_label(label: &str) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn home_dir() -> io::Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("无法确定用户主目录"))
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| io::Error::other("无法确定用户主目录"))
-    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("无法确定用户主目录"))
 }
 
 /// macOS `LaunchAgents` 目标路径。
@@ -368,7 +359,9 @@ mod tests {
 
         let unit = render_linux_systemd_unit(&cfg);
         assert!(unit.contains("Description=ZenPie Desktop"));
-        assert!(unit.contains("ExecStart=\"/Applications/ZenPie App/zenpie-desktop\" --page overview"));
+        assert!(
+            unit.contains("ExecStart=\"/Applications/ZenPie App/zenpie-desktop\" --page overview")
+        );
         assert!(unit.contains("WantedBy=default.target"));
 
         let win = render_windows_command(&cfg);

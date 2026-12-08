@@ -403,9 +403,7 @@ async fn add_api_key(
     State(s): State<Arc<Shared>>,
     Json(req): Json<NewKeyRequest>,
 ) -> AdminResult<NewKeyResponse> {
-    Ok(Json(create_api_key(
-        &s, req.label, req.agent, req.models,
-    )?))
+    Ok(Json(create_api_key(&s, req.label, req.agent, req.models)?))
 }
 
 async fn remove_api_key(

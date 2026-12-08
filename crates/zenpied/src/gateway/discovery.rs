@@ -276,10 +276,7 @@ impl Shared {
             )));
         }
         let manifest = read_manifest(dir).ok_or_else(|| {
-            GatewayError::Invalid(format!(
-                "目录 {} 缺少合法的 plugin.toml",
-                dir.display()
-            ))
+            GatewayError::Invalid(format!("目录 {} 缺少合法的 plugin.toml", dir.display()))
         })?;
         if manifest.modules.iter().any(|m| !m.slot.runs_in_gateway()) {
             return Err(GatewayError::Invalid(format!(

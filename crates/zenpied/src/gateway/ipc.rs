@@ -82,10 +82,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .and_then(Value::as_str)
                     .unwrap_or("cli")
                     .to_string();
-                let agent = req
-                    .get("agent")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                let agent = req.get("agent").and_then(Value::as_str).map(str::to_string);
                 let models = req
                     .get("models")
                     .and_then(Value::as_array)

@@ -532,11 +532,7 @@ fn preview_dev_then_apply(
 }
 
 /// stdio MCP 桥接：逐行读入 JSON-RPC 2.0 请求，转发至运行中 `zenpied` 的 `http://<inference>/mcp`。
-fn mcp_stdio(
-    home: Option<&PathBuf>,
-    profile: Option<String>,
-    api_key: Option<String>,
-) -> ExitCode {
+fn mcp_stdio(home: Option<&PathBuf>, profile: Option<String>, api_key: Option<String>) -> ExitCode {
     use std::io::{BufRead, Write};
 
     let status = match ipc(home, serde_json::json!({"cmd": "status"})) {
@@ -1047,10 +1043,9 @@ fn main() -> ExitCode {
                 ..
             } => preview_then_apply(home, &id, source.as_deref(), sha256.as_deref()),
             PluginsCommand::Install { .. } => fail("需要插件 id 或 --dev <dir>"),
-            PluginsCommand::Remove { id } => ipc_print(
-                home,
-                serde_json::json!({"cmd": "plugins.remove", "id": id}),
-            ),
+            PluginsCommand::Remove { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.remove", "id": id}))
+            }
             PluginsCommand::Update {
                 yes_unchanged_perms: true,
                 ..
