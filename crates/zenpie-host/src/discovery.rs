@@ -404,18 +404,21 @@ pub struct FetchedIndex {
     pub rate_limit_until: Option<u64>,
 }
 
+type FlightResult = Option<Result<FetchedIndex, String>>;
+type FlightMap = Mutex<BTreeMap<String, watch::Receiver<FlightResult>>>;
+
 /// 并发同源 Single-Flight + Fresh TTL + `ETag` 索引同步协调器（11-persistence-and-caching.md §4.1 / §4.3）。
 ///
 /// 同一 `source_id` 同时最多只有 1 个在途 HTTP 请求；其他并发调用复用同一结果，杜绝重复打网。
 #[derive(Debug, Default)]
 pub struct IndexSyncCoordinator {
-    in_flight: Mutex<BTreeMap<String, watch::Receiver<Option<Result<FetchedIndex, String>>>>>,
+    in_flight: FlightMap,
 }
 
 struct InFlightGuard<'a> {
-    map: &'a Mutex<BTreeMap<String, watch::Receiver<Option<Result<FetchedIndex, String>>>>>,
+    map: &'a FlightMap,
     source_id: String,
-    tx: Option<watch::Sender<Option<Result<FetchedIndex, String>>>>,
+    tx: Option<watch::Sender<FlightResult>>,
 }
 
 impl Drop for InFlightGuard<'_> {
@@ -510,7 +513,14 @@ pub async fn fetch_index(
     source: &Source,
     cache_dir: &Path,
 ) -> Result<FetchedIndex, DiscoveryError> {
-    fetch_index_inner(client, source, cache_dir, now_secs(), Duration::from_secs(30)).await
+    fetch_index_inner(
+        client,
+        source,
+        cache_dir,
+        now_secs(),
+        Duration::from_secs(30),
+    )
+    .await
 }
 
 async fn fetch_index_inner(
@@ -655,7 +665,8 @@ fn seen_state_path(state_dir: &Path) -> PathBuf {
 impl DiscoverySeen {
     /// 读取 `state/discovery-seen.json`；文件损坏时留证备份 `.corrupt.<ts>` 并回退默认值（§6.2）。
     pub fn load(state_dir: &Path) -> Self {
-        let (seen, quarantined) = zenpie_x::load_json_or_quarantine::<Self>(&seen_state_path(state_dir));
+        let (seen, quarantined) =
+            zenpie_x::load_json_or_quarantine::<Self>(&seen_state_path(state_dir));
         if let Some(backup) = quarantined {
             tracing::warn!(backup = %backup.display(), "discovery-seen.json 损坏，已备份并回退为空基线");
         }
@@ -818,8 +829,7 @@ pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<
     }
     let mut lru: PackageLruIndex =
         zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
-    lru.entries
-        .insert(sha, (now_secs(), bytes.len() as u64));
+    lru.entries.insert(sha, (now_secs(), bytes.len() as u64));
     if let Ok(b) = serde_json::to_vec(&lru) {
         let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
     }
@@ -835,7 +845,9 @@ pub fn package_cache_put(
 ) -> Result<(), DiscoveryError> {
     let sha = expected_sha256.to_ascii_lowercase();
     if !valid_sha256_hex(&sha) {
-        return Err(DiscoveryError::Index(format!("无效的 SHA-256 摘要 {expected_sha256}")));
+        return Err(DiscoveryError::Index(format!(
+            "无效的 SHA-256 摘要 {expected_sha256}"
+        )));
     }
     let actual = package::sha256_hex(bytes);
     if actual != sha {
@@ -860,7 +872,9 @@ pub fn package_cache_put(
     let stale_keys: Vec<String> = lru
         .entries
         .iter()
-        .filter(|(k, (ts, _))| *k != &sha && now.saturating_sub(*ts) > DEFAULT_PACKAGE_CACHE_STALE_SECS)
+        .filter(|(k, (ts, _))| {
+            *k != &sha && now.saturating_sub(*ts) > DEFAULT_PACKAGE_CACHE_STALE_SECS
+        })
         .map(|(k, _)| k.clone())
         .collect();
     for k in stale_keys {
@@ -947,8 +961,11 @@ pub fn save_staged_meta(state_dir: &Path, staged: &Staged) -> Result<(), Discove
         state: staged.state.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&meta).map_err(io)?;
-    zenpie_x::atomic_write(&staged_meta_dir(state_dir, &staged.manifest.id).join("meta.json"), &bytes)
-        .map_err(io)
+    zenpie_x::atomic_write(
+        &staged_meta_dir(state_dir, &staged.manifest.id).join("meta.json"),
+        &bytes,
+    )
+    .map_err(io)
 }
 
 /// 删除 `state/staged/<id>/` 暂存元数据。
@@ -2001,7 +2018,10 @@ mod tests {
         let sha_b = package::sha256_hex(&data_b);
 
         package_cache_put(&cache, &sha_a, &data_a, 200).expect("put a");
-        assert_eq!(package_cache_get(&cache, &sha_a).as_deref(), Some(data_a.as_slice()));
+        assert_eq!(
+            package_cache_get(&cache, &sha_a).as_deref(),
+            Some(data_a.as_slice())
+        );
 
         // 破坏缓存字节 → 自动剔除并返回 None
         std::fs::write(package_file_path(&cache, &sha_a), b"tampered").expect("tamper");

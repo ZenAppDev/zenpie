@@ -340,11 +340,7 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
 }
 
 /// 纯本地推送插件中心双状态槽（严禁发起任何外网请求，11 规范 §4.1 / §4.3）。
-async fn push_plugins_local(
-    plugins: &PluginCenter,
-    mark_seen: bool,
-    tx: &UnboundedSender<Update>,
-) {
+async fn push_plugins_local(plugins: &PluginCenter, mark_seen: bool, tx: &UnboundedSender<Update>) {
     if let Ok(local) = plugins.local_snapshot().await {
         let _ = tx.send(Update::LocalPlugins(local));
     }
@@ -416,13 +412,15 @@ async fn run(
     if let Some(backup) = quarantined {
         let _ = tx.send(Update::Notice(format!(
             "desktop.json 已损坏并备份至 {}，已恢复默认布局",
-            backup.file_name().and_then(|n| n.to_str()).unwrap_or("backup")
+            backup
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("backup")
         )));
     }
 
-    let host = Arc::new(
-        LocalHost::open_for_current_user_dirs(dirs.clone()).map_err(|e| e.to_string())?,
-    );
+    let host =
+        Arc::new(LocalHost::open_for_current_user_dirs(dirs.clone()).map_err(|e| e.to_string())?);
     host.refresh().await.map_err(|e| e.to_string())?;
     let matrix = Matrix::new(admin.clone(), Some(host.clone()));
     let plugins = PluginCenter::new(
@@ -526,7 +524,7 @@ async fn run(
                     }
                     Command::ClearCache => match admin.clear_cache().await {
                         Ok(res) => {
-                            let kib = (res.freed_bytes + 1023) / 1024;
+                            let kib = res.freed_bytes.div_ceil(1024);
                             let _ = tx.send(Update::Notice(format!("已清理缓存，释放 {kib} KiB")));
                             push_runtime_views(&admin, &host, tx).await;
                             push_plugins_local(&plugins, false, tx).await;

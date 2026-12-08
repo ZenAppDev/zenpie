@@ -255,8 +255,10 @@ mod tests {
             maximized: false,
         };
         win.clamp_to_displays(&[(0.0, 0.0, 1440.0, 900.0)]);
-        assert!(win.x.unwrap() >= 0.0 && win.x.unwrap() < 1440.0);
-        assert!(win.y.unwrap() >= 0.0 && win.y.unwrap() < 900.0);
+        let x = win.x.expect("clamped x");
+        let y = win.y.expect("clamped y");
+        assert!((0.0..1440.0).contains(&x));
+        assert!((0.0..900.0).contains(&y));
     }
 
     #[test]

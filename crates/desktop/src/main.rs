@@ -242,8 +242,11 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_theme(initial_theme, None, cx);
-            let bounds =
-                Bounds::centered(None, gpui_kit::size(px(initial_size.0), px(initial_size.1)), cx);
+            let bounds = Bounds::centered(
+                None,
+                gpui_kit::size(px(initial_size.0), px(initial_size.1)),
+                cx,
+            );
             // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
             // macOS 红绿灯垂直居中于 44px 顶部栏
             let options = WindowOptions {

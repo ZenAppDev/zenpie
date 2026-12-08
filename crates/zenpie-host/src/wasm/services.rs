@@ -455,7 +455,10 @@ impl fmt::Debug for HostKeyPools {
 impl HostKeyPools {
     /// 注册健康状态变更回调（供 `zenpied` 触发 1s 防抖落盘至 `state/keypool-health.json`）。
     pub fn set_on_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
-        *self.on_change.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
+        *self
+            .on_change
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(cb);
     }
 
     fn notify_change(&self) {

@@ -294,8 +294,11 @@ mod tests {
         d.ensure().expect("ensure");
         atomic_write(&d.config.join("desktop.json"), b"{}").expect("cfg");
         atomic_write(&d.data.join("gateway.json"), b"{}").expect("data");
-        atomic_write(&d.state.join("discovery-seen.json"), b"{\"official\":[\"a\"]}")
-            .expect("state");
+        atomic_write(
+            &d.state.join("discovery-seen.json"),
+            b"{\"official\":[\"a\"]}",
+        )
+        .expect("state");
         atomic_write(&d.cache.join("discovery/official.json"), &[b'x'; 2048]).expect("cache");
         atomic_write(&d.cache.join("packages/abc.zenpie-plugin"), &[b'y'; 4096]).expect("pkg");
 

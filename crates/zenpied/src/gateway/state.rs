@@ -26,8 +26,8 @@ use zenpie_host::{
 };
 use zenpie_x::dirs::Dirs;
 
-use super::logs::PersistentLogSink;
 use super::GatewayError;
+use super::logs::PersistentLogSink;
 
 /// 设置提供者：直接读网关配置（插件经 `settings` 导入读取自己的模块设置）。
 pub(crate) struct ConfigSettings(pub(crate) Arc<RwLock<GatewayConfig>>);
@@ -329,8 +329,7 @@ impl Shared {
 
     fn restore_keypool_health(&self) {
         let path = self.dirs.keypool_health_path();
-        let (file, quarantined): (KeypoolHealthFile, _) =
-            zenpie_x::load_json_or_quarantine(&path);
+        let (file, quarantined): (KeypoolHealthFile, _) = zenpie_x::load_json_or_quarantine(&path);
         if let Some(backup) = quarantined {
             tracing::warn!(
                 backup = %backup.display(),
@@ -390,8 +389,11 @@ impl Shared {
 
     pub(crate) fn save_ledger(&self) -> Result<(), GatewayError> {
         let text = lock(&self.ledger).to_toml().map_err(GatewayError::Config)?;
-        zenpie_x::atomic_write_restricted(&self.dirs.data.join("trust-ledger.toml"), text.as_bytes())
-            .map_err(|e| GatewayError::Config(e.to_string()))
+        zenpie_x::atomic_write_restricted(
+            &self.dirs.data.join("trust-ledger.toml"),
+            text.as_bytes(),
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))
     }
 
     /// Stage 0–2 → 上线：扫描插件目录、守门、按启用集合激活 / 重载 / 停用。
@@ -595,8 +597,8 @@ impl Shared {
             (rec.dir.clone(), c)
         };
         // Stage 2 确认前强制做真字节联合哈希复核，绝不因 L1 快检削弱安全门禁
-        let verified_sha =
-            digest_dir(&dir, &candidate.manifest).map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        let verified_sha = digest_dir(&dir, &candidate.manifest)
+            .map_err(|e| GatewayError::Invalid(e.to_string()))?;
         candidate.sha256 = verified_sha;
         if candidate.sha256 != expected_sha256 {
             return Err(GatewayError::Invalid(format!(

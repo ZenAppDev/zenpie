@@ -182,7 +182,10 @@ impl Dirs {
     /// 若尚未设置 `ZENPIE_HOME` 且目标 `~/.zenpie/data/` 尚无真源，检测并无损复制旧平台分散目录（§6.3）。
     ///
     /// 绝不删除旧目录，迁移完成后写入 `state/migrated-from.json` 防止重复执行。
-    pub fn migrate_legacy_if_needed(&self, instance: Option<&str>) -> io::Result<Option<MigrationReport>> {
+    pub fn migrate_legacy_if_needed(
+        &self,
+        instance: Option<&str>,
+    ) -> io::Result<Option<MigrationReport>> {
         if std::env::var_os("ZENPIE_HOME").is_some_and(|v| !v.is_empty()) {
             return Ok(None);
         }
@@ -255,7 +258,12 @@ pub fn migrate_legacy_from(
     }
 
     // 迁入 data/ 的业务真源与敏感文件
-    const RESTRICTED_FILES: &[&str] = &["gateway.json", "master.key", "trust-ledger.toml", "agent-trust-ledger.toml"];
+    const RESTRICTED_FILES: &[&str] = &[
+        "gateway.json",
+        "master.key",
+        "trust-ledger.toml",
+        "agent-trust-ledger.toml",
+    ];
     const DATA_FILES: &[&str] = &[
         "gateway.json",
         "master.key",

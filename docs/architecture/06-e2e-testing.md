@@ -58,11 +58,11 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | --- | --- | --- | --- | --- |
 | **M0 加载器与布局原型** | **17** | **0** | 17 | 已完整覆盖 Stage 0–7（`wasmi`）、纯 Rust 出站客户端、性能基准与 `gpui-kit` 主骨架（Track B `E2E-LOADER-008` 按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移至 §2.7 Post-1.0 可选扩展目录） |
 | **M1 网关与首批网关插件** | **7** | **0** | 7 | 覆盖双平面、KeyPool、网关插件、索引更新与回滚，以及三平台发版打包自测 |
-| **M2 桌面端与首批 6 家 Agent** | **4** | **0** | 4 | 已覆盖 `zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与回滚、`daemonctl` 与能力中心三维矩阵双宿主同步、插件中心双宿主热更新与原生权限 Diff 确认、双进程纯 Rust OTA 原子替换与 3 次熔断对账 |
+| **M2 桌面端与首批 6 家 Agent** | **10** | **0** | 10 | 已覆盖 `zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与回滚、`daemonctl` 与能力中心三维矩阵双宿主同步、插件中心双宿主热更新与原生权限 Diff 确认、双进程纯 Rust OTA 原子替换与 3 次熔断对账，以及本地优先持久化与多层 SWR 缓存（`E2E-PERSIST-001`–`006`） |
 | **M3 多实例与社区生态** | **4** | **0** | 4 | 已覆盖多实例对等单跳联邦与零黑盒直管（`E2E-FED-001`..`008`，含联邦 MCP 矩阵、安全域 Profile 与跨节点追踪）、社区多源与无索引单仓直装/独占切换/`pin`、`zenpie-plugin-test` 7 项合规套件与 `zenpie-preview` `1.x` 前向兼容降级 |
 | **M4 生态深化** | **0** | **2 (`blocked`)** | 2 | M4 规范已定稿（[12-middleware-and-observer.md](12-middleware-and-observer.md)、[13-cross-device-sync.md](13-cross-device-sync.md)），覆盖中间件/观察者管线与私有 Git 仓库跨设备同步，待代码落地解锁 |
 | **Post-1.0 Track B 可选扩展** | **0** | **1 (`deferred`)** | 1 | `E2E-LOADER-008`：`rust-dylib` / `abi_stable` 已由 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移出 `1.0` 范围，仅作远期重查跟踪 |
-| **合计** | **32** | **3** | 35 | — |
+| **合计** | **38** | **3** | 41 | — |
 
 ### 2.2 M0 加载器与布局原型
 
@@ -108,6 +108,12 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-AGENT-001` | 首批 6 家 Agent `Plan-Only` Diff 预览落盘与一键回滚 | Layer C (`desktop` / `inproc`) | `skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}` 在虚拟 `$HOME` 只读探测输出 `SyncPlan`；经宿主白名单复核、备份快照、`zenpie-edit`（保注释/缩进/CRLF）、受管 Markdown 区块（防漂移）与跨平台目录映射原子落盘，一键回滚后字节级还原 | `zenpie-agent`、`zenpie-edit` 完整引擎及 6 家 `agent.*` / `skills-hub` 插件 | `runnable`（`tests/e2e/tests/inproc_agent.rs`、`crates/zenpie-agent/tests/sync_executor.rs`） |
 | `E2E-OTA-002` | 三平台双进程纯 Rust OTA 原子替换与崩溃熔断对账 | Layer E (`ota-release`) | 本地 Fake Releases 驱动 `v0.1.x -> v0.1.y`：拦截非法 URL/路径穿越/压缩炸弹；通过四重 SHA-256 暂存、排空本地 `zenpied`、Unix 新 inode `mv` / Windows 自拷贝脱离 helper + 持久化排他锁双二进制替换；验证 `MAX_PENDING_ATTEMPTS = 3` 熔断及本地 Agent 配置零触碰 | 无 | `runnable`（`tests/e2e/tests/ota_updater.rs`） |
 | `E2E-DISCOVERY-002` | 桌面端插件中心索引更新弹窗与双宿主热更新（本地优先与 SWR 缓存细化锚点 `E2E-PERSIST-001`–`006` 见 [11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer C (`desktop`) | 插件中心首帧直显本地已装插件与缓存目录、素净展示 `新上架` 与更新计数；原生模态框展示双 SHA-256 与逐项权限 Diff（权限扩张/`rust-dylib` 升格琥珀色独立弹窗）；确认后 `zenpied` 与 `zenpie-agent` 不断流热更新并支持一键回退 | 无 | `runnable`（`tests/e2e/tests/desktop_discovery.rs`） |
+| `E2E-PERSIST-001` | 本地优先零阻塞（[11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer B/C (`daemon` + `desktop`) | 远端 Fake Registry 挂起 5s 时，`GET /api/v1/plugins`、`GET /api/v1/plugins/catalog` 与 `PluginCenter::local_snapshot` / `cached_catalog` 零外网请求即时返回全部本地已装插件与上次缓存目录 | 无 | `runnable`（`tests/e2e/tests/persist_caching.rs`） |
+| `E2E-PERSIST-002` | Fresh TTL + Single-Flight + 零回流风暴（[11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer B (`daemon`) | Fresh TTL 内连续 5 次同步触发 `0` 次外网请求；过期后并发 5 路同步严格合并为 `1` 次带 `If-None-Match` 的 `304` 请求并刷新 `fetched_at`，零 SSE 回流风暴 | 无 | `runnable`（`tests/e2e/tests/persist_caching.rs`） |
+| `E2E-PERSIST-003` | 跨重启全量持久化（[11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer B/C (`daemon` + `desktop`) | 重启 `zenpied` 与桌面端后，`config/desktop.json`、`state/agent-sync-state.json`、`state/discovery-seen.json`、`state/keypool-health.json`（零明文）、JSONL 历史日志与索引缓存全部完整恢复 | 无 | `runnable`（`tests/e2e/tests/persist_caching.rs`） |
+| `E2E-PERSIST-004` | L1 扫描快检不降级安全门禁（[11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer A/B (`inproc` + `daemon`) | 未改动插件命中 `cache/scan-index.json` 毫秒级完成扫描；任意篡改 `assets/` 或产物字节仍被全量 `digest_dir` 与 Stage 2 准确拦截为 `PendingConfirmation` | 无 | `runnable`（`tests/e2e/tests/persist_caching.rs`） |
+| `E2E-PERSIST-005` | L3 内容寻址归档缓存与自愈（[11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer A/B (`inproc` + `daemon`) | 同 SHA-256 `.zenpie-plugin` 二次预览直接命中 `cache/packages/`（下载计数 `0`）；破坏缓存包字节后自动剔除并重新安全下载校验 | 无 | `runnable`（`tests/e2e/tests/persist_caching.rs`） |
+| `E2E-PERSIST-006` | 分级损坏自愈与清理缓存安全性（[11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer A/C (`inproc` + `desktop`) | `cache/` 损坏静默重建；`config/desktop.json` 损坏备份 `.corrupt.<ts>` 并回退默认；`data/gateway.json` 密文损坏严格 fail-closed；`clear-cache` 仅清 `cache/`，已装插件、凭据与 `discovery-seen.json` 零丢失 | 无 | `runnable`（`tests/e2e/tests/persist_caching.rs`） |
 
 ### 2.5 M3 多实例与社区生态
 

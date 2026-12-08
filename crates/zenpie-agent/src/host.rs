@@ -349,7 +349,8 @@ impl LocalHost {
                 .insert(module_id.to_string(), value.clone());
             serde_json::to_vec_pretty(&*saved).map_err(io)?
         };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes).map_err(io)?;
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes)
+            .map_err(io)?;
         self.settings.set(plugin_id, module_id, value);
         Ok(())
     }
@@ -706,23 +707,15 @@ impl LocalHost {
             .get(&source_id)
             .cloned()
             .ok_or_else(|| HostError::NotFound(format!("订阅源 {source_id}")))?;
-        let now = zenpie_x::now_unix_secs();
-        let cached_entry = discovery::read_cached_index(&src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
-            .filter(|c| !c.stale)
-            .and_then(|c| c.index.get(id).cloned());
-        let entry = match cached_entry {
-            Some(e) => e,
-            None => {
-                let fetched = discovery::fetch_index(&self.http, &src, cache_dir)
-                    .await
-                    .map_err(io)?;
-                fetched
-                    .index
-                    .get(id)
-                    .cloned()
-                    .ok_or_else(|| HostError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?
-            }
-        };
+        // 用户显式触发暂存预览：走 ETag 条件刷新（未变 304 复用，离线自动回落共享缓存）
+        let fetched = discovery::fetch_index(&self.http, &src, cache_dir)
+            .await
+            .map_err(io)?;
+        let entry = fetched
+            .index
+            .get(id)
+            .cloned()
+            .ok_or_else(|| HostError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
         discovery::compatibility(&entry, host_version(), &self.host_policy)
             .map_err(HostError::InvalidPlan)?;
         if !entry

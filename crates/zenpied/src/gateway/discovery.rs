@@ -287,7 +287,8 @@ impl Shared {
                         any_stale = true;
                     }
                     last_synced_at = Some(
-                        last_synced_at.map_or(cached.fetched_at, |prev| prev.max(cached.fetched_at)),
+                        last_synced_at
+                            .map_or(cached.fetched_at, |prev| prev.max(cached.fetched_at)),
                     );
                     let seen =
                         discovery::last_seen_state(&self.dirs.state, &self.dirs.cache, &src.id);
@@ -395,15 +396,16 @@ impl Shared {
 
     /// 显式异步同步订阅源索引（`POST /api/v1/plugins/sync`）：
     /// Fresh TTL 内直接跳过（0 网络），过期或 `force = true` 时按 `source_id` 走 Single-Flight + `ETag`。
-    pub async fn sync_indexes(&self, req: &PluginSyncRequest) -> Result<PluginSyncResponse, GatewayError> {
+    pub async fn sync_indexes(
+        &self,
+        req: &PluginSyncRequest,
+    ) -> Result<PluginSyncResponse, GatewayError> {
         let mode = if req.force {
             CacheMode::ForceRefresh
         } else {
             CacheMode::Swr
         };
-        let (indexes, sources) = self
-            .indexes_with_mode(req.source.as_deref(), mode)
-            .await?;
+        let (indexes, sources) = self.indexes_with_mode(req.source.as_deref(), mode).await?;
         let installed = self.installed_ids();
         let mut new = 0usize;
         for (sid, index) in &indexes {
@@ -434,8 +436,10 @@ impl Shared {
 
         // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（11 规范 §4.1）
         if any_changed {
-            let revisions: BTreeMap<String, u64> =
-                indexes.iter().map(|(k, v)| (k.clone(), v.revision)).collect();
+            let revisions: BTreeMap<String, u64> = indexes
+                .iter()
+                .map(|(k, v)| (k.clone(), v.revision))
+                .collect();
             let _ = self.compute_updates_from_indexes(&indexes, &revisions);
             self.emit(
                 "plugin.catalog_updated",
@@ -502,8 +506,10 @@ impl Shared {
         mode: CacheMode,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
         let (indexes, _) = self.indexes_with_mode(None, mode).await?;
-        let revisions: BTreeMap<String, u64> =
-            indexes.iter().map(|(k, v)| (k.clone(), v.revision)).collect();
+        let revisions: BTreeMap<String, u64> = indexes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.revision))
+            .collect();
         let out = self.compute_updates_from_indexes(&indexes, &revisions)?;
         if mode != CacheMode::CacheOnly {
             let available = out
@@ -549,6 +555,7 @@ impl Shared {
             .get(&source_id)
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("订阅源 {source_id}")))?;
+        // 用户显式触发暂存预览：走 Single-Flight + ETag 条件刷新（未变则 304 复用，离线自动回落缓存）
         let fetched = self
             .sync_coord
             .sync_source(
@@ -557,31 +564,15 @@ impl Shared {
                 &self.dirs.cache,
                 zenpie_x::now_unix_secs(),
                 fresh_ttl_secs(),
-                false,
+                true,
             )
             .await
             .map_err(de)?;
-        let entry = match fetched.index.get(id).cloned() {
-            Some(e) => e,
-            None => {
-                // 缓存未命中目标条目时强制条件刷新一次再查
-                let fresh = self
-                    .sync_coord
-                    .sync_source(
-                        &self.http,
-                        &src,
-                        &self.dirs.cache,
-                        zenpie_x::now_unix_secs(),
-                        fresh_ttl_secs(),
-                        true,
-                    )
-                    .await
-                    .map_err(de)?;
-                fresh.index.get(id).cloned().ok_or_else(|| {
-                    GatewayError::NotFound(format!("索引 {source_id} 中的插件 {id}"))
-                })?
-            }
-        };
+        let entry = fetched
+            .index
+            .get(id)
+            .cloned()
+            .ok_or_else(|| GatewayError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
         discovery::compatibility(&entry, host_version(), &self.host_policy)
             .map_err(GatewayError::Invalid)?;
         if entry

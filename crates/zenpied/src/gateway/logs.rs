@@ -163,10 +163,7 @@ impl PersistentLogSink {
     }
 
     /// 启动后台批量刷盘与每日清理协程，随网关 `shutdown` 优雅退出并执行最后一次 flush。
-    pub async fn run_flusher(
-        self: Arc<Self>,
-        mut shutdown: tokio::sync::watch::Receiver<bool>,
-    ) {
+    pub async fn run_flusher(self: Arc<Self>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
         let mut tick = tokio::time::interval(FLUSH_INTERVAL);
         let mut prune_tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
