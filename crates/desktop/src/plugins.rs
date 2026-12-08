@@ -17,13 +17,13 @@ use zenpie_api::{
 };
 use zenpie_client::AdminClient;
 
-/// 四个独占能力槽位（01-architecture.md §1.1）。
-pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "mcp", "skills", "websearch"];
+/// 三个独占能力槽位（01-architecture.md §1.1；WebSearch 作为 MCP 工具归入 `mcp`）。
+pub const EXCLUSIVE_SLOTS: [&str; 3] = ["router", "mcp", "skills"];
 
 /// 插件所属运行宿主（D5）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PluginHost {
-    /// 网关宿主（`zenpied`：`router` / `mcp` / `websearch` / `provider` / `middleware` / `observer`）。
+    /// 网关宿主（`zenpied`：`router` / `mcp` / `provider` / `middleware` / `observer`）。
     Gateway,
     /// 本机宿主（`zenpie-agent`：`skills` / `agent`）。
     Local,
@@ -103,7 +103,7 @@ pub struct InstalledPluginRow {
 /// 独占能力槽位视图的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExclusiveSlotRow {
-    /// 槽位名（`router` / `mcp` / `skills` / `websearch`）。
+    /// 槽位名（`router` / `mcp` / `skills`）。
     pub slot: String,
     /// 所属宿主。
     pub host: PluginHost,

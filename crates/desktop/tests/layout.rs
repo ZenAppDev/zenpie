@@ -24,7 +24,7 @@ fn e2e_desktop_001_three_section_navigation() {
     );
     assert_eq!(
         labels(NavSection::Capability),
-        ["MCP", "Skills", "WebSearch"]
+        ["MCP", "Skills"]
     );
     assert_eq!(
         labels(NavSection::System),
@@ -45,7 +45,7 @@ fn e2e_desktop_001_three_section_navigation() {
         layout: PageLayout::FormSettings,
     });
     let nav = NavModel::build(&caps);
-    assert_eq!(nav.section(NavSection::Capability).count(), 4);
+    assert_eq!(nav.section(NavSection::Capability).count(), 3);
     assert_eq!(
         template_for(&PageId::Capability("translate-hub".into()), &caps),
         PageLayout::FormSettings
@@ -144,7 +144,6 @@ fn e2e_desktop_001_page_keys_are_stable() {
             "agents",
             "capability:mcp-hub",
             "capability:skills-hub",
-            "capability:websearch-hub",
             "plugins",
             "usage",
             "settings"

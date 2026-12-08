@@ -5,8 +5,9 @@
 //! 冷却由 provider 插件经宿主 KeyPool 回报完成）→ 上游响应体以 `BodyHandle` 直通流式转发。
 //! 同协议直通：`/v1/chat/completions`（OpenAI 兼容）与 `/v1/messages`（Anthropic）各自路由到声明了该协议的候选。
 //!
-//! **`/mcp`**（MCP Streamable HTTP 的 JSON 响应子集）：目录来自独占 `mcp` 插件的 `discover-catalog`，
-//! 再叠加独占 `websearch` 插件暴露的 `web_search` / `fetch`。条目按调用方 Agent 过滤（`Assignment`）；
+//! **`/mcp`**（MCP Streamable HTTP 的 JSON 响应子集）：目录与调用唯一来自独占 `mcp` 插件
+//! （`discover-catalog` / `load-tool-schema` / `call-tool`）；联网搜索 `web_search` / `fetch` 也是其中的
+//! 普通 MCP 工具（07-websearch.md），网关不设旁路。条目已由插件按调用方 Agent 过滤（`Assignment`）；
 //! `static` 条目直出完整 Schema，`dynamic` 条目只经 `zenpie_find_tools` 检索命中后才展开，调用前不懒启。
 
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use zenpie_core::crypto::verify_secret;
-use zenpie_decl::{Assignment, LoadMode, assignments_of};
+use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::{Body, unwrap_result};
@@ -404,16 +405,8 @@ struct CatalogEntry {
     description: String,
     load_mode: LoadMode,
     schema: Option<Value>,
-    source: ToolSource,
     /// mcp-hub 对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
     placeholder: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolSource {
-    Mcp,
-    WebSearch,
-    WebFetch,
 }
 
 fn rpc_ok(id: &Value, result: Value) -> Response {
@@ -423,25 +416,6 @@ fn rpc_ok(id: &Value, result: Value) -> Response {
 fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}}))
         .into_response()
-}
-
-fn websearch_exposure(s: &Shared, agent: Option<&str>) -> Option<Assignment> {
-    let active = s.bus.active(Slot::Websearch)?;
-    let settings = s.config().settings(&active.plugin_id, "default");
-    match assignments_of(&settings)
-        .into_iter()
-        .find(|a| a.id == "web_search")
-    {
-        Some(a) => a.visible_to(agent).then_some(a),
-        // 未配置时按「全局默认、静态常驻」暴露（界面上即「全局默认」）
-        None => Some(Assignment {
-            id: "web_search".into(),
-            label: "Web Search".into(),
-            enabled: true,
-            targets: zenpie_decl::Targets::Global,
-            load_mode: LoadMode::Static,
-        }),
-    }
 }
 
 /// 工具目录。`include_dynamic` 为假时动态服务只给占位、不连接上游（命中才展开）。
@@ -488,35 +462,12 @@ async fn catalog(
                 )
                 .unwrap_or_default(),
                 schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
-                source: ToolSource::Mcp,
                 placeholder: t
                     .get("placeholder")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             });
         }
-    }
-    if let Some(exposure) = websearch_exposure(s, agent) {
-        out.push(CatalogEntry {
-            id: "web_search".into(),
-            name: "web_search".into(),
-            description: "Search the web and return ranked results.".into(),
-            load_mode: exposure.load_mode,
-            schema: Some(json!({"type": "object", "properties": {
-                "query": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1, "maximum": 20}
-            }, "required": ["query"]})),
-            source: ToolSource::WebSearch,
-            placeholder: false,
-        });
-        out.push(CatalogEntry {
-            id: "fetch".into(),
-            name: "fetch".into(),
-            description: "Fetch a web page and return readable text.".into(),
-            load_mode: exposure.load_mode,
-            schema: Some(json!({"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]})),
-            source: ToolSource::WebFetch,
-            placeholder: false,
-        });
     }
     Ok(out)
 }
@@ -559,28 +510,21 @@ fn text_result(v: &Value, is_error: bool) -> Value {
 
 async fn call_tool(s: &Shared, agent: Option<&str>, entry: &CatalogEntry, args: Value) -> Value {
     let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
-    let (slot, method, payload) = match entry.source {
-        ToolSource::Mcp => (
-            Slot::Mcp,
-            "call-tool",
-            json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args}),
-        ),
-        ToolSource::WebSearch => (Slot::Websearch, "search", json!({"query": args})),
-        ToolSource::WebFetch => (Slot::Websearch, "fetch", json!({"req": args})),
-    };
+    let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
     match s
         .bus
         .invoke(
             &ctx,
-            slot,
-            method,
+            Slot::Mcp,
+            "call-tool",
             &serde_json::to_vec(&payload).unwrap_or_default(),
         )
         .await
     {
         Ok(bytes) => {
             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            if entry.source == ToolSource::Mcp && v.get("content").is_some() {
+            // 插件已按 MCP `CallToolResult` 形态回包（含 `isError`）时原样透传
+            if v.get("content").is_some() {
                 v
             } else {
                 text_result(&v, false)

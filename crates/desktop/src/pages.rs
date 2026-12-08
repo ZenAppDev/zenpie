@@ -219,12 +219,6 @@ pub fn demo_capabilities() -> Vec<CapabilityPlugin> {
             label: s("Skills"),
             layout: PageLayout::MasterDetail,
         },
-        CapabilityPlugin {
-            plugin_id: s("websearch-hub"),
-            slot: s("websearch"),
-            label: s("WebSearch"),
-            layout: PageLayout::MasterDetail,
-        },
     ]
 }
 
@@ -247,6 +241,17 @@ fn mcp_page() -> MasterDetailPage {
                 title: s("Local Memory"),
                 summary: s("已停用"),
                 status: Status::Idle,
+            },
+            // 联网搜索反射为 MCP 工具（07-websearch.md），与上游服务同列管理
+            ListRow {
+                title: s("web_search（内置）"),
+                summary: s("Tavily → Brave · 2 个 Agent · 动态渐进"),
+                status: Status::Warn,
+            },
+            ListRow {
+                title: s("fetch（内置）"),
+                summary: s("Tavily extract · 1 个 Agent · 静态常驻"),
+                status: Status::Ok,
             },
         ],
         selected: 0,
@@ -281,74 +286,6 @@ fn mcp_page() -> MasterDetailPage {
                 // 新版插件的节点：旧版桌面端降级为占位框，其余节点照常渲染
                 DeclNode::Unknown,
             ],
-        },
-    }
-}
-
-fn websearch_page() -> MasterDetailPage {
-    MasterDetailPage {
-        search_placeholder: s("搜索供应商…"),
-        filters: [s("全部"), s("静态"), s("动态")],
-        rows: vec![
-            ListRow {
-                title: s("Tavily"),
-                summary: s("4 个 Key · 依次试错"),
-                status: Status::Warn,
-            },
-            ListRow {
-                title: s("Exa"),
-                summary: s("2 个 Key · 轮询"),
-                status: Status::Ok,
-            },
-            ListRow {
-                title: s("Brave"),
-                summary: s("1 个 Key · 随机"),
-                status: Status::Ok,
-            },
-        ],
-        selected: 0,
-        detail: Detail {
-            title: s("Tavily"),
-            source: s("https://api.tavily.com/search"),
-            enabled: true,
-            tabs: vec![s("Key 池"), s("分发与加载"), s("测试")],
-            targets_specific: false,
-            agents: AGENTS.iter().map(|a| (s(a), true)).collect(),
-            load_mode: LoadMode::Static,
-            load_hint: s("静态模式直接向勾选的 Agent 暴露 web_search / fetch 工具。"),
-            decl: vec![DeclNode::Table {
-                columns: vec![s("#"), s("备注"), s("Key 掩码"), s("优先级"), s("实时状态")],
-                rows: vec![
-                    vec![
-                        s("1"),
-                        s("主账号 Key"),
-                        s("tvly-••••••9f2a"),
-                        s("1"),
-                        s("● 正常"),
-                    ],
-                    vec![
-                        s("2"),
-                        s("备用 Key A"),
-                        s("tvly-••••••3c18"),
-                        s("2"),
-                        s("● 正常"),
-                    ],
-                    vec![
-                        s("3"),
-                        s("免费额度 B"),
-                        s("tvly-••••••7b04"),
-                        s("3"),
-                        s("◐ 冷却 38s"),
-                    ],
-                    vec![
-                        s("4"),
-                        s("测试旧 Key"),
-                        s("tvly-••••••11de"),
-                        s("4"),
-                        s("✕ 401 失效"),
-                    ],
-                ],
-            }],
         },
     }
 }
@@ -447,7 +384,7 @@ fn agents_page(drawer: bool) -> GridCardsPage {
                 "已同步",
                 "v0.9 · ~/.config/opencode/opencode.json",
                 [true; 4],
-                "3 MCP · 5 Skills · WebSearch",
+                "3 MCP（含 web_search）· 5 Skills",
                 "配置与同步",
             ),
             card(
@@ -456,7 +393,7 @@ fn agents_page(drawer: bool) -> GridCardsPage {
                 "配置漂移",
                 "v1.x · ~/.claude/settings.json",
                 [true; 4],
-                "2 MCP · 4 Skills · WebSearch",
+                "2 MCP（含 web_search）· 4 Skills",
                 "查看差异",
             ),
             card(
@@ -501,9 +438,12 @@ fn agents_page(drawer: bool) -> GridCardsPage {
             subtitle: s("v1.x · ~/.claude/settings.json"),
             switches: vec![
                 (s("模型路由"), true, s("本地实例 · default-group")),
-                (s("MCP 接入"), true, s("聚合网关 /mcp（2 静态 · 5 动态）")),
+                (
+                    s("MCP 接入"),
+                    true,
+                    s("聚合网关 /mcp（2 静态 · 5 动态，含 web_search / fetch）"),
+                ),
                 (s("Skills"), true, s("4 项（2 静态直链 · 2 动态渐进）")),
-                (s("WebSearch"), true, s("已分配（动态模式）")),
                 (s("指令规则"), true, s("~/.claude/CLAUDE.md（受管区块）")),
             ],
             diff: vec![
@@ -542,18 +482,10 @@ fn plugins_page() -> GridCardsPage {
             ),
             card(
                 "mcp-hub",
-                Status::Ok,
-                "已激活",
-                "wasm · ZenAppDev/zenpie-plugins",
-                "独占 · mcp",
-                "切换",
-            ),
-            card(
-                "websearch-hub",
                 Status::Warn,
                 "待确认",
                 "wasm · 权限扩张：api.exa.ai",
-                "独占 · websearch",
+                "独占 · mcp",
                 "审阅权限",
             ),
             card(
@@ -667,7 +599,7 @@ fn overview_page() -> DashboardPage {
         metrics: vec![
             m("本地实例", "在线", "/healthz 3 ms", Status::Ok),
             m("Agent 同步", "4 / 6", "claude 配置漂移", Status::Warn),
-            m("能力插件", "3", "MCP · Skills · WebSearch", Status::Ok),
+            m("能力插件", "2", "MCP（含 WebSearch 工具）· Skills", Status::Ok),
             m("今日请求", "12,480", "较昨日 +8.2%", Status::Ok),
         ],
         chart_title: s("近 14 天请求量"),
@@ -733,7 +665,6 @@ pub fn demo_page(page: &PageId, drawer: bool) -> PageContent {
         PageId::Capability(id) => match id.as_str() {
             "mcp-hub" => PageContent::MasterDetail(mcp_page()),
             "skills-hub" => PageContent::MasterDetail(skills_page()),
-            "websearch-hub" => PageContent::MasterDetail(websearch_page()),
             _ => PageContent::Unsupported,
         },
     }

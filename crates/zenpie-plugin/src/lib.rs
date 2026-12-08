@@ -6,7 +6,7 @@
 //! - [`export!`]：把 `fn(Value) -> Option<Value>` 导出为 `zenpie:plugin/<iface>@0.1.0#<fn>`（§3、§5.1）；
 //! - `guest::host`：全部宿主导入的安全封装（`wasm32` 目标下可用）。
 //!
-//! 基于 trait 的异步作者 API（`WebSearchPlugin` / `AgentPlugin` …）与 Track B（`rust-dylib`）
+//! 基于 trait 的异步作者 API（`McpHubPlugin` / `AgentPlugin` …）与 Track B（`rust-dylib`）
 //! 胶水按 01-architecture.md §10 在 M3 定版。
 
 #![deny(unsafe_code)]
@@ -130,7 +130,7 @@ macro_rules! __abi_json {
 /// 声明插件实现的 world，写入 `zenpie:abi` 自定义段（core-wasm-abi.md §2）。
 ///
 /// ```ignore
-/// zenpie_plugin::abi_section!("websearch-plugin", "observer-plugin");
+/// zenpie_plugin::abi_section!("mcp-hub-plugin", "observer-plugin");
 /// ```
 #[macro_export]
 macro_rules! abi_section {
@@ -159,8 +159,8 @@ macro_rules! abi_section {
 /// 处理函数收到参数对象（§4），返回完整 WIT 返回值 JSON；`None` 表示无返回值或已提前返回。
 ///
 /// ```ignore
-/// fn search(args: Value) -> Option<Value> { zenpie_plugin::result(Ok(args)) }
-/// zenpie_plugin::export!("websearch", "search", search);
+/// fn call_tool(args: Value) -> Option<Value> { zenpie_plugin::result(Ok(args)) }
+/// zenpie_plugin::export!("mcp-hub", "call-tool", call_tool);
 /// ```
 #[macro_export]
 macro_rules! export {
@@ -186,12 +186,12 @@ mod tests {
     #[test]
     fn abi_json_matches_the_constant_table() {
         let json: Value =
-            serde_json::from_str(__abi_json!("websearch-plugin", "observer-plugin")).expect("json");
+            serde_json::from_str(__abi_json!("mcp-hub-plugin", "observer-plugin")).expect("json");
         assert_eq!(json["abi"], abi::ABI_VERSION);
         assert_eq!(json["wit"], abi::WIT_PACKAGE);
         assert_eq!(
             json["worlds"],
-            serde_json::json!(["websearch-plugin", "observer-plugin"])
+            serde_json::json!(["mcp-hub-plugin", "observer-plugin"])
         );
         assert_eq!(
             json["sdk"], SDK_ID,
@@ -206,8 +206,8 @@ mod tests {
         // export! 宏里写死了 "@0.1.0#"
         assert_eq!(abi::WIT_VERSION, "0.1.0");
         assert_eq!(
-            abi::export_name("websearch", "search"),
-            concat!("zenpie:plugin/", "websearch", "@0.1.0#", "search")
+            abi::export_name("mcp-hub", "call-tool"),
+            concat!("zenpie:plugin/", "mcp-hub", "@0.1.0#", "call-tool")
         );
     }
 
