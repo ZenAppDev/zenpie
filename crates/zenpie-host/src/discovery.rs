@@ -16,10 +16,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::sync::watch;
 
 use crate::package::{self, MAX_ARCHIVE_BYTES, PackageError};
 use crate::{Capabilities, CapabilityDelta, HostPolicy, Manifest, PluginKind, Version, digest_dir};
@@ -31,6 +34,16 @@ pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugi
 /// 官方索引地址。
 pub const OFFICIAL_INDEX_URL: &str =
     "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json";
+/// 索引缓存默认 Fresh TTL：30 分钟（11-persistence-and-caching.md §4.2）。
+pub const DEFAULT_FRESH_TTL_SECS: u64 = 30 * 60;
+/// SWR 后台索引同步请求总超时：10 秒（11-persistence-and-caching.md §4.1）。
+pub const SWR_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
+/// 内容寻址插件归档缓存容量上限：256 MiB（11-persistence-and-caching.md §4.2）。
+pub const DEFAULT_PACKAGE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// 内容寻址归档优先淘汰未访问窗口：14 天（11-persistence-and-caching.md §4.2）。
+pub const DEFAULT_PACKAGE_CACHE_STALE_SECS: u64 = 14 * 86_400;
+/// 待用户确认的暂存包元数据默认保留 TTL：24 小时（11-persistence-and-caching.md §3.2）。
+pub const STAGED_TTL_SECS: u64 = 24 * 3600;
 
 /// 自发现与更新失败。
 #[derive(Debug, Error)]
@@ -284,12 +297,15 @@ impl RegistryIndex {
 /// 一次拉取的结果来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FetchOutcome {
     /// 拉到了新正文。
     Fetched,
-    /// 304，复用缓存。
+    /// 304，复用缓存并刷新时间戳。
     NotModified,
-    /// 网络不可用，回落到缓存。
+    /// Fresh TTL 内直接命中本地缓存，零网络请求。
+    Cached,
+    /// 网络不可用或限流，回落到缓存。
     Offline,
 }
 
@@ -297,15 +313,18 @@ pub enum FetchOutcome {
 struct IndexCache {
     etag: Option<String>,
     body: String,
+    #[serde(default)]
+    revision: u64,
     fetched_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate_limit_until: Option<u64>,
+    /// 历史兼容字段（旧版混在缓存里；新版已迁往 `state/discovery-seen.json`）。
     #[serde(default)]
     last_seen_ids: Vec<String>,
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    zenpie_x::now_unix_secs()
 }
 
 fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
@@ -313,10 +332,8 @@ fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
 }
 
 fn load_cache(cache_dir: &Path, source: &str) -> IndexCache {
-    std::fs::read(cache_path(cache_dir, source))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    // 损坏缓存静默删除重建（11 规范 §6.2）
+    zenpie_x::load_cache_json(&cache_path(cache_dir, source)).unwrap_or_default()
 }
 
 fn save_cache(cache_dir: &Path, source: &str, c: &IndexCache) -> Result<(), DiscoveryError> {
@@ -325,6 +342,53 @@ fn save_cache(cache_dir: &Path, source: &str, c: &IndexCache) -> Result<(), Disc
         &serde_json::to_vec(c).map_err(io)?,
     )
     .map_err(io)
+}
+
+/// 删除某个订阅源的索引缓存文件（删源即删，§4.2）。
+pub fn remove_source_cache(cache_dir: &Path, source: &str) {
+    let _ = zenpie_x::remove_if_exists(&cache_path(cache_dir, source));
+}
+
+/// 纯本地读取到的缓存索引快照（零外网请求）。
+#[derive(Debug, Clone)]
+pub struct CachedIndex {
+    /// 索引。
+    pub index: RegistryIndex,
+    /// 上次成功拉取时间（Unix 秒）。
+    pub fetched_at: u64,
+    /// 是否超过 `fresh_ttl_secs` 需要后台 SWR 校验。
+    pub stale: bool,
+    /// 若上次遭遇限流，记录冷却截止时间（Unix 秒）。
+    pub rate_limit_until: Option<u64>,
+    /// 当前缓存 ETag。
+    pub etag: Option<String>,
+}
+
+/// 纯本地读取某个源的索引缓存（严禁发起任何网络请求，11 规范 §4.1 / §4.3）。
+///
+/// 缓存不存在或解析/仓库校验失败时静默删除损坏缓存并返回 `None`。
+pub fn read_cached_index(
+    source: &Source,
+    cache_dir: &Path,
+    now: u64,
+    fresh_ttl_secs: u64,
+) -> Option<CachedIndex> {
+    let cache = load_cache(cache_dir, &source.id);
+    if cache.body.is_empty() {
+        return None;
+    }
+    let Ok(index) = RegistryIndex::parse(cache.body.as_bytes(), source) else {
+        remove_source_cache(cache_dir, &source.id);
+        return None;
+    };
+    let stale = now.saturating_sub(cache.fetched_at) >= fresh_ttl_secs;
+    Some(CachedIndex {
+        index,
+        fetched_at: cache.fetched_at,
+        stale,
+        rate_limit_until: cache.rate_limit_until,
+        etag: cache.etag,
+    })
 }
 
 /// 拉取结果。
@@ -336,18 +400,134 @@ pub struct FetchedIndex {
     pub outcome: FetchOutcome,
     /// 上次成功拉取时间（Unix 秒）。
     pub fetched_at: u64,
+    /// 若遭遇限流回落缓存，记录限流冷却截止时间。
+    pub rate_limit_until: Option<u64>,
 }
 
-/// 拉取某个源的索引：带 `If-None-Match`；304 复用缓存；网络失败回落缓存（离线可用）。
+/// 并发同源 Single-Flight + Fresh TTL + `ETag` 索引同步协调器（11-persistence-and-caching.md §4.1 / §4.3）。
+///
+/// 同一 `source_id` 同时最多只有 1 个在途 HTTP 请求；其他并发调用复用同一结果，杜绝重复打网。
+#[derive(Debug, Default)]
+pub struct IndexSyncCoordinator {
+    in_flight: Mutex<BTreeMap<String, watch::Receiver<Option<Result<FetchedIndex, String>>>>>,
+}
+
+struct InFlightGuard<'a> {
+    map: &'a Mutex<BTreeMap<String, watch::Receiver<Option<Result<FetchedIndex, String>>>>>,
+    source_id: String,
+    tx: Option<watch::Sender<Option<Result<FetchedIndex, String>>>>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.source_id);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(Err("索引同步任务被取消".into())));
+        }
+    }
+}
+
+impl IndexSyncCoordinator {
+    /// 同步单个订阅源：
+    /// - `!force` 且缓存未超过 `fresh_ttl_secs`：零网络请求，直接返回 `FetchOutcome::Cached`；
+    /// - 否则按 `source.id` 进入 Single-Flight 合并，发 1 次带 `If-None-Match` 的条件请求；
+    /// - `304` 原子刷新 `fetched_at`；`403`/`429` 记录 `rate_limit_until` 并优先回落本地缓存。
+    pub async fn sync_source(
+        &self,
+        client: &reqwest::Client,
+        source: &Source,
+        cache_dir: &Path,
+        now: u64,
+        fresh_ttl_secs: u64,
+        force: bool,
+    ) -> Result<FetchedIndex, DiscoveryError> {
+        if !force
+            && let Some(cached) = read_cached_index(source, cache_dir, now, fresh_ttl_secs)
+            && !cached.stale
+        {
+            return Ok(FetchedIndex {
+                index: cached.index,
+                outcome: FetchOutcome::Cached,
+                fetched_at: cached.fetched_at,
+                rate_limit_until: cached.rate_limit_until,
+            });
+        }
+
+        // Single-Flight：检查是否已有同源在途请求
+        let follower = {
+            let mut map = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(rx) = map.get(&source.id) {
+                Some(rx.clone())
+            } else {
+                let (tx, rx) = watch::channel(None);
+                map.insert(source.id.clone(), rx);
+                drop(map);
+                let mut guard = InFlightGuard {
+                    map: &self.in_flight,
+                    source_id: source.id.clone(),
+                    tx: Some(tx),
+                };
+                let res = fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT).await;
+                let wire = match &res {
+                    Ok(v) => Ok(v.clone()),
+                    Err(e) => Err(e.to_string()),
+                };
+                if let Some(tx) = guard.tx.take() {
+                    let _ = tx.send(Some(wire));
+                }
+                drop(guard);
+                return res;
+            }
+        };
+
+        if let Some(mut rx) = follower {
+            let _ = rx.wait_for(Option::is_some).await;
+            if let Some(result) = rx.borrow().clone() {
+                return result.map_err(DiscoveryError::Http);
+            }
+        }
+        fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT).await
+    }
+}
+
+/// 拉取某个源的索引：带 `If-None-Match`；304 复用缓存并刷新时间戳；网络失败回落缓存（离线可用）。
 pub async fn fetch_index(
     client: &reqwest::Client,
     source: &Source,
     cache_dir: &Path,
 ) -> Result<FetchedIndex, DiscoveryError> {
+    fetch_index_inner(client, source, cache_dir, now_secs(), Duration::from_secs(30)).await
+}
+
+async fn fetch_index_inner(
+    client: &reqwest::Client,
+    source: &Source,
+    cache_dir: &Path,
+    now: u64,
+    timeout: Duration,
+) -> Result<FetchedIndex, DiscoveryError> {
     let mut cache = load_cache(cache_dir, &source.id);
-    let mut req = client
-        .get(&source.index_url)
-        .timeout(Duration::from_secs(30));
+    // 若处于限流冷却期且本地已有缓存，直接离线回落避免继续撞击限流
+    if let Some(until) = cache.rate_limit_until
+        && now < until
+        && !cache.body.is_empty()
+        && let Ok(index) = RegistryIndex::parse(cache.body.as_bytes(), source)
+    {
+        return Ok(FetchedIndex {
+            index,
+            outcome: FetchOutcome::Offline,
+            fetched_at: cache.fetched_at,
+            rate_limit_until: Some(until),
+        });
+    }
+
+    let mut req = client.get(&source.index_url).timeout(timeout);
     if let Some(etag) = cache.etag.as_deref().filter(|_| !cache.body.is_empty()) {
         req = req.header("if-none-match", etag);
     }
@@ -356,6 +536,7 @@ pub async fn fetch_index(
             index: RegistryIndex::parse(cache.body.as_bytes(), source)?,
             outcome,
             fetched_at: cache.fetched_at,
+            rate_limit_until: cache.rate_limit_until,
         })
     };
     let resp = match req.send().await {
@@ -368,6 +549,9 @@ pub async fn fetch_index(
     };
     let status = resp.status().as_u16();
     if status == 304 && !cache.body.is_empty() {
+        cache.fetched_at = now;
+        cache.rate_limit_until = None;
+        let _ = save_cache(cache_dir, &source.id, &cache);
         return from_cache(&cache, FetchOutcome::NotModified);
     }
     if status == 403 || status == 429 {
@@ -375,10 +559,30 @@ pub async fn fetch_index(
             .headers()
             .get("x-ratelimit-reset")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok());
+            .and_then(|v| v.parse::<u64>().ok())
+            .or_else(|| {
+                resp.headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .map(|secs| now.saturating_add(secs))
+            });
+        let until = reset_at.unwrap_or_else(|| now.saturating_add(60));
+        if !cache.body.is_empty() {
+            cache.rate_limit_until = Some(until);
+            let _ = save_cache(cache_dir, &source.id, &cache);
+            if let Ok(fallback) = from_cache(&cache, FetchOutcome::Offline) {
+                return Ok(fallback);
+            }
+        }
         return Err(DiscoveryError::RateLimited { status, reset_at });
     }
     if !(200..300).contains(&status) {
+        if !cache.body.is_empty()
+            && let Ok(fallback) = from_cache(&cache, FetchOutcome::Offline)
+        {
+            return Ok(fallback);
+        }
         return Err(DiscoveryError::Http(format!(
             "{} 返回 {status}",
             source.index_url
@@ -396,16 +600,95 @@ pub async fn fetch_index(
     let index = RegistryIndex::parse(&body, source)?;
     cache.etag = etag;
     cache.body = String::from_utf8_lossy(&body).into_owned();
-    cache.fetched_at = now_secs();
+    cache.revision = index.revision;
+    cache.fetched_at = now;
+    cache.rate_limit_until = None;
     save_cache(cache_dir, &source.id, &cache)?;
     Ok(FetchedIndex {
         index,
         outcome: FetchOutcome::Fetched,
         fetched_at: cache.fetched_at,
+        rate_limit_until: None,
     })
 }
 
-/// 读取某个源已经看过的插件 id（新插件差集基线）。
+// ------------------------------------------------------------------ 已读基线（state/discovery-seen.json）
+
+/// 独立于 `cache/` 的订阅源已读基线（11-persistence-and-caching.md §3.2）。
+///
+/// 清空 `cache/` 时不会丢失已浏览记录，避免老插件重新弹「新上架」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverySeen {
+    /// 格式版本。
+    #[serde(default = "seen_schema")]
+    pub schema_version: u32,
+    /// `source_id -> 已读 plugin_id 集合`。
+    #[serde(default)]
+    pub sources: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn seen_schema() -> u32 {
+    1
+}
+
+impl Default for DiscoverySeen {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            sources: BTreeMap::new(),
+        }
+    }
+}
+
+fn seen_state_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("discovery-seen.json")
+}
+
+impl DiscoverySeen {
+    /// 读取 `state/discovery-seen.json`；文件损坏时留证备份 `.corrupt.<ts>` 并回退默认值（§6.2）。
+    pub fn load(state_dir: &Path) -> Self {
+        let (seen, quarantined) = zenpie_x::load_json_or_quarantine::<Self>(&seen_state_path(state_dir));
+        if let Some(backup) = quarantined {
+            tracing::warn!(backup = %backup.display(), "discovery-seen.json 损坏，已备份并回退为空基线");
+        }
+        seen
+    }
+
+    /// 原子保存至 `state/discovery-seen.json`。
+    pub fn save(&self, state_dir: &Path) -> Result<(), DiscoveryError> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(io)?;
+        zenpie_x::atomic_write(&seen_state_path(state_dir), &bytes).map_err(io)
+    }
+}
+
+/// 读取某个源已经看过的插件 id（优先读 `state/discovery-seen.json`，并自动兼容旧缓存里的 `last_seen_ids`）。
+pub fn last_seen_state(state_dir: &Path, cache_dir: &Path, source: &str) -> BTreeSet<String> {
+    let mut all = DiscoverySeen::load(state_dir)
+        .sources
+        .remove(source)
+        .unwrap_or_default();
+    if all.is_empty() {
+        let legacy = load_cache(cache_dir, source).last_seen_ids;
+        all.extend(legacy);
+    }
+    all
+}
+
+/// 用户浏览过发现列表后在 `state/discovery-seen.json` 中标记为已读。
+pub fn mark_seen_state(
+    state_dir: &Path,
+    source: &str,
+    ids: &[String],
+) -> Result<(), DiscoveryError> {
+    let mut seen = DiscoverySeen::load(state_dir);
+    seen.sources
+        .entry(source.to_string())
+        .or_default()
+        .extend(ids.iter().cloned());
+    seen.save(state_dir)
+}
+
+/// 兼容旧接口：从缓存目录读取某个源已经看过的插件 id。
 pub fn last_seen(cache_dir: &Path, source: &str) -> BTreeSet<String> {
     load_cache(cache_dir, source)
         .last_seen_ids
@@ -413,13 +696,310 @@ pub fn last_seen(cache_dir: &Path, source: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// 用户浏览过发现列表后标记为已读。
+/// 兼容旧接口：往缓存文件标记已读（新代码请使用 [`mark_seen_state`]）。
 pub fn mark_seen(cache_dir: &Path, source: &str, ids: &[String]) -> Result<(), DiscoveryError> {
     let mut c = load_cache(cache_dir, source);
     let mut all: BTreeSet<String> = c.last_seen_ids.into_iter().collect();
     all.extend(ids.iter().cloned());
     c.last_seen_ids = all.into_iter().collect();
     save_cache(cache_dir, source, &c)
+}
+
+// ------------------------------------------------------------------ L2 更新比对快照缓存
+
+/// 双宿主更新比对汇总快照（`cache/discovery/update-summary.json`，11 规范 §4.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSummaryCache {
+    /// 格式版本。
+    #[serde(default = "seen_schema")]
+    pub schema_version: u32,
+    /// 输入指纹：`sha256(已装版本集 + 各源 revision)`。
+    pub fingerprint: String,
+    /// 计算时间（Unix 秒）。
+    pub computed_at: u64,
+    /// 更新状态列表。
+    #[serde(default)]
+    pub updates: Vec<UpdateStatus>,
+}
+
+fn update_summary_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("discovery").join("update-summary.json")
+}
+
+impl UpdateSummaryCache {
+    /// 计算输入指纹。
+    pub fn fingerprint(
+        installed: &BTreeMap<String, String>,
+        revisions: &BTreeMap<String, u64>,
+    ) -> String {
+        let mut h = Sha256::new();
+        for (id, ver) in installed {
+            h.update(b"i:");
+            h.update(id.as_bytes());
+            h.update(b"=");
+            h.update(ver.as_bytes());
+            h.update(b"\n");
+        }
+        for (src, rev) in revisions {
+            h.update(b"s:");
+            h.update(src.as_bytes());
+            h.update(b"=");
+            h.update(rev.to_le_bytes());
+            h.update(b"\n");
+        }
+        format!("{:x}", h.finalize())
+    }
+
+    /// 仅当输入指纹一致时命中快照；损坏静默删除。
+    pub fn load_matching(cache_dir: &Path, fingerprint: &str) -> Option<Self> {
+        let cached: Self = zenpie_x::load_cache_json(&update_summary_path(cache_dir))?;
+        (cached.schema_version == 1 && cached.fingerprint == fingerprint).then_some(cached)
+    }
+
+    /// 原子写入。
+    pub fn save(&self, cache_dir: &Path) -> Result<(), DiscoveryError> {
+        let bytes = serde_json::to_vec(self).map_err(io)?;
+        zenpie_x::atomic_write(&update_summary_path(cache_dir), &bytes).map_err(io)
+    }
+}
+
+// ------------------------------------------------------------------ L3 内容寻址插件归档缓存
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PackageLruIndex {
+    /// `sha256 -> (last_access_unix_secs, byte_len)`。
+    #[serde(default)]
+    entries: BTreeMap<String, (u64, u64)>,
+}
+
+fn valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn package_file_path(cache_dir: &Path, sha256: &str) -> PathBuf {
+    cache_dir
+        .join("packages")
+        .join(format!("{}.zenpie-plugin", sha256.to_ascii_lowercase()))
+}
+
+fn package_lru_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("packages").join(".lru.json")
+}
+
+/// 从内容寻址归档缓存读取并**强制复算 SHA-256**（11-persistence-and-caching.md §4.2，`E2E-PERSIST-005`）。
+///
+/// 若本地缓存文件被篡改或截断，立即静默删除并返回 `None`，由调用方回退重新下载校验。
+pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<u8>> {
+    let sha = expected_sha256.to_ascii_lowercase();
+    if !valid_sha256_hex(&sha) {
+        return None;
+    }
+    let path = package_file_path(cache_dir, &sha);
+    let bytes = std::fs::read(&path).ok()?;
+    let actual = package::sha256_hex(&bytes);
+    if actual != sha {
+        tracing::warn!(sha = %sha, actual = %actual, "归档缓存 SHA-256 校验失败，已自动清理");
+        let _ = zenpie_x::remove_if_exists(&path);
+        let mut lru: PackageLruIndex =
+            zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
+        lru.entries.remove(&sha);
+        if let Ok(b) = serde_json::to_vec(&lru) {
+            let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
+        }
+        return None;
+    }
+    let mut lru: PackageLruIndex =
+        zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
+    lru.entries
+        .insert(sha, (now_secs(), bytes.len() as u64));
+    if let Ok(b) = serde_json::to_vec(&lru) {
+        let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
+    }
+    Some(bytes)
+}
+
+/// 将已校验的插件归档写入内容寻址缓存并执行 LRU 淘汰（默认上限 256 MiB，优先淘汰 14 天未访问项）。
+pub fn package_cache_put(
+    cache_dir: &Path,
+    expected_sha256: &str,
+    bytes: &[u8],
+    max_bytes: u64,
+) -> Result<(), DiscoveryError> {
+    let sha = expected_sha256.to_ascii_lowercase();
+    if !valid_sha256_hex(&sha) {
+        return Err(DiscoveryError::Index(format!("无效的 SHA-256 摘要 {expected_sha256}")));
+    }
+    let actual = package::sha256_hex(bytes);
+    if actual != sha {
+        return Err(DiscoveryError::PackageDigest {
+            expected: sha,
+            actual,
+        });
+    }
+    let path = package_file_path(cache_dir, &sha);
+    zenpie_x::atomic_write(&path, bytes).map_err(io)?;
+
+    let now = now_secs();
+    let mut lru: PackageLruIndex =
+        zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
+    lru.entries.insert(sha.clone(), (now, bytes.len() as u64));
+
+    // 先清掉已经不存在的孤立条目
+    lru.entries
+        .retain(|k, _| package_file_path(cache_dir, k).is_file());
+
+    // 1. 优先清理超过 14 天未访问的归档（不删刚刚写入的当前项）
+    let stale_keys: Vec<String> = lru
+        .entries
+        .iter()
+        .filter(|(k, (ts, _))| *k != &sha && now.saturating_sub(*ts) > DEFAULT_PACKAGE_CACHE_STALE_SECS)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in stale_keys {
+        let _ = zenpie_x::remove_if_exists(&package_file_path(cache_dir, &k));
+        lru.entries.remove(&k);
+    }
+
+    // 2. 总容量仍超上限时按最久未访问淘汰
+    let mut total: u64 = lru.entries.values().map(|(_, len)| *len).sum();
+    if total > max_bytes {
+        let mut victims: Vec<(u64, String, u64)> = lru
+            .entries
+            .iter()
+            .filter(|(k, _)| *k != &sha)
+            .map(|(k, (ts, len))| (*ts, k.clone(), *len))
+            .collect();
+        victims.sort_by_key(|(ts, _, _)| *ts);
+        for (_, k, len) in victims {
+            if total <= max_bytes {
+                break;
+            }
+            let _ = zenpie_x::remove_if_exists(&package_file_path(cache_dir, &k));
+            lru.entries.remove(&k);
+            total = total.saturating_sub(len);
+        }
+    }
+
+    if let Ok(b) = serde_json::to_vec(&lru) {
+        let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
+    }
+    Ok(())
+}
+
+/// 优先命中内容寻址归档缓存的下载入口：命中返回 `(bytes, true)`（零网络）；未命中或校验损坏自动回源下载并缓存。
+pub async fn download_cached(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha256: &str,
+    cache_dir: &Path,
+) -> Result<(Vec<u8>, bool), DiscoveryError> {
+    if let Some(bytes) = package_cache_get(cache_dir, expected_sha256) {
+        return Ok((bytes, true));
+    }
+    let bytes = download(client, url).await?;
+    let actual = package::sha256_hex(&bytes);
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        return Err(DiscoveryError::PackageDigest {
+            expected: expected_sha256.to_ascii_lowercase(),
+            actual,
+        });
+    }
+    let _ = package_cache_put(
+        cache_dir,
+        expected_sha256,
+        &bytes,
+        DEFAULT_PACKAGE_CACHE_MAX_BYTES,
+    );
+    Ok((bytes, false))
+}
+
+// ------------------------------------------------------------------ 暂存包元数据持久化（state/staged/<id>/）
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StagedMeta {
+    schema_version: u32,
+    created_at: u64,
+    dir: PathBuf,
+    diff: UpdateDiff,
+    state: InstallState,
+}
+
+fn staged_meta_dir(state_dir: &Path, id: &str) -> PathBuf {
+    state_dir.join("staged").join(id)
+}
+
+/// 将待确认的暂存预览元数据落盘到 `state/staged/<id>/meta.json`（支持跨重启继续确认，24h TTL）。
+pub fn save_staged_meta(state_dir: &Path, staged: &Staged) -> Result<(), DiscoveryError> {
+    check_plugin_id(&staged.manifest.id)?;
+    let meta = StagedMeta {
+        schema_version: 1,
+        created_at: now_secs(),
+        dir: staged.dir.clone(),
+        diff: staged.diff.clone(),
+        state: staged.state.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&meta).map_err(io)?;
+    zenpie_x::atomic_write(&staged_meta_dir(state_dir, &staged.manifest.id).join("meta.json"), &bytes)
+        .map_err(io)
+}
+
+/// 删除 `state/staged/<id>/` 暂存元数据。
+pub fn remove_staged_meta(state_dir: &Path, id: &str) {
+    if check_plugin_id(id).is_err() {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(staged_meta_dir(state_dir, id));
+}
+
+/// 启动自检并恢复未过期（`< 24h`）且暂存目录仍完整的待确认包，过期或损坏的自动清理（11 规范 §3.2）。
+pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<String, Staged> {
+    let root = state_dir.join("staged");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return BTreeMap::new();
+    };
+    let now = now_secs();
+    let mut out = BTreeMap::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let meta_path = dir.join("meta.json");
+        let parsed: Option<StagedMeta> = std::fs::read(&meta_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let Some(meta) = parsed else {
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        };
+        let expired = now.saturating_sub(meta.created_at) > STAGED_TTL_SECS;
+        if expired || !meta.dir.is_dir() {
+            if meta.dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&meta.dir);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        }
+        let manifest = std::fs::read_to_string(meta.dir.join("plugin.toml"))
+            .ok()
+            .and_then(|t| Manifest::parse(&t).ok())
+            .filter(|m| m.validate(policy).is_ok());
+        let Some(manifest) = manifest else {
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        };
+        let id = manifest.id.clone();
+        out.insert(
+            id,
+            Staged {
+                dir: meta.dir,
+                manifest,
+                diff: meta.diff,
+                state: meta.state,
+            },
+        );
+    }
+    out
 }
 
 // ------------------------------------------------------------------ 安装记录
@@ -1390,5 +1970,40 @@ mod tests {
         assert!(RegistryIndex::parse(&serde_json::to_vec(&foreign).expect("json"), &src).is_err());
         let dup = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("aa", "1.0.0"), entry("aa", "2.0.0")]});
         assert!(RegistryIndex::parse(&serde_json::to_vec(&dup).expect("json"), &src).is_err());
+    }
+
+    #[test]
+    fn discovery_seen_survives_cache_clear() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let state = tmp.path().join("state");
+        let cache = tmp.path().join("cache");
+        mark_seen_state(&state, "official", &["a".into(), "b".into()]).expect("mark");
+        let _ = std::fs::remove_dir_all(&cache);
+        let seen = last_seen_state(&state, &cache, "official");
+        assert!(seen.contains("a") && seen.contains("b"));
+    }
+
+    #[test]
+    fn package_cache_verifies_digest_and_evicts_lru() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let cache = tmp.path().join("cache");
+        let data_a = vec![b'a'; 128];
+        let sha_a = package::sha256_hex(&data_a);
+        let data_b = vec![b'b'; 128];
+        let sha_b = package::sha256_hex(&data_b);
+
+        package_cache_put(&cache, &sha_a, &data_a, 200).expect("put a");
+        assert_eq!(package_cache_get(&cache, &sha_a).as_deref(), Some(data_a.as_slice()));
+
+        // 破坏缓存字节 → 自动剔除并返回 None
+        std::fs::write(package_file_path(&cache, &sha_a), b"tampered").expect("tamper");
+        assert!(package_cache_get(&cache, &sha_a).is_none());
+        assert!(!package_file_path(&cache, &sha_a).exists());
+
+        // 写满上限触发 LRU 淘汰
+        package_cache_put(&cache, &sha_a, &data_a, 200).expect("put a2");
+        package_cache_put(&cache, &sha_b, &data_b, 200).expect("put b");
+        assert!(package_cache_get(&cache, &sha_b).is_some());
+        assert!(package_cache_get(&cache, &sha_a).is_none());
     }
 }

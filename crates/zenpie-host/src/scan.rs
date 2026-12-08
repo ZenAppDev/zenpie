@@ -4,9 +4,11 @@
 //! 联合 SHA-256 必须与遍历顺序无关，否则同一份插件在不同机器上会得到不同哈希，
 //! 信任账本就失效了。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{HostPolicy, Manifest, ScanError};
@@ -232,6 +234,218 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
         }
     }
     report
+}
+
+// ------------------------------------------------------------------ L1 扫描快检索引（11 规范 §4.2）
+
+/// 受摘要覆盖的单个文件的元信息指纹。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStat {
+    /// 相对插件目录的路径（统一 `/` 分隔）。
+    pub rel_path: String,
+    /// 文件字节大小。
+    pub size: u64,
+    /// 修改时间（Unix 秒）。
+    pub mtime_secs: u64,
+    /// 修改时间纳秒分量。
+    pub mtime_nanos: u32,
+    /// 状态变更时间（Unix 秒，Unix 下用于捕捉同大小/回拨 mtime 篡改）。
+    #[serde(default)]
+    pub ctime_secs: i64,
+    /// 状态变更时间纳秒分量。
+    #[serde(default)]
+    pub ctime_nanos: i64,
+    /// inode 编号（Unix 下用于捕捉替换文件）。
+    #[serde(default)]
+    pub ino: u64,
+}
+
+/// 单个插件目录的扫描快检缓存项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanIndexEntry {
+    /// 插件目录名。
+    pub dir_name: String,
+    /// 按相对路径排序的受哈希文件元信息列表。
+    pub files: Vec<FileStat>,
+    /// 上次全量计算得到的联合 SHA-256。
+    pub combined_sha256: String,
+}
+
+/// 本地已装插件扫描快检缓存（`cache/scan-index.json`，11-persistence-and-caching.md §4.2）。
+///
+/// 仅用于加速常规扫描：任一文件增删或 `(size, mtime, ctime, ino)` 变化立即全量重算；
+/// Stage 2 首次确认、权限审批与激活校验时通过 `force_full_verify = true` 强制做真字节复核。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanIndex {
+    /// 格式版本。
+    #[serde(default = "scan_index_schema")]
+    pub schema_version: u32,
+    /// `plugin_id -> 快检项`。
+    #[serde(default)]
+    pub entries: BTreeMap<String, ScanIndexEntry>,
+}
+
+fn scan_index_schema() -> u32 {
+    1
+}
+
+impl Default for ScanIndex {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+impl ScanIndex {
+    /// 从 `cache/scan-index.json` 读取；不存在或损坏时静默删除并返回空索引（§6.2）。
+    pub fn load(path: &Path) -> Self {
+        zenpie_x::load_cache_json::<Self>(path)
+            .filter(|idx| idx.schema_version == 1)
+            .unwrap_or_default()
+    }
+
+    /// 原子落盘至 `cache/scan-index.json`。
+    pub fn save(&self, path: &Path) -> Result<(), ScanError> {
+        let bytes = serde_json::to_vec(self).map_err(|e| ScanError::Io {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        zenpie_x::atomic_write(path, &bytes).map_err(|e| io_error(path, &e))
+    }
+
+    /// 移除已卸载插件的残留快检项。
+    pub fn retain_plugins(&mut self, installed_ids: &BTreeSet<String>) {
+        self.entries.retain(|id, _| installed_ids.contains(id));
+    }
+}
+
+fn stat_regular_file(abs: &Path, rel: &str, out: &mut Vec<FileStat>) -> Result<(), ScanError> {
+    let meta = std::fs::symlink_metadata(abs).map_err(|e| io_error(abs, &e))?;
+    if meta.file_type().is_symlink() {
+        return Err(ScanError::Symlink {
+            path: abs.display().to_string(),
+        });
+    }
+    if !meta.is_file() {
+        return Err(ScanError::Io {
+            path: abs.display().to_string(),
+            reason: "不是普通文件".to_string(),
+        });
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    let (ctime_secs, ctime_nanos, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime(), meta.ctime_nsec(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let (ctime_secs, ctime_nanos, ino) = (0, 0, 0);
+
+    out.push(FileStat {
+        rel_path: rel.to_string(),
+        size: meta.len(),
+        mtime_secs: mtime.as_secs(),
+        mtime_nanos: mtime.subsec_nanos(),
+        ctime_secs,
+        ctime_nanos,
+        ino,
+    });
+    Ok(())
+}
+
+fn collect_stats_dir(dir: &Path, rel: &str, out: &mut Vec<FileStat>) -> Result<(), ScanError> {
+    let entries = std::fs::read_dir(dir).map_err(|e| io_error(dir, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error(dir, &e))?;
+        let abs = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(ScanError::Io {
+                path: abs.display().to_string(),
+                reason: "文件名不是合法 UTF-8，无法得到跨平台一致的摘要".to_string(),
+            });
+        };
+        let child = format!("{rel}/{name}");
+        let file_type = entry.file_type().map_err(|e| io_error(&abs, &e))?;
+        if file_type.is_symlink() {
+            return Err(ScanError::Symlink {
+                path: abs.display().to_string(),
+            });
+        } else if file_type.is_dir() {
+            collect_stats_dir(&abs, &child, out)?;
+        } else {
+            stat_regular_file(&abs, &child, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_plugin_stats(path: &Path, manifest: &Manifest) -> Result<Vec<FileStat>, ScanError> {
+    let mut stats = Vec::new();
+    stat_regular_file(&path.join("plugin.toml"), "plugin.toml", &mut stats)?;
+    for entry in manifest.entry_files() {
+        stat_regular_file(&path.join(entry), entry, &mut stats)?;
+    }
+    let assets = path.join("assets");
+    match std::fs::symlink_metadata(&assets) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(ScanError::Symlink {
+                path: assets.display().to_string(),
+            });
+        }
+        Ok(meta) if meta.is_dir() => collect_stats_dir(&assets, "assets", &mut stats)?,
+        Ok(_) => {
+            return Err(ScanError::Io {
+                path: assets.display().to_string(),
+                reason: "assets 必须是目录".to_string(),
+            });
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(&assets, &e)),
+    }
+    stats.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    Ok(stats)
+}
+
+/// 带 L1 快检缓存的联合 SHA-256 计算：
+/// - 返回 `(combined_sha256, cache_hit)`；
+/// - `force_full_verify = true` 时强制执行真字节 `digest_dir` 并更新缓存条目；
+/// - 任一受覆盖文件增删或元信息变动均立即回退全量 `digest_dir`。
+pub fn digest_dir_cached(
+    path: &Path,
+    manifest: &Manifest,
+    index: &mut ScanIndex,
+    force_full_verify: bool,
+) -> Result<(String, bool), ScanError> {
+    let stats = collect_plugin_stats(path, manifest)?;
+    let dir_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
+    if !force_full_verify
+        && let Some(cached) = index.entries.get(&manifest.id)
+        && cached.dir_name == dir_name
+        && cached.files == stats
+    {
+        return Ok((cached.combined_sha256.clone(), true));
+    }
+    let sha = digest_dir(path, manifest)?;
+    index.entries.insert(
+        manifest.id.clone(),
+        ScanIndexEntry {
+            dir_name,
+            files: stats,
+            combined_sha256: sha.clone(),
+        },
+    );
+    Ok((sha, false))
 }
 
 #[cfg(test)]

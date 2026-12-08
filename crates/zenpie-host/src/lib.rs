@@ -39,7 +39,10 @@ pub use manifest::{
     Activation, Capabilities, HostPolicy, Limits, Manifest, ModuleDecl, NavSlot, PluginKind, Ui,
     valid_allow_host, version_supported,
 };
-pub use scan::{PluginDir, ScanReport, combine_sha256, digest_dir, scan_dir, scan_root};
+pub use scan::{
+    FileStat, PluginDir, ScanIndex, ScanIndexEntry, ScanReport, combine_sha256, digest_dir,
+    digest_dir_cached, scan_dir, scan_root,
+};
 pub use slot::{Cardinality, Slot};
 
 /// 当前支持的清单格式版本（§6.3：固定为 `1`）。

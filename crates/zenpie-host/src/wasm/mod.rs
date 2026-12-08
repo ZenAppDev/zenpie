@@ -36,8 +36,8 @@ pub use net::ReqwestTransport;
 pub use services::{
     DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools, HostServices, HttpPolicy,
     HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord,
-    LogSink, MemorySettings, MemorySink, OutboundRequest, PluginStorage, SettingsProvider,
-    validate_storage_key,
+    LogSink, MemorySettings, MemorySink, OutboundRequest, PersistedKeyHealth, PluginStorage,
+    SettingsProvider, validate_storage_key,
 };
 pub use validate::{AbiSection, LoadError, validate_module};
 

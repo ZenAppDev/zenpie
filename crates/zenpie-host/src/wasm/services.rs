@@ -415,10 +415,32 @@ struct PoolEntry {
     secrets: BTreeMap<u64, String>,
 }
 
+/// 持久化到 `state/keypool-health.json` 的单把 Key 健康记录（11-persistence-and-caching.md §3.2）。
+///
+/// **安全约束**：严禁包含任何明文凭据，仅记录标识与冷却/失效状态。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersistedKeyHealth {
+    /// 所属插件 id。
+    pub plugin_id: String,
+    /// 池 id。
+    pub pool_id: String,
+    /// Key 稳定 id。
+    pub key_id: u64,
+    /// 状态：`cooldown` 或 `invalid`。
+    pub status: String,
+    /// 冷却截止时间（Unix 毫秒，仅 `cooldown` 有值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until_unix_ms: Option<u64>,
+    /// 连续失败次数。
+    #[serde(default)]
+    pub consecutive_failures: u32,
+}
+
 /// 基于 [`zenpie_core::KeyPool`] 的注册表。
 #[derive(Default)]
 pub struct HostKeyPools {
     pools: Mutex<BTreeMap<(String, String), Arc<PoolEntry>>>,
+    on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl fmt::Debug for HostKeyPools {
@@ -431,6 +453,22 @@ impl fmt::Debug for HostKeyPools {
 }
 
 impl HostKeyPools {
+    /// 注册健康状态变更回调（供 `zenpied` 触发 1s 防抖落盘至 `state/keypool-health.json`）。
+    pub fn set_on_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_change.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
+    }
+
+    fn notify_change(&self) {
+        let cb = self
+            .on_change
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
     /// 为插件登记一个池。`keys` 为 `(配置, 明文)`，配置里的 `KeyId` 作为对外 `key-id`。
     pub fn insert(
         &self,
@@ -472,6 +510,73 @@ impl HostKeyPools {
             .map(|e| e.pool.snapshot())
             .unwrap_or_default()
     }
+
+    /// 导出全部处于冷却或失效态的 Key 健康快照（绝不含任何明文凭据）。
+    pub fn export_health(&self, now_unix_ms: u64) -> Vec<PersistedKeyHealth> {
+        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out = Vec::new();
+        for ((plugin_id, pool_id), entry) in pools.iter() {
+            for slot in entry.pool.snapshot() {
+                match slot.health() {
+                    zenpie_core::Health::Invalid => out.push(PersistedKeyHealth {
+                        plugin_id: plugin_id.clone(),
+                        pool_id: pool_id.clone(),
+                        key_id: slot.id.0,
+                        status: "invalid".into(),
+                        cooldown_until_unix_ms: None,
+                        consecutive_failures: entry.pool.consecutive_failures(slot.id),
+                    }),
+                    zenpie_core::Health::Cooldown => {
+                        if let Some(rem) = entry.pool.remaining_cooldown(slot.id) {
+                            let rem_ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
+                            out.push(PersistedKeyHealth {
+                                plugin_id: plugin_id.clone(),
+                                pool_id: pool_id.clone(),
+                                key_id: slot.id.0,
+                                status: "cooldown".into(),
+                                cooldown_until_unix_ms: Some(now_unix_ms.saturating_add(rem_ms)),
+                                consecutive_failures: entry.pool.consecutive_failures(slot.id),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// 从持久化记录恢复所有池的未过期冷却与失效状态（已过期冷却记录自动跳过）。
+    pub fn restore_health(&self, records: &[PersistedKeyHealth], now_unix_ms: u64) {
+        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        for rec in records {
+            let Some(entry) = pools.get(&(rec.plugin_id.clone(), rec.pool_id.clone())) else {
+                continue;
+            };
+            match rec.status.as_str() {
+                "invalid" => entry.pool.restore_health(
+                    zenpie_core::KeyId(rec.key_id),
+                    zenpie_core::Health::Invalid,
+                    None,
+                    rec.consecutive_failures,
+                ),
+                "cooldown" => {
+                    if let Some(until) = rec.cooldown_until_unix_ms
+                        && until > now_unix_ms
+                    {
+                        let rem = Duration::from_millis(until - now_unix_ms);
+                        entry.pool.restore_health(
+                            zenpie_core::KeyId(rec.key_id),
+                            zenpie_core::Health::Cooldown,
+                            Some(rem),
+                            rec.consecutive_failures,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl KeyPoolRegistry for HostKeyPools {
@@ -509,6 +614,7 @@ impl KeyPoolRegistry for HostKeyPools {
             KeyOutcome::Unauthorized => zenpie_core::Report::InvalidCredential,
         };
         entry.pool.report(zenpie_core::KeyId(id), report);
+        self.notify_change();
     }
 
     fn redact(&self, text: &str) -> String {
