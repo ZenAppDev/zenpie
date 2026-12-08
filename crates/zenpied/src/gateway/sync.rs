@@ -23,7 +23,9 @@ use zenpie_api::{
     SyncResolutionChoice, SyncResolveRequest, SyncStatus, paths,
 };
 use zenpie_core::Strategy;
-use zenpie_core::config::{GatewayConfig, PeerRecord, PoolSpec, StoredKey, ZoneProfileRecord};
+use zenpie_core::config::{
+    GatewayConfig, PeerRecord, PipelineConfigRecord, PoolSpec, StoredKey, ZoneProfileRecord,
+};
 use zenpie_host::Slot;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, GitRunner, PathContext, SecretsEnvelope, SyncConfig,
@@ -292,11 +294,12 @@ pub(crate) fn export_gateway_snapshot(
         String::from_utf8_lossy(&canonical_json_bytes(&mcp_val)).into_owned(),
     );
 
-    // 6. gateway/pipeline.json（中间件/观察者设置预留域）
-    if !pipeline_settings.is_empty() {
+    // 6. gateway/pipeline.json（中间件/观察者编排与插件设置，12 规范 §5.1 + 13 规范 §3）
+    if !pipeline_settings.is_empty() || !cfg.pipeline.is_empty() {
         let pipeline_val = sanitize_value_paths(
             &json!({
                 "schema_version": 1,
+                "pipeline": cfg.pipeline,
                 "settings": pipeline_settings,
             }),
             &path_ctx,
@@ -399,6 +402,20 @@ pub(crate) async fn import_gateway_snapshot(
     let providers_val = parse_resolved("gateway/providers.json")?;
     let mcp_val = parse_resolved("gateway/mcp.json")?;
     let pipeline_val = parse_resolved("gateway/pipeline.json")?;
+    let parsed_pipeline: Option<PipelineConfigRecord> = match pipeline_val
+        .as_ref()
+        .and_then(|v| v.get("pipeline"))
+    {
+        Some(pv) => {
+            let rec: PipelineConfigRecord = serde_json::from_value(pv.clone()).map_err(|e| {
+                SyncError::Invalid(format!("gateway/pipeline.json 中 pipeline 字段非法：{e}"))
+            })?;
+            rec.validate()
+                .map_err(|e| SyncError::Invalid(format!("gateway/pipeline.json 校验失败：{e}")))?;
+            Some(rec)
+        }
+        None => None,
+    };
     let peers_val = parse_resolved("gateway/peers-template.json")?;
 
     let installed_ids: BTreeSet<String> = s.plugin_infos().into_iter().map(|p| p.id).collect();
@@ -421,9 +438,12 @@ pub(crate) async fn import_gateway_snapshot(
             applied_files.push("gateway/mcp.json".into());
         }
 
-        // 4. pipeline.json
+        // 4. pipeline.json（含 middleware.* / observer.* 编排与插件设置）
         if let Some(v) = &pipeline_val {
             merge_plugin_settings(cfg, v.get("settings"));
+            if let Some(rec) = &parsed_pipeline {
+                cfg.pipeline = rec.clone();
+            }
             applied_files.push("gateway/pipeline.json".into());
         }
 
@@ -629,6 +649,10 @@ pub(crate) async fn import_gateway_snapshot(
     s.refresh_plugins()
         .await
         .map_err(|e| SyncError::Invalid(e.to_string()))?;
+    if parsed_pipeline.is_some() {
+        s.pipeline.reconcile_observers(s).await;
+        s.emit("pipeline.updated", json!({"source": "sync"}));
+    }
 
     Ok(SyncImportResult {
         applied_files,

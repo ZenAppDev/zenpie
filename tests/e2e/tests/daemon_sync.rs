@@ -13,7 +13,8 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use zenpie_api::{
-    AddPoolKeyRequest, NetworkZone, PluginState, SyncConfigDto, SyncResolutionChoice, ZoneProfile,
+    AddPoolKeyRequest, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
+    PipelineConfig, PipelineSurface, PluginState, SyncConfigDto, SyncResolutionChoice, ZoneProfile,
 };
 use zenpie_client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_ADMIN_KEY};
@@ -105,6 +106,8 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
     install_guest(&home_a, "sync-router", Slot::Router);
+    install_guest(&home_a, "middleware-guard", Slot::Middleware);
+    install_guest(&home_a, "observer-audit", Slot::Observer);
     // 设备 B 预放同款插件包但绝不提前写入 trust-ledger.toml
     install_guest(&home_b, "sync-router", Slot::Router);
 
@@ -182,6 +185,26 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
         })
         .await
         .expect("zone profile");
+    admin_a
+        .put_pipeline(&PipelineConfig {
+            middlewares: vec![MiddlewareBinding {
+                plugin_id: "middleware-guard".into(),
+                enabled: true,
+                surfaces: vec![PipelineSurface::Inference, PipelineSurface::Mcp],
+                on_error: MiddlewareErrorPolicy::FailClosed,
+                timeout_ms: 1500,
+            }],
+            observers: vec![ObserverBinding {
+                plugin_id: "observer-audit".into(),
+                enabled: true,
+                events: vec!["request.completed".into(), "mcp.tool_called".into()],
+                queue_capacity: 512,
+                flush_interval_secs: 15,
+                timeout_ms: 2500,
+            }],
+        })
+        .await
+        .expect("pipeline a");
 
     // 绑定裸仓并推送
     admin_a
@@ -208,6 +231,7 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     assert!(tree.contains_key("manifest.json"));
     assert!(tree.contains_key("gateway/router.json"));
     assert!(tree.contains_key("gateway/mcp.json"));
+    assert!(tree.contains_key("gateway/pipeline.json"));
     assert!(tree.contains_key("gateway/plugins-desired.json"));
     assert!(tree.contains_key("local/profiles/global.json"));
     assert!(tree.contains_key("local/desktop-prefs.json"));
@@ -265,6 +289,16 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     assert_eq!(b_mcp["assignments"][0]["id"], "web_search");
     let b_profiles = admin_b.zone_profiles().await.expect("b profiles");
     assert!(b_profiles.iter().any(|z| z.id == "corp-only"));
+    let b_pipeline = admin_b.pipeline().await.expect("b pipeline");
+    assert_eq!(b_pipeline.middlewares.len(), 1);
+    assert_eq!(b_pipeline.middlewares[0].plugin_id, "middleware-guard");
+    assert_eq!(
+        b_pipeline.middlewares[0].on_error,
+        MiddlewareErrorPolicy::FailClosed
+    );
+    assert_eq!(b_pipeline.observers.len(), 1);
+    assert_eq!(b_pipeline.observers[0].plugin_id, "observer-audit");
+    assert_eq!(b_pipeline.observers[0].queue_capacity, 512);
     assert_eq!(
         admin_b.status().await.expect("b status 2").instance_id,
         status_b.instance_id,
