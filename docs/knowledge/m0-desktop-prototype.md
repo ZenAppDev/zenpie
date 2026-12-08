@@ -27,7 +27,7 @@
 | MasterDetail（MCP） | ![mcp](assets/m0-desktop/macos-mcp-master-detail.png) |
 | GridCards + Diff 抽屉（Agent 接入） | ![agents](assets/m0-desktop/macos-agents-grid-drawer.png) |
 | FormSettings（设置） | ![settings](assets/m0-desktop/macos-settings-form.png) |
-| 深色主题（WebSearch + KeyPool 表格） | ![dark](assets/m0-desktop/macos-websearch-dark.png) |
+| 深色主题（WebSearch + KeyPool 表格；M0 时的独立页面，搜索源与 KeyPool 现已归入 MCP 详情页） | ![dark](assets/m0-desktop/macos-websearch-dark.png) |
 
 Linux（Xvfb + lavapipe）与 Windows 截图见 CI `Desktop Smoke` 的 `desktop-screenshots-*` 产物。
 

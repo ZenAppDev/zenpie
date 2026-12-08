@@ -43,7 +43,7 @@ ADR-0002 定案用 `wasmi` 执行 Core Wasm（`wasm32-unknown-unknown`），并�
 模块必须且只能包含一个名为 `zenpie:abi` 的自定义段，载荷为 UTF-8 JSON：
 
 ```json
-{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":["websearch-plugin"],"sdk":"zenpie-plugin/0.1.0"}
+{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":["mcp-hub-plugin"],"sdk":"zenpie-plugin/0.1.0"}
 ```
 
 | 字段 | 含义 | 宿主校验 |
@@ -62,7 +62,7 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 | 方向 | 模块名 / 导出名 | 示例 |
 | --- | --- | --- |
 | 宿主导入（WIT `import` 接口） | 模块 `zenpie:plugin/<interface>@<version>`，字段为 WIT 函数名（kebab-case） | `("zenpie:plugin/host@0.1.0", "http-send")` |
-| 插件导出（WIT `export` 接口） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/websearch@0.1.0#search` |
+| 插件导出（WIT `export` 接口） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/mcp-hub@0.1.0#call-tool` |
 | ABI 运行时导入（不在 WIT 内） | 模块 `zenpie:abi@0.1`：`take`（§5.2）、`return`（§5.6） | `("zenpie:abi@0.1", "take")` |
 
 **只允许上述三类导入模块**。出现 `env`、`wasi_snapshot_preview1`、`__wbindgen_placeholder__` 等任何其他模块，Stage 4 以 `abi_import_unknown` 拒绝，并在诊断中提示「插件依赖了 WASI / wasm-bindgen，请改用 `zenpie-plugin` 提供的宿主能力」。

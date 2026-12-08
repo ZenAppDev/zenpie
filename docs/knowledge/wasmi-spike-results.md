@@ -63,6 +63,8 @@ ABI 固定开销约 1 µs（分配参数、调用、取回、释放）。其余�
 
 ## M5 请求-响应型插件：`websearch.search`
 
+> 实测时联网搜索还是独立的 `websearch` 槽位。该槽位已取消，搜索改为 `mcp-hub` 的 MCP 工具 `web_search`（[07-websearch.md](../architecture/07-websearch.md)），走 `mcp-hub.call-tool`。调用形态同为「JSON 进、JSON 出」，本节数据仍可参考。
+
 上游返回约 16 KB JSON，插件解析后裁剪成 10 条结果：wasmi 中位 **157 µs**（p95 166 µs），原生实现同样逻辑 12.4 µs，**约 12.7 倍**。相对真实搜索 API 数百毫秒的网络耗时，可以忽略。
 
 ## M6 流式改写：`provider.call`（2000 个 OpenAI SSE 事件 → 另一种 SSE 方言）
