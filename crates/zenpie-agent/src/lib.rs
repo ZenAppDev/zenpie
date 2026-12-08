@@ -5,6 +5,6 @@
 mod host;
 mod sync;
 
-pub use host::{HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};
+pub use host::{AgentSyncRecord, HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};
 
 pub use sync::{FileChange, Preview, SKILL_MANIFEST, SyncError, SyncExecutor};

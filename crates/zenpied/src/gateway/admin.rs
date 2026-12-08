@@ -103,6 +103,8 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
         .route(paths::SHUTDOWN, post(shutdown))
         .route("/api/v1/logs", get(logs))
+        .route(paths::STORAGE, get(storage_stats))
+        .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
         .route(paths::REQUESTS, get(requests))
         .route(
             paths::ZONE_PROFILES,
@@ -698,17 +700,29 @@ async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
-/// 最近的插件日志（已打码），供「用量与日志」页。
-async fn logs(State(s): State<Arc<Shared>>) -> Json<Value> {
-    Json(Value::Array(
-        s.logs
-            .logs()
-            .into_iter()
-            .rev()
-            .take(500)
-            .map(|l| json!({"plugin": l.plugin_id, "level": l.level, "target": l.target, "message": l.message}))
-            .collect(),
-    ))
+/// 最近的插件与网关日志（已打码，含重启 JSONL 回填，11 规范 §3.3），供「用量与日志」页。
+async fn logs(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::LogEntry>> {
+    let entries: Vec<zenpie_api::LogEntry> = s.logs.recent().into_iter().rev().take(500).collect();
+    Json(entries)
+}
+
+/// `GET /api/v1/storage`：统计 `~/.zenpie/` 目录与各类空间占用（11 规范 §5.3）。
+async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
+    let u = zenpie_x::storage_usage(&s.dirs);
+    Json(zenpie_api::StorageStats {
+        home_dir: u.home_dir.display().to_string(),
+        source_bytes: u.source_bytes,
+        cache_bytes: u.cache_bytes,
+        logs_bytes: u.logs_bytes,
+        state_bytes: u.state_bytes,
+    })
+}
+
+/// `POST /api/v1/storage/clear-cache`：仅清空 `cache/` 可重建文件，保留 `config/`、`data/`、`state/`（11 规范 §5.3）。
+async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<zenpie_api::ClearCacheResult> {
+    let freed_bytes = zenpie_x::clear_cache(&s.dirs)
+        .map_err(|e| GatewayError::Config(format!("清理缓存失败：{e}")))?;
+    Ok(Json(zenpie_api::ClearCacheResult { freed_bytes }))
 }
 
 #[derive(Deserialize)]

@@ -14,6 +14,7 @@ pub mod discovery;
 pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
+pub(crate) mod logs;
 pub(crate) mod pipeline;
 mod state;
 pub(crate) mod trace;
@@ -123,7 +124,7 @@ impl RunningGateway {
         self.shared.request_shutdown();
     }
 
-    /// 等待全部服务任务退出，排空全部观察者队列并触发最终 `flush()`，再记录正常退出（Stage 7 的运行标记）。
+    /// 等待全部服务任务退出，排空全部观察者队列并触发最终 `flush()`，完成运行态刷盘并记录正常退出（Stage 7 的运行标记）。
     pub async fn wait(self) {
         for t in self.tasks {
             let _ = t.await;
@@ -132,6 +133,7 @@ impl RunningGateway {
             .pipeline
             .drain_all_observers(pipeline::OBSERVER_DRAIN_BUDGET)
             .await;
+        self.shared.flush_on_shutdown();
         let _ = self.shared.guard.clean_shutdown();
     }
 }
@@ -286,6 +288,19 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
     tasks.push(tokio::spawn(federation::peer_probe_loop(Arc::clone(
         &shared,
     ))));
+    // 结构化 JSONL 日志异步刷盘与滚动清理（11 规范 §3.3）
+    tasks.push(tokio::spawn(
+        Arc::clone(&shared.logs).run_flusher(shared.shutdown.subscribe()),
+    ));
+    // KeyPool 健康状态 1s 防抖异步落盘（11 规范 §3.2）
+    tasks.push(tokio::spawn(
+        Arc::clone(&shared).run_keypool_health_flusher(shared.shutdown.subscribe()),
+    ));
+    shared.logs.record_gateway(
+        "info",
+        "gateway",
+        format!("zenpied 已启动（inference={inference_addr}, admin={admin_addr}）"),
+    );
 
     tracing::info!(%inference_addr, %admin_addr, "zenpied 已启动");
     Ok(RunningGateway {

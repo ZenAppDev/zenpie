@@ -433,36 +433,27 @@ pub fn validate_download_url(
     Ok(())
 }
 
-/// 检查最新版本（只读 HTTPS，零遥测，§5.2）。
-pub async fn check_latest(
-    client: &reqwest::Client,
+/// OTA Release 检查默认 Fresh TTL：6 小时（11-persistence-and-caching.md §4.2）。
+pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct OtaLatestCache {
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    fetched_at: u64,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    not_found: bool,
+}
+
+fn parse_release_offer(
+    body: &[u8],
     cfg: &OtaConfig,
+    current: SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let current = SemVer::parse(&cfg.current_version)
-        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
-
-    let url = format!("{}/releases/latest", cfg.api_base.trim_end_matches('/'));
-    let resp = client
-        .get(&url)
-        .header("accept", "application/vnd.github+json")
-        .timeout(DOWNLOAD_IDLE_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-
-    let status = resp.status().as_u16();
-    if status == 404 {
-        return Ok(None);
-    }
-    if !(200..300).contains(&status) {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
-    }
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let release: GithubRelease = serde_json::from_slice(&body)
+    let release: GithubRelease = serde_json::from_slice(body)
         .map_err(|e| OtaError::Http(brief(&format!("解析 Release JSON 失败：{e}"))))?;
 
     // 版本门禁优先于资产查找（§5.2 第 3 条）
@@ -505,6 +496,131 @@ pub async fn check_latest(
         notes_url: release.html_url,
         is_zip: ext == "zip",
     }))
+}
+
+/// 检查最新版本（只读 HTTPS，零遥测，§5.2）。
+pub async fn check_latest(
+    client: &reqwest::Client,
+    cfg: &OtaConfig,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let current = SemVer::parse(&cfg.current_version)
+        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
+
+    let url = format!("{}/releases/latest", cfg.api_base.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+
+    let status = resp.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+    }
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    parse_release_offer(&body, cfg, current)
+}
+
+/// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 离线回落）的版本检查（11-persistence-and-caching.md §4.2）。
+pub async fn check_latest_cached(
+    client: &reqwest::Client,
+    cfg: &OtaConfig,
+    cache_path: &Path,
+    force: bool,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let current = SemVer::parse(&cfg.current_version)
+        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
+    let now = crate::now_unix_secs();
+    let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
+
+    let has_cached = cache.not_found || !cache.body.is_empty();
+    if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
+        return if cache.not_found {
+            Ok(None)
+        } else {
+            parse_release_offer(cache.body.as_bytes(), cfg, current)
+        };
+    }
+
+    let url = format!("{}/releases/latest", cfg.api_base.trim_end_matches('/'));
+    let mut req = client
+        .get(&url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT);
+    if let Some(etag) = cache.etag.as_deref().filter(|_| !cache.body.is_empty()) {
+        req = req.header("if-none-match", etag);
+    }
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) if has_cached => {
+            let _ = e;
+            return if cache.not_found {
+                Ok(None)
+            } else {
+                parse_release_offer(cache.body.as_bytes(), cfg, current)
+            };
+        }
+        Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
+    };
+
+    let status = resp.status().as_u16();
+    if status == 304 && !cache.body.is_empty() {
+        cache.fetched_at = now;
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            let _ = crate::atomic_write(cache_path, &bytes);
+        }
+        return parse_release_offer(cache.body.as_bytes(), cfg, current);
+    }
+    if status == 404 {
+        cache.not_found = true;
+        cache.body.clear();
+        cache.etag = None;
+        cache.fetched_at = now;
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            let _ = crate::atomic_write(cache_path, &bytes);
+        }
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        if has_cached {
+            return if cache.not_found {
+                Ok(None)
+            } else {
+                parse_release_offer(cache.body.as_bytes(), cfg, current)
+            };
+        }
+        let body = resp.text().await.unwrap_or_default();
+        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+    }
+
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let offer = parse_release_offer(&body, cfg, current)?;
+    cache.etag = etag;
+    cache.not_found = false;
+    cache.body = String::from_utf8_lossy(&body).into_owned();
+    cache.fetched_at = now;
+    if let Ok(bytes) = serde_json::to_vec(&cache) {
+        let _ = crate::atomic_write(cache_path, &bytes);
+    }
+    Ok(offer)
 }
 
 /// 流式下载归档与 `.sha256`、执行第 1/2/3 重校验，并持久化暂存至 `<data-dir>/update/`（§5.3 / §5.4）。

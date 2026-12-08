@@ -4,7 +4,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     LogEntry, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
     ObserverCircuitState, PeerHealth, PeerInfo, PipelineConfig, PipelineStatus, PipelineSurface,
-    PluginUpdateStatus, PoolStatus,
+    PluginUpdateStatus, PoolStatus, StorageStats,
 };
 use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
@@ -12,7 +12,10 @@ use zenpie_x::ota::UpdateState;
 use super::*;
 use crate::federation::TraceRow;
 use crate::matrix::MatrixRow;
-use crate::plugins::{ApprovalDialogModel, PluginCenterSnapshot, PluginHost};
+use crate::plugins::{
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
+};
+use crate::prefs::DesktopPrefs;
 use crate::session::{self, Command, LiveAgentRow, LiveOverview, OtaSnapshot, Update};
 use crate::updater::UpdatePreferences;
 use zenpie_agent::Preview;
@@ -202,7 +205,16 @@ pub(super) struct LiveMatrix {
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
     pub(super) ota: Option<OtaSnapshot>,
-    pub(super) plugins: Option<PluginCenterSnapshot>,
+    /// 本机已安装插件与独占槽位（瞬时就绪，永不被远端拉取阻塞，11 规范 §4.3）。
+    pub(super) local_plugins: Option<LocalPluginsSnapshot>,
+    /// 远端仓库目录缓存（独立状态槽，后台 SWR 增量更新）。
+    pub(super) remote_catalog: Option<RemoteCatalogSnapshot>,
+    /// 远端索引是否正在后台同步中（仅切换按钮轻文案，不清空列表）。
+    pub(super) catalog_syncing: bool,
+    /// `~/.zenpie/` 存储与缓存空间占用统计。
+    pub(super) storage: Option<StorageStats>,
+    /// 桌面端 UI 持久化偏好（`config/desktop.json`）。
+    pub(super) prefs: DesktopPrefs,
     pub(super) plugin_tab: usize,
     pub(super) approval: Option<ApprovalDialogModel>,
     pub(super) agent_rows: Vec<LiveAgentRow>,
@@ -226,7 +238,38 @@ impl LiveMatrix {
         }
     }
     pub(super) fn plugin_update_count(&self) -> usize {
-        self.plugins.as_ref().map_or(0, |s| s.update_count)
+        self.local_plugins.as_ref().map_or(0, |s| s.update_count)
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GIB {
+        format!("{:.2} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_synced_ago(ts: Option<u64>) -> String {
+    let Some(ts) = ts else {
+        return "尚未同步".into();
+    };
+    let elapsed = zenpie_x::now_unix_secs().saturating_sub(ts);
+    if elapsed < 60 {
+        "刚刚同步".into()
+    } else if elapsed < 3600 {
+        format!("上次同步：{} 分钟前", elapsed / 60)
+    } else if elapsed < 86_400 {
+        format!("上次同步：{} 小时前", elapsed / 3600)
+    } else {
+        format!("上次同步：{} 天前", elapsed / 86_400)
     }
 }
 
@@ -251,7 +294,11 @@ impl ShellView {
             log_filter: 0,
             autostart: false,
             ota: None,
-            plugins: None,
+            local_plugins: None,
+            remote_catalog: None,
+            catalog_syncing: false,
+            storage: None,
+            prefs: DesktopPrefs::default(),
             plugin_tab: 1,
             approval: None,
             agent_rows: vec![],
@@ -316,14 +363,28 @@ impl ShellView {
                                 }
                                 live.message = Some("分配已保存".into());
                             }
-                            Update::Plugins(snap) => {
-                                live.plugins = Some(snap);
+                            Update::LocalPlugins(local) => {
+                                live.local_plugins = Some(local);
+                            }
+                            Update::RemoteCatalog(remote) => {
+                                live.remote_catalog = Some(remote);
+                            }
+                            Update::CatalogSyncing(syncing) => {
+                                live.catalog_syncing = syncing;
+                            }
+                            Update::Storage(stats) => {
+                                live.storage = Some(stats);
+                            }
+                            Update::DesktopPrefs(prefs) => {
+                                live.plugin_tab = prefs.plugin_center_tab.min(2);
+                                live.selected = prefs.selections.clone();
+                                live.prefs = prefs;
                             }
                             Update::Approval(dialog) => {
                                 live.approval = Some(dialog);
                             }
                             Update::Agents(rows) => {
-                                // 保留已记录的最近一次快照 ID，便于一键回滚
+                                // 优先保留从 state/agent-sync-state.json 恢复的快照 ID，兼容内存态兜底
                                 let snaps: BTreeMap<String, String> = live
                                     .agent_rows
                                     .iter()
@@ -336,7 +397,9 @@ impl ShellView {
                                 live.agent_rows = rows
                                     .into_iter()
                                     .map(|mut r| {
-                                        r.last_snapshot = snaps.get(&r.plugin_id).cloned();
+                                        if r.last_snapshot.is_none() {
+                                            r.last_snapshot = snaps.get(&r.plugin_id).cloned();
+                                        }
                                         r
                                     })
                                     .collect();
@@ -554,7 +617,20 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// 实时「插件中心」（05-plugin-discovery-update.md §6.3、02-layout.md §4.3）。
+    /// 将当前主题、页面、插件中心页签与选中态异步写入 `config/desktop.json`（不阻塞渲染帧，11 规范 §3.1）。
+    pub(super) fn persist_prefs(&mut self) {
+        let mode = self.mode;
+        let page = self.page.clone();
+        if let Some(live) = &mut self.live {
+            live.prefs.set_theme_mode(mode);
+            live.prefs.set_last_page(&page);
+            live.prefs.plugin_center_tab = live.plugin_tab.min(2);
+            live.prefs.selections = live.selected.clone();
+            let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));
+        }
+    }
+
+    /// 实时「插件中心」（本地优先 + SWR，11-persistence-and-caching.md §4.1 / §5、05 规范 §6.3）。
     pub(super) fn live_plugins(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let tabs = self.segmented(
@@ -569,69 +645,100 @@ impl ShellView {
                 if let Some(live) = &mut this.live {
                     live.plugin_tab = i;
                     if i == 2 {
-                        let _ = live.tx.send(Command::RefreshPlugins { mark_seen: true });
+                        // 切到仓库页签仅走非阻塞 SWR（Fresh TTL 内零网络，不清空已缓存列表）
+                        let _ = live.tx.send(Command::SyncPlugins {
+                            force: false,
+                            mark_seen: true,
+                        });
                     }
                 }
+                this.persist_prefs();
             },
             cx,
         );
+        let sync_status = if live.catalog_syncing {
+            "刷新中…".to_string()
+        } else if let Some(remote) = &live.remote_catalog {
+            let offline = remote.sources.iter().any(|s| s.outcome == "offline");
+            if offline {
+                format!("离线缓存 · {}", format_synced_ago(remote.last_synced_at))
+            } else {
+                format_synced_ago(remote.last_synced_at)
+            }
+        } else {
+            "本地优先".to_string()
+        };
         let header = div()
             .flex()
             .justify_between()
             .items_center()
             .child(self.page_header("插件中心"))
             .child(
-                Button::new("refresh-plugins")
-                    .label("刷新索引")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::RefreshPlugins { mark_seen: false });
-                            live.message = Some("正在刷新插件索引…".into());
-                        }
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(text(type_scale::SUB, p.text_secondary, sync_status))
+                    .child(
+                        Button::new("refresh-plugins")
+                            .label(if live.catalog_syncing {
+                                "刷新中…"
+                            } else {
+                                "刷新"
+                            })
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::SyncPlugins {
+                                        force: true,
+                                        mark_seen: live.plugin_tab == 2,
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    ),
             );
 
         let mut col = self.padded().gap(px(14.)).child(header).child(tabs);
 
-        if let Some(snap) = &live.plugins {
-            // 有更新时顶栏展示单行素净提示条，无更新时完全安静（05 规范 §6.3）
-            if snap.update_count > 0 {
-                col = col.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(6.))
-                        .bg(c(p.elevated))
-                        .border_1()
-                        .border_color(c(p.hairline))
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .child(text(
-                            type_scale::SUB,
-                            p.text_primary,
-                            format!(
-                                "检测到 {} 个已装插件有新版本，点击逐项审阅权限后更新",
-                                snap.update_count
-                            ),
-                        )),
-                );
-            }
+        if let Some(local) = &live.local_plugins
+            && local.update_count > 0
+        {
+            col = col.child(
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(6.))
+                    .bg(c(p.elevated))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_primary,
+                        format!(
+                            "检测到 {} 个已装插件有新版本，点击逐项审阅权限后更新",
+                            local.update_count
+                        ),
+                    )),
+            );
+        }
 
-            let mut list = div()
-                .id("live-plugins-scroll")
-                .flex_1()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(8.));
+        let mut list = div()
+            .id("live-plugins-scroll")
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.));
 
-            match live.plugin_tab {
-                0 => {
-                    for slot in &snap.exclusive_slots {
+        match live.plugin_tab {
+            0 => {
+                if let Some(local) = &live.local_plugins {
+                    for slot in &local.exclusive_slots {
                         list = list.child(
                             div()
                                 .px(px(16.))
@@ -677,9 +784,24 @@ impl ShellView {
                                 )),
                         );
                     }
+                } else {
+                    list = list.child(text(
+                        type_scale::BODY,
+                        p.text_secondary,
+                        "正在读取本机独占槽位…",
+                    ));
                 }
-                1 => {
-                    for row in &snap.installed {
+            }
+            1 => {
+                if let Some(local) = &live.local_plugins {
+                    if local.installed.is_empty() {
+                        list = list.child(text(
+                            type_scale::BODY,
+                            p.text_secondary,
+                            "当前尚未安装任何插件，可切换到「官方与社区仓库」安装。",
+                        ));
+                    }
+                    for row in &local.installed {
                         let id_upd = row.id.clone();
                         let id_rb = row.id.clone();
                         let id_rm = row.id.clone();
@@ -691,7 +813,7 @@ impl ShellView {
                                 .slots
                                 .iter()
                                 .any(|s| matches!(s.as_str(), "router" | "mcp" | "skills"))
-                            && row.state_label != "运行中";
+                            && !row.active;
                         let avail_ver = match &row.update {
                             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) => {
                                 Some(latest.clone())
@@ -821,9 +943,19 @@ impl ShellView {
                                 ),
                         );
                     }
+                } else {
+                    list = list.child(text(
+                        type_scale::BODY,
+                        p.text_secondary,
+                        "正在读取本机已安装插件…",
+                    ));
                 }
-                _ => {
-                    for item in &snap.catalog {
+            }
+            _ => {
+                if let Some(remote) = &live.remote_catalog
+                    && !remote.catalog.is_empty()
+                {
+                    for item in &remote.catalog {
                         let id = item.entry.id.clone();
                         let src = item.source_id.clone();
                         let host = item.host;
@@ -885,16 +1017,17 @@ impl ShellView {
                                 }),
                         );
                     }
+                } else {
+                    let hint = if live.catalog_syncing {
+                        "正在后台同步官方与社区仓库目录，本机已安装插件可正常使用…"
+                    } else {
+                        "本地尚无仓库索引缓存，点击右上角「刷新」拉取目录。"
+                    };
+                    list = list.child(text(type_scale::BODY, p.text_secondary, hint));
                 }
             }
-            col = col.child(list);
-        } else {
-            col = col.child(text(
-                type_scale::BODY,
-                p.text_secondary,
-                "正在加载插件索引…",
-            ));
         }
+        col = col.child(list);
 
         // 原生权限 Diff 审批确认框（系统级模态，插件不可伪造，05 规范 §6.3）
         let modal = live
@@ -1689,7 +1822,7 @@ impl ShellView {
             }
         } else if live.keypools.is_empty() {
             let providers: Vec<String> = live
-                .plugins
+                .local_plugins
                 .as_ref()
                 .map(|s| {
                     s.installed
@@ -2419,6 +2552,7 @@ impl ShellView {
                             } else {
                                 ThemeMode::Dark
                             };
+                            this.persist_prefs();
                         },
                         cx,
                     )),
@@ -2738,12 +2872,96 @@ impl ShellView {
             }
         }
 
+        let storage_card = {
+            let home_dir = live
+                .storage
+                .as_ref()
+                .map(|s| s.home_dir.clone())
+                .unwrap_or_else(|| "~/.zenpie".into());
+            let source_size = live
+                .storage
+                .as_ref()
+                .map(|s| format_bytes(s.source_bytes))
+                .unwrap_or_else(|| "—".into());
+            let cache_size = live
+                .storage
+                .as_ref()
+                .map(|s| format_bytes(s.cache_bytes))
+                .unwrap_or_else(|| "—".into());
+            let logs_size = live
+                .storage
+                .as_ref()
+                .map(|s| format_bytes(s.logs_bytes))
+                .unwrap_or_else(|| "—".into());
+            div()
+                .p(px(16.))
+                .rounded(px(size::CARD_RADIUS))
+                .bg(c(p.elevated))
+                .border_1()
+                .border_color(c(p.hairline))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(text(
+                    type_scale::GROUP,
+                    p.text_primary,
+                    "存储与缓存（本地优先）",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(text(type_scale::SUB, p.text_secondary, "统一数据根目录"))
+                        .child(mono(p.text_primary, home_dir)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "用户真源（config/ + data/） · 缓存（cache/） · 日志（logs/）",
+                        ))
+                        .child(mono(
+                            p.text_primary,
+                            format!("{source_size} · {cache_size} · {logs_size}"),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "仅清空 cache/ 可重建文件，严格保留配置、凭据与已读基线",
+                        ))
+                        .child(
+                            Button::new("settings-clear-cache")
+                                .label("清理缓存")
+                                .outline()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(Command::ClearCache);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+        };
+
         self.padded()
             .id("live-settings-scroll")
             .overflow_y_scroll()
             .gap(px(16.))
             .child(self.page_header("通用设置"))
             .child(general)
+            .child(storage_card)
             .child(federation_card)
             .child(ota_card)
             .into_any_element()
@@ -2846,11 +3064,15 @@ impl ShellView {
                     ThemeMode::Dark => ThemeMode::Light,
                 };
                 apply_theme(self.mode, Some(window), cx);
+                self.persist_prefs();
             }
             PaletteAction::RefreshPlugins => {
                 if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::RefreshPlugins { mark_seen: false });
-                    live.message = Some("正在刷新插件索引…".into());
+                    let _ = live.tx.send(Command::SyncPlugins {
+                        force: true,
+                        mark_seen: false,
+                    });
+                    live.message = Some("正在同步插件索引…".into());
                 }
             }
             PaletteAction::CheckUpdates => {

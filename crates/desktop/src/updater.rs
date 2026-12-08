@@ -6,11 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer};
 use zenpie_x::ota::{
     AssetFamily, HttpClient, OtaConfig, OtaError, PendingUpdate, PreparedUpdate, ReleaseOffer,
-    UpdateState, check_latest, cleanup_previous_binaries, cleanup_stale_stages, download_and_stage,
-    http_client, is_update_disabled, reconcile_pending_update,
+    UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
+    cleanup_stale_stages, download_and_stage, http_client, is_update_disabled,
+    reconcile_pending_update,
 };
 
 use crate::daemonctl::DaemonCtl;
@@ -42,18 +44,27 @@ impl Default for UpdatePreferences {
 }
 
 impl UpdatePreferences {
-    /// 从 `<data-dir>/update-prefs.json` 读取；不存在时返回默认值。
-    pub fn load(data_dir: &Path) -> Self {
-        std::fs::read(data_dir.join(PREFS_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+    /// 从 `<dir>/update-prefs.json` 读取（损坏时备份 `.corrupt.<ts>` 并回退默认值）。
+    pub fn load(dir: &Path) -> Self {
+        let (prefs, _) = zenpie_x::load_json_or_quarantine::<Self>(&dir.join(PREFS_FILE));
+        prefs
+    }
+
+    /// 优先从 `<config>/update-prefs.json` 读取，兼容旧 `<data>/update-prefs.json`。
+    pub fn load_from_dirs(dirs: &Dirs) -> Self {
+        let primary = dirs.update_prefs_path();
+        if primary.is_file() {
+            let (prefs, _) = zenpie_x::load_json_or_quarantine::<Self>(&primary);
+            prefs
+        } else {
+            Self::load(&dirs.data)
+        }
     }
 
     /// 原子保存偏好。
-    pub fn save(&self, data_dir: &Path) -> Result<(), OtaError> {
+    pub fn save(&self, dir: &Path) -> Result<(), OtaError> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
-        zenpie_x::atomic_write(&data_dir.join(PREFS_FILE), &bytes)
+        zenpie_x::atomic_write(&dir.join(PREFS_FILE), &bytes)
             .map_err(|e| OtaError::Io(e.to_string()))
     }
 }
@@ -62,7 +73,9 @@ impl UpdatePreferences {
 #[derive(Debug)]
 pub struct DesktopUpdater {
     config: OtaConfig,
+    config_dir: PathBuf,
     data_dir: PathBuf,
+    cache_dir: PathBuf,
     current_exe: PathBuf,
     client: HttpClient,
     prefs: UpdatePreferences,
@@ -72,17 +85,42 @@ pub struct DesktopUpdater {
 }
 
 impl DesktopUpdater {
-    /// 构建控制器。
+    /// 构建控制器（兼容只传 `data_dir` 的调用方）。
     pub fn new(
         config: OtaConfig,
         data_dir: PathBuf,
         current_exe: PathBuf,
     ) -> Result<Self, OtaError> {
-        let prefs = UpdatePreferences::load(&data_dir);
+        let dirs = if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
+            && let Some(parent) = data_dir.parent()
+        {
+            Dirs::under(parent)
+        } else {
+            Dirs {
+                config: data_dir.clone(),
+                state: data_dir.clone(),
+                cache: data_dir.join("cache"),
+                logs: data_dir.join("logs"),
+                runtime: data_dir.join("run"),
+                data: data_dir,
+            }
+        };
+        Self::new_with_dirs(config, dirs, current_exe)
+    }
+
+    /// 使用完整 `~/.zenpie/` 目录布局构建控制器（偏好写 `config/`，缓存写 `cache/`，暂存写 `data/update/`）。
+    pub fn new_with_dirs(
+        config: OtaConfig,
+        dirs: Dirs,
+        current_exe: PathBuf,
+    ) -> Result<Self, OtaError> {
+        let prefs = UpdatePreferences::load_from_dirs(&dirs);
         let client = http_client()?;
         Ok(Self {
             config,
-            data_dir,
+            config_dir: dirs.config,
+            data_dir: dirs.data,
+            cache_dir: dirs.cache,
             current_exe,
             client,
             prefs,
@@ -102,6 +140,16 @@ impl DesktopUpdater {
         )
     }
 
+    /// 官方默认配置（完整 `Dirs`）。
+    pub fn for_current_process_dirs(dirs: Dirs) -> Result<Self, OtaError> {
+        let exe = std::env::current_exe().map_err(|e| OtaError::Io(e.to_string()))?;
+        Self::new_with_dirs(
+            OtaConfig::official(AssetFamily::Desktop, env!("CARGO_PKG_VERSION")),
+            dirs,
+            exe,
+        )
+    }
+
     /// 当前更新状态。
     pub fn state(&self) -> &UpdateState {
         &self.state
@@ -112,9 +160,9 @@ impl DesktopUpdater {
         &self.prefs
     }
 
-    /// 修改并持久化偏好设置。
+    /// 修改并持久化偏好设置至 `<config>/update-prefs.json`。
     pub fn set_prefs(&mut self, prefs: UpdatePreferences) -> Result<(), OtaError> {
-        prefs.save(&self.data_dir)?;
+        prefs.save(&self.config_dir)?;
         self.prefs = prefs;
         Ok(())
     }
@@ -165,6 +213,27 @@ impl DesktopUpdater {
             std::mem::forget(armed);
             Ok(())
         })
+    }
+
+    /// 带本地 6 小时 Fresh TTL + `ETag` 缓存的检查更新（`force = true` 用于用户手动点击「检查更新」）。
+    pub async fn check_cached(&mut self, force: bool) -> &UpdateState {
+        if self.state.is_busy_or_ready() {
+            return &self.state;
+        }
+        self.state = UpdateState::Checking;
+        let cache_path = self.cache_dir.join("ota-latest.json");
+        match check_latest_cached(&self.client, &self.config, &cache_path, force).await {
+            Ok(Some(offer)) => {
+                self.state = UpdateState::Available(offer);
+            }
+            Ok(None) => {
+                self.state = UpdateState::UpToDate;
+            }
+            Err(e) => {
+                self.state = UpdateState::Failed(e.to_string());
+            }
+        }
+        &self.state
     }
 
     /// 手动或自动检查更新（防重入：处于 `Checking`/`Downloading`/`Ready` 时直接返回当前状态）。

@@ -524,7 +524,17 @@ fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCode {
 fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, String> {
     match home {
         Some(h) => Ok(zenpie_x::dirs::Dirs::under(h)),
-        None => zenpie_x::dirs::Dirs::resolve(None).map_err(|e| e.to_string()),
+        None => {
+            let d = zenpie_x::dirs::Dirs::resolve(None).map_err(|e| e.to_string())?;
+            if let Ok(Some(report)) = d.migrate_legacy_if_needed(None) {
+                tracing::info!(
+                    from = %report.legacy_data_dir,
+                    copied = report.copied_entries.len(),
+                    "已从历史目录无损迁移至 ~/.zenpie/"
+                );
+            }
+            Ok(d)
+        }
     }
 }
 

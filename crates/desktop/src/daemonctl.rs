@@ -100,7 +100,11 @@ struct KeyFile {
 fn dirs_of(home: Option<&Path>) -> Result<Dirs, DaemonError> {
     match home {
         Some(h) => Ok(Dirs::under(h)),
-        None => Dirs::resolve(None).map_err(io),
+        None => {
+            let dirs = Dirs::resolve(None).map_err(io)?;
+            let _ = dirs.migrate_legacy_if_needed(None);
+            Ok(dirs)
+        }
     }
 }
 
@@ -126,8 +130,8 @@ fn log_tail(path: &Path) -> String {
 }
 
 async fn spawn(opts: &DaemonOptions, dirs: &Dirs) -> Result<Child, DaemonError> {
-    std::fs::create_dir_all(&dirs.state).map_err(io)?;
-    let log_path = dirs.state.join("zenpied.log");
+    std::fs::create_dir_all(&dirs.logs).map_err(io)?;
+    let log_path = dirs.logs.join("zenpied-boot.log");
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

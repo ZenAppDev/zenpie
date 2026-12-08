@@ -13,19 +13,21 @@ use zenpie_core::config::GatewayConfig;
 use zenpie_core::crypto::MasterKey;
 use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
 use zenpie_host::bus::{PluginError, SlotBus};
+use zenpie_host::discovery::IndexSyncCoordinator;
 use zenpie_host::loader::Loader;
 use zenpie_host::probe::CrashGuard;
 use zenpie_host::wasm::{
-    DirStorage, HostKeyPools, HostServices, HttpPolicy, KeyOutcome, MemorySink, ReqwestTransport,
-    SettingsProvider, WasmRuntime,
+    DirStorage, HostKeyPools, HostServices, HttpPolicy, KeyOutcome, PersistedKeyHealth,
+    ReqwestTransport, SettingsProvider, WasmRuntime,
 };
 use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, NavSlot, PluginKind, Slot, TrustLedger, Version,
-    digest_dir, gate, scan_root,
+    Candidate, GateOutcome, HostPolicy, NavSlot, PluginKind, ScanIndex, Slot, TrustLedger, Version,
+    digest_dir, digest_dir_cached, gate, scan_root,
 };
 use zenpie_x::dirs::Dirs;
 
 use super::GatewayError;
+use super::logs::PersistentLogSink;
 
 /// 设置提供者：直接读网关配置（插件经 `settings` 导入读取自己的模块设置）。
 pub(crate) struct ConfigSettings(pub(crate) Arc<RwLock<GatewayConfig>>);
@@ -60,6 +62,17 @@ impl zenpie_host::wasm::HostGrants for ConfigGrants {
     }
 }
 
+/// `state/keypool-health.json` 文件结构（绝不含任何明文凭据，11 规范 §3.2）。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct KeypoolHealthFile {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    updated_at_ms: u64,
+    #[serde(default)]
+    entries: Vec<PersistedKeyHealth>,
+}
+
 /// 网关里一个插件的记录。
 #[derive(Debug, Clone)]
 pub(crate) struct PluginRecord {
@@ -90,13 +103,17 @@ pub struct Shared {
     pub(crate) host_policy: HostPolicy,
     pub(crate) started: Instant,
     pub(crate) shutdown: watch::Sender<bool>,
-    pub(crate) logs: Arc<MemorySink>,
+    pub(crate) logs: Arc<PersistentLogSink>,
     pub(crate) safe_mode: bool,
     pub(crate) inference_addr: Mutex<String>,
     pub(crate) admin_addr: Mutex<String>,
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
     /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置）。
     pub(crate) http: reqwest::Client,
+    /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
+    pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
+    /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
+    pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
     /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
     /// 开发模式：允许 `http://` 与本机回环上的订阅源（仅 `--dev-allow-private-network`）。
@@ -137,7 +154,17 @@ impl Shared {
         let config = Arc::new(RwLock::new(config));
         let bus = Arc::new(SlotBus::new());
         let keypools = Arc::new(HostKeyPools::default());
-        let logs = Arc::new(MemorySink::default());
+        let keypool_health_dirty = Arc::new(tokio::sync::Notify::new());
+        {
+            let notify = Arc::clone(&keypool_health_dirty);
+            keypools.set_on_change(Arc::new(move || {
+                notify.notify_one();
+            }));
+        }
+        let logs = Arc::new(PersistentLogSink::open(
+            dirs.logs.clone(),
+            Arc::clone(&keypools),
+        ));
         let net = {
             let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
             let mut net = zenpie_core::net::NetConfig {
@@ -180,6 +207,7 @@ impl Shared {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
             Err(e) => return Err(GatewayError::Config(e.to_string())),
         };
+        let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
         let (events, _) = broadcast::channel(256);
         let shared = Arc::new(Self {
             dirs,
@@ -206,7 +234,9 @@ impl Shared {
             admin_addr: Mutex::new(String::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             http: discovery_http,
-            staged: Mutex::new(BTreeMap::new()),
+            sync_coord: Arc::new(IndexSyncCoordinator::default()),
+            keypool_health_dirty,
+            staged: Mutex::new(staged),
             dev_network: http_policy.allow_plain_http,
         });
         shared.rebuild_keypools()?;
@@ -294,7 +324,7 @@ impl Shared {
             .clone()
     }
 
-    /// 按配置重建 KeyPool（保留未变化池的运行期健康状态由插件回报重新建立）。
+    /// 按配置重建 KeyPool 并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。
     pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
         let cfg = self.config();
         for (plugin, pools) in &cfg.keypools {
@@ -325,13 +355,77 @@ impl Shared {
                 );
             }
         }
+        self.restore_keypool_health();
         Ok(())
+    }
+
+    fn restore_keypool_health(&self) {
+        let path = self.dirs.keypool_health_path();
+        let (file, quarantined): (KeypoolHealthFile, _) = zenpie_x::load_json_or_quarantine(&path);
+        if let Some(backup) = quarantined {
+            tracing::warn!(
+                backup = %backup.display(),
+                "keypool-health.json 损坏，已备份并回退为默认健康态"
+            );
+        }
+        if !file.entries.is_empty() {
+            self.keypools
+                .restore_health(&file.entries, zenpie_x::now_unix_ms());
+        }
+    }
+
+    /// 立即将当前 KeyPool 冷却与失效状态原子落盘至 `state/keypool-health.json`（绝不含明文）。
+    pub fn flush_keypool_health(&self) {
+        let now_ms = zenpie_x::now_unix_ms();
+        let payload = KeypoolHealthFile {
+            schema_version: 1,
+            updated_at_ms: now_ms,
+            entries: self.keypools.export_health(now_ms),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+            let _ = zenpie_x::atomic_write(&self.dirs.keypool_health_path(), &bytes);
+        }
+    }
+
+    /// KeyPool 健康状态 1s 防抖后台落盘循环（11 规范 §3.2）。
+    pub(crate) async fn run_keypool_health_flusher(
+        self: Arc<Self>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        loop {
+            let dirty = tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => false,
+                () = self.keypool_health_dirty.notified() => true,
+            };
+            if !dirty {
+                self.flush_keypool_health();
+                break;
+            }
+            // 1 秒防抖合并高频回报
+            let stopped = tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => true,
+                () = tokio::time::sleep(std::time::Duration::from_secs(1)) => false,
+            };
+            self.flush_keypool_health();
+            if stopped {
+                break;
+            }
+        }
+    }
+
+    /// 优雅停机前刷盘全部缓冲日志与运行态。
+    pub(crate) fn flush_on_shutdown(&self) {
+        self.flush_keypool_health();
+        self.logs.flush();
     }
 
     pub(crate) fn save_ledger(&self) -> Result<(), GatewayError> {
         let text = lock(&self.ledger).to_toml().map_err(GatewayError::Config)?;
-        zenpie_x::atomic_write(&self.dirs.data.join("trust-ledger.toml"), text.as_bytes())
-            .map_err(|e| GatewayError::Config(e.to_string()))
+        zenpie_x::atomic_write_restricted(
+            &self.dirs.data.join("trust-ledger.toml"),
+            text.as_bytes(),
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))
     }
 
     /// Stage 0–2 → 上线：扫描插件目录、守门、按启用集合激活 / 重载 / 停用。
@@ -340,9 +434,14 @@ impl Shared {
     pub async fn refresh_plugins(self: &Arc<Self>) -> Result<(), GatewayError> {
         let _serial = self.refresh_lock.lock().await;
         let scan = scan_root(&self.dirs.plugins(), &self.host_policy);
+        let scan_index_path = self.dirs.scan_index_path();
+        let mut scan_index = ScanIndex::load(&scan_index_path);
+        let mut scan_index_dirty = false;
+        let mut seen_ids = BTreeSet::new();
         let mut records: BTreeMap<String, PluginRecord> = BTreeMap::new();
         let mut candidates = Vec::new();
         for dir in &scan.plugins {
+            seen_ids.insert(dir.manifest.id.clone());
             let local_only = dir
                 .manifest
                 .modules
@@ -353,8 +452,12 @@ impl Shared {
             }
             let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
                 .unwrap_or_else(|| dir.manifest.repository.clone());
-            match digest_dir(&dir.path, &dir.manifest) {
-                Ok(sha256) => {
+            // L1 扫描快检：文件未变直接命中缓存；任一元信息变动立即全量重算
+            match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
+                Ok((sha256, hit)) => {
+                    if !hit {
+                        scan_index_dirty = true;
+                    }
                     let c = Candidate {
                         manifest: dir.manifest.clone(),
                         sha256,
@@ -383,6 +486,11 @@ impl Shared {
                     );
                 }
             }
+        }
+        let before_entries = scan_index.entries.len();
+        scan_index.retain_plugins(&seen_ids);
+        if scan_index_dirty || scan_index.entries.len() != before_entries {
+            let _ = scan_index.save(&scan_index_path);
         }
         let active: BTreeSet<String> = self.config().active_plugins.into_iter().collect();
         let report = {
@@ -582,16 +690,27 @@ impl Shared {
             .collect()
     }
 
-    /// 用户确认当前摘要：写入信任账本。`expected_sha256` 必须等于当前扫描结果（防 TOCTOU）。
+    /// 用户确认当前摘要：写入信任账本。`expected_sha256` 必须等于真字节复核结果（防 TOCTOU，11 规范 §4.2）。
     pub async fn confirm_plugin(
         self: &Arc<Self>,
         id: &str,
         expected_sha256: &str,
     ) -> Result<(), GatewayError> {
-        let candidate = lock(&self.plugins)
-            .get(id)
-            .and_then(|r| r.candidate.clone())
-            .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+        let (dir, mut candidate) = {
+            let plugins = lock(&self.plugins);
+            let rec = plugins
+                .get(id)
+                .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+            let c = rec
+                .candidate
+                .clone()
+                .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+            (rec.dir.clone(), c)
+        };
+        // Stage 2 确认前强制做真字节联合哈希复核，绝不因 L1 快检削弱安全门禁
+        let verified_sha = digest_dir(&dir, &candidate.manifest)
+            .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        candidate.sha256 = verified_sha;
         if candidate.sha256 != expected_sha256 {
             return Err(GatewayError::Invalid(format!(
                 "确认的摘要 {expected_sha256} 与当前包 {} 不一致，请重新查看权限",

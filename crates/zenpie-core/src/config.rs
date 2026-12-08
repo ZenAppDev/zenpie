@@ -588,8 +588,7 @@ impl GatewayConfig {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;
-        zenpie_x::atomic_write(path, &text).map_err(io)?;
-        zenpie_x::dirs::restrict_file(path).map_err(io)
+        zenpie_x::atomic_write_restricted(path, &text).map_err(io)
     }
 
     /// 解密某个池的全部 Key。
