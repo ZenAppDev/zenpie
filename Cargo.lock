@@ -9506,6 +9506,7 @@ dependencies = [
  "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
+ "zenpie-plugin-test",
  "zenpie-x",
  "zip",
 ]

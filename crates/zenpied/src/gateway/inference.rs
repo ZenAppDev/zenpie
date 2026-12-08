@@ -213,14 +213,24 @@ fn default_target() -> String {
     "provider".into()
 }
 
+fn deserialize_null_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，08 规范 §4.2）。
+///
+/// 同时兼容新版 `target = "peer"` 字段以及 `router-core v0.1.x` 的
+/// `plugin = "peer", provider = "<peer_id>"` 紧凑透传写法。
 #[derive(Debug, Clone, serde::Deserialize)]
 struct RouteCandidate {
     #[serde(default = "default_target")]
     target: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_string")]
     plugin: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_string")]
     provider: String,
     #[serde(default)]
     peer_id: Option<String>,
@@ -231,6 +241,27 @@ struct RouteCandidate {
     /// 默认 `false`：严禁从本机/内网静默回退到外部公网节点（08 规范 §4.3）。
     #[serde(default)]
     allow_cross_zone_fallback: bool,
+}
+
+impl RouteCandidate {
+    fn is_peer(&self) -> bool {
+        self.target == "peer" || self.plugin == "peer"
+    }
+
+    fn resolved_peer_id(&self) -> Option<&str> {
+        self.peer_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!self.provider.is_empty()).then_some(self.provider.as_str()))
+    }
+
+    fn allows_cross_zone_fallback(&self) -> bool {
+        self.allow_cross_zone_fallback
+            || self
+                .pool
+                .as_deref()
+                .is_some_and(|p| p == "allow_cross_zone_fallback")
+    }
 }
 
 async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
@@ -557,7 +588,7 @@ async fn proxy(
 
     for (i, candidate) in candidates.iter().enumerate() {
         let has_next = i + 1 < total;
-        if candidate.target == "peer" {
+        if candidate.is_peer() {
             // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
             if fed.no_peer_forward {
                 return attach_request_id(
@@ -569,7 +600,7 @@ async fn proxy(
                     &fed.request_id,
                 );
             }
-            let Some(peer_id) = candidate.peer_id.as_deref() else {
+            let Some(peer_id) = candidate.resolved_peer_id() else {
                 last = Some(error(
                     StatusCode::BAD_GATEWAY,
                     "invalid_peer_candidate",
@@ -600,7 +631,7 @@ async fn proxy(
             // 安全域防外泄硬门禁（08 规范 §4.3）：本机/内网失败后默认严禁静默回退至公网 external 节点
             if attempted_private_zone
                 && peer_zone == NetworkZone::External
-                && !candidate.allow_cross_zone_fallback
+                && !candidate.allows_cross_zone_fallback()
             {
                 return attach_request_id(
                     error(

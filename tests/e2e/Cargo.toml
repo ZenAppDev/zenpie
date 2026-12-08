@@ -35,6 +35,7 @@ zenpie-client.workspace = true
 zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
+zenpie-plugin-test.workspace = true
 zenpie-x.workspace = true
 zip.workspace = true
 
