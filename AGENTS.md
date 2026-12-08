@@ -19,6 +19,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - **中间件与观察者执行管线规范**：[docs/architecture/12-middleware-and-observer.md](docs/architecture/12-middleware-and-observer.md)（`zenpied` 多例 `middleware.*` 洋葱拦截链、流式 `BodyHandle` 零拷贝/改写、`fail_open`/`fail_closed` 隔离与异步只读 `observer.*` 扇出总线）
 - **跨设备配置与四维 Profile 同步规范**：[docs/architecture/13-cross-device-sync.md](docs/architecture/13-cross-device-sync.md)（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 同步、单写者规范快照、可选 `enc:sync:v1:` E2EE 凭据、跨 OS 路径解耦与三方哈希漂移冲突裁决）
 - **Core Wasm ABI 规范**：[docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md)（Core Wasm 线性内存 JSON 载荷、`BodyHandle` 零拷贝流式直通与 `wasmi` 宿主桥接协议）
+- **品牌资产与视觉规范**：[assets/brand/README.md](assets/brand/README.md)（折纸 Z 符号几何、5 套 OKLCH 标准色阶、2D/2.5D/≤32px 三档规范、Geist 轮廓字标、命名规则 `ZenPie` 与参数化脚本 `build.py`）
 - **文档与决策索引**：[docs/INDEX.md](docs/INDEX.md)（全仓文档与 `docs/adr/` 索引）
 - **团队协作与提交流程**：[CONTRIBUTING.md](CONTRIBUTING.md)（0→1 探索期共识规则、PR/Commit 规范、AI 协作底线）
 
@@ -57,7 +58,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（6 条）
+### ADR 清单（7 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -67,5 +68,6 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - ADR-0005 Keep node admin keys in the OS keyring with a 0600 file fallback · `crates/desktop/src/federation.rs` +1
 - ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +4
 - ADR-0007 Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3
+- ADR-0008 Generate brand assets from code with graphite-light default · `assets/brand/**` +2
 
 <!-- docstrata:end -->
