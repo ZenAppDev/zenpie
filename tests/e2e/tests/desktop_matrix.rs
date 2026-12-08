@@ -118,7 +118,7 @@ async fn skill_ids(host: &LocalHost, agent: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// E2E-DESKTOP-002：daemonctl 拉起 / 接管 / 排空网关；矩阵勾选 MCP / WebSearch / Skills 的「加载什么 × 给谁 × 静动态」
+/// E2E-DESKTOP-002：daemonctl 拉起 / 接管 / 排空网关；矩阵勾选 MCP（含内置 `web_search` / `fetch`）/ Skills 的「加载什么 × 给谁 × 静动态」
 /// 后，`zenpied` 广播 `plugin.settings_changed` 且 `/mcp` 按 Agent 立即反映，内嵌 `zenpie-agent` 的 Skills 索引同步更新。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
@@ -136,7 +136,7 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     let root = tempfile::tempdir().expect("root");
     let sandbox_home = tempfile::tempdir().expect("home");
     let home = root.path();
-    for rel in ["core/mcp-hub", "core/websearch-hub", "core/skills-hub"] {
+    for rel in ["core/mcp-hub", "core/skills-hub"] {
         install_official(home, rel);
     }
 
@@ -146,7 +146,6 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     assert!(home.join("data").join(ADMIN_KEY_FILE).is_file());
     let admin = ctl.admin().clone();
     activate(&admin, "mcp-hub").await;
-    activate(&admin, "websearch-hub").await;
     let _: Value = admin
         .put(
             "/api/v1/plugins/mcp-hub/granted-hosts",
@@ -159,21 +158,20 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         .put_settings(
             "mcp-hub",
             "default",
-            &json!({"servers": [
-                {"id": "docs", "url": format!("{base}/docs")},
-                {"id": "lab", "label": "Lab", "url": format!("{base}/lab")}
-            ]}),
+            &json!({
+                "servers": [
+                    {"id": "docs", "url": format!("{base}/docs")},
+                    {"id": "lab", "label": "Lab", "url": format!("{base}/lab")}
+                ],
+                // 联网搜索是 mcp-hub 的内置 MCP 工具，搜索源与上游服务同在一份设置里
+                "search": {"sources": [
+                    {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")},
+                    {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")}
+                ]}
+            }),
         )
         .await
         .expect("mcp settings");
-    admin
-        .put_settings(
-            "websearch-hub",
-            "default",
-            &json!({"sources": [{"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")}]}),
-        )
-        .await
-        .expect("websearch settings");
 
     // ---- 内嵌 zenpie-agent：与网关共用插件目录，各管各的槽位
     let agent = Arc::new(
@@ -222,22 +220,30 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
         [
             (Capability::Mcp, "docs".to_string()),
             (Capability::Mcp, "lab".to_string()),
-            (Capability::WebSearch, "web_search".to_string()),
+            (Capability::Mcp, "web_search".to_string()),
+            (Capability::Mcp, "fetch".to_string()),
             (Capability::Skills, "pdf".to_string()),
             (Capability::Skills, "web".to_string()),
         ]
     );
-    assert!(
-        rows.iter()
-            .all(|r| r.assignment.enabled && r.assignment.targets == Targets::Global),
-        "未配置时全部为「全局默认、静态常驻」"
-    );
+    for r in &rows {
+        let search = matches!(r.assignment.id.as_str(), "web_search" | "fetch");
+        assert_eq!(
+            r.assignment.enabled, !search,
+            "未配置时上游服务与 Skills 为「全局默认、静态常驻」，搜索工具默认不可见：{r:?}"
+        );
+        assert_eq!(r.assignment.targets, Targets::Global);
+    }
 
     let claude = api_key(&admin, "claude").await;
     let codex = api_key(&admin, "codex").await;
     let inf = ctl.inference_url().to_string();
     let before = tools(&inf, &codex).await;
-    assert!(before.contains(&"lab__run".to_string()) && before.contains(&"web_search".to_string()));
+    assert!(before.contains(&"lab__run".to_string()), "{before:?}");
+    assert!(
+        !before.contains(&"web_search".to_string()) && !before.contains(&"fetch".to_string()),
+        "搜索工具未分配前谁也看不到：{before:?}"
+    );
 
     // ---- MCP：lab 只给 claude、动态渐进
     let mut events = admin.events().await.expect("events");
@@ -287,30 +293,48 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
             .contains(&"docs__search".to_string())
     );
 
-    // ---- WebSearch：只给 codex
+    // ---- MCP 内置搜索工具：web_search 只给 codex，fetch 只给 claude（各自独立授权）
     let mut ws = rows[2].assignment.clone();
+    ws.enabled = true;
     ws.targets = Targets::Specific {
         agents: vec!["codex".into()],
     };
-    matrix.set(Capability::WebSearch, ws).await.expect("set ws");
+    matrix
+        .set(Capability::Mcp, ws)
+        .await
+        .expect("set web_search");
+    let mut fetch = rows[3].assignment.clone();
+    fetch.enabled = true;
+    fetch.targets = Targets::Specific {
+        agents: vec!["claude".into()],
+    };
+    matrix.set(Capability::Mcp, fetch).await.expect("set fetch");
+    let codex_tools = tools(&inf, &codex).await;
     assert!(
-        tools(&inf, &codex)
-            .await
-            .contains(&"web_search".to_string())
+        codex_tools.contains(&"web_search".to_string()),
+        "{codex_tools:?}"
     );
     assert!(
-        !tools(&inf, &claude)
-            .await
-            .contains(&"web_search".to_string())
+        !codex_tools.contains(&"fetch".to_string()),
+        "{codex_tools:?}"
+    );
+    let claude_tools = tools(&inf, &claude).await;
+    assert!(
+        !claude_tools.contains(&"web_search".to_string()),
+        "{claude_tools:?}"
+    );
+    assert!(
+        claude_tools.contains(&"fetch".to_string()),
+        "{claude_tools:?}"
     );
 
     // ---- Skills（本机）：pdf 只给 codex 静态；web 动态给全部
-    let mut pdf = rows[3].assignment.clone();
+    let mut pdf = rows[4].assignment.clone();
     pdf.targets = Targets::Specific {
         agents: vec!["codex".into()],
     };
     matrix.set(Capability::Skills, pdf).await.expect("set pdf");
-    let mut web = rows[4].assignment.clone();
+    let mut web = rows[5].assignment.clone();
     web.load_mode = LoadMode::Dynamic;
     matrix.set(Capability::Skills, web).await.expect("set web");
     assert_eq!(

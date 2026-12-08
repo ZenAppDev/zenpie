@@ -523,8 +523,9 @@ async fn call_tool(s: &Shared, agent: Option<&str>, entry: &CatalogEntry, args: 
     {
         Ok(bytes) => {
             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            // 插件已按 MCP `CallToolResult` 形态回包（含 `isError`）时原样透传
-            if v.get("content").is_some() {
+            // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
+            // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
+            if v.get("content").is_some_and(Value::is_array) {
                 v
             } else {
                 text_result(&v, false)

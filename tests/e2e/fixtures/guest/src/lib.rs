@@ -1,6 +1,7 @@
 //! E2E 夹具插件。
 //!
-//! 网关变体实现 provider / router / mcp-hub / websearch / observer 五个 world；
+//! 网关变体实现 provider / router / mcp-hub / observer 四个 world（`mcp-hub.call-tool` 演示 KeyPool + 受控 HTTP，
+//! 即反射为 MCP 工具的联网搜索形态，07-websearch.md）；
 //! `local` 变体只实现 agent world（导入 `host-local-probe`，网关插件不允许）。
 //!
 //! `observer.on-event` 的 `event-type` 是一个「行为开关」，让测试能触发运行时的各条路径。
@@ -42,7 +43,6 @@ mod gateway {
         "provider-plugin",
         "router-plugin",
         "mcp-hub-plugin",
-        "websearch-plugin",
         "observer-plugin"
     );
 
@@ -152,14 +152,15 @@ mod gateway {
         Ok(json!({"status": resp["status"], "body": String::from_utf8_lossy(&bytes)}))
     }
 
-    // ------------------------------------------------------------ websearch：KeyPool + 受控 HTTP
+    // ------------------------------------------------------------ mcp-hub.call-tool：KeyPool + 受控 HTTP
+    //
+    // 夹具把 `call-tool` 的 `args.endpoint` 当作搜索上游，演示 `web_search` 这类反射工具的宿主能力链路。
 
-    zenpie_plugin::export!("websearch", "search", search);
-    zenpie_plugin::export!("websearch", "fetch", unsupported);
+    zenpie_plugin::export!("mcp-hub", "call-tool", search);
 
     #[cfg(target_arch = "wasm32")]
     fn search(args: Value) -> Option<Value> {
-        let q = &args["query"];
+        let q = &args["args"];
         let pool = "search-main";
         let outcome = (|| {
             let (key_id, secret) = host::keypool_acquire(pool)?;
@@ -285,7 +286,6 @@ mod gateway {
     zenpie_plugin::export!("router", "on-outcome", on_outcome);
     zenpie_plugin::export!("mcp-hub", "discover-catalog", forward);
     zenpie_plugin::export!("mcp-hub", "load-tool-schema", unsupported);
-    zenpie_plugin::export!("mcp-hub", "call-tool", unsupported);
 
     fn on_outcome(_: Value) -> Option<Value> {
         None

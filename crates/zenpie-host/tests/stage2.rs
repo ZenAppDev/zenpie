@@ -184,10 +184,7 @@ fn ledger_round_trips_through_toml() {
 fn installed_but_inactive_plugins_are_not_trust_checked() {
     let c = candidate("skills-hub", "skills");
     let report = gate(&[c], &active(&[]), &TrustLedger::new(), HOST);
-    assert_eq!(
-        report.outcome("skills-hub"),
-        Some(&GateOutcome::Inactive)
-    );
+    assert_eq!(report.outcome("skills-hub"), Some(&GateOutcome::Inactive));
 }
 
 #[test]

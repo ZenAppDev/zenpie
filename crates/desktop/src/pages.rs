@@ -599,7 +599,12 @@ fn overview_page() -> DashboardPage {
         metrics: vec![
             m("本地实例", "在线", "/healthz 3 ms", Status::Ok),
             m("Agent 同步", "4 / 6", "claude 配置漂移", Status::Warn),
-            m("能力插件", "2", "MCP（含 WebSearch 工具）· Skills", Status::Ok),
+            m(
+                "能力插件",
+                "2",
+                "MCP（含 WebSearch 工具）· Skills",
+                Status::Ok,
+            ),
             m("今日请求", "12,480", "较昨日 +8.2%", Status::Ok),
         ],
         chart_title: s("近 14 天请求量"),

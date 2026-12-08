@@ -88,12 +88,8 @@ async fn undeclared_slot_is_denied_before_reaching_target() {
         forward(Arc::clone(&bus), Slot::Skills),
     )
     .expect("activate mcp");
-    bus.activate(
-        Slot::Skills,
-        "skills-hub",
-        echo("sk", sk_calls.clone()),
-    )
-    .expect("activate skills");
+    bus.activate(Slot::Skills, "skills-hub", echo("sk", sk_calls.clone()))
+        .expect("activate skills");
     // mcp-hub 没有登记 use_slots。
 
     let err = bus
@@ -239,12 +235,8 @@ async fn cycle_between_two_plugins_is_detected() {
 #[tokio::test]
 async fn plugin_occupying_two_slots_cannot_call_itself() {
     let bus = Arc::new(SlotBus::new());
-    bus.activate(
-        Slot::Mcp,
-        "dual",
-        forward(Arc::clone(&bus), Slot::Skills),
-    )
-    .expect("activate mcp");
+    bus.activate(Slot::Mcp, "dual", forward(Arc::clone(&bus), Slot::Skills))
+        .expect("activate mcp");
     bus.activate(Slot::Skills, "dual", echo("dual", counter()))
         .expect("activate skills");
     bus.grant("dual", &[Slot::Skills]);
@@ -601,12 +593,8 @@ async fn failed_lazy_instantiation_is_retried_on_next_call() {
 #[tokio::test(start_paused = true)]
 async fn lazy_instantiation_counts_against_budget() {
     let bus = SlotBus::new();
-    bus.activate_lazy(
-        Slot::Skills,
-        "skills-hub",
-        lazy_factory(counter(), false),
-    )
-    .expect("activate lazy");
+    bus.activate_lazy(Slot::Skills, "skills-hub", lazy_factory(counter(), false))
+        .expect("activate lazy");
     // 实例化要 50ms，预算只有 10ms。
     let ctx = CallContext::host().with_budget(Duration::from_millis(10));
     let err = bus

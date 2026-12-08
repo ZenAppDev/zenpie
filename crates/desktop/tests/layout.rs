@@ -22,10 +22,7 @@ fn e2e_desktop_001_three_section_navigation() {
         labels(NavSection::Core),
         ["总览", "模型与路由", "Agent 接入"]
     );
-    assert_eq!(
-        labels(NavSection::Capability),
-        ["MCP", "Skills"]
-    );
+    assert_eq!(labels(NavSection::Capability), ["MCP", "Skills"]);
     assert_eq!(
         labels(NavSection::System),
         ["插件中心", "用量与日志", "设置"]

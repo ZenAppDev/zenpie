@@ -75,8 +75,7 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     assert_eq!(err.code(), "abi_world_missing", "{err}");
 
     // 声明了 UI 的插件必须导出 ui-decl：夹具实现了，因此通过
-    let with_ui =
-        PluginSpec::new("fixture-ui", Slot::Websearch).capability_ui("master_detail", "Search");
+    let with_ui = PluginSpec::new("fixture-ui", Slot::Mcp).capability_ui("master_detail", "MCP");
     rt.compile(wasm, &with_ui.to_manifest())
         .expect("ui-decl 齐全");
 
@@ -616,15 +615,18 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
         logs: Some(sink.clone()),
         ..HostServices::default()
     };
-    let spec =
-        PluginSpec::new("fixture-search", Slot::Websearch).allow_hosts(&["search.example.com"]);
+    let spec = PluginSpec::new("fixture-search", Slot::Mcp).allow_hosts(&["search.example.com"]);
     let plugin = load(&rt, &spec, GuestVariant::Gateway, services);
-    let search =
-        || serde_json::to_vec(&json!({"query": {"endpoint": url, "q": "zenpie"}})).expect("json");
+    let search = || {
+        serde_json::to_vec(
+            &json!({"tool-id": "web_search", "args": {"endpoint": url, "q": "zenpie"}}),
+        )
+        .expect("json")
+    };
 
     // 1. 主 Key 被 429 → 冷却，插件报 quota-exhausted
     let err = plugin
-        .call(&CallContext::host(), "websearch", "search", search())
+        .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
         .expect("call")
         .into_result()
@@ -633,7 +635,7 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
     assert_eq!(err.retry_after_ms, Some(30_000));
     // 2. 自动切到备用 Key 成功
     let ok = plugin
-        .call(&CallContext::host(), "websearch", "search", search())
+        .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
         .expect("call")
         .into_result()
@@ -642,14 +644,14 @@ async fn e2e_loader_009_keypool_cooldown_and_secret_redaction() {
     assert_eq!(ok["upstream"], json!({"items": [1]}));
     // 3. 备用 Key 401 → 立即摘除；主 Key 仍在冷却 → 池耗尽
     let err = plugin
-        .call(&CallContext::host(), "websearch", "search", search())
+        .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
         .expect("call")
         .into_result()
         .expect_err("401");
     assert_eq!(err.code, ErrorCode::Unauthorized);
     let err = plugin
-        .call(&CallContext::host(), "websearch", "search", search())
+        .call(&CallContext::host(), "mcp-hub", "call-tool", search())
         .await
         .expect("call")
         .into_result()
