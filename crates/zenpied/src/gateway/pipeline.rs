@@ -143,7 +143,7 @@ fn check_protected_headers_unchanged(
             .iter()
             .map(HeaderValue::as_bytes)
             .collect();
-        if orig_vals.is_empty() || !orig_vals.iter().any(|v| *v == bytes.as_slice()) {
+        if orig_vals.is_empty() || !orig_vals.contains(&bytes.as_slice()) {
             return Err(format!("中间件尝试伪造或篡改受保护头 `{name}`"));
         }
     }
@@ -297,16 +297,14 @@ impl PipelineResponse {
             }
             builder = builder.header(k.clone(), v.clone());
         }
-        let stream = futures_util::stream::unfold(
-            (self.body, self.hold),
-            |(mut body, hold)| async move {
+        let stream =
+            futures_util::stream::unfold((self.body, self.hold), |(mut body, hold)| async move {
                 match body.next_chunk().await {
                     Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), (body, hold))),
                     Some(Err(e)) => Some((Err(std::io::Error::other(e.message)), (body, hold))),
                     None => None,
                 }
-            },
-        );
+            });
         builder.body(AxumBody::from_stream(stream)).unwrap_or_else(|_| {
             (
                 StatusCode::BAD_GATEWAY,
@@ -744,7 +742,8 @@ impl PipelineManager {
                 let parsed_headers = match parse_wire_headers(sc_headers_raw) {
                     Ok(h) => h,
                     Err(e) => {
-                        let msg = format!("中间件 {} short-circuit 头不合法：{e}", binding.plugin_id);
+                        let msg =
+                            format!("中间件 {} short-circuit 头不合法：{e}", binding.plugin_id);
                         metrics.record_error(msg.clone());
                         if policy == MiddlewareErrorPolicy::FailClosed {
                             return OnRequestOutcome::FailClosed {
@@ -877,7 +876,8 @@ impl PipelineManager {
                                 continue;
                             }
                             Err(e) => {
-                                let msg = format!("读取中间件 {} 新请求体失败：{e}", binding.plugin_id);
+                                let msg =
+                                    format!("读取中间件 {} 新请求体失败：{e}", binding.plugin_id);
                                 metrics.record_error(msg.clone());
                                 if policy == MiddlewareErrorPolicy::FailClosed {
                                     return OnRequestOutcome::FailClosed {
@@ -1240,7 +1240,11 @@ impl PipelineManager {
                         .metrics
                         .half_open_probe_in_flight
                         .store(false, Ordering::Release);
-                    let dropped = target.metrics.dropped_events.fetch_add(1, Ordering::Relaxed) + 1;
+                    let dropped = target
+                        .metrics
+                        .dropped_events
+                        .fetch_add(1, Ordering::Relaxed)
+                        + 1;
                     let prev_alert = target.metrics.last_drop_alert_ms.load(Ordering::Relaxed);
                     if now.saturating_sub(prev_alert) >= DROP_ALERT_INTERVAL_MS
                         && target
@@ -1310,9 +1314,8 @@ impl PipelineManager {
     pub(crate) async fn drain_all_observers(&self, budget: Duration) {
         let drained: Vec<(String, ObserverWorker)> = {
             let mut workers = self.obs_workers.lock().await;
-            let list: Vec<(String, ObserverWorker)> = std::mem::take(&mut *workers)
-                .into_iter()
-                .collect();
+            let list: Vec<(String, ObserverWorker)> =
+                std::mem::take(&mut *workers).into_iter().collect();
             self.rebuild_targets(&workers);
             list
         };

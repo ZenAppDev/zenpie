@@ -901,7 +901,10 @@ async fn proxy_dispatch(
             return (
                 scope_violation_response(
                     "middleware",
-                    &format!("中间件改写目标模型 `{model}` 越出允许的安全域 {}", pzone.as_str()),
+                    &format!(
+                        "中间件改写目标模型 `{model}` 越出允许的安全域 {}",
+                        pzone.as_str()
+                    ),
                 ),
                 default_meta,
             );
@@ -1232,7 +1235,8 @@ async fn proxy_dispatch(
                     let (tx, body_stream) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
                     let mut byte_stream = resp.bytes_stream();
                     tokio::spawn(async move {
-                        while let Some(item) = futures_util::StreamExt::next(&mut byte_stream).await {
+                        while let Some(item) = futures_util::StreamExt::next(&mut byte_stream).await
+                        {
                             match item {
                                 Ok(chunk) => {
                                     if tx.send(Ok(chunk)).await.is_err() {
@@ -1240,9 +1244,8 @@ async fn proxy_dispatch(
                                     }
                                 }
                                 Err(e) => {
-                                    let _ = tx
-                                        .send(Err(PluginError::internal(e.to_string())))
-                                        .await;
+                                    let _ =
+                                        tx.send(Err(PluginError::internal(e.to_string()))).await;
                                     return;
                                 }
                             }
@@ -2095,7 +2098,10 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, mut body: Bytes) 
         attach_request_id(resp, &fed.request_id)
     } else {
         let p_resp = PipelineResponse::from_axum(resp);
-        let after = s.pipeline.run_on_response(p_resp, &mw_ctx, passed_mws).await;
+        let after = s
+            .pipeline
+            .run_on_response(p_resp, &mw_ctx, passed_mws)
+            .await;
         attach_pipeline_request_id(after, &fed.request_id).into_axum()
     };
 

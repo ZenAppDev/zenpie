@@ -1456,7 +1456,10 @@ mod tests {
         let raw = serde_json::to_string(&cfg).expect("ser");
         let back: PipelineConfig = serde_json::from_str(&raw).expect("de");
         assert_eq!(back, cfg);
-        assert_eq!(back.middlewares[0].on_error, MiddlewareErrorPolicy::FailOpen);
+        assert_eq!(
+            back.middlewares[0].on_error,
+            MiddlewareErrorPolicy::FailOpen
+        );
         assert_eq!(back.middlewares[0].timeout_ms, 2000);
         assert_eq!(
             back.middlewares[0].surfaces,
@@ -1465,7 +1468,10 @@ mod tests {
         assert_eq!(back.observers[0].queue_capacity, 1024);
         assert_eq!(back.observers[0].flush_interval_secs, 30);
         assert_eq!(back.observers[0].timeout_ms, 3000);
-        assert_eq!(back.observers[0].events.len(), DEFAULT_OBSERVER_EVENTS.len());
+        assert_eq!(
+            back.observers[0].events.len(),
+            DEFAULT_OBSERVER_EVENTS.len()
+        );
         assert_eq!(
             paths::observer_flush("observer-ledger"),
             "/api/v1/observers/observer-ledger/flush"

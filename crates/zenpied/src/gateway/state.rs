@@ -212,17 +212,17 @@ impl Shared {
         shared.rebuild_keypools()?;
         // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（12 规范 §4.3）
         let weak = Arc::downgrade(&shared);
-        shared.keypools.set_on_report(Arc::new(
-            move |plugin_id, pool_id, key_id, outcome| {
+        shared
+            .keypools
+            .set_on_report(Arc::new(move |plugin_id, pool_id, key_id, outcome| {
                 let Some(s) = weak.upgrade() else {
                     return;
                 };
                 let (outcome_str, cooldown_ms) = match outcome {
                     KeyOutcome::Ok => ("ok", None),
-                    KeyOutcome::RateLimited(d) => (
-                        "rate_limited",
-                        d.map(|dur| dur.as_millis() as u64),
-                    ),
+                    KeyOutcome::RateLimited(d) => {
+                        ("rate_limited", d.map(|dur| dur.as_millis() as u64))
+                    }
                     KeyOutcome::TransientError => ("transient_error", None),
                     KeyOutcome::Unauthorized => ("unauthorized", None),
                 };
@@ -238,8 +238,7 @@ impl Shared {
                     }),
                     &[],
                 );
-            },
-        ));
+            }));
         Ok(shared)
     }
 

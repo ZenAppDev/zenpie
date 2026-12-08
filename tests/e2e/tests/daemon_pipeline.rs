@@ -132,11 +132,41 @@ async fn post_chat(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
     let home = tempfile::tempdir().expect("home");
-    install_guest_plugin(home.path(), "e2e-router", zenpie_host::Slot::Router, false, false);
-    install_guest_plugin(home.path(), "e2e-provider", zenpie_host::Slot::Provider, false, true);
-    install_guest_plugin(home.path(), "mw-m1", zenpie_host::Slot::Middleware, false, false);
-    install_guest_plugin(home.path(), "mw-m2", zenpie_host::Slot::Middleware, false, false);
-    install_guest_plugin(home.path(), "mw-m3", zenpie_host::Slot::Middleware, false, false);
+    install_guest_plugin(
+        home.path(),
+        "e2e-router",
+        zenpie_host::Slot::Router,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "e2e-provider",
+        zenpie_host::Slot::Provider,
+        false,
+        true,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-m1",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-m2",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-m3",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
 
     let upstream = Upstream::start().await;
     upstream.handler("POST", "/v1/chat/completions", |seen| {
@@ -315,10 +345,34 @@ async fn e2e_mw_001_order_symmetry_meta_and_short_circuit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
     let home = tempfile::tempdir().expect("home");
-    install_guest_plugin(home.path(), "e2e-router", zenpie_host::Slot::Router, false, false);
-    install_guest_plugin(home.path(), "e2e-provider", zenpie_host::Slot::Provider, false, true);
-    install_guest_plugin(home.path(), "mw-pass", zenpie_host::Slot::Middleware, false, false);
-    install_guest_plugin(home.path(), "mw-redact", zenpie_host::Slot::Middleware, false, false);
+    install_guest_plugin(
+        home.path(),
+        "e2e-router",
+        zenpie_host::Slot::Router,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "e2e-provider",
+        zenpie_host::Slot::Provider,
+        false,
+        true,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-pass",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-redact",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
 
     let upstream = Upstream::start().await;
     // 1) 1,000 个 SSE chunk 的直通流
@@ -461,7 +515,9 @@ async fn e2e_mw_002_streaming_zero_copy_and_sse_pipe_rewrite() {
 async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
     use zenpie_host::bus::CallContext;
     use zenpie_host::wasm::{Body, HostServices, MemorySettings, WasmRuntime};
-    use zenpie_host::{Activation, Capabilities, Cardinality, Limits, Manifest, ModuleDecl, PluginKind, Slot};
+    use zenpie_host::{
+        Activation, Capabilities, Cardinality, Limits, Manifest, ModuleDecl, PluginKind, Slot,
+    };
 
     let settings = Arc::new(MemorySettings::default());
     settings.set("mw-pass", "default", json!({"mode": "passthrough"}));
@@ -493,7 +549,7 @@ async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
     };
     let rt = WasmRuntime::default();
     let module = rt
-        .compile(&guest_wasm(GuestVariant::Gateway), &manifest)
+        .compile(guest_wasm(GuestVariant::Gateway), &manifest)
         .expect("compile");
     let plugin = rt.plugin(module, &manifest, services);
     plugin.warm_up().expect("warm up");
@@ -564,12 +620,48 @@ async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
     let home = tempfile::tempdir().expect("home");
-    install_guest_plugin(home.path(), "e2e-router", zenpie_host::Slot::Router, false, false);
-    install_guest_plugin(home.path(), "e2e-provider", zenpie_host::Slot::Provider, false, true);
-    install_guest_plugin(home.path(), "mw-trap", zenpie_host::Slot::Middleware, false, false);
-    install_guest_plugin(home.path(), "mw-sleep", zenpie_host::Slot::Middleware, false, false);
-    install_guest_plugin(home.path(), "mw-forge", zenpie_host::Slot::Middleware, false, false);
-    install_guest_plugin(home.path(), "mw-rewrite", zenpie_host::Slot::Middleware, false, false);
+    install_guest_plugin(
+        home.path(),
+        "e2e-router",
+        zenpie_host::Slot::Router,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "e2e-provider",
+        zenpie_host::Slot::Provider,
+        false,
+        true,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-trap",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-sleep",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-forge",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "mw-rewrite",
+        zenpie_host::Slot::Middleware,
+        false,
+        false,
+    );
 
     let upstream = Upstream::start().await;
     upstream.always(
@@ -635,7 +727,10 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
     assert_eq!(r1.status().as_u16(), 200, "fail_open 故障应旁路放行");
     let st = admin.pipeline().await.expect("status");
     assert!(st.middlewares[0].error_count >= 1, "mw-trap 应记录错误数");
-    assert!(st.middlewares[1].error_count >= 1, "mw-sleep 应记录超时错误数");
+    assert!(
+        st.middlewares[1].error_count >= 1,
+        "mw-sleep 应记录超时错误数"
+    );
 
     // 2) fail_closed：Trap 立即返回 503 middleware_failed，绝不泄露未脱敏载荷到上游
     let seen_before = upstream.recorded().len();
@@ -705,10 +800,34 @@ async fn e2e_mw_003_fail_open_fail_closed_and_scope_protection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
     let home = tempfile::tempdir().expect("home");
-    install_guest_plugin(home.path(), "e2e-router", zenpie_host::Slot::Router, false, false);
-    install_guest_plugin(home.path(), "e2e-provider", zenpie_host::Slot::Provider, false, true);
-    install_guest_plugin(home.path(), "obs-slow", zenpie_host::Slot::Observer, false, false);
-    install_guest_plugin(home.path(), "obs-ledger", zenpie_host::Slot::Observer, true, false);
+    install_guest_plugin(
+        home.path(),
+        "e2e-router",
+        zenpie_host::Slot::Router,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "e2e-provider",
+        zenpie_host::Slot::Provider,
+        false,
+        true,
+    );
+    install_guest_plugin(
+        home.path(),
+        "obs-slow",
+        zenpie_host::Slot::Observer,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "obs-ledger",
+        zenpie_host::Slot::Observer,
+        true,
+        false,
+    );
 
     let upstream = Upstream::start().await;
     upstream.always(
@@ -788,11 +907,19 @@ async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
     assert!(flush_res.flushed);
     assert!(flush_res.delivered_events >= 20);
 
-    let ledger_path = home.path().join("data/plugins/obs-ledger/data/events.ndjson");
+    let ledger_path = home
+        .path()
+        .join("data/plugins/obs-ledger/data/events.ndjson");
     let raw = std::fs::read_to_string(&ledger_path).expect("read ledger");
     assert!(raw.contains("request.started"), "应收到 request.started");
-    assert!(raw.contains("request.completed"), "应收到 request.completed");
-    assert!(!raw.contains(&api_key), "事件载荷严禁泄露调用方明文 API Key");
+    assert!(
+        raw.contains("request.completed"),
+        "应收到 request.completed"
+    );
+    assert!(
+        !raw.contains(&api_key),
+        "事件载荷严禁泄露调用方明文 API Key"
+    );
     assert!(!raw.contains(TEST_ADMIN_KEY), "事件载荷严禁泄露管理 Key");
     assert!(
         !raw.contains("sk-topsecret-9999"),
@@ -806,10 +933,34 @@ async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
     let home = tempfile::tempdir().expect("home");
-    install_guest_plugin(home.path(), "e2e-router", zenpie_host::Slot::Router, false, false);
-    install_guest_plugin(home.path(), "e2e-provider", zenpie_host::Slot::Provider, false, true);
-    install_guest_plugin(home.path(), "obs-broken", zenpie_host::Slot::Observer, false, false);
-    install_guest_plugin(home.path(), "obs-ledger", zenpie_host::Slot::Observer, true, false);
+    install_guest_plugin(
+        home.path(),
+        "e2e-router",
+        zenpie_host::Slot::Router,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "e2e-provider",
+        zenpie_host::Slot::Provider,
+        false,
+        true,
+    );
+    install_guest_plugin(
+        home.path(),
+        "obs-broken",
+        zenpie_host::Slot::Observer,
+        false,
+        false,
+    );
+    install_guest_plugin(
+        home.path(),
+        "obs-ledger",
+        zenpie_host::Slot::Observer,
+        true,
+        false,
+    );
 
     let upstream = Upstream::start().await;
     upstream.always(
@@ -876,7 +1027,10 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(circuit_opened, "连续 5 次 Trap 后 obs-broken 必须进入熔断态 Open");
+    assert!(
+        circuit_opened,
+        "连续 5 次 Trap 后 obs-broken 必须进入熔断态 Open"
+    );
 
     // 熔断后再发 2 次请求：obs-broken 应跳过投递并递增 circuit_open_drops，而推理与 obs-ledger 完全正常
     for _ in 0..2 {
@@ -928,7 +1082,8 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         "优雅停机必须再触发一次最终 observer.flush()，实际 {flush_after_stop}"
     );
     let events_raw = std::fs::read_to_string(
-        home.path().join("data/plugins/obs-ledger/data/events.ndjson"),
+        home.path()
+            .join("data/plugins/obs-ledger/data/events.ndjson"),
     )
     .expect("read events.ndjson");
     let completed_count = events_raw

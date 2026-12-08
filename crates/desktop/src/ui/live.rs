@@ -2098,7 +2098,10 @@ impl ShellView {
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        format!("{total} 个已编排 · 活跃句柄 {}", live.pipeline.live_body_handles),
+                        format!(
+                            "{total} 个已编排 · 活跃句柄 {}",
+                            live.pipeline.live_body_handles
+                        ),
                     )),
             );
 
