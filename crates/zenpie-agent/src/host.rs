@@ -248,6 +248,12 @@ impl LocalHost {
         })
     }
 
+    /// 替换出站索引/下载 HTTP 客户端（如追加企业自签 CA 或测试 CA）。
+    pub fn with_http_client(mut self, http: zenpie_x::ota::HttpClient) -> Self {
+        self.http = http;
+        self
+    }
+
     /// 写入插件某个模块的设置（桌面端能力中心同步过来的配置，插件经 `settings` 导入读取）。
     /// 持久化到 `<data>/agent-settings.json` 后立即对插件生效。
     pub fn set_settings(

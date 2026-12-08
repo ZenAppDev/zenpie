@@ -294,6 +294,13 @@ impl ShellView {
                 let target = item.page.clone();
                 let label = if collapsed {
                     item.glyph.clone()
+                } else if item.page == PageId::Plugins {
+                    let count = self.live.as_ref().map_or(0, |l| l.plugin_update_count());
+                    if count > 0 {
+                        format!("{}  {count}", item.label)
+                    } else {
+                        item.label.clone()
+                    }
                 } else {
                     item.label.clone()
                 };
@@ -335,8 +342,13 @@ impl ShellView {
     }
 
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if let (Some(live), PageId::Capability(plugin)) = (&self.live, &self.page) {
-            return self.live_matrix(live, plugin, cx);
+        if let Some(live) = &self.live {
+            match &self.page {
+                PageId::Capability(plugin) => return self.live_matrix(live, plugin, cx),
+                PageId::Plugins => return self.live_plugins(live, cx),
+                PageId::Agents => return self.live_agents(live, cx),
+                _ => {}
+            }
         }
         let content = demo_page(&self.page, self.drawer);
         debug_assert_eq!(

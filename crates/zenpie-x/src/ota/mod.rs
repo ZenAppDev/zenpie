@@ -338,9 +338,26 @@ pub type HttpClient = reqwest::Client;
 
 /// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，§1 / §5.2）。
 pub fn http_client() -> Result<HttpClient, OtaError> {
+    http_client_with_extra_roots(&[])
+}
+
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并追加自定义/企业 CA PEM 根证书。
+pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+
     let provider = Arc::new(rustls_graviola::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for path in extra_roots_pem {
+        let bytes = fs::read(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
+        for cert in CertificateDer::pem_slice_iter(&bytes) {
+            let der = cert.map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+            roots
+                .add(der)
+                .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+        }
+    }
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?
