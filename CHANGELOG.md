@@ -2,11 +2,16 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+- 新增多实例对等联邦：在「节点与联邦」里关联其他机器上的 `zenpied`，本机即可调用对端的模型和 MCP 工具。只汇聚一跳，不会经过对端再转给第三个节点；节点之间按本机、内网、远端划分安全域，默认不允许请求回退到更外层的节点。桌面端顶栏可以切换到任意受管节点，直接查看和编辑它的 Provider、KeyPool 与插件。命令行对应 `zenpied peers list|add|remove|probe`。
+- 社区插件：没有 `registry.json` 的单插件 GitHub 仓库也能直接安装（读取其 Release 里的 `.zenpie-plugin` 和 `.sha256`）。router、mcp、skills 这类同时只能启用一个的插件，可以在插件中心或用 `zenpied plugins switch <id>` 一键切换。
+- 插件开发工具：`zenpie-plugin-test` 提供 `FakeHost` 和 7 项合规检查；新增 `zenpie-preview`，离线校验 `plugin.toml` 并预览声明式页面。界面声明里出现旧版宿主不认识的节点时，会显示为占位框，不影响其他部分。
 - 对等节点上的 MCP 工具改由本机 MCP 页面统一管理：每个节点占一行，可以选择给哪些 Agent 用、静态还是动态加载。新关联的节点默认对所有 Agent 隐藏，需要手动分配。需要 `mcp-hub` 0.3.0 或更高版本；旧版本 `mcp-hub` 下对等节点的工具不会出现。
 - 新增安全域 Profile：把「只允许本机和公司内网」这类规则存成一个 Profile，多把 API Key 绑定后改一处即可同时收紧。Key 的实际可用范围是它自身限制和 Profile 的交集。
 - 「用量与日志」新增跨节点请求追踪：按请求 ID 把本机和对端节点的记录串成一条调用链，显示每一跳的状态和耗时。对端节点需要先在「节点与联邦」里纳入直管，才会显示它内部的各跳。
 - 其他节点的管理 Key 改存系统钥匙串（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service）。Linux 上没有 Secret Service 时仍写在本地 `0600` 文件里。设置环境变量 `ZENPIE_SECRET_STORE=file` 可以强制只用文件。
-- 路由插件 `router-core` 0.2.0：路由候选可以直接指向对等节点；支持逻辑别名，把 `claude-sonnet-4-5` 这类无前缀模型名绑定到某个节点的模型；「允许跨安全域回退」开关可以设在整个路由组上，也可以设在单个候选上。
+- 路由插件 `router-core` 0.2.0（需要本版宿主）：路由候选可以直接指向对等节点；支持逻辑别名，把 `claude-sonnet-4-5` 这类无前缀模型名绑定到某个节点的模型；「允许跨安全域回退」开关可以设在整个路由组上，也可以设在单个候选上。
 
 ## [0.1.1] - 2026-12-08
 
@@ -24,6 +29,7 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0

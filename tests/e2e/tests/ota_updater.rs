@@ -272,11 +272,13 @@ async fn e2e_ota_002_dual_binary_update_drain_replace_and_reconcile() {
 
 /// E2E-OTA-002（负向与熔断）：校验 URL 篡改拦截、404/500 语义区分、摘要不匹配、
 /// 路径穿越、压缩炸弹拦截、CLI `zenpied update check --json` 及 3 次失败熔断。
+///
+/// 假 Release 用 `v99.0.0`：第 4 步调用的是真实 `zenpied` 二进制（当前版本取自工作区），版本必须严格高于它。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     let (triple, ext) = target_spec(std::env::consts::OS, std::env::consts::ARCH).expect("target");
     let is_zip = ext == "zip";
-    let asset_name = format!("zenpied-v0.2.0-{triple}.{ext}");
+    let asset_name = format!("zenpied-v99.0.0-{triple}.{ext}");
     let client = http_client().expect("http");
 
     // 1. 404 → Ok(None)；500 → Err(Http)，绝不伪报最新
@@ -304,10 +306,10 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         Some(Reply::json(
             200,
             &json!({
-                "tag_name": "v0.2.0",
+                "tag_name": "v99.0.0",
                 "assets": [{
                     "name": asset_c,
-                    "browser_download_url": format!("https://evil.example/releases/download/v0.2.0/{asset_c}?x=1")
+                    "browser_download_url": format!("https://evil.example/releases/download/v99.0.0/{asset_c}?x=1")
                 }]
             }),
         ))
@@ -321,7 +323,7 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     // 3. 归档摘要不匹配 & 压缩炸弹上限拦截
     let up_pkg = Upstream::start().await;
     let base = up_pkg.base_url();
-    let dl_path = format!("/ZenAppDev/zenpie/releases/download/v0.2.0/{asset_name}");
+    let dl_path = format!("/ZenAppDev/zenpie/releases/download/v99.0.0/{asset_name}");
     let dl_url = format!("{base}{dl_path}");
     let sha_path = format!("{dl_path}.sha256");
 
@@ -340,7 +342,7 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
             Some(Reply::json(
                 200,
                 &json!({
-                    "tag_name": "v0.2.0",
+                    "tag_name": "v99.0.0",
                     "assets": [{ "name": asset_c2, "browser_download_url": dl_url_c2 }]
                 }),
             ))
@@ -378,7 +380,7 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
             Some(Reply::json(
                 200,
                 &json!({
-                    "tag_name": "v0.2.0",
+                    "tag_name": "v99.0.0",
                     "assets": [{ "name": asset_c3, "browser_download_url": dl_url_c3 }]
                 }),
             ))
@@ -422,7 +424,7 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
     );
     let parsed: serde_json::Value = serde_json::from_slice(&cli_out.stdout).expect("json");
     assert_eq!(parsed["update_available"], true);
-    assert_eq!(parsed["offer"]["version"], "0.2.0");
+    assert_eq!(parsed["offer"]["version"], "99.0.0");
 
     // 5. MAX_PENDING_ATTEMPTS = 3 熔断对账验证
     let mut cfg_ok = test_ota_config(&base_b, AssetFamily::Daemon, "0.1.0");
@@ -435,7 +437,7 @@ async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
         .expect("stage ok");
     for expected_attempt in 1..=MAX_PENDING_ATTEMPTS {
         let state = reconcile_pending_update(&stage_data, "0.1.0", |_, _| Ok(()));
-        assert_eq!(state, PendingUpdate::Armed("0.2.0".into()));
+        assert_eq!(state, PendingUpdate::Armed("99.0.0".into()));
         let recorded = fs::read_to_string(stage_data.join("update/attempts")).expect("attempts");
         assert_eq!(recorded.trim(), expected_attempt.to_string());
     }
