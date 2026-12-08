@@ -10,6 +10,7 @@
 
 pub mod dirs;
 pub mod ipc;
+pub mod ota;
 
 use std::fs::{self, File};
 use std::io::{self, Write};

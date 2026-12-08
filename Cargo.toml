@@ -70,6 +70,8 @@ getrandom = "0.3"
 # 归档（§7：严禁 zstd-sys / libz-sys / bzip2-sys）
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# OTA：Windows 归档解压（纯 Rust deflate，经 flate2 rust_backend）
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # 插件双引擎（§7；Track A 定案 wasmi，见 ADR-0002）
 # 关闭默认特性：不要 wat / memory64 / simd，与 core-wasm-abi.md §1 的特性基线一致
