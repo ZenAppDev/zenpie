@@ -9487,12 +9487,15 @@ dependencies = [
  "bytes",
  "desktop",
  "dunce",
+ "flate2",
  "futures-util",
  "reqwest",
  "rustls",
  "rustls-graviola",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -9503,6 +9506,8 @@ dependencies = [
  "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
+ "zenpie-x",
+ "zip",
 ]
 
 [[package]]

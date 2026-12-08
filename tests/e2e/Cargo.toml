@@ -16,6 +16,7 @@ desktop.workspace = true
 axum.workspace = true
 bytes.workspace = true
 dunce.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -23,6 +24,8 @@ rustls-graviola.workspace = true
 tokio-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 toml_edit.workspace = true
@@ -32,6 +35,8 @@ zenpie-client.workspace = true
 zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
+zenpie-x.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
