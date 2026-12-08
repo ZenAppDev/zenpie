@@ -1,20 +1,32 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-ondark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-onlight.svg">
-    <img alt="ZenPie" src="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-onlight.svg" height="44">
-  </picture>
-</h1>
-
-**A lightweight desktop hub for all your agents.** ZenPie brings models, MCP tools, Skills, and web search into one place, powered by a pure Rust core and swappable plugins.
-
-ZenPie runs on macOS, Windows, and Linux. Its gateway, `zenpied`, can also run headless on a server.
-
-[简体中文](README-ZH.md) · [Downloads](https://github.com/ZenAppDev/zenpie/releases) · [Plugin catalog](https://github.com/ZenAppDev/zenpie-plugins) · [Development guide](#development-guide) · [Documentation](docs/INDEX.md)
+<div align="center">
+  <h1>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-ondark.svg">
+      <img alt="ZenPie" src="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-onlight.svg" width="252">
+    </picture>
+  </h1>
+  <p><strong>A lightweight desktop hub for all your agents</strong></p>
+  <p>Manage models, MCP tools, Skills, and web search in one place.<br>
+  ZenPie uses a pure Rust core and swappable plugins.</p>
+  <p>
+    <a href="https://github.com/ZenAppDev/zenpie/releases"><img alt="Download ZenPie" src="https://img.shields.io/badge/Download%20ZenPie-2563EB?style=for-the-badge"></a>
+    <br><sub>Pre-release · macOS · Windows · Linux</sub>
+  </p>
+  <p>
+    <a href="#get-started">Get started</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="https://github.com/ZenAppDev/zenpie-plugins">Plugin catalog</a> ·
+    <a href="#development-guide">Development guide</a> ·
+    <a href="docs/INDEX.md">Documentation</a> ·
+    <a href="README-ZH.md">简体中文</a>
+  </p>
+</div>
 
 ## Get started
 
-Download the `zenpie-desktop` package for your platform from [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases). ZenPie is in pre-release.
+### Install the desktop app
+
+Download the `zenpie-desktop` package for your platform. The app includes `zenpied` and starts the local gateway when opened. [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
 
 | Platform | Asset suffix | Launch |
 | --- | --- | --- |
@@ -22,14 +34,14 @@ Download the `zenpie-desktop` package for your platform from [GitHub Releases](h
 | Windows (x64 or ARM64) | `pc-windows-msvc.zip` | Extract the ZIP and run `zenpie-desktop.exe`. |
 | Linux (x64 or ARM64) | `unknown-linux-gnu.tar.gz` | Extract the archive and run `./zenpie-desktop` from the extracted directory. |
 
-The desktop package includes `zenpied` and starts the local gateway. To connect your first agent:
+### Connect your first agent
 
-1. In **Plugin Center** (插件中心), install the adapter for a client you already use, such as `agent-codex`. Review the requested permissions and enable the adapter.
-2. In **Agent Integration** (Agent 接入), select **Preview Diff** (预览 Diff) for that adapter. Review what ZenPie proposes to write to the agent's native configuration before applying it. ZenPie creates a backup you can roll back to.
+1. **Install an adapter.** In **Plugin Center** (插件中心), choose the adapter for a client you already use, such as `agent-codex`. Review the requested permissions and enable it.
+2. **Preview and apply the diff.** In **Agent Integration** (Agent 接入), select **Preview Diff** (预览 Diff) for that adapter. Review the changes to the agent’s native configuration before applying them. ZenPie creates a backup you can roll back to.
 
 ### Try the standalone gateway
 
-Download and extract the `zenpied` package for your platform. Start the gateway from the extracted directory.
+`zenpied` runs headless on your machine or a server. Download its package for your platform, extract it, and run the following command from the extracted directory. [Gateway downloads](https://github.com/ZenAppDev/zenpie/releases)
 
 ```bash
 ./zenpied serve
@@ -39,10 +51,21 @@ On Windows, run `.\zenpied.exe serve`. Open `http://127.0.0.1:3625/healthz` to c
 
 ## What you can do
 
-- **Share model connections.** Route model requests through `zenpied` using OpenAI- and Anthropic-compatible endpoints. Group provider credentials in a `KeyPool` for rotation and failover.
-- **Assign tools and skills per agent.** Use `mcp-hub` to assign MCP servers and web search tools. Expose full tool schemas directly or let agents look them up on demand through `zenpie_find_tools`. Use `skills-hub` to manage and assign `SKILL.md` skills.
-- **Review changes to native agent files.** Official adapters cover OpenCode, Claude Code, Codex, Pi, DSH, and Zed. Adapters propose a `SyncPlan`. The desktop host previews the diff, backs up the files, and applies approved edits while preserving supported formats and comments.
-- **Connect your own gateway nodes.** Manage local and remote `zenpied` instances from the desktop app. A node can use models and MCP tools exposed by its direct peers, with security zones governing cross-node access.
+### Share model connections
+
+Route model requests through `zenpied` using OpenAI- and Anthropic-compatible endpoints. Group provider credentials in a `KeyPool` for rotation and failover.
+
+### Assign tools and Skills per agent
+
+Use `mcp-hub` to assign MCP servers and web search tools. Expose full tool schemas directly or let agents look them up on demand through `zenpie_find_tools`. Use `skills-hub` to manage and assign `SKILL.md` skills.
+
+### Review changes to native agent files
+
+Official adapters cover **OpenCode, Claude Code, Codex, Pi, DSH, and Zed**. Adapters propose a `SyncPlan`. The desktop host previews the diff, backs up the files, and applies approved edits while preserving supported formats and comments.
+
+### Connect your own gateway nodes
+
+Manage local and remote `zenpied` instances from the desktop app. A node can use models and MCP tools exposed by its direct peers, with security zones governing cross-node access.
 
 ## Architecture
 
@@ -59,11 +82,9 @@ The microkernel enforces plugin permissions and lets official and community plug
 
 ## Plugin ecosystem
 
-The official plugins and `registry.json` catalog live in [ZenAppDev/zenpie-plugins](https://github.com/ZenAppDev/zenpie-plugins). Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Plugin discovery and updates](docs/architecture/05-plugin-discovery-update.md)
-
-Host `0.3.0` introduces the `1.0` plugin ABI, declarative UI, and management API contracts while retaining support for plugins built against ABI `0.1`. The `1.0` plugin baseline covers declarative packages and Core WebAssembly interpreted by `wasmi`. Plugin authors can use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
-
-The [middleware and observer pipeline](docs/architecture/12-middleware-and-observer.md) and [cross-device sync over private Git repositories](docs/architecture/13-cross-device-sync.md) are specified for M4 and await implementation.
+- **Install plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery and updates](docs/architecture/05-plugin-discovery-update.md)
+- **Build plugins.** Host `0.3.0` introduces the `1.0` plugin ABI, declarative UI, and management API contracts while retaining support for plugins built against ABI `0.1`. The `1.0` plugin baseline covers declarative packages and Core WebAssembly interpreted by `wasmi`. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
+- **Planned for M4.** The middleware and observer pipeline and cross-device sync over private Git repositories have specifications and await implementation. [Middleware and observers](docs/architecture/12-middleware-and-observer.md) · [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
 ## Development guide
 
@@ -83,6 +104,9 @@ The desktop app starts the `zenpied` binary beside it. For gateway-only work, ru
 ```bash
 cargo run --locked -p zenpied -- --home target/dev-gateway serve
 ```
+
+<details>
+<summary><strong>Contributor setup and checks</strong></summary>
 
 ### Set up project context
 
@@ -104,7 +128,9 @@ cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace --exclude zenpie-e2e
 ```
 
-The E2E suite builds official plugin fixtures from the plugin repository. See the development environment guide for fixture setup and desktop demo mode. See the contribution guide for branch and PR conventions. [Development environment](docs/guides/dev-environment.md) · [Contributing](CONTRIBUTING.md)
+The E2E suite builds official plugin fixtures from the plugin repository. The development environment guide covers fixture setup and desktop demo mode, and the contribution guide covers branch and PR conventions. [Development environment](docs/guides/dev-environment.md) · [Contributing](CONTRIBUTING.md)
+
+</details>
 
 ### Find the code
 
