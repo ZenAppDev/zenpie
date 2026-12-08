@@ -60,9 +60,9 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | **M1 网关与首批网关插件** | **7** | **0** | 7 | 覆盖双平面、KeyPool、网关插件、索引更新与回滚，以及三平台发版打包自测 |
 | **M2 桌面端与首批 6 家 Agent** | **4** | **0** | 4 | 已覆盖 `zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与回滚、`daemonctl` 与能力中心三维矩阵双宿主同步、插件中心双宿主热更新与原生权限 Diff 确认、双进程纯 Rust OTA 原子替换与 3 次熔断对账 |
 | **M3 多实例与社区生态** | **4** | **0** | 4 | 已覆盖多实例对等单跳联邦与零黑盒直管（`E2E-FED-001`..`008`，含联邦 MCP 矩阵、安全域 Profile 与跨节点追踪）、社区多源与无索引单仓直装/独占切换/`pin`、`zenpie-plugin-test` 7 项合规套件与 `zenpie-preview` `1.x` 前向兼容降级 |
-| **M4 生态深化** | **0** | **2 (`blocked`)** | 2 | M4 规范已定稿（[12-middleware-and-observer.md](12-middleware-and-observer.md)、[13-cross-device-sync.md](13-cross-device-sync.md)），覆盖中间件/观察者管线与私有 Git 仓库跨设备同步，待代码落地解锁 |
+| **M4 生态深化** | **1** | **1 (`blocked`)** | 2 | 已覆盖多例 `middleware.*` 洋葱管线与异步只读 `observer.*` 扇出总线（`E2E-ECO-001` / `E2E-MW-001`–`003` / `E2E-OBS-001`–`002`）；私有 Git 仓库跨设备同步（[13-cross-device-sync.md](13-cross-device-sync.md)）待代码落地解锁 |
 | **Post-1.0 Track B 可选扩展** | **0** | **1 (`deferred`)** | 1 | `E2E-LOADER-008`：`rust-dylib` / `abi_stable` 已由 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移出 `1.0` 范围，仅作远期重查跟踪 |
-| **合计** | **32** | **3** | 35 | — |
+| **合计** | **33** | **2** | 35 | — |
 
 ### 2.2 M0 加载器与布局原型
 
@@ -124,7 +124,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 
 | 场景 ID | 对应 M4 核心交付 | 所属层 | 场景验收断言摘要 | 依赖的未落地能力 | 当前状态 |
 | --- | --- | --- | --- | --- | --- |
-| `E2E-ECO-001` | 多例 `middleware.*` 洋葱管线与异步只读 `observer.*` 扇出总线（细化锚点 `E2E-MW-001`–`003`、`E2E-OBS-001`–`002` 见 [12-middleware-and-observer.md §8](12-middleware-and-observer.md)） | Layer B (`daemon`) | 同时挂载多个 `middleware.*` 与 `observer.*`：验证显式顺序确定性、洋葱短路对称、流式 `BodyHandle` 零拷贝与改写防泄漏、`fail_open`/`fail_closed` 策略隔离、防越权改头，以及观察者异步零热路径阻塞、强制宿主脱敏、熔断与优雅停机 `flush()` | `zenpied` 中间件/观察者执行管线、`/api/v1/pipeline` 与测试 Wasm 夹具 | `blocked: M4 规范已定稿，待中间件与观察者执行管线代码落地` |
+| `E2E-ECO-001` | 多例 `middleware.*` 洋葱管线与异步只读 `observer.*` 扇出总线（细化锚点 `E2E-MW-001`–`003`、`E2E-OBS-001`–`002` 见 [12-middleware-and-observer.md §8](12-middleware-and-observer.md)） | Layer B (`daemon`) | 同时挂载多个 `middleware.*` 与 `observer.*`：验证显式顺序确定性、洋葱短路对称、流式 `BodyHandle` 零拷贝与改写防泄漏、`fail_open`/`fail_closed` 策略隔离、防越权改头，以及观察者异步零热路径阻塞、强制宿主脱敏、熔断与优雅停机 `flush()` | 无 | `runnable`（`tests/e2e/tests/daemon_pipeline.rs`） |
 | `E2E-ECO-002` | 基于私有 Git 仓库的跨设备配置与四维 Profile 安全同步（细化锚点 `E2E-SYNC-001`–`005` 见 [13-cross-device-sync.md §9](13-cross-device-sync.md)） | Layer B/C (`daemon` + `desktop`) | 基于 `TempDir` 本地 `git init --bare` 裸仓驱动双模拟设备：验证硬排除安全边界、可选 `enc:sync:v1:` E2EE 密钥校验与未变零 Diff、跨 OS 路径解耦（`$HOME` / `repo_match`）、三方哈希漂移冲突暂停裁决，以及 Git 钩子加固与原生 Agent `Plan-Only` 边界 | 私有 Git 同步协调器、规范快照导入/导出接口与 `zenpied sync` CLI/API | `blocked: M4 规范已定稿，待私有 Git 同步协调器代码落地` |
 
 ### 2.7 Post-1.0 可选扩展：Track B（`rust-dylib`）
