@@ -59,6 +59,14 @@ impl Body {
         (tx, Body::Channel(rx))
     }
 
+    /// 若当前流已是内存块（非流式通道），以 `O(1)` 引用计数克隆一份副本；流式通道返回 `None`。
+    pub fn try_clone_bytes(&self) -> Option<Self> {
+        match self {
+            Body::Bytes(q) => Some(Body::Bytes(q.clone())),
+            Body::Channel(_) => None,
+        }
+    }
+
     /// 读下一块；`None` 为流结束。
     pub async fn next_chunk(&mut self) -> Option<Result<Bytes, PluginError>> {
         match self {

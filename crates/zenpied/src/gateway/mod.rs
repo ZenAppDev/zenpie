@@ -14,6 +14,7 @@ pub mod discovery;
 pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
+pub(crate) mod pipeline;
 mod state;
 pub(crate) mod trace;
 
@@ -122,11 +123,15 @@ impl RunningGateway {
         self.shared.request_shutdown();
     }
 
-    /// 等待全部服务任务退出，并记录正常退出（Stage 7 的运行标记）。
+    /// 等待全部服务任务退出，排空全部观察者队列并触发最终 `flush()`，再记录正常退出（Stage 7 的运行标记）。
     pub async fn wait(self) {
         for t in self.tasks {
             let _ = t.await;
         }
+        self.shared
+            .pipeline
+            .drain_all_observers(pipeline::OBSERVER_DRAIN_BUDGET)
+            .await;
         let _ = self.shared.guard.clean_shutdown();
     }
 }

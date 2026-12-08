@@ -16,12 +16,12 @@ use zenpie_host::bus::{PluginError, SlotBus};
 use zenpie_host::loader::Loader;
 use zenpie_host::probe::CrashGuard;
 use zenpie_host::wasm::{
-    DirStorage, HostKeyPools, HostServices, HttpPolicy, MemorySink, ReqwestTransport,
+    DirStorage, HostKeyPools, HostServices, HttpPolicy, KeyOutcome, MemorySink, ReqwestTransport,
     SettingsProvider, WasmRuntime,
 };
 use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, NavSlot, PluginKind, TrustLedger, Version, digest_dir,
-    gate, scan_root,
+    Candidate, GateOutcome, HostPolicy, NavSlot, PluginKind, Slot, TrustLedger, Version,
+    digest_dir, gate, scan_root,
 };
 use zenpie_x::dirs::Dirs;
 
@@ -82,6 +82,8 @@ pub struct Shared {
     pub(crate) peers: Arc<super::federation::PeerManager>,
     /// 跨节点请求追踪环形缓冲（08 规范 §6.2）。
     pub(crate) traces: super::trace::TraceStore,
+    /// 中间件洋葱拦截链与异步只读观察者执行管线（12 规范）。
+    pub(crate) pipeline: super::pipeline::PipelineManager,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -191,6 +193,7 @@ impl Shared {
             keypools,
             peers: Arc::new(super::federation::PeerManager::default()),
             traces: super::trace::TraceStore::default(),
+            pipeline: super::pipeline::PipelineManager::default(),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
@@ -207,6 +210,36 @@ impl Shared {
             dev_network: http_policy.allow_plain_http,
         });
         shared.rebuild_keypools()?;
+        // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（12 规范 §4.3）
+        let weak = Arc::downgrade(&shared);
+        shared.keypools.set_on_report(Arc::new(
+            move |plugin_id, pool_id, key_id, outcome| {
+                let Some(s) = weak.upgrade() else {
+                    return;
+                };
+                let (outcome_str, cooldown_ms) = match outcome {
+                    KeyOutcome::Ok => ("ok", None),
+                    KeyOutcome::RateLimited(d) => (
+                        "rate_limited",
+                        d.map(|dur| dur.as_millis() as u64),
+                    ),
+                    KeyOutcome::TransientError => ("transient_error", None),
+                    KeyOutcome::Unauthorized => ("unauthorized", None),
+                };
+                s.pipeline.emit_event(
+                    &s,
+                    "keypool.outcome",
+                    json!({
+                        "plugin_id": plugin_id,
+                        "pool_id": pool_id,
+                        "key_id": key_id,
+                        "outcome": outcome_str,
+                        "cooldown_ms": cooldown_ms,
+                    }),
+                    &[],
+                );
+            },
+        ));
         Ok(shared)
     }
 
@@ -365,10 +398,17 @@ impl Shared {
             .map(|l| (l.id, l.sha256))
             .collect();
         let mut keep = BTreeSet::new();
+        let mut lifecycle_events: Vec<Value> = Vec::new();
         for (id, rec) in &mut records {
             let Some(c) = rec.candidate.clone() else {
                 continue;
             };
+            let is_observer = c.manifest.modules.iter().any(|m| m.slot == Slot::Observer);
+            let slot_name = c
+                .manifest
+                .modules
+                .first()
+                .map_or("unknown", |m| m.slot.as_str());
             match report.outcome(id) {
                 Some(GateOutcome::Ready) if self.safe_mode => {
                     rec.state = PluginState::Failed {
@@ -379,22 +419,50 @@ impl Shared {
                     rec.state = PluginState::Active { instantiated: true };
                 }
                 Some(GateOutcome::Ready) => {
-                    let result = match loaded.get(id) {
-                        Some(sha) if *sha == c.sha256 => Ok(()),
-                        Some(_) => self.loader.reload(&rec.dir, &c).await.map(|_| ()),
-                        None => self.loader.activate(&rec.dir, &c).await.map(|_| ()),
+                    let (action, result) = match loaded.get(id) {
+                        Some(sha) if *sha == c.sha256 => (None, Ok(())),
+                        Some(_) => {
+                            if is_observer {
+                                self.pipeline
+                                    .drain_observer(id, super::pipeline::OBSERVER_DRAIN_BUDGET)
+                                    .await;
+                            }
+                            (
+                                Some("reloaded"),
+                                self.loader.reload(&rec.dir, &c).await.map(|_| ()),
+                            )
+                        }
+                        None => (
+                            Some("activated"),
+                            self.loader.activate(&rec.dir, &c).await.map(|_| ()),
+                        ),
                     };
                     rec.state = match result {
                         Ok(()) => {
                             keep.insert(id.clone());
-                            let instantiated = self
-                                .loader
-                                .loaded()
-                                .iter()
-                                .any(|l| &l.id == id && l.instantiated);
+                            let info = self.loader.loaded().into_iter().find(|l| &l.id == id);
+                            let instantiated = info.as_ref().is_some_and(|l| l.instantiated);
+                            if let Some(act) = action {
+                                lifecycle_events.push(json!({
+                                    "plugin_id": id,
+                                    "slot": slot_name,
+                                    "action": act,
+                                    "generation": info.as_ref().map_or(0, |l| l.generation),
+                                    "reason": Value::Null,
+                                }));
+                            }
                             PluginState::Active { instantiated }
                         }
-                        Err(e) if e.code() == "quarantined" => PluginState::Quarantined,
+                        Err(e) if e.code() == "quarantined" => {
+                            lifecycle_events.push(json!({
+                                "plugin_id": id,
+                                "slot": slot_name,
+                                "action": "quarantined",
+                                "generation": 0,
+                                "reason": e.to_string(),
+                            }));
+                            PluginState::Quarantined
+                        }
                         Err(e) => PluginState::Failed {
                             reason: e.to_string(),
                         },
@@ -415,7 +483,19 @@ impl Shared {
         }
         for id in loaded.keys() {
             if !keep.contains(id) {
+                if self.loader.has_slot(id, Slot::Observer) {
+                    self.pipeline
+                        .drain_observer(id, super::pipeline::OBSERVER_DRAIN_BUDGET)
+                        .await;
+                }
                 self.loader.deactivate(id).await;
+                lifecycle_events.push(json!({
+                    "plugin_id": id,
+                    "slot": "unknown",
+                    "action": "deactivated",
+                    "generation": 0,
+                    "reason": Value::Null,
+                }));
             }
         }
         let changed: Vec<Value> = records
@@ -423,6 +503,38 @@ impl Shared {
             .map(|(id, r)| json!({"id": id, "state": serde_json::to_value(&r.state).unwrap_or(Value::Null)}))
             .collect();
         *lock(&self.plugins) = records;
+
+        // 12 规范 §5.1：新激活的 middleware / observer 插件默认追加到 pipeline 末尾，确保顺序确定
+        let active_mws = self.loader.loaded_for_slot(Slot::Middleware);
+        let active_obs = self.loader.loaded_for_slot(Slot::Observer);
+        let need_pipeline_sync = {
+            let cfg = self.config();
+            active_mws
+                .iter()
+                .any(|id| !cfg.pipeline.middlewares.iter().any(|m| &m.plugin_id == id))
+                || active_obs
+                    .iter()
+                    .any(|id| !cfg.pipeline.observers.iter().any(|o| &o.plugin_id == id))
+        };
+        if need_pipeline_sync {
+            let _ = self.mutate_config("pipeline.auto_registered", |cfg| {
+                for id in &active_mws {
+                    cfg.pipeline.ensure_middleware(id);
+                }
+                for id in &active_obs {
+                    cfg.pipeline.ensure_observer(id);
+                }
+                Ok(())
+            });
+            self.emit("pipeline.updated", json!({"source": "auto_registered"}));
+        }
+
+        // 同步观察者后台工作协程
+        self.pipeline.reconcile_observers(self).await;
+
+        for ev in lifecycle_events {
+            self.pipeline.emit_event(self, "plugin.lifecycle", ev, &[]);
+        }
         self.emit("plugin.state_changed", Value::Array(changed));
         Ok(())
     }
@@ -530,10 +642,38 @@ impl Shared {
             (rec.dir.clone(), rec.candidate.clone())
         };
         let c = candidate.ok_or_else(|| GatewayError::Invalid(format!("插件 {id} 不可加载")))?;
-        self.loader
+        let is_observer = c.manifest.modules.iter().any(|m| m.slot == Slot::Observer);
+        if is_observer {
+            // Stage 6 热重载前先排空旧代观察者队列并执行最终 flush()（12 规范 §4.1）
+            self.pipeline
+                .drain_observer(id, super::pipeline::OBSERVER_DRAIN_BUDGET)
+                .await;
+        }
+        let report = self
+            .loader
             .reload(&dir, &c)
             .await
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        if is_observer {
+            self.pipeline.reconcile_observers(self).await;
+        }
+        let slot_name = c
+            .manifest
+            .modules
+            .first()
+            .map_or("unknown", |m| m.slot.as_str());
+        self.pipeline.emit_event(
+            self,
+            "plugin.lifecycle",
+            json!({
+                "plugin_id": id,
+                "slot": slot_name,
+                "action": "reloaded",
+                "generation": report.new_generation,
+                "reason": Value::Null,
+            }),
+            &[],
+        );
         self.emit("plugin.reloaded", json!({"id": id}));
         Ok(())
     }
