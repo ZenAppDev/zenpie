@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-有效 6 条，共 6 条。
+有效 7 条，共 7 条。
 
 - [ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4 · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/specs/core-wasm-abi.md` +4 · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -12,5 +12,6 @@
 - [ADR-0005](0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) Keep node admin keys in the OS keyring with a 0600 file fallback · `crates/desktop/src/federation.rs` +1 · 重查：keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or gpui drops zbus
 - [ADR-0006](0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +4 · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 - [ADR-0007](0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3 · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
+- [ADR-0008](0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · `assets/brand/**` +2 · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
 
 <!-- docstrata:end -->

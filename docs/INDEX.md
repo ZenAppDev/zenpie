@@ -25,13 +25,14 @@
 | [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md) | 架构 | M4 跨设备配置安全同步规范（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 传输、单写者快照、可选 `enc:sync:v1:` E2EE、跨 OS 路径解耦与三方冲突裁决） |
 | [specs/core-wasm-abi.md](specs/core-wasm-abi.md) | 规范 | Core Wasm ABI 字段命名 JSON 协议与 `wasmi` 宿主桥接细节 |
 | [guides/dev-environment.md](guides/dev-environment.md) | 指南 | 三平台本地开发环境搭建与常用校验命令 |
+| [assets/brand/README.md](../assets/brand/README.md) | 品牌 | 折纸 Z 符号、5 套标准色阶、2D/2.5D/≤32px 图标规范、命名规则 `ZenPie` 与 `build.py` 生成脚本 |
 | [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md) | 知识 | M0 桌面端原型实跑记录与界面截图 |
 | [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md) | 知识 | `wasmi` Core Wasm Spike 实测数据与基线结论 |
 | [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md) | 知识 | 网关零 C 与桌面端白名单依赖审计记录 |
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（6 条）
+## ADR（7 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -39,11 +40,13 @@
 - [ADR-0005](adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) Keep node admin keys in the OS keyring with a 0600 file fallback · 重查：keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or gpui drops zbus
 - [ADR-0006](adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 - [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
+- [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
 
 ## 按代码位置
 
 修改这些文件之前，先打开对应的 ADR。
 
+- `assets/brand/**`：ADR-0008
 - ``
   - `Cargo.toml`：ADR-0002
   - `deny.toml`：ADR-0004
@@ -61,6 +64,9 @@
   - `11-persistence-and-caching.md`：ADR-0007
   - `13-cross-device-sync.md`：ADR-0007
 - `docs/specs/core-wasm-abi.md`：ADR-0003
+- `scripts/release/`
+  - `make_dmg.sh`：ADR-0008
+  - `package.py`：ADR-0008
 - `tests/deps/**`：ADR-0004
 - `wit/**`：ADR-0003
 

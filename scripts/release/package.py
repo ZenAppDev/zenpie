@@ -12,7 +12,7 @@
 - 都附 `README.md`、`LICENSE`；Linux 桌面套件另附 `zenpie.desktop` 与 `zenpie.svg`。
 
 只用标准库（`tarfile` / `zipfile` / `hashlib`），Windows Runner 不依赖 7z / tar。
-`icon-png` 子命令用纯 Python 画出 1024px 应用图标（供 `make_dmg.sh` 生成 `.icns`）。
+桌面图标资产统一读取 `assets/brand/`（由 `assets/brand/build.py` 生成，默认 `graphite-light`）。
 `--self-test` 回归命名、内容白名单、可执行位、sidecar 格式与非法参数。
 """
 
@@ -22,7 +22,6 @@ import argparse
 import gzip
 import hashlib
 import io
-import math
 import os
 import re
 import shutil
@@ -31,7 +30,6 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-import zlib
 from typing import Dict, List, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,12 +45,8 @@ TARGETS = {
 FAMILIES = {"zenpie-desktop": ["zenpie-desktop", "zenpied"], "zenpied": ["zenpied"]}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 
-ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="56" fill="#16181d"/>
-  <path d="M128 48a80 80 0 1 0 80 80H128z" fill="#e8e6e1"/>
-  <path d="M144 32a80 80 0 0 1 80 80h-80z" fill="#d9a441"/>
-</svg>
-"""
+BRAND_ICON_SVG = os.path.join(ROOT, "assets", "brand", "svg", "icon", "zenpie-icon-graphite-light.svg")
+BRAND_ICON_PNG_DIR = os.path.join(ROOT, "assets", "brand", "png", "icon", "graphite")
 
 DESKTOP_ENTRY = """[Desktop Entry]
 Type=Application
@@ -109,7 +103,7 @@ def collect(family: str, target: str, bin_dir: str) -> List[Tuple[str, bytes, in
             files.append((doc, f.read(), 0o644))
     if family == "zenpie-desktop" and "linux" in target:
         files.append(("zenpie.desktop", DESKTOP_ENTRY.encode(), 0o644))
-        files.append(("zenpie.svg", ICON_SVG.encode(), 0o644))
+        files.append(("zenpie.svg", icon_svg(), 0o644))
     return files
 
 
@@ -141,41 +135,19 @@ def package(family: str, version: str, target: str, bin_dir: str, out_dir: str) 
     return path, write_sidecar(path)
 
 
-# ---------------------------------------------------------------- 图标（纯 Python PNG）
+# ---------------------------------------------------------------- 图标（读取 assets/brand/ 单一事实源）
+
+def icon_svg() -> bytes:
+    with open(BRAND_ICON_SVG, "rb") as f:
+        return f.read()
+
 
 def icon_png(size: int = 1024) -> bytes:
-    """与 ICON_SVG 同构的几何图标：深色圆角底、浅色饼图缺一角、琥珀色切片外移。"""
-    bg, fg, accent = (0x16, 0x18, 0x1D), (0xE8, 0xE6, 0xE1), (0xD9, 0xA4, 0x41)
-    s = size / 256.0
-    rows = []
-    for y in range(size):
-        row = bytearray(b"\x00")
-        py = (y + 0.5) / s
-        for x in range(size):
-            px = (x + 0.5) / s
-            # 圆角矩形 alpha
-            dx, dy = max(56 - px, px - 200, 0), max(56 - py, py - 200, 0)
-            a = max(0.0, min(1.0, (56 - math.hypot(dx, dy)) * s + 0.5))
-            if a <= 0:
-                row += b"\x00\x00\x00\x00"
-                continue
-            col = bg
-            # 主饼：圆心 (128,128) r=80，去掉右上象限
-            d = math.hypot(px - 128, py - 128)
-            if d <= 80 and not (px > 128 and py < 128):
-                col = fg
-            # 切片：圆心 (144,112) r=80 的右上象限
-            d2 = math.hypot(px - 144, py - 112)
-            if d2 <= 80 and px >= 144 and py <= 112:
-                col = accent
-            row += bytes(col) + bytes([int(a * 255)])
-        rows.append(bytes(row))
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+    path = os.path.join(BRAND_ICON_PNG_DIR, f"zenpie-icon-graphite-light-{size}.png")
+    if not os.path.isfile(path):
+        raise PackageError(f"缺少品牌图标资产 {path}")
+    with open(path, "rb") as f:
+        return f.read()
 
 
 # ---------------------------------------------------------------- 自测

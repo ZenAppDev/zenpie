@@ -1,6 +1,12 @@
-# zenpie
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-ondark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-onlight.svg">
+    <img alt="ZenPie" src="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-onlight.svg" height="44">
+  </picture>
+</h1>
 
-**zenpie** 是一个 **100% 纯 Rust 微内核插件加载器与通用 Agent 接入中心**（零 C/C++ 编译依赖，macOS · Windows · Linux 三平台对等）。
+**ZenPie** 是一个 **100% 纯 Rust 微内核插件加载器与通用 Agent 接入中心**（零 C/C++ 编译依赖，macOS · Windows · Linux 三平台对等）。
 
 内核本身不写死任何具体模型供应商、Agent 适配逻辑、MCP 服务或 Skills，而是通过统一 ABI 动态加载插件，将模型路由、MCP（含联网搜索工具）、Skills 与多 Agent 配置管理收束到一套克制、统一且完全可控的工作台中。
 
@@ -47,6 +53,7 @@
 | [docs/architecture/13-cross-device-sync.md](docs/architecture/13-cross-device-sync.md) | M4 跨设备配置与四维 Profile 安全同步规范（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 传输、可选 `enc:sync:v1:` E2EE 凭据、跨 OS 路径解耦与三方冲突裁决） |
 | [docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md) | Core Wasm ABI（字段命名 JSON 载荷、`BodyHandle` 零拷贝直通与 `wasmi` 宿主桥接协议） |
 | [docs/guides/dev-environment.md](docs/guides/dev-environment.md) | macOS / Windows / Linux 本地开发环境搭建与常用验证命令 |
+| [assets/brand/README.md](assets/brand/README.md) | 品牌资产、5 套标准色阶、图标尺寸档规范与参数化生成脚本 |
 | [docs/INDEX.md](docs/INDEX.md) | 全仓文档、知识归档与架构决策记录（ADR）总索引 |
 
 ## 插件生态仓库
