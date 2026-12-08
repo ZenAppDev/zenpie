@@ -7,11 +7,20 @@
 //!   作用域结束时整张表连同未释放句柄一起丢弃。
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
 use crate::bus::PluginError;
+
+/// 进程内当前所有尚未释放的 `BodyHandle`（读 + 写）总数，用于流式零泄漏观测与断言。
+static LIVE_BODY_HANDLES: AtomicUsize = AtomicUsize::new(0);
+
+/// 当前进程内所有活跃 `BodyTable` 中尚未回收的句柄总数。
+pub fn live_body_handles() -> usize {
+    LIVE_BODY_HANDLES.load(Ordering::Relaxed)
+}
 
 /// 单次调用内最多同时存活的句柄数（§3.2 默认 64）。
 pub const MAX_LIVE_HANDLES: usize = 64;
@@ -125,6 +134,7 @@ impl BodyTable {
     pub fn insert(&mut self, body: Body) -> Result<u32, PluginError> {
         let h = self.alloc()?;
         self.bodies.insert(h, body);
+        LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
         Ok(h)
     }
 
@@ -132,19 +142,32 @@ impl BodyTable {
     pub fn new_pipe(&mut self) -> Result<(u32, u32), PluginError> {
         let (tx, body) = Body::channel(PIPE_CAPACITY);
         let r = self.insert(body)?;
-        let w = self.alloc()?;
+        let w = match self.alloc() {
+            Ok(w) => w,
+            Err(e) => {
+                self.drop_body(r);
+                return Err(e);
+            }
+        };
         self.writers.insert(w, tx);
+        LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
         Ok((r, w))
     }
 
     /// 取走读句柄对应的流（取走后句柄失效）。
     pub fn take(&mut self, handle: u32) -> Option<Body> {
-        self.bodies.remove(&handle)
+        let out = self.bodies.remove(&handle);
+        if out.is_some() {
+            LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
+        }
+        out
     }
 
     /// 放回读句柄（异步读完一块后）。
     pub(crate) fn put_back(&mut self, handle: u32, body: Body) {
-        self.bodies.insert(handle, body);
+        if self.bodies.insert(handle, body).is_none() {
+            LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// 写端。
@@ -154,17 +177,20 @@ impl BodyTable {
 
     /// 关闭写端；`err` 非空时下游先收到错误再结束。
     pub(crate) fn finish(&mut self, handle: u32, err: Option<PluginError>) {
-        if let Some(tx) = self.writers.remove(&handle)
-            && let Some(err) = err
-        {
-            // 管道满时尽力而为：错误收尾丢了也会以「流提前结束」呈现给下游。
-            let _ = tx.try_send(Err(err));
+        if let Some(tx) = self.writers.remove(&handle) {
+            LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
+            if let Some(err) = err {
+                // 管道满时尽力而为：错误收尾丢了也会以「流提前结束」呈现给下游。
+                let _ = tx.try_send(Err(err));
+            }
         }
     }
 
     /// 丢弃读句柄。
     pub(crate) fn drop_body(&mut self, handle: u32) {
-        self.bodies.remove(&handle);
+        if self.bodies.remove(&handle).is_some() {
+            LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// 当前仍存活的句柄数（读 + 写）。用于泄漏断言（03-plugin-abi.md §8.2 第 5 条）。
@@ -184,7 +210,20 @@ impl BodyTable {
 
     /// 关闭全部写端（导出调用结束或作废时）：下游读端随之看到流结束。
     pub(crate) fn close_writers(&mut self) {
-        self.writers.clear();
+        let count = self.writers.len();
+        if count > 0 {
+            self.writers.clear();
+            LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for BodyTable {
+    fn drop(&mut self) {
+        let remaining = self.bodies.len() + self.writers.len();
+        if remaining > 0 {
+            LIVE_BODY_HANDLES.fetch_sub(remaining, Ordering::Relaxed);
+        }
     }
 }
 

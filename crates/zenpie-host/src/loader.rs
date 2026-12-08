@@ -23,7 +23,7 @@ use tokio::sync::OnceCell;
 use crate::bus::{BusError, ErrorCode, PluginError, Retired, SlotBus};
 use crate::probe::CrashGuard;
 use crate::wasm::{HostServices, LoadError, WasmModule, WasmPlugin, WasmRuntime, WeakModule};
-use crate::{Activation, Candidate, Cardinality, Manifest, PluginKind, digest_dir};
+use crate::{Activation, Candidate, Cardinality, Manifest, PluginKind, Slot, digest_dir};
 
 /// 默认排空上限（Stage 6）。
 pub const DEFAULT_DRAIN_LIMIT: Duration = Duration::from_secs(30);
@@ -209,6 +209,26 @@ impl Loader {
                 instantiated: l.cell.initialized(),
             })
             .collect()
+    }
+
+    /// 当前已上线且声明了指定槽位的插件 id 列表（按 id 排序）。
+    pub fn loaded_for_slot(&self, slot: Slot) -> Vec<String> {
+        self.plugins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, l)| l.manifest.modules.iter().any(|m| m.slot == slot))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// 指定已上线插件是否声明了某个槽位。
+    pub fn has_slot(&self, plugin_id: &str, slot: Slot) -> bool {
+        self.plugins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(plugin_id)
+            .is_some_and(|l| l.manifest.modules.iter().any(|m| m.slot == slot))
     }
 
     /// 编译缓存中的模块数。

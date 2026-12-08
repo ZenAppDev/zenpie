@@ -415,10 +415,14 @@ struct PoolEntry {
     secrets: BTreeMap<u64, String>,
 }
 
+/// KeyPool 上报事件回调：参数依次为 `(plugin_id, pool_id, key_id, outcome)`。
+pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
+
 /// 基于 [`zenpie_core::KeyPool`] 的注册表。
 #[derive(Default)]
 pub struct HostKeyPools {
     pools: Mutex<BTreeMap<(String, String), Arc<PoolEntry>>>,
+    on_report: Mutex<Option<KeyPoolReportHook>>,
 }
 
 impl fmt::Debug for HostKeyPools {
@@ -472,6 +476,14 @@ impl HostKeyPools {
             .map(|e| e.pool.snapshot())
             .unwrap_or_default()
     }
+
+    /// 登记 `keypool-report` 回报后的观察回调（供观察者总线发射 `keypool.outcome` 事件）。
+    pub fn set_on_report(&self, hook: KeyPoolReportHook) {
+        *self
+            .on_report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
 }
 
 impl KeyPoolRegistry for HostKeyPools {
@@ -509,6 +521,14 @@ impl KeyPoolRegistry for HostKeyPools {
             KeyOutcome::Unauthorized => zenpie_core::Report::InvalidCredential,
         };
         entry.pool.report(zenpie_core::KeyId(id), report);
+        let hook = self
+            .on_report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = hook {
+            cb(plugin_id, pool_id, key_id, outcome);
+        }
     }
 
     fn redact(&self, text: &str) -> String {
