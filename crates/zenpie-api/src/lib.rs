@@ -283,6 +283,304 @@ pub fn mask_secret(secret: &str) -> String {
     format!("{head}••••{tail}")
 }
 
+// ------------------------------------------------------------------ 插件自发现与更新契约（05 规范 §6.2）
+
+/// 一个索引订阅源（`GET /api/v1/plugins/sources`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceInfo {
+    /// 源 id。
+    pub id: String,
+    /// 展示名。
+    #[serde(default)]
+    pub name: String,
+    /// 来源仓库地址。
+    pub repository: String,
+    /// `registry.json` 地址。
+    pub index_url: String,
+    /// 是否启用。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 订阅源清单响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcesList {
+    /// 格式版本。
+    pub schema_version: u32,
+    /// 源列表。
+    #[serde(default)]
+    pub sources: Vec<SourceInfo>,
+}
+
+/// 索引条目的槽位声明。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistrySlot {
+    /// 槽位名。
+    pub slot: String,
+    /// 基数（`exclusive` / `multi`）。
+    pub cardinality: String,
+}
+
+/// `registry.json` 条目视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryEntryInfo {
+    /// 插件 id。
+    pub id: String,
+    /// 展示名。
+    pub name: String,
+    /// 简介。
+    #[serde(default)]
+    pub description: String,
+    /// 许可证。
+    #[serde(default)]
+    pub license: Option<String>,
+    /// 仓内路径。
+    pub path: String,
+    /// 最新稳定版本。
+    pub version: String,
+    /// Release Tag。
+    pub tag: String,
+    /// 兼容 ABI 版本。
+    pub abi_version: String,
+    /// 声明式 UI 版本。
+    #[serde(default)]
+    pub decl_version: Option<String>,
+    /// 最低宿主版本。
+    #[serde(default)]
+    pub min_host_version: Option<String>,
+    /// 执行形态（`declarative` / `wasm` / `rust-dylib`）。
+    pub kind: String,
+    /// 目标平台三元组。
+    #[serde(default)]
+    pub targets: Vec<String>,
+    /// 槽位声明。
+    #[serde(default)]
+    pub slots: Vec<RegistrySlot>,
+    /// 下载地址。
+    pub download_url: String,
+    /// 归档 SHA-256。
+    pub sha256: String,
+    /// 发布时间。
+    #[serde(default)]
+    pub published_at: String,
+    /// 变更摘要。
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// 变更链接。
+    #[serde(default)]
+    pub changelog_url: Option<String>,
+    /// 弃用标记。
+    #[serde(default)]
+    pub deprecated: Option<Value>,
+}
+
+/// 自发现目录中的一项。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredPlugin {
+    /// 订阅源 id。
+    pub source_id: String,
+    /// 条目元数据。
+    pub entry: RegistryEntryInfo,
+    /// 本机是否已安装。
+    pub installed: bool,
+    /// 是否为本次新发现的未读上架插件（`NewInRegistry`）。
+    pub new_in_registry: bool,
+    /// 不兼容原因（为空表示兼容）。
+    #[serde(default)]
+    pub incompatible: Option<String>,
+}
+
+/// `POST /api/v1/plugins/discover` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverResponse {
+    /// 发现列表。
+    #[serde(default)]
+    pub plugins: Vec<DiscoveredPlugin>,
+    /// 新上架数量。
+    #[serde(default)]
+    pub new: usize,
+    /// 各订阅源同步摘要。
+    #[serde(default)]
+    pub sources: Vec<Value>,
+}
+
+/// 已安装插件的版本更新检查状态（05 规范 §4.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PluginUpdateStatus {
+    /// 已是最新。
+    UpToDate {
+        /// 插件 id。
+        id: String,
+        /// 当前版本。
+        installed: String,
+    },
+    /// 有可用更新。
+    UpdateAvailable {
+        /// 插件 id。
+        id: String,
+        /// 当前版本。
+        installed: String,
+        /// 最新版本。
+        latest: String,
+        /// 变更摘要。
+        #[serde(default)]
+        summary: Option<String>,
+        /// 变更链接。
+        #[serde(default)]
+        changelog_url: Option<String>,
+    },
+    /// 新版存在但需升级宿主。
+    UpdateIncompatible {
+        /// 插件 id。
+        id: String,
+        /// 当前版本。
+        installed: String,
+        /// 最新版本。
+        latest: String,
+        /// 不兼容原因。
+        reason: String,
+    },
+    /// 已锁定版本。
+    Pinned {
+        /// 插件 id。
+        id: String,
+        /// 当前版本。
+        installed: String,
+    },
+    /// 本地安装或开发目录。
+    LocalOnly {
+        /// 插件 id。
+        id: String,
+    },
+    /// 来源不可用。
+    SourceUnavailable {
+        /// 插件 id。
+        id: String,
+        /// 原因。
+        reason: String,
+    },
+    /// 槽位变化被拒绝。
+    Rejected {
+        /// 插件 id。
+        id: String,
+        /// 原因。
+        reason: String,
+    },
+}
+
+impl PluginUpdateStatus {
+    /// 插件 id。
+    pub fn id(&self) -> &str {
+        match self {
+            Self::UpToDate { id, .. }
+            | Self::UpdateAvailable { id, .. }
+            | Self::UpdateIncompatible { id, .. }
+            | Self::Pinned { id, .. }
+            | Self::LocalOnly { id }
+            | Self::SourceUnavailable { id, .. }
+            | Self::Rejected { id, .. } => id,
+        }
+    }
+}
+
+/// 权限增量（05 规范 §5.1）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityDiff {
+    /// 新增允许访问的 HTTPS 域名。
+    #[serde(default)]
+    pub http_allow_hosts: Vec<String>,
+    /// 新增总线调用槽位。
+    #[serde(default)]
+    pub use_slots: Vec<String>,
+    /// 新开启持久化存储。
+    #[serde(default)]
+    pub storage: bool,
+    /// 新增本地只读探测路径。
+    #[serde(default)]
+    pub agent_paths: Vec<String>,
+    /// 新增本地探测二进制名。
+    #[serde(default)]
+    pub probe_binaries: Vec<String>,
+}
+
+impl CapabilityDiff {
+    /// 是否没有任何新增权限。
+    pub fn is_empty(&self) -> bool {
+        self.http_allow_hosts.is_empty()
+            && self.use_slots.is_empty()
+            && !self.storage
+            && self.agent_paths.is_empty()
+            && self.probe_binaries.is_empty()
+    }
+}
+
+/// Stage 0 版本与权限 Diff（原生更新确认对话框真源，05 规范 §5.1 / §6.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUpdateDiff {
+    /// 插件 id。
+    pub id: String,
+    /// 来源仓库。
+    pub repository: String,
+    /// 旧版本（首次安装为空）。
+    #[serde(default)]
+    pub from_version: Option<String>,
+    /// 新版本。
+    pub to_version: String,
+    /// 旧联合摘要。
+    #[serde(default)]
+    pub old_combined_sha256: Option<String>,
+    /// 新联合摘要（确认时必须回传）。
+    pub new_combined_sha256: String,
+    /// 归档包摘要。
+    pub package_sha256: String,
+    /// 新增权限。
+    #[serde(default)]
+    pub added: CapabilityDiff,
+    /// 新版完整权限声明。
+    #[serde(default)]
+    pub capabilities: Value,
+    /// 执行形态（`declarative` / `wasm` / `rust-dylib`）。
+    pub kind: String,
+    /// 是否升格为 `rust-dylib`。
+    #[serde(default)]
+    pub kind_escalated: bool,
+    /// 是否必须逐个独立确认（禁止纳入一键批量更新）。
+    #[serde(default)]
+    pub requires_individual_confirmation: bool,
+}
+
+/// 应用暂存更新的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyUpdateResult {
+    /// 是否成功落盘激活（失败自动回滚时为 `false`）。
+    pub applied: bool,
+    /// 插件 id。
+    #[serde(default)]
+    pub id: Option<String>,
+    /// 新版本号。
+    #[serde(default)]
+    pub version: Option<String>,
+    /// 自动回滚到的旧版本。
+    #[serde(default)]
+    pub rolled_back: Option<String>,
+    /// 失败并自动回滚的原因。
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// 回滚结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackResult {
+    /// 已还原到的旧版本号。
+    pub version: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
