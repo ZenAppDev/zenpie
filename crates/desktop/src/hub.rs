@@ -52,10 +52,10 @@ pub(crate) async fn run(
     let result = match request {
         Request::McpSearch(mut request) => {
             request.cache_only = true;
-            if let Ok(page) = admin.mcp_registry_search(&request).await {
-                if reply.send((false, Ok(Response::McpPage(page)))).is_err() {
-                    return None;
-                }
+            if let Ok(page) = admin.mcp_registry_search(&request).await
+                && reply.send((false, Ok(Response::McpPage(page)))).is_err()
+            {
+                return None;
             }
             request.cache_only = false;
             admin
@@ -81,10 +81,10 @@ pub(crate) async fn run(
             })
             .map_err(|e| e.to_string()),
         Request::SkillsSearch { query, force } => {
-            if let Ok(page) = host.cached_skill_search(&query) {
-                if reply.send((false, Ok(Response::SkillsPage(page)))).is_err() {
-                    return None;
-                }
+            if let Ok(page) = host.cached_skill_search(&query)
+                && reply.send((false, Ok(Response::SkillsPage(page)))).is_err()
+            {
+                return None;
             }
             host.search_skills(&query, force)
                 .await
