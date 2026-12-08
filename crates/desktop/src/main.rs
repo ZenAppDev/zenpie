@@ -19,20 +19,20 @@ use gpui_kit::*;
 
 #[derive(Debug)]
 struct Args {
-    page: PageId,
-    theme: ThemeMode,
+    page: Option<PageId>,
+    theme: Option<ThemeMode>,
     drawer: bool,
-    size: (f32, f32),
+    size: Option<(f32, f32)>,
     exit_after: Option<Duration>,
     demo: bool,
 }
 
 fn parse() -> Result<Option<Args>, String> {
     let mut args = Args {
-        page: PageId::Overview,
-        theme: ThemeMode::Light,
+        page: None,
+        theme: None,
         drawer: false,
-        size: size::DEFAULT_WINDOW,
+        size: None,
         exit_after: None,
         demo: false,
     };
@@ -46,14 +46,14 @@ fn parse() -> Result<Option<Args>, String> {
             }
             "--page" => {
                 let v = value()?;
-                args.page = PageId::parse(&v).ok_or_else(|| format!("未知页面 `{v}`"))?;
+                args.page = Some(PageId::parse(&v).ok_or_else(|| format!("未知页面 `{v}`"))?);
             }
             "--theme" => {
-                args.theme = match value()?.as_str() {
+                args.theme = Some(match value()?.as_str() {
                     "light" => ThemeMode::Light,
                     "dark" => ThemeMode::Dark,
                     other => return Err(format!("未知主题 `{other}`")),
-                }
+                });
             }
             "--drawer" => args.drawer = true,
             "--demo" => args.demo = true,
@@ -63,10 +63,10 @@ fn parse() -> Result<Option<Args>, String> {
                     .split_once('x')
                     .ok_or_else(|| format!("尺寸 `{v}` 应形如 1240x800"))?;
                 let parse = |s: &str| s.parse::<f32>().map_err(|_| format!("尺寸 `{v}` 不合法"));
-                args.size = (
+                args.size = Some((
                     parse(w)?.max(size::MIN_WINDOW.0),
                     parse(h)?.max(size::MIN_WINDOW.1),
-                );
+                ));
             }
             "--exit-after-ms" => {
                 let v = value()?;
@@ -182,6 +182,25 @@ fn main() -> ExitCode {
         }
     };
 
+    // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
+    let saved_prefs = if !args.demo
+        && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
+    {
+        let _ = dirs.migrate_legacy_if_needed(None);
+        desktop::prefs::DesktopPrefs::load(&dirs.config).0
+    } else {
+        desktop::prefs::DesktopPrefs::default()
+    };
+    let initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
+    let initial_page = args
+        .page
+        .clone()
+        .unwrap_or_else(|| saved_prefs.resolve_page(&[]));
+    let initial_size = args.size.unwrap_or((
+        saved_prefs.window.width.max(size::MIN_WINDOW.0),
+        saved_prefs.window.height.max(size::MIN_WINDOW.1),
+    ));
+
     // 04-cicd-ota.md §5.5.4 第 3 步：非 demo / 非冒烟模式下先抢占单实例锁，再做清理与启动对账
     let mut _single_instance: Option<DesktopSingleInstance> = None;
     let mut applied_notice: Option<String> = None;
@@ -189,6 +208,7 @@ fn main() -> ExitCode {
         && args.exit_after.is_none()
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
     {
+        let _ = dirs.ensure();
         match acquire_desktop_instance(&dirs.runtime) {
             Ok(Some(guard)) => _single_instance = Some(guard),
             Ok(None) => {
@@ -221,9 +241,12 @@ fn main() -> ExitCode {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_theme(args.theme, None, cx);
-            let bounds =
-                Bounds::centered(None, gpui_kit::size(px(args.size.0), px(args.size.1)), cx);
+            apply_theme(initial_theme, None, cx);
+            let bounds = Bounds::centered(
+                None,
+                gpui_kit::size(px(initial_size.0), px(initial_size.1)),
+                cx,
+            );
             // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
             // macOS 红绿灯垂直居中于 44px 顶部栏
             let options = WindowOptions {
@@ -239,7 +262,7 @@ fn main() -> ExitCode {
                 }),
                 ..TitleBar::window_options()
             };
-            let (page, theme, drawer) = (args.page.clone(), args.theme, args.drawer);
+            let (page, theme, drawer) = (initial_page.clone(), initial_theme, args.drawer);
             let demo = args.demo;
             let notice = applied_notice.clone();
             gpui_kit::open_window(options, cx, move |_, cx| {

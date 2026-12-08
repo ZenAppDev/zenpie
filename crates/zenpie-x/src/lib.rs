@@ -16,7 +16,24 @@ pub mod ota;
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+
+/// 当前 Unix 时间戳（秒）。
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// 当前 Unix 时间戳（毫秒）。
+pub fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
 
 /// 原子写入文件：同目录临时文件 → 写入 → `fsync` → `rename` 覆盖 → 目录 `fsync`（Unix）。
 ///
@@ -27,6 +44,15 @@ use std::path::Path;
 /// - Windows：`tempfile` 的 `persist` 用 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`，
 ///   目标被其他进程短暂占用时会失败，这里按退避重试几次。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_inner(path, bytes, false)
+}
+
+/// 原子写入敏感文件：Unix 上在 `rename` 之前收紧临时文件权限为 `0600`（11-persistence-and-caching.md §6.1）。
+pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_inner(path, bytes, true)
+}
+
+fn atomic_write_inner(path: &Path, bytes: &[u8], restrict_0600: bool) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -36,6 +62,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = tempfile::Builder::new()
         .prefix(".zenpie-tmp-")
         .tempfile_in(dir)?;
+    #[cfg(unix)]
+    if restrict_0600 {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = restrict_0600;
+
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
 
@@ -74,6 +109,124 @@ pub fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+/// 分级自愈读取（`config/` 与 `state/` 偏好和运行态，11-persistence-and-caching.md §6.2）：
+/// - 文件不存在：返回 `(T::default(), None)`；
+/// - 文件损坏或 JSON 解析失败：将坏文件原子重命名为 `<name>.corrupt.<unix_ts>` 留证，返回 `(T::default(), Some(corrupt_path))`。
+pub fn load_json_or_quarantine<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<PathBuf>) {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(_) => return (T::default(), None),
+    };
+    match serde_json::from_slice::<T>(&bytes) {
+        Ok(v) => (v, None),
+        Err(_) => {
+            let quarantined = quarantine_corrupt_file(path);
+            (T::default(), quarantined)
+        }
+    }
+}
+
+/// 将损坏文件重命名为 `<name>.corrupt.<unix_ts>`（已存在时追加序号避免覆盖）。
+pub fn quarantine_corrupt_file(path: &Path) -> Option<PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy();
+    let ts = now_unix_secs();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    for seq in 0u32..100 {
+        let candidate_name = if seq == 0 {
+            format!("{file_name}.corrupt.{ts}")
+        } else {
+            format!("{file_name}.corrupt.{ts}.{seq}")
+        };
+        let dest = parent.join(candidate_name);
+        if !dest.exists() && fs::rename(path, &dest).is_ok() {
+            return Some(dest);
+        }
+    }
+    None
+}
+
+/// 分级自愈读取（`cache/` 可丢弃缓存，11-persistence-and-caching.md §6.2）：
+/// - 解析失败时静默删除损坏缓存文件并返回 `None`，由调用方按需重建。
+pub fn load_cache_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = fs::read(path).ok()?;
+    match serde_json::from_slice::<T>(&bytes) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            let _ = remove_if_exists(path);
+            None
+        }
+    }
+}
+
+/// `~/.zenpie/` 各分类目录占用统计（11-persistence-and-caching.md §5.3 / §7）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StorageUsage {
+    /// 根目录路径（`~/.zenpie` 或 `ZENPIE_HOME`）。
+    pub home_dir: PathBuf,
+    /// 真源体积（`config/` + `data/`）。
+    pub source_bytes: u64,
+    /// 可重建缓存体积（`cache/`）。
+    pub cache_bytes: u64,
+    /// 可轮转日志体积（`logs/`）。
+    pub logs_bytes: u64,
+    /// 可恢复运行态体积（`state/`）。
+    pub state_bytes: u64,
+}
+
+/// 递归计算目录字节大小（不跟随符号链接）。
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// 统计当前实例各分类目录占用空间。
+pub fn storage_usage(dirs: &dirs::Dirs) -> StorageUsage {
+    StorageUsage {
+        home_dir: dirs.root_dir(),
+        source_bytes: dir_size_bytes(&dirs.config).saturating_add(dir_size_bytes(&dirs.data)),
+        cache_bytes: dir_size_bytes(&dirs.cache),
+        logs_bytes: dir_size_bytes(&dirs.logs),
+        state_bytes: dir_size_bytes(&dirs.state),
+    }
+}
+
+/// 一键清理缓存（11-persistence-and-caching.md §5.3）：
+/// **仅**清空 `cache/` 下可重建文件，严格保留 `config/`、`data/` 与 `state/`（含 `discovery-seen.json`）。
+/// 返回释放的字节数。
+pub fn clear_cache(dirs: &dirs::Dirs) -> io::Result<u64> {
+    let before = dir_size_bytes(&dirs.cache);
+    if dirs.cache.exists() {
+        for entry in fs::read_dir(&dirs.cache)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ft = entry.file_type()?;
+            if ft.is_dir() && !ft.is_symlink() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    let after = dir_size_bytes(&dirs.cache);
+    Ok(before.saturating_sub(after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +253,62 @@ mod tests {
     fn remove_missing_is_ok() {
         let dir = tempfile::tempdir().expect("tempdir");
         remove_if_exists(&dir.path().join("nope")).expect("missing ok");
+    }
+
+    #[test]
+    fn restricted_write_sets_0600_on_unix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("secret.json");
+        atomic_write_restricted(&path, b"{\"k\":1}").expect("restricted write");
+        assert_eq!(fs::read(&path).expect("read"), b"{\"k\":1}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn graded_recovery_quarantines_config_and_silently_drops_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("desktop.json");
+        fs::write(&cfg_path, b"{not valid json").expect("write corrupt");
+        let (val, quarantined): (serde_json::Value, _) = load_json_or_quarantine(&cfg_path);
+        assert_eq!(val, serde_json::Value::Null);
+        let backup = quarantined.expect("quarantined path");
+        assert!(backup.is_file());
+        assert!(!cfg_path.exists());
+
+        let cache_path = dir.path().join("index.json");
+        fs::write(&cache_path, b"{corrupt cache").expect("write cache");
+        let loaded: Option<serde_json::Value> = load_cache_json(&cache_path);
+        assert!(loaded.is_none());
+        assert!(!cache_path.exists());
+    }
+
+    #[test]
+    fn clear_cache_preserves_config_data_and_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let d = dirs::Dirs::under(tmp.path());
+        d.ensure().expect("ensure");
+        atomic_write(&d.config.join("desktop.json"), b"{}").expect("cfg");
+        atomic_write(&d.data.join("gateway.json"), b"{}").expect("data");
+        atomic_write(
+            &d.state.join("discovery-seen.json"),
+            b"{\"official\":[\"a\"]}",
+        )
+        .expect("state");
+        atomic_write(&d.cache.join("discovery/official.json"), &[b'x'; 2048]).expect("cache");
+        atomic_write(&d.cache.join("packages/abc.zenpie-plugin"), &[b'y'; 4096]).expect("pkg");
+
+        let before = storage_usage(&d);
+        assert_eq!(before.cache_bytes, 2048 + 4096);
+        let freed = clear_cache(&d).expect("clear");
+        assert_eq!(freed, 2048 + 4096);
+        assert_eq!(storage_usage(&d).cache_bytes, 0);
+        assert!(d.config.join("desktop.json").is_file());
+        assert!(d.data.join("gateway.json").is_file());
+        assert!(d.state.join("discovery-seen.json").is_file());
     }
 }

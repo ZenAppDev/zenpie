@@ -58,12 +58,22 @@ pub mod paths {
     pub const KEYPOOLS: &str = "/api/v1/keypools";
     /// 订阅源。
     pub const SOURCES: &str = "/api/v1/plugins/sources";
+    /// 纯本地只读索引目录（仅读本地缓存与已读基线，严禁外网请求，11 规范 §4.3）。
+    pub const PLUGIN_CATALOG: &str = "/api/v1/plugins/catalog";
+    /// 纯本地只读更新比对（基于本地缓存索引与已装版本比对，严禁外网请求，11 规范 §4.3）。
+    pub const PLUGIN_UPDATES: &str = "/api/v1/plugins/updates";
+    /// 显式异步索引同步（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
+    pub const PLUGIN_SYNC: &str = "/api/v1/plugins/sync";
     /// 自发现。
     pub const DISCOVER: &str = "/api/v1/plugins/discover";
     /// 更新检查。
     pub const CHECK_UPDATES: &str = "/api/v1/plugins/check-updates";
     /// 安装（从索引或包 URL）。
     pub const INSTALL: &str = "/api/v1/plugins/install";
+    /// 存储空间占用统计（11 规范 §5.3）。
+    pub const STORAGE: &str = "/api/v1/storage";
+    /// 清理可重建缓存（仅清空 `cache/`，严禁触碰 `config/`、`data/`、`state/`，11 规范 §5.3）。
+    pub const STORAGE_CLEAR_CACHE: &str = "/api/v1/storage/clear-cache";
     /// 网关停机（排空后退出，供 daemonctl / OTA 使用）。
     pub const SHUTDOWN: &str = "/api/v1/shutdown";
     /// 最近插件与网关日志（已打码）。
@@ -543,6 +553,9 @@ pub struct PoolStatus {
 /// `GET /api/v1/logs` 的一条已打码日志。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LogEntry {
+    /// 记录时间（Unix 秒，11 规范 §3.3 持久日志）。
+    #[serde(default)]
+    pub ts: u64,
     /// 插件 id。
     pub plugin: String,
     /// 日志级别（`info` / `warn` / `error` / `debug`）。
@@ -701,6 +714,127 @@ pub struct DiscoverResponse {
     /// 各订阅源同步摘要。
     #[serde(default)]
     pub sources: Vec<Value>,
+}
+
+/// 索引读取/刷新缓存模式（11-persistence-and-caching.md §4.3）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CacheMode {
+    /// 仅读本地缓存，绝不发外网请求。
+    CacheOnly,
+    /// Fresh TTL（30 分钟）内零网络；过期走 Single-Flight + ETag 刷新。
+    #[default]
+    Swr,
+    /// 绕过 Fresh TTL，仍走 Single-Flight + ETag 条件刷新。
+    ForceRefresh,
+}
+
+/// 单个订阅源的同步/缓存状态摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SourceSyncInfo {
+    /// 订阅源 id。
+    pub source: String,
+    /// 来源结果（`cached` / `fetched` / `not_modified` / `offline` / `empty` / `error`）。
+    #[serde(default)]
+    pub outcome: String,
+    /// 上次成功拉取时间（Unix 秒）。
+    #[serde(default)]
+    pub fetched_at: Option<u64>,
+    /// 索引修订号。
+    #[serde(default)]
+    pub revision: Option<u64>,
+    /// 缓存是否已过 Fresh TTL。
+    #[serde(default)]
+    pub stale: bool,
+    /// 限流冷却截止时间（Unix 秒）。
+    #[serde(default)]
+    pub rate_limit_until: Option<u64>,
+    /// 错误信息（有缓存时仍不阻断离线展示）。
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// `GET /api/v1/plugins/catalog` 纯本地只读响应（11-persistence-and-caching.md §4.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PluginCatalogResponse {
+    /// 发现列表（来自本地共享索引缓存）。
+    #[serde(default)]
+    pub plugins: Vec<DiscoveredPlugin>,
+    /// 未读新上架插件数（基于 `state/discovery-seen.json`）。
+    #[serde(default)]
+    pub new: usize,
+    /// 所有源中最近一次成功同步时间（Unix 秒）。
+    #[serde(default)]
+    pub last_synced_at: Option<u64>,
+    /// 是否至少有一个启用源缺少缓存或已过 Fresh TTL。
+    #[serde(default)]
+    pub stale: bool,
+    /// 各订阅源缓存摘要。
+    #[serde(default)]
+    pub sources: Vec<SourceSyncInfo>,
+}
+
+/// `POST /api/v1/plugins/sync` 请求载荷（11-persistence-and-caching.md §4.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PluginSyncRequest {
+    /// 指定单个订阅源 id；为空时同步全部启用源。
+    #[serde(default)]
+    pub source: Option<String>,
+    /// 为 `true` 时绕过 Fresh TTL 强制条件刷新（仍走 Single-Flight + ETag）。
+    #[serde(default)]
+    pub force: bool,
+    /// 同步后将目录中插件记为已读。
+    #[serde(default)]
+    pub mark_seen: bool,
+}
+
+/// `POST /api/v1/plugins/sync` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PluginSyncResponse {
+    /// 实际发起网络同步的源数。
+    #[serde(default)]
+    pub synced: usize,
+    /// Fresh TTL 内直接跳过的源数。
+    #[serde(default)]
+    pub skipped_fresh: usize,
+    /// 当前未读新上架数。
+    #[serde(default)]
+    pub new: usize,
+    /// 最近一次同步时间（Unix 秒）。
+    #[serde(default)]
+    pub last_synced_at: Option<u64>,
+    /// 各订阅源同步摘要。
+    #[serde(default)]
+    pub sources: Vec<SourceSyncInfo>,
+}
+
+/// `GET /api/v1/storage` 存储占用统计（11-persistence-and-caching.md §5.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct StorageStats {
+    /// 实例根目录路径（`~/.zenpie` 或 `ZENPIE_HOME`）。
+    #[serde(default)]
+    pub home_dir: String,
+    /// 用户真源占用字节（`config/` + `data/`）。
+    #[serde(default)]
+    pub source_bytes: u64,
+    /// 可重建缓存占用字节（`cache/`）。
+    #[serde(default)]
+    pub cache_bytes: u64,
+    /// 可轮转日志占用字节（`logs/`）。
+    #[serde(default)]
+    pub logs_bytes: u64,
+    /// 运行态占用字节（`state/`）。
+    #[serde(default)]
+    pub state_bytes: u64,
+}
+
+/// `POST /api/v1/storage/clear-cache` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ClearCacheResult {
+    /// 释放的缓存字节数。
+    #[serde(default)]
+    pub freed_bytes: u64,
 }
 
 /// 已安装插件的版本更新检查状态（05 规范 §4.2）。

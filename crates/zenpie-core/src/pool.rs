@@ -295,6 +295,64 @@ impl KeyPool {
     pub fn snapshot(&self) -> Vec<KeySlot> {
         self.slots.lock().expect("池锁不可中毒").clone()
     }
+
+    /// 连续失败次数（供运行态健康持久化使用）。
+    pub fn consecutive_failures(&self, id: KeyId) -> u32 {
+        self.slots
+            .lock()
+            .expect("池锁不可中毒")
+            .iter()
+            .find(|s| s.id == id)
+            .map_or(0, |s| s.consecutive_failures)
+    }
+
+    /// 按持久化健康态恢复单把 Key 的冷却或失效状态（11-persistence-and-caching.md §3.2）。
+    ///
+    /// 绝不涉及任何明文凭据；已过期的冷却记录由调用方跳过，只恢复尚未到期的冷却或永久失效标记。
+    pub fn restore_health(
+        &self,
+        id: KeyId,
+        health: Health,
+        remaining_cooldown: Option<Duration>,
+        consecutive_failures: u32,
+    ) {
+        let now = self.clock.now();
+        let mut slots = self.slots.lock().expect("池锁不可中毒");
+        let Some(slot) = slots.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        slot.consecutive_failures = consecutive_failures;
+        match health {
+            Health::Invalid => {
+                slot.health = Health::Invalid;
+                slot.cooldown_until = None;
+            }
+            Health::Cooldown => {
+                if let Some(rem) = remaining_cooldown
+                    && !rem.is_zero()
+                {
+                    slot.health = Health::Cooldown;
+                    slot.cooldown_until = Some(now + rem);
+                }
+            }
+            Health::Healthy | Health::HalfOpen => {
+                slot.health = health;
+                slot.cooldown_until = None;
+            }
+        }
+    }
+
+    /// 计算当前未到期冷却的剩余时长（`None` 表示不在冷却或已到期）。
+    pub fn remaining_cooldown(&self, id: KeyId) -> Option<Duration> {
+        let now = self.clock.now();
+        let slots = self.slots.lock().expect("池锁不可中毒");
+        let slot = slots.iter().find(|s| s.id == id)?;
+        if slot.health != Health::Cooldown {
+            return None;
+        }
+        let until = slot.cooldown_until?;
+        until.checked_duration_since(now).filter(|d| !d.is_zero())
+    }
 }
 
 /// 一次调用的回报。

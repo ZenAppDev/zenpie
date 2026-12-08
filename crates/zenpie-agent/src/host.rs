@@ -14,18 +14,20 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
-use zenpie_host::discovery::{self, InstallState, Sources, Staged};
+use zenpie_host::discovery::{self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, Staged};
 use zenpie_host::loader::Loader;
 use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, MemorySettings, WasmRuntime};
 use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, Slot, TrustLedger, TrustRecord,
-    Version, digest_dir, gate, scan_root,
+    Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, TrustLedger,
+    TrustRecord, Version, digest_dir, digest_dir_cached, gate, scan_root,
 };
+use zenpie_x::dirs::Dirs;
 
 use crate::sync::{Preview, SyncError, SyncExecutor};
 
@@ -137,9 +139,62 @@ pub struct LocalApplyOutcome {
     pub reason: Option<String>,
 }
 
+/// 单个 Agent 插件的持久化同步快照状态（`state/agent-sync-state.json`，11-persistence-and-caching.md §3.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AgentSyncRecord {
+    /// 最近一次落盘生成的快照 ID（用于重启后仍可一键回滚）。
+    pub last_snapshot_id: String,
+    /// 最近一次落盘时间（Unix 秒）。
+    pub last_synced_at: u64,
+    /// 受管文件虚拟路径 → 落盘后文本的 SHA-256。
+    #[serde(default)]
+    pub managed_files_sha256: BTreeMap<String, String>,
+    /// 是否检测到手动漂移。
+    #[serde(default)]
+    pub drift_detected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AgentSyncStateFile {
+    #[serde(default = "sync_state_schema")]
+    schema_version: u32,
+    #[serde(default)]
+    agents: BTreeMap<String, AgentSyncRecord>,
+}
+
+fn sync_state_schema() -> u32 {
+    1
+}
+
+impl Default for AgentSyncStateFile {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            agents: BTreeMap::new(),
+        }
+    }
+}
+
 struct Record {
     candidate: Option<Candidate>,
+    dir: PathBuf,
     state: LocalState,
+}
+
+fn derive_dirs(data_dir: PathBuf) -> Dirs {
+    if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
+        && let Some(parent) = data_dir.parent()
+    {
+        return Dirs::under(parent);
+    }
+    Dirs {
+        config: data_dir.clone(),
+        state: data_dir.clone(),
+        cache: data_dir.join("cache"),
+        logs: data_dir.join("logs"),
+        runtime: data_dir.join("run"),
+        data: data_dir,
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -154,6 +209,7 @@ fn host_version() -> Version {
 
 /// 本机插件宿主。
 pub struct LocalHost {
+    dirs: Dirs,
     data_dir: PathBuf,
     loader: Loader,
     executor: SyncExecutor,
@@ -163,6 +219,7 @@ pub struct LocalHost {
     refresh_lock: tokio::sync::Mutex<()>,
     settings: Arc<MemorySettings>,
     saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
+    sync_state: Mutex<AgentSyncStateFile>,
     http: zenpie_x::ota::HttpClient,
     staged: Mutex<BTreeMap<String, Staged>>,
     host_policy: HostPolicy,
@@ -199,10 +256,23 @@ impl LocalHost {
             .collect()
     }
 
+    /// 以当前用户的配置目录和完整 `Dirs` 启动本机插件宿主。
+    pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
+        let home =
+            zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
+        Self::open_with_dirs(dirs, FsLocalProbe::for_current_user(home))
+    }
+
     /// 打开 `<data>`：插件在 `<data>/plugins`，账本、启用集合与回滚快照也放在 `<data>` 下。
     /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`（测试传沙箱目录）。
     pub fn open(data_dir: impl Into<PathBuf>, probe: FsLocalProbe) -> Result<Self, HostError> {
-        let data_dir = data_dir.into();
+        let dirs = derive_dirs(data_dir.into());
+        Self::open_with_dirs(dirs, probe)
+    }
+
+    /// 以完整 `Dirs` 打开本机插件宿主（支持 `~/.zenpie/` 的 `config/`、`data/`、`state/`、`cache/` 分层）。
+    pub fn open_with_dirs(dirs: Dirs, probe: FsLocalProbe) -> Result<Self, HostError> {
+        let data_dir = dirs.data.clone();
         let ledger = match std::fs::read_to_string(data_dir.join(LEDGER_FILE)) {
             Ok(t) => TrustLedger::from_toml(&t).map_err(io)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
@@ -224,6 +294,11 @@ impl LocalHost {
                 settings.set(plugin, module, value.clone());
             }
         }
+        // 读取重启连续性同步快照状态（损坏时自动备份 .corrupt.<ts> 并回退默认）
+        let (sync_state, _quarantined): (AgentSyncStateFile, _) =
+            zenpie_x::load_json_or_quarantine(&dirs.agent_sync_state_path());
+        let host_policy = HostPolicy::default();
+        let staged = discovery::load_valid_staged(&dirs.state, &host_policy);
         let services = HostServices {
             local_probe: Some(Arc::new(probe.clone())),
             settings: Some(Arc::clone(&settings) as Arc<dyn zenpie_host::wasm::SettingsProvider>),
@@ -234,6 +309,7 @@ impl LocalHost {
         let http = zenpie_x::ota::http_client().map_err(io)?;
         Ok(Self {
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
+            dirs,
             data_dir,
             loader,
             ledger: Mutex::new(ledger),
@@ -242,9 +318,10 @@ impl LocalHost {
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
             saved_settings: Mutex::new(saved),
+            sync_state: Mutex::new(sync_state),
             http,
-            staged: Mutex::new(BTreeMap::new()),
-            host_policy: HostPolicy::default(),
+            staged: Mutex::new(staged),
+            host_policy,
         })
     }
 
@@ -272,7 +349,8 @@ impl LocalHost {
                 .insert(module_id.to_string(), value.clone());
             serde_json::to_vec_pretty(&*saved).map_err(io)?
         };
-        zenpie_x::atomic_write(&self.data_dir.join(SETTINGS_FILE), &bytes).map_err(io)?;
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes)
+            .map_err(io)?;
         self.settings.set(plugin_id, module_id, value);
         Ok(())
     }
@@ -323,14 +401,19 @@ impl LocalHost {
         &self.executor
     }
 
-    /// Stage 0–2 → 上线：扫描、守门、按启用集合激活 / 重载 / 停用。
+    /// Stage 0–2 → 上线：扫描、守门、按启用集合激活 / 重载 / 停用（接入 L1 `scan-index.json` 快检）。
     pub async fn refresh(&self) -> Result<(), HostError> {
         let _serial = self.refresh_lock.lock().await;
         let scan = scan_root(&self.plugins_dir(), &HostPolicy::default());
+        let scan_index_path = self.dirs.scan_index_path();
+        let mut scan_index = ScanIndex::load(&scan_index_path);
+        let mut scan_index_dirty = false;
+        let mut seen_ids = BTreeSet::new();
         let mut records: BTreeMap<String, Record> = BTreeMap::new();
         let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut candidates = Vec::new();
         for dir in scan.plugins {
+            seen_ids.insert(dir.manifest.id.clone());
             let local = dir
                 .manifest
                 .modules
@@ -340,8 +423,11 @@ impl LocalHost {
                 continue;
             }
             let id = dir.manifest.id.clone();
-            match digest_dir(&dir.path, &dir.manifest) {
-                Ok(sha256) => {
+            match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
+                Ok((sha256, hit)) => {
+                    if !hit {
+                        scan_index_dirty = true;
+                    }
                     let source = InstallState::load(&self.data_dir, &id)
                         .map(|s| s.source_label())
                         .unwrap_or_else(|| dir.manifest.repository.clone());
@@ -351,11 +437,12 @@ impl LocalHost {
                         source,
                     };
                     candidates.push(c.clone());
-                    dirs.insert(id.clone(), dir.path);
+                    dirs.insert(id.clone(), dir.path.clone());
                     records.insert(
                         id,
                         Record {
                             candidate: Some(c),
+                            dir: dir.path,
                             state: LocalState::Inactive,
                         },
                     );
@@ -365,6 +452,7 @@ impl LocalHost {
                         id,
                         Record {
                             candidate: None,
+                            dir: dir.path,
                             state: LocalState::Rejected {
                                 reason: e.to_string(),
                             },
@@ -372,6 +460,11 @@ impl LocalHost {
                     );
                 }
             }
+        }
+        let before_entries = scan_index.entries.len();
+        scan_index.retain_plugins(&seen_ids);
+        if scan_index_dirty || scan_index.entries.len() != before_entries {
+            let _ = scan_index.save(&scan_index_path);
         }
         let active = lock(&self.active).clone();
         let report = gate(&candidates, &active, &lock(&self.ledger), host_version());
@@ -524,13 +617,43 @@ impl LocalHost {
             active.insert(activate_id.to_string());
             serde_json::to_vec_pretty(&*active).map_err(io)?
         };
-        zenpie_x::atomic_write(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
         self.refresh().await
     }
 
-    /// 按 `<data>/plugin-sources.toml` 检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
+    /// 纯本地只读检查本机插件更新：直接读取与 `zenpied` 共享的 `cache/discovery/<src>.json`，**零外网请求**（11 规范 §4.3）。
+    pub fn check_updates_from_cache_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
+        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let now = zenpie_x::now_unix_secs();
+        let mut indexes = BTreeMap::new();
+        for src in sources.sources.into_iter().filter(|s| s.enabled) {
+            if let Some(cached) =
+                discovery::read_cached_index(&src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
+            {
+                indexes.insert(src.id.clone(), cached.index);
+            }
+        }
+        let mut out = Vec::new();
+        let manifests: Vec<Manifest> = lock(&self.records)
+            .values()
+            .filter_map(|r| r.candidate.as_ref().map(|c| c.manifest.clone()))
+            .collect();
+        for m in manifests {
+            let state = InstallState::load(&self.data_dir, &m.id);
+            out.push(discovery::check_update(
+                &m,
+                state.as_ref(),
+                &indexes,
+                host_version(),
+                &self.host_policy,
+            ));
+        }
+        serde_json::to_value(out).map_err(io)
+    }
+
+    /// 按订阅源清单检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
     pub async fn check_updates_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
-        let sources = Sources::load(&self.data_dir.join("plugin-sources.toml")).map_err(io)?;
+        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
         let mut indexes = BTreeMap::new();
         for src in sources.sources.into_iter().filter(|s| s.enabled) {
             if let Ok(fetched) = discovery::fetch_index(&self.http, &src, cache_dir).await {
@@ -579,11 +702,12 @@ impl LocalHost {
             }
             (None, _) => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
         };
-        let sources = Sources::load(&self.data_dir.join("plugin-sources.toml")).map_err(io)?;
+        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
         let src = sources
             .get(&source_id)
             .cloned()
             .ok_or_else(|| HostError::NotFound(format!("订阅源 {source_id}")))?;
+        // 用户显式触发暂存预览：走 ETag 条件刷新（未变 304 复用，离线自动回落共享缓存）
         let fetched = discovery::fetch_index(&self.http, &src, cache_dir)
             .await
             .map_err(io)?;
@@ -605,9 +729,10 @@ impl LocalHost {
         }
         discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
             .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let archive = discovery::download(&self.http, &entry.download_url)
-            .await
-            .map_err(io)?;
+        let (archive, _) =
+            discovery::download_cached(&self.http, &entry.download_url, &entry.sha256, cache_dir)
+                .await
+                .map_err(io)?;
         let current_sha = state
             .as_ref()
             .map(|s| s.combined_sha256.clone())
@@ -621,6 +746,7 @@ impl LocalHost {
             &self.host_policy,
         )
         .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
         lock(&self.staged).insert(id.to_string(), staged);
         Ok(diff_json)
@@ -636,6 +762,7 @@ impl LocalHost {
         let staged = lock(&self.staged)
             .remove(id)
             .ok_or_else(|| HostError::InvalidPlan(format!("没有 {id} 的暂存预览，请先查看更新")))?;
+        discovery::remove_staged_meta(&self.dirs.state, id);
         let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
         let rollback_root = self.plugins_dir().join(".rollback").join(id);
         let was_installed = self.plugins_dir().join(id).join("plugin.toml").is_file();
@@ -668,7 +795,7 @@ impl LocalHost {
             ledger.confirm(&candidate);
             ledger.to_toml().map_err(io)?
         };
-        zenpie_x::atomic_write(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
             .map_err(io)?;
 
         self.refresh().await?;
@@ -713,7 +840,7 @@ impl LocalHost {
             }
             ledger.to_toml().map_err(io)?
         };
-        zenpie_x::atomic_write(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
             .map_err(io)?;
         self.refresh().await?;
         Ok(version)
@@ -741,16 +868,25 @@ impl LocalHost {
             }
             serde_json::to_vec_pretty(&*active).map_err(io)?
         };
-        zenpie_x::atomic_write(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
         self.refresh().await
     }
 
-    /// 用户核对过权限与摘要后确认（写入本机信任账本），然后刷新。
+    /// 用户核对过权限与摘要后确认（写入本机信任账本，确认前强制做真字节联合哈希复核），然后刷新。
     pub async fn confirm(&self, id: &str, expected_sha256: &str) -> Result<(), HostError> {
-        let candidate = lock(&self.records)
-            .get(id)
-            .and_then(|r| r.candidate.clone())
-            .ok_or_else(|| HostError::NotFound(id.to_string()))?;
+        let (dir, mut candidate) = {
+            let records = lock(&self.records);
+            let rec = records
+                .get(id)
+                .ok_or_else(|| HostError::NotFound(id.to_string()))?;
+            let c = rec
+                .candidate
+                .clone()
+                .ok_or_else(|| HostError::NotFound(id.to_string()))?;
+            (rec.dir.clone(), c)
+        };
+        let verified = digest_dir(&dir, &candidate.manifest).map_err(io)?;
+        candidate.sha256 = verified;
         if candidate.sha256 != expected_sha256 {
             return Err(HostError::ConfirmMismatch);
         }
@@ -759,7 +895,8 @@ impl LocalHost {
             ledger.confirm(&candidate);
             ledger.to_toml().map_err(io)?
         };
-        zenpie_x::atomic_write(&self.data_dir.join(LEDGER_FILE), text.as_bytes()).map_err(io)?;
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
+            .map_err(io)?;
         self.refresh().await
     }
 
@@ -849,18 +986,62 @@ impl LocalHost {
         self.plan(id, "plan-unsync", agent_id, input).await
     }
 
-    /// 用户确认后落盘，返回快照 id。
+    /// 用户确认后落盘，返回快照 id，并原子更新 `state/agent-sync-state.json`（11 规范 §3.2）。
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, HostError> {
-        Ok(self.executor.apply(preview, confirmed_digest)?)
+        let snap_id = self.executor.apply(preview, confirmed_digest)?;
+        let mut managed_files_sha256 = BTreeMap::new();
+        for ch in &preview.changes {
+            if let Some(after) = &ch.after {
+                let hash = format!("{:x}", Sha256::digest(after.as_bytes()));
+                managed_files_sha256.insert(ch.path.clone(), hash);
+            }
+        }
+        let rec = AgentSyncRecord {
+            last_snapshot_id: snap_id.clone(),
+            last_synced_at: zenpie_x::now_unix_secs(),
+            managed_files_sha256,
+            drift_detected: false,
+        };
+        let bytes = {
+            let mut state = lock(&self.sync_state);
+            state.agents.insert(preview.agent.clone(), rec);
+            serde_json::to_vec_pretty(&*state).map_err(io)?
+        };
+        let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
+        Ok(snap_id)
     }
 
-    /// 一键回滚。
+    /// 一键回滚，并同步更新 `state/agent-sync-state.json`。
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
-        Ok(self.executor.rollback(snapshot)?)
+        self.executor.rollback(snapshot)?;
+        let bytes = {
+            let mut state = lock(&self.sync_state);
+            state
+                .agents
+                .retain(|_, rec| rec.last_snapshot_id != snapshot);
+            serde_json::to_vec_pretty(&*state).map_err(io)?
+        };
+        let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
+        Ok(())
+    }
+
+    /// 查询指定 Agent 插件持久化保存的最近一次同步快照状态。
+    pub fn agent_sync_state(&self, plugin_id: &str) -> Option<AgentSyncRecord> {
+        lock(&self.sync_state).agents.get(plugin_id).cloned()
+    }
+
+    /// 查询全部 Agent 插件的持久化同步快照状态。
+    pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
+        lock(&self.sync_state).agents.clone()
     }
 
     /// 数据目录。
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    /// 完整标准目录。
+    pub fn dirs(&self) -> &Dirs {
+        &self.dirs
     }
 }
