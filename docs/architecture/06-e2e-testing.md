@@ -1,6 +1,6 @@
 # zenpie 端到端测试框架与可扩展验收规范
 
-> 状态：草案 v2（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的端到端（E2E）测试五层模型、M0–M4 里程碑验收场景目录（Scenario Catalog）、无外网确定性（Hermetic）工程约定、BDD 选型立场与零 C 依赖实测结论、新场景/夹具/Fake/新层扩展步骤清单、CI 集成排期及 PR 真实验证证据规范。
 
 ---
@@ -54,13 +54,14 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 
 ### 2.1 状态汇总
 
-| 里程碑 | `runnable` 数量 | `blocked` 数量 | 小计 | 当前覆盖焦点 |
+| 里程碑 | `runnable` 数量 | `blocked` / `deferred` 数量 | 小计 | 当前覆盖焦点 |
 | --- | --- | --- | --- | --- |
-| **M0 加载器与布局原型** | **17** | **1** | 18 | 已覆盖 Stage 0–7（`wasmi`）、纯 Rust 出站客户端、性能基准与 `gpui-kit` 主骨架；仅 `rust-dylib` 后端（E2E-LOADER-008）待解锁 |
+| **M0 加载器与布局原型** | **17** | **0** | 17 | 已完整覆盖 Stage 0–7（`wasmi`）、纯 Rust 出站客户端、性能基准与 `gpui-kit` 主骨架（Track B `E2E-LOADER-008` 按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移至 §2.7 Post-1.0 可选扩展目录） |
 | **M1 网关与首批网关插件** | **7** | **0** | 7 | 覆盖双平面、KeyPool、网关插件、索引更新与回滚，以及三平台发版打包自测 |
 | **M2 桌面端与首批 6 家 Agent** | **4** | **0** | 4 | 已覆盖 `zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与回滚、`daemonctl` 与能力中心三维矩阵双宿主同步、插件中心双宿主热更新与原生权限 Diff 确认、双进程纯 Rust OTA 原子替换与 3 次熔断对账 |
 | **M3 多实例与社区生态** | **4** | **0** | 4 | 已覆盖多实例对等单跳联邦与零黑盒直管（`E2E-FED-001`..`008`，含联邦 MCP 矩阵、安全域 Profile 与跨节点追踪）、社区多源与无索引单仓直装/独占切换/`pin`、`zenpie-plugin-test` 7 项合规套件与 `zenpie-preview` `1.x` 前向兼容降级 |
-| **M4 生态深化** | **0** | **2** | 2 | `01` 文档完成标准列当前为 `—`，按核心交付预留中间件/观察者链与跨设备同步验收 |
+| **M4 生态深化** | **0** | **2 (`blocked`)** | 2 | M4 规范已定稿（[12-middleware-and-observer.md](12-middleware-and-observer.md)、[13-cross-device-sync.md](13-cross-device-sync.md)），覆盖中间件/观察者管线与私有 Git 仓库跨设备同步，待代码落地解锁 |
+| **Post-1.0 Track B 可选扩展** | **0** | **1 (`deferred`)** | 1 | `E2E-LOADER-008`：`rust-dylib` / `abi_stable` 已由 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移出 `1.0` 范围，仅作远期重查跟踪 |
 | **合计** | **32** | **3** | 35 | — |
 
 ### 2.2 M0 加载器与布局原型
@@ -81,9 +82,8 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-BUS-005` | 多例槽位并存激活、实体 ID 冲突守门与卸载释放 | Layer A (`inproc`) | 多例插件同时通过 Stage 2 并存激活；跨插件抢注同一 `entity_id` 返回 `EntityError::Conflict`，同插件重放幂等，卸载释放后允许新插件接管 | 无 | `runnable` |
 | `E2E-LOADER-006` | 网关全树（含 `wasmi` + 纯 Rust `reqwest`）`CC=/bin/false` 全绿与代理连通 | Layer A (`inproc`) + CI | 接入 `wasmi` 与 `rustls-graviola` 后，`CC=/bin/false CXX=/bin/false` 构建网关全树通过，且经本地 HTTP/SOCKS5 Fake 代理及自签 CA 完成 TLS 握手 | 无（`tests/e2e/tests/inproc_net.rs`；构建侧由 CI `gateway-zero-c` 与 `tests/deps` 三平台 `cargo tree` 守门） | `runnable` |
 | `E2E-LOADER-007` | Stage 3/4 Core Wasm（`wasmi`）实例化、沙箱限额与异步桥接 | Layer A (`inproc`) | 加载真实 `plugin.wasm`，核验导出模块匹配 `plugin.toml`；死循环被 Fuel 预算安全中止，内存暴涨被 `ResourceLimiter` 拦截，`ResumableCall` 正确挂起/恢复异步宿主调用 | 无（`inproc_wasm.rs`、`inproc_lifecycle.rs`） | `runnable` |
-| `E2E-LOADER-008` | Stage 3/4 `rust-dylib` 独立 inode 副本加载与布局核验 | Layer A (`inproc`) | 动态库复制到 `<cache-dir>/dylib/<id>-<sha256>-<gen>.*` 后加载，原文件可安全覆盖/删除；`abi_stable` 拦截不兼容布局且捕获初始化 panic 不击穿宿主 | Stage 3–4 `rust-dylib` 加载器与 `zenpie-abi::sabi` | `blocked: Stage 3–4 rust-dylib 加载器与 sabi 契约尚未落地` |
 | `E2E-LOADER-009` | Stage 5 运行期越权能力拦截与 `lazy` 闲置自动回收 | Layer A (`inproc`) | 插件运行期访问未授权域名/私有 IP、未开启 `storage` 或符号链接逃逸 `agent_paths` 均被宿主拒绝；超过 `idle_reclaim_secs` 无调用自动释放 `StorePool` 实例并保留 `Arc<wasmi::Module>` | 无（`inproc_wasm.rs`） | `runnable` |
-| `E2E-LOADER-010` | Stage 6 Wasm / `rust-dylib` 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存；`rust-dylib` 析构业务实例但保留 OS 库句柄（不调用 `dlclose`/`FreeLibrary`），连续多代重载无悬空崩溃 | Wasm 部分无（`inproc_lifecycle.rs`）；`rust-dylib` 部分随 E2E-LOADER-008 | `runnable` |
+| `E2E-LOADER-010` | Stage 6 Wasm 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存，连续多代重载无悬空崩溃（`rust-dylib` 保留句柄部分按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 随 §2.7 `E2E-LOADER-008` 跟踪） | 无（`inproc_lifecycle.rs`） | `runnable` |
 | `E2E-LOADER-011` | Stage 7 单插件初始化崩溃探针隔离与 3 次/60s 全局 Safe Mode | Layer B (`daemon`) | 初始化崩溃残留 `loading-probe.json` 时下次启动自动将该 `(id, sha256)` 标为 `Quarantined` 跳过；60s 内连续 3 次异常退出后自动进入全局 Safe Mode 并支持 `safe-mode clear` 恢复 | 无（`inproc_lifecycle.rs` + `crates/zenpied/tests/cli.rs`；常驻进程启动恢复随 M1 `zenpied serve`） | `runnable` |
 | `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/m0_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
 | `E2E-DESKTOP-001` | `gpui-component` 主骨架与 4 套标准模板三平台实跑与截图 | Layer C (`desktop`) | 桌面端渲染三段式固定主骨架（仅独占进能力中心、多例聚合工作区）及 `MasterDetail`/`GridCards`/`FormSettings`/`Dashboard` 4 套模板，三平台无头/窗口冒烟产出截图 | 无（无头：`crates/desktop/tests/layout.rs`；窗口：CI `desktop-smoke` 三平台截图） | `runnable` |
@@ -115,17 +115,25 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | --- | --- | --- | --- | --- | --- |
 | `E2E-GATEWAY-006` | 本机与远端无头 `zenpied` 多实例对等联邦与透明直管（细化锚点 `E2E-FED-001`–`008` 见 [08-multi-instance-federation.md §9](08-multi-instance-federation.md)） | Layer B/C (`daemon` + `desktop`) | 桌面端顶栏支持全局联邦视图与任意节点透明下钻（零黑盒查看/编辑远端 Provider、`KeyPool` 与插件）；多机平等节点支持无序双向互联（`A ↔ B`）与单跳非传递汇聚，验证 `instance_id` 纵深防环、安全域防外泄与双凭据隔离；远端无头节点继续默认 `--allow-dylib-plugins=false` 且零本机 Agent 路径探测 | 无 | `runnable`（`tests/e2e/tests/daemon_federation.rs`） |
 | `E2E-DISCOVERY-003` | 社区仓库快速接入、多源订阅、`pin` 锁定与替代独占切换 | Layer B (`daemon`) | 添加第三方社区 `registry.json` 订阅源及无索引单插件仓 URL，验证官方源与社区源零特权差异；支持一键安装社区新供应商/Agent/替代独占插件、原子切换及 `pin` 版本锁定 | 无 | `runnable`（`tests/e2e/tests/daemon_community.rs`） |
-| `E2E-PLUGIN-001` | `zenpie-plugin-test` 7 项合规套件与宿主对齐回归 | Layer D (`plugin-conformance`) | 跑通清单一致性、`CapabilityDenied`、独占互斥、Trap/Panic 围栏、`BodyHandle` 零泄漏、`dump_decl` 阈值快照、`1.x` 前向兼容及 `FakeHost == zenpie-host` Core Wasm 交叉对齐（`rust-dylib` 后端随 `E2E-LOADER-008` 跟踪） | Core Wasm 部分无；`rust-dylib` 后端随 `E2E-LOADER-008` | `runnable`（`tests/e2e/tests/conformance_plugin.rs`） |
+| `E2E-PLUGIN-001` | `zenpie-plugin-test` 7 项合规套件与双宿主对齐回归（`1.0` 基线） | Layer D (`plugin-conformance`) | 跑通清单一致性、`CapabilityDenied`、独占互斥、Trap/Panic 围栏、`BodyHandle` 零泄漏、`dump_decl` 阈值快照、`1.x` 前向兼容及 `FakeHost == zenpie-host` Core Wasm 双宿主交叉对齐（Track B 已由 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移出 `1.0` 范围） | 无 | `runnable`（`tests/e2e/tests/conformance_plugin.rs`） |
 | `E2E-PLUGIN-002` | `zenpie-preview` 离线预览与 `1.x` 契约前向兼容降级 | Layer C/D (`desktop` + `plugin-conformance`) | `tools/zenpie-preview` 离线校验渲染声明式页面；携带新版未知 UI 节点的 `decl_version = "1.x"` 插件在旧宿主安全降级为 `Node::Unknown`，不崩溃、不阻断已知节点交互 | 无 | `runnable`（`tests/e2e/tests/conformance_plugin.rs`） |
 
 ### 2.6 M4 生态深化
 
-> [01-architecture.md §10](01-architecture.md) 中 M4 的“完成标准”列当前为 `—`（尚待细化 Spec）；此处根据其核心交付预留两条端到端场景锚点，待 M4 立项 Spec 定稿后补齐细则。
+> M4 规范已定稿，细化设计见 [12-middleware-and-observer.md](12-middleware-and-observer.md) 与 [13-cross-device-sync.md](13-cross-device-sync.md)（[ADR-0007](../adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md)）；待代码实现落地时同步解锁下列场景。
 
 | 场景 ID | 对应 M4 核心交付 | 所属层 | 场景验收断言摘要 | 依赖的未落地能力 | 当前状态 |
 | --- | --- | --- | --- | --- | --- |
-| `E2E-ECO-001` | 多例 `middleware.*` 与 `observer.*` 管线深化 | Layer B (`daemon`) | 同时挂载多个 `middleware.*`（请求/响应脱敏改写）与 `observer.*`（只读用量账本与指标导出），验证顺序确定性、只读观察者零副作用及单插件故障旁路隔离 | `zenpied` 中间件/观察者链编排与对应生态插件 | `blocked: M4 规划项，中间件与观察者执行管线尚未落地` |
-| `E2E-ECO-002` | 跨设备配置与四维 Profile 安全同步 | Layer B/C (`daemon` + `desktop`) | 双模拟设备实例间同步加密配置与四维 Profile：验证 `enc:v1:` 端到端密钥校验、平台专属路径自动解耦映射与并发修改哈希漂移冲突保护 | M4 跨设备同步 Spec 与加密同步实现 | `blocked: M4 规划项，跨设备同步方案尚未定案` |
+| `E2E-ECO-001` | 多例 `middleware.*` 洋葱管线与异步只读 `observer.*` 扇出总线（细化锚点 `E2E-MW-001`–`003`、`E2E-OBS-001`–`002` 见 [12-middleware-and-observer.md §8](12-middleware-and-observer.md)） | Layer B (`daemon`) | 同时挂载多个 `middleware.*` 与 `observer.*`：验证显式顺序确定性、洋葱短路对称、流式 `BodyHandle` 零拷贝与改写防泄漏、`fail_open`/`fail_closed` 策略隔离、防越权改头，以及观察者异步零热路径阻塞、强制宿主脱敏、熔断与优雅停机 `flush()` | `zenpied` 中间件/观察者执行管线、`/api/v1/pipeline` 与测试 Wasm 夹具 | `blocked: M4 规范已定稿，待中间件与观察者执行管线代码落地` |
+| `E2E-ECO-002` | 基于私有 Git 仓库的跨设备配置与四维 Profile 安全同步（细化锚点 `E2E-SYNC-001`–`005` 见 [13-cross-device-sync.md §9](13-cross-device-sync.md)） | Layer B/C (`daemon` + `desktop`) | 基于 `TempDir` 本地 `git init --bare` 裸仓驱动双模拟设备：验证硬排除安全边界、可选 `enc:sync:v1:` E2EE 密钥校验与未变零 Diff、跨 OS 路径解耦（`$HOME` / `repo_match`）、三方哈希漂移冲突暂停裁决，以及 Git 钩子加固与原生 Agent `Plan-Only` 边界 | 私有 Git 同步协调器、规范快照导入/导出接口与 `zenpied sync` CLI/API | `blocked: M4 规范已定稿，待私有 Git 同步协调器代码落地` |
+
+### 2.7 Post-1.0 可选扩展：Track B（`rust-dylib`）
+
+> 按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)，Track B（`rust-dylib` / `abi_stable`）已正式移出 `1.0` ABI 范围，不阻塞 M3 `1.0` 定版与 M4 推进；此处继续透明登记该远期验收场景，待真实插件触发重查条件后再解锁。
+
+| 场景 ID | 对应远期扩展项 | 所属层 | 场景验收断言摘要 | 依赖的未落地能力 | 当前状态 |
+| --- | --- | --- | --- | --- | --- |
+| `E2E-LOADER-008` | Stage 3/4 `rust-dylib` 独立 inode 副本加载、布局核验与不 `dlclose` 重载 | Layer A (`inproc`) | 动态库复制到 `<cache-dir>/dylib/<id>-<sha256>-<gen>.*` 后加载，原文件可安全覆盖/删除；`abi_stable` 拦截不兼容布局且捕获初始化 panic 不击穿宿主；热重载析构实例但保留 OS 句柄 | Post-1.0 独立 `zenpie-abi-sabi` 扩展包与 Stage 3–4 动态库加载器 | `deferred: Track B 已由 ADR-0006 移出 1.0 范围，待真实性能/原生调用需求触发后重评` |
 
 ---
 

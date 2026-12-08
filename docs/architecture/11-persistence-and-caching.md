@@ -1,7 +1,7 @@
 # zenpie 本地优先持久化与多层缓存架构规范
 
 > 状态：草案 v1（2026-12-08）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义 ZenPie 全栈（`zenpied`、`zenpie-agent`、`zenpie-desktop`）的**本地优先（Local-First）持久化分层、`~/.zenpie/` 统一目录布局与单写者边界、多层缓存与 Stale-While-Revalidate（SWR）异步刷新机制、启动与插件中心零网络阻塞规范、崩溃自愈与 E2E 验收锚点**。
 
 ---
@@ -44,7 +44,8 @@
 │   ├── plugin-sources.toml              # 插件索引订阅源清单（官方 + 社区集合仓）
 │   ├── mcp-registries.toml              # MCP 黄页源开关与私有索引地址（09 规范）
 │   ├── skills-registries.toml           # Skills 索引源配置（skills.sh + 团队私有，10 规范）
-│   └── peers.toml                       # 多实例对等联邦节点列表与安全域标签（08 规范）
+│   ├── peers.toml                       # 多实例对等联邦节点列表与安全域标签（08 规范）
+│   └── sync.toml                        # 跨设备私有 Git 同步配置（默认禁用，13 规范）
 ├── data/                                # [真源] 核心业务配置、加密凭据、信任账本与已装资产
 │   ├── gateway.json                     # zenpied 网关配置（Key 哈希、active_plugins、plugin_settings、enc:v1: KeyPool、granted_hosts、net）
 │   ├── trust-ledger.toml                # zenpied 网关插件信任账本（联合 SHA-256 + 授权快照）
@@ -57,11 +58,13 @@
 │   ├── skills/<skill-id>/               # skills-hub 本机受管技能真源（SKILL.md / references / scripts / assets）
 │   ├── skills-lock.json                 # 技能来源 commit SHA、目录 SHA-256 与各 Agent 映射锁
 │   ├── agent-snapshots/<snap-id>/       # Agent 原生配置落盘前备份快照与还原清单
+│   ├── sync-repo/                       # 跨设备同步私有 Git 本地工作副本（由 run/sync.lock 独占，13 规范）
 │   └── update/                          # OTA 已验证待替换双二进制暂存与启动对账状态（04 规范）
 ├── state/                               # [可恢复运行态] 重启连续性状态（删后可重建，不影响核心资产）
 │   ├── loading-probe.json               # Stage 7 单插件初始化崩溃探针与 3次/60s Safe Mode 记录
 │   ├── discovery-seen.json              # 各订阅源 last_seen_ids 已读基线（独立于 cache/，清缓存不重弹“新上架”）
 │   ├── agent-sync-state.json            # 各 Agent 最近同步快照 ID、同步时间与落盘漂移基线
+│   ├── sync-state.json                  # 跨设备同步基线 commit、三方哈希与待解冲突账本（13 规范）
 │   ├── keypool-health.json              # KeyPool 冷却截止时间（Unix ms）与 401/403 失效标记
 │   └── staged/<id>/                     # 待用户确认的安装/更新暂存元数据（附 24h TTL，支持跨重启继续确认）
 ├── cache/                               # [可丢弃加速缓存] 随时可清空重建，永不存用户真源或密文
@@ -79,7 +82,9 @@
 │   └── desktop-YYYY-MM-DD.jsonl         # 桌面端与 zenpie-agent 诊断日志
 └── run/                                 # [临时运行期] 退出即清理，权限 0700
     ├── zenpied.sock / lock              # 本机 IPC 套接字与单实例锁
-    └── zenpied.pid                      # 守护进程 PID 与动态端口信息
+    ├── zenpied.pid                      # 守护进程 PID 与动态端口信息
+    ├── sync.lock                        # 跨设备同步协调器独占文件锁（13 规范）
+    └── empty-hooks/                     # 只读空目录，用于 git -c core.hooksPath 防钩子 RCE
 ```
 
 ### 2.2 单写者归属矩阵（消除跨进程锁争抢）
@@ -97,6 +102,7 @@
 | `state/loading-probe.json`、`state/keypool-health.json` | `zenpied` | `zenpied` | 否 / 常规 | 恢复初始探针与健康态 |
 | `cache/discovery/<source-id>.json` | **`zenpied` 统一主写**（无头网关未启动时由 `zenpie-agent` 兜底原子写） | `zenpied`、`zenpie-agent`、`desktop` | 否 / 常规 | 下次联网自动重建，本地已装插件管理完全不受影响 |
 | `cache/scan-index.json`、`cache/packages/*`、`cache/*-registries/*` | 各自对应宿主原子写 | 各自宿主 | 否 / 常规 | 随时可一键清空，仅短暂丧失加速效果 |
+| `config/sync.toml`、`data/sync-repo/`、`state/sync-state.json` | 持有 `run/sync.lock` 的同步协调器（桌面端或无头 `zenpied sync`） | `desktop`、`zenpied` | `secrets.enc.json` 为 `enc:sync:v1:` 密文 / `0600` | 重置同步工作副本，不影响本机已落地配置 |
 | `logs/*.jsonl` | 各自进程追加写（`zenpied-*` / `desktop-*`） | `zenpied`、`desktop` | 强制脱敏 / `0600` | 仅清理历史诊断记录 |
 
 ---

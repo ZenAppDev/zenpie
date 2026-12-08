@@ -21,6 +21,8 @@
 | [architecture/09-mcp-hub.md](architecture/09-mcp-hub.md) | 架构 | MCP Hub 规范（HTTP/stdio 自由接入、Official MCP Registry 与社区黄页搜索一键添加、三维分配矩阵与全 GUI 掌控） |
 | [architecture/10-skills-hub.md](architecture/10-skills-hub.md) | 架构 | Skills Hub 规范（开放 `SKILL.md`、纯 Rust 对接 `skills.sh`/GitHub/本地目录、安全审计、L1/L2/L3 渐进加载与安全落盘） |
 | [architecture/11-persistence-and-caching.md](architecture/11-persistence-and-caching.md) | 架构 | 本地优先持久化与多层缓存规范（`~/.zenpie/` 统一布局、单写者边界、UI/运行态/日志持久化、SWR 缓存与插件中心零阻塞首帧） |
+| [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md) | 架构 | M4 中间件与观察者执行管线规范（多例 `middleware.*` 洋葱拦截链、`BodyHandle` 零拷贝/流式改写、`fail_open`/`fail_closed` 与异步只读 `observer.*` 扇出总线） |
+| [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md) | 架构 | M4 跨设备配置安全同步规范（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 传输、单写者快照、可选 `enc:sync:v1:` E2EE、跨 OS 路径解耦与三方冲突裁决） |
 | [specs/core-wasm-abi.md](specs/core-wasm-abi.md) | 规范 | Core Wasm ABI 字段命名 JSON 协议与 `wasmi` 宿主桥接细节 |
 | [guides/dev-environment.md](guides/dev-environment.md) | 指南 | 三平台本地开发环境搭建与常用校验命令 |
 | [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md) | 知识 | M0 桌面端原型实跑记录与界面截图 |
@@ -29,12 +31,14 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（4 条）
+## ADR（6 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
 - [ADR-0004](adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) Gateway stays zero C while desktop C sources are audited per platform · 重查：gpui-kit upgrade changes the desktop C sources or cargo metadata gains per-target feature resolution
 - [ADR-0005](adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md) Keep node admin keys in the OS keyring with a 0600 file fallback · 重查：keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or gpui drops zbus
+- [ADR-0006](adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
+- [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 
 ## 按代码位置
 
@@ -46,10 +50,16 @@
 - `crates/**`：ADR-0004
 - `crates/desktop/Cargo.toml`：ADR-0005
 - `crates/desktop/src/federation.rs`：ADR-0005
-- `crates/zenpie-abi/**`：ADR-0002、ADR-0003
-- `crates/zenpie-host/**`：ADR-0002、ADR-0003
-- `crates/zenpie-plugin/**`：ADR-0002、ADR-0003
-- `docs/architecture/03-plugin-abi.md`：ADR-0002
+- `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006
+- `crates/zenpie-core/**`：ADR-0007
+- `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
+- `crates/zenpie-plugin-test/**`：ADR-0006
+- `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
+- `crates/zenpie-x/**`：ADR-0007
+- `docs/architecture/`
+  - `03-plugin-abi.md`：ADR-0002、ADR-0006
+  - `11-persistence-and-caching.md`：ADR-0007
+  - `13-cross-device-sync.md`：ADR-0007
 - `docs/specs/core-wasm-abi.md`：ADR-0003
 - `tests/deps/**`：ADR-0004
 - `wit/**`：ADR-0003
@@ -69,6 +79,8 @@
 - [architecture/09-mcp-hub.md](architecture/09-mcp-hub.md)
 - [architecture/10-skills-hub.md](architecture/10-skills-hub.md)
 - [architecture/11-persistence-and-caching.md](architecture/11-persistence-and-caching.md)
+- [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md)
+- [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md)
 - [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md)
 - [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
