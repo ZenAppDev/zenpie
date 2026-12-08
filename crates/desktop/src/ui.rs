@@ -174,6 +174,7 @@ impl ShellView {
             self.agents = md.detail.agents.clone();
         }
         self.page = page;
+        self.persist_prefs();
     }
 
     fn palette(&self) -> &'static Palette {
@@ -333,6 +334,7 @@ impl ShellView {
                                     ThemeMode::Dark => ThemeMode::Light,
                                 };
                                 apply_theme(this.mode, Some(window), cx);
+                                this.persist_prefs();
                                 cx.notify();
                             })),
                     ),

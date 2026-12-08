@@ -13,7 +13,8 @@ use std::sync::Arc;
 use thiserror::Error;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    ApplyUpdateResult, PluginState, PluginUpdateDiff, PluginUpdateStatus, RegistryEntryInfo,
+    ApplyUpdateResult, PluginState, PluginSyncRequest, PluginUpdateDiff, PluginUpdateStatus,
+    RegistryEntryInfo, SourceSyncInfo,
 };
 use zenpie_client::AdminClient;
 
@@ -130,6 +131,32 @@ pub struct CatalogPluginRow {
     pub incompatible: Option<String>,
 }
 
+/// 本机已安装插件与独占槽位快照（纯本地确定性状态，严禁依赖外网，11-persistence-and-caching.md §4.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LocalPluginsSnapshot {
+    /// 双宿主已安装插件合并列表。
+    pub installed: Vec<InstalledPluginRow>,
+    /// 3 个独占能力槽位状态。
+    pub exclusive_slots: Vec<ExclusiveSlotRow>,
+    /// 可升级插件数（基于本地共享缓存比对；为 0 时完全安静）。
+    pub update_count: usize,
+}
+
+/// 远端仓库目录快照（基于本地共享索引缓存渲染，附同步时间与过期标记，11-persistence-and-caching.md §4.3）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RemoteCatalogSnapshot {
+    /// 订阅源索引目录。
+    pub catalog: Vec<CatalogPluginRow>,
+    /// 新上架未读插件数（来自 `state/discovery-seen.json`）。
+    pub new_count: usize,
+    /// 最近一次成功同步时间（Unix 秒）。
+    pub last_synced_at: Option<u64>,
+    /// 缓存是否为空或已过 Fresh TTL。
+    pub stale: bool,
+    /// 各订阅源状态摘要。
+    pub sources: Vec<SourceSyncInfo>,
+}
+
 /// 插件中心全量快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginCenterSnapshot {
@@ -137,7 +164,7 @@ pub struct PluginCenterSnapshot {
     pub installed: Vec<InstalledPluginRow>,
     /// 订阅源索引目录。
     pub catalog: Vec<CatalogPluginRow>,
-    /// 4 个独占能力槽位状态。
+    /// 3 个独占能力槽位状态。
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
     /// 可升级插件数（侧栏「插件中心」素净计数；为 0 时完全安静）。
     pub update_count: usize,
@@ -303,27 +330,19 @@ impl PluginCenter {
             .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
     }
 
-    /// 刷新双宿主已装插件、索引自发现目录与更新状态。
-    pub async fn snapshot(
-        &self,
-        mark_seen: bool,
-    ) -> Result<PluginCenterSnapshot, PluginCenterError> {
+    /// 纯本地秒读双宿主已安装插件、独占槽位与基于本地共享缓存的更新比对（**严禁发起任何外网请求**，11 规范 §4.1 / §4.3）。
+    pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
         let gw_plugins = self
             .admin
             .plugins()
             .await
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-        let discover = self
-            .admin
-            .discover(None, mark_seen)
-            .await
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
 
-        // 汇总双宿主的更新检查结果
+        // 双宿主更新比对一律读取本地共享缓存（零外网请求）
         let mut updates: BTreeMap<String, PluginUpdateStatus> = BTreeMap::new();
         for st in self
             .admin
-            .check_updates()
+            .plugin_updates()
             .await
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))?
         {
@@ -331,8 +350,7 @@ impl PluginCenter {
         }
         if let Some(agent) = &self.agent {
             let raw = agent
-                .check_updates_json(&self.cache_dir)
-                .await
+                .check_updates_from_cache_json(&self.cache_dir)
                 .map_err(|e| PluginCenterError::Local(e.to_string()))?;
             let local_updates: Vec<PluginUpdateStatus> = serde_json::from_value(raw)
                 .map_err(|e| PluginCenterError::Decode(e.to_string()))?;
@@ -404,24 +422,6 @@ impl PluginCenter {
         }
         installed.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let catalog: Vec<CatalogPluginRow> = discover
-            .plugins
-            .into_iter()
-            .map(|d| {
-                let slot_names: Vec<String> =
-                    d.entry.slots.iter().map(|s| s.slot.clone()).collect();
-                let host = PluginHost::for_slots(&slot_names);
-                CatalogPluginRow {
-                    source_id: d.source_id,
-                    entry: d.entry,
-                    host,
-                    installed: d.installed,
-                    new_in_registry: d.new_in_registry,
-                    incompatible: d.incompatible,
-                }
-            })
-            .collect();
-
         let exclusive_slots: Vec<ExclusiveSlotRow> = EXCLUSIVE_SLOTS
             .iter()
             .map(|slot| {
@@ -452,14 +452,83 @@ impl PluginCenter {
             .iter()
             .filter(|p| matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. })))
             .count();
-        let new_count = catalog.iter().filter(|c| c.new_in_registry).count();
 
-        Ok(PluginCenterSnapshot {
+        Ok(LocalPluginsSnapshot {
             installed,
-            catalog,
             exclusive_slots,
             update_count,
+        })
+    }
+
+    /// 纯本地秒读远端仓库目录缓存（**严禁发起任何外网请求**，11 规范 §4.1 / §4.3）。
+    pub async fn cached_catalog(
+        &self,
+        mark_seen: bool,
+    ) -> Result<RemoteCatalogSnapshot, PluginCenterError> {
+        let resp = self
+            .admin
+            .plugin_catalog(None, mark_seen)
+            .await
+            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+        let catalog: Vec<CatalogPluginRow> = resp
+            .plugins
+            .into_iter()
+            .map(|d| {
+                let slot_names: Vec<String> =
+                    d.entry.slots.iter().map(|s| s.slot.clone()).collect();
+                let host = PluginHost::for_slots(&slot_names);
+                CatalogPluginRow {
+                    source_id: d.source_id,
+                    entry: d.entry,
+                    host,
+                    installed: d.installed,
+                    new_in_registry: d.new_in_registry,
+                    incompatible: d.incompatible,
+                }
+            })
+            .collect();
+        let new_count = catalog.iter().filter(|c| c.new_in_registry).count();
+        Ok(RemoteCatalogSnapshot {
+            catalog,
             new_count,
+            last_synced_at: resp.last_synced_at,
+            stale: resp.stale,
+            sources: resp.sources,
+        })
+    }
+
+    /// 显式异步同步远端仓库索引（Fresh TTL + Single-Flight + ETag；由 `zenpied` 统一主写共享缓存，双宿主共用）。
+    pub async fn sync_catalog(
+        &self,
+        source: Option<&str>,
+        force: bool,
+        mark_seen: bool,
+    ) -> Result<RemoteCatalogSnapshot, PluginCenterError> {
+        let req = PluginSyncRequest {
+            source: source.map(str::to_string),
+            force,
+            mark_seen: false,
+        };
+        self.admin
+            .sync_plugins(&req)
+            .await
+            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+        self.cached_catalog(mark_seen).await
+    }
+
+    /// 刷新双宿主已装插件、索引自发现目录与更新状态（兼容既有调用方；仅发起 1 次共享索引条件刷新，再由双宿主纯本地比对）。
+    pub async fn snapshot(
+        &self,
+        mark_seen: bool,
+    ) -> Result<PluginCenterSnapshot, PluginCenterError> {
+        let remote = self.sync_catalog(None, true, mark_seen).await?;
+        let local = self.local_snapshot().await?;
+        Ok(PluginCenterSnapshot {
+            installed: local.installed,
+            catalog: remote.catalog,
+            exclusive_slots: local.exclusive_slots,
+            update_count: local.update_count,
+            new_count: remote.new_count,
         })
     }
 

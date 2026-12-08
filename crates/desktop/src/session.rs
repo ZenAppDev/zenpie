@@ -6,6 +6,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
     AddPoolKeyRequest, LogEntry, PeerInfo, PluginState, PoolStatus, Status as GatewayStatus,
+    StorageStats,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
@@ -15,7 +16,10 @@ use zenpie_x::ota::{ReleaseOffer, UpdateState};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
 use crate::matrix::{Matrix, MatrixRow};
-use crate::plugins::{ApprovalDialogModel, PluginCenter, PluginCenterSnapshot, PluginHost};
+use crate::plugins::{
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginCenter, PluginHost, RemoteCatalogSnapshot,
+};
+use crate::prefs::DesktopPrefs;
 use crate::shell::CapabilityPlugin;
 use crate::updater::{DesktopUpdater, UpdatePreferences};
 
@@ -51,9 +55,20 @@ pub(crate) struct OtaSnapshot {
 pub(crate) enum Command {
     SaveMatrix(MatrixRow),
     RefreshAll,
-    RefreshPlugins {
+    /// 后台异步同步远端索引（`force = false` 走 30 分钟 Fresh TTL SWR；`force = true` 为用户手动刷新）。
+    SyncPlugins {
+        force: bool,
         mark_seen: bool,
     },
+    /// 纯本地刷新已装插件与缓存目录（零外网请求）。
+    #[allow(dead_code)]
+    RefreshPluginsLocal {
+        mark_seen: bool,
+    },
+    /// 保存桌面端 UI 持久化配置（`config/desktop.json`）。
+    SaveDesktopPrefs(DesktopPrefs),
+    /// 清理可重建缓存（仅清空 `cache/`，保留 `config/`、`data/`、`state/`）。
+    ClearCache,
     PreviewUpdate {
         id: String,
         host: PluginHost,
@@ -130,7 +145,11 @@ pub(crate) enum Update {
     Ota(OtaSnapshot),
     QuitApp,
     Saved(MatrixRow),
-    Plugins(PluginCenterSnapshot),
+    LocalPlugins(LocalPluginsSnapshot),
+    RemoteCatalog(RemoteCatalogSnapshot),
+    CatalogSyncing(bool),
+    Storage(StorageStats),
+    DesktopPrefs(DesktopPrefs),
     Approval(ApprovalDialogModel),
     Agents(Vec<LiveAgentRow>),
     AgentPreview { plugin_id: String, preview: Preview },
@@ -191,15 +210,19 @@ async fn snapshot(
 }
 
 fn live_agent_rows(host: &LocalHost) -> Vec<LiveAgentRow> {
+    let states = host.agent_sync_states();
     host.plugins()
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
-        .map(|p| LiveAgentRow {
-            plugin_id: p.id,
-            name: p.name,
-            version: p.version,
-            active: p.state == LocalState::Active,
-            last_snapshot: None,
+        .map(|p| {
+            let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
+            LiveAgentRow {
+                plugin_id: p.id,
+                name: p.name,
+                version: p.version,
+                active: p.state == LocalState::Active,
+                last_snapshot,
+            }
         })
         .collect()
 }
@@ -311,6 +334,50 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let _ = tx.send(Update::KeyPools(pools));
     let _ = tx.send(Update::Peers(peers));
     let _ = tx.send(Update::Logs(logs));
+    if let Ok(stats) = admin.storage_stats().await {
+        let _ = tx.send(Update::Storage(stats));
+    }
+}
+
+/// 纯本地推送插件中心双状态槽（严禁发起任何外网请求，11 规范 §4.1 / §4.3）。
+async fn push_plugins_local(
+    plugins: &PluginCenter,
+    mark_seen: bool,
+    tx: &UnboundedSender<Update>,
+) {
+    if let Ok(local) = plugins.local_snapshot().await {
+        let _ = tx.send(Update::LocalPlugins(local));
+    }
+    if let Ok(remote) = plugins.cached_catalog(mark_seen).await {
+        let _ = tx.send(Update::RemoteCatalog(remote));
+    }
+}
+
+/// 后台异步执行 SWR/强制索引同步，不阻塞主事件循环与本地视图。
+fn spawn_catalog_sync(
+    plugins: PluginCenter,
+    tx: UnboundedSender<Update>,
+    force: bool,
+    mark_seen: bool,
+) {
+    let _ = tx.send(Update::CatalogSyncing(true));
+    tokio::spawn(async move {
+        let res = plugins.sync_catalog(None, force, mark_seen).await;
+        match res {
+            Ok(remote) => {
+                let _ = tx.send(Update::RemoteCatalog(remote));
+                if let Ok(local) = plugins.local_snapshot().await {
+                    let _ = tx.send(Update::LocalPlugins(local));
+                }
+            }
+            Err(e) => {
+                if force {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+        let _ = tx.send(Update::CatalogSyncing(false));
+    });
 }
 
 async fn push_traces(
@@ -335,15 +402,27 @@ async fn run(
     let ctl = DaemonCtl::start(&DaemonOptions::new(daemon_path))
         .await
         .map_err(|e| e.to_string())?;
-    let data_dir = ctl.dirs().data.clone();
-    let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
-    let cache_dir = ctl.dirs().cache.clone();
+    let dirs = ctl.dirs().clone();
+    let config_dir = dirs.config.clone();
+    let data_dir = dirs.data.clone();
+    let cache_dir = dirs.cache.clone();
     let inference_url = ctl.inference_url().to_string();
     let admin = ctl.admin().clone();
     let mut ctl = Some(ctl);
 
-    let host =
-        Arc::new(LocalHost::open_for_current_user(data_dir.clone()).map_err(|e| e.to_string())?);
+    // Phase 0：本地优先瞬时首帧（外网请求数 = 0，11 规范 §4.1 / §4.3）
+    let (loaded_prefs, quarantined) = DesktopPrefs::load(&config_dir);
+    let _ = tx.send(Update::DesktopPrefs(loaded_prefs));
+    if let Some(backup) = quarantined {
+        let _ = tx.send(Update::Notice(format!(
+            "desktop.json 已损坏并备份至 {}，已恢复默认布局",
+            backup.file_name().and_then(|n| n.to_str()).unwrap_or("backup")
+        )));
+    }
+
+    let host = Arc::new(
+        LocalHost::open_for_current_user_dirs(dirs.clone()).map_err(|e| e.to_string())?,
+    );
     host.refresh().await.map_err(|e| e.to_string())?;
     let matrix = Matrix::new(admin.clone(), Some(host.clone()));
     let plugins = PluginCenter::new(
@@ -353,19 +432,49 @@ async fn run(
         cache_dir,
     );
 
-    let mut updater = DesktopUpdater::for_current_process(data_dir.clone()).ok();
-    if let Some(u) = &mut updater {
+    // 首帧立即推送本地总览、已装插件、缓存目录、Agent 状态与日志（绝不等待外网）
+    let _ = tx.send(Update::Agents(live_agent_rows(&host)));
+    if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+        let _ = tx.send(s);
+    }
+    push_plugins_local(&plugins, false, tx).await;
+    push_runtime_views(&admin, &host, tx).await;
+
+    let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
+
+    let mut updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
+    if let Some(u) = &updater {
         let _ = tx.send(Update::Ota(ota_snapshot(u)));
-        if !DesktopUpdater::auto_disabled() && u.prefs().auto_check {
-            let _ = u.check().await;
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            if u.prefs().auto_download
-                && let UpdateState::Available(offer) = u.state().clone()
-            {
-                let _ = u.download_and_arm(offer).await;
-                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+    }
+
+    // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步与 6h 缓存 OTA 检查，绝不阻塞首帧，§4.3 第 4 条）
+    {
+        let bg_plugins = plugins.clone();
+        let bg_tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            spawn_catalog_sync(bg_plugins, bg_tx, false, false);
+        });
+    }
+    if let Some(u) = &updater
+        && !DesktopUpdater::auto_disabled()
+        && u.prefs().auto_check
+    {
+        let bg_dirs = dirs.clone();
+        let bg_tx = tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if let Ok(mut bg_updater) = DesktopUpdater::for_current_process_dirs(bg_dirs) {
+                let _ = bg_updater.check_cached(false).await;
+                let _ = bg_tx.send(Update::Ota(ota_snapshot(&bg_updater)));
+                if bg_updater.prefs().auto_download
+                    && let UpdateState::Available(offer) = bg_updater.state().clone()
+                {
+                    let _ = bg_updater.download_and_arm(offer).await;
+                    let _ = bg_tx.send(Update::Ota(ota_snapshot(&bg_updater)));
+                }
             }
-        }
+        });
     }
 
     let mut stream = None;
@@ -402,12 +511,26 @@ async fn run(
                         if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                             let _ = tx.send(s);
                         }
-                        if let Ok(psnap) = plugins.snapshot(false).await {
-                            let _ = tx.send(Update::Plugins(psnap));
+                        push_plugins_local(&plugins, false, tx).await;
+                    }
+                    Command::SyncPlugins { force, mark_seen } => {
+                        spawn_catalog_sync(plugins.clone(), tx.clone(), force, mark_seen);
+                    }
+                    Command::RefreshPluginsLocal { mark_seen } => {
+                        push_plugins_local(&plugins, mark_seen, tx).await;
+                    }
+                    Command::SaveDesktopPrefs(prefs) => {
+                        if let Err(e) = prefs.save(&config_dir) {
+                            let _ = tx.send(Update::Error(format!("保存桌面偏好失败：{e}")));
                         }
                     }
-                    Command::RefreshPlugins { mark_seen } => match plugins.snapshot(mark_seen).await {
-                        Ok(snap) => { let _ = tx.send(Update::Plugins(snap)); }
+                    Command::ClearCache => match admin.clear_cache().await {
+                        Ok(res) => {
+                            let kib = (res.freed_bytes + 1023) / 1024;
+                            let _ = tx.send(Update::Notice(format!("已清理缓存，释放 {kib} KiB")));
+                            push_runtime_views(&admin, &host, tx).await;
+                            push_plugins_local(&plugins, false, tx).await;
+                        }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
                     Command::PreviewUpdate { id, host: h } => match plugins.preview_update(&id, h).await {
@@ -431,9 +554,7 @@ async fn run(
                                     )
                                 };
                                 let _ = tx.send(Update::Notice(msg));
-                                if let Ok(snap) = plugins.snapshot(false).await {
-                                    let _ = tx.send(Update::Plugins(snap));
-                                }
+                                push_plugins_local(&plugins, false, tx).await;
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
                                 }
@@ -445,9 +566,7 @@ async fn run(
                     Command::Rollback { id, host: h } => match plugins.rollback(&id, h).await {
                         Ok(ver) => {
                             let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
-                            if let Ok(snap) = plugins.snapshot(false).await {
-                                let _ = tx.send(Update::Plugins(snap));
-                            }
+                            push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
                             }
@@ -458,9 +577,7 @@ async fn run(
                     Command::RemovePlugin { id } => match admin.remove_plugin(&id).await {
                         Ok(_) => {
                             let _ = tx.send(Update::Notice(format!("已卸载插件 {id}")));
-                            if let Ok(snap) = plugins.snapshot(false).await {
-                                let _ = tx.send(Update::Plugins(snap));
-                            }
+                            push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
                             }
@@ -471,9 +588,7 @@ async fn run(
                     Command::SwitchExclusive { id } => match admin.activate_exclusive(&id).await {
                         Ok(_) => {
                             let _ = tx.send(Update::Notice(format!("已将 {id} 切换为当前独占槽位激活插件")));
-                            if let Ok(snap) = plugins.snapshot(false).await {
-                                let _ = tx.send(Update::Plugins(snap));
-                            }
+                            push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
                             }
@@ -599,7 +714,7 @@ async fn run(
                     }
                     Command::OtaCheck => {
                         if let Some(u) = &mut updater {
-                            let _ = u.check().await;
+                            let _ = u.check_cached(true).await;
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
                         }
                     }
@@ -637,12 +752,14 @@ async fn run(
                         | "keypool.changed"
                         | "plugin.settings_changed"
                         | "plugin.state_changed"
+                        | "plugin.catalog_updated"
                         | "plugin.index_refreshed"
                         | "plugin.updates_checked"
                         | "plugin.updated"
                         | "plugin.rolled_back"
                         | "plugin.removed"
                 ) => {
+                    // SSE 回调严禁发起外网索引拉取，彻底根除回流请求风暴（11 规范 §4.3 第 3 条）
                     let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);
                     if tx.send(update).is_err() { break; }
                     let _ = tx.send(Update::Agents(live_agent_rows(&host)));
@@ -650,9 +767,7 @@ async fn run(
                     if e.event == "hello" {
                         push_traces(&admin, &managed_nodes, tx).await;
                     }
-                    if let Ok(psnap) = plugins.snapshot(false).await {
-                        let _ = tx.send(Update::Plugins(psnap));
-                    }
+                    push_plugins_local(&plugins, false, tx).await;
                 }
                 Some(Ok(_)) => (),
                 _ => { stream = None; }
