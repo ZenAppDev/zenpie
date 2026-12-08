@@ -20,9 +20,9 @@ use zenpie_api::{
     ObserverFlushResult, PipelineConfig, PipelineStatus, PluginState, PoolKeyStatus, PoolStatus,
     ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderQuotaEntry,
     ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace,
-    RouterCandidateDto, RouterConfigDto, RouterRouteDto, SearchConfigDto, SearchSourceDto,
-    SkillsConfigDto, Status, UpdateMcpConfigRequest, UpdatePoolKeyRequest, ZoneProfile,
-    mask_secret, paths,
+    RouterCandidateDto, RouterConfigDto, RouterRouteDto, RouterStatus, SearchConfigDto,
+    SearchSourceDto, SkillsConfigDto, Status, UpdateMcpConfigRequest, UpdatePoolKeyRequest,
+    ZoneProfile, mask_secret, paths,
 };
 use zenpie_core::config::{
     AdminKeyRecord, ApiKeyRecord, GatewayConfig, McpAssignmentRecord, ModelPolicyConfig,
@@ -31,6 +31,7 @@ use zenpie_core::config::{
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
 use zenpie_core::{Health, Strategy};
+use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::{CallError, HostKeyPools, unwrap_result};
 
@@ -138,6 +139,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::STORAGE, get(storage_stats))
         .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
         .route(paths::REQUESTS, get(requests))
+        .route(paths::ROUTER_STATUS, get(router_status))
         .route(
             paths::ZONE_PROFILES,
             get(list_zone_profiles).post(add_zone_profile),
@@ -1649,6 +1651,41 @@ async fn requests(
 ) -> Json<Vec<RequestTrace>> {
     let rid = q.request_id.as_deref().filter(|r| !r.is_empty());
     Json(s.traces.query(rid, q.limit.unwrap_or(100)))
+}
+
+/// `GET /api/v1/router/status`：只读查询独占路由插件的动态决策延迟窗口、熔断状态与亲和统计。
+pub(crate) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterStatus> {
+    let Some(active) = s.bus.active(Slot::Router) else {
+        return Json(RouterStatus::default());
+    };
+    let plugin_id = Some(active.plugin_id);
+    let payload = serde_json::to_vec(&json!({
+        "route-ctx": {
+            "op": "status",
+            "now_ms": s.now_ms(),
+        }
+    }))
+    .unwrap_or_default();
+    let out = s
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(Duration::from_secs(5)),
+            Slot::Router,
+            "select-candidates",
+            &payload,
+        )
+        .await;
+    if let Ok(bytes) = out
+        && let Ok(val @ Value::Object(_)) = serde_json::from_slice::<Value>(&bytes)
+        && let Ok(mut parsed) = serde_json::from_value::<RouterStatus>(val)
+    {
+        parsed.plugin_id = plugin_id;
+        return Json(parsed);
+    }
+    Json(RouterStatus {
+        plugin_id,
+        ..RouterStatus::default()
+    })
 }
 
 fn profile_view(p: &ZoneProfileRecord) -> ZoneProfile {

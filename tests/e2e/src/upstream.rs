@@ -25,6 +25,8 @@ pub struct Reply {
     pub chunks: Vec<Bytes>,
     /// 分块间隔。
     pub delay: Duration,
+    /// 发送状态码与响应头前的等待时长（模拟上游 TTFB 与超时）。
+    pub head_delay: Duration,
 }
 
 impl Reply {
@@ -35,6 +37,7 @@ impl Reply {
             headers: vec![("content-type".into(), "application/json".into())],
             chunks: vec![Bytes::from(serde_json::to_vec(v).unwrap_or_default())],
             delay: Duration::ZERO,
+            head_delay: Duration::ZERO,
         }
     }
 
@@ -48,6 +51,7 @@ impl Reply {
                 .map(|e| Bytes::from(format!("data: {e}\n\n")))
                 .collect(),
             delay,
+            head_delay: Duration::ZERO,
         }
     }
 
@@ -58,6 +62,7 @@ impl Reply {
             headers: vec![("content-type".into(), "application/octet-stream".into())],
             chunks: vec![body.into()],
             delay: Duration::ZERO,
+            head_delay: Duration::ZERO,
         }
     }
 
@@ -65,6 +70,13 @@ impl Reply {
     #[must_use]
     pub fn header(mut self, k: &str, v: &str) -> Self {
         self.headers.push((k.into(), v.into()));
+        self
+    }
+
+    /// 在发送响应状态码与响应头之前等待指定时长（模拟上游计算 TTFB 与超时）。
+    #[must_use]
+    pub fn with_head_delay(mut self, delay: Duration) -> Self {
+        self.head_delay = delay;
         self
     }
 }
@@ -162,6 +174,9 @@ async fn handle(State(inner): State<Arc<Mutex<Inner>>>, req: Request) -> Respons
             .body(Body::from("no fake route"))
             .unwrap_or_default();
     };
+    if !reply.head_delay.is_zero() {
+        tokio::time::sleep(reply.head_delay).await;
+    }
     let mut builder = Response::builder().status(reply.status);
     for (k, v) in &reply.headers {
         builder = builder.header(k, v);

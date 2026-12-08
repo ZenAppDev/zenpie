@@ -247,11 +247,15 @@ pub(crate) struct TraceBuilder {
 
 impl TraceBuilder {
     pub(crate) fn new(instance_id: &str, kind: &str) -> Self {
+        Self::new_at(instance_id, kind, unix_ms())
+    }
+
+    pub(crate) fn new_at(instance_id: &str, kind: &str, started_at_ms: u64) -> Self {
         Self {
             trace: RequestTrace {
                 request_id: String::new(),
                 instance_id: instance_id.to_string(),
-                started_at_ms: unix_ms(),
+                started_at_ms,
                 kind: kind.to_string(),
                 ..RequestTrace::default()
             },

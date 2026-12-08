@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use arc_swap::ArcSwap;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, watch};
 use zenpie_api::{Event, PluginInfo, PluginState, PluginUi, SlotInfo};
 use zenpie_core::config::GatewayConfig;
 use zenpie_core::crypto::MasterKey;
-use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
+use zenpie_core::{KeyId, KeySlot, PoolConfig};
 use zenpie_host::bus::{PluginError, SlotBus};
 use zenpie_host::catalog_cache::CatalogCache;
 use zenpie_host::discovery::IndexSyncCoordinator;
@@ -83,6 +83,37 @@ pub(crate) struct PluginRecord {
     pub(crate) state: PluginState,
 }
 
+/// 网关统一时钟源：生产模式下偏移恒为 0，仅在显式开启 `--dev-allow-private-network` 时可由本机 IPC 推进。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct OffsetClock {
+    offset_ms: Arc<AtomicU64>,
+}
+
+impl OffsetClock {
+    pub(crate) fn now_unix_ms(&self) -> u64 {
+        let base = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        base.saturating_add(self.offset_ms.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offset_ms(&self) -> u64 {
+        self.offset_ms.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn advance_ms(&self, delta_ms: u64) -> u64 {
+        self.offset_ms.fetch_add(delta_ms, Ordering::SeqCst);
+        self.now_unix_ms()
+    }
+}
+
+impl zenpie_core::Clock for OffsetClock {
+    fn now(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.offset_ms.load(Ordering::Relaxed))
+    }
+}
+
 /// 网关共享状态。
 pub struct Shared {
     pub(crate) dirs: Dirs,
@@ -141,6 +172,8 @@ pub struct Shared {
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
     /// 开发模式：允许 `http://` 与本机回环上的订阅源（仅 `--dev-allow-private-network`）。
     pub(crate) dev_network: bool,
+    /// 网关统一时钟源（生产下偏移恒为 0）。
+    pub(crate) clock: OffsetClock,
 }
 
 impl std::fmt::Debug for Shared {
@@ -329,6 +362,7 @@ impl Shared {
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
             keypool_health_dirty,
             staged: Mutex::new(staged),
+            clock: OffsetClock::default(),
         });
         shared.init_keypools()?;
         // 将日志与请求追踪接入事件驱动实时 SSE 推送（250ms 合并防抖，无订阅者零开销）
@@ -392,6 +426,11 @@ impl Shared {
     /// 当前配置修订号。
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::SeqCst)
+    }
+
+    /// 网关当前 Unix 毫秒时间戳（与 `HostKeyPools` 共用同一时钟轴）。
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.clock.now_unix_ms()
     }
 
     /// 广播一条事件（无订阅者时静默丢弃）。
@@ -629,7 +668,7 @@ impl Shared {
                 ..PoolConfig::default()
             },
             slots,
-            Arc::new(SystemClock),
+            Arc::new(self.clock.clone()),
         );
         Ok(())
     }

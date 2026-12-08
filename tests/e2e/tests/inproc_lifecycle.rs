@@ -345,3 +345,169 @@ async fn e2e_loader_011_crash_probe_quarantine_and_safe_mode() {
         .await
         .expect("解除隔离后可加载");
 }
+
+/// 并发 Barrier 回归测试：`Loader::reload` 切流后，旧代在途请求排空期迟到的 `mem.*` 写回被围栏静默拦截，
+/// 既不污染新一代内存表，又保留持久化键（`state.json`）正常完成；`deactivate` 同步清空 `mem.*`。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn loader_reload_and_deactivate_fence_blocks_stale_old_gen_volatile_writes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+    use zenpie_host::wasm::{
+        Body, DirStorage, HttpTransport, InboundResponse, OutboundRequest, PluginStorage,
+    };
+
+    struct GateHttp {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        calls: AtomicUsize,
+    }
+    impl HttpTransport for GateHttp {
+        fn send(
+            &self,
+            _req: OutboundRequest,
+        ) -> zenpie_host::bus::BoxFuture<
+            'static,
+            Result<InboundResponse, zenpie_host::bus::PluginError>,
+        > {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let entered = Arc::clone(&self.entered);
+            let release = Arc::clone(&self.release);
+            Box::pin(async move {
+                if n == 0 {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Ok(InboundResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Body::from_bytes(b"ok".to_vec()),
+                })
+            })
+        }
+    }
+
+    let mut world = E2eWorld::new("E2E-RELOAD-MEM-FENCE");
+    let spec = wasm_spec("fence-obs", Slot::Observer)
+        .activation(Activation::Eager)
+        .with_storage(true)
+        .allow_hosts(&["gate.example.com"]);
+    let dir = world.given_plugin(spec.clone());
+    let boot = boot_ready(&mut world, &["fence-obs"]);
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let http = Arc::new(GateHttp {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+        calls: AtomicUsize::new(0),
+    });
+    let storage = Arc::new(DirStorage::new(world.plugins_dir()));
+    let loader = Arc::new(
+        Loader::new(
+            WasmRuntime::default(),
+            Arc::new(SlotBus::new()),
+            HostServices {
+                http: Some(http),
+                storage: Some(storage.clone()),
+                ..HostServices::default()
+            },
+        )
+        .with_drain_limit(Duration::from_secs(5)),
+    );
+
+    loader
+        .activate(&dir, &candidate(&boot, "fence-obs"))
+        .await
+        .expect("activate gen1");
+    let gen1_plugin = loader.plugin("fence-obs").await.expect("gen1");
+    storage
+        .write("fence-obs", "mem.old_before_reload", b"v1")
+        .expect("seed old mem");
+
+    // 1. 启动旧代在途请求，确定性停在 http-send 挂起点
+    let inflight = tokio::spawn(async move {
+        gen1_plugin
+            .call(
+                &CallContext::host(),
+                "observer",
+                "on-event",
+                serde_json::to_vec(&json!({
+                    "event-type": "http-then-storage",
+                    "payload": {
+                        "req": {"method": "GET", "url": "https://gate.example.com/hold", "headers": []},
+                        "writes": [
+                            {"key": "mem.stale", "value": "gen1"},
+                            {"key": "mem.fresh", "value": "clobbered"},
+                            {"key": "state.json", "value": "persisted"}
+                        ]
+                    }
+                }))
+                .expect("json"),
+            )
+            .await
+            .expect("call")
+            .into_result()
+            .expect("ok")
+    });
+    entered.notified().await;
+
+    // 2. 触发热重载到新一代，并立刻让新一代写入 mem.fresh = "gen2"
+    world.when_replace_plugin_preserving_data(spec.clone().asset("gen.txt", "2"));
+    let boot2 = world.when_boot_gate();
+    let cand2 = candidate(&boot2, "fence-obs");
+    let report = loader.reload(&dir, &cand2).await.expect("reload");
+    assert!(report.drained);
+    assert_eq!(
+        storage
+            .read("fence-obs", "mem.old_before_reload")
+            .expect("cleared"),
+        None,
+        "重载必须清空旧代 mem.* 键"
+    );
+
+    let gen2_plugin = loader.plugin("fence-obs").await.expect("gen2");
+    gen2_plugin
+        .call(
+            &CallContext::host(),
+            "observer",
+            "on-event",
+            serde_json::to_vec(&json!({
+                "event-type": "storage",
+                "payload": {"op": "write", "key": "mem.fresh", "value": "gen2"}
+            }))
+            .expect("json"),
+        )
+        .await
+        .expect("gen2 write")
+        .into_result()
+        .expect("ok");
+
+    // 3. 放行旧代在途请求继续写回 mem.stale / mem.fresh / state.json
+    release.notify_one();
+    let _ = inflight.await.expect("join gen1");
+
+    assert_eq!(
+        storage.read("fence-obs", "mem.stale").expect("read stale"),
+        None,
+        "旧代迟到的 mem.* 写回必须被围栏拦截"
+    );
+    assert_eq!(
+        storage.read("fence-obs", "mem.fresh").expect("read fresh"),
+        Some(b"gen2".to_vec()),
+        "新一代 mem.* 不得被旧代覆盖"
+    );
+    assert_eq!(
+        storage.read("fence-obs", "state.json").expect("read disk"),
+        Some(b"persisted".to_vec()),
+        "持久化键仍正常落盘"
+    );
+
+    // 4. 停用插件后清空全部 mem.*
+    assert!(loader.deactivate("fence-obs").await);
+    assert_eq!(
+        storage
+            .read("fence-obs", "mem.fresh")
+            .expect("after deactivate"),
+        None
+    );
+}

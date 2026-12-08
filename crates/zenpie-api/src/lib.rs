@@ -149,6 +149,8 @@ pub mod paths {
     pub const SYNC_PUSH: &str = "/api/v1/sync/push";
     /// 逐项解决三方并发冲突（13 规范 §8.2）。
     pub const SYNC_RESOLVE: &str = "/api/v1/sync/resolve";
+    /// 独占路由插件的实时决策指标、熔断状态与会话亲和统计（只读）。
+    pub const ROUTER_STATUS: &str = "/api/v1/router/status";
 
     /// `/api/v1/observers/{id}/flush`（12 规范 §5.2）。
     pub fn observer_flush(id: &str) -> String {
@@ -566,11 +568,103 @@ pub struct TraceHop {
     pub translation_warnings: Vec<String>,
 }
 
+/// 单次推理请求的动态路由决策与会话亲和追踪摘要。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RouteDecisionTrace {
+    /// 本次结果：`"selected"` | `"affinity_hit"` | `"single_candidate"` | `"fallback"`。
+    #[serde(default)]
+    pub status: String,
+    /// 亲和状态变化：`"hit"` | `"created"` | `"broken"`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affinity: Option<String>,
+    /// 亲和被打破的原因：`"target_unhealthy"` | `"capability_mismatch"` | `"context_compacted"`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affinity_break_reason: Option<String>,
+    /// 选中的候选 `id`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_candidate: Option<String>,
+    /// 决策置信度（`0.0..=1.0`，仅实际调用决策返回合法分值时填入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    /// 本次外部决策调用生效的动态超时阈值（毫秒；未发起外部决策调用时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_timeout_ms: Option<u64>,
+    /// 决策阶段耗时（毫秒；亲和命中、单候选或熔断跳过时为 `0`）。
+    #[serde(default)]
+    pub latency_ms: u64,
+    /// 退回默认顺序的原因码（仅 `status == "fallback"` 时有值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}
+
+/// `GET /api/v1/router/status` 响应体。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RouterStatus {
+    /// 当前激活的独占路由插件 ID（未激活任何路由插件时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    /// 开启了动态决策的各路由组延迟窗口与熔断器状态。
+    #[serde(default)]
+    pub groups: Vec<RouterGroupStatus>,
+    /// 全局会话亲和表统计。
+    #[serde(default)]
+    pub affinity: AffinityStats,
+}
+
+/// 单个决策路由组的滑动延迟窗口与统一熔断状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RouterGroupStatus {
+    /// 路由组名称。
+    #[serde(default)]
+    pub name: String,
+    /// 当前窗口内样本数（`0..=50`）。
+    #[serde(default)]
+    pub sample_count: usize,
+    /// 窗口内耗时 `p50`（毫秒；无样本时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_ms: Option<u64>,
+    /// 窗口内耗时 `p90`（毫秒；无样本时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p90_ms: Option<u64>,
+    /// 当前生效的决策请求超时（毫秒；样本 `< 10` 或半开探测时为配置上限 `timeout_ms`）。
+    #[serde(default)]
+    pub effective_timeout_ms: u64,
+    /// 熔断器状态：`"closed"` | `"open"` | `"half_open"`。
+    #[serde(default)]
+    pub breaker_state: String,
+    /// 距离当前冷却结束的剩余毫秒数（非冷却期为 `0`）。
+    #[serde(default)]
+    pub cooldown_remaining_ms: u64,
+}
+
+/// 全局会话亲和表汇总指标。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AffinityStats {
+    /// 当前未过期的活跃亲和条目数。
+    #[serde(default)]
+    pub entries: usize,
+    /// 配置的亲和表总容量上限（默认 `10000`）。
+    #[serde(default)]
+    pub capacity: usize,
+    /// 累计亲和命中次数。
+    #[serde(default)]
+    pub hits: u64,
+    /// 累计新建亲和次数。
+    #[serde(default)]
+    pub created: u64,
+    /// 累计因故障、能力不匹配或上下文压缩打破亲和重选次数。
+    #[serde(default)]
+    pub broken: u64,
+    /// 亲和命中率：`hits / (hits + created + broken)`；分母为 `0` 时为 `0.0`。
+    #[serde(default)]
+    pub hit_rate: f64,
+}
+
 /// 一次推理或 MCP 工具调用在本节点上的追踪记录（`GET /api/v1/requests`）。
 ///
 /// 跨节点时两端用同一个 `request_id`；对端记录的 `via` 含入口节点的 `instance_id`，
 /// 桌面端据此把多台节点的记录串成完整调用链（08 规范 §6.2）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct RequestTrace {
     /// 跨节点共享追踪 ID（`X-Zenpie-Request-Id`）。
     pub request_id: String,
@@ -641,6 +735,9 @@ pub struct RequestTrace {
     /// 依次尝试的各跳。
     #[serde(default)]
     pub hops: Vec<TraceHop>,
+    /// 动态路由决策与亲和详情（未开启决策的静态路由组或 MCP 请求为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<RouteDecisionTrace>,
 }
 
 /// 向 KeyPool 添加一把 Key。

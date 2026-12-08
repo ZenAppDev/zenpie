@@ -30,6 +30,7 @@ zenpie-client.workspace = true
 zenpie-core = { workspace = true, features = ["test-dns"] }
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
+zenpie-x.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
@@ -39,7 +40,6 @@ tokio = { workspace = true, features = ["test-util"] }
 zenpie-agent.workspace = true
 zenpie-api.workspace = true
 zenpie-plugin-test.workspace = true
-zenpie-x.workspace = true
 zip.workspace = true
 
 [[bench]]

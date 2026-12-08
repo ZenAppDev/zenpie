@@ -35,6 +35,7 @@ use zenpie_api::{
     SyncStatus, UpdateMcpConfigRequest, UpdateMcpServerRequest, UpdatePeerRequest,
     UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, ZoneProfile, paths,
 };
+pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
 /// 客户端错误。
 #[derive(Debug, Error)]
@@ -704,6 +705,11 @@ impl AdminClient {
             path.push_str(&encode_query(id));
         }
         self.get(&path).await
+    }
+
+    /// 查询当前独占路由插件的动态决策窗口、熔断器与会话亲和统计。
+    pub async fn router_status(&self) -> Result<RouterStatus, ClientError> {
+        self.get(paths::ROUTER_STATUS).await
     }
 
     /// 列出安全域 Profile。

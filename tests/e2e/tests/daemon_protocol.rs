@@ -30,6 +30,7 @@ fn raw_sse(chunks: Vec<String>, delay: Duration) -> Reply {
         headers: vec![("content-type".into(), "text/event-stream".into())],
         chunks: chunks.into_iter().map(Bytes::from).collect(),
         delay,
+        head_delay: Duration::ZERO,
     }
 }
 
