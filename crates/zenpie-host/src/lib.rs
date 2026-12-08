@@ -19,10 +19,12 @@
 #![forbid(unsafe_code)]
 
 pub mod bus;
+pub mod discovery;
 mod error;
 mod gate;
 pub mod loader;
 mod manifest;
+pub mod package;
 pub mod probe;
 mod scan;
 mod slot;
@@ -35,6 +37,7 @@ pub use gate::{
 };
 pub use manifest::{
     Activation, Capabilities, HostPolicy, Limits, Manifest, ModuleDecl, NavSlot, PluginKind, Ui,
+    valid_allow_host,
 };
 pub use scan::{PluginDir, ScanReport, combine_sha256, digest_dir, scan_dir, scan_root};
 pub use slot::{Cardinality, Slot};

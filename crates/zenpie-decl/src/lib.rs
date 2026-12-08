@@ -22,8 +22,8 @@ pub use node::{DeclNode, MAX_DEPTH, MAX_NODES};
 
 /// 兼容别名：文档里统一写作 `Node`（02-layout.md §5 的映射表）。
 pub use node::DeclNode as Node;
-pub use setting::{LoadMode, SettingType};
-pub use sync::{SyncOp, SyncPlan};
+pub use setting::{Assignment, LoadMode, SettingType, Targets, assignments_of};
+pub use sync::{KeyEdit, StructuredFormat, SyncOp, SyncPlan};
 pub use validate::{validate_layout, validate_tree};
 
 /// `zenpie-decl` 的协议版本，对应 `plugin.toml` 的 `decl_version`。

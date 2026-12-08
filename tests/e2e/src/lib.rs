@@ -16,10 +16,13 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact;
+pub mod daemon;
 pub mod fakes;
 pub mod fixture;
 pub mod guest;
 pub mod netfakes;
+pub mod official;
+pub mod upstream;
 pub mod world;
 
 pub use artifact::{ArtifactPolicy, DiagnosticSnapshot};

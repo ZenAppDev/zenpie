@@ -22,12 +22,18 @@ path = "src/main.rs"
 [dependencies]
 # D5：桌面端内嵌本地加载器（skills / agent.* 插件在这里跑），M2 接线。
 zenpie-agent = { workspace = true }
+zenpie-api = { workspace = true }
+zenpie-client = { workspace = true }
 zenpie-decl = { workspace = true }
+zenpie-x = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 # gpui + gpui-component + 默认图标资源；版本锁定理由见 docs/guides/dev-environment.md
 gpui-kit = { workspace = true }
 
 [dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

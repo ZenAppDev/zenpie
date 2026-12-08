@@ -24,6 +24,7 @@ struct Args {
     drawer: bool,
     size: (f32, f32),
     exit_after: Option<Duration>,
+    demo: bool,
 }
 
 fn parse() -> Result<Option<Args>, String> {
@@ -33,6 +34,7 @@ fn parse() -> Result<Option<Args>, String> {
         drawer: false,
         size: size::DEFAULT_WINDOW,
         exit_after: None,
+        demo: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -54,6 +56,7 @@ fn parse() -> Result<Option<Args>, String> {
                 }
             }
             "--drawer" => args.drawer = true,
+            "--demo" => args.demo = true,
             "--size" => {
                 let v = value()?;
                 let (w, h) = v
@@ -108,8 +111,15 @@ fn main() -> ExitCode {
                 ..TitleBar::window_options()
             };
             let (page, theme, drawer) = (args.page.clone(), args.theme, args.drawer);
+            let demo = args.demo;
             gpui_kit::open_window(options, cx, move |_, cx| {
-                cx.new(|_| ShellView::new(page, theme, drawer))
+                cx.new(|cx| {
+                    let mut view = ShellView::new(page, theme, drawer);
+                    if !demo {
+                        view.connect_local(cx);
+                    }
+                    view
+                })
             })
             .detach_and_log_err(cx);
             if let Some(after) = args.exit_after {

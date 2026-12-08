@@ -116,6 +116,8 @@ pub const LAYERS: &[Layer] = &[
         name: "zenpie-e2e",
         role: "端到端测试承载 crate（仅本仓库，不发布）",
         allows: &[
+            // Layer C：无头驱动 desktop 的 daemonctl 与能力中心矩阵（06-e2e-testing.md §1）
+            "desktop",
             "zenpie-abi",
             "zenpie-agent",
             "zenpie-api",

@@ -1,5 +1,10 @@
-//! 桌面端内嵌的本地加载器：运行 `skills` 与各 `agent.*` 插件并输出 `SyncPlan`。
-//!
-//! 目前仅为工作区骨架，正式实现按 docs/architecture/01-architecture.md §10 的里程碑推进。
+//! 桌面端内嵌的本地加载器：运行 `skills` 与各 `agent.*` 插件，并安全执行它们输出的 `SyncPlan`。
 
 #![forbid(unsafe_code)]
+
+mod host;
+mod sync;
+
+pub use host::{HostError, LocalHost, LocalPlugin, LocalState};
+
+pub use sync::{FileChange, Preview, SKILL_MANIFEST, SyncError, SyncExecutor};

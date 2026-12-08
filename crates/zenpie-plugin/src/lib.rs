@@ -173,6 +173,9 @@ macro_rules! export {
                 unsafe { $crate::guest::dispatch(ptr, len, $handler) }
             }
         };
+        // 原生目标上不生成导出，但仍引用处理函数：类型检查签名，也避免「未使用」告警。
+        #[cfg(not(target_arch = "wasm32"))]
+        const _: fn($crate::serde_json::Value) -> Option<$crate::serde_json::Value> = $handler;
     };
 }
 

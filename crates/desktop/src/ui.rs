@@ -100,6 +100,9 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     tokens.accent_foreground = c(p.accent).into();
 }
 
+mod live;
+use live::LiveMatrix;
+
 /// 主窗口视图：顶部栏 + 左侧导航 + 主内容区。
 #[derive(Debug)]
 pub struct ShellView {
@@ -112,6 +115,7 @@ pub struct ShellView {
     targets_specific: bool,
     agents: Vec<(String, bool)>,
     filter: usize,
+    live: Option<LiveMatrix>,
 }
 
 impl ShellView {
@@ -129,6 +133,7 @@ impl ShellView {
             targets_specific: true,
             agents: Vec::new(),
             filter: 0,
+            live: None,
         };
         view.goto(page);
         view
@@ -178,8 +183,14 @@ impl ShellView {
                     .items_center()
                     .gap(px(8.))
                     .child(text(type_scale::BODY, p.text_primary, "本地").font_weight(weight(500)))
-                    .child(dot(p, Status::Ok))
-                    .child(text(type_scale::SUB, p.text_secondary, "▾")),
+                    .child(dot(
+                        p,
+                        self.live.as_ref().map_or(Status::Ok, |live| live.status),
+                    ))
+                    .when_some(
+                        self.live.as_ref().and_then(|live| live.message.clone()),
+                        |bar, message| bar.child(text(type_scale::SUB, p.text_secondary, message)),
+                    ),
             )
             .child(
                 div()
@@ -299,6 +310,9 @@ impl ShellView {
     }
 
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let (Some(live), PageId::Capability(plugin)) = (&self.live, &self.page) {
+            return self.live_matrix(live, plugin, cx);
+        }
         let content = demo_page(&self.page, self.drawer);
         debug_assert_eq!(
             content.layout(),

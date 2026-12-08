@@ -1,0 +1,745 @@
+//! Layer B（`daemon`）：真实 `zenpied` + 真实官方插件（插件仓现场编译）+ 本地 Fake 上游。
+//!
+//! 场景目录见 06-e2e-testing.md §2.3（E2E-GATEWAY-002 ~ 005）。
+
+#![forbid(unsafe_code)]
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use zenpie_api::{AddPoolKeyRequest, NewKeyRequest};
+use zenpie_client::AdminClient;
+use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
+use zenpie_e2e::official::install_official;
+use zenpie_e2e::upstream::{Reply, Upstream};
+
+/// 启用并确认插件（首次安装需要确认当前摘要）。
+async fn activate(admin: &AdminClient, id: &str) {
+    admin.enable(id).await.expect("enable");
+    let sha = admin
+        .plugins()
+        .await
+        .expect("plugins")
+        .into_iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.sha256)
+        .expect("sha256");
+    admin.confirm(id, &sha).await.expect("confirm");
+    let info = admin
+        .plugins()
+        .await
+        .expect("plugins")
+        .into_iter()
+        .find(|p| p.id == id)
+        .expect("info");
+    assert!(
+        matches!(info.state, zenpie_api::PluginState::Active { .. }),
+        "{id}: {:?}",
+        info.state
+    );
+}
+
+async fn grant_local(admin: &AdminClient, id: &str) {
+    let _: Value = admin
+        .put(
+            &format!("/api/v1/plugins/{id}/granted-hosts"),
+            &json!({"hosts": ["127.0.0.1"]}),
+        )
+        .await
+        .expect("grant");
+}
+
+async fn pool_key(admin: &AdminClient, plugin: &str, pool: &str, secret: &str, priority: u32) {
+    admin
+        .add_pool_key(
+            plugin,
+            pool,
+            &AddPoolKeyRequest {
+                label: secret.into(),
+                secret: secret.into(),
+                weight: 1,
+                priority,
+            },
+        )
+        .await
+        .expect("pool key");
+}
+
+async fn api_key(admin: &AdminClient, agent: Option<&str>) -> String {
+    admin
+        .add_api_key(&NewKeyRequest {
+            label: "test".into(),
+            agent: agent.map(str::to_string),
+            models: vec![],
+        })
+        .await
+        .expect("api key")
+        .secret
+}
+
+async fn post(url: &str, key: &str, body: &Value) -> reqwest::Response {
+    http_client()
+        .post(url)
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(body).expect("json"))
+        .send()
+        .await
+        .expect("send")
+}
+
+fn start(home: &std::path::Path, plugins: &[&str]) -> Daemon {
+    for p in plugins {
+        install_official(home, p);
+    }
+    Daemon::start(home, &DaemonOptions::default())
+}
+
+/// E2E-GATEWAY-002：router-core + provider-std + provider-copilot 的流式推理全通；
+/// SSE 逐块直通、两种协议各自路由、订阅插件设备码登录后可用、客户端中途断开不影响后续请求。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_gateway_002_streaming_inference_through_official_plugins() {
+    let up = Upstream::start().await;
+    let home = tempfile::tempdir().expect("home");
+    let d = start(
+        home.path(),
+        &["core/router-core", "providers/std", "providers/copilot"],
+    );
+    let admin = d.admin_client();
+    for id in ["router-core", "provider-std", "provider-copilot"] {
+        activate(&admin, id).await;
+    }
+    grant_local(&admin, "provider-std").await;
+    grant_local(&admin, "provider-copilot").await;
+    let base = up.base_url();
+    admin
+        .put_settings(
+            "provider-std",
+            "default",
+            &json!({"instances": {
+                "openai": {"kind": "openai", "base_url": format!("{base}/oa")},
+                "claude": {"kind": "anthropic", "base_url": format!("{base}/an")}
+            }}),
+        )
+        .await
+        .expect("settings");
+    admin
+        .put_settings("provider-copilot", "default", &json!({
+            "client_id": "zenpie-test", "github_base": format!("{base}/gh"), "api_base": format!("{base}/api"), "copilot_base": format!("{base}/cp")
+        }))
+        .await
+        .expect("settings");
+    admin
+        .put_settings("router-core", "default", &json!({"routes": [
+            {"name": "gpt", "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-4o-mini"}]},
+            {"name": "claude", "candidates": [{"plugin": "provider-std", "provider": "claude", "model": "claude-x", "protocol": "anthropic"}]},
+            {"name": "copilot", "candidates": [{"plugin": "provider-copilot", "provider": "copilot", "model": "gpt-4o"}]}
+        ]}))
+        .await
+        .expect("routes");
+    pool_key(&admin, "provider-std", "openai", "sk-openai-1", 0).await;
+    pool_key(&admin, "provider-std", "claude", "sk-ant-1", 0).await;
+    let key = api_key(&admin, Some("claude")).await;
+    let inf = d.inference_url();
+
+    // /v1/models 来自路由别名
+    let models: Value = http_client()
+        .get(format!("{inf}/v1/models"))
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .expect("models")
+        .json_bytes()
+        .await;
+    let ids: Vec<&str> = models["data"]
+        .as_array()
+        .expect("data")
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["gpt", "claude", "copilot"]);
+
+    // OpenAI 协议流式：上游 3 个 SSE 事件间隔 50ms，客户端原样逐块收到
+    up.once(
+        "POST",
+        "/oa/v1/chat/completions",
+        Reply::sse(
+            &["{\"d\":1}", "{\"d\":2}", "[DONE]"],
+            Duration::from_millis(50),
+        ),
+    );
+    let resp = post(
+        &format!("{inf}/v1/chat/completions"),
+        &key,
+        &json!({"model": "gpt", "stream": true, "messages": []}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
+    );
+    let mut resp = resp;
+    let mut frames = Vec::new();
+    while let Some(chunk) = resp.chunk().await.expect("chunk") {
+        frames.push(String::from_utf8_lossy(&chunk).into_owned());
+    }
+    assert_eq!(
+        frames.concat(),
+        "data: {\"d\":1}\n\ndata: {\"d\":2}\n\ndata: [DONE]\n\n"
+    );
+    assert!(frames.len() >= 2, "应当逐块到达而非整体缓冲：{frames:?}");
+    let seen = up.hits("/oa/v1/chat/completions");
+    assert_eq!(
+        seen[0].header("authorization").as_deref(),
+        Some("Bearer sk-openai-1"),
+        "网关 Key 换成上游 Key"
+    );
+    assert_eq!(
+        seen[0].json()["model"],
+        "gpt-4o-mini",
+        "模型别名映射到上游模型"
+    );
+
+    // Anthropic 协议：/v1/messages 只路由到声明了 anthropic 协议的候选
+    up.once(
+        "POST",
+        "/an/v1/messages",
+        Reply::json(
+            200,
+            &json!({"type": "message", "content": [{"type": "text", "text": "hi"}]}),
+        ),
+    );
+    let resp = post(
+        &format!("{inf}/v1/messages"),
+        &key,
+        &json!({"model": "claude", "max_tokens": 8, "messages": []}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let an = up.hits("/an/v1/messages");
+    assert_eq!(an[0].header("x-api-key").as_deref(), Some("sk-ant-1"));
+    assert_eq!(
+        an[0].header("anthropic-version").as_deref(),
+        Some("2023-06-01")
+    );
+
+    // 客户端中途断开：上游慢流，读一块就丢弃响应；之后请求照常
+    up.once(
+        "POST",
+        "/oa/v1/chat/completions",
+        Reply::sse(&["a", "b", "c", "d"], Duration::from_millis(200)),
+    );
+    let mut resp = post(
+        &format!("{inf}/v1/chat/completions"),
+        &key,
+        &json!({"model": "gpt", "stream": true}),
+    )
+    .await;
+    let _ = resp.chunk().await;
+    drop(resp);
+    up.once(
+        "POST",
+        "/oa/v1/chat/completions",
+        Reply::json(200, &json!({"ok": true})),
+    );
+    let resp = post(
+        &format!("{inf}/v1/chat/completions"),
+        &key,
+        &json!({"model": "gpt"}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200, "断开后的请求不受影响");
+
+    // 订阅插件：设备码登录 → 凭据加密入 KeyPool → 换短期 token → 401 自动刷新重试
+    up.once("POST", "/gh/login/device/code", Reply::json(200, &json!({"device_code": "dev-1", "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device", "interval": 5})));
+    let auth: Value = admin
+        .post(
+            "/api/v1/providers/provider-copilot/copilot/authorize",
+            &json!({}),
+        )
+        .await
+        .expect("authorize");
+    assert_eq!(auth["user_code"], "ABCD-1234");
+    up.once(
+        "POST",
+        "/gh/login/oauth/access_token",
+        Reply::json(200, &json!({"error": "authorization_pending"})),
+    );
+    let pending = admin
+        .post::<_, Value>(
+            "/api/v1/providers/provider-copilot/copilot/finish",
+            &json!({"auth_id": "dev-1"}),
+        )
+        .await
+        .expect_err("用户尚未授权");
+    assert!(pending.to_string().contains("refused"), "{pending}");
+    up.once(
+        "POST",
+        "/gh/login/oauth/access_token",
+        Reply::json(200, &json!({"access_token": "gho_secret"})),
+    );
+    let _: Value = admin
+        .post(
+            "/api/v1/providers/provider-copilot/copilot/finish",
+            &json!({"auth_id": "dev-1"}),
+        )
+        .await
+        .expect("finish");
+    let cfg = std::fs::read_to_string(home.path().join("data/gateway.json")).expect("config");
+    assert!(!cfg.contains("gho_secret"), "订阅凭据必须加密落盘");
+    up.once(
+        "GET",
+        "/api/copilot_internal/v2/token",
+        Reply::json(200, &json!({"token": "cp-old"})),
+    );
+    up.once(
+        "GET",
+        "/api/copilot_internal/v2/token",
+        Reply::json(200, &json!({"token": "cp-new"})),
+    );
+    up.once(
+        "POST",
+        "/cp/chat/completions",
+        Reply::json(401, &json!({"error": "expired"})),
+    );
+    up.once(
+        "POST",
+        "/cp/chat/completions",
+        Reply::sse(&["{\"c\":1}"], Duration::ZERO),
+    );
+    let mut resp = post(
+        &format!("{inf}/v1/chat/completions"),
+        &key,
+        &json!({"model": "copilot", "stream": true}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let body = resp.chunk().await.expect("chunk").expect("data");
+    assert_eq!(String::from_utf8_lossy(&body), "data: {\"c\":1}\n\n");
+    let cp = up.hits("/cp/chat/completions");
+    assert_eq!(
+        cp[0].header("authorization").as_deref(),
+        Some("Bearer cp-old")
+    );
+    assert_eq!(
+        cp[1].header("authorization").as_deref(),
+        Some("Bearer cp-new"),
+        "401 后刷新 token 重试"
+    );
+    assert_eq!(
+        up.hits("/api/copilot_internal/v2/token")[0]
+            .header("authorization")
+            .as_deref(),
+        Some("token gho_secret")
+    );
+}
+
+/// E2E-GATEWAY-003：`429 Retry-After` 冷却切 Key、跨源回退、`401` 失效摘除、全部不可用时 429。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_gateway_003_keypool_cooldown_and_cross_source_fallback() {
+    let up = Upstream::start().await;
+    let home = tempfile::tempdir().expect("home");
+    let d = start(home.path(), &["core/router-core", "providers/std"]);
+    let admin = d.admin_client();
+    activate(&admin, "router-core").await;
+    activate(&admin, "provider-std").await;
+    grant_local(&admin, "provider-std").await;
+    let base = up.base_url();
+    admin
+        .put_settings(
+            "provider-std",
+            "default",
+            &json!({"instances": {
+                "a": {"kind": "openai", "base_url": format!("{base}/a")},
+                "b": {"kind": "openai", "base_url": format!("{base}/b")}
+            }}),
+        )
+        .await
+        .expect("settings");
+    admin
+        .put_settings(
+            "router-core",
+            "default",
+            &json!({"routes": [{"name": "m", "strategy": "failover", "candidates": [
+                {"plugin": "provider-std", "provider": "a", "model": "x"},
+                {"plugin": "provider-std", "provider": "b", "model": "y"}
+            ]}]}),
+        )
+        .await
+        .expect("routes");
+    // a 池两把 Key（failover：k1 优先），b 池一把
+    let _: Value = admin
+        .put(
+            "/api/v1/keypools/provider-std/a/strategy",
+            &json!({"strategy": "failover"}),
+        )
+        .await
+        .expect("strategy");
+    pool_key(&admin, "provider-std", "a", "sk-a-primary", 1).await;
+    pool_key(&admin, "provider-std", "a", "sk-a-backup", 2).await;
+    pool_key(&admin, "provider-std", "b", "sk-b-only", 1).await;
+    let key = api_key(&admin, None).await;
+    let url = format!("{}/v1/chat/completions", d.inference_url());
+    let body = json!({"model": "m"});
+
+    // 1. a 的主 Key 被 429（Retry-After 60）→ 本次跨源回退到 b
+    up.once(
+        "POST",
+        "/a/v1/chat/completions",
+        Reply::json(429, &json!({"error": "rate"})).header("retry-after", "60"),
+    );
+    up.once(
+        "POST",
+        "/b/v1/chat/completions",
+        Reply::json(200, &json!({"src": "b"})),
+    );
+    let r = post(&url, &key, &body).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json_bytes().await["src"], "b", "跨源回退");
+
+    // 2. 主 Key 冷却中：a 改用备用 Key
+    up.once(
+        "POST",
+        "/a/v1/chat/completions",
+        Reply::json(200, &json!({"src": "a"})),
+    );
+    let r = post(&url, &key, &body).await;
+    assert_eq!(r.json_bytes().await["src"], "a");
+    let a_hits = up.hits("/a/v1/chat/completions");
+    assert_eq!(
+        a_hits[0].header("authorization").as_deref(),
+        Some("Bearer sk-a-primary")
+    );
+    assert_eq!(
+        a_hits[1].header("authorization").as_deref(),
+        Some("Bearer sk-a-backup"),
+        "冷却期间切到同源下一把 Key"
+    );
+
+    // 3. 备用 Key 401 → 立即摘除；b 成功
+    up.once(
+        "POST",
+        "/a/v1/chat/completions",
+        Reply::json(401, &json!({"error": "bad key"})),
+    );
+    up.once(
+        "POST",
+        "/b/v1/chat/completions",
+        Reply::json(200, &json!({"src": "b"})),
+    );
+    assert_eq!(post(&url, &key, &body).await.json_bytes().await["src"], "b");
+    let pools = admin.keypools().await.expect("pools");
+    let a = pools.iter().find(|p| p.pool == "a").expect("pool a");
+    let health: Vec<(&str, &str)> = a
+        .keys
+        .iter()
+        .map(|k| (k.label.as_str(), k.health.as_str()))
+        .collect();
+    assert_eq!(
+        health,
+        [("sk-a-primary", "cooldown"), ("sk-a-backup", "invalid")]
+    );
+    assert!(
+        a.keys[0].cooldown_secs.is_some_and(|s| s > 50 && s <= 60),
+        "遵循 Retry-After：{:?}",
+        a.keys[0]
+    );
+
+    // 4. a 池无可用 Key、b 也 429 → 客户端收到 429
+    up.once(
+        "POST",
+        "/b/v1/chat/completions",
+        Reply::json(429, &json!({"error": "rate"})).header("retry-after", "30"),
+    );
+    let r = post(&url, &key, &body).await;
+    assert_eq!(r.status(), 429, "全部候选限流时如实返回 429");
+}
+
+fn mcp_fake(up: &Upstream, prefix: &str, tools: Value) {
+    let p = prefix.to_string();
+    up.handler("POST", &format!("/{p}"), move |seen| {
+        let req = seen.json();
+        let id = req["id"].clone();
+        let result = match req["method"].as_str()? {
+            "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": p}}),
+            "notifications/initialized" => return Some(Reply::json(202, &json!({}))),
+            "tools/list" => json!({"tools": tools}),
+            "tools/call" => json!({"content": [{"type": "text", "text": format!("{}:{}", req["params"]["name"].as_str()?, req["params"]["arguments"])}]}),
+            _ => return None,
+        };
+        // 以 SSE 形式回包，覆盖 Streamable HTTP 的事件流响应
+        let mut r = Reply::sse(&[&json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()], Duration::ZERO);
+        r.headers.push(("mcp-session-id".into(), "sess-1".into()));
+        Some(r)
+    });
+}
+
+async fn rpc(inf: &str, key: &str, method: &str, params: Value) -> Value {
+    post(
+        &format!("{inf}/mcp"),
+        key,
+        &json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}),
+    )
+    .await
+    .json_bytes()
+    .await
+}
+
+fn tool_names(v: &Value) -> Vec<String> {
+    v["result"]["tools"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// E2E-GATEWAY-004：websearch-hub 多源搜索与 Key 池轮换；未分配搜索的 Agent 完全看不到搜索工具。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_gateway_004_websearch_with_agent_visibility() {
+    let up = Upstream::start().await;
+    let home = tempfile::tempdir().expect("home");
+    let d = start(home.path(), &["core/websearch-hub", "core/mcp-hub"]);
+    let admin = d.admin_client();
+    activate(&admin, "websearch-hub").await;
+    activate(&admin, "mcp-hub").await;
+    grant_local(&admin, "websearch-hub").await;
+    let base = up.base_url();
+    admin
+        .put_settings("websearch-hub", "default", &json!({
+            "sources": [
+                {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")},
+                {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")}
+            ],
+            "assignments": [{"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}]
+        }))
+        .await
+        .expect("settings");
+    pool_key(&admin, "websearch-hub", "tavily", "tvly-111", 0).await;
+    pool_key(&admin, "websearch-hub", "tavily", "tvly-222", 0).await;
+    let claude = api_key(&admin, Some("claude")).await;
+    let codex = api_key(&admin, Some("codex")).await;
+    let inf = d.inference_url();
+
+    // 可见性：claude 有搜索工具，codex 完全看不到，也调不动
+    assert_eq!(
+        tool_names(&rpc(&inf, &claude, "tools/list", json!({})).await),
+        ["web_search", "fetch"]
+    );
+    assert!(tool_names(&rpc(&inf, &codex, "tools/list", json!({})).await).is_empty());
+    let denied = rpc(
+        &inf,
+        &codex,
+        "tools/call",
+        json!({"name": "web_search", "arguments": {"query": "x"}}),
+    )
+    .await;
+    assert!(
+        denied["error"].is_object(),
+        "未分配的 Agent 不能调用：{denied}"
+    );
+
+    // 搜索：Tavily 第一把 Key 429 → 换源到 SearXNG；下一次 Tavily 轮询到第二把 Key
+    up.once(
+        "POST",
+        "/tv/search",
+        Reply::json(429, &json!({})).header("retry-after", "30"),
+    );
+    up.once(
+        "GET",
+        "/sx/search",
+        Reply::json(
+            200,
+            &json!({"results": [{"title": "S", "url": "https://s", "content": "from searx"}]}),
+        ),
+    );
+    let r = rpc(
+        &inf,
+        &claude,
+        "tools/call",
+        json!({"name": "web_search", "arguments": {"query": "zen pie"}}),
+    )
+    .await;
+    let text = r["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text")
+        .to_string();
+    let parsed: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(parsed["source"], "searx");
+    assert_eq!(parsed["results"][0]["snippet"], "from searx");
+    up.once(
+        "POST",
+        "/tv/search",
+        Reply::json(
+            200,
+            &json!({"results": [{"title": "T", "url": "https://t", "content": "tav"}]}),
+        ),
+    );
+    let r = rpc(
+        &inf,
+        &claude,
+        "tools/call",
+        json!({"name": "web_search", "arguments": {"query": "again"}}),
+    )
+    .await;
+    let parsed: Value =
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().expect("text"))
+            .expect("json");
+    assert_eq!(parsed["source"], "tavily");
+    let tv = up.hits("/tv/search");
+    assert_eq!(
+        tv[0].header("authorization").as_deref(),
+        Some("Bearer tvly-111")
+    );
+    assert_eq!(
+        tv[1].header("authorization").as_deref(),
+        Some("Bearer tvly-222"),
+        "冷却后用同源另一把 Key"
+    );
+    assert!(up.hits("/sx/search")[0].path.contains("q=zen%20pie"));
+}
+
+/// E2E-GATEWAY-005：static 直出完整 Schema；dynamic 只露检索入口、命中后才连接上游并展开；按 Agent 分配。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_gateway_005_mcp_static_and_dynamic_progressive_loading() {
+    let up = Upstream::start().await;
+    let home = tempfile::tempdir().expect("home");
+    let d = start(home.path(), &["core/mcp-hub"]);
+    let admin = d.admin_client();
+    activate(&admin, "mcp-hub").await;
+    grant_local(&admin, "mcp-hub").await;
+    mcp_fake(
+        &up,
+        "docs",
+        json!([{"name": "search", "description": "Search docs", "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}}}]),
+    );
+    mcp_fake(
+        &up,
+        "lab",
+        json!([{"name": "run", "description": "Run lab experiment", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer"}}}}]),
+    );
+    let base = up.base_url();
+    admin
+        .put_settings("mcp-hub", "default", &json!({
+            "servers": [{"id": "docs", "url": format!("{base}/docs")}, {"id": "lab", "label": "Lab", "url": format!("{base}/lab")}],
+            "assignments": [{"id": "lab", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}]
+        }))
+        .await
+        .expect("settings");
+    let claude = api_key(&admin, Some("claude")).await;
+    let codex = api_key(&admin, Some("codex")).await;
+    let inf = d.inference_url();
+
+    let init = rpc(
+        &inf,
+        &claude,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18"}),
+    )
+    .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "zenpie");
+
+    // claude：docs 静态直出 Schema；lab 动态只露检索入口，且此时 lab 上游一次都没被连接
+    let list = rpc(&inf, &claude, "tools/list", json!({})).await;
+    assert_eq!(
+        tool_names(&list),
+        ["docs__search", "zenpie_find_tools", "zenpie_call_tool"]
+    );
+    assert_eq!(
+        list["result"]["tools"][0]["inputSchema"]["properties"]["q"]["type"],
+        "string"
+    );
+    assert!(
+        up.hits("/lab").is_empty(),
+        "动态服务在检索命中前不得连接上游"
+    );
+
+    // 检索命中 → 展开 Schema
+    let found = rpc(
+        &inf,
+        &claude,
+        "tools/call",
+        json!({"name": "zenpie_find_tools", "arguments": {"query": "experiment"}}),
+    )
+    .await;
+    let hits: Value = serde_json::from_str(
+        found["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("json");
+    assert_eq!(hits["tools"][0]["name"], "lab__run");
+    assert_eq!(
+        hits["tools"][0]["inputSchema"]["properties"]["n"]["type"],
+        "integer"
+    );
+    assert!(!up.hits("/lab").is_empty());
+    let called = rpc(&inf, &claude, "tools/call", json!({"name": "zenpie_call_tool", "arguments": {"name": "lab__run", "arguments": {"n": 3}}})).await;
+    assert_eq!(called["result"]["content"][0]["text"], "run:{\"n\":3}");
+    let direct = rpc(
+        &inf,
+        &claude,
+        "tools/call",
+        json!({"name": "docs__search", "arguments": {"q": "wasmi"}}),
+    )
+    .await;
+    assert_eq!(
+        direct["result"]["content"][0]["text"],
+        "search:{\"q\":\"wasmi\"}"
+    );
+    assert_eq!(
+        up.hits("/docs")[0].header("accept").as_deref(),
+        Some("application/json, text/event-stream")
+    );
+    assert!(
+        up.hits("/docs")
+            .iter()
+            .any(|s| s.header("mcp-session-id").as_deref() == Some("sess-1")),
+        "后续请求带会话"
+    );
+
+    // codex：看不到 lab，也没有检索入口；直接调用 lab 工具被拒
+    assert_eq!(
+        tool_names(&rpc(&inf, &codex, "tools/list", json!({})).await),
+        ["docs__search"]
+    );
+    let denied = rpc(
+        &inf,
+        &codex,
+        "tools/call",
+        json!({"name": "lab__run", "arguments": {}}),
+    )
+    .await;
+    assert!(denied["error"].is_object(), "{denied}");
+
+    // 切换为静态：下一次 tools/list 直接出现 lab__run（即时生效，无需重启）
+    admin
+        .put_settings("mcp-hub", "default", &json!({
+            "servers": [{"id": "docs", "url": format!("{base}/docs")}, {"id": "lab", "url": format!("{base}/lab")}],
+            "assignments": [{"id": "lab", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}]
+        }))
+        .await
+        .expect("settings");
+    assert_eq!(
+        tool_names(&rpc(&inf, &claude, "tools/list", json!({})).await),
+        ["docs__search", "lab__run"]
+    );
+}
+
+/// reqwest 没有开 `json` 特性：读完正文再解析。
+trait JsonBytes {
+    async fn json_bytes(self) -> Value;
+}
+
+impl JsonBytes for reqwest::Response {
+    async fn json_bytes(self) -> Value {
+        let b = self.bytes().await.expect("bytes");
+        serde_json::from_slice(&b)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&b).into_owned()))
+    }
+}

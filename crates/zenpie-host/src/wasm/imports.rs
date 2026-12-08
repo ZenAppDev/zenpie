@@ -342,7 +342,15 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             });
             let denied = match (
                 &env.services.http,
-                env.services.http_policy.check(&url, &env.caps),
+                env.services.http_policy.check(
+                    &url,
+                    &env.caps,
+                    &env.services
+                        .host_grants
+                        .as_ref()
+                        .map(|g| g.granted_hosts(&env.plugin_id))
+                        .unwrap_or_default(),
+                ),
             ) {
                 _ if reserved.is_some() => reserved,
                 (_, Err(e)) => Some(e),

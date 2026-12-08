@@ -172,7 +172,7 @@ pub struct Manifest {
 }
 
 /// 插件 id 的合法字符集：`^[a-z0-9][a-z0-9-]{1,62}$`。
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     match bytes {
         [] => false,
@@ -188,7 +188,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// 主机名是否合法：只允许域名/IP 字面量，不允许 scheme、端口、路径。
-fn valid_allow_host(host: &str) -> bool {
+pub fn valid_allow_host(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
     }
@@ -344,7 +344,8 @@ impl Manifest {
         }
 
         for path in &self.capabilities.agent_paths {
-            if !(path.starts_with("$HOME/") || path.starts_with("~/")) {
+            let known = ["$HOME/", "~/", "$CONFIG_DIR/", "$WORKSPACE/"];
+            if !known.iter().any(|k| path.starts_with(k)) {
                 return Err(ManifestError::InvalidAgentPath { path: path.clone() });
             }
             if path.contains("..") {

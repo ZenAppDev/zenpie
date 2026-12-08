@@ -1,0 +1,259 @@
+//! `zenpied serve`：双端口双平面网关（01-architecture.md §2.1、§6）。
+//!
+//! ```text
+//!  推理面 127.0.0.1:3625  /v1/models /v1/chat/completions /v1/messages /mcp /healthz   API Key（可绑定 Agent）
+//!  管理面 127.0.0.1:3626  /api/v1/*  /api/v1/events(SSE)  /healthz                     X-Zenpie-Admin-Key
+//!  本机 IPC  <runtime>/zenpied.sock | \\.\pipe\zenpied-*                                同一用户（0600 / 本机管道）
+//! ```
+//!
+//! 启动顺序：目录 → Stage 7 崩溃对账（安全模式）→ 主密钥（fail-closed）→ 配置（解密全部凭据，fail-closed）
+//! → 管理 Key 引导 → 插件 Stage 0–7 → 绑定双端口与 IPC。
+
+pub(crate) mod admin;
+pub mod discovery;
+pub(crate) mod inference;
+pub(crate) mod ipc;
+mod state;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use thiserror::Error;
+use zenpie_core::config::{AdminKeyRecord, GatewayConfig};
+use zenpie_core::crypto::{MasterKey, hash_secret};
+use zenpie_host::HostPolicy;
+use zenpie_host::probe::CrashGuard;
+use zenpie_host::wasm::HttpPolicy;
+use zenpie_x::dirs::Dirs;
+use zenpie_x::ipc::{Endpoint, IpcServer};
+
+pub use state::Shared;
+pub(crate) use state::lock;
+
+/// 网关错误。
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum GatewayError {
+    /// 配置、密钥或文件错误（启动期出现即拒绝启动）。
+    #[error("配置错误：{0}")]
+    Config(String),
+    /// 资源不存在。
+    #[error("{0} 不存在")]
+    NotFound(String),
+    /// 请求不合法。
+    #[error("{0}")]
+    Invalid(String),
+    /// 已有实例在运行。
+    #[error("已有 zenpied 实例在运行（{0}）")]
+    AlreadyRunning(String),
+    /// 网络绑定失败。
+    #[error("绑定 {addr} 失败：{reason}")]
+    Bind {
+        /// 地址。
+        addr: String,
+        /// 原因。
+        reason: String,
+    },
+}
+
+/// 启动选项。
+#[derive(Debug, Clone)]
+pub struct GatewayOptions {
+    /// 实例目录。
+    pub dirs: Dirs,
+    /// 推理面监听地址。
+    pub inference_addr: SocketAddr,
+    /// 管理面监听地址。
+    pub admin_addr: SocketAddr,
+    /// 宿主策略（远端无头默认禁止 `rust-dylib`）。
+    pub host_policy: HostPolicy,
+    /// 插件出站策略（测试放宽到本机回环明文）。
+    pub http_policy: HttpPolicy,
+    /// 主密钥文件不存在时是否生成（本机首次启动为真；远端无头建议用 `ZENPIE_MASTER_KEY`）。
+    pub create_master_key: bool,
+    /// 引导管理 Key：设置时确保其哈希存在（`ZENPIE_ADMIN_KEY`，供 Docker / daemonctl 首次启动）。
+    pub bootstrap_admin_key: Option<String>,
+    /// 是否监听本机 IPC。
+    pub ipc: bool,
+}
+
+impl GatewayOptions {
+    /// 本机默认：`127.0.0.1:3625` / `127.0.0.1:3626`。
+    pub fn local(dirs: Dirs) -> Self {
+        Self {
+            dirs,
+            inference_addr: SocketAddr::from(([127, 0, 0, 1], zenpie_api::DEFAULT_INFERENCE_PORT)),
+            admin_addr: SocketAddr::from(([127, 0, 0, 1], zenpie_api::DEFAULT_ADMIN_PORT)),
+            host_policy: HostPolicy::default(),
+            http_policy: HttpPolicy::default(),
+            create_master_key: true,
+            bootstrap_admin_key: None,
+            ipc: true,
+        }
+    }
+}
+
+/// 运行中的网关。
+#[derive(Debug)]
+pub struct RunningGateway {
+    /// 共享状态。
+    pub shared: Arc<Shared>,
+    /// 推理面实际地址。
+    pub inference_addr: SocketAddr,
+    /// 管理面实际地址。
+    pub admin_addr: SocketAddr,
+    /// IPC 端点。
+    pub endpoint: Option<Endpoint>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl RunningGateway {
+    /// 触发优雅停机。
+    pub fn shutdown(&self) {
+        self.shared.request_shutdown();
+    }
+
+    /// 等待全部服务任务退出，并记录正常退出（Stage 7 的运行标记）。
+    pub async fn wait(self) {
+        for t in self.tasks {
+            let _ = t.await;
+        }
+        let _ = self.shared.guard.clean_shutdown();
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+pub(crate) async fn shutdown_signal(shared: Arc<Shared>) {
+    let mut rx = shared.shutdown.subscribe();
+    let _ = rx.wait_for(|stop| *stop).await;
+}
+
+/// 启动网关。
+pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError> {
+    let cfg_err = |e: std::io::Error| GatewayError::Config(e.to_string());
+    opts.dirs.ensure().map_err(cfg_err)?;
+
+    let endpoint = Endpoint::for_runtime(&opts.dirs.runtime);
+    let ipc_server = if opts.ipc {
+        Some(IpcServer::bind(&endpoint).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                GatewayError::AlreadyRunning(endpoint.display())
+            } else {
+                GatewayError::Config(format!("IPC 绑定失败：{e}"))
+            }
+        })?)
+    } else {
+        None
+    };
+
+    let guard = Arc::new(CrashGuard::open(&opts.dirs.state).map_err(cfg_err)?);
+    let startup = guard.startup(SystemTime::now()).map_err(cfg_err)?;
+    if let Some(q) = &startup.newly_quarantined {
+        tracing::warn!(plugin = %q.plugin_id, "上次初始化崩溃，已隔离");
+    }
+    let safe_mode = startup.safe_mode.is_some();
+    if safe_mode {
+        tracing::warn!("处于安全模式：跳过全部插件，修复后执行 `zenpied safe-mode clear`");
+    }
+
+    let key = MasterKey::load(&opts.dirs.data.join("master.key"), opts.create_master_key)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let mut config = GatewayConfig::load(&opts.dirs.data.join("gateway.json"), &key)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    if let Some(admin) = &opts.bootstrap_admin_key {
+        let h = hash_secret(admin);
+        if !config.admin_keys.iter().any(|k| k.sha256 == h) {
+            config.admin_keys.push(AdminKeyRecord {
+                id: format!("bootstrap-{}", &h[..8]),
+                label: "bootstrap".into(),
+                sha256: h,
+                created_at: now_secs(),
+            });
+            config
+                .save(&opts.dirs.data.join("gateway.json"))
+                .map_err(|e| GatewayError::Config(e.to_string()))?;
+        }
+    }
+
+    let shared = Shared::new(
+        opts.dirs.clone(),
+        key,
+        config,
+        opts.host_policy,
+        opts.http_policy,
+        guard,
+        safe_mode,
+    )?;
+    shared.refresh_plugins().await?;
+
+    let bind = |addr: SocketAddr| async move {
+        tokio::net::TcpListener::bind(addr)
+            .await
+            .map_err(|e| GatewayError::Bind {
+                addr: addr.to_string(),
+                reason: e.to_string(),
+            })
+    };
+    let inference = bind(opts.inference_addr).await?;
+    let admin = bind(opts.admin_addr).await?;
+    let inference_addr = inference.local_addr().map_err(cfg_err)?;
+    let admin_addr = admin.local_addr().map_err(cfg_err)?;
+    *lock(&shared.inference_addr) = inference_addr.to_string();
+    *lock(&shared.admin_addr) = admin_addr.to_string();
+
+    let mut tasks = Vec::new();
+    for (listener, router) in [
+        (inference, inference::router(Arc::clone(&shared))),
+        (admin, admin::router(Arc::clone(&shared))),
+    ] {
+        let s = Arc::clone(&shared);
+        tasks.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown_signal(s))
+                .await;
+        }));
+    }
+    if let Some(server) = ipc_server {
+        let s = Arc::clone(&shared);
+        let handler_shared = Arc::clone(&shared);
+        tasks.push(tokio::spawn(async move {
+            let _ = server
+                .serve(
+                    move |req| {
+                        let shared = Arc::clone(&handler_shared);
+                        async move { ipc::handle(shared, req).await }
+                    },
+                    shutdown_signal(s),
+                )
+                .await;
+        }));
+    }
+    // Stage 5 闲置回收
+    let s = Arc::clone(&shared);
+    tasks.push(tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        let stop = shutdown_signal(Arc::clone(&s));
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => break,
+                _ = tick.tick() => { s.loader.reclaim_idle(); }
+            }
+        }
+    }));
+
+    tracing::info!(%inference_addr, %admin_addr, "zenpied 已启动");
+    Ok(RunningGateway {
+        shared,
+        inference_addr,
+        admin_addr,
+        endpoint: opts.ipc.then_some(endpoint),
+        tasks,
+    })
+}

@@ -3,8 +3,36 @@
 //! 这是 Plan-Only 安全模型的数据形态。插件探测完本机 Agent 配置后，
 //! 返回一份操作清单；宿主复核路径白名单、生成快照、展示 Diff、用户确认后才真正写。
 //! 因此这里**不提供任何执行能力**，只有声明。
+//!
+//! 路径一律是虚拟路径（`~/`、`$HOME/`、`$CONFIG_DIR/`、`$WORKSPACE/` 开头），
+//! 宿主按插件声明的 `agent_paths` 展开并复核；插件看不到也写不了白名单外的真实路径。
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 结构化配置的格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum StructuredFormat {
+    /// TOML（`toml_edit`，保注释与表顺序）。
+    #[default]
+    Toml,
+    /// JSON / JSONC（CST 编辑，保注释与尾逗号）。
+    Jsonc,
+}
+
+/// 对一个键的设置或删除。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyEdit {
+    /// 键路径：每一段是字面键名（如 `["mcp_servers", "zenpie", "url"]`）。
+    pub keys: Vec<String>,
+    /// 新值；`None` 表示删除该键。
+    #[serde(default)]
+    pub value: Option<Value>,
+}
 
 /// 一类落盘操作。
 ///
@@ -13,25 +41,43 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SyncOp {
-    /// 结构化编辑：保注释、缩进、BOM 与 CRLF（TOML / JSONC / YAML）。
+    /// 结构化编辑：保注释、缩进、BOM 与 CRLF（TOML / JSONC）。
     EditStructured {
-        /// 目标文件绝对路径，必须落在插件声明的 `agent_paths` 白名单内。
+        /// 目标文件虚拟路径，必须落在插件声明的 `agent_paths` 白名单内。
         path: String,
+        /// 格式。
+        #[serde(default)]
+        format: StructuredFormat,
+        /// 有序键编辑。
+        #[serde(default)]
+        edits: Vec<KeyEdit>,
     },
-    /// Markdown 受管区块编辑：只在 `<!-- zenpie:begin/end -->` 区间内写入，哈希漂移则暂停。
+    /// Markdown 受管区块编辑：只在本插件的 `<!-- zenpie:begin/end -->` 区间内写入，哈希漂移则暂停。
     EditManagedMarkdown {
-        /// 目标文件绝对路径。
+        /// 目标文件虚拟路径。
         path: String,
+        /// 区块正文；`None` 表示移除本插件的区块（解绑）。
+        #[serde(default)]
+        body: Option<String>,
     },
-    /// 同步一个 Skill 到目标 Agent 的技能目录（symlink / Junction / 受管副本）。
+    /// 把一个 Skill 同步为目标目录下的受管副本（逐文件 SHA-256 跟踪，手改即漂移）。
     SyncSkill {
-        /// Skill 名称。
+        /// Skill 名称（目录名）。
         name: String,
+        /// 目标技能根目录虚拟路径（如 `~/.codex/skills`）。
+        #[serde(default)]
+        target: String,
+        /// `相对路径 → 文本内容`；空表示移除该 Skill 的受管副本。
+        #[serde(default)]
+        files: BTreeMap<String, String>,
     },
     /// 管理 ZenPie 自己拥有的文件（解绑时可直接删除）。
     ManageOwnedFile {
-        /// 目标文件绝对路径。
+        /// 目标文件虚拟路径。
         path: String,
+        /// 文件内容；`None` 表示删除。
+        #[serde(default)]
+        content: Option<String>,
     },
 }
 
@@ -50,7 +96,7 @@ impl SyncOp {
 /// 一次同步的完整计划。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncPlan {
-    /// 计划所属的 Agent 插件 id（如 `agent-codex`）。
+    /// 计划所属的 Agent 插件 id（如 `agent-codex`）；也是受管区块的所有者。
     pub agent: String,
     /// 有序操作列表；宿主按顺序执行，任一失败即整体回滚。
     pub operations: Vec<SyncOp>,
@@ -72,9 +118,13 @@ impl SyncPlan {
         self
     }
 
-    /// `EditStructured` 的便捷构造。
+    /// 没有任何键编辑的 `EditStructured`（TOML）。
     pub fn edit_structured(path: impl Into<String>) -> SyncOp {
-        SyncOp::EditStructured { path: path.into() }
+        SyncOp::EditStructured {
+            path: path.into(),
+            format: StructuredFormat::Toml,
+            edits: Vec::new(),
+        }
     }
 
     /// 是否为空计划（无需落盘）。

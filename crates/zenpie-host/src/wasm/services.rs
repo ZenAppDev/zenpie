@@ -72,11 +72,16 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验 URL：scheme、`http_allow_hosts` 白名单与私有 IP 策略。
+    /// 核验 URL：scheme、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
     ///
     /// **已知边界**：只拦截 IP 字面量形式的私有地址；域名解析到私有地址（DNS 重绑定）
     /// 需要在传输层按解析结果再判一次，随 M1 的 `zenpied` 出站客户端落地。
-    pub fn check(&self, url: &str, caps: &Capabilities) -> Result<(), PluginError> {
+    pub fn check(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+    ) -> Result<(), PluginError> {
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
@@ -106,6 +111,7 @@ impl HttpPolicy {
         let allowed = caps
             .http_allow_hosts
             .iter()
+            .chain(granted)
             .any(|h| h.eq_ignore_ascii_case(&host));
         if allowed {
             Ok(())
@@ -148,6 +154,14 @@ impl HttpPolicy {
             Ok(())
         }
     }
+}
+
+/// 用户在运行期为插件授权的额外主机（例如在 MCP Hub 里添加自建 MCP 服务时一并授权其主机）。
+///
+/// 这是「人工确认」在运行期的延伸：主机由用户在宿主原生界面里显式添加，插件无法自行扩权。
+pub trait HostGrants: Send + Sync + 'static {
+    /// 某个插件被授权的额外主机。
+    fn granted_hosts(&self, plugin_id: &str) -> Vec<String>;
 }
 
 // ------------------------------------------------------------------ 设置 / 事件 / 日志
@@ -246,21 +260,31 @@ impl MemorySink {
     }
 }
 
+/// [`MemorySink`] 最多保留的日志与事件条数（超出后丢弃最旧的一半）。
+pub const MEMORY_SINK_CAPACITY: usize = 2000;
+
+fn push_bounded<T>(v: &mut Vec<T>, item: T) {
+    if v.len() >= MEMORY_SINK_CAPACITY {
+        v.drain(..MEMORY_SINK_CAPACITY / 2);
+    }
+    v.push(item);
+}
+
 impl LogSink for MemorySink {
     fn log(&self, record: LogRecord) {
-        self.logs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(record);
+        push_bounded(
+            &mut self.logs.lock().unwrap_or_else(PoisonError::into_inner),
+            record,
+        );
     }
 }
 
 impl EventSink for MemorySink {
     fn emit(&self, plugin_id: &str, module_id: &str, event: Value) {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((plugin_id.to_string(), module_id.to_string(), event));
+        push_bounded(
+            &mut self.events.lock().unwrap_or_else(PoisonError::into_inner),
+            (plugin_id.to_string(), module_id.to_string(), event),
+        );
     }
 }
 
@@ -522,20 +546,87 @@ pub trait LocalProbe: Send + Sync + 'static {
     -> Result<Option<Value>, PluginError>;
 }
 
+/// 虚拟路径的根。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VirtualRoot {
+    Home,
+    Config,
+    Workspace,
+}
+
+fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
+    for (prefix, root) in [
+        ("$HOME", VirtualRoot::Home),
+        ("~", VirtualRoot::Home),
+        ("$CONFIG_DIR", VirtualRoot::Config),
+        ("$WORKSPACE", VirtualRoot::Workspace),
+    ] {
+        if p == prefix {
+            return Some((root, ""));
+        }
+        if let Some(rest) = p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) {
+            return Some((root, rest));
+        }
+    }
+    None
+}
+
 /// 以真实文件系统实现的只读探测，按 `agent_paths` 白名单与规范化后的真实路径守门（§7 Stage 5）。
 #[derive(Debug, Clone)]
 pub struct FsLocalProbe {
     home: PathBuf,
+    config_dir: PathBuf,
+    workspace: Option<PathBuf>,
     path_env: Option<std::ffi::OsString>,
+}
+
+/// 平台配置目录：Windows `%APPDATA%`；其余平台 `$XDG_CONFIG_HOME` 或 `~/.config`
+/// （opencode、zed 等 CLI 工具在 macOS 上同样使用 `~/.config`）。
+fn default_config_dir(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(a);
+        }
+        return home.join("AppData/Roaming");
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from)
 }
 
 impl FsLocalProbe {
     /// 以指定的 `$HOME` 构造（测试传沙箱目录，严禁触碰真实用户目录）。
     pub fn new(home: impl Into<PathBuf>) -> Self {
+        let home = home.into();
         Self {
-            home: home.into(),
+            config_dir: home.join(".config"),
+            home,
+            workspace: None,
             path_env: std::env::var_os("PATH"),
         }
+    }
+
+    /// 以当前用户真实目录构造（`$CONFIG_DIR` 按平台规则解析）。生产路径专用。
+    pub fn for_current_user(home: impl Into<PathBuf>) -> Self {
+        let home = home.into();
+        Self {
+            config_dir: default_config_dir(&home),
+            ..Self::new(home)
+        }
+    }
+
+    /// 覆盖 `$CONFIG_DIR`。
+    #[must_use]
+    pub fn with_config_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.config_dir = dir.into();
+        self
+    }
+
+    /// 设置 `$WORKSPACE`（Project Profile 的项目根目录）；未设置时 `$WORKSPACE/...` 一律拒绝。
+    #[must_use]
+    pub fn with_workspace(mut self, dir: Option<PathBuf>) -> Self {
+        self.workspace = dir;
+        self
     }
 
     /// 覆盖 `PATH`（测试用）。
@@ -545,13 +636,20 @@ impl FsLocalProbe {
         self
     }
 
-    /// 把 `$HOME/...` / `~/...` 展开成真实路径；拒绝 `..` 与绝对路径。
+    /// 把 `$HOME/` / `~/` / `$CONFIG_DIR/` / `$WORKSPACE/` 开头的虚拟路径展开成真实路径；拒绝 `..` 与绝对路径。
     fn expand(&self, virtual_path: &str) -> Result<PathBuf, PluginError> {
-        let rest = virtual_path
-            .strip_prefix("$HOME/")
-            .or_else(|| virtual_path.strip_prefix("~/"))
-            .or_else(|| (virtual_path == "$HOME" || virtual_path == "~").then_some(""))
-            .ok_or_else(|| PluginError::invalid_input("虚拟路径必须以 $HOME/ 或 ~/ 开头"))?;
+        let (base, rest) = split_virtual(virtual_path).ok_or_else(|| {
+            PluginError::invalid_input(
+                "虚拟路径必须以 $HOME/、~/、$CONFIG_DIR/ 或 $WORKSPACE/ 开头",
+            )
+        })?;
+        let base = match base {
+            VirtualRoot::Home => self.home.clone(),
+            VirtualRoot::Config => self.config_dir.clone(),
+            VirtualRoot::Workspace => self.workspace.clone().ok_or_else(|| {
+                PluginError::capability_denied("当前没有打开项目（$WORKSPACE 未设置）")
+            })?,
+        };
         let rel = Path::new(rest);
         if rel
             .components()
@@ -559,7 +657,7 @@ impl FsLocalProbe {
         {
             return Err(PluginError::invalid_input("虚拟路径不允许 .. 或绝对路径"));
         }
-        Ok(self.home.join(rel))
+        Ok(base.join(rel))
     }
 
     /// 白名单前缀：`$HOME/.codex/**` → `<home>/.codex`。
@@ -599,6 +697,81 @@ impl FsLocalProbe {
             .collect();
         if real_roots.iter().any(|r| real.starts_with(r)) {
             Ok(Some(real))
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "`{virtual_path}` 解析到白名单之外（符号链接逃逸）"
+            )))
+        }
+    }
+}
+
+/// 规范化路径；不存在的尾段原样拼回（它们还不存在，不可能是符号链接）。
+fn canonical_lenient(path: &Path) -> std::io::Result<PathBuf> {
+    let mut rest = Vec::new();
+    let mut cur = path;
+    loop {
+        match std::fs::canonicalize(cur) {
+            Ok(base) => {
+                let mut out = base;
+                for seg in rest.iter().rev() {
+                    out.push(seg);
+                }
+                return Ok(out);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let name = cur
+                    .file_name()
+                    .ok_or_else(|| std::io::Error::other("路径没有可规范化的祖先"))?;
+                rest.push(name.to_os_string());
+                cur = cur
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("路径没有可规范化的祖先"))?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+impl FsLocalProbe {
+    /// 写入前的白名单复核：返回真实路径（目标或父目录可以尚不存在）。
+    ///
+    /// 与只读探测同样两次比较：展开后的字面路径必须在白名单前缀内（防 `..`），
+    /// 已存在部分规范化后也必须在规范化的白名单前缀内（防符号链接逃逸）。
+    pub fn resolve_for_write(
+        &self,
+        caps: &Capabilities,
+        virtual_path: &str,
+    ) -> Result<PathBuf, PluginError> {
+        let path = self.expand(virtual_path)?;
+        // (根, 是否目录通配)：通配条目只放行其下的路径，精确条目只放行它自己
+        let entries: Vec<(PathBuf, bool)> = caps
+            .agent_paths
+            .iter()
+            .filter_map(|p| {
+                let glob = p.ends_with("/**") || p.ends_with("/*");
+                let trimmed = p.trim_end_matches("/**").trim_end_matches("/*");
+                self.expand(trimmed).ok().map(|r| (r, glob))
+            })
+            .collect();
+        let allowed = |p: &Path, r: &Path, glob: bool| {
+            if glob {
+                p.starts_with(r) && p != r
+            } else {
+                p == r
+            }
+        };
+        if !entries.iter().any(|(r, g)| allowed(&path, r, *g)) {
+            return Err(PluginError::capability_denied(format!(
+                "`{virtual_path}` 不在 agent_paths 白名单内"
+            )));
+        }
+        let real = canonical_lenient(&path).map_err(|e| io_err(&e))?;
+        let real_entries: Vec<(PathBuf, bool)> = entries
+            .iter()
+            .filter_map(|(r, g)| canonical_lenient(r).ok().map(|r| (r, *g)))
+            .collect();
+        if real_entries.iter().any(|(r, g)| allowed(&real, r, *g)) {
+            Ok(real)
         } else {
             Err(PluginError::capability_denied(format!(
                 "`{virtual_path}` 解析到白名单之外（符号链接逃逸）"
@@ -690,6 +863,8 @@ pub struct HostServices {
     pub http: Option<Arc<dyn HttpTransport>>,
     /// 出站策略。
     pub http_policy: HttpPolicy,
+    /// 用户运行期授权的额外主机。
+    pub host_grants: Option<Arc<dyn HostGrants>>,
     /// 设置。
     pub settings: Option<Arc<dyn SettingsProvider>>,
     /// 事件。
@@ -711,6 +886,7 @@ impl fmt::Debug for HostServices {
         f.debug_struct("HostServices")
             .field("http", &self.http.is_some())
             .field("http_policy", &self.http_policy)
+            .field("host_grants", &self.host_grants.is_some())
             .field("settings", &self.settings.is_some())
             .field("events", &self.events.is_some())
             .field("logs", &self.logs.is_some())
@@ -737,29 +913,40 @@ mod tests {
     fn http_policy_enforces_allowlist_scheme_and_private_ip() {
         let strict = HttpPolicy::default();
         let c = caps(&["api.tavily.com", "127.0.0.1"]);
-        assert!(strict.check("https://api.tavily.com/search", &c).is_ok());
-        assert!(strict.check("https://API.Tavily.com/search", &c).is_ok());
+        assert!(
+            strict
+                .check("https://api.tavily.com/search", &c, &[])
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check("https://API.Tavily.com/search", &c, &[])
+                .is_ok()
+        );
         let deny = |r: Result<(), PluginError>| r.expect_err("must deny").code;
         assert_eq!(
-            deny(strict.check("https://evil.com/", &c)),
+            deny(strict.check("https://evil.com/", &c, &[])),
             ErrorCode::CapabilityDenied
         );
         assert_eq!(
-            deny(strict.check("http://api.tavily.com/", &c)),
+            deny(strict.check("http://api.tavily.com/", &c, &[])),
             ErrorCode::CapabilityDenied
         );
         assert_eq!(
-            deny(strict.check("https://127.0.0.1/", &c)),
+            deny(strict.check("https://127.0.0.1/", &c, &[])),
             ErrorCode::CapabilityDenied
         );
         assert_eq!(
-            deny(strict.check("https://u:p@api.tavily.com/", &c)),
+            deny(strict.check("https://u:p@api.tavily.com/", &c, &[])),
             ErrorCode::InvalidInput
         );
-        assert_eq!(deny(strict.check("not a url", &c)), ErrorCode::InvalidInput);
+        assert_eq!(
+            deny(strict.check("not a url", &c, &[])),
+            ErrorCode::InvalidInput
+        );
         assert!(
             HttpPolicy::permissive_for_tests()
-                .check("http://127.0.0.1:8080/x", &c)
+                .check("http://127.0.0.1:8080/x", &c, &[])
                 .is_ok()
         );
     }
@@ -791,6 +978,45 @@ mod tests {
             KeyOutcome::from_wire(&json!({})),
             KeyOutcome::TransientError
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_for_write_allows_new_files_but_blocks_escape() {
+        let home = tempfile::tempdir().expect("home");
+        let outside = tempfile::tempdir().expect("outside");
+        let probe = FsLocalProbe::new(home.path());
+        let c = Capabilities {
+            agent_paths: vec![
+                "$HOME/.codex/config.toml".to_string(),
+                "$HOME/.codex/skills/**".to_string(),
+            ],
+            ..Capabilities::default()
+        };
+        // 目录都还不存在：仍可解析到白名单内的新文件
+        let p = probe
+            .resolve_for_write(&c, "~/.codex/skills/pdf/SKILL.md")
+            .expect("new file");
+        assert!(p.ends_with(".codex/skills/pdf/SKILL.md"), "{}", p.display());
+        probe
+            .resolve_for_write(&c, "~/.codex/config.toml")
+            .expect("exact entry");
+        for bad in ["~/.codex/other.toml", "~/.codex/skills", "~/.ssh/config"] {
+            assert_eq!(
+                probe.resolve_for_write(&c, bad).expect_err(bad).code,
+                ErrorCode::CapabilityDenied,
+                "{bad}"
+            );
+        }
+        // 白名单根之下的符号链接指向外部：写入被拒
+        // （白名单根自身是用户建的符号链接时照常跟随，与只读 `resolve` 一致，兼容 dotfiles 管理器）
+        std::fs::create_dir_all(home.path().join(".codex/skills")).expect("mkdir");
+        std::os::unix::fs::symlink(outside.path(), home.path().join(".codex/skills/pdf"))
+            .expect("symlink");
+        let err = probe
+            .resolve_for_write(&c, "~/.codex/skills/pdf/SKILL.md")
+            .expect_err("escape");
+        assert_eq!(err.code, ErrorCode::CapabilityDenied);
     }
 
     #[cfg(unix)]
@@ -845,5 +1071,48 @@ mod tests {
             probe.list_dir(&c, "$HOME/.codex").expect("list"),
             vec!["config.toml", "escape"]
         );
+    }
+}
+
+#[cfg(test)]
+mod virtual_root_tests {
+    use super::*;
+
+    #[test]
+    fn config_dir_and_workspace_roots() {
+        let home = tempfile::tempdir().expect("home");
+        let ws = tempfile::tempdir().expect("ws");
+        std::fs::create_dir_all(home.path().join(".config/zed")).expect("mkdir");
+        std::fs::write(home.path().join(".config/zed/settings.json"), "{}").expect("write");
+        std::fs::write(ws.path().join("AGENTS.md"), "rules").expect("write");
+        let caps = Capabilities {
+            agent_paths: vec![
+                "$CONFIG_DIR/zed/settings.json".into(),
+                "$WORKSPACE/AGENTS.md".into(),
+            ],
+            ..Capabilities::default()
+        };
+        let probe = FsLocalProbe::new(home.path());
+        assert_eq!(
+            probe
+                .read_text_file(&caps, "$CONFIG_DIR/zed/settings.json", 64)
+                .expect("read"),
+            Some("{}".into())
+        );
+        assert_eq!(
+            probe
+                .path_exists(&caps, "$WORKSPACE/AGENTS.md")
+                .expect_err("无项目")
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+        let probe = probe.with_workspace(Some(ws.path().to_path_buf()));
+        assert_eq!(
+            probe
+                .read_text_file(&caps, "$WORKSPACE/AGENTS.md", 64)
+                .expect("read"),
+            Some("rules".into())
+        );
+        assert!(split_virtual("$WORKSPACEX/a").is_none(), "前缀必须完整匹配");
     }
 }

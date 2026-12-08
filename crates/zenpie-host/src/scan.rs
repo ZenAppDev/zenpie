@@ -214,7 +214,14 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        // 以 `.` 开头的目录是宿主自己的（`.rollback/` 回退快照、`.staging/` 暂存），不是插件
+        .filter(|p| {
+            p.is_dir()
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+        })
         .collect();
     dirs.sort();
 

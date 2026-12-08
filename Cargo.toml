@@ -42,10 +42,12 @@ zenpie-x = { version = "0.0.0", path = "crates/zenpie-x" }
 zenpie-host = { version = "0.0.0", path = "crates/zenpie-host" }
 zenpie-core = { version = "0.0.0", path = "crates/zenpie-core" }
 zenpie-agent = { version = "0.0.0", path = "crates/zenpie-agent" }
+# 仅供 tests/e2e 的 Layer C 无头驱动 daemonctl / 能力中心矩阵
+desktop = { version = "0.0.0", path = "crates/desktop" }
 
 # 异步与 HTTP（§7：全部纯 Rust）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "process", "sync", "time"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query"] }
 hyper = { version = "1", default-features = false }
 tower = { version = "0.5", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream", "charset", "socks"] }
@@ -63,6 +65,7 @@ hkdf = "0.12"
 sha2 = "0.10"
 hmac = "0.12"
 subtle = "2"
+getrandom = "0.3"
 
 # 归档（§7：严禁 zstd-sys / libz-sys / bzip2-sys）
 tar = { version = "0.4", default-features = false }
@@ -81,6 +84,7 @@ libloading = "0.9"
 wit-parser = { version = "0.264", default-features = false, features = ["std"] }
 
 # 保格式编辑与系统原语
+jsonc-parser = { version = "0.34.2", features = ["cst"] }
 toml_edit = { version = "0.25", features = ["serde", "parse"] }
 tempfile = "3"
 fs4 = { version = "1", features = ["sync"] }
@@ -94,6 +98,7 @@ url = "2"
 gpui-kit = "=0.13.0"
 
 # 通用
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -124,3 +129,8 @@ unwrap_used = "warn"
 lto = "thin"
 codegen-units = 16
 panic = "abort"
+
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+strip = "debuginfo"

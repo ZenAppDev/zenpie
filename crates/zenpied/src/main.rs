@@ -1,13 +1,12 @@
 //! zenpied 命令行入口（01-architecture.md §2.1）。
 //!
-//! M0 落地不依赖网关双平面的部分：
+//! - `serve`：双端口双平面网关（推理面 3625 / 管理面 3626）+ 本机 IPC；
+//! - `stop`、`status`、`admin-header list|add|remove|rotate`、`plugins confirm|enable|disable|reload`：
+//!   经本机 IPC 委托运行中的 `zenpied`（§2.1，数据目录唯一写入者）；
+//! - `plugins list`：守护进程在运行时经 IPC 查询，否则（或给了 `--plugins-dir`）离线跑 Stage 0–2；
+//! - `safe-mode status|clear|release`：Stage 7 修复入口，直接读写状态目录（安全模式下也必须可用）。
 //!
-//! - `version [--json]`；
-//! - `plugins list`：对插件目录跑 Stage 0–2（零代码执行），列出每个插件的判定；
-//! - `safe-mode status|clear`、`safe-mode release <id>`：Stage 7 安全模式与隔离的修复入口。
-//!
-//! 按 §2.1，这些子命令最终应经平台安全 IPC 委托运行中的 `zenpied` 执行（数据目录唯一写入者）；
-//! M0 还没有常驻进程，直接读写 `--state-dir` / `--plugins-dir`。`serve` 随 M1 落地。
+//! 全局 `--home <dir>` 等价于 `ZENPIE_HOME`，把全部数据收拢到该目录（测试、便携、容器）。
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -24,6 +23,9 @@ use zenpie_host::{
 #[derive(Debug, Parser)]
 #[command(name = "zenpied", version, about, long_about = None)]
 struct Cli {
+    /// 实例根目录（等价于 `ZENPIE_HOME`）。
+    #[arg(long, global = true, env = "ZENPIE_HOME")]
+    home: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -36,8 +38,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// 启动网关（M1 落地）。
-    Serve,
+    /// 启动网关：双端口双平面 + 本机 IPC。
+    Serve {
+        /// 推理面监听地址。
+        #[arg(long, default_value = "127.0.0.1:3625")]
+        inference_addr: std::net::SocketAddr,
+        /// 管理面监听地址。
+        #[arg(long, default_value = "127.0.0.1:3626")]
+        admin_addr: std::net::SocketAddr,
+        /// 远端无头策略：拒绝 `rust-dylib` 插件，且主密钥必须由 `ZENPIE_MASTER_KEY` 或已有密钥文件提供。
+        #[arg(long)]
+        headless: bool,
+        /// 允许插件访问本机回环 / 私有地址与明文 HTTP（仅开发调试）。
+        #[arg(long, hide = true)]
+        dev_allow_private_network: bool,
+    },
+    /// 让运行中的网关排空后退出。
+    Stop,
+    /// 查看运行中网关的状态。
+    Status,
+    /// 管理面多设备管理 Key（`X-Zenpie-Admin-Key`）。
+    AdminHeader {
+        #[command(subcommand)]
+        command: AdminHeaderCommand,
+    },
     /// 插件管理。
     Plugins {
         #[command(subcommand)]
@@ -54,12 +78,34 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum AdminHeaderCommand {
+    /// 列出管理 Key。
+    List,
+    /// 签发一把新管理 Key（明文只输出这一次）。
+    Add {
+        /// 备注（设备名）。
+        #[arg(long, default_value = "cli")]
+        label: String,
+    },
+    /// 吊销。
+    Remove {
+        /// Key id。
+        id: String,
+    },
+    /// 轮换：签发同名新 Key 并吊销旧 Key。
+    Rotate {
+        /// Key id。
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum PluginsCommand {
-    /// 对插件目录跑 Stage 0–2 并列出判定（不执行任何插件代码）。
+    /// 列出插件：守护进程运行时经 IPC 查询；给了 `--plugins-dir` 时离线跑 Stage 0–2（不执行任何插件代码）。
     List {
-        /// 插件根目录。
+        /// 插件根目录（离线模式）。
         #[arg(long, env = "ZENPIE_PLUGINS_DIR")]
-        plugins_dir: PathBuf,
+        plugins_dir: Option<PathBuf>,
         /// 信任账本（`trust-ledger.toml`）；缺省时视为空账本。
         #[arg(long)]
         ledger: Option<PathBuf>,
@@ -72,6 +118,111 @@ enum PluginsCommand {
         /// 以 JSON 输出。
         #[arg(long)]
         json: bool,
+    },
+    /// 确认插件当前的权限与摘要（写入信任账本）。
+    Confirm {
+        /// 插件 id。
+        id: String,
+        /// 用户核对过的联合 SHA-256。
+        #[arg(long)]
+        sha256: String,
+    },
+    /// 启用插件。
+    Enable {
+        /// 插件 id。
+        id: String,
+    },
+    /// 停用插件。
+    Disable {
+        /// 插件 id。
+        id: String,
+    },
+    /// 热重载插件（旁路构建新一代、原子切流）。
+    Reload {
+        /// 插件 id。
+        id: String,
+    },
+    /// 管理索引订阅源。
+    Sources {
+        #[command(subcommand)]
+        command: SourcesCommand,
+    },
+    /// 浏览订阅源中的插件（只展示，绝不自动安装）。
+    Discover {
+        /// 只看某个源。
+        #[arg(long)]
+        source: Option<String>,
+        /// 只列出新上架的插件，并在浏览后标记为已读。
+        #[arg(long)]
+        new: bool,
+    },
+    /// 检查已安装插件的更新（只比对最初安装来源）。
+    CheckUpdates,
+    /// 从索引安装插件：先展示权限 Diff，需 `--sha256` 回传确认的联合摘要才会落盘。
+    Install {
+        /// 插件 id。
+        id: String,
+        /// 订阅源（缺省官方源）。
+        #[arg(long)]
+        source: Option<String>,
+        /// 确认的联合 SHA-256（来自 Diff 的 `new_combined_sha256`）。
+        #[arg(long)]
+        sha256: Option<String>,
+    },
+    /// 更新插件：不带 `--sha256` 时只展示 Diff；`--yes-unchanged-perms` 批量放行权限未扩张的更新。
+    Update {
+        /// 插件 id（与 `--yes-unchanged-perms` 二选一）。
+        id: Option<String>,
+        /// 确认的联合 SHA-256。
+        #[arg(long)]
+        sha256: Option<String>,
+        /// 无头批量：只放行权限未扩张且未升格 rust-dylib 的更新。
+        #[arg(long, conflicts_with = "id")]
+        yes_unchanged_perms: bool,
+    },
+    /// 回退到上一版本（保留 `data/`）。
+    Rollback {
+        /// 插件 id。
+        id: String,
+    },
+    /// 锁定版本（不再提示更新）。
+    Pin {
+        /// 插件 id。
+        id: String,
+    },
+    /// 解除版本锁定。
+    Unpin {
+        /// 插件 id。
+        id: String,
+    },
+    /// 把插件目录打成确定性 `.zenpie-plugin`（纯 Rust tar + gzip），输出 SHA-256。
+    Pack {
+        /// 插件目录。
+        dir: PathBuf,
+        /// 输出文件；缺省为 `<id>-<version>.zenpie-plugin`。
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SourcesCommand {
+    /// 列出订阅源。
+    List,
+    /// 添加订阅源。
+    Add {
+        /// 源 id。
+        id: String,
+        /// 仓库地址（https）。
+        repository: String,
+        /// `registry.json` 地址；缺省按 GitHub 约定推导。
+        #[arg(long)]
+        index_url: Option<String>,
+    },
+    /// 删除订阅源。
+    Remove {
+        /// 源 id。
+        id: String,
     },
 }
 
@@ -256,14 +407,155 @@ fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCode {
     }
 }
 
+fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, String> {
+    match home {
+        Some(h) => Ok(zenpie_x::dirs::Dirs::under(h)),
+        None => zenpie_x::dirs::Dirs::resolve(None).map_err(|e| e.to_string()),
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| panic!("无法创建 tokio 运行时：{e}"))
+}
+
+/// 经本机 IPC 调用运行中的网关。
+fn ipc(home: Option<&PathBuf>, request: serde_json::Value) -> Result<serde_json::Value, String> {
+    let d = dirs(home)?;
+    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
+    let raw = runtime()
+        .block_on(zenpie_x::ipc::call(
+            &endpoint,
+            &serde_json::to_vec(&request).unwrap_or_default(),
+        ))
+        .map_err(|e| format!("无法连接运行中的 zenpied（{}）：{e}", endpoint.display()))?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    match (v.get("ok"), v.get("err")) {
+        (Some(ok), _) => Ok(ok.clone()),
+        (_, Some(e)) => Err(e.as_str().unwrap_or("未知错误").to_string()),
+        _ => Err("IPC 响应格式错误".into()),
+    }
+}
+
+fn ipc_print(home: Option<&PathBuf>, request: serde_json::Value) -> ExitCode {
+    match ipc(home, request) {
+        Ok(serde_json::Value::String(s)) => {
+            println!("{s}");
+            ExitCode::SUCCESS
+        }
+        Ok(v) => print_json(&v),
+        Err(e) => fail(e),
+    }
+}
+
+/// 暂存并展示 Diff；给了 `--sha256` 且与暂存一致才落盘（CLI 等价于原生确认框）。
+fn preview_then_apply(
+    home: Option<&PathBuf>,
+    id: &str,
+    source: Option<&str>,
+    sha256: Option<&str>,
+) -> ExitCode {
+    let diff = match ipc(
+        home,
+        serde_json::json!({"cmd": "plugins.preview", "id": id, "source": source}),
+    ) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let Some(confirmed) = sha256 else {
+        eprintln!("核对下面的权限 Diff 后，用 --sha256 <new_combined_sha256> 确认：");
+        return print_json(&diff);
+    };
+    ipc_print(
+        home,
+        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": confirmed}),
+    )
+}
+
+fn serve(
+    home: Option<&PathBuf>,
+    inference_addr: std::net::SocketAddr,
+    admin_addr: std::net::SocketAddr,
+    headless: bool,
+    dev_allow_private_network: bool,
+) -> ExitCode {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("ZENPIE_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .try_init();
+    let d = match dirs(home) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let mut opts = zenpied::gateway::GatewayOptions::local(d);
+    opts.inference_addr = inference_addr;
+    opts.admin_addr = admin_addr;
+    if headless {
+        opts.host_policy = HostPolicy::headless();
+        opts.create_master_key = false;
+    }
+    if dev_allow_private_network {
+        opts.http_policy = zenpie_host::wasm::HttpPolicy::permissive_for_tests();
+    }
+    opts.bootstrap_admin_key = std::env::var("ZENPIE_ADMIN_KEY")
+        .ok()
+        .filter(|k| !k.is_empty());
+    runtime().block_on(async move {
+        let running = match zenpied::gateway::start(opts).await {
+            Ok(r) => r,
+            Err(e) => return fail(e),
+        };
+        // 机器可读的就绪行：daemonctl / e2e 读取实际端口
+        println!(
+            "{}",
+            serde_json::json!({"event": "ready", "inference": running.inference_addr.to_string(), "admin": running.admin_addr.to_string()})
+        );
+        let shared = std::sync::Arc::clone(&running.shared);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            shared.request_shutdown();
+        });
+        running.wait().await;
+        ExitCode::SUCCESS
+    })
+}
+
+fn pack(dir: &std::path::Path, output: Option<PathBuf>) -> ExitCode {
+    let (bytes, sha) = match zenpie_host::package::pack(dir) {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    let out = output.unwrap_or_else(|| {
+        let m = std::fs::read_to_string(dir.join("plugin.toml"))
+            .ok()
+            .and_then(|t| zenpie_host::Manifest::parse(&t).ok());
+        let name = m.map_or_else(
+            || "plugin".to_string(),
+            |m| format!("{}-{}", m.id, m.version),
+        );
+        PathBuf::from(format!("{name}.{}", zenpie_host::package::EXTENSION))
+    });
+    if let Err(e) = std::fs::write(&out, &bytes) {
+        return fail(format!("写入 {} 失败：{e}", out.display()));
+    }
+    println!("{sha}  {}", out.display());
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let home = cli.home.as_ref();
     match cli.command {
         Command::Version { json } => {
             let info = VersionInfo {
                 name: "zenpied",
                 version: env!("CARGO_PKG_VERSION"),
-                stage: "m0-loader",
+                stage: "m2",
             };
             if json {
                 print_json(&info)
@@ -272,17 +564,121 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Command::Serve => fail("serve 尚未实现，见 docs/architecture/01-architecture.md §10 M1"),
-        Command::Plugins {
-            command:
-                PluginsCommand::List {
-                    plugins_dir,
-                    ledger,
-                    active,
-                    headless,
-                    json,
+        Command::Serve {
+            inference_addr,
+            admin_addr,
+            headless,
+            dev_allow_private_network,
+        } => serve(
+            home,
+            inference_addr,
+            admin_addr,
+            headless,
+            dev_allow_private_network,
+        ),
+        Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),
+        Command::Status => ipc_print(home, serde_json::json!({"cmd": "status"})),
+        Command::AdminHeader { command } => ipc_print(
+            home,
+            match command {
+                AdminHeaderCommand::List => serde_json::json!({"cmd": "admin-key.list"}),
+                AdminHeaderCommand::Add { label } => {
+                    serde_json::json!({"cmd": "admin-key.add", "label": label})
+                }
+                AdminHeaderCommand::Remove { id } => {
+                    serde_json::json!({"cmd": "admin-key.remove", "id": id})
+                }
+                AdminHeaderCommand::Rotate { id } => {
+                    serde_json::json!({"cmd": "admin-key.rotate", "id": id})
+                }
+            },
+        ),
+        Command::Plugins { command } => match command {
+            PluginsCommand::List {
+                plugins_dir: Some(plugins_dir),
+                ledger,
+                active,
+                headless,
+                json,
+            } => plugins_list(plugins_dir, ledger, active, headless, json),
+            PluginsCommand::List {
+                plugins_dir: None, ..
+            } => ipc_print(home, serde_json::json!({"cmd": "plugins.list"})),
+            PluginsCommand::Confirm { id, sha256 } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "plugins.confirm", "id": id, "sha256": sha256}),
+            ),
+            PluginsCommand::Enable { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.enable", "id": id}))
+            }
+            PluginsCommand::Disable { id } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "plugins.disable", "id": id}),
+            ),
+            PluginsCommand::Reload { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.reload", "id": id}))
+            }
+            PluginsCommand::Sources { command } => ipc_print(
+                home,
+                match command {
+                    SourcesCommand::List => serde_json::json!({"cmd": "sources.list"}),
+                    SourcesCommand::Add {
+                        id,
+                        repository,
+                        index_url,
+                    } => {
+                        serde_json::json!({"cmd": "sources.add", "id": id, "repository": repository, "index_url": index_url})
+                    }
+                    SourcesCommand::Remove { id } => {
+                        serde_json::json!({"cmd": "sources.remove", "id": id})
+                    }
                 },
-        } => plugins_list(plugins_dir, ledger, active, headless, json),
+            ),
+            PluginsCommand::Discover { source, new } => match ipc(
+                home,
+                serde_json::json!({"cmd": "plugins.discover", "source": source, "mark_seen": new}),
+            ) {
+                Ok(mut v) if new => {
+                    if let Some(list) = v.get_mut("plugins").and_then(|p| p.as_array_mut()) {
+                        list.retain(|p| {
+                            p.get("new_in_registry") == Some(&serde_json::Value::Bool(true))
+                        });
+                    }
+                    print_json(&v)
+                }
+                Ok(v) => print_json(&v),
+                Err(e) => fail(e),
+            },
+            PluginsCommand::CheckUpdates => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.check-updates"}))
+            }
+            PluginsCommand::Install { id, source, sha256 } => {
+                preview_then_apply(home, &id, source.as_deref(), sha256.as_deref())
+            }
+            PluginsCommand::Update {
+                yes_unchanged_perms: true,
+                ..
+            } => ipc_print(home, serde_json::json!({"cmd": "plugins.update-unchanged"})),
+            PluginsCommand::Update { id: None, .. } => {
+                fail("需要插件 id，或使用 --yes-unchanged-perms 批量更新")
+            }
+            PluginsCommand::Update {
+                id: Some(id),
+                sha256,
+                ..
+            } => preview_then_apply(home, &id, None, sha256.as_deref()),
+            PluginsCommand::Rollback { id } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "plugins.rollback", "id": id}),
+            ),
+            PluginsCommand::Pin { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.pin", "id": id}))
+            }
+            PluginsCommand::Unpin { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.unpin", "id": id}))
+            }
+            PluginsCommand::Pack { dir, output } => pack(&dir, output),
+        },
         Command::SafeMode { state_dir, command } => safe_mode(state_dir, command),
     }
 }

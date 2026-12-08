@@ -27,16 +27,16 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
-use wasmi::{CompilationMode, Config, Engine, Linker, Module};
+use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
 
 pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY};
 pub use instance::{CallError, CallOptions};
 pub use net::ReqwestTransport;
 pub use services::{
-    DirStorage, EventSink, FsLocalProbe, HostKeyPools, HostServices, HttpPolicy, HttpTransport,
-    InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord, LogSink,
-    MemorySettings, MemorySink, OutboundRequest, PluginStorage, SettingsProvider,
+    DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools, HostServices, HttpPolicy,
+    HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord,
+    LogSink, MemorySettings, MemorySink, OutboundRequest, PluginStorage, SettingsProvider,
     validate_storage_key,
 };
 pub use validate::{AbiSection, LoadError, validate_module};
@@ -117,7 +117,15 @@ impl WasmRuntime {
     pub fn new(config: RuntimeConfig) -> Self {
         let mut c = Config::default();
         c.consume_fuel(true)
-            .compilation_mode(CompilationMode::LazyTranslation);
+            .compilation_mode(CompilationMode::LazyTranslation)
+            .fuel_cost(CustomFuelCosts {
+                bytes_copied_per_fuel: 64,
+                // wasmi 2.0.5 在懒翻译时若剩余 fuel 低于翻译成本，compile_or_get_func_entry
+                // 会把 ResumableOutOfFuelError 包装成普通 Error 陷阱而不是可恢复的 OutOfFuel；
+                // 模块已在 Stage 3 完成校验，翻译成本不再从执行分片中扣除。
+                fuel_per_bytes_translated: 0,
+                fuel_per_bytes_validated: 0,
+            });
         let engine = Engine::new(&c);
         // 链接器只注册固定的宿主函数，失败属于宿主自身缺陷。
         let linker =
@@ -464,6 +472,20 @@ impl WasmPlugin {
         function: &str,
         args: Vec<u8>,
     ) -> Result<CallOutput, CallError> {
+        self.call_with_bodies(ctx, interface, function, Vec::new(), |_| args)
+            .await
+    }
+
+    /// 带输入流的调用：先把 `inputs` 放进本次调用的句柄表，再用分到的句柄号构造参数
+    /// （网关把客户端请求体作为 `http-request.body` 交给 provider 插件时使用）。
+    pub async fn call_with_bodies(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        interface: &str,
+        function: &str,
+        inputs: Vec<Body>,
+        build_args: impl FnOnce(&[u32]) -> Vec<u8>,
+    ) -> Result<CallOutput, CallError> {
         let export = core::export_name(interface, function);
         let timeout_deadline = Instant::now() + self.call_timeout;
         let deadline = ctx
@@ -481,7 +503,13 @@ impl WasmPlugin {
         } else {
             ctx.enter(self.id())
         };
-        let bodies = Arc::new(Mutex::new(BodyTable::default()));
+        let mut table = BodyTable::default();
+        let mut handles = Vec::with_capacity(inputs.len());
+        for body in inputs {
+            handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
+        }
+        let args = build_args(&handles);
+        let bodies = Arc::new(Mutex::new(table));
         inst.store.data_mut().scope = Some(CallScope {
             ctx: inner_ctx,
             bodies: Arc::clone(&bodies),

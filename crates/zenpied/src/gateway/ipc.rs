@@ -1,0 +1,159 @@
+//! 本机 IPC 命令（01-architecture.md §2.1：本机 CLI 经平台安全 IPC 委托运行中的 `zenpied`，保证数据目录唯一写入者）。
+//!
+//! IPC 端点只有同一用户能连（Unix `0600` 套接字 / 本机命名管道），因此它是本机的信任根：
+//! 首次启动没有任何管理 Key 时，桌面端 daemonctl 与 CLI 经 IPC 签发第一把。
+//!
+//! 请求：`{"cmd": "...", ...}`；响应：`{"ok": <结果>}` 或 `{"err": "<原因>"}`。
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use zenpie_api::Status;
+
+use super::{Shared, admin, lock};
+
+fn ok(v: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "ok": v })).unwrap_or_default()
+}
+
+fn err(msg: impl std::fmt::Display) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "err": msg.to_string() })).unwrap_or_default()
+}
+
+fn str_arg<'a>(req: &'a Value, name: &str) -> Result<&'a str, String> {
+    req.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("缺少参数 {name}"))
+}
+
+pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
+    let req: Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(e) => return err(format!("请求不是合法 JSON：{e}")),
+    };
+    let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default();
+    let result: Result<Value, String> = async {
+        match cmd {
+            "status" => Ok(serde_json::to_value(Status {
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                inference_addr: lock(&s.inference_addr).clone(),
+                admin_addr: lock(&s.admin_addr).clone(),
+                uptime_secs: s.started.elapsed().as_secs(),
+                safe_mode: s.safe_mode,
+                revision: s.revision(),
+            })
+            .unwrap_or(Value::Null)),
+            "stop" => {
+                s.request_shutdown();
+                Ok(json!("stopping"))
+            }
+            "admin-key.add" => {
+                let label = req.get("label").and_then(Value::as_str).unwrap_or("cli");
+                admin::create_admin_key(&s, label)
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "admin-key.list" => Ok(json!(
+                s.config()
+                    .admin_keys
+                    .iter()
+                    .map(|k| json!({"id": k.id, "label": k.label, "created_at": k.created_at}))
+                    .collect::<Vec<_>>()
+            )),
+            "admin-key.remove" => admin::delete_admin_key(&s, str_arg(&req, "id")?, true)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "admin-key.rotate" => {
+                let id = str_arg(&req, "id")?;
+                let label = s
+                    .config()
+                    .admin_keys
+                    .iter()
+                    .find(|k| k.id == id)
+                    .map(|k| k.label.clone())
+                    .ok_or_else(|| format!("管理 Key {id} 不存在"))?;
+                let fresh = admin::create_admin_key(&s, &label).map_err(|e| e.to_string())?;
+                admin::delete_admin_key(&s, id, true).map_err(|e| e.to_string())?;
+                Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
+            }
+            "plugins.list" => Ok(serde_json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
+            "plugins.confirm" => s
+                .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .await
+                .map(|()| json!("confirmed"))
+                .map_err(|e| e.to_string()),
+            "plugins.enable" | "plugins.disable" => s
+                .set_enabled(str_arg(&req, "id")?, cmd == "plugins.enable")
+                .await
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            "plugins.reload" => s
+                .reload_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|()| json!("reloaded"))
+                .map_err(|e| e.to_string()),
+            "plugins.refresh" => s
+                .refresh_plugins()
+                .await
+                .map(|()| json!("refreshed"))
+                .map_err(|e| e.to_string()),
+            "sources.list" => s.sources().map(|v| json!(v)).map_err(|e| e.to_string()),
+            "sources.add" => s
+                .add_source(
+                    str_arg(&req, "id")?,
+                    str_arg(&req, "repository")?,
+                    req.get("index_url").and_then(Value::as_str),
+                )
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "sources.remove" => s
+                .remove_source(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "plugins.discover" => s
+                .discover(
+                    req.get("source").and_then(Value::as_str),
+                    req.get("mark_seen")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.check-updates" => s
+                .check_updates()
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.preview" => s
+                .preview(
+                    str_arg(&req, "id")?,
+                    req.get("source").and_then(Value::as_str),
+                )
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.apply" => s
+                .apply_staged(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.update-unchanged" => {
+                s.update_unchanged_perms().await.map_err(|e| e.to_string())
+            }
+            "plugins.rollback" => s
+                .rollback_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|v| json!({"version": v}))
+                .map_err(|e| e.to_string()),
+            "plugins.pin" | "plugins.unpin" => s
+                .set_pinned(str_arg(&req, "id")?, cmd == "plugins.pin")
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            other => Err(format!("未知命令 {other}")),
+        }
+    }
+    .await;
+    match result {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}

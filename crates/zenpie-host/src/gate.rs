@@ -99,6 +99,11 @@ impl TrustLedger {
             .insert(candidate.manifest.id.clone(), TrustRecord::of(candidate));
     }
 
+    /// 还原一条既有快照（回滚到上一版本时，恢复当时用户确认过的记录）。
+    pub fn restore(&mut self, record: TrustRecord) {
+        self.plugins.insert(record.id.clone(), record);
+    }
+
     /// 撤销信任（卸载或用户手动收回）。
     pub fn revoke(&mut self, id: &str) -> Option<TrustRecord> {
         self.plugins.remove(id)
@@ -175,7 +180,7 @@ pub enum PendingReason {
 }
 
 /// 相对确认快照新增的权限。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDelta {
     /// 新增的 HTTPS 主机。
     pub http_allow_hosts: Vec<String>,

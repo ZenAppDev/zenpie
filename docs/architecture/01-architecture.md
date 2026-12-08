@@ -221,6 +221,6 @@ zenpie-plugins/
 
 ## 11. 待决策事项
 
-1. **命名与标识**：暂用 `zenpied`、ZenPie Desktop、`.zenpie-plugin`、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 `3625`/`3626`（dev `3635`/`3636`），bundle id 建议 `io.github.zenappdev.zenpie`（dev 加 `.dev`）。
+1. **命名与标识**：暂用 `zenpied`、ZenPie Desktop、`.zenpie-plugin`、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 `3625`/`3626`（dev `3635`/`3636`）。macOS Bundle ID 为 `com.zenappdev.zenpie`，开发版为 `com.zenappdev.zenpie.dev`。
 2. **`websearch-hub` 内部扩展粒度**：是在 `websearch-hub` 内置常见搜索源 + 自定义 HTTP 模板与 `KeyPool` 调度，还是进一步支持挂接二级搜索引擎子插件？
 3. **远端无头实例默认后端策略**：建议官方 Docker 镜像默认只开放 `declarative` 与 `wasm` 插件（`--allow-dylib-plugins=false`），需加载 `rust-dylib` 时显式开启。
