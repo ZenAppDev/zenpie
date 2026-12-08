@@ -91,11 +91,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
             libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
       - name: Checkout official plugins (e2e fixtures)
-        # E2E-GATEWAY-002~005 现场编译官方插件；插件仓 M1/M2 分支合并后改回 main
+        # E2E-GATEWAY-002~005 现场编译官方插件
         uses: actions/checkout@v4
         with:
           repository: ZenAppDev/zenpie-plugins
-          ref: ${{ vars.ZENPIE_PLUGINS_REF || 'feat/m1-m2-official-plugins' }}
+          ref: ${{ vars.ZENPIE_PLUGINS_REF || 'main' }}
           path: .zenpie-plugins
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets

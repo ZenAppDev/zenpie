@@ -365,31 +365,30 @@ async fn list_api_keys(State(s): State<Arc<Shared>>) -> Json<Vec<KeySummary>> {
     )
 }
 
-async fn add_api_key(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<NewKeyRequest>,
-) -> AdminResult<NewKeyResponse> {
+pub(crate) fn create_api_key(
+    s: &Shared,
+    label: String,
+    agent: Option<String>,
+    models: Vec<String>,
+) -> Result<NewKeyResponse, GatewayError> {
     let secret = generate_secret("zpk").map_err(|e| GatewayError::Config(e.to_string()))?;
     let id = new_id("key")?;
     let record = ApiKeyRecord {
         id: id.clone(),
-        label: req.label,
+        label,
         sha256: hash_secret(&secret),
-        agent: req.agent,
-        models: req.models,
+        agent,
+        models,
         created_at: now_secs(),
     };
     s.mutate_config("api_key.added", |cfg| {
         cfg.api_keys.push(record);
         Ok(())
     })?;
-    Ok(Json(NewKeyResponse { id, secret }))
+    Ok(NewKeyResponse { id, secret })
 }
 
-async fn remove_api_key(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-) -> AdminResult<Value> {
+pub(crate) fn delete_api_key(s: &Shared, id: &str) -> Result<(), GatewayError> {
     s.mutate_config("api_key.removed", |cfg| {
         let before = cfg.api_keys.len();
         cfg.api_keys.retain(|k| k.id != id);
@@ -397,7 +396,23 @@ async fn remove_api_key(
             return Err(GatewayError::NotFound(format!("API Key {id}")));
         }
         Ok(())
-    })?;
+    })
+}
+
+async fn add_api_key(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<NewKeyRequest>,
+) -> AdminResult<NewKeyResponse> {
+    Ok(Json(create_api_key(
+        &s, req.label, req.agent, req.models,
+    )?))
+}
+
+async fn remove_api_key(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+) -> AdminResult<Value> {
+    delete_api_key(&s, &id)?;
     Ok(Json(json!({"ok": true})))
 }
 

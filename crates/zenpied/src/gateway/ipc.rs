@@ -76,6 +76,33 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 admin::delete_admin_key(&s, id, true).map_err(|e| e.to_string())?;
                 Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
             }
+            "api-key.add" => {
+                let label = req
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("cli")
+                    .to_string();
+                let agent = req
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let models = req
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                admin::create_api_key(&s, label, agent, models)
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
             "plugins.list" => Ok(serde_json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
             "plugins.confirm" => s
                 .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
@@ -96,6 +123,11 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .refresh_plugins()
                 .await
                 .map(|()| json!("refreshed"))
+                .map_err(|e| e.to_string()),
+            "plugins.remove" => s
+                .remove_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|()| json!("removed"))
                 .map_err(|e| e.to_string()),
             "sources.list" => s.sources().map(|v| json!(v)).map_err(|e| e.to_string()),
             "sources.add" => s
@@ -130,6 +162,10 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     req.get("source").and_then(Value::as_str),
                 )
                 .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.preview-dev" => s
+                .preview_dev(std::path::Path::new(str_arg(&req, "dir")?))
                 .map(|v| json!(v))
                 .map_err(|e| e.to_string()),
             "plugins.apply" => s
