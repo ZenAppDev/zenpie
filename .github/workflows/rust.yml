@@ -239,6 +239,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+      - if: runner.os == 'macOS'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'macOS'
+        run: python3 -m pip install -r scripts/release/requirements-dmg.txt
       - run: python3 tests/e2e/release_pipeline.py
 
   release-plan:
@@ -308,7 +314,9 @@ jobs:
             python scripts/release/package.py --family "$family" --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
           done
       - if: runner.os == 'macOS'
-        run: bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/dist" dist
+        run: |
+          python3 -m pip install -r scripts/release/requirements-dmg.txt
+          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/dist" dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
