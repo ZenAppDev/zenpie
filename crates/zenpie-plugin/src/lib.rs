@@ -113,16 +113,40 @@ pub fn result(r: Result<Value, PluginError>) -> Option<Value> {
     })
 }
 
-/// 生成 `zenpie:abi` 段的 JSON 字面量（宏内部用，也便于在原生目标上测试）。
+/// 编译期拼接 `prefix + sdk + suffix` 到定长字节数组（供 `abi_section!` 写入 `zenpie:abi` 段，
+/// 自动跟随 `SDK_ID` 版本号，避免每次发版手工改宏字面量）。
+#[doc(hidden)]
+pub const fn __abi_bytes<const N: usize>(prefix: &str, sdk: &str, suffix: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut idx = 0;
+    let parts = [prefix.as_bytes(), sdk.as_bytes(), suffix.as_bytes()];
+    let mut p = 0;
+    while p < parts.len() {
+        let src = parts[p];
+        let mut i = 0;
+        while i < src.len() {
+            out[idx] = src[i];
+            idx += 1;
+            i += 1;
+        }
+        p += 1;
+    }
+    out
+}
+
+/// 生成 `zenpie:abi` 段的前缀与后缀（宏内部用，也便于在原生目标上测试）。
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __abi_json {
+macro_rules! __abi_parts {
     ($first:literal $(, $rest:literal)* $(,)?) => {
-        concat!(
-            r#"{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":[""#,
-            $first, "\""
-            $(, ",\"", $rest, "\"")*,
-            r#"],"sdk":"zenpie-plugin/0.0.0"}"#
+        (
+            concat!(
+                r#"{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":[""#,
+                $first, "\""
+                $(, ",\"", $rest, "\"")*,
+                r#"],"sdk":""#
+            ),
+            r#""}"#,
         )
     };
 }
@@ -137,19 +161,12 @@ macro_rules! abi_section {
     ($($world:literal),+ $(,)?) => {
         #[cfg(target_arch = "wasm32")]
         const _: () = {
-            const JSON: &str = $crate::__abi_json!($($world),+);
+            const PARTS: (&str, &str) = $crate::__abi_parts!($($world),+);
+            const LEN: usize = PARTS.0.len() + $crate::SDK_ID.len() + PARTS.1.len();
             #[unsafe(link_section = "zenpie:abi")]
             #[used]
-            static ZENPIE_ABI: [u8; JSON.len()] = {
-                let src = JSON.as_bytes();
-                let mut out = [0u8; JSON.len()];
-                let mut i = 0;
-                while i < src.len() {
-                    out[i] = src[i];
-                    i += 1;
-                }
-                out
-            };
+            static ZENPIE_ABI: [u8; LEN] =
+                $crate::__abi_bytes::<LEN>(PARTS.0, $crate::SDK_ID, PARTS.1);
         };
     };
 }
@@ -185,19 +202,22 @@ mod tests {
 
     #[test]
     fn abi_json_matches_the_constant_table() {
-        let json: Value =
-            serde_json::from_str(__abi_json!("websearch-plugin", "observer-plugin")).expect("json");
+        const P2: (&str, &str) = __abi_parts!("websearch-plugin", "observer-plugin");
+        const L2: usize = P2.0.len() + SDK_ID.len() + P2.1.len();
+        let bytes = __abi_bytes::<L2>(P2.0, SDK_ID, P2.1);
+        let json: Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(json["abi"], abi::ABI_VERSION);
         assert_eq!(json["wit"], abi::WIT_PACKAGE);
         assert_eq!(
             json["worlds"],
             serde_json::json!(["websearch-plugin", "observer-plugin"])
         );
-        assert_eq!(
-            json["sdk"], SDK_ID,
-            "宏里写死的 SDK 版本要随 crate 版本更新"
-        );
-        let single: Value = serde_json::from_str(__abi_json!("agent-plugin")).expect("json");
+        assert_eq!(json["sdk"], SDK_ID);
+
+        const P1: (&str, &str) = __abi_parts!("agent-plugin");
+        const L1: usize = P1.0.len() + SDK_ID.len() + P1.1.len();
+        let bytes1 = __abi_bytes::<L1>(P1.0, SDK_ID, P1.1);
+        let single: Value = serde_json::from_slice(&bytes1).expect("json");
         assert_eq!(single["worlds"], serde_json::json!(["agent-plugin"]));
     }
 
