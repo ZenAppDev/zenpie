@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
-use zenpie_api::{AddPoolKeyRequest, LogEntry, PluginState, PoolStatus, Status as GatewayStatus};
+use zenpie_api::{
+    AddPoolKeyRequest, LogEntry, PeerInfo, PluginState, PoolStatus, Status as GatewayStatus,
+};
 use zenpie_client::AdminClient;
 use zenpie_decl::PageLayout;
 use zenpie_x::autostart::{self, AutostartConfig};
@@ -71,6 +73,15 @@ pub(crate) enum Command {
     RemovePlugin {
         id: String,
     },
+    SwitchExclusive {
+        id: String,
+    },
+    ProbePeer {
+        id: String,
+    },
+    RemovePeer {
+        id: String,
+    },
     SetPoolStrategy {
         plugin: String,
         pool: String,
@@ -111,6 +122,7 @@ pub(crate) enum Update {
     Snapshot(Vec<CapabilityPlugin>, Vec<MatrixRow>, Vec<String>),
     Overview(LiveOverview),
     KeyPools(Vec<PoolStatus>),
+    Peers(Vec<PeerInfo>),
     Logs(Vec<LogEntry>),
     Autostart(bool),
     Ota(OtaSnapshot),
@@ -201,6 +213,7 @@ fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
 
 async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &UnboundedSender<Update>) {
     let pools = admin.keypools().await.unwrap_or_default();
+    let peers = admin.peers().await.unwrap_or_default();
     let logs = admin.logs().await.unwrap_or_default();
     let plugins = admin.plugins().await.unwrap_or_default();
     let local_plugins = host.plugins();
@@ -230,6 +243,7 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         }));
     }
     let _ = tx.send(Update::KeyPools(pools));
+    let _ = tx.send(Update::Peers(peers));
     let _ = tx.send(Update::Logs(logs));
 }
 
@@ -373,6 +387,36 @@ async fn run(
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
                             }
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::SwitchExclusive { id } => match admin.activate_exclusive(&id).await {
+                        Ok(_) => {
+                            let _ = tx.send(Update::Notice(format!("已将 {id} 切换为当前独占槽位激活插件")));
+                            if let Ok(snap) = plugins.snapshot(false).await {
+                                let _ = tx.send(Update::Plugins(snap));
+                            }
+                            if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                let _ = tx.send(s);
+                            }
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::ProbePeer { id } => match admin.probe_peer(&id).await {
+                        Ok(info) => {
+                            let _ = tx.send(Update::Notice(format!(
+                                "节点 {} 探活完成（{:?}）",
+                                info.name, info.health
+                            )));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::RemovePeer { id } => match admin.remove_peer(&id).await {
+                        Ok(_) => {
+                            let _ = tx.send(Update::Notice(format!("已移除对等节点 {id}")));
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }

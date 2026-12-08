@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenpie_decl::{DeclNode, LoadMode};
 
+use crate::federation::{InstanceScope, zone_label};
 use crate::pages::{
     Card, Control, DashboardPage, DeclRender, Detail, Drawer, FormSettingsPage, GridCardsPage,
     MasterDetailPage, PageContent, Status, decl_render, demo_capabilities, demo_page,
@@ -121,6 +122,9 @@ pub struct ShellView {
     palette_query: String,
     palette_selected: usize,
     focus_handle: Option<FocusHandle>,
+    scope: InstanceScope,
+    scope_menu_open: bool,
+    zone_filter: usize,
 }
 
 impl ShellView {
@@ -144,6 +148,9 @@ impl ShellView {
             palette_query: String::new(),
             palette_selected: 0,
             focus_handle: None,
+            scope: InstanceScope::FederationAll,
+            scope_menu_open: false,
+            zone_filter: 0,
         };
         view.goto(page);
         view
@@ -189,6 +196,65 @@ impl ShellView {
             ThemeMode::Light => "深色",
             ThemeMode::Dark => "浅色",
         };
+        let has_peers = self.live.as_ref().is_some_and(|l| !l.peers.is_empty());
+        let scope_label = if !has_peers {
+            "本地".to_string()
+        } else {
+            match &self.scope {
+                InstanceScope::FederationAll => {
+                    let peers = self.live.as_ref().map(|l| &l.peers[..]).unwrap_or(&[]);
+                    let online = 1 + peers
+                        .iter()
+                        .filter(|pr| pr.health == zenpie_api::PeerHealth::Online)
+                        .count();
+                    let total = 1 + peers.len();
+                    format!("全部节点（联邦）· {online}/{total} 在线")
+                }
+                InstanceScope::Node(id) if id == "local" => "本机网关".to_string(),
+                InstanceScope::Node(id) => self
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.peers.iter().find(|pr| &pr.id == id))
+                    .map(|pr| format!("{}（{}）", pr.name, zone_label(pr.zone)))
+                    .unwrap_or_else(|| id.clone()),
+            }
+        };
+        let left_scope = if has_peers {
+            div()
+                .id("toggle-scope-menu")
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(c(p.elevated))
+                .border_1()
+                .border_color(c(p.hairline))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(text(type_scale::BODY, p.text_primary, scope_label).font_weight(weight(500)))
+                .child(dot(
+                    p,
+                    self.live.as_ref().map_or(Status::Ok, |live| live.status),
+                ))
+                .child(text(type_scale::SUB, p.text_secondary, "▾"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.scope_menu_open = !this.scope_menu_open;
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(text(type_scale::BODY, p.text_primary, "本地").font_weight(weight(500)))
+                .child(dot(
+                    p,
+                    self.live.as_ref().map_or(Status::Ok, |live| live.status),
+                ))
+                .into_any_element()
+        };
         // TitleBar 在 Windows / Linux 自绘最小化 / 最大化 / 关闭按钮并接管拖动（02-layout.md §2.2）；
         // macOS 上红绿灯由系统绘制，这里只负责避让。
         let content = div()
@@ -203,11 +269,7 @@ impl ShellView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(text(type_scale::BODY, p.text_primary, "本地").font_weight(weight(500)))
-                    .child(dot(
-                        p,
-                        self.live.as_ref().map_or(Status::Ok, |live| live.status),
-                    ))
+                    .child(left_scope)
                     .when_some(
                         self.live.as_ref().and_then(|live| live.message.clone()),
                         |bar, message| bar.child(text(type_scale::SUB, p.text_secondary, message)),
@@ -1220,6 +1282,7 @@ impl Render for ShellView {
                 }
             }))
             .child(self.top_bar(cx))
+            .when_some(self.remote_scope_banner(cx), |d, banner| d.child(banner))
             .child(
                 div()
                     .flex_1()
@@ -1234,6 +1297,9 @@ impl Render for ShellView {
                             .child(self.content(window, cx)),
                     ),
             )
+            .when(self.scope_menu_open, |d| {
+                d.child(self.scope_dropdown_overlay(cx))
+            })
             .when(self.palette_open, |d| {
                 d.child(self.command_palette_overlay(cx))
             });
