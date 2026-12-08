@@ -18,3 +18,4 @@ mod session;
 pub mod shell;
 pub mod tokens;
 pub mod ui;
+pub mod updater;

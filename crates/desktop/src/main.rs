@@ -80,6 +80,24 @@ fn parse() -> Result<Option<Args>, String> {
 }
 
 fn main() -> ExitCode {
+    // 04-cicd-ota.md §5.5.4 第 1 步：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
+    match zenpie_x::ota::replace::parse_apply_args(std::env::args()) {
+        Ok(Some(apply)) => {
+            return match zenpie_x::ota::replace::run_apply_helper(&apply, cfg!(windows)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("zenpie-desktop: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("zenpie-desktop: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
     let args = match parse() {
         Ok(Some(a)) => a,
         Ok(None) => return ExitCode::SUCCESS,
@@ -88,6 +106,24 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    // 04-cicd-ota.md §5.5.4 第 4–5 步：非 demo 且非豁免环境下清理残留并执行启动对账
+    let mut applied_notice: Option<String> = None;
+    if !args.demo
+        && args.exit_after.is_none()
+        && !desktop::updater::DesktopUpdater::auto_disabled()
+        && let (Ok(dirs), Ok(exe)) = (zenpie_x::dirs::Dirs::resolve(None), std::env::current_exe())
+    {
+        match desktop::updater::DesktopUpdater::startup_reconcile(
+            &dirs.data,
+            env!("CARGO_PKG_VERSION"),
+            &exe,
+        ) {
+            zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
+            zenpie_x::ota::PendingUpdate::Applied(ver) => applied_notice = Some(ver),
+            zenpie_x::ota::PendingUpdate::None => {}
+        }
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -112,9 +148,13 @@ fn main() -> ExitCode {
             };
             let (page, theme, drawer) = (args.page.clone(), args.theme, args.drawer);
             let demo = args.demo;
+            let notice = applied_notice.clone();
             gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|cx| {
                     let mut view = ShellView::new(page, theme, drawer);
+                    if let Some(ver) = notice {
+                        view.set_ota_hint(Some(format!("已更新到 v{ver}")));
+                    }
                     if !demo {
                         view.connect_local(cx);
                     }

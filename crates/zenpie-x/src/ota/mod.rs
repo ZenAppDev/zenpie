@@ -333,8 +333,11 @@ pub enum PendingUpdate {
     None,
 }
 
+/// 纯 Rust HTTP 客户端类型别名（供桌面端与守护进程复用，无需各自声明 reqwest 依赖）。
+pub type HttpClient = reqwest::Client;
+
 /// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，§1 / §5.2）。
-pub fn http_client() -> Result<reqwest::Client, OtaError> {
+pub fn http_client() -> Result<HttpClient, OtaError> {
     let provider = Arc::new(rustls_graviola::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

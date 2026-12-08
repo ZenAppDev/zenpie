@@ -636,6 +636,21 @@ fn settings_page() -> FormSettingsPage {
                     "遵守系统「减少动态效果」偏好。",
                 )],
             ),
+            (
+                s("应用更新"),
+                vec![
+                    row(
+                        "启动与每日检查更新",
+                        Control::Switch(true),
+                        "仅向公开 GitHub Releases 发起只读 HTTPS 请求，零遥测。",
+                    ),
+                    row(
+                        "自动后台下载已校验更新包",
+                        Control::Switch(false),
+                        "关闭时仅在顶栏素净提示新版本，点击「下载更新」后才拉取二进制。",
+                    ),
+                ],
+            ),
         ],
         dirty: 2,
     }

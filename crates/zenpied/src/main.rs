@@ -67,6 +67,11 @@ enum Command {
         #[command(subcommand)]
         command: PluginsCommand,
     },
+    /// 无头 `zenpied` OTA 自更新（04-cicd-ota.md §5.6）。
+    Update {
+        #[command(subcommand)]
+        command: UpdateCommand,
+    },
     /// 安全模式与插件隔离（Stage 7）。
     SafeMode {
         /// 状态目录。
@@ -223,6 +228,37 @@ enum SourcesCommand {
     Remove {
         /// 源 id。
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommand {
+    /// 检查是否有新的无头 `zenpied` 正式版本（只读 HTTPS，零遥测）。
+    Check {
+        /// 以 JSON 输出。
+        #[arg(long)]
+        json: bool,
+        /// 覆盖 Releases API 地址（仅调试/测试）。
+        #[arg(long, hide = true)]
+        api_base: Option<String>,
+        /// 覆盖下载白名单基础地址（仅调试/测试）。
+        #[arg(long, hide = true)]
+        download_base: Option<String>,
+    },
+    /// 下载、四重校验并应用无头 `zenpied` 更新。
+    Apply {
+        /// 显式确认执行原子替换（缺省时只校验并展示待更新信息）。
+        #[arg(long)]
+        yes: bool,
+        /// 替换后不自动拉起新进程（适合 systemd / LaunchAgent 托管）。
+        #[arg(long)]
+        no_relaunch: bool,
+        /// 覆盖 Releases API 地址（仅调试/测试）。
+        #[arg(long, hide = true)]
+        api_base: Option<String>,
+        /// 覆盖下载白名单基础地址（仅调试/测试）。
+        #[arg(long, hide = true)]
+        download_base: Option<String>,
     },
 }
 
@@ -492,6 +528,28 @@ fn serve(
         Ok(d) => d,
         Err(e) => return fail(e),
     };
+    if !zenpie_x::ota::is_update_disabled()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = zenpie_x::ota::cleanup_stale_stages(&std::env::temp_dir());
+        zenpie_x::ota::cleanup_previous_binaries(&d.data, std::slice::from_ref(&exe));
+        match zenpie_x::ota::reconcile_pending_update(
+            &d.data,
+            env!("CARGO_PKG_VERSION"),
+            |manifest_path, _| {
+                let armed =
+                    zenpie_x::ota::replace::arm_replacer(&d.data, manifest_path, &exe, true)?;
+                std::mem::forget(armed);
+                Ok(())
+            },
+        ) {
+            zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
+            zenpie_x::ota::PendingUpdate::Applied(ver) => {
+                tracing::info!(version = %ver, "zenpied 已完成 OTA 更新");
+            }
+            zenpie_x::ota::PendingUpdate::None => {}
+        }
+    }
     let mut opts = zenpied::gateway::GatewayOptions::local(d);
     opts.inference_addr = inference_addr;
     opts.admin_addr = admin_addr;
@@ -547,7 +605,133 @@ fn pack(dir: &std::path::Path, output: Option<PathBuf>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
+    let make_cfg = |api_base: Option<String>, download_base: Option<String>| {
+        let mut cfg = zenpie_x::ota::OtaConfig::official(
+            zenpie_x::ota::AssetFamily::Daemon,
+            env!("CARGO_PKG_VERSION"),
+        );
+        if let Some(api) = api_base {
+            cfg.allow_http_for_tests = api.starts_with("http://");
+            cfg.api_base = api;
+        }
+        if let Some(dl) = download_base {
+            cfg.allow_http_for_tests |= dl.starts_with("http://");
+            cfg.download_base = dl;
+        }
+        cfg
+    };
+
+    let client = match zenpie_x::ota::http_client() {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+
+    match command {
+        UpdateCommand::Check {
+            json,
+            api_base,
+            download_base,
+        } => {
+            let cfg = make_cfg(api_base, download_base);
+            let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
+                Ok(o) => o,
+                Err(e) => return fail(e),
+            };
+            if json {
+                return print_json(&serde_json::json!({
+                    "current_version": cfg.current_version,
+                    "update_available": offer.is_some(),
+                    "offer": offer,
+                }));
+            }
+            match offer {
+                Some(o) => println!(
+                    "发现新版本 v{}（资产：{}，地址：{}）",
+                    o.version, o.asset_name, o.download_url
+                ),
+                None => println!("当前已是最新版本（v{}）", cfg.current_version),
+            }
+            ExitCode::SUCCESS
+        }
+        UpdateCommand::Apply {
+            yes,
+            no_relaunch,
+            api_base,
+            download_base,
+        } => {
+            if api_base.is_none() && zenpie_x::ota::is_update_disabled() {
+                return fail("当前处于开发环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自更新");
+            }
+            let cfg = make_cfg(api_base, download_base);
+            let d = match dirs(home) {
+                Ok(d) => d,
+                Err(e) => return fail(e),
+            };
+            let exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(e) => return fail(format!("无法确定当前可执行文件路径：{e}")),
+            };
+            let Some(target_dir) = exe.parent().map(PathBuf::from) else {
+                return fail("无法确定安装目录");
+            };
+            let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
+                Ok(Some(o)) => o,
+                Ok(None) => {
+                    println!("当前已是最新版本（v{}）", cfg.current_version);
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) => return fail(e),
+            };
+            if !yes {
+                println!(
+                    "待更新版本：v{} -> v{}\n资产：{}\n校验文件：{}\n请附加 --yes 确认下载并原子替换。",
+                    cfg.current_version, offer.version, offer.asset_name, offer.checksum_url
+                );
+                return ExitCode::SUCCESS;
+            }
+            let prepared = match runtime().block_on(zenpie_x::ota::download_and_stage(
+                &client,
+                &cfg,
+                &offer,
+                &d.data,
+                &target_dir,
+            )) {
+                Ok(p) => p,
+                Err(e) => return fail(e),
+            };
+            // 若本机 zenpied 正在运行，先经 IPC 排空停止（04-cicd-ota.md §5.5.1）
+            let _ = ipc(home, serde_json::json!({"cmd": "stop"}));
+            match zenpie_x::ota::replace::arm_replacer(
+                &d.data,
+                &prepared.manifest_path,
+                &exe,
+                !no_relaunch,
+            ) {
+                Ok(armed) => {
+                    std::mem::forget(armed);
+                    println!("已就绪更新至 v{}，正在完成原子替换…", prepared.version);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    // 04-cicd-ota.md §5.5.4 第 1 步：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
+    match zenpie_x::ota::replace::parse_apply_args(std::env::args()) {
+        Ok(Some(apply)) => {
+            return match zenpie_x::ota::replace::run_apply_helper(&apply, cfg!(windows)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(e),
+            };
+        }
+        Ok(None) => {}
+        Err(e) => return fail(e),
+    }
+
     let cli = Cli::parse();
     let home = cli.home.as_ref();
     match cli.command {
@@ -679,6 +863,7 @@ fn main() -> ExitCode {
             }
             PluginsCommand::Pack { dir, output } => pack(&dir, output),
         },
+        Command::Update { command } => update_cli(home, command),
         Command::SafeMode { state_dir, command } => safe_mode(state_dir, command),
     }
 }
