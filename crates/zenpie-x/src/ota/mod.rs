@@ -587,15 +587,16 @@ pub async fn download_and_stage(
         let moving = update_dir.join(format!("{}.moving", bin.name));
         let pending_file = format!("{}.pending", bin.name);
         let pending = update_dir.join(&pending_file);
-        fs::copy(&bin.path, &moving)
+        let mut src = File::open(&bin.path)
+            .map_err(|e| OtaError::Io(format!("{}: {e}", bin.path.display())))?;
+        let mut dst = File::create(&moving)
             .map_err(|e| OtaError::Io(format!("写入 {}: {e}", moving.display())))?;
-        let file = OpenOptions::new()
-            .read(true)
-            .open(&moving)
+        std::io::copy(&mut src, &mut dst)
+            .map_err(|e| OtaError::Io(format!("写入 {}: {e}", moving.display())))?;
+        // Windows 的 FlushFileBuffers 需要写句柄，直接在创建出的写句柄上 sync_all
+        dst.sync_all()
             .map_err(|e| OtaError::Io(format!("{}: {e}", moving.display())))?;
-        file.sync_all()
-            .map_err(|e| OtaError::Io(format!("{}: {e}", moving.display())))?;
-        drop(file);
+        drop(dst);
         let verified_sha = sha256_file(&moving)?;
         if verified_sha != bin.sha256 {
             let _ = fs::remove_file(&moving);
