@@ -1,6 +1,6 @@
 # zenpie 端到端测试框架与可扩展验收规范
 
-> 状态：草案 v2（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)。
+> 状态：草案 v2（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例联邦与菊花链规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的端到端（E2E）测试五层模型、M0–M4 里程碑验收场景目录（Scenario Catalog）、无外网确定性（Hermetic）工程约定、BDD 选型立场与零 C 依赖实测结论、新场景/夹具/Fake/新层扩展步骤清单、CI 集成排期及 PR 真实验证证据规范。
 
 ---
@@ -113,7 +113,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 
 | 场景 ID | 对应 M3 验收项 | 所属层 | 场景验收断言摘要 | 依赖的未落地能力 | 当前状态 |
 | --- | --- | --- | --- | --- | --- |
-| `E2E-GATEWAY-006` | 本机与远端无头 `zenpied` 多实例管理与策略隔离 | Layer B/C (`daemon` + `desktop`) | 桌面端顶栏在本地托管 `zenpied` 与远端无头 HTTPS `zenpied` 间无缝切换；远端实例默认 `--allow-dylib-plugins=false` 拒绝 `rust-dylib` 且零本机 Agent 路径探测 | `zenpie-client` 多实例会话、`desktop` 实例切换器与 `zenpied` 无头模式 | `blocked: 多实例连接管理与 zenpied 尚未落地` |
+| `E2E-GATEWAY-006` | 本机与远端无头 `zenpied` 多实例联邦、菊花链与透明管理（细化锚点 `E2E-FED-001`–`006` 见 [08-multi-instance-federation.md §9](08-multi-instance-federation.md)） | Layer B/C (`daemon` + `desktop`) | 桌面端顶栏支持联邦聚合视图与单实例透明下钻（零黑盒查看/编辑远端 Provider、`KeyPool` 与插件）；本机 `zenpied` 并行汇聚本机与远端/多跳 Peer，验证 `instance_id` 防环、安全域防外泄与受控管理中继；远端无头实例继续默认 `--allow-dylib-plugins=false` 且零本机 Agent 路径探测 | `zenpie-client` 多实例会话、桌面端联邦工作台、`zenpied` 联邦 Peer 转发与受控中继 | `blocked: 多实例联邦与桌面端多实例会话尚未落地` |
 | `E2E-DISCOVERY-003` | 社区仓库快速接入、多源订阅、`pin` 锁定与替代独占切换 | Layer B (`daemon`) | 添加第三方社区 `registry.json` 订阅源及无索引单插件仓 URL，验证官方源与社区源零特权差异；支持一键安装社区新供应商/Agent/替代独占插件、原子切换及 `pin` 版本锁定 | 多源订阅管理、单仓回退探测与 `pin` 机制 | `blocked: 多社区订阅源与单仓探测尚未落地` |
 | `E2E-PLUGIN-001` | `zenpie-plugin-test` 7 项合规套件与双后端同构回归 | Layer D (`plugin-conformance`) | 同一份 `zenpie-plugin` 源码编译出 `plugin.wasm` 与 `rust-dylib`，跑通清单一致性、`CapabilityDenied`、独占互斥、Trap/Panic 围栏、`BodyHandle` 零泄漏、`dump_decl` 阈值快照及 `FakeHost == zenpie-host` 交叉对齐 | `zenpie-plugin` SDK、`zenpie-plugin-test` 实现与 Stage 3–6 双运行时 | `blocked: zenpie-plugin SDK 与 zenpie-plugin-test 套件尚未落地` |
 | `E2E-PLUGIN-002` | `zenpie-preview` 离线预览与 `1.0` 契约向后兼容降级 | Layer C/D (`desktop` + `plugin-conformance`) | `tools/zenpie-preview` 离线校验渲染声明式页面；携带新版未知 UI 节点的 `decl_version = "1.x"` 插件在旧宿主安全降级为 `Node::Unknown`，不崩溃、不阻断已知节点交互 | `tools/zenpie-preview`、`desktop` 渲染器与 `1.0` 契约冻结 | `blocked: tools/zenpie-preview 与 1.0 契约演进套件尚未落地` |
