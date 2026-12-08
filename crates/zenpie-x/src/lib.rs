@@ -3,11 +3,13 @@
 //! 已落地：
 //!
 //! - [`atomic_write`]：原子写（§2.2「原子写与动态加载」）；
+//! - [`autostart`]：三平台用户级开机自启（LaunchAgent / systemd --user / HKCU Run）；
 //! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离；
 //! - [`ipc`]：本机 IPC 与单实例（Unix 域套接字 / Windows 命名管道）。
 
 #![forbid(unsafe_code)]
 
+pub mod autostart;
 pub mod dirs;
 pub mod ipc;
 pub mod ota;
