@@ -14,6 +14,7 @@
 pub mod daemonctl;
 pub mod matrix;
 pub mod pages;
+mod session;
 pub mod shell;
 pub mod tokens;
 pub mod ui;

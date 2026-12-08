@@ -22,7 +22,7 @@ for spec in "overview" "capability:mcp-hub" "agents --drawer" "settings"; do
   read -r page extra <<<"$spec"
   name="${PLATFORM}-${page//:/-}"
   # shellcheck disable=SC2086
-  "$BIN" --page "$page" $extra --size 1240x800 --exit-after-ms 12000 >"$OUT/$name.log" 2>&1 &
+  "$BIN" --demo --page "$page" $extra --size 1240x800 --exit-after-ms 12000 >"$OUT/$name.log" 2>&1 &
   pid=$!
   sleep 8
   if ! kill -0 "$pid" 2>/dev/null; then

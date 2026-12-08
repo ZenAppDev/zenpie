@@ -111,11 +111,15 @@ pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec
         .map(|(id, label)| MatrixRow {
             capability,
             plugin_id: plugin_id.to_string(),
-            assignment: assigned
-                .iter()
-                .find(|a| a.id == id)
-                .cloned()
-                .unwrap_or_else(|| default_assignment(&id, &label)),
+            assignment: match assigned.iter().find(|a| a.id == id) {
+                // 分配记录不一定带展示名：沿用条目自身的名称
+                Some(a) if a.label.is_empty() => Assignment {
+                    label: label.clone(),
+                    ..a.clone()
+                },
+                Some(a) => a.clone(),
+                None => default_assignment(&id, &label),
+            },
         })
         .collect()
 }
@@ -236,6 +240,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].assignment, default_assignment("docs", "docs"));
         assert_eq!(rows[1].assignment.load_mode, LoadMode::Dynamic);
+        assert_eq!(
+            rows[1].assignment.label, "Lab",
+            "分配记录无名称时沿用条目名称"
+        );
 
         let mut a = rows[0].assignment.clone();
         a.enabled = false;

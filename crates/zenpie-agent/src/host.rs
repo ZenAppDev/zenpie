@@ -152,6 +152,27 @@ impl fmt::Debug for LocalHost {
 }
 
 impl LocalHost {
+    /// 以当前用户的配置目录启动本机插件宿主。
+    pub fn open_for_current_user(data_dir: PathBuf) -> Result<Self, HostError> {
+        let home =
+            zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
+        Self::open(data_dir, FsLocalProbe::for_current_user(home))
+    }
+
+    /// 当前启用的 Agent 模块名，供能力分配控件选择。
+    pub fn agent_ids(&self) -> Vec<String> {
+        lock(&self.records)
+            .values()
+            .filter(|r| r.state == LocalState::Active)
+            .filter_map(|r| r.candidate.as_ref())
+            .flat_map(|c| &c.manifest.modules)
+            .filter(|m| m.slot == Slot::Agent)
+            .map(|m| m.name.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// 打开 `<data>`：插件在 `<data>/plugins`，账本、启用集合与回滚快照也放在 `<data>` 下。
     /// `probe` 决定 `$HOME` / `$CONFIG_DIR` / `$WORKSPACE`（测试传沙箱目录）。
     pub fn open(data_dir: impl Into<PathBuf>, probe: FsLocalProbe) -> Result<Self, HostError> {
