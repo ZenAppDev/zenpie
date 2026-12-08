@@ -1,6 +1,6 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v8（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
+> 状态：草案 v9（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
 > 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务或 Skills，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的核心决策
@@ -9,7 +9,7 @@
 | --- | --- |
 | D1 | **纯加载器底座定位**：内核仅提供插件加载与沙箱隔离、能力槽位总线、网络与 `KeyPool` 调度原语、加密存储、保格式编辑执行器（`zenpie-edit`）及声明式界面骨架；官方能力只是首批插件，与社区插件共用同一公开接口，无内核特权后门 |
 | D2 | **插槽基数约束（`exclusive` vs `multi`）**：`router`、`mcp`、`skills` 为**独占槽位**（全局严格只准激活 1 个，允许装多个候选包并原子切换；联网搜索不再单设独立槽位，而是反射为 MCP 工具由 `mcp` 统一承载，见 [07-websearch.md](07-websearch.md)）；`provider`、`agent`、`middleware`、`observer` 为**多例槽位**（可同时激活 0..N 个）（§1.1） |
-| D3 | **界面可控的三维矩阵**：`mcp`、`skills` 两个能力中心独占总控插件将「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」全部交给用户在桌面端自由勾选（WebSearch 作为 MCP 工具归入 `mcp` 统一编排）（§1.2） |
+| D3 | **全 GUI 掌控、单入口渐进披露与三维矩阵**：`mcp`（[09-mcp-hub.md](09-mcp-hub.md)）、`skills`（[10-skills-hub.md](10-skills-hub.md)）两个独占总控插件将「手动/外部黄页索引一键添加（Official MCP Registry / `skills.sh` 等）+ 加载什么 × 给哪几个 Agent × 静态直出（`static`）还是统一 `zenpie` 单入口渐进披露（`dynamic`）」全部在桌面端 GUI 原生闭环呈现，绝不将高频配置推给手调管理 API（WebSearch 作为 MCP 工具归入 `mcp` 统一编排）（§1.2） |
 | D4 | **宿主通用 `KeyPool` 原语**：模型 `provider` 与 `mcp` 联网搜索工具等能力共用宿主两层调度引擎（跨源回退 + 单源多 API Key 池），内置 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却（§1.3、[07-websearch.md §4](07-websearch.md)） |
 | D5 | **守护进程与桌面端硬边界**：`zenpied` 仅承载网关侧插件（可无头跑在远端/Docker，绝不触碰本机 Agent 目录）；本机 `skills` 与各独立 `agent.*` 插件运行在桌面端内嵌的 `zenpie-agent` 本地加载器中；本地与远端 `zenpied` 为同一纯净二进制（§2） |
 | D6 | **网关真·零 C 编译 + 桌面白名单守门**：网关侧（`zenpied` / `zenpie-core` / `zenpie-host` 含 `wasmi`）100% 纯 Rust 零 C 编译，CI 以 `CC=/bin/false` 断言；桌面侧仅白名单豁免 `gpui` 图形依赖（`freetype-sys` 仅限 Linux、`psm`、`embed-resource`）；全仓封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`，网关严禁 `ring`（ADR-0004、ADR-0002、§7、§8） |
@@ -33,8 +33,8 @@
 | 槽位 | 基数 | 运行宿主 | 核心职责 | 首批官方插件（独立仓库） |
 | --- | --- | --- | --- | --- |
 | `router` | **`exclusive`** | `zenpied` | 唯一路由总控：路由组、多上游策略与冷却回退 | `router-core` |
-| `mcp` | **`exclusive`** | `zenpied` | 唯一 MCP 总控：接入 HTTP / stdio / Wasm MCP 与反射为 MCP 工具的联网搜索（[07-websearch.md](07-websearch.md)），按界面配置静/动态暴露 | `mcp-hub` |
-| `skills` | **`exclusive`** | `zenpie-agent` | 唯一 Skills 总控：发现本地/Git/技能包，按界面配置静态同步或渐进加载 | `skills-hub` |
+| `mcp` | **`exclusive`** | `zenpied` | 唯一 MCP 总控：支持手动/JSON/黄页索引（Official MCP Registry 等）接入 HTTP / stdio / Wasm MCP 与反射联网搜索，按界面配置静/动态暴露（[09-mcp-hub.md](09-mcp-hub.md)、[07-websearch.md](07-websearch.md)） | `mcp-hub` |
+| `skills` | **`exclusive`** | `zenpie-agent` | 唯一 Skills 总控：纯 Rust 接入 `skills.sh` / GitHub / 本地目录 / 手动新建技能包，安全审查后按界面配置静态映射或 L1/L2/L3 渐进加载（[10-skills-hub.md](10-skills-hub.md)） | `skills-hub` |
 | `provider` | **`multi`** | `zenpied` | 注册新模型/订阅供应商及其鉴权表单、多 Key 池与流式调用 | `provider-std`、首批订阅插件 |
 | `agent` | **`multi`** | `zenpie-agent` | 一 Agent 一独立插件：受限只读探测 + 四维 `SyncPlan` 生成 | `agent-opencode`、`agent-claude`、`agent-codex`、`agent-pi`、`agent-dsh`、`agent-zed` |
 | `middleware` / `observer` | **`multi`** | `zenpied` | 请求/响应脱敏改写中间件；只读账本、指标与事件导出器 | `middleware-redact`、`observer-ledger` |
@@ -43,13 +43,13 @@
 
 ### 1.2 界面可控的三维分配矩阵（加载什么 · 给谁用 · 静态还是动态）
 
-对 `mcp`、`skills` 两大能力中心，所有控制维度全部开放到桌面端界面，由用户按条目、按 Agent 精细勾选（联网搜索作为 MCP 工具直接归入 `mcp` 统一配置，见 [07-websearch.md](07-websearch.md)）：
+对 `mcp`（详设见 [09-mcp-hub.md](09-mcp-hub.md)）、`skills`（详设见 [10-skills-hub.md](10-skills-hub.md)）两大能力中心，条目来源接入（自行添加 + 外部黄页索引搜索一键添加）与三维分配控制全部开放到桌面端 GUI，由用户按条目、按 Agent 精细掌控（联网搜索作为 MCP 工具直接归入 `mcp` 统一配置，见 [07-websearch.md](07-websearch.md)）：
 
 | 维度 | `mcp` 表现（含反射为 MCP 工具的 `web_search` / `fetch`） | `skills` 表现 |
 | --- | --- | --- |
 | **1. 加载什么** | 勾选启用哪些上游 MCP Server、单个工具及内置搜索工具/搜索源配置 | 勾选启用哪些本地/Git/插件 Skills |
 | **2. 给哪个 Agent** | 全局默认，或按单 Agent（`opencode`/`claude`/`codex`/`pi`/`dsh`/`zed`…）绑定独立 MCP Profile | 仅将勾选给该 Agent 的技能同步或暴露给它 |
-| **3. 静态 vs 动态渐进** | `static`：完整工具 Schema 直出；`dynamic`：先仅露检索入口，命中再展开 Schema 并懒启子进程/适配器 | `static`：完整 `SKILL.md` 直接同步；`dynamic`：L1 轻索引 → L2 命中载正文 → L3 按需读脚本 |
+| **3. 静态直出 vs 单入口渐进披露** | `static`：完整工具 Schema 直出；`dynamic`（推荐）：统一收归进给 Agent 可见的 **1 个 `zenpie` 聚合入口**（入口描述列出本机已装且授权的 MCP、WebSearch 与 Skills 摘要，命中再展开 Schema 并懒启子进程） | `static`：按用户所选落盘到全局 `~/.agents/skills/` 或各自 Agent 独立目录（支持 `symlink`/NTFS Junction 或 `copy` 受管副本，各自目录精准发现/隐藏）；`dynamic`：统一收进 `zenpie` 单入口或 L1 轻索引 → L2 命中载正文 → L3 按需读附属文件 |
 
 ### 1.3 宿主通用 `KeyPool` 多凭据调度原语
 
@@ -86,12 +86,12 @@
 | --- | --- | --- | --- |
 | **图形与高分屏** | Metal + CoreText（Retina） | DirectX + DirectWrite（`PerMonitorV2`，RDP/VM 自动回退 WARP） | Vulkan + Wayland / X11 |
 | **后台驻留与自启** | 用户级 `LaunchAgent` + 菜单栏 Status Bar | `HKCU\...\Run` + `CREATE_NO_WINDOW`（免 UAC）+ 托盘 | `systemd --user` + StatusNotifierItem 托盘 |
-| **标准目录划分** | `~/Library/{Application Support,Caches,Logs}/ZenPie` | `%LOCALAPPDATA%\ZenPie\{data,cache,logs}`（落盘前剥离 `\\?\`） | XDG `~/.local/share`、`~/.cache`、`~/.local/state` |
+| **默认配置与数据目录** | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`%USERPROFILE%\.zenpie\`**（`config\`、`data\`、`cache\`、`logs\`、`run\`，落盘前剥离 `\\?\`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 |
 | **本机 IPC / 单实例** | Unix Domain Socket（`0600`） | Named Pipe（当前用户 SID DACL + `FIRST_PIPE_INSTANCE`） | Unix Domain Socket（`$XDG_RUNTIME_DIR`，`0600`） |
 | **主密钥与钥匙串** | Keychain（Security.framework，单根主密钥） | DPAPI（`CurrentUser`）+ Credential Manager | Secret Service（libsecret / KWallet）或 `0600` 文件 |
 | **原子写与动态加载** | 写新文件 `fsync` + `rename` 新 inode（防 Apple Silicon 签名失效 `SIGKILL`/`SIGBUS`） | `FILE_SHARE_DELETE` + 退避 `rename`；独立副本加载 `.dll` 防锁死 | 同目录临时文件 `fsync` + 原子 `rename` + 目录 `fsync` |
 | **子进程与 PATH** | 解析 Login Shell 补齐 `PATH`；独立进程组回收 | 按 `PATHEXT` 解析 + `CREATE_NO_WINDOW` + `KILL_ON_JOB_CLOSE` Job Object | 独立进程组 / `PR_SET_PDEATHSIG` 自动清理 |
-| **Skills 目录映射** | 同卷 `symlink`，需转换用带 SHA-256 受管副本 | 同卷免提权 **NTFS Junction**，跨卷/转换用带哈希受管副本 | 同卷 `symlink`，需转换用带哈希受管副本 |
+| **Skills 目录映射** | 支持全局 `~/.agents/skills/` 或各自 Agent 独立目录（精准可见/隐藏）；同步方式可选 `symlink` 或带 SHA-256 `copy` 受管副本 | 支持全局 `%USERPROFILE%\.agents\skills\` 或各自 Agent 独立目录（精准可见/隐藏）；同步方式可选免提权 **NTFS Junction** 或带 SHA-256 `copy` 受管副本 | 支持全局 `~/.agents/skills/` 或各自 Agent 独立目录（精准可见/隐藏）；同步方式可选 `symlink` 或带 SHA-256 `copy` 受管副本 |
 
 > 三平台安装打包、分阶段代码签名/公证（含 macOS Hardened Runtime）与运行中二进制 OTA 原子替换详见 [04-cicd-ota.md](04-cicd-ota.md)。
 

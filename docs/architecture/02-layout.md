@@ -1,6 +1,6 @@
 # zenpie 桌面端界面与布局设计
 
-> 状态：草案 v3（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，插件 ABI 见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
+> 状态：草案 v4（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，插件 ABI 见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
 > 实现载体：`gpui` + `gpui-component`（经 `desktop::ui` 统一封装），跨 macOS（Metal）、Windows（DirectX）、Linux（Vulkan）三平台原生渲染。
 
 ## 1. 视觉方向与设计纪律
@@ -168,10 +168,10 @@ zenpie 是开发者每天高频使用的本地插件加载器与 Agent 配置工
 1. **`AgentTargets`（目标 Agent 分配器）**：
    - 顶行连通分段控件：`全局默认 | 指定 Agent`。
    - 选中「指定 Agent」后直接展开当前已装 Agent 勾选网格（自动读取加载器内激活的 `agent.*` 插件，首批即 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`；未来社区新装其他 Agent 自动出现在列表里）。
-2. **`LoadMode`（静态 / 动态渐进开关）**：
+2. **`LoadMode`（静态直出 / `zenpie` 单入口渐进披露开关）**：
    - 连通分段控件：`静态常驻（Static） | 动态渐进（Dynamic）`。
-   - 对 `MCP`（含内置的 `web_search` / `fetch` 工具）：右侧实时显示估算上下文 Token 对比（例如 `静态约 3,400 tokens / 动态仅索引约 120 tokens`），可按工具自由选直出 Schema 或归入动态按需发现。
-   - 对 `Skills`：选「动态渐进」时下方提供只读的 **L1 轻索引预览**（标题 + 触发摘要），点开可展开查看 L2 `SKILL.md` 正文与 L3 附属脚本清单。
+   - 对 `MCP`（含内置的 `web_search` / `fetch` 工具）：右侧实时显示估算上下文 Token 对比（例如 `静态约 3,400 tokens / 动态单入口摘要仅约 120 tokens`），设为动态时统一收敛到给 Agent 可见的 1 个 `zenpie` 聚合入口按需展开。
+   - 对 `Skills`：支持选择放置位置（`全局 ~/.agents/skills/` | `各自 Agent 独立目录（按 Agent 可见/隐藏）`）与物化方式（`软链接 / Junction` | `直接 Copy 受管副本`）；选「动态渐进」时下方提供只读的 **L1 轻索引预览**（标题 + 触发摘要，同步汇入 `zenpie` 单入口描述目录），点开可展开查看 L2 `SKILL.md` 正文与 L3 附属脚本清单。
 3. **`KeyPoolEditor`（多 Key 池与调度策略器，供 `MCP` 搜索工具与 `模型供应商` 共用）**：
 
 ```
@@ -187,6 +187,9 @@ zenpie 是开发者每天高频使用的本地插件加载器与 Agent 配置工
   ────────────────────────────────────────────────────────────────────────────────
 ```
 
+- **全 GUI 原生添加与零手调 API 原则**：装完插件后的全部日常配置（含「模型与路由」新增供应商 `KeyPool` 凭据、`MCP` 左侧 `[+ 添加]` 抽屉、`Skills` 左侧 `[+ 添加]` 抽屉）必须在桌面端原生输入表单与安全确认抽屉中 100% 闭环完成，**严禁在任何空状态或配置页把用户指引去手动调用管理 API（`POST /api/v1/...`）**：
+  - **`MCP` 新增抽屉（[09-mcp-hub.md §3 / §5](09-mcp-hub.md)）**：顶部分段切 `MCP 黄页搜索`（Official MCP Registry 默认主源 + 可选 Glama / Smithery / PulseMCP / 团队私有源）|`手动配置`（HTTP / stdio）|`粘贴 JSON`（标准 `mcpServers` 导入），补填加密凭据并审阅命令/域名白名单后一键添加与连通测试。
+  - **`Skills` 新增抽屉（[10-skills-hub.md §3 / §5](10-skills-hub.md)）**：顶部分段切 `skills.sh 搜索`（纯 Rust 拉取，免 Node.js）|`GitHub URL`（支持 Monorepo 子目录勾选）|`本地 / 手动新建`，经静态风险审计与 `SKILL.md` 原文预览确认后一键入库。
 - 在 `MCP` 详情页的搜索工具配置（`web_search` / `fetch`，详见 [07-websearch.md](07-websearch.md)）中，展示各个搜索源（如 Tavily、Exa、Brave、SearXNG，支持调整跨源回退顺序与源级 `随机 / 轮询 / 依次试错` 策略），每个源内嵌 `KeyPoolEditor` 管多个 Key——**跨源回退 + 单源多 Key 池**两层调度一目了然。
 - **多节点联邦视图下的 `MCP` 列表**：当关联多个对等节点时，左栏按 **本机 / 内网（如公司） / 远端（公网）** 分区列出本机 MCP 与各在线节点导出的自有 MCP 工具（含远端 `web_search` / `fetch`），在同一三维矩阵内分配给本机 Agent；离线节点的工具置灰隔离，绝不阻断其他条目编辑。
 
@@ -311,6 +314,7 @@ zenpie 是开发者每天高频使用的本地插件加载器与 Agent 配置工
 | 场景 | 界面表现（清晰直给，不阻断其他操作） |
 | --- | --- |
 | **首次启动（未安装任何插件）** | 「总览」与「插件中心」显示单栏极简引导：列出官方 `zenpie-plugins` 首批推荐组合（`router-core`、`mcp-hub`、`skills-hub`、`provider-std` + 6 家 Agent），勾选后点击唯一主按钮 `一键安装所选插件` |
+| **已装插件但条目/凭据为空** | 「模型与路由」直接提供 `+ 添加 Key` 原生输入弹窗；`MCP` / `Skills` 空画布直接展示黄页搜索、手动配置与导入入口，**绝不提示用户去调用管理 API** |
 | **独占槽位未激活** | 左侧「能力中心」不出现空壳菜单；对应位置仅在「插件中心 → 独占槽位」显示“未激活”与一键启用入口 |
 | **全局安全模式 / 单插件崩溃隔离** | 顶栏正下方出现 `36px` 琥珀/绯红细条横幅，直接写明“插件 `xxx` 初始化崩溃已被自动隔离”（或安全模式原因），右端单一按钮 `查看并处理` |
 | **插件响应超时（视图/动作）** | 仅在对应插件插槽内显示素净错误行与 `重试` 链接，整个桌面端其余页面与侧栏操作完全不受阻塞 |

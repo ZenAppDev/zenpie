@@ -10,10 +10,17 @@
 > `rust-dylib`（Track B）与 M3–M4 按架构文档推进。
 > 开发环境见 [docs/guides/dev-environment.md](docs/guides/dev-environment.md)。
 
+## 总体架构
+
+![ZenPie 微内核双宿主架构总览](docs/architecture/assets/zenpie-architecture.png)
+
+> 可交互原稿见 [docs/architecture/assets/zenpie-architecture.html](docs/architecture/assets/zenpie-architecture.html)；详细分层与边界见 [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)。
+
 ## 核心特点
 
-- **纯加载器微内核与插槽基数约束**：独占槽位（`router`、`mcp`、`skills`）全局严格互斥并支持原子切换；WebSearch 不再单设独立槽位，而是反射为标准 MCP 工具由 `mcp` 统一承载（[07-websearch.md](docs/architecture/07-websearch.md)）；多例槽位（`provider`、`agent`、`middleware`、`observer`）可自由并存。
-- **全界面可控的三维分配**：针对 `MCP`（含 `web_search` / `fetch` 搜索工具）与 `Skills`，用户在桌面端按条目自由勾选「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」。
+- **纯加载器微内核与插槽基数约束**：独占槽位（`router`、`mcp`、`skills`）全局严格互斥并支持原子切换；WebSearch 反射为标准 MCP 工具由 `mcp` 统一承载（[07-websearch.md](docs/architecture/07-websearch.md)）；多例槽位（`provider`、`agent`、`middleware`、`observer`）可自由并存；三平台配置与数据默认统一收拢在用户主目录 `~/.zenpie/`。
+- **全 GUI 原生掌控与黄页一键发现**：装完插件后全部日常配置在桌面端 GUI 原生闭环（无需手调管理 API）；`mcp-hub` 支持手动表单、粘贴 `mcpServers` JSON 及 **Official MCP Registry（`registry.modelcontextprotocol.io`）** 等社区黄页搜索一键添加（[09-mcp-hub.md](docs/architecture/09-mcp-hub.md)）；`skills-hub` 支持纯 Rust 对接 **`skills.sh`**、任意 GitHub 仓库、本地目录或手动新建，静态安全审计后入库（[10-skills-hub.md](docs/architecture/10-skills-hub.md)）。
+- **单入口渐进式披露与精细三维分配**：支持类似 Magpie 的**统一 `zenpie` 单入口渐进披露**——Agent 仅需可见 1 个入口，入口摘要列出本机已装且授权的 MCP（含 `web_search` / `fetch`）与 Skills，命中再展开 Schema / `SKILL.md` 并按需执行；同时支持 `static` 直出，以及 Skills 在全局 `~/.agents/skills/` 或各自 Agent 独立目录（按 Agent 精准可见/隐藏）间的软链 / 副本拷贝落盘。
 - **纯 Rust `wasmi` + 稳定 ABI 动态库双运行时（无 C ABI）**：默认主力为跨平台 Core WebAssembly 模块（`wasm32-unknown-unknown` + 纯 Rust `wasmi` 解释器，零 C 编译与无 JIT），同时支持纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`）；插件作者通过 `zenpie-plugin` 一套源码双端编译。
 - **宿主通用 `KeyPool` 调度**：模型供应商与 MCP 联网搜索工具共用跨源回退 + 单源多 Key 池（支持 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却）。
 - **首批 6 家独立 Agent 插件 + `Plan-Only` 安全落盘**：首批覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件），插件仅具白名单只读探测权，所有配置文件改写均经 Diff 预览、自动备份与保格式编辑器（`zenpie-edit`）安全落盘并支持一键回滚。
@@ -32,6 +39,8 @@
 | [docs/architecture/06-e2e-testing.md](docs/architecture/06-e2e-testing.md) | 五层端到端（E2E）测试框架、M0–M4 场景目录、无外网确定性工程约定、BDD 选型评估、扩展清单与 PR 证据规范 |
 | [docs/architecture/07-websearch.md](docs/architecture/07-websearch.md) | WebSearch 反射为 MCP 工具架构设计（`web_search`/`fetch` 契约、Profile 归位、搜索源与 `KeyPool`、权限与安全边界） |
 | [docs/architecture/08-multi-instance-federation.md](docs/architecture/08-multi-instance-federation.md) | 多实例对等联邦与集成管理规范（多机对等无序互联、默认单跳非传递汇聚、桌面端零黑盒直管与安全域防外泄） |
+| [docs/architecture/09-mcp-hub.md](docs/architecture/09-mcp-hub.md) | MCP Hub 规范（HTTP/stdio 自由接入、Official MCP Registry 与社区黄页搜索一键添加、单入口渐进披露与全 GUI 掌控） |
+| [docs/architecture/10-skills-hub.md](docs/architecture/10-skills-hub.md) | Skills Hub 规范（开放 `SKILL.md`、纯 Rust 对接 `skills.sh`/GitHub/本地目录、全局 `.agents` 与分 Agent 软链/副本同步、渐进披露与安全审计） |
 | [docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md) | Core Wasm ABI（字段命名 JSON 载荷、`BodyHandle` 零拷贝直通与 `wasmi` 宿主桥接协议） |
 | [docs/guides/dev-environment.md](docs/guides/dev-environment.md) | macOS / Windows / Linux 本地开发环境搭建与常用验证命令 |
 | [docs/INDEX.md](docs/INDEX.md) | 全仓文档、知识归档与架构决策记录（ADR）总索引 |
