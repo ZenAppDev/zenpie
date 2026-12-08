@@ -6,12 +6,16 @@
 
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use desktop::federation::{
-    DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
+    AdminKeyStorage, DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
+    MemorySecrets, trace_row,
 };
 use serde_json::{Value, json};
 use zenpie_api::{
-    AddPeerRequest, AddPoolKeyRequest, NetworkZone, NewKeyRequest, PeerHealth, federation_headers,
+    AddPeerRequest, AddPoolKeyRequest, NetworkZone, NewKeyRequest, PeerHealth, ZoneProfile,
+    federation_headers,
 };
 use zenpie_client::{AdminClient, InstanceConfig, NodeAccessMode};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
@@ -231,7 +235,7 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
         home_a.path(),
         "local",
         "mac",
-        &["core/router-core", "providers/std"],
+        &["core/router-core", "providers/std", "core/mcp-hub"],
     );
     let node_b = start_node(
         home_b.path(),
@@ -374,7 +378,37 @@ async fn e2e_fed_001_bidirectional_peer_single_hop_aggregation() {
     let body_ba = resp_ba.text().await.expect("text");
     assert!(body_ba.contains("from-node-a"), "body={body_ba}");
 
-    // 4. A 通过 /mcp 透明汇聚并调用节点 B 的 MCP 工具
+    // 4. 对等节点工具归 A 的 mcp-hub 三维矩阵管理（08 §5.1）：未分配前默认不可见（§7.3）
+    activate(&admin_a, "mcp-hub").await;
+    let list_a = || async {
+        resp_json(
+            post_json(
+                &format!("{}/mcp", node_a.inference_url()),
+                &key_a,
+                &[],
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+            )
+            .await,
+        )
+        .await
+    };
+    let hidden = list_a().await;
+    assert!(
+        !hidden.to_string().contains("corp__corp_lookup"),
+        "未分配的对等节点工具不得出现：{hidden}"
+    );
+    admin_a
+        .put_settings(
+            "mcp-hub",
+            "default",
+            &json!({"assignments": [
+                {"id": "peer:corp-gpu", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
+            ]}),
+        )
+        .await
+        .expect("assign peer tools");
+
+    // 5. A 通过 /mcp 透明汇聚并调用节点 B 的 MCP 工具
     let tools_list = resp_json(
         post_json(
             &format!("{}/mcp", node_a.inference_url()),
@@ -730,7 +764,7 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
                 "name": "code-model",
                 "candidates": [
                     {"plugin": "peer", "provider": "corp-gpu", "model": "corp-code"},
-                    {"plugin": "peer", "provider": "cloud-hk", "model": "cloud-code", "pool": "allow_cross_zone_fallback"}
+                    {"target": "peer", "peer_id": "cloud-hk", "model": "cloud-code", "allow_cross_zone_fallback": true}
                 ]
             }]}),
         )
@@ -747,8 +781,30 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     )
     .await;
     assert_eq!(ok.status(), 200);
+    let ok_rid = ok
+        .headers()
+        .get(federation_headers::REQUEST_ID)
+        .and_then(|v| v.to_str().ok())
+        .expect("request id")
+        .to_string();
     let ok_text = ok.text().await.expect("text");
     assert!(ok_text.contains("from-cloud"), "body={ok_text}");
+
+    // 3. 显式放行的跨安全域回退在追踪记录里明确标注（08 §4.3），被拦截的那次也留下 blocked 跳
+    let traces = admin_local
+        .requests(Some(&ok_rid), 5)
+        .await
+        .expect("traces");
+    assert_eq!(traces.len(), 1);
+    assert!(traces[0].cross_zone_fallback);
+    let outcomes: Vec<&str> = traces[0].hops.iter().map(|h| h.outcome.as_str()).collect();
+    assert_eq!(outcomes, ["skipped", "ok"], "hops={:?}", traces[0].hops);
+    let all = admin_local.requests(None, 10).await.expect("all");
+    assert!(
+        all.iter()
+            .any(|t| t.hops.iter().any(|h| h.outcome == "blocked")),
+        "默认拦截的那次请求应记录 blocked 跳：{all:?}"
+    );
 }
 
 /// E2E-FED-004：双凭据彻底隔离（Peer 推理 Key 访问管理面 401）与 API Key `allowed_zones` 权限收窄。
@@ -960,8 +1016,11 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
     let header = ws.target_node_dialog_header("corp-gpu").expect("header");
     assert!(header.instance_id.as_deref().is_some_and(|s| !s.is_empty()));
 
-    // 桌面端节点清单独立落盘于 desktop-nodes.json，绝不污染 gateway.json
-    let store = DesktopNodeStore::in_data_dir(home_local.path().join("data"));
+    // 桌面端节点清单独立落盘于 desktop-nodes.json，管理 Key 进系统安全存储（ADR-0005），绝不污染 gateway.json
+    let store = DesktopNodeStore::with_backend(
+        home_local.path().join("data"),
+        Arc::new(MemorySecrets::default()),
+    );
     store
         .save(&[DesktopNodeRecord {
             id: "corp-gpu".into(),
@@ -976,4 +1035,494 @@ async fn e2e_fed_005_desktop_federation_zero_blackbox_management() {
     let gw_json =
         std::fs::read_to_string(home_local.path().join("data/gateway.json")).unwrap_or_default();
     assert!(!gw_json.contains("desktop-only-admin-key"));
+    let nodes_json = std::fs::read_to_string(store.path()).expect("desktop-nodes.json");
+    assert!(
+        !nodes_json.contains("desktop-only-admin-key"),
+        "安全存储可用时管理 Key 不落进文件"
+    );
+    assert_eq!(
+        store.storage_of().expect("storage"),
+        vec![("corp-gpu".to_string(), AdminKeyStorage::System)]
+    );
+}
+
+/// E2E-FED-006：联邦 MCP 三维矩阵（08 §5.1 阶段二）——对等节点工具按 Agent 分配、动态渐进单跳调用、单节点离线隔离，
+/// 且非传递：对端 `/v1/federation/catalog` 只导出自有工具。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
+    let up = Upstream::start().await;
+    mcp_fake(
+        &up,
+        "mcp_corp",
+        json!([{"name": "jira_lookup", "description": "Corp Jira search", "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}}}]),
+    );
+    mcp_fake(
+        &up,
+        "mcp_cloud",
+        json!([{"name": "gh_search", "description": "GitHub code search", "inputSchema": {"type": "object"}}]),
+    );
+    let home_a = tempfile::tempdir().expect("a");
+    let home_corp = tempfile::tempdir().expect("corp");
+    let home_cloud = tempfile::tempdir().expect("cloud");
+    let node_a = start_node(home_a.path(), "local", "mac", &["core/mcp-hub"]);
+    let node_corp = start_node(home_corp.path(), "intranet", "corp", &["core/mcp-hub"]);
+    let node_cloud = start_node(home_cloud.path(), "external", "hk", &["core/mcp-hub"]);
+    let admin_a = node_a.admin_client();
+    for (node, prefix) in [(&node_corp, "mcp_corp"), (&node_cloud, "mcp_cloud")] {
+        let admin = node.admin_client();
+        activate(&admin, "mcp-hub").await;
+        grant_local(&admin, "mcp-hub").await;
+        admin
+            .put_settings(
+                "mcp-hub",
+                "default",
+                &json!({"servers": [{"id": "up", "url": format!("{}/{prefix}", up.base_url())}]}),
+            )
+            .await
+            .expect("peer mcp settings");
+    }
+    activate(&admin_a, "mcp-hub").await;
+    let key_claude = add_api_key(&admin_a, "claude", vec![]).await;
+    let key_codex = admin_a
+        .add_api_key(&NewKeyRequest {
+            label: "codex".into(),
+            agent: Some("codex".into()),
+            ..NewKeyRequest::default()
+        })
+        .await
+        .expect("codex key")
+        .secret;
+    for (id, zone, env, node) in [
+        ("corp-gpu", NetworkZone::Intranet, "corp", &node_corp),
+        ("cloud-hk", NetworkZone::External, "hk", &node_cloud),
+    ] {
+        let key = add_api_key(&node.admin_client(), id, vec![]).await;
+        admin_a
+            .add_peer(&peer_req(
+                id,
+                id,
+                zone,
+                Some(env),
+                node.inference_url(),
+                key,
+            ))
+            .await
+            .expect("add peer");
+    }
+    // corp-gpu 只给 claude、静态常驻；cloud-hk 全局、动态渐进
+    admin_a
+        .put_settings(
+            "mcp-hub",
+            "default",
+            &json!({"assignments": [
+                {"id": "peer:corp-gpu", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
+                {"id": "peer:cloud-hk", "targets": {"mode": "global"}, "load_mode": "dynamic"}
+            ]}),
+        )
+        .await
+        .expect("assign");
+
+    let rpc = |key: String, body: Value| {
+        let url = format!("{}/mcp", node_a.inference_url());
+        async move { resp_json(post_json(&url, &key, &[], &body).await).await }
+    };
+    let names = |v: &Value| -> Vec<String> {
+        v["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    };
+
+    // 1. claude：corp 工具静态直出；cloud 工具动态，只露检索入口
+    let list = rpc(
+        key_claude.clone(),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    let n = names(&list);
+    assert!(n.contains(&"up__jira_lookup".to_string()), "{n:?}");
+    assert!(
+        !n.contains(&"up__gh_search".to_string()),
+        "动态工具不直出：{n:?}"
+    );
+    assert!(n.contains(&"zenpie_find_tools".to_string()));
+    // 2. codex 看不到只分配给 claude 的 corp 工具；未授权调用与不存在不可区分
+    let list = rpc(
+        key_codex.clone(),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    )
+    .await;
+    assert!(!names(&list).contains(&"up__jira_lookup".to_string()));
+    let denied = rpc(
+        key_codex.clone(),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "up__jira_lookup", "arguments": {}}}),
+    )
+    .await;
+    assert_eq!(denied["error"]["message"], "未知工具 up__jira_lookup");
+    // 3. 动态检索命中后单跳调用 cloud 工具
+    let found = rpc(
+        key_claude.clone(),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "zenpie_find_tools", "arguments": {"query": "github"}}}),
+    )
+    .await;
+    assert!(found.to_string().contains("up__gh_search"), "{found}");
+    let called = rpc(
+        key_claude.clone(),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "zenpie_call_tool", "arguments": {"name": "up__gh_search", "arguments": {"q": "zenpie"}}}}),
+    )
+    .await;
+    assert!(
+        called.to_string().contains("remote-mcp:gh_search"),
+        "{called}"
+    );
+    // 4. 单节点离线隔离：corp 下线后只隔离它贡献的工具
+    drop(node_corp);
+    assert_eq!(
+        admin_a.probe_peer("corp-gpu").await.expect("probe").health,
+        PeerHealth::Unreachable
+    );
+    let list = rpc(
+        key_claude.clone(),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"}),
+    )
+    .await;
+    let n = names(&list);
+    assert!(!n.contains(&"up__jira_lookup".to_string()), "{n:?}");
+    assert!(
+        n.contains(&"zenpie_find_tools".to_string()),
+        "cloud 动态工具仍可用：{n:?}"
+    );
+    // 5. 非传递：cloud 的联邦目录只有自有工具，不含它从别处拿到的任何工具
+    let cloud_key = add_api_key(&node_cloud.admin_client(), "probe", vec![]).await;
+    let cat = get_json(
+        &format!("{}/v1/federation/catalog", node_cloud.inference_url()),
+        &cloud_key,
+    )
+    .await;
+    let tools: Vec<&str> = cat["mcp_tools"]
+        .as_array()
+        .expect("mcp_tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(tools, ["up__gh_search"]);
+    // 6. 工具调用留下追踪记录
+    let traces = admin_a.requests(None, 20).await.expect("traces");
+    assert!(
+        traces.iter().any(|t| t.kind == "mcp"
+            && t.hops
+                .iter()
+                .any(|h| h.peer_id.as_deref() == Some("cloud-hk") && h.outcome == "ok")),
+        "{traces:?}"
+    );
+}
+
+/// E2E-FED-007：安全域 Profile（08 §4.4 阶段二）——多把 API Key 绑定同一 Profile，改一处即同时收窄；
+/// 生效范围为 Key ∩ Profile；仍被绑定的 Profile 不可删除；Profile 丢失时 fail-closed。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_fed_007_zone_profiles_narrow_bound_keys() {
+    let up = Upstream::start().await;
+    for p in ["corp", "cloud"] {
+        up.always(
+            "POST",
+            &format!("/{p}/v1/chat/completions"),
+            Reply::json(
+                200,
+                &json!({"id": p, "choices": [{"message": {"content": format!("from-{p}")}}]}),
+            ),
+        );
+    }
+    let home_a = tempfile::tempdir().expect("a");
+    let home_corp = tempfile::tempdir().expect("corp");
+    let home_cloud = tempfile::tempdir().expect("cloud");
+    let node_a = start_node(home_a.path(), "local", "mac", &["core/router-core"]);
+    let node_corp = start_node(
+        home_corp.path(),
+        "intranet",
+        "corp",
+        &["core/router-core", "providers/std"],
+    );
+    let node_cloud = start_node(
+        home_cloud.path(),
+        "external",
+        "hk",
+        &["core/router-core", "providers/std"],
+    );
+    let admin_a = node_a.admin_client();
+    activate(&admin_a, "router-core").await;
+    setup_provider_and_route(
+        &node_corp.admin_client(),
+        &up.base_url(),
+        "corp",
+        "corp-code",
+        "qwen",
+        "sk-c",
+    )
+    .await;
+    setup_provider_and_route(
+        &node_cloud.admin_client(),
+        &up.base_url(),
+        "cloud",
+        "cloud-code",
+        "gpt",
+        "sk-h",
+    )
+    .await;
+    for (id, zone, env, node) in [
+        ("corp-gpu", NetworkZone::Intranet, "公司", &node_corp),
+        ("cloud-hk", NetworkZone::External, "远端云", &node_cloud),
+    ] {
+        let key = add_api_key(&node.admin_client(), id, vec![]).await;
+        admin_a
+            .add_peer(&peer_req(
+                id,
+                id,
+                zone,
+                Some(env),
+                node.inference_url(),
+                key,
+            ))
+            .await
+            .expect("add peer");
+    }
+    // 公司仓库 Profile：只允许本机 + 内网
+    admin_a
+        .add_zone_profile(&ZoneProfile {
+            id: "corp-repo".into(),
+            label: "公司仓库 · 仅内网".into(),
+            allowed_zones: vec![NetworkZone::Local, NetworkZone::Intranet],
+            allowed_envs: vec![],
+        })
+        .await
+        .expect("profile");
+    let bound = |label: &'static str, agent: &'static str| {
+        let admin = admin_a.clone();
+        async move {
+            admin
+                .add_api_key(&NewKeyRequest {
+                    label: label.into(),
+                    agent: Some(agent.into()),
+                    profile: Some("corp-repo".into()),
+                    ..NewKeyRequest::default()
+                })
+                .await
+                .expect("bound key")
+                .secret
+        }
+    };
+    let key_claude = bound("claude@corp", "claude").await;
+    let key_codex = bound("codex@corp", "codex").await;
+    let chat = |key: String, model: &'static str| {
+        let url = format!("{}/v1/chat/completions", node_a.inference_url());
+        async move {
+            post_json(
+                &url,
+                &key,
+                &[],
+                &json!({"model": model, "messages": [{"role": "user", "content": "x"}]}),
+            )
+            .await
+            .status()
+            .as_u16()
+        }
+    };
+    // 1. 绑定 Profile 的两把 Key 都只能用内网
+    for k in [&key_claude, &key_codex] {
+        assert_eq!(chat(k.clone(), "corp-gpu/corp-code").await, 200);
+        assert_eq!(chat(k.clone(), "cloud-hk/cloud-code").await, 403);
+        let models = get_json(&format!("{}/v1/models", node_a.inference_url()), k).await;
+        assert!(!models.to_string().contains("cloud-hk/"), "{models}");
+    }
+    // 2. 改 Profile 一处：两把 Key 同时收窄到只允许 local（内网也被拦）
+    admin_a
+        .update_zone_profile(&ZoneProfile {
+            id: "corp-repo".into(),
+            label: "公司仓库 · 仅本机".into(),
+            allowed_zones: vec![NetworkZone::Local],
+            allowed_envs: vec![],
+        })
+        .await
+        .expect("update");
+    for k in [&key_claude, &key_codex] {
+        assert_eq!(chat(k.clone(), "corp-gpu/corp-code").await, 403);
+    }
+    // 3. Key ∩ Profile：Key 自身只允许 external、Profile 允许 local+intranet → 交集为空
+    admin_a
+        .update_zone_profile(&ZoneProfile {
+            id: "corp-repo".into(),
+            label: "公司仓库".into(),
+            allowed_zones: vec![NetworkZone::Local, NetworkZone::Intranet],
+            allowed_envs: vec!["公司".into()],
+        })
+        .await
+        .expect("update");
+    let narrow = admin_a
+        .add_api_key(&NewKeyRequest {
+            label: "ext-only".into(),
+            allowed_zones: vec![NetworkZone::External],
+            profile: Some("corp-repo".into()),
+            ..NewKeyRequest::default()
+        })
+        .await
+        .expect("narrow")
+        .secret;
+    assert_eq!(chat(narrow.clone(), "corp-gpu/corp-code").await, 403);
+    assert_eq!(chat(narrow, "cloud-hk/cloud-code").await, 403);
+    // 环境标签白名单：公司内网放行
+    assert_eq!(chat(key_claude.clone(), "corp-gpu/corp-code").await, 200);
+    // 4. 绑定中的 Profile 不能删；绑定不存在的 Profile 新建 Key 失败
+    let err = admin_a
+        .remove_zone_profile("corp-repo")
+        .await
+        .expect_err("bound profile must not be removed");
+    assert!(err.to_string().contains("仍被"), "{err}");
+    assert!(
+        admin_a
+            .add_api_key(&NewKeyRequest {
+                label: "ghost".into(),
+                profile: Some("missing".into()),
+                ..NewKeyRequest::default()
+            })
+            .await
+            .is_err()
+    );
+    let keys = admin_a.api_keys().await.expect("keys");
+    assert_eq!(
+        keys.iter()
+            .filter(|k| k.profile.as_deref() == Some("corp-repo"))
+            .count(),
+        3
+    );
+    assert_eq!(admin_a.zone_profiles().await.expect("profiles").len(), 1);
+}
+
+/// E2E-FED-008：全链路追踪（08 §6.2 阶段二）——入口节点与对端节点共用 X-Zenpie-Request-Id，
+/// 桌面端在全部受管节点上按 ID 串起完整调用链并展示每跳延迟。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_fed_008_request_id_links_cross_node_traces() {
+    let up = Upstream::start().await;
+    up.always(
+        "POST",
+        "/remote/v1/chat/completions",
+        Reply::json(
+            200,
+            &json!({"id": "r1", "choices": [{"message": {"content": "from-remote"}}]}),
+        ),
+    );
+    let home_local = tempfile::tempdir().expect("local");
+    let home_remote = tempfile::tempdir().expect("remote");
+    let node_local = start_node(home_local.path(), "local", "mac", &["core/router-core"]);
+    let node_remote = start_node(
+        home_remote.path(),
+        "intranet",
+        "corp",
+        &["core/router-core", "providers/std"],
+    );
+    let admin_local = node_local.admin_client();
+    let admin_remote = node_remote.admin_client();
+    activate(&admin_local, "router-core").await;
+    setup_provider_and_route(
+        &admin_remote,
+        &up.base_url(),
+        "remote",
+        "corp-qwen",
+        "qwen-72b",
+        "sk-r",
+    )
+    .await;
+    let remote_key = add_api_key(&admin_remote, "peer", vec![]).await;
+    admin_local
+        .add_peer(&peer_req(
+            "corp-gpu",
+            "公司机房",
+            NetworkZone::Intranet,
+            Some("corp"),
+            node_remote.inference_url(),
+            remote_key,
+        ))
+        .await
+        .expect("peer");
+    // 逻辑别名：Agent 写死无前缀模型名，由 router-core 绑定到对端
+    admin_local
+        .put_settings(
+            "router-core",
+            "default",
+            &json!({"routes": [], "aliases": {"qwen": "corp-gpu/corp-qwen"}}),
+        )
+        .await
+        .expect("alias");
+    let key = add_api_key(&admin_local, "claude", vec![]).await;
+    let resp = post_json(
+        &format!("{}/v1/chat/completions", node_local.inference_url()),
+        &key,
+        &[(federation_headers::REQUEST_ID, "req_e2e_trace")],
+        &json!({"model": "qwen", "messages": [{"role": "user", "content": "trace me"}]}),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers()
+            .get(federation_headers::REQUEST_ID)
+            .and_then(|v| v.to_str().ok()),
+        Some("req_e2e_trace")
+    );
+    assert!(resp.text().await.expect("text").contains("from-remote"));
+    let models = get_json(&format!("{}/v1/models", node_local.inference_url()), &key).await;
+    assert!(
+        models.to_string().contains("\"qwen\""),
+        "别名出现在模型列表：{models}"
+    );
+
+    // 两端同一 request_id 各有一条记录；对端 via 含入口 instance_id
+    let local_traces = admin_local
+        .requests(Some("req_e2e_trace"), 5)
+        .await
+        .expect("local");
+    let remote_traces = admin_remote
+        .requests(Some("req_e2e_trace"), 5)
+        .await
+        .expect("remote");
+    assert_eq!(local_traces.len(), 1);
+    assert_eq!(remote_traces.len(), 1);
+    let local_iid = admin_local.status().await.expect("status").instance_id;
+    assert!(local_traces[0].via.is_empty());
+    assert_eq!(remote_traces[0].via, vec![local_iid]);
+    assert_eq!(local_traces[0].hops[0].peer_id.as_deref(), Some("corp-gpu"));
+    assert_eq!(remote_traces[0].hops[0].provider.as_deref(), Some("openai"));
+
+    // 桌面端联邦视图：在全部受管节点上按 ID 关联，拼出带每跳延迟的完整调用链
+    let mut ws = FederationWorkspace::new();
+    ws.register_local(
+        "本机",
+        node_local.inference_url(),
+        format!("http://{}", node_local.admin),
+        admin_local.clone(),
+    );
+    ws.add_managed_node(
+        InstanceConfig {
+            id: "corp-gpu".into(),
+            name: "公司机房".into(),
+            zone: NetworkZone::Intranet,
+            env: Some("corp".into()),
+            inference_url: node_remote.inference_url(),
+            admin_url: Some(format!("http://{}", node_remote.admin)),
+            is_local: false,
+        },
+        admin_remote.clone(),
+    );
+    let linked = ws.trace_request("req_e2e_trace").await;
+    assert_eq!(linked.len(), 2);
+    assert!(linked[0].trace.via.is_empty(), "入口节点排在前面");
+    let row = trace_row(&local_traces[0], &linked);
+    assert!(row.linked);
+    assert!(
+        row.chain.contains("corp-gpu/corp-qwen 200·")
+            && row
+                .chain
+                .contains("⟶ [公司机房] provider-std/openai:qwen-72b 200·"),
+        "chain={}",
+        row.chain
+    );
 }

@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -14,10 +14,11 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NewKeyRequest,
-    NewKeyResponse, PoolKeyStatus, PoolStatus, Status, mask_secret, paths,
+    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NetworkZone,
+    NewKeyRequest, NewKeyResponse, PoolKeyStatus, PoolStatus, RequestTrace, Status, ZoneProfile,
+    mask_secret, paths,
 };
-use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey};
+use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey, ZoneProfileRecord};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::{Health, Strategy};
 use zenpie_host::bus::CallContext;
@@ -102,6 +103,15 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
         .route(paths::SHUTDOWN, post(shutdown))
         .route("/api/v1/logs", get(logs))
+        .route(paths::REQUESTS, get(requests))
+        .route(
+            paths::ZONE_PROFILES,
+            get(list_zone_profiles).post(add_zone_profile),
+        )
+        .route(
+            "/api/v1/zone-profiles/{id}",
+            put(update_zone_profile).delete(remove_zone_profile),
+        )
         .merge(discovery::admin_routes())
         .merge(super::federation::admin_routes())
         .route_layer(middleware::from_fn_with_state(
@@ -300,6 +310,9 @@ async fn list_admin_keys(State(s): State<Arc<Shared>>) -> Json<Vec<KeySummary>> 
                 id: k.id.clone(),
                 label: k.label.clone(),
                 agent: None,
+                allowed_zones: Vec::new(),
+                allowed_envs: Vec::new(),
+                profile: None,
                 created_at: k.created_at,
             })
             .collect(),
@@ -363,20 +376,39 @@ async fn list_api_keys(State(s): State<Arc<Shared>>) -> Json<Vec<KeySummary>> {
                 id: k.id.clone(),
                 label: k.label.clone(),
                 agent: k.agent.clone(),
+                allowed_zones: k
+                    .allowed_zones
+                    .iter()
+                    .map(|z| NetworkZone::parse_lossy(z))
+                    .collect(),
+                allowed_envs: k.allowed_envs.clone(),
+                profile: k.profile.clone(),
                 created_at: k.created_at,
             })
             .collect(),
     )
 }
 
-pub(crate) fn create_api_key(
-    s: &Shared,
-    label: String,
-    agent: Option<String>,
-    models: Vec<String>,
-    allowed_zones: Vec<String>,
-    allowed_envs: Vec<String>,
-) -> Result<NewKeyResponse, GatewayError> {
+/// 新建 API Key 的参数。
+#[derive(Debug, Default)]
+pub(crate) struct ApiKeySpec {
+    pub(crate) label: String,
+    pub(crate) agent: Option<String>,
+    pub(crate) models: Vec<String>,
+    pub(crate) allowed_zones: Vec<String>,
+    pub(crate) allowed_envs: Vec<String>,
+    pub(crate) profile: Option<String>,
+}
+
+pub(crate) fn create_api_key(s: &Shared, spec: ApiKeySpec) -> Result<NewKeyResponse, GatewayError> {
+    let ApiKeySpec {
+        label,
+        agent,
+        models,
+        allowed_zones,
+        allowed_envs,
+        profile,
+    } = spec;
     let secret = generate_secret("zpk").map_err(|e| GatewayError::Config(e.to_string()))?;
     let id = new_id("key")?;
     let record = ApiKeyRecord {
@@ -387,9 +419,15 @@ pub(crate) fn create_api_key(
         models,
         allowed_zones,
         allowed_envs,
+        profile,
         created_at: now_secs(),
     };
     s.mutate_config("api_key.added", |cfg| {
+        if let Some(pid) = &record.profile
+            && !cfg.zone_profiles.iter().any(|p| &p.id == pid)
+        {
+            return Err(GatewayError::NotFound(format!("安全域 Profile {pid}")));
+        }
         cfg.api_keys.push(record);
         Ok(())
     })?;
@@ -418,11 +456,14 @@ async fn add_api_key(
         .collect();
     Ok(Json(create_api_key(
         &s,
-        req.label,
-        req.agent,
-        req.models,
-        zones,
-        req.allowed_envs,
+        ApiKeySpec {
+            label: req.label,
+            agent: req.agent,
+            models: req.models,
+            allowed_zones: zones,
+            allowed_envs: req.allowed_envs,
+            profile: req.profile.filter(|p| !p.is_empty()),
+        },
     )?))
 }
 
@@ -666,6 +707,135 @@ async fn logs(State(s): State<Arc<Shared>>) -> Json<Value> {
             .map(|l| json!({"plugin": l.plugin_id, "level": l.level, "target": l.target, "message": l.message}))
             .collect(),
     ))
+}
+
+#[derive(Deserialize)]
+struct RequestsQuery {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// `GET /api/v1/requests?request_id=&limit=`：本节点的请求追踪记录（最新在前，08 规范 §6.2）。
+async fn requests(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<RequestsQuery>,
+) -> Json<Vec<RequestTrace>> {
+    let rid = q.request_id.as_deref().filter(|r| !r.is_empty());
+    Json(s.traces.query(rid, q.limit.unwrap_or(100)))
+}
+
+fn profile_view(p: &ZoneProfileRecord) -> ZoneProfile {
+    ZoneProfile {
+        id: p.id.clone(),
+        label: p.label.clone(),
+        allowed_zones: p
+            .allowed_zones
+            .iter()
+            .map(|z| NetworkZone::parse_lossy(z))
+            .collect(),
+        allowed_envs: p.allowed_envs.clone(),
+    }
+}
+
+fn profile_record(p: ZoneProfile) -> ZoneProfileRecord {
+    let mut zones: Vec<String> = p
+        .allowed_zones
+        .iter()
+        .map(|z| z.as_str().to_string())
+        .collect();
+    zones.dedup();
+    ZoneProfileRecord {
+        label: if p.label.trim().is_empty() {
+            p.id.clone()
+        } else {
+            p.label.trim().to_string()
+        },
+        id: p.id,
+        allowed_zones: zones,
+        allowed_envs: p
+            .allowed_envs
+            .into_iter()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect(),
+    }
+}
+
+async fn list_zone_profiles(State(s): State<Arc<Shared>>) -> Json<Vec<ZoneProfile>> {
+    Json(s.config().zone_profiles.iter().map(profile_view).collect())
+}
+
+async fn add_zone_profile(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<ZoneProfile>,
+) -> AdminResult<ZoneProfile> {
+    if !super::federation::valid_peer_id(&req.id) {
+        return Err(GatewayError::Invalid(
+            "安全域 Profile id 只能包含小写字母、数字、- 与 _（且不能为 local）".into(),
+        )
+        .into());
+    }
+    let record = profile_record(req);
+    let view = profile_view(&record);
+    s.mutate_config("zone_profile.added", |cfg| {
+        if cfg.zone_profiles.iter().any(|p| p.id == record.id) {
+            return Err(GatewayError::Invalid(format!(
+                "安全域 Profile {} 已存在",
+                record.id
+            )));
+        }
+        cfg.zone_profiles.push(record);
+        Ok(())
+    })?;
+    Ok(Json(view))
+}
+
+async fn update_zone_profile(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+    Json(mut req): Json<ZoneProfile>,
+) -> AdminResult<ZoneProfile> {
+    req.id = id.clone();
+    let record = profile_record(req);
+    let view = profile_view(&record);
+    s.mutate_config("zone_profile.updated", |cfg| {
+        let Some(slot) = cfg.zone_profiles.iter_mut().find(|p| p.id == id) else {
+            return Err(GatewayError::NotFound(format!("安全域 Profile {id}")));
+        };
+        *slot = record;
+        Ok(())
+    })?;
+    Ok(Json(view))
+}
+
+async fn remove_zone_profile(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+) -> AdminResult<Value> {
+    s.mutate_config("zone_profile.removed", |cfg| {
+        let bound: Vec<&str> = cfg
+            .api_keys
+            .iter()
+            .filter(|k| k.profile.as_deref() == Some(id.as_str()))
+            .map(|k| k.label.as_str())
+            .collect();
+        if !bound.is_empty() {
+            return Err(GatewayError::Invalid(format!(
+                "安全域 Profile {id} 仍被 {} 把 API Key 绑定（{}），请先改绑或删除这些 Key",
+                bound.len(),
+                bound.join("、")
+            )));
+        }
+        let before = cfg.zone_profiles.len();
+        cfg.zone_profiles.retain(|p| p.id != id);
+        if cfg.zone_profiles.len() == before {
+            return Err(GatewayError::NotFound(format!("安全域 Profile {id}")));
+        }
+        Ok(())
+    })?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn get_grants(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> Json<Vec<String>> {

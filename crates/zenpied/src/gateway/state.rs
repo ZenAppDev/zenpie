@@ -80,6 +80,8 @@ pub struct Shared {
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) keypools: Arc<HostKeyPools>,
     pub(crate) peers: Arc<super::federation::PeerManager>,
+    /// 跨节点请求追踪环形缓冲（08 规范 §6.2）。
+    pub(crate) traces: super::trace::TraceStore,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -188,6 +190,7 @@ impl Shared {
             bus,
             keypools,
             peers: Arc::new(super::federation::PeerManager::default()),
+            traces: super::trace::TraceStore::default(),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,

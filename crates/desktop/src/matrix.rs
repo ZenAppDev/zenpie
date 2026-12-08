@@ -5,6 +5,8 @@
 //!
 //! - MCP（含反射为 MCP 工具的 `web_search` / `fetch`，07-websearch.md）在网关跑：经管理 API 写 `zenpied` 的插件设置，
 //!   网关随即广播 `plugin.settings_changed`；
+//! - 对等节点导出的 MCP 工具（08-multi-instance-federation.md §5.1）按节点一行 `peer:<peer_id>` 进同一矩阵，
+//!   未分配时默认不可见（§7.3：新增对等节点不会自动扩大任何 Agent 的可见范围）；
 //! - Skills 在本机跑：写内嵌 `zenpie-agent` 的插件设置（落盘持久化），下次 `list-index` 即生效。
 
 use std::sync::Arc;
@@ -66,6 +68,9 @@ pub enum MatrixError {
     Local(String),
 }
 
+/// 对等节点在 MCP 矩阵里的分配 id 前缀（与 `mcp-hub` 约定一致）。
+pub const PEER_PREFIX: &str = "peer:";
+
 /// `mcp-hub` 内置的联网搜索 MCP 工具（07-websearch.md §2.1）：`(工具 id, 展示名)`。
 pub const SEARCH_TOOLS: [(&str, &str); 2] = [("web_search", "Web Search"), ("fetch", "Fetch")];
 
@@ -80,9 +85,9 @@ fn default_assignment(id: &str, label: &str) -> Assignment {
 }
 
 /// 未分配时的默认值：上游 MCP Server 与 Skills 为「全局默认、静态常驻」；
-/// 搜索工具默认不可见（07-websearch.md §5），需要在矩阵里显式开启并勾选 Agent。
+/// 搜索工具（07-websearch.md §5）与对等节点工具（08 规范 §7.3）默认不可见，需要在矩阵里显式开启并勾选 Agent。
 fn unassigned(id: &str, label: &str) -> Assignment {
-    if SEARCH_TOOLS.iter().any(|(t, _)| *t == id) {
+    if SEARCH_TOOLS.iter().any(|(t, _)| *t == id) || id.starts_with(PEER_PREFIX) {
         Assignment {
             enabled: false,
             ..default_assignment(id, label)
@@ -94,6 +99,18 @@ fn unassigned(id: &str, label: &str) -> Assignment {
 
 /// 从插件设置里列出条目（纯函数）：MCP 取 `servers` 并附加内置搜索工具 `web_search` / `fetch`，Skills 取 `skills`。
 pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
+    rows_with_peers(capability, plugin_id, settings, &[])
+}
+
+/// 同 [`rows_of`]，MCP 再附加已关联对等节点各一行（`peer:<peer_id>`，展示名 `节点 · <名称>`）。
+///
+/// `peers` 为 `(peer_id, 展示名)`；已有分配记录但节点已解绑的 `peer:*` 行也保留，便于用户看到并清理。
+pub fn rows_with_peers(
+    capability: Capability,
+    plugin_id: &str,
+    settings: &Value,
+    peers: &[(String, String)],
+) -> Vec<MatrixRow> {
     let (list, label_key) = match capability {
         Capability::Mcp => ("servers", "label"),
         Capability::Skills => ("skills", "name"),
@@ -113,14 +130,26 @@ pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec
             Some((id, label))
         })
         .collect();
+    let assigned = assignments_of(settings);
     if capability == Capability::Mcp {
         entries.extend(
             SEARCH_TOOLS
                 .iter()
                 .map(|(id, label)| (id.to_string(), label.to_string())),
         );
+        let mut peer_ids: Vec<(String, String)> = peers
+            .iter()
+            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("节点 · {name}")))
+            .collect();
+        for a in &assigned {
+            if let Some(id) = a.id.strip_prefix(PEER_PREFIX)
+                && !peer_ids.iter().any(|(pid, _)| pid == &a.id)
+            {
+                peer_ids.push((a.id.clone(), format!("节点 · {id}（已解绑）")));
+            }
+        }
+        entries.extend(peer_ids);
     }
-    let assigned = assignments_of(settings);
     entries
         .into_iter()
         .map(|(id, label)| MatrixRow {
@@ -203,13 +232,38 @@ impl Matrix {
         }
     }
 
+    /// 网关已关联的对等节点 `(peer_id, 展示名)`（读取失败时视为没有，矩阵其余部分照常可用）。
+    async fn peers(&self) -> Vec<(String, String)> {
+        self.admin
+            .peers()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| {
+                let name = if p.name.is_empty() {
+                    p.id.clone()
+                } else {
+                    p.name
+                };
+                (p.id, name)
+            })
+            .collect()
+    }
+
+    async fn rows_for(&self, c: Capability, plugin: &str, settings: &Value) -> Vec<MatrixRow> {
+        match c {
+            Capability::Mcp => rows_with_peers(c, plugin, settings, &self.peers().await),
+            Capability::Skills => rows_of(c, plugin, settings),
+        }
+    }
+
     /// 全部能力的当前矩阵（没有总控插件的能力跳过）。
     pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
         let mut out = Vec::new();
         for c in [Capability::Mcp, Capability::Skills] {
             if let Some(plugin) = self.hub(c).await? {
                 let settings = self.settings(c, &plugin).await?;
-                out.extend(rows_of(c, &plugin, &settings));
+                out.extend(self.rows_for(c, &plugin, &settings).await);
             }
         }
         Ok(out)
@@ -219,7 +273,9 @@ impl Matrix {
     pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
         let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
         let current = self.settings(c, &plugin).await?;
-        if !rows_of(c, &plugin, &current)
+        if !self
+            .rows_for(c, &plugin, &current)
+            .await
             .iter()
             .any(|r| r.assignment.id == assignment.id)
         {
@@ -285,5 +341,39 @@ mod tests {
             &json!({"skills": [{"id": "pdf", "name": "PDF"}]}),
         );
         assert_eq!(skills[0].assignment.label, "PDF");
+    }
+
+    #[test]
+    fn peer_rows_default_hidden_and_keep_detached_assignments() {
+        let s = json!({
+            "assignments": [
+                {"id": "peer:corp-gpu", "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "peer:old-node", "enabled": true}
+            ]
+        });
+        let peers = [
+            ("corp-gpu".to_string(), "公司机房".to_string()),
+            ("cloud-hk".to_string(), "香港云".to_string()),
+        ];
+        let rows = rows_with_peers(Capability::Mcp, "mcp-hub", &s, &peers);
+        let ids: Vec<&str> = rows.iter().map(|r| r.assignment.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "web_search",
+                "fetch",
+                "peer:corp-gpu",
+                "peer:cloud-hk",
+                "peer:old-node"
+            ]
+        );
+        assert_eq!(rows[2].assignment.label, "节点 · 公司机房");
+        assert!(rows[2].assignment.enabled, "已分配的节点沿用分配记录");
+        assert!(!rows[3].assignment.enabled, "未分配的节点默认不可见");
+        assert!(rows[4].assignment.label.contains("已解绑"));
+        assert!(
+            rows_with_peers(Capability::Skills, "s", &s, &peers).is_empty(),
+            "Skills 矩阵不含对等节点"
+        );
     }
 }

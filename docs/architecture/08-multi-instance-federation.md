@@ -1,6 +1,6 @@
 # zenpie 多实例对等联邦与集成管理规范
 
-> 状态：草案 v1（2026-12-08）。
+> 状态：v1（2026-12-08，M3 阶段一、阶段二已落地；§11 已定案）。
 > 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：定义 ZenPie 跨多台机器的**对等无中心多节点联邦（“无序”互联、默认单跳非传递汇聚）**与**本地桌面端零黑盒透明直管**规范，作为 M3 多实例能力的设计真源。
 
@@ -181,7 +181,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 **防外泄硬规则**：
 
 1. **默认禁止跨安全域静默回退（`allow_cross_zone_fallback = false`）**：凡绑定 `local` / `intranet` 的模型在目标节点不可达或失败时，宿主层强制拦截，**绝不自动回退至 `external` 节点**，直接返回 `503 Service Unavailable`（错误码 `peer_unreachable`，清晰提示“节点 `corp-gpu`（公司 · 内网）当前不可达，且未开启跨安全域回退”）。
-2. **显式确认后才允许跨区容灾**：仅当用户在路由组中手动勾选“允许离线时回退到外部节点”并确认提示（如非敏感通用对话路由 `fast-chat: [home-gpu/qwen, cloud-hk/deepseek]`），宿主才放行跨区回退，并在日志中明确标注该次触发了跨安全域回退。
+2. **显式确认后才允许跨区容灾**：仅当用户在路由组中手动勾选“允许离线时回退到外部节点”并确认提示（如非敏感通用对话路由 `fast-chat: [home-gpu/qwen, cloud-hk/deepseek]`），宿主才放行跨区回退，并在日志与请求追踪（`RequestTrace.cross_zone_fallback`）中明确标注该次触发了跨安全域回退。`router-core` 的开关可写在路由组上（对组内全部 Peer 候选生效）或单个候选上（候选优先）。
 
 ### 4.4 本机、公司内网与远端公网的四重清晰区分
 
@@ -189,7 +189,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 
 1. **界面分区分组，不混为一谈**：顶栏下拉、总览、模型与路由、MCP 等所有聚合视图中，强制按 **`本机`** / **`内网（按环境标签如公司/家里分组）`** / **`远端（公网）`** 分组呈现；每条模型与 MCP 工具均附带素净来源说明（如 `公司 · corp-gpu` vs `远端 · cloud-hk` vs `本机 · local`），绝不把不同安全域的能力揉进同一张无来源扁平列表。
 2. **命名防撞与零静默漂移**：未配置逻辑别名时默认携带节点前缀（`corp-gpu/qwen-coder` 与 `cloud-hk/qwen-coder` 泾渭分明）；配合上节 `allow_cross_zone_fallback = false`，内网节点离线时绝不悄悄切去公网远端。
-3. **联动既有 Project Profile 按安全域锁项目**：复用 [01-architecture.md §5](01-architecture.md) 既有的 Global / Project Profile 机制，允许为特定项目目录配置 **`allowed_zones` / `allowed_envs`** 收窄规则——例如给公司代码仓的 Project Profile 锁定只允许 `local` + `intranet (公司)`，给个人项目放开 `local` + `external (远端云)`。开发者在公司仓库打开任意编程 Agent 时，底层直接屏蔽不允许的远端模型，从源头杜绝误选外泄。
+3. **安全域 Profile 按项目锁安全域**：网关维护可复用的**安全域 Profile**（`gateway.json` 的 `zone_profiles`，管理面 `/api/v1/zone-profiles`），每个 Profile 是一组 **`allowed_zones` / `allowed_envs`** 收窄规则——例如「公司仓库」只允许 `local` + `intranet (公司)`，「个人项目」放开 `local` + `external (远端云)`。API Key 通过 `profile` 字段绑定 Profile，生效范围为 **Key 自身白名单 ∩ Profile**；改一个 Profile，绑定它的全部 Key（如公司仓库里各个 Agent 的 Key）立即同时收窄。Profile 仍被绑定时禁止删除；Key 指向的 Profile 不存在时一律拒绝（fail-closed）。按项目目录自动选择 Profile 随 [01-architecture.md §5](01-architecture.md) 四维 Project Profile 编排落地，届时直接复用这里的安全域 Profile。
 4. **控制面操作作用域防误改**：当桌面端焦点切入某个远端或公司共享节点时，顶栏常驻单行素净作用域提示（标明节点名、安全域与环境标签），且所有高危原生确认弹窗（插件审批、热更新、删 Key、槽位切换）必须强制打印目标节点名、安全域、`instance_id` 与 URL。
 
 ### 4.5 可达性感知与网络切换无缝适应
@@ -216,7 +216,9 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 公司内网节点上的内网 MCP（Jira / GitLab / 内网知识库）、远端云节点上的公网 MCP（含反射为 MCP 工具的 `web_search` / `fetch`、GitHub MCP、Context7）以及本机 stdio/HTTP MCP，可通过当前入口节点（通常为本机 `zenpied`）的唯一 `/mcp`（及 `zenpied mcp` stdio 桥接）统一呈现：
 
 1. **只读自有工具镜像**：入口节点经各在线 Peer 的 `GET /v1/federation/catalog` 拉取对方**自有**且当前推理 API Key 可见的 MCP 工具清单，交由本机独占 `mcp-hub` 统一纳入三维矩阵（**加载什么 · 给哪个 Agent · `static` / `dynamic`**）。
-2. **命名空间防碰撞**：默认保留原生工具名；当本机或不同 Peer 存在同名工具时，通过 `<node_alias>__<tool>` 或用户在 `MCP` 详情页显式别名映射消歧，禁止静默覆盖。
+   - **宿主只下发与转发**：宿主在 `discover-catalog` 的 `ctx.peers` 中下发已启用、在线、且调用方安全域允许的对等节点工具（`[{id, name, zone, env, tools}]`）；插件按矩阵过滤、命名后回传带 `peer: {id, tool}` 的条目；宿主只接受下发表里存在的 `(peer_id, tool)`，再单跳转发 `tools/call`。`/v1/federation/catalog` 调用插件时不下发任何 Peer，保证非传递。
+   - **矩阵粒度与默认值**：每个对等节点在矩阵中占一行（分配 id `peer:<peer_id>`，与上游 MCP Server 同粒度）；**没有分配记录的节点默认不可见**，新增对等节点不会自动扩大任何 Agent 的可见范围（§7.3）。
+2. **命名空间防碰撞**：默认保留原生工具名；与内置 `web_search` / `fetch`、本机上游前缀 `<server>__` 或另一可见节点的同名工具冲突时，改为 `<node_alias>__<tool>`，禁止静默覆盖。
 3. **动态渐进按需触发**：设为 `dynamic` 的远端工具在 `tools/list` 中仅体现为轻量检索入口（`zenpie_find_tools` / `zenpie_call_tool`），只有 Agent 真正检索并调用时才单跳转发 `/mcp` `tools/call`。
 4. **单节点故障隔离**：任一 Peer 离线时仅隔离该节点贡献的工具，绝不阻塞本机或其他在线 Peer 的 `tools/list` 与调用。
 
@@ -265,7 +267,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 | **能力中心 · MCP**（`MasterDetail`） | 聚合本机与全部在线 Peer 的自有 MCP 工具（含远端 `web_search` / `fetch`），在同一三维矩阵里勾选目标 Agent 与 `static`/`dynamic` | **完整管理该节点 `mcp-hub` 细节**：该节点的上游 MCP Server、WebSearch 搜索源顺序与搜索 `KeyPoolEditor` |
 | **能力中心 · Skills**（`MasterDetail`） | 管理本机 `zenpie-agent` 的 `skills-hub` | 远端无头节点不运行 `skills` 槽位，导航栏自动隐藏该项 |
 | **插件中心**（`GridCards`） | 汇总各节点待确认插件与可更新计数，点击即跳至对应节点处理 | 完整管理该节点的独占槽位、`registry.json` 自发现、权限 Diff 原生确认弹窗、热更新与回滚（远端无头节点按 `HostPolicy` 自动标注禁用 `rust-dylib`） |
-| **用量与日志**（`Dashboard`） | 按 `X-Zenpie-Request-Id` 关联展示请求起止节点与真实执行详情（如 `claude → local → cloud-hk / provider-std (Key #2)`） | 展示该节点自身的原始请求账本、Key 冷却事件与日志 |
+| **用量与日志**（`Dashboard`） | 按 `X-Zenpie-Request-Id` 关联展示请求起止节点与真实执行详情及每跳状态与延迟（如 `claude → cloud-hk/claude-sonnet 200·42ms ⟶ [香港云] provider-std/anthropic:claude-sonnet 200·38ms`）；数据来自各节点 `GET /api/v1/requests`（内存环形缓冲最近 500 条，不落盘、不含凭据），对端节点需纳入桌面端直管才会展开其内部各跳 | 展示该节点自身的原始请求账本、Key 冷却事件与日志 |
 | **设置**（`FormSettings`） | 含「节点与联邦」分组：增删对等节点、配置安全域、每节点独立代理与企业 CA、双向关联与一键测活 | 管理该节点自身的管理 Key 轮换、推理 API Key 签发/吊销、节点代理与安全模式解除 |
 
 ### 6.3 防误操作边界与只读推理节点降级
@@ -285,7 +287,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 | 凭据类型 | 作用范围 | 存放位置 | 泄露影响边界 |
 | --- | --- | --- | --- |
 | **Peer 推理 API Key** | 仅允许调用对端 `/v1/*`、`/mcp` 与只读 `/v1/federation/catalog`（可绑定对端模型与 Agent 白名单） | 加密存于本节点 `gateway.json`（`enc:v1:` 纯 Rust `aes-gcm` + `hkdf`） | 无法调用对端 `/api/v1/*`，无法读写对端配置、插件或任何上游供应商 Key |
-| **节点管理 Key（`X-Zenpie-Admin-Key`）** | 桌面端直连管理对端 `/api/v1/*` 与 `/api/v1/events` SSE | **仅存于用户桌面端系统安全存储**（macOS Keychain / Windows DPAPI + Credential Manager / Linux Secret Service）；`zenpied` **绝不保存其他节点的管理 Key** | 即使某个 `zenpied` 节点被攻破，攻击者也拿不到其他节点的管理权 |
+| **节点管理 Key（`X-Zenpie-Admin-Key`）** | 桌面端直连管理对端 `/api/v1/*` 与 `/api/v1/events` SSE | **仅存于用户桌面端**：优先系统安全存储（macOS Keychain / Windows Credential Manager / Linux 经纯 Rust `zbus` 访问 Secret Service），不可用时降级写入 `desktop-nodes.json`（`0600`，按条标记 `admin_key_storage = "file"`），见 [ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)；`zenpied` **绝不保存其他节点的管理 Key** | 即使某个 `zenpied` 节点被攻破，攻击者也拿不到其他节点的管理权 |
 
 ### 7.2 纯 Rust TLS、每节点独立代理与企业自签 CA
 
@@ -350,6 +352,8 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 | `POST /api/v1/peers` | 添加对等节点（握手核验非自身 `instance_id`，推理 Key 以 `enc:v1:` 加密保存；允许双向互联） |
 | `PUT /api/v1/peers/{id}` / `DELETE /api/v1/peers/{id}` | 修改节点参数/启停开关，或彻底解绑清理 |
 | `POST /api/v1/peers/{id}/probe` | 立即触发单次探活并刷新对方自有能力目录 |
+| `GET/POST /api/v1/zone-profiles`、`PUT/DELETE /api/v1/zone-profiles/{id}` | 安全域 Profile 增删改查（§4.4；仍被 API Key 绑定时拒绝删除） |
+| `GET /api/v1/requests?request_id=&limit=` | 本节点请求追踪记录（最新在前，§6.2）：调用方、模型/工具、`via`、每跳状态与延迟、是否触发跨安全域回退 |
 | SSE `peer.state_changed` / `peer.catalog_changed` | Peer 在线态或目录变更时增量推送桌面端刷新 |
 
 ### 8.3 `gateway.json` 对等节点配置片段
@@ -387,7 +391,7 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 }
 ```
 
-> 注：其他节点的管理 Key（`X-Zenpie-Admin-Key`）**绝不写入 `gateway.json`**，仅由桌面端按 `instance_id` 保存在操作系统安全存储（Keychain / DPAPI / Secret Service）中。
+> 注：其他节点的管理 Key（`X-Zenpie-Admin-Key`）**绝不写入 `gateway.json`**，仅由桌面端按节点 ID 保存在操作系统安全存储（Keychain / Credential Manager / Secret Service）中，不可用时降级到桌面端 `0600` 文件（ADR-0005）。
 
 ### 8.4 工作区 Crate 分层归属（对齐 `tests/deps` 红线）
 
@@ -397,8 +401,8 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 | `zenpie-core` | `GatewayConfig` 增加 `instance_id`、`zone` 与 `peers`；复用 `enc:v1:` 与纯 Rust `net::http_client` | 网关全树零 C 编译（ADR-0004） |
 | `zenpied` | 实现 `GET /v1/federation/catalog`（仅导出自有能力）、Peer 健康状态机、`/v1/*` 与 `/mcp` 单跳非传递转发（含防自连/防反代环路/防重试风暴）及 `/api/v1/peers*` | 绝不引入图形依赖或 `zenpie-agent` |
 | `zenpie-client` | 新增 `InstanceManager`：并行管理多个平等节点的 `AdminClient`、独立 SSE 重连与 `revision` 对账 | 仅依赖 `zenpie-api` 与纯 Rust `reqwest` + `rustls-graviola` |
-| `desktop` | 升级顶栏双态作用域切换器（全部节点联邦视图 + 任意节点透明下钻）、关联节点确认导入、模型来源分组与「设置 → 节点与联邦」抽屉；系统钥匙串存各节点 Admin Key | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
-| `zenpie-plugins`（外仓 `router-core` / `mcp-hub`） | `router-core` 支持编排 `target = "peer"` 候选、逻辑别名与安全域防外泄开关；`mcp-hub` 接入各 Peer 自有 MCP 目录并复用三维矩阵 | 与社区插件共用同一公开 ABI，零内核特权 |
+| `desktop` | 升级顶栏双态作用域切换器（全部节点联邦视图 + 任意节点透明下钻）、关联节点确认导入、模型来源分组与「设置 → 节点与联邦」抽屉；系统安全存储存各节点 Admin Key（ADR-0005）；MCP 矩阵按节点一行管理 Peer 工具；「用量与日志」跨节点调用链 | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
+| `zenpie-plugins`（外仓 `router-core` ≥ 0.2.0 / `mcp-hub` ≥ 0.3.0） | `router-core` 支持编排 `target = "peer"` 候选、逻辑别名（`aliases`）与安全域防外泄开关（路由组或候选级 `allow_cross_zone_fallback`）；`mcp-hub` 经 `ctx.peers` 接入各 Peer 自有 MCP 目录并复用三维矩阵（`peer:<peer_id>`，默认不可见） | 与社区插件共用同一公开 ABI，零内核特权 |
 
 ---
 
@@ -412,11 +416,16 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 | `E2E-FED-002` | Layer B (`daemon`) | **单跳非传递守门、纵深防环与防重试风暴**：在 `A → B → C` 中验证 A 不会借 B 二次转发到 C（强制返回 `508` / `federation_hop_limit`）；拒绝自身 `instance_id` 成自环及伪造回环请求（`federation_loop_detected`）；上游回报 `X-Zenpie-Exhausted: true` 后下游不重复重试同一 Peer |
 | `E2E-FED-003` | Layer B (`daemon`) | **网络切换与安全域防数据外泄**：停止模拟公司内网节点 `corp-gpu` 后，钉死内网的模型立即 `0 ms` 返回 `peer_unreachable`，**严禁**静默回退至 `external` 远端节点；显式开启跨区回退的路由自动切换至健康 Peer；内网节点恢复后自动回到 `Online` |
 | `E2E-FED-004` | Layer B (`daemon`) | **双凭据隔离与权限单调收窄**：节点仅持 Peer 推理 API Key，尝试访问对端 `/api/v1/*` 返回 `401`；联邦暴露的模型与 MCP 工具严格等于本机白名单与对端 Key 作用域交集，不可见工具不泄露存在性 |
+| `E2E-FED-006` | Layer B (`daemon`) | **联邦 MCP 三维矩阵（阶段二）**：对等节点工具未分配时不可见；按 Agent 分配后静态直出、动态经 `zenpie_find_tools` 检索并单跳调用；未授权 Agent 调用与不存在不可区分；单节点离线只隔离其工具；对端联邦目录只含自有工具 |
+| `E2E-FED-007` | Layer B (`daemon`) | **安全域 Profile（阶段二）**：多把 API Key 绑定同一 Profile，改一处同时收窄；生效范围为 Key ∩ Profile（含环境标签）；绑定中的 Profile 不可删除；绑定不存在的 Profile 新建 Key 失败 |
+| `E2E-FED-008` | Layer B/C (`daemon` + `desktop`) | **全链路追踪（阶段二）**：入口与对端共用 `X-Zenpie-Request-Id`，对端记录 `via` 含入口 `instance_id`；桌面端在全部受管节点上按 ID 拼出带每跳状态与延迟的调用链；`router-core` 逻辑别名把无前缀模型名绑定到对端模型 |
 | `E2E-FED-005` | Layer C (`desktop`) | **桌面端控制面零黑盒透明管理**：同时直连本机与远端无头节点，联邦视图展示跨节点全景与来源归属；一键切入远端节点完整查看并编辑其内部 `provider`、`KeyPool` 实时冷却状态、`mcp-hub` 与插件中心；只读推理节点优雅降级；远端无头策略继续拒绝 `rust-dylib` 且零本机 Agent 探测 |
 
 ---
 
 ## 10. 分阶段落地路径（M3）
+
+> 状态：阶段一、阶段二均已落地（`zenpie` 宿主 + `zenpie-plugins` 的 `router-core` 0.2.0 / `mcp-hub` 0.3.0），由 `E2E-FED-001`..`008` 覆盖。
 
 1. **阶段一（对等节点单跳模型汇聚 + 桌面端零黑盒直管）**：
    - 落地不可变 `instance_id`、`zone` / `env` 标签、仅导出自有能力的 `GET /v1/federation/catalog`、单跳非传递模型转发（含防自连/纵深防环/防重试风暴与安全域防外泄默认策略）及每节点独立代理/企业 CA；
@@ -424,14 +433,14 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
    - `router-core` 支持 `target = "peer"` 候选与逻辑别名，解锁 `E2E-FED-001`、`E2E-FED-002`、`E2E-FED-003`、`E2E-FED-004`、`E2E-FED-005`。
 2. **阶段二（联邦 MCP 三维矩阵、Project Profile 环境锁定与全链路追踪）**：
    - 将各在线 Peer 导出的自有 MCP 工具（含远端 `web_search` / `fetch`）纳入本机 `mcp-hub` 三维分配矩阵（支持 `dynamic` 按需单跳调用与单节点离线隔离）；
-   - 落地 Project Profile 级 `allowed_zones` / `allowed_envs` 安全域收窄，在「用量与日志」联邦视图按 `X-Zenpie-Request-Id` 关联展示跨节点完整调用记录与每跳延迟。
+   - 落地安全域 Profile 级 `allowed_zones` / `allowed_envs` 收窄（§4.4），在「用量与日志」联邦视图按 `X-Zenpie-Request-Id` 关联展示跨节点完整调用记录与每跳延迟（§6.2），解锁 `E2E-FED-006`、`E2E-FED-007`、`E2E-FED-008`。
 
 ---
 
-## 11. 待决策与演进确认项
+## 11. 已定案事项
 
-本规范为 M3 草案 v1，以下三项产品与工程细节留待 M3 开工前结合实测与日常自用反馈定案：
+以下三项原为 M3 草案待决策项，已随实现定案：
 
-1. **模型默认命名策略**：默认全部对等节点模型都带节点前缀（如 `cloud-hk/claude-sonnet-4-5`，防混淆最强），还是仅在存在同名冲突时强制加前缀（更贴合既有 Agent 原生模型名习惯）？
-2. **Project Profile 安全域联动节奏**：`allowed_zones` / `allowed_envs`（如“公司仓库锁死只用公司内网模型”）是否随 M3 阶段一同步落地，还是先靠节点安全域防回退 + 分组视图验证手感后再在阶段二补齐？
-3. **极端隔离私网穿透方式**：对于桌面端无法直连、必须经跳板机访问的私有子网节点，推荐统一通过 Tailscale / WireGuard / SSH 隧道等底层网络层拉平（保持 ZenPie 自身零多跳、极简架构），还是在未来确有刚需时再评估引入默认关闭的受控管理中继？
+1. **模型默认命名策略**：对等节点模型在 `/v1/models` 中**一律带节点前缀**（`cloud-hk/claude-sonnet-4-5`），防混淆最强；需要无前缀名的 Agent 由 `router-core` 的逻辑别名（`aliases`）显式绑定。MCP 工具则默认保留原名、仅冲突时加 `<node_alias>__` 前缀（§5.1），因为工具名进入模型上下文，前缀会干扰模型选工具。
+2. **Project Profile 安全域联动节奏**：阶段一先在 API Key 上落地 `allowed_zones` / `allowed_envs`；阶段二补齐可复用的安全域 Profile（§4.4）。按项目目录自动选择 Profile 随四维 Project Profile 编排落地。
+3. **极端隔离私网穿透方式**：统一通过 Tailscale / WireGuard / SSH 隧道等底层网络层拉平，ZenPie 保持零多跳与零管理中继；未来确有刚需时再以独立 Spec 评估默认关闭的受控中继。

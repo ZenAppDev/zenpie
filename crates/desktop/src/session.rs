@@ -7,12 +7,13 @@ use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
     AddPoolKeyRequest, LogEntry, PeerInfo, PluginState, PoolStatus, Status as GatewayStatus,
 };
-use zenpie_client::AdminClient;
+use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
 use zenpie_x::autostart::{self, AutostartConfig};
 use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
+use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
 use crate::matrix::{Matrix, MatrixRow};
 use crate::plugins::{ApprovalDialogModel, PluginCenter, PluginCenterSnapshot, PluginHost};
 use crate::shell::CapabilityPlugin;
@@ -124,6 +125,7 @@ pub(crate) enum Update {
     KeyPools(Vec<PoolStatus>),
     Peers(Vec<PeerInfo>),
     Logs(Vec<LogEntry>),
+    Traces(Vec<TraceRow>),
     Autostart(bool),
     Ota(OtaSnapshot),
     QuitApp,
@@ -211,6 +213,70 @@ fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
     }
 }
 
+/// 「用量与日志」联邦视图最多展示的入口请求数。
+const TRACE_ROWS: usize = 60;
+/// 其中最多向受管对端节点追查调用链的条数（每条对每个受管节点一次请求）。
+const TRACE_LINK_LOOKUPS: usize = 20;
+
+/// 读取桌面端受管节点清单（管理 Key 可能在系统安全存储里，属阻塞调用，放到阻塞线程池）。
+async fn load_managed_nodes(data_dir: std::path::PathBuf) -> Vec<DesktopNodeRecord> {
+    tokio::task::spawn_blocking(move || {
+        DesktopNodeStore::in_data_dir(data_dir)
+            .load()
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// 本机入口记录 + 受管对端节点上同 `X-Zenpie-Request-Id` 的记录 → 跨节点调用链（08 规范 §6.2）。
+async fn federated_traces(admin: &AdminClient, nodes: &[DesktopNodeRecord]) -> Vec<TraceRow> {
+    let entries: Vec<_> = admin
+        .requests(None, TRACE_ROWS * 2)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.via.is_empty())
+        .take(TRACE_ROWS)
+        .collect();
+    let mut remotes = InstanceManager::new();
+    for n in nodes {
+        let (Some(url), Some(key)) = (&n.admin_url, &n.admin_key) else {
+            continue;
+        };
+        if let Ok(client) = AdminClient::new(url.clone(), key.clone()) {
+            remotes.register_managed(
+                InstanceConfig {
+                    id: n.id.clone(),
+                    name: n.name.clone(),
+                    zone: n.zone,
+                    env: n.env.clone(),
+                    inference_url: n.inference_url.clone(),
+                    admin_url: n.admin_url.clone(),
+                    is_local: false,
+                },
+                client,
+            );
+        }
+    }
+    let mut lookups = 0;
+    let mut rows = Vec::with_capacity(entries.len());
+    for e in &entries {
+        let forwarded = e
+            .hops
+            .iter()
+            .any(|h| h.target == "peer" && h.status.is_some());
+        let linked = if forwarded && !nodes.is_empty() && lookups < TRACE_LINK_LOOKUPS {
+            lookups += 1;
+            remotes.trace_request(&e.request_id).await
+        } else {
+            Vec::new()
+        };
+        rows.push(trace_row(e, &linked));
+    }
+    rows
+}
+
 async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &UnboundedSender<Update>) {
     let pools = admin.keypools().await.unwrap_or_default();
     let peers = admin.peers().await.unwrap_or_default();
@@ -247,6 +313,14 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let _ = tx.send(Update::Logs(logs));
 }
 
+async fn push_traces(
+    admin: &AdminClient,
+    nodes: &[DesktopNodeRecord],
+    tx: &UnboundedSender<Update>,
+) {
+    let _ = tx.send(Update::Traces(federated_traces(admin, nodes).await));
+}
+
 async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
@@ -262,6 +336,7 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
     let data_dir = ctl.dirs().data.clone();
+    let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
     let cache_dir = ctl.dirs().cache.clone();
     let inference_url = ctl.inference_url().to_string();
     let admin = ctl.admin().clone();
@@ -278,7 +353,7 @@ async fn run(
         cache_dir,
     );
 
-    let mut updater = DesktopUpdater::for_current_process(data_dir).ok();
+    let mut updater = DesktopUpdater::for_current_process(data_dir.clone()).ok();
     if let Some(u) = &mut updater {
         let _ = tx.send(Update::Ota(ota_snapshot(u)));
         if !DesktopUpdater::auto_disabled() && u.prefs().auto_check {
@@ -321,6 +396,8 @@ async fn run(
                     },
                     Command::RefreshAll => {
                         push_runtime_views(&admin, &host, tx).await;
+                        managed_nodes = load_managed_nodes(data_dir.clone()).await;
+                        push_traces(&admin, &managed_nodes, tx).await;
                         let _ = tx.send(Update::Agents(live_agent_rows(&host)));
                         if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                             let _ = tx.send(s);
@@ -570,6 +647,9 @@ async fn run(
                     if tx.send(update).is_err() { break; }
                     let _ = tx.send(Update::Agents(live_agent_rows(&host)));
                     push_runtime_views(&admin, &host, tx).await;
+                    if e.event == "hello" {
+                        push_traces(&admin, &managed_nodes, tx).await;
+                    }
                     if let Ok(psnap) = plugins.snapshot(false).await {
                         let _ = tx.send(Update::Plugins(psnap));
                     }

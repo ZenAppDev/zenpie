@@ -86,8 +86,27 @@ pub struct ApiKeyRecord {
     /// 允许访问的环境标签白名单（如 `["公司"]`，空为不限）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_envs: Vec<String>,
+    /// 绑定的安全域 Profile id：生效范围为 Key 白名单 ∩ Profile；Profile 不存在时拒绝一切安全域（fail-closed）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// 创建时间（Unix 秒）。
     pub created_at: u64,
+}
+
+/// 安全域 Profile（08-multi-instance-federation.md §4.4）：可被多把 API Key 复用的安全域收窄规则。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneProfileRecord {
+    /// 稳定 id。
+    pub id: String,
+    /// 展示名。
+    #[serde(default)]
+    pub label: String,
+    /// 允许访问的安全域（`"local"` / `"intranet"` / `"external"`，空为不限）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_zones: Vec<String>,
+    /// 允许访问的环境标签（空为不限）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_envs: Vec<String>,
 }
 
 /// KeyPool 里的一把 Key（落盘形态：明文已加密）。
@@ -213,6 +232,9 @@ pub struct GatewayConfig {
     /// 关联的对等联邦节点（08 规范 §8.3）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<PeerRecord>,
+    /// 安全域 Profile（08 规范 §4.4）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zone_profiles: Vec<ZoneProfileRecord>,
     /// 出站网络。
     #[serde(default)]
     pub net: NetSettings,
@@ -232,6 +254,7 @@ impl Default for GatewayConfig {
             keypools: BTreeMap::new(),
             granted_hosts: BTreeMap::new(),
             peers: Vec::new(),
+            zone_profiles: Vec::new(),
             net: NetSettings::default(),
         }
     }

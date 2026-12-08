@@ -96,9 +96,22 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                             .collect()
                     })
                     .unwrap_or_default();
-                admin::create_api_key(&s, label, agent, models, Vec::new(), Vec::new())
-                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
-                    .map_err(|e| e.to_string())
+                admin::create_api_key(
+                    &s,
+                    admin::ApiKeySpec {
+                        label,
+                        agent,
+                        models,
+                        profile: req
+                            .get("profile")
+                            .and_then(Value::as_str)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string),
+                        ..admin::ApiKeySpec::default()
+                    },
+                )
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string())
             }
             "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
                 .map(|()| json!("removed"))

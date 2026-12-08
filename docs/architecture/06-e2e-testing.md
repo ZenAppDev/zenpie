@@ -59,7 +59,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | **M0 加载器与布局原型** | **17** | **1** | 18 | 已覆盖 Stage 0–7（`wasmi`）、纯 Rust 出站客户端、性能基准与 `gpui-kit` 主骨架；仅 `rust-dylib` 后端（E2E-LOADER-008）待解锁 |
 | **M1 网关与首批网关插件** | **7** | **0** | 7 | 覆盖双平面、KeyPool、网关插件、索引更新与回滚，以及三平台发版打包自测 |
 | **M2 桌面端与首批 6 家 Agent** | **4** | **0** | 4 | 已覆盖 `zenpie-agent` + `zenpie-edit` `SyncPlan` 落盘与回滚、`daemonctl` 与能力中心三维矩阵双宿主同步、插件中心双宿主热更新与原生权限 Diff 确认、双进程纯 Rust OTA 原子替换与 3 次熔断对账 |
-| **M3 多实例与社区生态** | **4** | **0** | 4 | 已覆盖多实例对等单跳联邦与零黑盒直管（`E2E-FED-001`..`005`）、社区多源与无索引单仓直装/独占切换/`pin`、`zenpie-plugin-test` 7 项合规套件与 `zenpie-preview` `1.x` 前向兼容降级 |
+| **M3 多实例与社区生态** | **4** | **0** | 4 | 已覆盖多实例对等单跳联邦与零黑盒直管（`E2E-FED-001`..`008`，含联邦 MCP 矩阵、安全域 Profile 与跨节点追踪）、社区多源与无索引单仓直装/独占切换/`pin`、`zenpie-plugin-test` 7 项合规套件与 `zenpie-preview` `1.x` 前向兼容降级 |
 | **M4 生态深化** | **0** | **2** | 2 | `01` 文档完成标准列当前为 `—`，按核心交付预留中间件/观察者链与跨设备同步验收 |
 | **合计** | **32** | **3** | 35 | — |
 
@@ -113,7 +113,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 
 | 场景 ID | 对应 M3 验收项 | 所属层 | 场景验收断言摘要 | 依赖的未落地能力 | 当前状态 |
 | --- | --- | --- | --- | --- | --- |
-| `E2E-GATEWAY-006` | 本机与远端无头 `zenpied` 多实例对等联邦与透明直管（细化锚点 `E2E-FED-001`–`005` 见 [08-multi-instance-federation.md §9](08-multi-instance-federation.md)） | Layer B/C (`daemon` + `desktop`) | 桌面端顶栏支持全局联邦视图与任意节点透明下钻（零黑盒查看/编辑远端 Provider、`KeyPool` 与插件）；多机平等节点支持无序双向互联（`A ↔ B`）与单跳非传递汇聚，验证 `instance_id` 纵深防环、安全域防外泄与双凭据隔离；远端无头节点继续默认 `--allow-dylib-plugins=false` 且零本机 Agent 路径探测 | 无 | `runnable`（`tests/e2e/tests/daemon_federation.rs`） |
+| `E2E-GATEWAY-006` | 本机与远端无头 `zenpied` 多实例对等联邦与透明直管（细化锚点 `E2E-FED-001`–`008` 见 [08-multi-instance-federation.md §9](08-multi-instance-federation.md)） | Layer B/C (`daemon` + `desktop`) | 桌面端顶栏支持全局联邦视图与任意节点透明下钻（零黑盒查看/编辑远端 Provider、`KeyPool` 与插件）；多机平等节点支持无序双向互联（`A ↔ B`）与单跳非传递汇聚，验证 `instance_id` 纵深防环、安全域防外泄与双凭据隔离；远端无头节点继续默认 `--allow-dylib-plugins=false` 且零本机 Agent 路径探测 | 无 | `runnable`（`tests/e2e/tests/daemon_federation.rs`） |
 | `E2E-DISCOVERY-003` | 社区仓库快速接入、多源订阅、`pin` 锁定与替代独占切换 | Layer B (`daemon`) | 添加第三方社区 `registry.json` 订阅源及无索引单插件仓 URL，验证官方源与社区源零特权差异；支持一键安装社区新供应商/Agent/替代独占插件、原子切换及 `pin` 版本锁定 | 无 | `runnable`（`tests/e2e/tests/daemon_community.rs`） |
 | `E2E-PLUGIN-001` | `zenpie-plugin-test` 7 项合规套件与宿主对齐回归 | Layer D (`plugin-conformance`) | 跑通清单一致性、`CapabilityDenied`、独占互斥、Trap/Panic 围栏、`BodyHandle` 零泄漏、`dump_decl` 阈值快照、`1.x` 前向兼容及 `FakeHost == zenpie-host` Core Wasm 交叉对齐（`rust-dylib` 后端随 `E2E-LOADER-008` 跟踪） | Core Wasm 部分无；`rust-dylib` 后端随 `E2E-LOADER-008` | `runnable`（`tests/e2e/tests/conformance_plugin.rs`） |
 | `E2E-PLUGIN-002` | `zenpie-preview` 离线预览与 `1.x` 契约前向兼容降级 | Layer C/D (`desktop` + `plugin-conformance`) | `tools/zenpie-preview` 离线校验渲染声明式页面；携带新版未知 UI 节点的 `decl_version = "1.x"` 插件在旧宿主安全降级为 `Node::Unknown`，不崩溃、不阻断已知节点交互 | 无 | `runnable`（`tests/e2e/tests/conformance_plugin.rs`） |

@@ -68,6 +68,15 @@ pub mod paths {
     pub const PEERS: &str = "/api/v1/peers";
     /// 推理面只读联邦自有能力目录（08 规范 §8.1）。
     pub const FEDERATION_CATALOG: &str = "/v1/federation/catalog";
+    /// 安全域 Profile（08 规范 §4.4：API Key 绑定后按 Key ∩ Profile 收窄可用安全域）。
+    pub const ZONE_PROFILES: &str = "/api/v1/zone-profiles";
+    /// 跨节点请求追踪记录（08 规范 §6.2「用量与日志」联邦视图，按 `X-Zenpie-Request-Id` 关联）。
+    pub const REQUESTS: &str = "/api/v1/requests";
+
+    /// `/api/v1/zone-profiles/{id}`。
+    pub fn zone_profile(id: &str) -> String {
+        format!("/api/v1/zone-profiles/{id}")
+    }
 
     /// `/api/v1/peers/{id}`。
     pub fn peer(id: &str) -> String {
@@ -347,6 +356,10 @@ pub struct NewKeyRequest {
     /// 允许访问的环境标签白名单（如 `["公司"]`，空为不限）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_envs: Vec<String>,
+    /// 绑定的安全域 Profile id（仅 API Key）：生效范围为 Key 自身白名单与 Profile 的交集；
+    /// Profile 被删除或不存在时该 Key 一律拒绝访问任何安全域（fail-closed）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// 新建凭据响应：明文只在这里出现一次。
@@ -368,8 +381,107 @@ pub struct KeySummary {
     /// 绑定 Agent。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Key 自身的安全域白名单（空为不限，仅 API Key）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_zones: Vec<NetworkZone>,
+    /// Key 自身的环境标签白名单（空为不限，仅 API Key）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_envs: Vec<String>,
+    /// 绑定的安全域 Profile id（仅 API Key）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// 创建时间。
     pub created_at: u64,
+}
+
+/// 安全域 Profile（08 规范 §4.4）：一组可复用的安全域 / 环境标签收窄规则。
+///
+/// 多把 API Key（例如公司仓库里各个 Agent 用的 Key）绑定同一个 Profile 后，改一处即可同时收窄；
+/// 空白名单表示该维度不限。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ZoneProfile {
+    /// 稳定 id（小写字母、数字与 `-` / `_`）。
+    pub id: String,
+    /// 展示名（如「公司仓库 · 仅内网」）。
+    #[serde(default)]
+    pub label: String,
+    /// 允许访问的安全域（空为不限）。
+    #[serde(default)]
+    pub allowed_zones: Vec<NetworkZone>,
+    /// 允许访问的环境标签（空为不限）。
+    #[serde(default)]
+    pub allowed_envs: Vec<String>,
+}
+
+/// 一次请求在本节点上尝试过的一跳（本机 provider、单跳对等节点或 MCP 工具）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceHop {
+    /// `provider`（本机 provider 插件）/ `peer`（单跳对等节点）/ `mcp`（本机 MCP 总控）。
+    pub target: String,
+    /// 本机插件 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    /// provider 实例。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// 对等节点别名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    /// 上游模型或工具名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 上游 HTTP 状态（未发出请求时为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// 本跳耗时（毫秒；流式响应为收到响应头的时间）。
+    #[serde(default)]
+    pub latency_ms: u64,
+    /// `ok` / `failed` / `skipped`（离线或已耗尽，未发请求）/ `blocked`（安全域策略拦截）。
+    pub outcome: String,
+    /// 补充说明（已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// 一次推理或 MCP 工具调用在本节点上的追踪记录（`GET /api/v1/requests`）。
+///
+/// 跨节点时两端用同一个 `request_id`；对端记录的 `via` 含入口节点的 `instance_id`，
+/// 桌面端据此把多台节点的记录串成完整调用链（08 规范 §6.2）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestTrace {
+    /// 跨节点共享追踪 ID（`X-Zenpie-Request-Id`）。
+    pub request_id: String,
+    /// 记录这条追踪的节点 `instance_id`。
+    pub instance_id: String,
+    /// 开始时间（Unix 毫秒）。
+    pub started_at_ms: u64,
+    /// `inference` / `mcp`。
+    pub kind: String,
+    /// 调用方 Agent（API Key 绑定或 `X-Zenpie-Agent` 提示）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// 调用方 API Key id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    /// 请求的模型或工具名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 协议（`openai` / `anthropic`；MCP 为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// 上游转发节点的 `instance_id`（`X-Zenpie-Via`，入口节点为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<String>,
+    /// 返回给调用方的 HTTP 状态。
+    pub status: u16,
+    /// 本节点总耗时（毫秒；流式响应为发出响应头的时间）。
+    pub total_ms: u64,
+    /// 本次是否触发了用户显式放行的跨安全域回退（08 规范 §4.3）。
+    #[serde(default)]
+    pub cross_zone_fallback: bool,
+    /// 依次尝试的各跳。
+    #[serde(default)]
+    pub hops: Vec<TraceHop>,
 }
 
 /// 向 KeyPool 添加一把 Key。
