@@ -8,6 +8,7 @@ pub mod manager;
 
 pub use manager::{
     DiscoveredPeerHint, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
+    NodeTrace,
 };
 
 use std::sync::Arc;
@@ -20,8 +21,8 @@ use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddPeerRequest, AddPoolKeyRequest, ApiError, ApplyUpdateResult, ConfirmRequest,
     DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest, NewKeyResponse, PeerInfo,
-    PluginInfo, PluginUpdateDiff, PluginUpdateStatus, PoolStatus, RollbackResult, SourceInfo,
-    SourcesList, Status, UpdatePeerRequest, paths,
+    PluginInfo, PluginUpdateDiff, PluginUpdateStatus, PoolStatus, RequestTrace, RollbackResult,
+    SourceInfo, SourcesList, Status, UpdatePeerRequest, ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -52,6 +53,19 @@ fn json_body<B: Serialize + ?Sized>(
 ) -> Result<reqwest::RequestBuilder, ClientError> {
     let bytes = serde_json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
     Ok(req.header("content-type", "application/json").body(bytes))
+}
+
+/// 查询参数百分号编码（只保留 RFC 3986 非保留字符）。
+fn encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn http_err(e: &reqwest::Error) -> ClientError {
@@ -291,6 +305,46 @@ impl AdminClient {
     /// 最近的网关与插件日志（已打码）。
     pub async fn logs(&self) -> Result<Vec<LogEntry>, ClientError> {
         self.get(paths::LOGS).await
+    }
+
+    /// 本节点的请求追踪记录（最新在前）；给定 `request_id` 时只返回该 ID 的记录（08 规范 §6.2）。
+    pub async fn requests(
+        &self,
+        request_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<RequestTrace>, ClientError> {
+        let mut path = format!("{}?limit={limit}", paths::REQUESTS);
+        if let Some(id) = request_id {
+            path.push_str("&request_id=");
+            path.push_str(&encode_query(id));
+        }
+        self.get(&path).await
+    }
+
+    /// 列出安全域 Profile。
+    pub async fn zone_profiles(&self) -> Result<Vec<ZoneProfile>, ClientError> {
+        self.get(paths::ZONE_PROFILES).await
+    }
+
+    /// 新建安全域 Profile。
+    pub async fn add_zone_profile(
+        &self,
+        profile: &ZoneProfile,
+    ) -> Result<ZoneProfile, ClientError> {
+        self.post(paths::ZONE_PROFILES, profile).await
+    }
+
+    /// 修改安全域 Profile（绑定它的全部 API Key 立即按新规则收窄）。
+    pub async fn update_zone_profile(
+        &self,
+        profile: &ZoneProfile,
+    ) -> Result<ZoneProfile, ClientError> {
+        self.put(&paths::zone_profile(&profile.id), profile).await
+    }
+
+    /// 删除安全域 Profile（仍被 API Key 绑定时网关拒绝）。
+    pub async fn remove_zone_profile(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::zone_profile(id)).await
     }
 
     /// 请求网关排空退出。

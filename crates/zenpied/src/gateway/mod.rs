@@ -15,6 +15,7 @@ pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
 mod state;
+pub(crate) mod trace;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

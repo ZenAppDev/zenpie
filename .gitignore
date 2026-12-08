@@ -39,3 +39,10 @@ spikes/**/Cargo.lock
 
 # CI 检出的官方插件仓（e2e 夹具）
 .zenpie-plugins/
+
+# Paseo 本地工作区配置（个人环境，不入库）
+/paseo.json
+
+# Python 编译缓存（发版脚本运行时生成）
+__pycache__/
+*.pyc

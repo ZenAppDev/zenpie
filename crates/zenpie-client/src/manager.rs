@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use zenpie_api::{LogEntry, NetworkZone, PeerInfo, PluginInfo, PoolStatus, Status};
+use zenpie_api::{LogEntry, NetworkZone, PeerInfo, PluginInfo, PoolStatus, RequestTrace, Status};
 
 use crate::{AdminClient, ClientError};
 
@@ -82,6 +82,19 @@ impl InstanceSnapshot {
             error: err,
         }
     }
+}
+
+/// 某个受管节点上与同一 `X-Zenpie-Request-Id` 关联的追踪记录。
+#[derive(Debug, Clone)]
+pub struct NodeTrace {
+    /// 节点在桌面端的 ID。
+    pub node_id: String,
+    /// 节点展示名。
+    pub node_name: String,
+    /// 节点安全域。
+    pub zone: NetworkZone,
+    /// 该节点上的追踪记录。
+    pub trace: RequestTrace,
 }
 
 /// 由已连接节点上报、但尚未纳入桌面端控制面直管的对等节点提示。
@@ -237,6 +250,35 @@ impl InstanceManager {
             let _ = self.refresh_node(&id).await;
         }
         self.snapshots()
+    }
+
+    /// 在全部受管节点上按 `request_id` 查询追踪记录（只读推理节点与离线节点跳过，不阻断其他节点）。
+    ///
+    /// 结果按调用链排序：入口节点（`via` 为空）在前，经它单跳转发到的节点随后（08 规范 §6.2）。
+    pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
+        let mut out = Vec::new();
+        for entry in self.nodes.values() {
+            let Some(client) = &entry.client else {
+                continue;
+            };
+            let Ok(traces) = client.requests(Some(request_id), 20).await else {
+                continue;
+            };
+            out.extend(traces.into_iter().map(|trace| NodeTrace {
+                node_id: entry.config.id.clone(),
+                node_name: entry.config.name.clone(),
+                zone: entry.config.zone,
+                trace,
+            }));
+        }
+        out.sort_by_key(|t| {
+            (
+                !t.trace.via.is_empty(),
+                t.trace.via.len(),
+                t.trace.started_at_ms,
+            )
+        });
+        out
     }
 
     /// 汇总已连接节点关联的、但尚未登记进桌面端直管列表的对等节点（遵守「默认不越界」：仅提示，不自动连接）。

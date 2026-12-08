@@ -116,7 +116,7 @@
 ### 3.4 方式四：社区标准 MCP 插件与多节点联邦 MCP
 
 - 社区发布的独立 Wasm / `rust-dylib` MCP 扩展包通过「插件中心」安装（遵循 [03-plugin-abi.md](03-plugin-abi.md) 与 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)），激活后自动注册到 `mcp-hub` 目录；
-- 已关联对等节点导出的自有 MCP 工具按 [08-multi-instance-federation.md §5](08-multi-instance-federation.md) 自动按 `本机 / 内网 / 远端` 分组出现在左栏列表，无需重复手工配置。
+- 已关联对等节点导出的自有 MCP 工具按 [08-multi-instance-federation.md §5](08-multi-instance-federation.md) 由宿主经 `discover-catalog` 的 `ctx.peers` 下发给 `mcp-hub`，每个节点在矩阵中占一行（分配 id `peer:<peer_id>`），无需重复手工配置上游地址；**未分配的节点默认不可见**，需在矩阵里显式开启并勾选 Agent。调用由宿主单跳转发，`mcp-hub` 不直连对端。
 
 ---
 

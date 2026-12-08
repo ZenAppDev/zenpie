@@ -4,17 +4,20 @@
 //! - 维护当前视图作用域 [`InstanceScope`]（全部节点联邦汇总 vs 单一受管节点）；
 //! - 封装 [`InstanceManager`]，支持对本机与任意远端/内网受管节点执行平等的 `KeyPool` 读写与状态刷新；
 //! - 将桌面端自己的节点清单独立落盘于 `<data-dir>/desktop-nodes.json`（`0600` 权限），
-//!   与 `gateway.json` 彻底隔离，确保远端管理 Key 绝不污染网关推理配置（§5.2）；
+//!   与 `gateway.json` 彻底隔离，确保远端管理 Key 绝不污染网关推理配置（§7.1）；
+//!   各节点管理 Key 优先存系统安全存储（macOS Keychain / Windows Credential Manager /
+//!   Linux Secret Service），不可用时才回退写进这份 `0600` 文件（ADR-0005，见 [`SecretBackend`]）；
 //! - 强制执行 D5 边界：切到远端无头节点作用域时禁止「同步本机 Agent 配置」，仅作只读说明。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus};
+use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
 use zenpie_client::{
     AdminClient, ClientError, DiscoveredPeerHint, InstanceConfig, InstanceManager,
-    InstanceSnapshot, NodeAccessMode,
+    InstanceSnapshot, NodeAccessMode, NodeTrace,
 };
 
 /// 桌面端联邦工作区错误。
@@ -105,22 +108,147 @@ pub struct DesktopNodeRecord {
     /// 管理面地址（配置后允许直连管理面）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
-    /// 该节点管理 Key 凭据（仅保存在桌面端 `0600` 文件中，绝不写入 `gateway.json`）。
+    /// 该节点管理 Key 明文（内存形态；落盘时优先进系统安全存储，绝不写入 `gateway.json`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
 }
 
-/// 桌面端独立节点清单存储（`<data-dir>/desktop-nodes.json`）。
+/// 管理 Key 的实际存放位置（ADR-0005）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminKeyStorage {
+    /// 系统安全存储（Keychain / Credential Manager / Secret Service）。
+    System,
+    /// 系统安全存储不可用，降级写进 `desktop-nodes.json`（`0600`）。
+    File,
+}
+
+/// 系统安全存储后端：按节点 ID 存取管理 Key（阻塞调用，勿在异步任务里直接调用）。
+pub trait SecretBackend: Send + Sync + std::fmt::Debug {
+    /// 写入；返回 `Err` 时调用方回退到 `0600` 文件。
+    fn set(&self, node_id: &str, secret: &str) -> Result<(), String>;
+    /// 读取；不存在返回 `Ok(None)`。
+    fn get(&self, node_id: &str) -> Result<Option<String>, String>;
+    /// 删除；不存在视为成功。
+    fn delete(&self, node_id: &str) -> Result<(), String>;
+}
+
+/// 系统安全存储服务名（与 macOS Bundle ID 一致，01-architecture.md §11）。
+pub const KEYRING_SERVICE: &str = "com.zenappdev.zenpie";
+
+/// 强制只用 `0600` 文件（无头 CI、没有 Secret Service 的 Linux 发行版或用户显式选择）的环境变量：`ZENPIE_SECRET_STORE=file`。
+pub const SECRET_STORE_ENV: &str = "ZENPIE_SECRET_STORE";
+
+/// 操作系统安全存储（`keyring` v4）：macOS Keychain、Windows Credential Manager、
+/// Linux 经纯 Rust `zbus` 访问 Secret Service（`crypto-rust`，零 C 编译，ADR-0005）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemKeyring;
+
+fn keyring_entry(node_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("node-admin-key:{node_id}"))
+        .map_err(|e| e.to_string())
+}
+
+impl SecretBackend for SystemKeyring {
+    fn set(&self, node_id: &str, secret: &str) -> Result<(), String> {
+        keyring_entry(node_id)?
+            .set_password(secret)
+            .map_err(|e| e.to_string())
+    }
+
+    fn get(&self, node_id: &str) -> Result<Option<String>, String> {
+        match keyring_entry(node_id)?.get_password() {
+            Ok(s) => Ok(Some(s)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn delete(&self, node_id: &str) -> Result<(), String> {
+        match keyring_entry(node_id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// 永远不可用的后端：所有管理 Key 都走 `0600` 文件（`ZENPIE_SECRET_STORE=file`）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FileOnly;
+
+impl SecretBackend for FileOnly {
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("已配置为只使用 0600 文件存储".into())
+    }
+    fn get(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 内存后端（测试与无持久化场景）。
+#[derive(Debug, Default)]
+pub struct MemorySecrets(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
+
+impl MemorySecrets {
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl SecretBackend for MemorySecrets {
+    fn set(&self, node_id: &str, secret: &str) -> Result<(), String> {
+        self.map().insert(node_id.to_string(), secret.to_string());
+        Ok(())
+    }
+    fn get(&self, node_id: &str) -> Result<Option<String>, String> {
+        Ok(self.map().get(node_id).cloned())
+    }
+    fn delete(&self, node_id: &str) -> Result<(), String> {
+        self.map().remove(node_id);
+        Ok(())
+    }
+}
+
+/// 按环境选择默认后端：`ZENPIE_SECRET_STORE=file` 时只用文件，否则用系统安全存储。
+pub fn default_secret_backend() -> Arc<dyn SecretBackend> {
+    match std::env::var(SECRET_STORE_ENV) {
+        Ok(v) if v.eq_ignore_ascii_case("file") => Arc::new(FileOnly),
+        _ => Arc::new(SystemKeyring),
+    }
+}
+
+/// 落盘形态：管理 Key 进了系统安全存储时文件里只留存放位置标记。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredNode {
+    #[serde(flatten)]
+    record: DesktopNodeRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admin_key_storage: Option<AdminKeyStorage>,
+}
+
+/// 桌面端独立节点清单存储（`<data-dir>/desktop-nodes.json` + 系统安全存储）。
 #[derive(Debug, Clone)]
 pub struct DesktopNodeStore {
     path: PathBuf,
+    secrets: Arc<dyn SecretBackend>,
 }
 
 impl DesktopNodeStore {
-    /// 构造指向 `<data-dir>/desktop-nodes.json` 的存储对象。
+    /// 构造指向 `<data-dir>/desktop-nodes.json` 的存储对象，管理 Key 用 [`default_secret_backend`]。
     pub fn in_data_dir(data_dir: impl AsRef<Path>) -> Self {
+        Self::with_backend(data_dir, default_secret_backend())
+    }
+
+    /// 指定管理 Key 存储后端。
+    pub fn with_backend(data_dir: impl AsRef<Path>, secrets: Arc<dyn SecretBackend>) -> Self {
         Self {
             path: data_dir.as_ref().join("desktop-nodes.json"),
+            secrets,
         }
     }
 
@@ -129,8 +257,7 @@ impl DesktopNodeStore {
         &self.path
     }
 
-    /// 读取节点清单；文件尚不存在时返回空列表。
-    pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
+    fn load_stored(&self) -> Result<Vec<StoredNode>, FederationError> {
         if !self.path.exists() {
             return Ok(Vec::new());
         }
@@ -138,14 +265,82 @@ impl DesktopNodeStore {
         Ok(serde_json::from_slice(&raw)?)
     }
 
+    /// 读取节点清单；文件尚不存在时返回空列表。
+    ///
+    /// 存在系统安全存储里的管理 Key 读不到（被用户在钥匙串里删除、换了机器）时该节点 `admin_key = None`，
+    /// 桌面端按只读推理节点降级，提示用户重新填写，不阻断其他节点。
+    pub fn load(&self) -> Result<Vec<DesktopNodeRecord>, FederationError> {
+        Ok(self
+            .load_stored()?
+            .into_iter()
+            .map(|n| {
+                let mut r = n.record;
+                if n.admin_key_storage == Some(AdminKeyStorage::System) {
+                    r.admin_key = self.secrets.get(&r.id).ok().flatten();
+                }
+                r
+            })
+            .collect())
+    }
+
+    /// 每个节点管理 Key 的实际存放位置（没有管理 Key 的节点不出现）。
+    pub fn storage_of(&self) -> Result<Vec<(String, AdminKeyStorage)>, FederationError> {
+        Ok(self
+            .load_stored()?
+            .into_iter()
+            .filter_map(|n| {
+                let storage = match n.admin_key_storage {
+                    Some(s) => s,
+                    None if n.record.admin_key.is_some() => AdminKeyStorage::File,
+                    None => return None,
+                };
+                Some((n.record.id, storage))
+            })
+            .collect())
+    }
+
     /// 原子保存节点清单，并收紧文件权限为仅当前用户可读写（`0600`）。
+    ///
+    /// 管理 Key 先尝试写系统安全存储，成功则文件里不留明文；失败时回退写进本文件并标记 `file`（ADR-0005）。
+    /// 已从清单移除的节点，其系统安全存储条目一并清理。
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let bytes = serde_json::to_vec_pretty(records)?;
+        let previous = self.load_stored().unwrap_or_default();
+        let stored: Vec<StoredNode> = records
+            .iter()
+            .map(|r| {
+                let mut record = r.clone();
+                let storage = match record.admin_key.as_deref() {
+                    None => {
+                        let _ = self.secrets.delete(&record.id);
+                        None
+                    }
+                    Some(secret) => match self.secrets.set(&record.id, secret) {
+                        Ok(()) => {
+                            record.admin_key = None;
+                            Some(AdminKeyStorage::System)
+                        }
+                        Err(_) => Some(AdminKeyStorage::File),
+                    },
+                };
+                StoredNode {
+                    record,
+                    admin_key_storage: storage,
+                }
+            })
+            .collect();
+        let bytes = serde_json::to_vec_pretty(&stored)?;
         zenpie_x::atomic_write(&self.path, &bytes)?;
         zenpie_x::dirs::restrict_file(&self.path)?;
+        for old in previous {
+            if old.admin_key_storage == Some(AdminKeyStorage::System)
+                && !records.iter().any(|r| r.id == old.record.id)
+            {
+                let _ = self.secrets.delete(&old.record.id);
+            }
+        }
         Ok(())
     }
 }
@@ -157,6 +352,117 @@ pub fn zone_label(zone: NetworkZone) -> &'static str {
         NetworkZone::Intranet => "内网",
         NetworkZone::External => "远端",
         _ => "未知",
+    }
+}
+
+/// 「用量与日志」联邦视图的一行：一次请求从入口节点到对端节点的完整调用链（08 规范 §6.2）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceRow {
+    /// 跨节点共享追踪 ID。
+    pub request_id: String,
+    /// `inference` / `mcp`。
+    pub kind: String,
+    /// 调用方 Agent。
+    pub agent: String,
+    /// 请求的模型或工具。
+    pub target: String,
+    /// 返回给调用方的 HTTP 状态。
+    pub status: u16,
+    /// 入口节点总耗时（毫秒）。
+    pub total_ms: u64,
+    /// 调用链（每跳带状态与延迟），如 `claude → 本机 → corp-gpu 200·42ms ⟶ [公司机房] provider-std/openai:qwen 200·38ms`。
+    pub chain: String,
+    /// 是否触发了用户显式放行的跨安全域回退。
+    pub cross_zone_fallback: bool,
+    /// 对端节点记录是否已关联上（对端未纳入桌面端直管时为 `false`）。
+    pub linked: bool,
+}
+
+fn hop_label(h: &TraceHop) -> String {
+    let what = match h.target.as_str() {
+        "peer" => format!(
+            "{}{}",
+            h.peer_id.as_deref().unwrap_or("?"),
+            h.model
+                .as_deref()
+                .map(|m| format!("/{m}"))
+                .unwrap_or_default()
+        ),
+        "mcp" => format!("MCP {}", h.model.as_deref().unwrap_or("?")),
+        _ => format!(
+            "{}/{}:{}",
+            h.plugin.as_deref().unwrap_or("?"),
+            h.provider.as_deref().unwrap_or("?"),
+            h.model.as_deref().unwrap_or("—")
+        ),
+    };
+    match h.outcome.as_str() {
+        "skipped" => format!(
+            "{what}（跳过{}）",
+            h.detail
+                .as_deref()
+                .map(|d| format!("：{d}"))
+                .unwrap_or_default()
+        ),
+        "blocked" => format!(
+            "{what}（拦截{}）",
+            h.detail
+                .as_deref()
+                .map(|d| format!("：{d}"))
+                .unwrap_or_default()
+        ),
+        _ => {
+            let status = h
+                .status
+                .map_or_else(|| h.outcome.clone(), |s| s.to_string());
+            format!("{what} {status}·{}ms", h.latency_ms)
+        }
+    }
+}
+
+/// 把入口节点的一条追踪与对端节点上同 `request_id` 的记录拼成一行调用链（纯函数）。
+///
+/// `linked` 为 [`FederationWorkspace::trace_request`] 的结果；对端记录按 `via` 含入口节点 `instance_id` 关联到对应的 Peer 跳。
+pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
+    let downstream: Vec<&NodeTrace> = linked
+        .iter()
+        .filter(|t| {
+            t.trace.request_id == entry.request_id
+                && t.trace.instance_id != entry.instance_id
+                && t.trace.via.iter().any(|v| v == &entry.instance_id)
+        })
+        .collect();
+    let mut parts = vec![
+        entry
+            .agent
+            .clone()
+            .unwrap_or_else(|| "（未绑定 Agent）".into()),
+    ];
+    let mut used = vec![false; downstream.len()];
+    let mut any_linked = false;
+    for h in &entry.hops {
+        let mut seg = hop_label(h);
+        if h.target == "peer" && h.status.is_some() {
+            // 同一请求可能先后转发到多个 Peer：按顺序取第一条尚未使用的对端记录
+            if let Some((i, remote)) = downstream.iter().enumerate().find(|(i, _)| !used[*i]) {
+                used[i] = true;
+                any_linked = true;
+                let inner: Vec<String> = remote.trace.hops.iter().map(hop_label).collect();
+                seg.push_str(&format!(" ⟶ [{}] {}", remote.node_name, inner.join(" → ")));
+            }
+        }
+        parts.push(seg);
+    }
+    TraceRow {
+        request_id: entry.request_id.clone(),
+        kind: entry.kind.clone(),
+        agent: entry.agent.clone().unwrap_or_else(|| "—".into()),
+        target: entry.model.clone().unwrap_or_else(|| "—".into()),
+        status: entry.status,
+        total_ms: entry.total_ms,
+        chain: parts.join(" → "),
+        cross_zone_fallback: entry.cross_zone_fallback,
+        linked: any_linked,
     }
 }
 
@@ -409,6 +715,11 @@ impl FederationWorkspace {
         self.manager.discovered_unmanaged_peers()
     }
 
+    /// 「用量与日志」联邦视图：在全部受管节点上按 `X-Zenpie-Request-Id` 串起一次请求的完整调用链（08 规范 §6.2）。
+    pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
+        self.manager.trace_request(request_id).await
+    }
+
     fn writable_client(&self, node_id: &str) -> Result<AdminClient, FederationError> {
         let Some(snap) = self.manager.snapshot(node_id) else {
             return Err(FederationError::UnknownNode(node_id.to_string()));
@@ -522,12 +833,163 @@ mod tests {
         assert!(err.to_string().contains("只读"));
     }
 
+    fn sample_records() -> Vec<DesktopNodeRecord> {
+        vec![DesktopNodeRecord {
+            id: "corp-gpu".into(),
+            name: "公司机房".into(),
+            zone: NetworkZone::Intranet,
+            env: Some("公司".into()),
+            inference_url: "https://gpu.corp.local:3625".into(),
+            admin_url: Some("https://gpu.corp.local:3626".into()),
+            admin_key: Some("adm-secret-for-desktop-only".into()),
+        }]
+    }
+
+    fn trace(instance: &str, via: &[&str], hops: Vec<TraceHop>) -> RequestTrace {
+        RequestTrace {
+            request_id: "req_1".into(),
+            instance_id: instance.into(),
+            started_at_ms: 0,
+            kind: "inference".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_x".into()),
+            model: Some("code-model".into()),
+            protocol: Some("openai".into()),
+            via: via.iter().map(|s| s.to_string()).collect(),
+            status: 200,
+            total_ms: 80,
+            cross_zone_fallback: false,
+            hops,
+        }
+    }
+
+    fn th(target: &str, outcome: &str) -> TraceHop {
+        TraceHop {
+            target: target.into(),
+            plugin: None,
+            provider: None,
+            peer_id: None,
+            model: None,
+            status: None,
+            latency_ms: 0,
+            outcome: outcome.into(),
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn trace_row_links_peer_hop_to_downstream_node_record() {
+        let entry = trace(
+            "inst_a",
+            &[],
+            vec![
+                TraceHop {
+                    peer_id: Some("corp-gpu".into()),
+                    model: Some("corp-code".into()),
+                    detail: Some("节点不可达（0 ms 快速失败）".into()),
+                    ..th("peer", "skipped")
+                },
+                TraceHop {
+                    peer_id: Some("cloud-hk".into()),
+                    model: Some("cloud-code".into()),
+                    status: Some(200),
+                    latency_ms: 42,
+                    ..th("peer", "ok")
+                },
+            ],
+        );
+        let remote = NodeTrace {
+            node_id: "cloud-hk".into(),
+            node_name: "香港云".into(),
+            zone: NetworkZone::External,
+            trace: trace(
+                "inst_hk",
+                &["inst_a"],
+                vec![TraceHop {
+                    plugin: Some("provider-std".into()),
+                    provider: Some("openai".into()),
+                    model: Some("gpt-hk".into()),
+                    status: Some(200),
+                    latency_ms: 30,
+                    ..th("provider", "ok")
+                }],
+            ),
+        };
+        let local_echo = NodeTrace {
+            node_id: "local".into(),
+            node_name: "本机".into(),
+            zone: NetworkZone::Local,
+            trace: entry.clone(),
+        };
+        let row = trace_row(&entry, &[local_echo, remote]);
+        assert!(row.linked);
+        assert_eq!(
+            row.chain,
+            "claude → corp-gpu/corp-code（跳过：节点不可达（0 ms 快速失败））→ cloud-hk/cloud-code 200·42ms ⟶ [香港云] provider-std/openai:gpt-hk 200·30ms"
+                .replace("）→", "） →")
+        );
+        let unlinked = trace_row(&entry, &[]);
+        assert!(!unlinked.linked, "对端未纳入直管时只展示本节点视角");
+        assert_eq!(unlinked.target, "code-model");
+    }
+
+    #[test]
+    fn admin_keys_go_to_secret_store_and_never_hit_the_file() {
+        let tmp = tempdir("keyring");
+        let secrets = Arc::new(MemorySecrets::default());
+        let store = DesktopNodeStore::with_backend(&tmp, secrets.clone());
+        store.save(&sample_records()).expect("save");
+        let raw = std::fs::read_to_string(store.path()).expect("read");
+        assert!(
+            !raw.contains("adm-secret-for-desktop-only"),
+            "明文不得落进文件"
+        );
+        assert!(raw.contains("\"admin_key_storage\": \"system\""));
+        assert_eq!(
+            store.load().expect("load"),
+            sample_records(),
+            "读回时从安全存储取回"
+        );
+        assert_eq!(
+            store.storage_of().expect("storage"),
+            vec![("corp-gpu".to_string(), AdminKeyStorage::System)]
+        );
+        // 安全存储条目丢失：降级为无管理 Key（只读推理），不报错
+        secrets.delete("corp-gpu").expect("delete");
+        assert!(store.load().expect("load")[0].admin_key.is_none());
+        // 从清单移除节点时一并清理安全存储
+        store.save(&sample_records()).expect("save");
+        store.save(&[]).expect("save empty");
+        assert_eq!(secrets.get("corp-gpu").expect("get"), None);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn falls_back_to_0600_file_when_secret_store_unavailable() {
+        let tmp = tempdir("fallback");
+        let store = DesktopNodeStore::with_backend(&tmp, Arc::new(FileOnly));
+        store.save(&sample_records()).expect("save");
+        assert_eq!(store.load().expect("load"), sample_records());
+        assert_eq!(
+            store.storage_of().expect("storage"),
+            vec![("corp-gpu".to_string(), AdminKeyStorage::File)]
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn tempdir(tag: &str) -> PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("zenpie-desktop-nodes-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
     #[test]
     fn desktop_node_store_persists_isolated_file() {
         let tmp =
             std::env::temp_dir().join(format!("zenpie-desktop-nodes-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let store = DesktopNodeStore::in_data_dir(&tmp);
+        let store = DesktopNodeStore::with_backend(&tmp, Arc::new(FileOnly));
         assert!(store.load().expect("empty load").is_empty());
 
         let records = vec![DesktopNodeRecord {

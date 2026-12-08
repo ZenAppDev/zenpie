@@ -6,6 +6,7 @@ use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
 
 use super::*;
+use crate::federation::TraceRow;
 use crate::matrix::MatrixRow;
 use crate::plugins::{ApprovalDialogModel, PluginCenterSnapshot, PluginHost};
 use crate::session::{self, Command, LiveAgentRow, LiveOverview, OtaSnapshot, Update};
@@ -164,6 +165,7 @@ pub(super) struct LiveMatrix {
     pub(super) keypools: Vec<PoolStatus>,
     pub(super) peers: Vec<PeerInfo>,
     pub(super) logs: Vec<LogEntry>,
+    pub(super) traces: Vec<TraceRow>,
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
     pub(super) ota: Option<OtaSnapshot>,
@@ -211,6 +213,7 @@ impl ShellView {
             keypools: vec![],
             peers: vec![],
             logs: vec![],
+            traces: vec![],
             log_filter: 0,
             autostart: false,
             ota: None,
@@ -249,6 +252,9 @@ impl ShellView {
                             }
                             Update::Logs(logs) => {
                                 live.logs = logs;
+                            }
+                            Update::Traces(traces) => {
+                                live.traces = traces;
                             }
                             Update::Autostart(enabled) => {
                                 live.autostart = enabled;
@@ -1938,12 +1944,66 @@ impl ShellView {
                     .child(text(type_scale::METRIC, p.error, errs.to_string())),
             );
 
+        // 联邦请求追踪（08 规范 §6.2）：按 X-Zenpie-Request-Id 串起入口节点与对端节点的每一跳
+        let trace_rows: Vec<Vec<String>> = live
+            .traces
+            .iter()
+            .take(40)
+            .map(|t| {
+                let mut chain = t.chain.clone();
+                if t.cross_zone_fallback {
+                    chain.push_str("  ⚠ 跨安全域回退");
+                }
+                vec![
+                    t.request_id.clone(),
+                    if t.kind == "mcp" {
+                        "MCP".into()
+                    } else {
+                        "推理".into()
+                    },
+                    t.target.clone(),
+                    format!("{} · {}ms", t.status, t.total_ms),
+                    chain,
+                ]
+            })
+            .collect();
+        let traces = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "跨节点请求追踪（按 X-Zenpie-Request-Id 关联；对端节点需纳入「节点与联邦」直管才会展开其内部各跳）",
+            ))
+            .child(if trace_rows.is_empty() {
+                text(
+                    type_scale::BODY,
+                    p.text_secondary,
+                    "暂无请求记录，发起推理或 MCP 工具调用后点「刷新日志」。",
+                )
+                .into_any_element()
+            } else {
+                self.table(
+                    &[
+                        "请求 ID".into(),
+                        "类型".into(),
+                        "模型 / 工具".into(),
+                        "状态 · 耗时".into(),
+                        "调用链（每跳状态 · 延迟）".into(),
+                    ],
+                    &trace_rows,
+                )
+                .into_any_element()
+            });
+
         self.padded()
             .id("live-usage-scroll")
             .overflow_y_scroll()
             .gap(px(14.))
             .child(header)
             .child(summary)
+            .child(traces)
             .child(filters)
             .child(if filtered.is_empty() {
                 text(

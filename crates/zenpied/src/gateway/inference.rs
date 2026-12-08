@@ -9,6 +9,10 @@
 //! （`discover-catalog` / `load-tool-schema` / `call-tool`）；联网搜索 `web_search` / `fetch` 也是其中的
 //! 普通 MCP 工具（07-websearch.md），网关不设旁路。条目已由插件按调用方 Agent 过滤（`Assignment`）；
 //! `static` 条目直出完整 Schema，`dynamic` 条目只经 `zenpie_find_tools` 检索命中后才展开，调用前不懒启。
+//!
+//! **联邦（08-multi-instance-federation.md）**：模型候选可为单跳 Peer（`target = "peer"`）；对等节点导出的自有
+//! MCP 工具经 `discover-catalog` 的 `ctx.peers` 交给独占 `mcp` 插件按三维矩阵过滤（§5.1，宿主不自行聚合），
+//! 命中的 Peer 工具由宿主单跳转发。每次推理与工具调用都留下一条 [`RequestTrace`](zenpie_api::RequestTrace)（§6.2）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,11 +26,12 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::time::Instant;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpTool, FederationModel,
-    NetworkZone, PeerHealth, federation_headers, paths,
+    NetworkZone, PeerHealth, TraceHop, federation_headers, paths,
 };
 use zenpie_core::crypto::{generate_secret, verify_secret};
 use zenpie_decl::LoadMode;
@@ -36,6 +41,7 @@ use zenpie_host::wasm::{Body, unwrap_result};
 
 use super::Shared;
 use super::federation::build_peer_http;
+use super::trace::{TraceBuilder, hop};
 
 /// 单次模型请求的宿主侧总预算。
 const REQUEST_BUDGET: Duration = Duration::from_secs(600);
@@ -62,27 +68,50 @@ pub(crate) struct Caller {
     pub(crate) models: Vec<String>,
     pub(crate) allowed_zones: Vec<String>,
     pub(crate) allowed_envs: Vec<String>,
+    /// API Key 绑定的安全域 Profile（08 规范 §4.4）；与 Key 自身白名单取交集。
+    pub(crate) profile: Option<ZoneScope>,
+}
+
+/// 解析后的安全域 Profile。
+#[derive(Debug, Clone)]
+pub(crate) struct ZoneScope {
+    pub(crate) zones: Vec<String>,
+    pub(crate) envs: Vec<String>,
+    /// Key 指向的 Profile 已不存在：fail-closed，拒绝一切安全域。
+    pub(crate) missing: bool,
+}
+
+/// 白名单为空表示该维度不限；设了环境标签白名单时，没有环境标签的节点不放行。
+fn zone_env_allowed(
+    zones: &[String],
+    envs: &[String],
+    zone: NetworkZone,
+    env: Option<&str>,
+) -> bool {
+    if !zones.is_empty() && !zones.iter().any(|z| z.eq_ignore_ascii_case(zone.as_str())) {
+        return false;
+    }
+    if !envs.is_empty() {
+        let Some(e) = env else {
+            return false;
+        };
+        if !envs.iter().any(|allowed| allowed == e) {
+            return false;
+        }
+    }
+    true
 }
 
 impl Caller {
     fn allows_zone_env(&self, zone: NetworkZone, env: Option<&str>) -> bool {
-        if !self.allowed_zones.is_empty()
-            && !self
-                .allowed_zones
-                .iter()
-                .any(|z| z.eq_ignore_ascii_case(zone.as_str()))
-        {
+        if !zone_env_allowed(&self.allowed_zones, &self.allowed_envs, zone, env) {
             return false;
         }
-        if !self.allowed_envs.is_empty() {
-            let Some(e) = env else {
-                return false;
-            };
-            if !self.allowed_envs.iter().any(|allowed| allowed == e) {
-                return false;
-            }
+        match &self.profile {
+            None => true,
+            Some(p) if p.missing => false,
+            Some(p) => zone_env_allowed(&p.zones, &p.envs, zone, env),
         }
-        true
     }
 }
 
@@ -205,6 +234,20 @@ pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Re
             models: k.models.clone(),
             allowed_zones: k.allowed_zones.clone(),
             allowed_envs: k.allowed_envs.clone(),
+            profile: k.profile.as_ref().map(|pid| {
+                match cfg.zone_profiles.iter().find(|p| &p.id == pid) {
+                    Some(p) => ZoneScope {
+                        zones: p.allowed_zones.clone(),
+                        envs: p.allowed_envs.clone(),
+                        missing: false,
+                    },
+                    None => ZoneScope {
+                        zones: Vec::new(),
+                        envs: Vec::new(),
+                        missing: true,
+                    },
+                }
+            }),
         })
         .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "unauthorized", "API Key 无效"))
 }
@@ -257,10 +300,6 @@ impl RouteCandidate {
 
     fn allows_cross_zone_fallback(&self) -> bool {
         self.allow_cross_zone_fallback
-            || self
-                .pool
-                .as_deref()
-                .is_some_and(|p| p == "allow_cross_zone_fallback")
     }
 }
 
@@ -318,10 +357,11 @@ async fn federation_catalog(State(s): State<Arc<Shared>>, headers: HeaderMap) ->
         })
         .collect();
 
-    let local_tools = match local_mcp_catalog(&s, effective_agent, false).await {
+    // 只导出自有工具：不向 mcp 插件下发任何 Peer（非传递单跳，§3.1），并防御性丢弃带 peer 标记的条目
+    let local_tools = match local_mcp_catalog(&s, effective_agent, false, json!([])).await {
         Ok(entries) => entries
             .into_iter()
-            .filter(|e| !e.placeholder)
+            .filter(|e| !e.placeholder && e.peer.is_none())
             .map(|e| FederationMcpTool {
                 id: e.id,
                 name: e.name,
@@ -474,10 +514,17 @@ fn retryable(code: ErrorCode) -> bool {
 }
 
 async fn report_outcome(s: &Shared, candidate: &RouteCandidate, ok: bool, detail: &str) {
-    let payload = json!({"outcome": {
-        "plugin": candidate.plugin, "provider": candidate.provider, "model": candidate.model,
-        "ok": ok, "detail": detail,
-    }});
+    let payload = if candidate.is_peer() {
+        json!({"outcome": {
+            "target": "peer", "peer_id": candidate.resolved_peer_id(), "model": candidate.model,
+            "ok": ok, "detail": detail,
+        }})
+    } else {
+        json!({"outcome": {
+            "target": "provider", "plugin": candidate.plugin, "provider": candidate.provider,
+            "model": candidate.model, "ok": ok, "detail": detail,
+        }})
+    };
     let _ = s
         .bus
         .invoke(
@@ -489,6 +536,30 @@ async fn report_outcome(s: &Shared, candidate: &RouteCandidate, ok: bool, detail
         .await;
 }
 
+fn peer_hop(peer_id: &str, model: Option<&str>, outcome: &str, detail: Option<String>) -> TraceHop {
+    TraceHop {
+        peer_id: Some(peer_id.to_string()),
+        model: model.map(str::to_string),
+        detail,
+        ..hop("peer", outcome)
+    }
+}
+
+fn provider_hop(c: &RouteCandidate, outcome: &str, detail: Option<String>) -> TraceHop {
+    TraceHop {
+        plugin: Some(c.plugin.clone()).filter(|p| !p.is_empty()),
+        provider: Some(c.provider.clone()).filter(|p| !p.is_empty()),
+        model: c.model.clone(),
+        detail,
+        ..hop("provider", outcome)
+    }
+}
+
+fn ms_since(t0: Instant) -> u64 {
+    t0.elapsed().as_millis() as u64
+}
+
+/// 模型代理入口：处理请求并为通过鉴权的调用留下一条追踪记录（08 规范 §6.2）。
 async fn proxy(
     s: Arc<Shared>,
     headers: HeaderMap,
@@ -496,15 +567,43 @@ async fn proxy(
     protocol: &str,
     path: &str,
 ) -> Response {
+    let mut tb = TraceBuilder::new(s.instance_id(), "inference");
+    tb.trace.protocol = Some(protocol.to_string());
+    let resp = proxy_inner(Arc::clone(&s), headers, body, protocol, path, &mut tb).await;
+    // 未通过鉴权的请求不记录，避免匿名请求冲刷环形缓冲
+    if tb.trace.key_id.is_some() {
+        let rid = resp
+            .headers()
+            .get(federation_headers::REQUEST_ID)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        s.traces
+            .push(tb.finish(resp.status().as_u16(), rid.as_deref()));
+    }
+    resp
+}
+
+async fn proxy_inner(
+    s: Arc<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+    protocol: &str,
+    path: &str,
+    tb: &mut TraceBuilder,
+) -> Response {
     let caller = match authenticate(&s, &headers) {
         Ok(c) => c,
         Err(r) => return r,
     };
+    tb.trace.key_id = Some(caller.key_id.clone());
     let fed = match check_federation_headers(&s, &headers) {
         Ok(f) => f,
         Err(r) => return r,
     };
     let effective_agent = caller.agent.clone().or_else(|| fed.agent_hint.clone());
+    tb.trace.request_id = fed.request_id.clone();
+    tb.trace.via = fed.via.clone();
+    tb.trace.agent = effective_agent.clone();
     let mut request: Value = match serde_json::from_slice(&body) {
         Ok(v @ Value::Object(_)) => v,
         _ => {
@@ -523,6 +622,7 @@ async fn proxy(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    tb.trace.model = Some(model.clone()).filter(|m| !m.is_empty());
     if !caller.models.is_empty() && !caller.models.iter().any(|m| m == &model) {
         return attach_request_id(
             error(
@@ -601,6 +701,10 @@ async fn proxy(
                 );
             }
             let Some(peer_id) = candidate.resolved_peer_id() else {
+                tb.hop(TraceHop {
+                    detail: Some("路由候选缺少 peer_id".into()),
+                    ..hop("peer", "failed")
+                });
                 last = Some(error(
                     StatusCode::BAD_GATEWAY,
                     "invalid_peer_candidate",
@@ -608,10 +712,23 @@ async fn proxy(
                 ));
                 continue;
             };
+            let cand_model = candidate.model.as_deref();
             if exhausted_peers.contains(peer_id) {
+                tb.hop(peer_hop(
+                    peer_id,
+                    cand_model,
+                    "skipped",
+                    Some("对端已回报 X-Zenpie-Exhausted，不重复重试".into()),
+                ));
                 continue;
             }
             let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
+                tb.hop(peer_hop(
+                    peer_id,
+                    cand_model,
+                    "failed",
+                    Some("对等节点不存在".into()),
+                ));
                 last = Some(error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "peer_unreachable",
@@ -621,6 +738,12 @@ async fn proxy(
             };
             let peer_zone = NetworkZone::parse_lossy(&rec.zone);
             if !caller.allows_zone_env(peer_zone, rec.env.as_deref()) {
+                tb.hop(peer_hop(
+                    peer_id,
+                    cand_model,
+                    "blocked",
+                    Some(format!("API Key 不允许安全域 {}", peer_zone.as_str())),
+                ));
                 last = Some(error(
                     StatusCode::FORBIDDEN,
                     "zone_not_allowed",
@@ -633,6 +756,12 @@ async fn proxy(
                 && peer_zone == NetworkZone::External
                 && !candidate.allows_cross_zone_fallback()
             {
+                tb.hop(peer_hop(
+                    peer_id,
+                    cand_model,
+                    "blocked",
+                    Some("未开启跨安全域回退，拦截从本机/内网回退到远端".into()),
+                ));
                 return attach_request_id(
                     error(
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -644,6 +773,7 @@ async fn proxy(
                     &fed.request_id,
                 );
             }
+            let crossing_zone = attempted_private_zone && peer_zone == NetworkZone::External;
             let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
             let rt = s.peers.runtime(peer_id);
             // 0 ms 快速失败（08 规范 §4.5）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
@@ -651,6 +781,16 @@ async fn proxy(
                 if is_private_peer {
                     attempted_private_zone = true;
                 }
+                tb.hop(peer_hop(
+                    peer_id,
+                    cand_model,
+                    "skipped",
+                    Some(if rec.enabled {
+                        "节点不可达（0 ms 快速失败）".into()
+                    } else {
+                        "节点已停用".into()
+                    }),
+                ));
                 last = Some(error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "peer_unreachable",
@@ -671,6 +811,7 @@ async fn proxy(
                     if is_private_peer {
                         attempted_private_zone = true;
                     }
+                    tb.hop(peer_hop(peer_id, cand_model, "failed", Some(e.to_string())));
                     last = Some(error(
                         StatusCode::BAD_GATEWAY,
                         "peer_client_error",
@@ -708,6 +849,11 @@ async fn proxy(
                     builder = builder.header(*name, vs);
                 }
             }
+            if crossing_zone {
+                // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（08 规范 §4.3）
+                tb.trace.cross_zone_fallback = true;
+                tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
+            }
             let t0 = Instant::now();
             match builder
                 .body(serde_json::to_vec(&peer_req).unwrap_or_default())
@@ -740,6 +886,11 @@ async fn proxy(
                             Some(latency),
                             Some(format!("HTTP {}", status.as_u16())),
                         );
+                        tb.hop(TraceHop {
+                            status: Some(status.as_u16()),
+                            latency_ms: latency,
+                            ..peer_hop(peer_id, cand_model, "failed", None)
+                        });
                         report_outcome(
                             &s,
                             candidate,
@@ -749,6 +900,16 @@ async fn proxy(
                         .await;
                         continue;
                     }
+                    tb.hop(TraceHop {
+                        status: Some(status.as_u16()),
+                        latency_ms: latency,
+                        ..peer_hop(
+                            peer_id,
+                            cand_model,
+                            if status.is_success() { "ok" } else { "failed" },
+                            exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                        )
+                    });
                     if status.is_success() {
                         s.peers
                             .record_outcome(peer_id, PeerHealth::Online, Some(latency), None);
@@ -789,6 +950,15 @@ async fn proxy(
                     if is_private_peer {
                         attempted_private_zone = true;
                     }
+                    tb.hop(TraceHop {
+                        latency_ms: ms_since(t0),
+                        ..peer_hop(
+                            peer_id,
+                            cand_model,
+                            "failed",
+                            Some(format!("转发失败：{e}")),
+                        )
+                    });
                     s.peers.record_outcome(
                         peer_id,
                         PeerHealth::Unreachable,
@@ -808,6 +978,11 @@ async fn proxy(
 
         // 本节点自有 provider 候选
         if !caller.allows_zone_env(local_zone, cfg_snapshot.env.as_deref()) {
+            tb.hop(provider_hop(
+                candidate,
+                "blocked",
+                Some(format!("API Key 不允许安全域 {}", local_zone.as_str())),
+            ));
             last = Some(error(
                 StatusCode::FORBIDDEN,
                 "zone_not_allowed",
@@ -825,6 +1000,7 @@ async fn proxy(
                 if is_private_local {
                     attempted_private_zone = true;
                 }
+                tb.hop(provider_hop(candidate, "failed", Some(e.to_string())));
                 last = Some(error(
                     StatusCode::BAD_GATEWAY,
                     "provider_unavailable",
@@ -840,6 +1016,7 @@ async fn proxy(
             .unwrap_or_else(|| candidate.provider.clone());
         let headers_json = forward.clone();
         let provider = candidate.provider.clone();
+        let t0 = Instant::now();
         let call = plugin
             .call_with_bodies(&ctx, "provider", "call", vec![req_body], move |h| {
                 serde_json::to_vec(&json!({
@@ -856,6 +1033,10 @@ async fn proxy(
                 if is_private_local {
                     attempted_private_zone = true;
                 }
+                tb.hop(TraceHop {
+                    latency_ms: ms_since(t0),
+                    ..provider_hop(candidate, "failed", Some(e.to_string()))
+                });
                 report_outcome(&s, candidate, false, &e.to_string()).await;
                 last = Some(plugin_error_response(&e.into_plugin_error()));
                 continue;
@@ -867,6 +1048,10 @@ async fn proxy(
                 if is_private_local {
                     attempted_private_zone = true;
                 }
+                tb.hop(TraceHop {
+                    latency_ms: ms_since(t0),
+                    ..provider_hop(candidate, "failed", Some(e.code.as_wit().to_string()))
+                });
                 report_outcome(&s, candidate, false, e.code.as_wit()).await;
                 let retry = retryable(e.code);
                 last = Some(plugin_error_response(&e));
@@ -883,9 +1068,19 @@ async fn proxy(
             if is_private_local {
                 attempted_private_zone = true;
             }
+            tb.hop(TraceHop {
+                status: Some(status),
+                latency_ms: ms_since(t0),
+                ..provider_hop(candidate, "failed", None)
+            });
             report_outcome(&s, candidate, false, &format!("status {status}")).await;
             continue;
         }
+        tb.hop(TraceHop {
+            status: Some(status),
+            latency_ms: ms_since(t0),
+            ..provider_hop(candidate, if status < 400 { "ok" } else { "failed" }, None)
+        });
         report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
         let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
         let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
@@ -969,16 +1164,20 @@ fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// 仅拉取本节点自有 MCP 工具目录（用于 `/v1/federation/catalog` 与联邦入口聚合）。
+/// 调用独占 `mcp` 插件的 `discover-catalog`。
+///
+/// `peers` 为宿主下发的对等节点自有工具（`ctx.peers`，08 规范 §5.1）；插件按三维矩阵过滤后，
+/// Peer 条目带 `peer: {id, tool}` 回来，由 [`catalog`] 校验后交给宿主单跳转发。
 async fn local_mcp_catalog(
     s: &Shared,
     agent: Option<&str>,
     include_dynamic: bool,
+    peers: Value,
 ) -> Result<Vec<CatalogEntry>, PluginError> {
     let mut out = Vec::new();
     if s.bus.active(Slot::Mcp).is_some() {
         let payload = serde_json::to_vec(
-            &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic}}),
+            &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic, "peers": peers}}),
         )
         .unwrap_or_default();
         let v = s
@@ -1017,14 +1216,67 @@ async fn local_mcp_catalog(
                     .get("placeholder")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                peer: None,
+                peer: t.get("peer").and_then(|p| {
+                    Some((
+                        p.get("id")?.as_str()?.to_string(),
+                        p.get("tool")?.as_str()?.to_string(),
+                    ))
+                }),
             });
         }
     }
     Ok(out)
 }
 
-/// 聚合目录：本机自有工具 +（当允许单跳联邦时）各在线 Peer 的自有 MCP 工具，同名自动以 `<peer>__<tool>` 防碰撞。
+/// Peer 工具下发表：`(peer_id, 对端工具名) → 对端 Schema`，用于校验插件回传的 Peer 条目与补全动态条目 Schema。
+type PeerToolIndex = BTreeMap<(String, String), Option<Value>>;
+
+/// 组装 `ctx.peers`：只含已启用、在线（非 Unreachable）、且调用方安全域允许的对等节点的自有工具。
+fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
+    let cfg = s.config();
+    let catalogs = s.peers.catalogs();
+    let mut list = Vec::new();
+    let mut index = PeerToolIndex::new();
+    for peer in cfg.peers.iter().filter(|p| p.enabled) {
+        let pzone = NetworkZone::parse_lossy(&peer.zone);
+        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+            continue;
+        }
+        let Some((health, cat)) = catalogs.get(&peer.id) else {
+            continue;
+        };
+        // 单节点离线隔离（§5.1）：不可达节点的工具整体不下发，不阻塞其他节点
+        if *health == PeerHealth::Unreachable || cat.mcp_tools.is_empty() {
+            continue;
+        }
+        let tools: Vec<Value> = cat
+            .mcp_tools
+            .iter()
+            .map(|t| {
+                index.insert((peer.id.clone(), t.name.clone()), t.input_schema.clone());
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "suggested_load_mode": t.suggested_load_mode,
+                    "input_schema": t.input_schema,
+                })
+            })
+            .collect();
+        list.push(json!({
+            "id": peer.id,
+            "name": if peer.name.is_empty() { &peer.id } else { &peer.name },
+            "zone": pzone.as_str(),
+            "env": peer.env,
+            "tools": tools,
+        }));
+    }
+    (Value::Array(list), index)
+}
+
+/// 聚合目录：本机自有工具 +（允许单跳联邦时）经 `mcp` 插件三维矩阵放行的对等节点工具（08 规范 §5.1）。
+///
+/// 宿主只负责下发与转发：哪些 Peer 工具对哪个 Agent 可见、静态还是动态、叫什么名字都由插件决定；
+/// 插件回传的 Peer 条目必须能在下发表里找到，否则丢弃（插件无法借此让宿主转发到任意节点或工具）。
 async fn catalog(
     s: &Shared,
     caller: &Caller,
@@ -1034,49 +1286,34 @@ async fn catalog(
 ) -> Result<Vec<CatalogEntry>, PluginError> {
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
-    let mut out = if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
-        local_mcp_catalog(s, agent, include_dynamic).await?
+    let local_ok = caller.allows_zone_env(local_zone, cfg.env.as_deref());
+    let (peers, index) = if include_peers {
+        peer_ctx(s, caller)
     } else {
-        Vec::new()
+        (json!([]), PeerToolIndex::new())
     };
-    if !include_peers {
-        return Ok(out);
+    if !local_ok && index.is_empty() {
+        return Ok(Vec::new());
     }
-    let mut used_names: BTreeSet<String> = out.iter().map(|e| e.name.clone()).collect();
-    let catalogs = s.peers.catalogs();
-    for peer in cfg.peers.iter().filter(|p| p.enabled) {
-        let pzone = NetworkZone::parse_lossy(&peer.zone);
-        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
-            continue;
-        }
-        let Some((health, cat)) = catalogs.get(&peer.id) else {
-            continue;
-        };
-        if *health == PeerHealth::Unreachable {
-            continue;
-        }
-        for t in &cat.mcp_tools {
-            let exposed = if used_names.contains(&t.name) {
-                format!("{}__{}", peer.id, t.name)
-            } else {
-                t.name.clone()
-            };
-            used_names.insert(exposed.clone());
-            out.push(CatalogEntry {
-                id: format!("peer:{}:{}", peer.id, t.id),
-                name: exposed,
-                description: t.description.clone(),
-                load_mode: t.suggested_load_mode,
-                schema: t
-                    .input_schema
-                    .clone()
-                    .or_else(|| Some(json!({"type": "object"}))),
-                placeholder: false,
-                peer: Some((peer.id.clone(), t.name.clone())),
-            });
-        }
-    }
-    Ok(out)
+    let entries = local_mcp_catalog(s, agent, include_dynamic, peers).await?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|mut e| match e.peer.clone() {
+            None => local_ok.then_some(e),
+            Some(key) => match index.get(&key) {
+                Some(schema) => {
+                    if e.schema.is_none() {
+                        e.schema = schema.clone().or_else(|| Some(json!({"type": "object"})));
+                    }
+                    Some(e)
+                }
+                None => {
+                    tracing::warn!(peer = %key.0, tool = %key.1, "mcp 插件回传了未下发的对等节点工具，已丢弃");
+                    None
+                }
+            },
+        })
+        .collect())
 }
 
 async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> Value {
@@ -1228,6 +1465,49 @@ async fn call_tool(
     }
 }
 
+/// 一次 MCP 工具调用的追踪记录（本机 MCP 总控或单跳 Peer）。
+#[allow(clippy::too_many_arguments)]
+fn mcp_trace(
+    s: &Shared,
+    caller: &Caller,
+    fed: &FederationContext,
+    agent: Option<&str>,
+    exposed: &str,
+    entry: &CatalogEntry,
+    result: &Value,
+    t0: Instant,
+) -> zenpie_api::RequestTrace {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let outcome = if is_error { "failed" } else { "ok" };
+    let detail = is_error
+        .then(|| {
+            result["content"][0]["text"]
+                .as_str()
+                .map(|t| t.chars().take(160).collect::<String>())
+        })
+        .flatten();
+    let mut h = match &entry.peer {
+        Some((peer_id, tool)) => peer_hop(peer_id, Some(tool), outcome, detail),
+        None => TraceHop {
+            model: Some(entry.id.clone()),
+            detail,
+            ..hop("mcp", outcome)
+        },
+    };
+    h.latency_ms = ms_since(t0);
+    let mut tb = TraceBuilder::new(s.instance_id(), "mcp");
+    tb.trace.request_id = fed.request_id.clone();
+    tb.trace.via = fed.via.clone();
+    tb.trace.agent = agent.map(str::to_string);
+    tb.trace.key_id = Some(caller.key_id.clone());
+    tb.trace.model = Some(exposed.to_string());
+    tb.hop(h);
+    tb.finish(200, None)
+}
+
 async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     let caller = match authenticate(&s, &headers) {
         Ok(c) => c,
@@ -1325,7 +1605,14 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 (name, args)
             };
             match entries.iter().find(|e| e.name == target) {
-                Some(entry) => rpc_ok(&id, call_tool(&s, &fed, agent, entry, args).await),
+                Some(entry) => {
+                    let t0 = Instant::now();
+                    let result = call_tool(&s, &fed, agent, entry, args).await;
+                    s.traces.push(mcp_trace(
+                        &s, &caller, &fed, agent, &target, entry, &result, t0,
+                    ));
+                    rpc_ok(&id, result)
+                }
                 // 不可见与不存在不区分，避免向未授权 Agent 泄露工具是否存在
                 None => rpc_err(&id, -32602, format!("未知工具 {target}")),
             }
