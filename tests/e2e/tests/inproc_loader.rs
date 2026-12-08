@@ -25,11 +25,11 @@ fn e2e_loader_001_scan_isolation_and_digest_determinism() {
     });
 
     world_a.given_plugin(
-        PluginSpec::new("websearch-hub", Slot::Websearch)
-            .capability_ui("master_detail", "WebSearch")
+        PluginSpec::new("mcp-hub", Slot::Mcp)
+            .capability_ui("master_detail", "MCP")
             .allow_hosts(&["api.tavily.com", "api.exa.ai"])
             .asset("presets/default.json", br#"{"engine":"tavily"}"#)
-            .asset("i18n/zh-CN.toml", b"title = 'search'")
+            .asset("i18n/zh-CN.toml", b"title = 'mcp'")
             .runtime_data("kv/state.bin", b"runtime-state-a")
             .extra_file("README.md", b"local notes a"),
     );
@@ -42,13 +42,13 @@ fn e2e_loader_001_scan_isolation_and_digest_determinism() {
         &[("plugin.toml", b"schema_version = 'not-an-int'\n")],
     );
 
-    // Given：工作区 B 以相反的文件落盘顺序安装同一份 `websearch-hub`，且运行期 data/ 与 README 完全不同。
+    // Given：工作区 B 以相反的文件落盘顺序安装同一份 `mcp-hub`，且运行期 data/ 与 README 完全不同。
     let mut world_b = E2eWorld::new("E2E-LOADER-001-mirror");
     world_b.given_plugin(
-        PluginSpec::new("websearch-hub", Slot::Websearch)
-            .capability_ui("master_detail", "WebSearch")
+        PluginSpec::new("mcp-hub", Slot::Mcp)
+            .capability_ui("master_detail", "MCP")
             .allow_hosts(&["api.tavily.com", "api.exa.ai"])
-            .asset("i18n/zh-CN.toml", b"title = 'search'")
+            .asset("i18n/zh-CN.toml", b"title = 'mcp'")
             .asset("presets/default.json", br#"{"engine":"tavily"}"#)
             .runtime_data("kv/state.bin", b"completely-different-runtime-state-b")
             .runtime_data("kv/history.log", b"extra-runtime-file")
@@ -75,25 +75,22 @@ fn e2e_loader_001_scan_isolation_and_digest_determinism() {
 
     // Then：同一插件在不同目录与不同运行期 data/ 下的联合 SHA-256 严格一致。
     let sha_a = boot_a
-        .sha256_of("websearch-hub")
-        .expect("websearch-hub 应算出摘要")
+        .sha256_of("mcp-hub")
+        .expect("mcp-hub 应算出摘要")
         .to_string();
     let sha_b = boot_b
-        .sha256_of("websearch-hub")
-        .expect("镜像 websearch-hub 应算出摘要");
+        .sha256_of("mcp-hub")
+        .expect("镜像 mcp-hub 应算出摘要");
     assert_eq!(sha_a, sha_b);
 
     // When / Then：修改受保护的 assets/ 内任意字节，联合 SHA-256 必须立即改变。
     world_b.when_overwrite_plugin_file(
-        "websearch-hub",
+        "mcp-hub",
         "assets/i18n/zh-CN.toml",
-        b"title = 'search-tampered'",
+        b"title = 'mcp-tampered'",
     );
     let boot_b_mutated = world_b.when_boot_gate();
-    assert_ne!(
-        boot_b_mutated.sha256_of("websearch-hub"),
-        Some(sha_a.as_str())
-    );
+    assert_ne!(boot_b_mutated.sha256_of("mcp-hub"), Some(sha_a.as_str()));
 
     // Then：析构 world_a 后，显式开启的诊断快照（diagnosis.json + workspace/）已完整落盘。
     drop(world_a);
@@ -106,7 +103,7 @@ fn e2e_loader_001_scan_isolation_and_digest_determinism() {
     assert!(saved_dir.join("diagnosis.json").is_file());
     assert!(
         saved_dir
-            .join("workspace/plugins/websearch-hub/plugin.toml")
+            .join("workspace/plugins/mcp-hub/plugin.toml")
             .is_file()
     );
 }
@@ -217,42 +214,37 @@ fn e2e_loader_003_host_version_and_headless_dylib_policy_gates() {
 fn e2e_loader_004_exclusive_slot_conflict_and_resolution() {
     let mut world = E2eWorld::new("E2E-LOADER-004");
 
-    // Given：磁盘同时装入官方与社区两个 `websearch` 独占候选插件，以及一个多例 `provider` 插件。
-    world.given_plugin(PluginSpec::new("websearch-hub", Slot::Websearch));
+    // Given：磁盘同时装入官方与社区两个 `mcp` 独占候选插件，以及一个多例 `provider` 插件。
+    world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp));
     world.given_plugin(
-        PluginSpec::new("websearch-searx", Slot::Websearch).repository_and_source(
-            "https://github.com/community/zenpie-searx",
-            "https://github.com/community/zenpie-searx@websearch-searx-v0.1.0",
+        PluginSpec::new("mcp-community", Slot::Mcp).repository_and_source(
+            "https://github.com/community/zenpie-mcp",
+            "https://github.com/community/zenpie-mcp@mcp-community-v0.1.0",
         ),
     );
     world.given_plugin(PluginSpec::new("provider-std", Slot::Provider));
-    world.given_trusted(&["websearch-hub", "websearch-searx", "provider-std"]);
+    world.given_trusted(&["mcp-hub", "mcp-community", "provider-std"]);
 
-    // Given：配置里误把两个 `websearch` 独占插件同时标为启用，且残留一个已卸载的幽灵 ID。
-    world.given_active(&[
-        "websearch-hub",
-        "websearch-searx",
-        "provider-std",
-        "removed-plugin",
-    ]);
+    // Given：配置里误把两个 `mcp` 独占插件同时标为启用，且残留一个已卸载的幽灵 ID。
+    world.given_active(&["mcp-hub", "mcp-community", "provider-std", "removed-plugin"]);
 
     // When：执行 Stage 0–2 守门。
     let conflict_boot = world.when_boot_gate();
 
     // Then：两个独占候选同时被拒，宿主绝不替用户暗自二选一；多例插件不受影响，残留 ID 被检出。
     let expected_conflict = GateOutcome::Rejected(GateRejection::ExclusiveSlotConflict {
-        slot: Slot::Websearch,
-        plugins: vec!["websearch-hub".to_string(), "websearch-searx".to_string()],
+        slot: Slot::Mcp,
+        plugins: vec!["mcp-community".to_string(), "mcp-hub".to_string()],
     });
     assert_eq!(
-        conflict_boot.outcome_of("websearch-hub"),
+        conflict_boot.outcome_of("mcp-hub"),
         Some(&expected_conflict)
     );
     assert_eq!(
-        conflict_boot.outcome_of("websearch-searx"),
+        conflict_boot.outcome_of("mcp-community"),
         Some(&expected_conflict)
     );
-    if let Some(GateOutcome::Rejected(r)) = conflict_boot.outcome_of("websearch-hub") {
+    if let Some(GateOutcome::Rejected(r)) = conflict_boot.outcome_of("mcp-hub") {
         assert_eq!(r.code(), "exclusive_slot_conflict");
     }
     assert_eq!(conflict_boot.ready_ids(), vec!["provider-std"]);
@@ -261,18 +253,18 @@ fn e2e_loader_004_exclusive_slot_conflict_and_resolution() {
         vec!["removed-plugin".to_string()]
     );
 
-    // When：用户显式停用 `websearch-hub`，只保留社区替代插件 `websearch-searx`。
-    world.when_disable("websearch-hub");
+    // When：用户显式停用 `mcp-hub`，只保留社区替代插件 `mcp-community`。
+    world.when_disable("mcp-hub");
     let resolved_boot = world.when_boot_gate();
 
-    // Then：冲突消解，`websearch-searx` 正常进入 `Ready`，被停用项处于 `Inactive`。
+    // Then：冲突消解，`mcp-community` 正常进入 `Ready`，被停用项处于 `Inactive`。
     assert_eq!(
-        resolved_boot.outcome_of("websearch-hub"),
+        resolved_boot.outcome_of("mcp-hub"),
         Some(&GateOutcome::Inactive)
     );
     assert_eq!(
         resolved_boot.ready_ids(),
-        vec!["provider-std", "websearch-searx"]
+        vec!["mcp-community", "provider-std"]
     );
 }
 
@@ -285,7 +277,7 @@ fn e2e_loader_005_trust_ledger_persistence_and_multi_reason_reconfirmation() {
     world.given_plugin(
         PluginSpec::new("mcp-hub", Slot::Mcp)
             .allow_hosts(&["mcp-a.example.com", "mcp-shared.example.com"])
-            .use_slots(&[Slot::Websearch])
+            .use_slots(&[Slot::Skills])
             .runtime_data("profiles.json", br#"{"default":["fs"]}"#),
     );
     world.given_active(&["mcp-hub"]);
@@ -312,7 +304,7 @@ fn e2e_loader_005_trust_ledger_persistence_and_multi_reason_reconfirmation() {
         PluginSpec::new("mcp-hub", Slot::Mcp)
             .version("0.1.1")
             .allow_hosts(&["mcp-shared.example.com"])
-            .use_slots(&[Slot::Websearch]),
+            .use_slots(&[Slot::Skills]),
     );
     assert_eq!(
         fs::read_to_string(world.plugins_dir().join("mcp-hub/data/profiles.json"))
@@ -340,7 +332,7 @@ fn e2e_loader_005_trust_ledger_persistence_and_multi_reason_reconfirmation() {
                 "https://github.com/fork-org/zenpie-plugins@mcp-hub-v0.2.0",
             )
             .allow_hosts(&["mcp-shared.example.com", "evil-new.example.com"])
-            .use_slots(&[Slot::Websearch, Slot::Router])
+            .use_slots(&[Slot::Skills, Slot::Router])
             .with_storage(true),
     );
     let escalated_boot = world.when_boot_gate();

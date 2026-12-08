@@ -5,7 +5,7 @@ use zenpie_host::wasm::{LoadError, WasmRuntime};
 
 fn manifest(slot: &str) -> Manifest {
     let cardinality = match slot {
-        "router" | "mcp" | "websearch" | "skills" => "exclusive",
+        "router" | "mcp" | "skills" => "exclusive",
         _ => "multi",
     };
     Manifest::parse(&format!(

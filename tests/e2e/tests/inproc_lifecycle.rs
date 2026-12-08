@@ -52,8 +52,11 @@ fn search_services(http: &FakeHttp, plugin_id: &str) -> HostServices {
 }
 
 async fn search(bus: &SlotBus) -> Result<Value, String> {
-    let payload = serde_json::to_vec(&json!({"query": {"endpoint": SEARCH_URL}})).expect("json");
-    bus.invoke(&CallContext::host(), Slot::Websearch, "search", &payload)
+    let payload = serde_json::to_vec(
+        &json!({"ctx": {}, "tool-id": "web_search", "args": {"endpoint": SEARCH_URL}}),
+    )
+    .expect("json");
+    bus.invoke(&CallContext::host(), Slot::Mcp, "call-tool", &payload)
         .await
         .map(|b| serde_json::from_slice(&b).expect("json"))
         .map_err(|e| e.to_string())
@@ -78,11 +81,11 @@ fn boot_ready(world: &mut E2eWorld, ids: &[&str]) -> BootOutcome {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     let mut world = E2eWorld::new("E2E-LOADER-010");
-    let spec = wasm_spec("websearch-hub", Slot::Websearch)
+    let spec = wasm_spec("mcp-hub", Slot::Mcp)
         .activation(Activation::Eager)
         .allow_hosts(&["search.example.com"]);
     let dir = world.given_plugin(spec.clone());
-    let boot = boot_ready(&mut world, &["websearch-hub"]);
+    let boot = boot_ready(&mut world, &["mcp-hub"]);
 
     let http = FakeHttp::new();
     let slow: Vec<Bytes> = vec![Bytes::from_static(b"{\"v\":"), Bytes::from_static(b"1}")];
@@ -95,11 +98,11 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     let loader = Loader::new(
         WasmRuntime::default(),
         Arc::clone(&bus),
-        search_services(&http, "websearch-hub"),
+        search_services(&http, "mcp-hub"),
     )
     .with_drain_limit(Duration::from_secs(5));
     let gen1 = loader
-        .activate(&dir, &candidate(&boot, "websearch-hub"))
+        .activate(&dir, &candidate(&boot, "mcp-hub"))
         .await
         .expect("activate");
     assert!(gen1.instantiated, "eager 插件上线即实例化");
@@ -114,7 +117,7 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     // When：换一个新包（assets 变化 → 新摘要）并热重载
     world.when_replace_plugin_preserving_data(spec.clone().asset("version.txt", "2"));
     let boot2 = world.when_boot_gate();
-    let cand2 = candidate(&boot2, "websearch-hub");
+    let cand2 = candidate(&boot2, "mcp-hub");
     assert_ne!(cand2.sha256, gen1.sha256);
     let reload = loader.reload(&dir, &cand2);
     let new_request = async {
@@ -132,7 +135,7 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     );
     assert!(report.drained);
     assert!(report.new_generation > report.old_generation);
-    assert_eq!(bus.active(Slot::Websearch).expect("active").generation, 2);
+    assert_eq!(bus.active(Slot::Mcp).expect("active").generation, 2);
     assert_eq!(loader.cached_modules(), 1, "旧摘要的编译缓存必须清掉");
     let weak = report.old_module.expect("旧代模块");
     for _ in 0..100 {
@@ -147,12 +150,12 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
     world.when_replace_plugin_preserving_data(spec.clone().entry_bytes(b"\0asm-garbage".to_vec()));
     let boot3 = world.when_boot_gate();
     let err = loader
-        .reload(&dir, &candidate(&boot3, "websearch-hub"))
+        .reload(&dir, &candidate(&boot3, "mcp-hub"))
         .await
         .expect_err("损坏的新一代必须被拒");
     assert_eq!(err.code(), "wasm_compile_failed");
     assert_eq!(
-        bus.active(Slot::Websearch).expect("active").generation,
+        bus.active(Slot::Mcp).expect("active").generation,
         2,
         "失败不切流"
     );
@@ -164,21 +167,20 @@ async fn e2e_loader_010_hot_reload_drains_and_frees_old_generation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_loader_007_lazy_dormant_and_single_flight() {
     let mut world = E2eWorld::new("E2E-LOADER-007-lazy");
-    let dir = world.given_plugin(
-        wasm_spec("websearch-hub", Slot::Websearch).allow_hosts(&["search.example.com"]),
-    );
-    let boot = boot_ready(&mut world, &["websearch-hub"]);
+    let dir =
+        world.given_plugin(wasm_spec("mcp-hub", Slot::Mcp).allow_hosts(&["search.example.com"]));
+    let boot = boot_ready(&mut world, &["mcp-hub"]);
     let http = FakeHttp::new();
     http.respond_always(SEARCH_URL, FakeResponse::ok("{\"ok\":true}"));
     let bus = Arc::new(SlotBus::new());
     let loader = Loader::new(
         WasmRuntime::default(),
         Arc::clone(&bus),
-        search_services(&http, "websearch-hub"),
+        search_services(&http, "mcp-hub"),
     );
 
     let info = loader
-        .activate(&dir, &candidate(&boot, "websearch-hub"))
+        .activate(&dir, &candidate(&boot, "mcp-hub"))
         .await
         .expect("activate");
     assert!(!info.instantiated);
@@ -187,7 +189,7 @@ async fn e2e_loader_007_lazy_dormant_and_single_flight() {
         0,
         "Dormant 不编译、不分配运行时内存"
     );
-    assert!(!bus.active(Slot::Websearch).expect("route").instantiated);
+    assert!(!bus.active(Slot::Mcp).expect("route").instantiated);
 
     let calls: Vec<_> = (0..8)
         .map(|_| {

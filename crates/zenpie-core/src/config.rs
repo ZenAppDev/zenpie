@@ -65,7 +65,7 @@ pub struct AdminKeyRecord {
     pub created_at: u64,
 }
 
-/// 一把推理面 API Key：可绑定到某个 Agent，按 Agent 收窄 MCP / WebSearch 可见范围（§6）。
+/// 一把推理面 API Key：可绑定到某个 Agent，按 Agent 收窄模型与 MCP 工具（含 `web_search` / `fetch`）可见范围（§6）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiKeyRecord {
     /// 稳定 id。

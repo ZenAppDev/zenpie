@@ -22,10 +22,7 @@ fn e2e_desktop_001_three_section_navigation() {
         labels(NavSection::Core),
         ["总览", "模型与路由", "Agent 接入"]
     );
-    assert_eq!(
-        labels(NavSection::Capability),
-        ["MCP", "Skills", "WebSearch"]
-    );
+    assert_eq!(labels(NavSection::Capability), ["MCP", "Skills"]);
     assert_eq!(
         labels(NavSection::System),
         ["插件中心", "用量与日志", "设置"]
@@ -45,7 +42,7 @@ fn e2e_desktop_001_three_section_navigation() {
         layout: PageLayout::FormSettings,
     });
     let nav = NavModel::build(&caps);
-    assert_eq!(nav.section(NavSection::Capability).count(), 4);
+    assert_eq!(nav.section(NavSection::Capability).count(), 3);
     assert_eq!(
         template_for(&PageId::Capability("translate-hub".into()), &caps),
         PageLayout::FormSettings
@@ -144,7 +141,6 @@ fn e2e_desktop_001_page_keys_are_stable() {
             "agents",
             "capability:mcp-hub",
             "capability:skills-hub",
-            "capability:websearch-hub",
             "plugins",
             "usage",
             "settings"

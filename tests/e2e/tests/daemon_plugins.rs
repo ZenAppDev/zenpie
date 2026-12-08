@@ -499,39 +499,48 @@ fn tool_names(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// E2E-GATEWAY-004：websearch-hub 多源搜索与 Key 池轮换；未分配搜索的 Agent 完全看不到搜索工具。
+/// E2E-GATEWAY-004 / E2E-WEBSEARCH-001·002·005：联网搜索反射为 `mcp-hub` 的 MCP 工具（07-websearch.md）。
+/// 只装 `mcp-hub`：多源搜索与 Key 池轮换、`fetch` 经 Tavily extract 代抓、按 Agent 可见性过滤、
+/// 私网目标拒绝、非可重试 4xx 不回退、全源失败聚合报错。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn e2e_gateway_004_websearch_with_agent_visibility() {
+async fn e2e_gateway_004_websearch_as_mcp_tools() {
     let up = Upstream::start().await;
     let home = tempfile::tempdir().expect("home");
-    let d = start(home.path(), &["core/websearch-hub", "core/mcp-hub"]);
+    let d = start(home.path(), &["core/mcp-hub"]);
     let admin = d.admin_client();
-    activate(&admin, "websearch-hub").await;
     activate(&admin, "mcp-hub").await;
-    grant_local(&admin, "websearch-hub").await;
+    grant_local(&admin, "mcp-hub").await;
     let base = up.base_url();
     admin
-        .put_settings("websearch-hub", "default", &json!({
-            "sources": [
+        .put_settings("mcp-hub", "default", &json!({
+            "search": {"sources": [
                 {"id": "tavily", "kind": "tavily", "base_url": format!("{base}/tv")},
                 {"id": "searx", "kind": "searxng", "base_url": format!("{base}/sx")}
-            ],
-            "assignments": [{"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}]
+            ]},
+            "assignments": [
+                {"id": "web_search", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
+                {"id": "fetch", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"}
+            ]
         }))
         .await
         .expect("settings");
-    pool_key(&admin, "websearch-hub", "tavily", "tvly-111", 0).await;
-    pool_key(&admin, "websearch-hub", "tavily", "tvly-222", 0).await;
+    pool_key(&admin, "mcp-hub", "tavily", "tvly-111", 0).await;
+    pool_key(&admin, "mcp-hub", "tavily", "tvly-222", 0).await;
     let claude = api_key(&admin, Some("claude")).await;
     let codex = api_key(&admin, Some("codex")).await;
+    let global = api_key(&admin, None).await;
     let inf = d.inference_url();
 
-    // 可见性：claude 有搜索工具，codex 完全看不到，也调不动
+    // 可见性：claude 有搜索工具；codex 与未绑定 Agent 的 Key 完全看不到，也调不动（与不存在的工具同一错误）
+    let listed = rpc(&inf, &claude, "tools/list", json!({})).await;
+    assert_eq!(tool_names(&listed), ["web_search", "fetch"]);
     assert_eq!(
-        tool_names(&rpc(&inf, &claude, "tools/list", json!({})).await),
-        ["web_search", "fetch"]
+        listed["result"]["tools"][0]["inputSchema"]["required"],
+        json!(["query"]),
+        "static 直出完整 Schema"
     );
     assert!(tool_names(&rpc(&inf, &codex, "tools/list", json!({})).await).is_empty());
+    assert!(tool_names(&rpc(&inf, &global, "tools/list", json!({})).await).is_empty());
     let denied = rpc(
         &inf,
         &codex,
@@ -539,10 +548,40 @@ async fn e2e_gateway_004_websearch_with_agent_visibility() {
         json!({"name": "web_search", "arguments": {"query": "x"}}),
     )
     .await;
-    assert!(
-        denied["error"].is_object(),
-        "未分配的 Agent 不能调用：{denied}"
+    let missing = rpc(
+        &inf,
+        &codex,
+        "tools/call",
+        json!({"name": "no_such_tool", "arguments": {}}),
+    )
+    .await;
+    assert_eq!(
+        denied["error"]["code"], missing["error"]["code"],
+        "{denied}"
     );
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("web_search"))
+    );
+
+    let call = |name: &'static str, args: Value| {
+        let (inf, claude) = (inf.clone(), claude.clone());
+        async move {
+            let r = rpc(
+                &inf,
+                &claude,
+                "tools/call",
+                json!({"name": name, "arguments": args}),
+            )
+            .await;
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{r}"))
+                .to_string();
+            (r["result"]["isError"].as_bool().unwrap_or(false), text)
+        }
+    };
 
     // 搜索：Tavily 第一把 Key 429 → 换源到 SearXNG；下一次 Tavily 轮询到第二把 Key
     up.once(
@@ -558,17 +597,8 @@ async fn e2e_gateway_004_websearch_with_agent_visibility() {
             &json!({"results": [{"title": "S", "url": "https://s", "content": "from searx"}]}),
         ),
     );
-    let r = rpc(
-        &inf,
-        &claude,
-        "tools/call",
-        json!({"name": "web_search", "arguments": {"query": "zen pie"}}),
-    )
-    .await;
-    let text = r["result"]["content"][0]["text"]
-        .as_str()
-        .expect("text")
-        .to_string();
+    let (err, text) = call("web_search", json!({"query": "zen pie"})).await;
+    assert!(!err, "{text}");
     let parsed: Value = serde_json::from_str(&text).expect("json");
     assert_eq!(parsed["source"], "searx");
     assert_eq!(parsed["results"][0]["snippet"], "from searx");
@@ -580,16 +610,8 @@ async fn e2e_gateway_004_websearch_with_agent_visibility() {
             &json!({"results": [{"title": "T", "url": "https://t", "content": "tav"}]}),
         ),
     );
-    let r = rpc(
-        &inf,
-        &claude,
-        "tools/call",
-        json!({"name": "web_search", "arguments": {"query": "again"}}),
-    )
-    .await;
-    let parsed: Value =
-        serde_json::from_str(r["result"]["content"][0]["text"].as_str().expect("text"))
-            .expect("json");
+    let (_, text) = call("web_search", json!({"query": "again"})).await;
+    let parsed: Value = serde_json::from_str(&text).expect("json");
     assert_eq!(parsed["source"], "tavily");
     let tv = up.hits("/tv/search");
     assert_eq!(
@@ -602,6 +624,64 @@ async fn e2e_gateway_004_websearch_with_agent_visibility() {
         "冷却后用同源另一把 Key"
     );
     assert!(up.hits("/sx/search")[0].path.contains("q=zen%20pie"));
+
+    // fetch：经 Tavily extract 代抓，插件不直连目标网页
+    up.once(
+        "POST",
+        "/tv/extract",
+        Reply::json(
+            200,
+            &json!({"results": [{"url": "https://example.com/a", "raw_content": "hello page"}]}),
+        ),
+    );
+    let (err, text) = call("fetch", json!({"url": "https://example.com/a"})).await;
+    assert!(!err, "{text}");
+    let page: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        (
+            page["source"].as_str(),
+            page["content"].as_str(),
+            page["truncated"].as_bool()
+        ),
+        (Some("tavily"), Some("hello page"), Some(false))
+    );
+    let ex = up.hits("/tv/extract");
+    assert_eq!(ex.len(), 1);
+    assert_eq!(ex[0].json()["urls"], json!(["https://example.com/a"]));
+    assert!(
+        !ex[0].header("authorization").unwrap_or_default().is_empty(),
+        "extract 请求带上 KeyPool 领取的 Key"
+    );
+
+    // fetch 私网 / 回环目标：直接拒绝，不触达任何搜索源
+    for bad in [
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest",
+        "file:///etc/passwd",
+    ] {
+        let (err, text) = call("fetch", json!({"url": bad})).await;
+        assert!(err, "{bad}: {text}");
+    }
+    assert_eq!(up.hits("/tv/extract").len(), 1, "被拒的目标不得转交服务商");
+
+    // 非可重试 4xx（参数 / 配置错误）不盲目回退到下一个源
+    let sx_before = up.hits("/sx/search").len();
+    up.once(
+        "POST",
+        "/tv/search",
+        Reply::json(400, &json!({"error": "bad"})),
+    );
+    let (err, text) = call("web_search", json!({"query": "bad"})).await;
+    assert!(err && text.contains("400"), "{text}");
+    assert_eq!(up.hits("/sx/search").len(), sx_before, "400 不换源");
+
+    // 全源失败：聚合报错，不返回空成功
+    up.once("POST", "/tv/search", Reply::json(503, &json!({})));
+    up.once("GET", "/sx/search", Reply::json(503, &json!({})));
+    let (err, text) = call("web_search", json!({"query": "down"})).await;
+    assert!(err, "{text}");
+    assert!(text.contains("tavily") && text.contains("searx"), "{text}");
+    assert!(!text.contains("tvly-"), "错误信息不得泄露 Key：{text}");
 }
 
 /// E2E-GATEWAY-005：static 直出完整 Schema；dynamic 只露检索入口、命中后才连接上游并展开；按 Agent 分配。

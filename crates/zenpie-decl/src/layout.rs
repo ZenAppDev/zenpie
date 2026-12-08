@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PageLayout {
-    /// 模板 A：左列表 + 右详情。适用于 MCP / Skills / WebSearch / 供应商管理。
+    /// 模板 A：左列表 + 右详情。适用于 MCP（含 WebSearch 工具）/ Skills / 供应商管理。
     #[default]
     MasterDetail,
     /// 模板 B：响应式卡片网格 + 右侧抽屉。适用于 Agent 接入 / 插件中心。

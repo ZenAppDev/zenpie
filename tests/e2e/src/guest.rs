@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 /// 夹具插件的编译变体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestVariant {
-    /// 网关变体：provider / router / mcp-hub / websearch / observer。
+    /// 网关变体：provider / router / mcp-hub / observer。
     Gateway,
     /// 本地变体：agent（导入 `host-local-probe`）。
     Local,

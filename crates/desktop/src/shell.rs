@@ -57,7 +57,7 @@ impl PageId {
 pub struct CapabilityPlugin {
     /// 插件 id。
     pub plugin_id: String,
-    /// 独占槽位（`mcp` / `skills` / `websearch` / …）。
+    /// 独占槽位（`mcp` / `skills` / …）。
     pub slot: String,
     /// 侧边栏标签（`[ui].label`）。
     pub label: String,

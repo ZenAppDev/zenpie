@@ -9,7 +9,7 @@ use zenpie_host::{
 
 fn manifest(id: &str, slot: &str, kind: &str) -> Manifest {
     let cardinality = match slot {
-        "router" | "mcp" | "websearch" | "skills" => "exclusive",
+        "router" | "mcp" | "skills" => "exclusive",
         _ => "multi",
     };
     Manifest::parse(&format!(
@@ -59,16 +59,16 @@ const HOST: Version = Version::new(0, 1, 0);
 
 #[test]
 fn first_install_waits_for_confirmation_then_becomes_ready() {
-    let c = candidate("websearch-hub", "websearch");
+    let c = candidate("skills-hub", "skills");
     let mut ledger = TrustLedger::new();
     let report = gate(
         std::slice::from_ref(&c),
-        &active(&["websearch-hub"]),
+        &active(&["skills-hub"]),
         &ledger,
         HOST,
     );
     assert_eq!(
-        report.outcome("websearch-hub"),
+        report.outcome("skills-hub"),
         Some(&GateOutcome::PendingConfirmation(vec![
             PendingReason::FirstInstall
         ]))
@@ -77,12 +77,12 @@ fn first_install_waits_for_confirmation_then_becomes_ready() {
     ledger.confirm(&c);
     let report = gate(
         std::slice::from_ref(&c),
-        &active(&["websearch-hub"]),
+        &active(&["skills-hub"]),
         &ledger,
         HOST,
     );
-    assert_eq!(report.outcome("websearch-hub"), Some(&GateOutcome::Ready));
-    assert_eq!(report.ready_ids().collect::<Vec<_>>(), ["websearch-hub"]);
+    assert_eq!(report.outcome("skills-hub"), Some(&GateOutcome::Ready));
+    assert_eq!(report.ready_ids().collect::<Vec<_>>(), ["skills-hub"]);
 }
 
 #[test]
@@ -116,13 +116,13 @@ fn source_change_requires_reconfirmation() {
 fn capability_expansion_lists_only_new_items() {
     let mut c = candidate("mcp-hub", "mcp");
     c.manifest.capabilities.http_allow_hosts = vec!["api.a.com".to_string()];
-    c.manifest.capabilities.use_slots = vec![Slot::Websearch];
+    c.manifest.capabilities.use_slots = vec![Slot::Router];
     let ledger = trusted(&[&c]);
 
     let mut grown = c.clone();
     grown.manifest.capabilities.http_allow_hosts =
         vec!["api.a.com".to_string(), "api.b.com".to_string()];
-    grown.manifest.capabilities.use_slots = vec![Slot::Websearch, Slot::Skills];
+    grown.manifest.capabilities.use_slots = vec![Slot::Router, Slot::Skills];
     grown.manifest.capabilities.storage = true;
 
     assert_eq!(
@@ -171,7 +171,7 @@ fn upgrading_to_rust_dylib_is_flagged_alongside_hash_change() {
 #[test]
 fn ledger_round_trips_through_toml() {
     let mut c = candidate("mcp-hub", "mcp");
-    c.manifest.capabilities.use_slots = vec![Slot::Websearch];
+    c.manifest.capabilities.use_slots = vec![Slot::Router];
     c.manifest.capabilities.http_allow_hosts = vec!["api.a.com".to_string()];
     let ledger = trusted(&[&c, &candidate("provider-std", "provider")]);
     let text = ledger.to_toml().expect("serialize ledger");
@@ -182,12 +182,9 @@ fn ledger_round_trips_through_toml() {
 
 #[test]
 fn installed_but_inactive_plugins_are_not_trust_checked() {
-    let c = candidate("websearch-hub", "websearch");
+    let c = candidate("skills-hub", "skills");
     let report = gate(&[c], &active(&[]), &TrustLedger::new(), HOST);
-    assert_eq!(
-        report.outcome("websearch-hub"),
-        Some(&GateOutcome::Inactive)
-    );
+    assert_eq!(report.outcome("skills-hub"), Some(&GateOutcome::Inactive));
 }
 
 #[test]

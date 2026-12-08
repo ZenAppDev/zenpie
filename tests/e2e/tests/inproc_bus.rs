@@ -19,22 +19,22 @@ use zenpie_host::{Activation, Slot};
 async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     let mut world = E2eWorld::new("E2E-BUS-001");
 
-    // Given：磁盘装入三层独占插件：router 只声明可调 mcp（未声明 websearch），mcp 声明可调 websearch。
+    // Given：磁盘装入三层独占插件：router 只声明可调 mcp（未声明 skills），mcp 声明可调 skills。
     world.given_plugin(PluginSpec::new("router-core", Slot::Router).use_slots(&[Slot::Mcp]));
-    world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp).use_slots(&[Slot::Websearch]));
-    world.given_plugin(PluginSpec::new("websearch-hub", Slot::Websearch));
-    world.given_active(&["router-core", "mcp-hub", "websearch-hub"]);
-    world.given_trusted(&["router-core", "mcp-hub", "websearch-hub"]);
+    world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp).use_slots(&[Slot::Skills]));
+    world.given_plugin(PluginSpec::new("skills-hub", Slot::Skills));
+    world.given_active(&["router-core", "mcp-hub", "skills-hub"]);
+    world.given_trusted(&["router-core", "mcp-hub", "skills-hub"]);
 
     // When：从磁盘跑完 Stage 0–2 并将 Ready 清单授权同步到 SlotBus。
     let boot = world.when_boot_gate();
     assert_eq!(
         boot.ready_ids(),
-        vec!["mcp-hub", "router-core", "websearch-hub"]
+        vec!["mcp-hub", "router-core", "skills-hub"]
     );
     world.when_sync_bus_grants(&boot);
 
-    let ws_calls = Arc::new(AtomicUsize::new(0));
+    let sk_calls = Arc::new(AtomicUsize::new(0));
     let bus = Arc::clone(world.bus());
     bus.activate(
         Slot::Router,
@@ -45,45 +45,45 @@ async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
-        chain_handler(Arc::clone(&bus), Slot::Websearch),
+        chain_handler(Arc::clone(&bus), Slot::Skills),
     )
     .expect("激活 mcp");
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
-        echo_handler("ws", Arc::clone(&ws_calls)),
+        Slot::Skills,
+        "skills-hub",
+        echo_handler("sk", Arc::clone(&sk_calls)),
     )
-    .expect("激活 websearch");
+    .expect("激活 skills");
 
-    // Then 1：沿清单已授权路径 `host -> router -> mcp -> websearch` 调用畅通。
+    // Then 1：沿清单已授权路径 `host -> router -> mcp -> skills` 调用畅通。
     let ok = bus
         .invoke(&CallContext::host(), Slot::Router, "query", b"zenpie")
         .await;
-    assert_eq!(utf8_body(ok), "ws:query:zenpie");
-    assert_eq!(ws_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(utf8_body(ok), "sk:query:zenpie");
+    assert_eq!(sk_calls.load(Ordering::SeqCst), 1);
 
-    // When / Then 2：`router-core` 试图绕过 `mcp` 直调未声明的 `websearch`（以及未激活的 `skills`），
+    // When / Then 2：`router-core` 试图绕过 `mcp` 直调未声明的 `skills`（以及不可路由的多例 `provider`），
     // 必须在触达目标前即被拦截为 `capability-denied`，且不泄露目标槽位是否激活。
     bus.activate(
         Slot::Router,
         "router-core",
-        chain_handler(Arc::clone(&bus), Slot::Websearch),
+        chain_handler(Arc::clone(&bus), Slot::Skills),
     )
-    .expect("重挂 router 尝试越权直调 websearch");
-    let err_ws = bus
+    .expect("重挂 router 尝试越权直调 skills");
+    let err_sk = bus
         .invoke(&CallContext::host(), Slot::Router, "query", b"bypass")
         .await
-        .expect_err("越权直调 websearch 必须被拒");
+        .expect_err("越权直调 skills 必须被拒");
     assert_eq!(
-        err_ws,
+        err_sk,
         BusError::CapabilityDenied {
             caller: "router-core".to_string(),
-            slot: Slot::Websearch,
+            slot: Slot::Skills,
         }
     );
-    assert_eq!(err_ws.code().as_wit(), "capability-denied");
+    assert_eq!(err_sk.code().as_wit(), "capability-denied");
     assert_eq!(
-        ws_calls.load(Ordering::SeqCst),
+        sk_calls.load(Ordering::SeqCst),
         1,
         "被拒调用不得触达目标插件"
     );
@@ -91,13 +91,13 @@ async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     bus.activate(
         Slot::Router,
         "router-core",
-        chain_handler(Arc::clone(&bus), Slot::Skills),
+        chain_handler(Arc::clone(&bus), Slot::Provider),
     )
-    .expect("重挂 router 尝试探测未激活 skills");
+    .expect("重挂 router 尝试探测 provider");
     let err_skills = bus
         .invoke(&CallContext::host(), Slot::Router, "probe", b"")
         .await
-        .expect_err("越权探测未激活槽位同样必须返回 capability-denied");
+        .expect_err("越权探测未声明槽位同样必须返回 capability-denied，不泄露其路由状态");
     assert_eq!(err_skills.code(), ErrorCode::CapabilityDenied);
 
     // When / Then 3：用户在配置中停用 `mcp-hub` 并重新同步 Stage 2 授权，总线立即收回 `mcp-hub` 的调用权。
@@ -108,12 +108,12 @@ async fn e2e_bus_001_manifest_driven_use_slots_grant_denial_and_revocation() {
     let revoked_err = bus
         .invoke(&CallContext::host(), Slot::Mcp, "query", b"after-disable")
         .await
-        .expect_err("mcp-hub 被撤权后不得继续转调 websearch");
+        .expect_err("mcp-hub 被撤权后不得继续转调 skills");
     assert_eq!(
         revoked_err,
         BusError::CapabilityDenied {
             caller: "mcp-hub".to_string(),
-            slot: Slot::Websearch,
+            slot: Slot::Skills,
         }
     );
 }
@@ -124,16 +124,14 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
     let mut world = E2eWorld::new("E2E-BUS-002");
     world.given_bus_max_hops(2);
 
-    // Given：四个独占插件均经磁盘 Stage 0–2 放行并按清单同步授权。
+    // Given：三个独占插件均经磁盘 Stage 0–2 放行并按清单同步授权。
     world.given_plugin(PluginSpec::new("router-core", Slot::Router).use_slots(&[Slot::Mcp]));
     world.given_plugin(
-        PluginSpec::new("mcp-hub", Slot::Mcp).use_slots(&[Slot::Router, Slot::Websearch]),
+        PluginSpec::new("mcp-hub", Slot::Mcp).use_slots(&[Slot::Router, Slot::Skills]),
     );
-    world
-        .given_plugin(PluginSpec::new("websearch-hub", Slot::Websearch).use_slots(&[Slot::Skills]));
     world.given_plugin(PluginSpec::new("skills-hub", Slot::Skills));
-    world.given_active(&["router-core", "mcp-hub", "websearch-hub", "skills-hub"]);
-    world.given_trusted(&["router-core", "mcp-hub", "websearch-hub", "skills-hub"]);
+    world.given_active(&["router-core", "mcp-hub", "skills-hub"]);
+    world.given_trusted(&["router-core", "mcp-hub", "skills-hub"]);
 
     let boot = world.when_boot_gate();
     world.when_sync_bus_grants(&boot);
@@ -169,19 +167,19 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
     );
     assert_eq!(cycle_err.code().as_wit(), "invalid-input");
 
-    // When / Then 2：消除环路改为无环三跳 `host -> router(1) -> mcp(2) -> websearch(3 > max_hops=2)`。
+    // When / Then 2：消除环路改为无环三跳 `host -> router(1) -> mcp(2) -> skills(3 > max_hops=2)`。
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
-        chain_handler(Arc::clone(&bus), Slot::Websearch),
+        chain_handler(Arc::clone(&bus), Slot::Skills),
     )
-    .expect("切换 mcp -> websearch");
+    .expect("切换 mcp -> skills");
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
-        echo_handler("ws", Arc::new(AtomicUsize::new(0))),
+        Slot::Skills,
+        "skills-hub",
+        echo_handler("sk", Arc::new(AtomicUsize::new(0))),
     )
-    .expect("激活 websearch");
+    .expect("激活 skills");
 
     let hops_err = bus
         .invoke(&CallContext::host(), Slot::Router, "deep", b"")
@@ -214,22 +212,22 @@ async fn e2e_bus_002_cycle_detection_max_hops_and_deadline_propagation() {
 async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
     let mut world = E2eWorld::new("E2E-BUS-003");
 
-    // Given：安装两个 `websearch` 独占候选插件并完成信任确认，初始仅启用 `websearch-hub`（第 1 代）。
-    world.given_plugin(PluginSpec::new("websearch-hub", Slot::Websearch));
-    world.given_plugin(PluginSpec::new("websearch-searx", Slot::Websearch));
-    world.given_trusted(&["websearch-hub", "websearch-searx"]);
-    world.given_active(&["websearch-hub"]);
+    // Given：安装两个 `mcp` 独占候选插件并完成信任确认，初始仅启用 `mcp-hub`（第 1 代）。
+    world.given_plugin(PluginSpec::new("mcp-hub", Slot::Mcp));
+    world.given_plugin(PluginSpec::new("mcp-community", Slot::Mcp));
+    world.given_trusted(&["mcp-hub", "mcp-community"]);
+    world.given_active(&["mcp-hub"]);
 
     let initial_boot = world.when_boot_gate();
-    assert_eq!(initial_boot.ready_ids(), vec!["websearch-hub"]);
+    assert_eq!(initial_boot.ready_ids(), vec!["mcp-hub"]);
 
     let latch = Arc::new(GateLatch::new());
     let latch_for_gen1 = Arc::clone(&latch);
     let bus = Arc::clone(world.bus());
     let prev = bus
         .activate(
-            Slot::Websearch,
-            "websearch-hub",
+            Slot::Mcp,
+            "mcp-hub",
             fn_handler(move |_ctx, method, payload| {
                 let latch = Arc::clone(&latch_for_gen1);
                 async move {
@@ -239,47 +237,46 @@ async fn e2e_bus_003_exclusive_slot_atomic_cutover_and_inflight_drain() {
                 }
             }),
         )
-        .expect("首次激活 websearch-hub");
+        .expect("首次激活 mcp-hub");
     assert!(prev.is_none());
 
     // Given：第 1 代上有一个正在处理的在途慢请求。
     let bus_inflight = Arc::clone(&bus);
     let inflight_task = tokio::spawn(async move {
         bus_inflight
-            .invoke(&CallContext::host(), Slot::Websearch, "search", b"inflight")
+            .invoke(&CallContext::host(), Slot::Mcp, "search", b"inflight")
             .await
     });
     latch.wait_entered().await;
 
-    // When：用户切换独占槽位到 `websearch-searx`，通过 Stage 2 核验后在总线上原子换代。
-    world.when_disable("websearch-hub");
-    world.when_enable("websearch-searx");
+    // When：用户切换独占槽位到 `mcp-community`，通过 Stage 2 核验后在总线上原子换代。
+    world.when_disable("mcp-hub");
+    world.when_enable("mcp-community");
     let switch_boot = world.when_boot_gate();
-    assert_eq!(switch_boot.ready_ids(), vec!["websearch-searx"]);
+    assert_eq!(switch_boot.ready_ids(), vec!["mcp-community"]);
 
     let retired = bus
         .activate(
-            Slot::Websearch,
-            "websearch-searx",
-            echo_handler("gen2-searx", Arc::new(AtomicUsize::new(0))),
+            Slot::Mcp,
+            "mcp-community",
+            echo_handler("gen2-community", Arc::new(AtomicUsize::new(0))),
         )
-        .expect("原子切流至 websearch-searx")
+        .expect("原子切流至 mcp-community")
         .expect("切流应交还被换下的第 1 代路由");
 
-    // Then：新请求立刻命中第 2 代 `websearch-searx`，同时旧代保留 `inflight == 1` 等待排空。
-    assert_eq!(retired.slot(), Slot::Websearch);
-    assert_eq!(retired.plugin_id(), "websearch-hub");
+    // Then：新请求立刻命中第 2 代 `mcp-community`，同时旧代保留 `inflight == 1` 等待排空。
+    assert_eq!(retired.slot(), Slot::Mcp);
+    assert_eq!(retired.plugin_id(), "mcp-hub");
     assert_eq!(retired.generation(), 1);
     assert_eq!(retired.inflight(), 1);
 
     let fresh_resp = bus
-        .invoke(&CallContext::host(), Slot::Websearch, "search", b"fresh")
+        .invoke(&CallContext::host(), Slot::Mcp, "search", b"fresh")
         .await;
-    assert_eq!(utf8_body(fresh_resp), "gen2-searx:search:fresh");
+    assert_eq!(utf8_body(fresh_resp), "gen2-community:search:fresh");
     assert_eq!(
-        bus.active(Slot::Websearch)
-            .map(|r| (r.plugin_id, r.generation)),
-        Some(("websearch-searx".to_string(), 2))
+        bus.active(Slot::Mcp).map(|r| (r.plugin_id, r.generation)),
+        Some(("mcp-community".to_string(), 2))
     );
 
     // When / Then：放行旧代在途请求，请求零丢包正常返回，且 `retired.drain` 立即排空归零。

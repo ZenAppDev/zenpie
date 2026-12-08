@@ -71,11 +71,11 @@ impl Targets {
 
 /// 能力中心里的一个条目：加载什么（`enabled`）× 给谁（`targets`）× 静态还是动态（`load_mode`）。
 ///
-/// 约定：独占总控插件（`mcp` / `skills` / `websearch`）把条目列表存在模块设置的 `assignments` 字段里，
+/// 约定：独占总控插件（`mcp` / `skills`）把条目列表存在模块设置的 `assignments` 字段里，
 /// 宿主与桌面端按这个形态渲染 `AgentTargets` / `LoadMode` 控件并据此过滤可见范围。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
-    /// 条目 id（MCP Server / Skill / 搜索源）。
+    /// 条目 id（MCP Server / MCP 工具 / Skill）。
     pub id: String,
     /// 展示名。
     #[serde(default)]

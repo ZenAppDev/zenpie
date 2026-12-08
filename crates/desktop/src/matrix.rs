@@ -3,7 +3,8 @@
 //! 每个条目三个维度：加载什么（`enabled`）× 给谁（`targets`）× 静态还是动态（`load_mode`），
 //! 统一存成独占总控插件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
 //!
-//! - MCP / WebSearch 在网关跑：经管理 API 写 `zenpied` 的插件设置，网关随即广播 `plugin.settings_changed`；
+//! - MCP（含反射为 MCP 工具的 `web_search` / `fetch`，07-websearch.md）在网关跑：经管理 API 写 `zenpied` 的插件设置，
+//!   网关随即广播 `plugin.settings_changed`；
 //! - Skills 在本机跑：写内嵌 `zenpie-agent` 的插件设置（落盘持久化），下次 `list-index` 即生效。
 
 use std::sync::Arc;
@@ -20,10 +21,8 @@ pub const MODULE: &str = "default";
 /// 矩阵的一类能力。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Capability {
-    /// MCP 服务（网关 `mcp` 槽位）。
+    /// MCP 服务与内置搜索工具（网关 `mcp` 槽位）。
     Mcp,
-    /// 联网搜索（网关 `websearch` 槽位）。
-    WebSearch,
     /// Skills（本机 `skills` 槽位）。
     Skills,
 }
@@ -33,7 +32,6 @@ impl Capability {
     pub fn slot(self) -> &'static str {
         match self {
             Capability::Mcp => "mcp",
-            Capability::WebSearch => "websearch",
             Capability::Skills => "skills",
         }
     }
@@ -68,6 +66,9 @@ pub enum MatrixError {
     Local(String),
 }
 
+/// `mcp-hub` 内置的联网搜索 MCP 工具（07-websearch.md §2.1）：`(工具 id, 展示名)`。
+pub const SEARCH_TOOLS: [(&str, &str); 2] = [("web_search", "Web Search"), ("fetch", "Fetch")];
+
 fn default_assignment(id: &str, label: &str) -> Assignment {
     Assignment {
         id: id.to_string(),
@@ -78,33 +79,47 @@ fn default_assignment(id: &str, label: &str) -> Assignment {
     }
 }
 
-/// 从插件设置里列出条目（纯函数）：MCP 取 `servers`，Skills 取 `skills`，WebSearch 固定一条 `web_search`。
-pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
-    let entries: Vec<(String, String)> = match capability {
-        Capability::WebSearch => vec![("web_search".into(), "Web Search".into())],
-        Capability::Mcp | Capability::Skills => {
-            let (list, label_key) = if capability == Capability::Mcp {
-                ("servers", "label")
-            } else {
-                ("skills", "name")
-            };
-            settings
-                .get(list)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|e| {
-                    let id = e.get("id")?.as_str()?.to_string();
-                    let label = e
-                        .get(label_key)
-                        .and_then(Value::as_str)
-                        .unwrap_or(&id)
-                        .to_string();
-                    Some((id, label))
-                })
-                .collect()
+/// 未分配时的默认值：上游 MCP Server 与 Skills 为「全局默认、静态常驻」；
+/// 搜索工具默认不可见（07-websearch.md §5），需要在矩阵里显式开启并勾选 Agent。
+fn unassigned(id: &str, label: &str) -> Assignment {
+    if SEARCH_TOOLS.iter().any(|(t, _)| *t == id) {
+        Assignment {
+            enabled: false,
+            ..default_assignment(id, label)
         }
+    } else {
+        default_assignment(id, label)
+    }
+}
+
+/// 从插件设置里列出条目（纯函数）：MCP 取 `servers` 并附加内置搜索工具 `web_search` / `fetch`，Skills 取 `skills`。
+pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
+    let (list, label_key) = match capability {
+        Capability::Mcp => ("servers", "label"),
+        Capability::Skills => ("skills", "name"),
     };
+    let mut entries: Vec<(String, String)> = settings
+        .get(list)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let id = e.get("id")?.as_str()?.to_string();
+            let label = e
+                .get(label_key)
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_string();
+            Some((id, label))
+        })
+        .collect();
+    if capability == Capability::Mcp {
+        entries.extend(
+            SEARCH_TOOLS
+                .iter()
+                .map(|(id, label)| (id.to_string(), label.to_string())),
+        );
+    }
     let assigned = assignments_of(settings);
     entries
         .into_iter()
@@ -118,7 +133,7 @@ pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec
                     ..a.clone()
                 },
                 Some(a) => a.clone(),
-                None => default_assignment(&id, &label),
+                None => unassigned(&id, &label),
             },
         })
         .collect()
@@ -191,7 +206,7 @@ impl Matrix {
     /// 全部能力的当前矩阵（没有总控插件的能力跳过）。
     pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
         let mut out = Vec::new();
-        for c in [Capability::Mcp, Capability::WebSearch, Capability::Skills] {
+        for c in [Capability::Mcp, Capability::Skills] {
             if let Some(plugin) = self.hub(c).await? {
                 let settings = self.settings(c, &plugin).await?;
                 out.extend(rows_of(c, &plugin, &settings));
@@ -237,7 +252,7 @@ mod tests {
             "assignments": [{"id": "lab", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}]
         });
         let rows = rows_of(Capability::Mcp, "mcp-hub", &s);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 4, "2 个上游服务 + 内置 web_search / fetch");
         assert_eq!(rows[0].assignment, default_assignment("docs", "docs"));
         assert_eq!(rows[1].assignment.load_mode, LoadMode::Dynamic);
         assert_eq!(
@@ -252,7 +267,18 @@ mod tests {
         let after = rows_of(Capability::Mcp, "mcp-hub", &next);
         assert!(!after[0].assignment.enabled);
         assert_eq!(after[1].assignment.load_mode, LoadMode::Dynamic);
-        assert_eq!(rows_of(Capability::WebSearch, "w", &json!({})).len(), 1);
+        let search: Vec<Assignment> = rows_of(Capability::Mcp, "m", &json!({}))
+            .into_iter()
+            .map(|r| r.assignment)
+            .collect();
+        assert_eq!(
+            search.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["web_search", "fetch"]
+        );
+        assert!(
+            search.iter().all(|a| !a.enabled),
+            "搜索工具未分配时默认不可见（07-websearch.md §5）"
+        );
         let skills = rows_of(
             Capability::Skills,
             "s",

@@ -74,7 +74,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-LOADER-003` | Stage 2 宿主版本兼容与无头 `rust-dylib` 策略守门 | Layer A (`inproc`) | 无头策略 `HostPolicy::headless()` 在 Stage 0 拒绝 `rust-dylib`；宿主版本过旧返回 `HostTooOld`，非法版本串返回 `InvalidMinHostVersion`，宿主升级后转为 `Ready` | 无 | `runnable` |
 | `E2E-LOADER-004` | Stage 2 独占槽位互斥守门与冲突消解 | Layer A (`inproc`) | 同一独占槽位同时启用多个候选包时全部返回 `ExclusiveSlotConflict`（`"exclusive_slot_conflict"`）并检出 `missing_active`；停用其一后唯一保留项进入 `Ready` | 无 | `runnable` |
 | `E2E-LOADER-005` | Stage 2 信任账本持久化与全维度变更重确认 | Layer A (`inproc`) | 首次启用停在 `FirstInstall` → 确认后持久化至 `trust-ledger.toml` 并进入 `Ready` → 权限纯收窄不报扩张 → 文件篡改、跨源变更、权限扩张与升格 `rust-dylib` 一次性完整列出全部 `PendingReason` | 无 | `runnable` |
-| `E2E-BUS-001` | 总线清单驱动 `use_slots` 授权、越权零泄露与停用撤权 | Layer A (`inproc`) | 按 Stage 2 `Ready` 清单自动授予 `use_slots`：`router -> mcp -> websearch` 链式放行；未授权直调在触达目标前返回 `CapabilityDenied` 且不泄露目标激活态；停用插件后即时撤权 | 无 | `runnable` |
+| `E2E-BUS-001` | 总线清单驱动 `use_slots` 授权、越权零泄露与停用撤权 | Layer A (`inproc`) | 按 Stage 2 `Ready` 清单自动授予 `use_slots`：`router -> mcp -> skills` 链式放行；未授权直调在触达目标前返回 `CapabilityDenied` 且不泄露目标激活态；停用插件后即时撤权 | 无 | `runnable` |
 | `E2E-BUS-002` | 总线调用链防环、最大跳数上限与超时预算透传 | Layer A (`inproc`) | `A -> B -> A` 环路立即返回 `CycleDetected`；超出 `max_hops` 返回 `MaxHopsExceeded`；暂停时钟下预算耗尽精确返回 `BusError::Timeout` | 无 | `runnable` |
 | `E2E-BUS-003` | 独占槽位 `ArcSwap` 无停机原子切换与旧代排空 | Layer A (`inproc`) | 旧代存在在途请求时原子切流至新独占插件：新请求即刻落入新代，旧代在途请求零丢包跑完后 `Retired::drain` 归零退役 | 无 | `runnable` |
 | `E2E-BUS-004` | `lazy` 插件 `Dormant` 待命、Single-Flight 懒加载与失败重试 | Layer A (`inproc`) | `activate_lazy` 初始 `instantiated == false`；首次实例化失败不缓存错误；恢复后多并发同时命中严格只实例化 1 次（`init_count == 1`） | 无 | `runnable` |
