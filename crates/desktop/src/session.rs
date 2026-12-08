@@ -6,7 +6,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
     AddPoolKeyRequest, LogEntry, PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus,
-    Status as GatewayStatus, StorageStats,
+    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
@@ -135,6 +135,16 @@ pub(crate) enum Command {
     OtaCheck,
     OtaDownload(ReleaseOffer),
     OtaRestartAndApply,
+    SyncFetch,
+    SyncPull {
+        apply: bool,
+    },
+    SyncPush,
+    SyncResolve {
+        path: String,
+        choice: SyncResolutionChoice,
+    },
+    SyncUpdateConfig(SyncConfigDto),
 }
 
 #[derive(Debug)]
@@ -154,6 +164,8 @@ pub(crate) enum Update {
     RemoteCatalog(RemoteCatalogSnapshot),
     CatalogSyncing(bool),
     Storage(StorageStats),
+    Sync(SyncStatus),
+    GeneratedSyncKey(String),
     DesktopPrefs(DesktopPrefs),
     Approval(ApprovalDialogModel),
     Agents(Vec<LiveAgentRow>),
@@ -344,6 +356,9 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     }
     if let Ok(stats) = admin.storage_stats().await {
         let _ = tx.send(Update::Storage(stats));
+    }
+    if let Ok(sync) = admin.sync_status().await {
+        let _ = tx.send(Update::Sync(sync));
     }
 }
 
@@ -772,6 +787,84 @@ async fn run(
                             }
                         }
                     }
+                    Command::SyncFetch => match admin.sync_fetch().await {
+                        Ok(st) => {
+                            let msg = format!(
+                                "远端检查完成：待拉取 {} 项，待推送 {} 项，冲突 {} 项",
+                                st.remote_ahead.len(),
+                                st.local_ahead.len(),
+                                st.conflicts.len()
+                            );
+                            let _ = tx.send(Update::Sync(st));
+                            let _ = tx.send(Update::Notice(msg));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
+                    },
+                    Command::SyncPull { apply } => match admin.sync_pull(apply).await {
+                        Ok(res) => {
+                            let msg = if !res.conflicts.is_empty() {
+                                format!(
+                                    "拉取已暂停：发现 {} 项并发冲突，请逐项裁决",
+                                    res.conflicts.len()
+                                )
+                            } else if res.applied {
+                                format!("已应用 {} 项远端配置变更", res.applied_files.len())
+                            } else {
+                                format!("预览：远端有 {} 项待拉取变更", res.remote_ahead.len())
+                            };
+                            let _ = tx.send(Update::Notice(msg));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
+                    },
+                    Command::SyncPush => match admin.sync_push(None).await {
+                        Ok(res) => {
+                            let msg = if !res.conflicts.is_empty() {
+                                format!(
+                                    "推送已暂停：发现 {} 项并发冲突，请逐项裁决",
+                                    res.conflicts.len()
+                                )
+                            } else if res.pushed {
+                                format!("已推送 {} 项本地配置变更", res.pushed_files.len())
+                            } else {
+                                "本地与远端已同步，无需推送".into()
+                            };
+                            let _ = tx.send(Update::Notice(msg));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
+                    },
+                    Command::SyncResolve { path, choice } => {
+                        match admin.sync_resolve(&path, choice).await {
+                            Ok(st) => {
+                                let _ = tx.send(Update::Sync(st));
+                                let _ = tx.send(Update::Notice(format!("已裁决冲突：{path}")));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e.to_string()));
+                            }
+                        }
+                    }
+                    Command::SyncUpdateConfig(cfg) => match admin.put_sync_config(&cfg).await {
+                        Ok(resp) => {
+                            if let Some(phrase) = resp.generated_sync_key {
+                                let _ = tx.send(Update::GeneratedSyncKey(phrase));
+                            }
+                            let _ = tx.send(Update::Notice("跨设备同步配置已保存".into()));
+                            if let Ok(st) = admin.sync_status().await {
+                                let _ = tx.send(Update::Sync(st));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
+                    },
                 }
             }
             ev = sse.next() => match ev {
@@ -791,6 +884,7 @@ async fn run(
                         | "plugin.removed"
                         | "pipeline.updated"
                         | "observer.health_changed"
+                        | "sync.status_changed"
                 ) => {
                     // SSE 回调严禁发起外网索引拉取，彻底根除回流请求风暴（11 规范 §4.3 第 3 条）
                     let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);

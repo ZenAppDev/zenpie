@@ -4,7 +4,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     LogEntry, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
     ObserverCircuitState, PeerHealth, PeerInfo, PipelineConfig, PipelineStatus, PipelineSurface,
-    PluginUpdateStatus, PoolStatus, StorageStats,
+    PluginUpdateStatus, PoolStatus, StorageStats, SyncResolutionChoice, SyncStatus,
 };
 use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
@@ -213,6 +213,10 @@ pub(super) struct LiveMatrix {
     pub(super) catalog_syncing: bool,
     /// `~/.zenpie/` 存储与缓存空间占用统计。
     pub(super) storage: Option<StorageStats>,
+    /// 跨设备同步状态（13 规范 §8.3）。
+    pub(super) sync: Option<SyncStatus>,
+    /// 刚生成的一次性 `SyncKey` 恢复口令（仅本地展示，点击隐藏即清除）。
+    pub(super) generated_sync_key: Option<String>,
     /// 桌面端 UI 持久化偏好（`config/desktop.json`）。
     pub(super) prefs: DesktopPrefs,
     pub(super) plugin_tab: usize,
@@ -298,6 +302,8 @@ impl ShellView {
             remote_catalog: None,
             catalog_syncing: false,
             storage: None,
+            sync: None,
+            generated_sync_key: None,
             prefs: DesktopPrefs::default(),
             plugin_tab: 1,
             approval: None,
@@ -374,6 +380,12 @@ impl ShellView {
                             }
                             Update::Storage(stats) => {
                                 live.storage = Some(stats);
+                            }
+                            Update::Sync(sync) => {
+                                live.sync = Some(sync);
+                            }
+                            Update::GeneratedSyncKey(phrase) => {
+                                live.generated_sync_key = Some(phrase);
                             }
                             Update::DesktopPrefs(prefs) => {
                                 live.plugin_tab = prefs.plugin_center_tab.min(2);
@@ -2955,6 +2967,8 @@ impl ShellView {
                 )
         };
 
+        let sync_card = self.settings_sync_card(live, cx);
+
         self.padded()
             .id("live-settings-scroll")
             .overflow_y_scroll()
@@ -2962,9 +2976,364 @@ impl ShellView {
             .child(self.page_header("通用设置"))
             .child(general)
             .child(storage_card)
+            .child(sync_card)
             .child(federation_card)
             .child(ota_card)
             .into_any_element()
+    }
+
+    /// 「设置 → 跨设备同步（私有 Git 仓库）」卡片（13-cross-device-sync.md §8.3，零侧边栏膨胀）。
+    fn settings_sync_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let sync = live.sync.clone().unwrap_or_default();
+        let git_desc = if sync.git_available {
+            sync.git_version
+                .clone()
+                .unwrap_or_else(|| "已检测到系统 git".into())
+        } else {
+            "未检测到 `git` 命令，请安装后使用跨设备同步".into()
+        };
+        let remote_desc = if sync.config.remote_url.is_empty() {
+            "尚未绑定私有仓库（可通过 `zenpied sync init <url>` 绑定）".into()
+        } else {
+            format!("{} ({})", sync.config.remote_url, sync.config.branch)
+        };
+        let fp_desc = if sync.config.sync_secrets {
+            match &sync.config.sync_key_fingerprint {
+                Some(fp) => format!("已开启 E2EE（指纹 {fp}）"),
+                None => "已开启 E2EE，但缺少 SyncKey（需生成或录入）".into(),
+            }
+        } else {
+            "已关闭（默认零密文上传）".into()
+        };
+        let cfg_for_toggle = sync.config.clone();
+        let cfg_for_secrets = sync.config.clone();
+        let cfg_for_gen_key = sync.config.clone();
+
+        let mut card = div()
+            .p(px(16.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::GROUP,
+                        p.text_primary,
+                        "跨设备同步（私有 Git 仓库）",
+                    ))
+                    .child(text(
+                        type_scale::SUB,
+                        if sync.git_available {
+                            p.text_secondary
+                        } else {
+                            p.warn
+                        },
+                        git_desc,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(type_scale::SUB, p.text_secondary, "私有仓库与分支"))
+                    .child(mono(p.text_primary, remote_desc)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(type_scale::SUB, p.text_secondary, "同步状态"))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!(
+                            "{} · 待拉取 {} · 待推送 {} · 冲突 {}",
+                            format_synced_ago(sync.last_synced_at),
+                            sync.remote_ahead.len(),
+                            sync.local_ahead.len(),
+                            sync.conflicts.len()
+                        ),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::BODY,
+                        p.text_primary,
+                        "启用跨设备同步（默认关闭，手动优先）",
+                    ))
+                    .child(
+                        Switch::new("settings-sync-enabled")
+                            .checked(sync.enabled)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let mut next = cfg_for_toggle.clone();
+                                    next.enabled = *checked;
+                                    let _ = live.tx.send(Command::SyncUpdateConfig(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                "端到端加密同步凭据（enc:sync:v1:）",
+                            ))
+                            .child(text(type_scale::SUB, p.text_secondary, fp_desc)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("sync-gen-key")
+                                    .label("生成 SyncKey")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let mut next = cfg_for_gen_key.clone();
+                                            next.sync_secrets = true;
+                                            next.generate_sync_key = true;
+                                            let _ = live.tx.send(Command::SyncUpdateConfig(next));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Switch::new("settings-sync-secrets")
+                                    .checked(sync.config.sync_secrets)
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let mut next = cfg_for_secrets.clone();
+                                            next.sync_secrets = *checked;
+                                            let _ = live.tx.send(Command::SyncUpdateConfig(next));
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+
+        if let Some(phrase) = &live.generated_sync_key {
+            card = card.child(
+                div()
+                    .p(px(10.))
+                    .rounded(px(6.))
+                    .bg(c(p.canvas))
+                    .border_1()
+                    .border_color(c(p.warn))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(text(
+                                type_scale::SUB,
+                                p.warn,
+                                "一次性 SyncKey 恢复口令（请妥善抄存，其他设备录入后方可解密凭据）：",
+                            ))
+                            .child(mono(p.text_primary, phrase.clone())),
+                    )
+                    .child(
+                        Button::new("sync-hide-key")
+                            .label("我已保存")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    live.generated_sync_key = None;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        if !sync.pending_install_plugins.is_empty() {
+            card = card.child(text(
+                type_scale::SUB,
+                p.warn,
+                format!(
+                    "同步发现 {} 个待确认插件（{}），请在「插件中心」审阅权限与 SHA-256 后安装启用。",
+                    sync.pending_install_plugins.len(),
+                    sync.pending_install_plugins.join("、")
+                ),
+            ));
+        }
+        if !sync.pending_sync_agents.is_empty() {
+            card = card.child(text(
+                type_scale::SUB,
+                p.warn,
+                format!(
+                    "Profile 已更新，受影响 Agent（{}）已标为 PendingSync，请在「Agent 接入」确认 SyncPlan Diff 后落盘。",
+                    sync.pending_sync_agents.join("、")
+                ),
+            ));
+        }
+
+        // 三方并发冲突逐项裁决面板（绝不提供一键盲目全覆盖）
+        if !sync.conflicts.is_empty() {
+            let mut conflicts_box = div()
+                .p(px(10.))
+                .rounded(px(6.))
+                .bg(c(p.canvas))
+                .border_1()
+                .border_color(c(p.error))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(text(
+                    type_scale::BODY,
+                    p.error,
+                    format!(
+                        "发现 {} 项并发冲突（已暂停写入，请逐文件裁决）：",
+                        sync.conflicts.len()
+                    ),
+                ));
+            for citem in &sync.conflicts {
+                let p_keep = citem.path.clone();
+                let p_accept = citem.path.clone();
+                conflicts_box = conflicts_box.child(
+                    div()
+                        .pt(px(6.))
+                        .border_t_1()
+                        .border_color(c(p.hairline))
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(mono(p.text_primary, citem.path.clone()))
+                                .child(text(
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!(
+                                        "Local: {} | Remote: {}",
+                                        citem.local_hash.as_deref().map_or("—", |h| &h[..h.len().min(8)]),
+                                        citem.remote_hash.as_deref().map_or("—", |h| &h[..h.len().min(8)]),
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "sync-keep-{}",
+                                        citem.path
+                                    )))
+                                    .label("保留本地")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::SyncResolve {
+                                                path: p_keep.clone(),
+                                                choice: SyncResolutionChoice::KeepLocal,
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "sync-accept-{}",
+                                        citem.path
+                                    )))
+                                    .label("采纳远端")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::SyncResolve {
+                                                path: p_accept.clone(),
+                                                choice: SyncResolutionChoice::AcceptRemote,
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                                ),
+                        ),
+                );
+            }
+            card = card.child(conflicts_box);
+        }
+
+        card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    Button::new("sync-fetch")
+                        .label("检查远端更新")
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::SyncFetch);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("sync-pull-apply")
+                        .label("拉取并应用")
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::SyncPull { apply: true });
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("sync-push")
+                        .label("推送本地变更")
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::SyncPush);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     /// 构造命令面板（⌘K / Ctrl+K）全部候选项。
