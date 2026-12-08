@@ -1,7 +1,7 @@
 # zenpie Skills Hub 架构规范：开放技能标准、`skills.sh` 一键发现与渐进加载
 
 > 状态：草案 v1（2026-12-08）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：将官方独占 `skills` 总控插件（`skills-hub`）的技能标准模型、四种来源接入（含 `skills.sh` 一键发现、GitHub 导入、本地纳管与 GUI 手动新建）、安全审查门禁、三层渐进加载（L1/L2/L3）与安全落盘规范从总览文档中独立成篇。
 
 ---
@@ -243,7 +243,7 @@ zenpie skills rollback <skill-id> | remove <skill-id>
 - **归档安全解压**：纯 Rust `tar` + `flate2` 解压，严格拦截 `..` 路径穿越、绝对路径、盘符前缀、越界软链及超大归档（文件数 `<= 256`、实际写入字节 `<= 16 MiB`）。
 - **绝不静默执行与零特权**：ZenPie 自身不执行技能 `scripts/`；纯声明式技能或社区 `skills` 替代插件无法绕过宿主 `Plan-Only` 路径白名单直接写盘。
 - **三平台映射降级确定性**：Windows 优先免提权 NTFS Junction，跨卷或权限受限时自动降级为带 SHA-256 记录的受管副本并在界面清晰标注；macOS/Linux 同卷使用 `symlink`，跨卷或需转换时走受管副本。
-- **离线可用性**：无外网时，本地已装技能管理、手动新建、本机目录纳管、Agent 分配同步与快照回滚 100% 离线可用，索引搜索优雅回退到本地缓存并注明上次同步时间。
+- **离线可用性与缓存优先**：遵循 [11-persistence-and-caching.md §4–§5](11-persistence-and-caching.md) 的本地优先 + SWR 策略，打开 `Skills` 页第一时间渲染本地已装技能与缓存目录；无外网时，本地已装技能管理、手动新建、本机目录纳管、Agent 分配同步与快照回滚 100% 离线可用，索引搜索优雅回退到本地缓存并注明上次同步时间。
 
 ---
 

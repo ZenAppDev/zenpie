@@ -1,6 +1,6 @@
 # zenpie 端到端测试框架与可扩展验收规范
 
-> 状态：草案 v2（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
+> 状态：草案 v2（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的端到端（E2E）测试五层模型、M0–M4 里程碑验收场景目录（Scenario Catalog）、无外网确定性（Hermetic）工程约定、BDD 选型立场与零 C 依赖实测结论、新场景/夹具/Fake/新层扩展步骤清单、CI 集成排期及 PR 真实验证证据规范。
 
 ---
@@ -107,7 +107,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-DESKTOP-002` | 三维分配矩阵界面勾选与双宿主即时同步（含 MCP 内 WebSearch 工具，见 [07-websearch.md §8](07-websearch.md)） | Layer C (`desktop`) | 在桌面端勾选 MCP（含 WebSearch 工具）与 Skills 条目、目标 Agent 绑定与 `static`/`dynamic` 模式，`daemonctl` 托管的本机 `zenpied` 与内嵌 `zenpie-agent` 同步反映最新可见集 | `desktop` 能力中心交互、`daemonctl` 与管理 API SSE | `runnable`（`tests/e2e/tests/desktop_matrix.rs`） |
 | `E2E-AGENT-001` | 首批 6 家 Agent `Plan-Only` Diff 预览落盘与一键回滚 | Layer C (`desktop` / `inproc`) | `skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}` 在虚拟 `$HOME` 只读探测输出 `SyncPlan`；经宿主白名单复核、备份快照、`zenpie-edit`（保注释/缩进/CRLF）、受管 Markdown 区块（防漂移）与跨平台目录映射原子落盘，一键回滚后字节级还原 | `zenpie-agent`、`zenpie-edit` 完整引擎及 6 家 `agent.*` / `skills-hub` 插件 | `runnable`（`tests/e2e/tests/inproc_agent.rs`、`crates/zenpie-agent/tests/sync_executor.rs`） |
 | `E2E-OTA-002` | 三平台双进程纯 Rust OTA 原子替换与崩溃熔断对账 | Layer E (`ota-release`) | 本地 Fake Releases 驱动 `v0.1.x -> v0.1.y`：拦截非法 URL/路径穿越/压缩炸弹；通过四重 SHA-256 暂存、排空本地 `zenpied`、Unix 新 inode `mv` / Windows 自拷贝脱离 helper + 持久化排他锁双二进制替换；验证 `MAX_PENDING_ATTEMPTS = 3` 熔断及本地 Agent 配置零触碰 | 无 | `runnable`（`tests/e2e/tests/ota_updater.rs`） |
-| `E2E-DISCOVERY-002` | 桌面端插件中心索引更新弹窗与双宿主热更新 | Layer C (`desktop`) | 插件中心素净展示 `新上架` 与更新计数；原生模态框展示双 SHA-256 与逐项权限 Diff（权限扩张/`rust-dylib` 升格琥珀色独立弹窗）；确认后 `zenpied` 与 `zenpie-agent` 不断流热更新并支持一键回退 | 无 | `runnable`（`tests/e2e/tests/desktop_discovery.rs`） |
+| `E2E-DISCOVERY-002` | 桌面端插件中心索引更新弹窗与双宿主热更新（本地优先与 SWR 缓存细化锚点 `E2E-PERSIST-001`–`006` 见 [11-persistence-and-caching.md §8](11-persistence-and-caching.md)） | Layer C (`desktop`) | 插件中心首帧直显本地已装插件与缓存目录、素净展示 `新上架` 与更新计数；原生模态框展示双 SHA-256 与逐项权限 Diff（权限扩张/`rust-dylib` 升格琥珀色独立弹窗）；确认后 `zenpied` 与 `zenpie-agent` 不断流热更新并支持一键回退 | 无 | `runnable`（`tests/e2e/tests/desktop_discovery.rs`） |
 
 ### 2.5 M3 多实例与社区生态
 

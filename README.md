@@ -21,6 +21,7 @@
 - **纯加载器微内核与插槽基数约束**：独占槽位（`router`、`mcp`、`skills`）全局严格互斥并支持原子切换；WebSearch 反射为标准 MCP 工具由 `mcp` 统一承载（[07-websearch.md](docs/architecture/07-websearch.md)）；多例槽位（`provider`、`agent`、`middleware`、`observer`）可自由并存；三平台配置与数据默认统一收拢在用户主目录 `~/.zenpie/`。
 - **全 GUI 原生掌控与黄页一键发现**：装完插件后全部日常配置在桌面端 GUI 原生闭环（无需手调管理 API）；`mcp-hub` 支持手动表单、粘贴 `mcpServers` JSON 及 **Official MCP Registry（`registry.modelcontextprotocol.io`）** 等社区黄页搜索一键添加（[09-mcp-hub.md](docs/architecture/09-mcp-hub.md)）；`skills-hub` 支持纯 Rust 对接 **`skills.sh`**、任意 GitHub 仓库、本地目录或手动新建，静态安全审计后入库（[10-skills-hub.md](docs/architecture/10-skills-hub.md)）。
 - **单入口渐进式披露与精细三维分配**：支持类似 Magpie 的**统一 `zenpie` 单入口渐进披露**——Agent 仅需可见 1 个入口，入口摘要列出本机已装且授权的 MCP（含 `web_search` / `fetch`）与 Skills，命中再展开 Schema / `SKILL.md` 并按需执行；同时支持 `static` 直出，以及 Skills 在全局 `~/.agents/skills/` 或各自 Agent 独立目录（按 Agent 精准可见/隐藏）间的软链 / 副本拷贝落盘。
+- **本地优先持久化与多层 SWR 缓存**：三平台配置、数据、运行态与缓存默认统一收拢在用户主目录 `~/.zenpie/`，单写者原子落盘；打开桌面端或「插件中心」**第一帧即呈现本机已装插件与本地缓存目录**，外网索引、黄页与 OTA 统一走 Fresh TTL + Single-Flight + `ETag` 后台静默同步，绝不阻塞本地操作（[11-persistence-and-caching.md](docs/architecture/11-persistence-and-caching.md)）。
 - **纯 Rust `wasmi` + 稳定 ABI 动态库双运行时（无 C ABI）**：默认主力为跨平台 Core WebAssembly 模块（`wasm32-unknown-unknown` + 纯 Rust `wasmi` 解释器，零 C 编译与无 JIT），同时支持纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`）；插件作者通过 `zenpie-plugin` 一套源码双端编译。
 - **宿主通用 `KeyPool` 调度**：模型供应商与 MCP 联网搜索工具共用跨源回退 + 单源多 Key 池（支持 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却）。
 - **首批 6 家独立 Agent 插件 + `Plan-Only` 安全落盘**：首批覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件），插件仅具白名单只读探测权，所有配置文件改写均经 Diff 预览、自动备份与保格式编辑器（`zenpie-edit`）安全落盘并支持一键回滚。
@@ -41,6 +42,7 @@
 | [docs/architecture/08-multi-instance-federation.md](docs/architecture/08-multi-instance-federation.md) | 多实例对等联邦与集成管理规范（多机对等无序互联、默认单跳非传递汇聚、桌面端零黑盒直管与安全域防外泄） |
 | [docs/architecture/09-mcp-hub.md](docs/architecture/09-mcp-hub.md) | MCP Hub 规范（HTTP/stdio 自由接入、Official MCP Registry 与社区黄页搜索一键添加、单入口渐进披露与全 GUI 掌控） |
 | [docs/architecture/10-skills-hub.md](docs/architecture/10-skills-hub.md) | Skills Hub 规范（开放 `SKILL.md`、纯 Rust 对接 `skills.sh`/GitHub/本地目录、全局 `.agents` 与分 Agent 软链/副本同步、渐进披露与安全审计） |
+| [docs/architecture/11-persistence-and-caching.md](docs/architecture/11-persistence-and-caching.md) | 本地优先持久化与多层缓存规范（`~/.zenpie/` 统一布局、单写者边界、UI/运行态/日志持久化、SWR 缓存与插件中心零阻塞首帧） |
 | [docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md) | Core Wasm ABI（字段命名 JSON 载荷、`BodyHandle` 零拷贝直通与 `wasmi` 宿主桥接协议） |
 | [docs/guides/dev-environment.md](docs/guides/dev-environment.md) | macOS / Windows / Linux 本地开发环境搭建与常用验证命令 |
 | [docs/INDEX.md](docs/INDEX.md) | 全仓文档、知识归档与架构决策记录（ADR）总索引 |

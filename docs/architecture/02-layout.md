@@ -1,6 +1,6 @@
 # zenpie 桌面端界面与布局设计
 
-> 状态：草案 v4（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，插件 ABI 见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
+> 状态：草案 v5（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，插件 ABI 见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 实现载体：`gpui` + `gpui-component`（经 `desktop::ui` 统一封装），跨 macOS（Metal）、Windows（DirectX）、Linux（Vulkan）三平台原生渲染。
 
 ## 1. 视觉方向与设计纪律
@@ -224,7 +224,8 @@ zenpie 是开发者每天高频使用的本地插件加载器与 Agent 配置工
 ### 4.3 插件中心（Plugins）：独占槽位切换与 GitHub 仓库安装
 
 - 顶部一行简洁安装栏：输入框支持直接粘贴插件 GitHub 仓库地址（如 `https://github.com/<owner>/<repo>`）或本地开发路径，右侧唯一主按钮 `安装插件`。
-- 顶部分段切 3 个视图：`独占能力槽位` | `全部已安装` | `官方与社区仓库`：
+- **本地优先、首帧零阻塞（[11-persistence-and-caching.md §4–§5](11-persistence-and-caching.md)）**：打开「插件中心」**必须第一时间渲染本机已安装插件与独占槽位状态（`< 16 ms`，零外网等待）**，严禁在拉取远端索引前隐藏本地插件或展示全屏阻塞「正在加载插件索引…」。切到「官方与社区仓库」秒读本地缓存快照并标注「上次同步时间」，右侧提供手动 `刷新` 按钮；后台 SWR 刷新仅轻态更新按钮为 `刷新中…`，绝不清空既有列表。
+- 顶部分段切 3 个视图：`独占能力槽位` | `全部已安装` | `官方与社区仓库`（首次默认优先展示本地已安装/独占槽位，并持久化上次停留子页至 `~/.zenpie/config/desktop.json`）：
   - **独占能力槽位视图**：固定列出 `router`、`mcp`、`skills` 三个独占槽位（每行 1 个槽位，右侧下拉框在已安装的同类插件间切换，切换时弹出简明确认说明“将停用旧插件并激活新插件”；WebSearch 作为 MCP 工具归入 `mcp`）。
   - **权限确认原生对话框**（系统级模态，插件无法仿造）：展示插件名、来源 GitHub 仓库链接、文件 SHA-256、执行形态（`WebAssembly 沙箱` 正常说明；`原生 Rust 动态库` 琥珀色风险提示）、允许访问的 HTTPS 域名白名单与受限只读路径清单，用户点击「确认并启用」后才加载代码。
 - **多节点作用域防误操作**：在联邦视图下，插件中心汇总各节点的待确认与可更新计数，点击对应节点行直接下钻处理；处于远端节点作用域时，所有原生确认/更新/回滚弹窗顶部**强制打印目标节点名、安全域标签、`instance_id` 与管理面 URL**，且远端无头节点按 `HostPolicy` 自动提示并禁止 `rust-dylib`。
@@ -313,6 +314,8 @@ zenpie 是开发者每天高频使用的本地插件加载器与 Agent 配置工
 
 | 场景 | 界面表现（清晰直给，不阻断其他操作） |
 | --- | --- |
+| **打开插件中心（已有本地插件 / 弱网或离线）** | **本地已装插件与独占槽位第一帧立即可见、可启停/卸载/回滚**；「官方与社区仓库」秒显本地缓存目录并标注「上次同步时间」，后台静默刷新失败时仅在右上角素净提示「离线缓存 · 上次同步于 …」，绝不白屏或遮罩本地列表（[11-persistence-and-caching.md](11-persistence-and-caching.md)） |
+| **桌面端重启与偏好恢复** | 启动即从 `~/.zenpie/config/desktop.json` 与 `~/.zenpie/state/` 恢复主题、窗口尺寸/位置、上次页签、Agent 最近同步快照与缓存目录，不阻塞等待 OTA 或外网索引；设置页提供「存储与缓存」面板支持一键清理可重建缓存而不损任何配置与凭据 |
 | **首次启动（未安装任何插件）** | 「总览」与「插件中心」显示单栏极简引导：列出官方 `zenpie-plugins` 首批推荐组合（`router-core`、`mcp-hub`、`skills-hub`、`provider-std` + 6 家 Agent），勾选后点击唯一主按钮 `一键安装所选插件` |
 | **已装插件但条目/凭据为空** | 「模型与路由」直接提供 `+ 添加 Key` 原生输入弹窗；`MCP` / `Skills` 空画布直接展示黄页搜索、手动配置与导入入口，**绝不提示用户去调用管理 API** |
 | **独占槽位未激活** | 左侧「能力中心」不出现空壳菜单；对应位置仅在「插件中心 → 独占槽位」显示“未激活”与一键启用入口 |

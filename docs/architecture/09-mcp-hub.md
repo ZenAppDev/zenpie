@@ -1,7 +1,7 @@
 # zenpie MCP Hub 架构规范：自由接入、黄页一键发现与全 GUI 掌控
 
 > 状态：草案 v1（2026-12-08）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：将官方独占 `mcp` 总控插件（`mcp-hub`）的能力边界、四类上游 MCP 接入途径、外部「MCP 黄页（Registry）」搜索一键添加、三维分配矩阵与桌面端全 GUI 掌控规范从总览文档中独立成篇。
 
 ---
@@ -23,7 +23,7 @@
 - **WebSearch 保持收归 `mcp-hub`**：`web_search` 与 `fetch` 继续作为内置反射 MCP 工具统一管理，不单设槽位或独立侧栏（见 [07-websearch.md](07-websearch.md)）。
 - **全 GUI 原生掌控（严禁把用户踢给管理 API）**：**凡是用户日常高频配置（新增/编辑/删改/测活 MCP Server、配置 Header/OAuth/`KeyPool` 凭据、从黄页搜索一键添加、勾选三维矩阵），桌面端 GUI 必须 100% 原生闭环完成**。管理面 API（`127.0.0.1:3626`）只是桌面端和 CLI 的内部控制通道，界面空状态与配置页**严禁再出现“请调用 `POST /api/v1/...` 添加”的提示**（模型供应商 `KeyPool` 页同步遵守此铁律）。
 - **只读索引、零静默执行、不下载运行时**：对接官方/社区 MCP 目录只拉元数据，**绝不自动安装或运行任何 MCP 服务，也不在后台下载 Node.js、Python、uv 或 Docker 运行时**。
-- **配置文件与本地目录位置**：三平台默认统一收拢在当前用户主目录下的 **`~/.zenpie/`**（macOS/Linux：`~/.zenpie/`；Windows：`%USERPROFILE%\.zenpie\`；支持 `ZENPIE_HOME` 覆写），MCP 配置、凭据密文与黄页缓存分别位于 `~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`。
+- **配置文件、本地目录与缓存优先**：三平台默认统一收拢在当前用户主目录下的 **`~/.zenpie/`**（macOS/Linux：`~/.zenpie/`；Windows：`%USERPROFILE%\.zenpie\`；支持 `ZENPIE_HOME` 覆写），黄页源配置、MCP 配置/凭据密文与黄页缓存分别位于 `~/.zenpie/config/mcp-registries.toml`、`~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`；打开 `MCP` 页与黄页抽屉始终遵循本地优先 + SWR 缓存策略（[11-persistence-and-caching.md §4–§5](11-persistence-and-caching.md)），优先秒显本地已配置服务与上次缓存黄页，绝不阻塞等网。
 - **默认不越界与服务端强隔离**：新加入的 MCP Server 默认不自动放宽既有受限 Agent 的白名单；权限裁剪在 `zenpied` 服务端强制执行。
 
 ---

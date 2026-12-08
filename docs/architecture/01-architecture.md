@@ -1,6 +1,6 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v9（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
+> 状态：草案 v10（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务或 Skills，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的核心决策
@@ -21,6 +21,7 @@
 | D12 | **首批 6 家独立 `agent` 插件 + `Plan-Only` 安全落盘**：首批仅覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件）；插件只有白名单只读探测权并输出 `SyncPlan`，由宿主 `zenpie-edit` 原子写入、自动备份与一键回滚（§5） |
 | D13 | **双端口鉴权、纯 Rust 密码学与三平台对等**：推理/MCP 面（`3625`）与管理面（`3626`）分端口鉴权；落盘凭据用纯 Rust `aes-gcm` + `hkdf` 加密；图形、后台驻留、目录、IPC、钥匙串/DPAPI、原子写与子进程回收三平台对等封装（§2.2、§6） |
 | D14 | **人工克制发版与双进程纯 Rust OTA**：PR 仅全量验证不发版，仅含 `[release]` 标记的 `main` 推送经临时引用统一构建三平台产物与 `.sha256` 并无强推回写主干；`zenpie-desktop` 与 `zenpied` 基于 GitHub Releases、四重流式 SHA-256、持久化暂存与平台原生原子替换完成自更新（§8.2、[04-cicd-ota.md](04-cicd-ota.md)） |
+| D15 | **本地优先持久化与多层 SWR 缓存**：三平台统一收拢在 `~/.zenpie/`（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`）并严守单写者边界；启动与打开插件中心先秒读本地已装插件、偏好、运行态与持久化缓存，所有外网索引/黄页/OTA 刷新一律走 Fresh TTL + Single-Flight + `ETag` 后台异步对账，绝不阻塞本地资产呈现（[11-persistence-and-caching.md](11-persistence-and-caching.md)） |
 
 ---
 
@@ -86,7 +87,7 @@
 | --- | --- | --- | --- |
 | **图形与高分屏** | Metal + CoreText（Retina） | DirectX + DirectWrite（`PerMonitorV2`，RDP/VM 自动回退 WARP） | Vulkan + Wayland / X11 |
 | **后台驻留与自启** | 用户级 `LaunchAgent` + 菜单栏 Status Bar | `HKCU\...\Run` + `CREATE_NO_WINDOW`（免 UAC）+ 托盘 | `systemd --user` + StatusNotifierItem 托盘 |
-| **默认配置与数据目录** | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`%USERPROFILE%\.zenpie\`**（`config\`、`data\`、`cache\`、`logs\`、`run\`，落盘前剥离 `\\?\`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 |
+| **默认配置与数据目录** | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，权限 `0700`，详设见 [11-persistence-and-caching.md §2](11-persistence-and-caching.md)）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`%USERPROFILE%\.zenpie\`**（`config\`、`data\`、`state\`、`cache\`、`logs\`、`run\`，落盘前剥离 `\\?\`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 |
 | **本机 IPC / 单实例** | Unix Domain Socket（`0600`） | Named Pipe（当前用户 SID DACL + `FIRST_PIPE_INSTANCE`） | Unix Domain Socket（`$XDG_RUNTIME_DIR`，`0600`） |
 | **主密钥与钥匙串** | Keychain（Security.framework，单根主密钥） | DPAPI（`CurrentUser`）+ Credential Manager | Secret Service（libsecret / KWallet）或 `0600` 文件 |
 | **原子写与动态加载** | 写新文件 `fsync` + `rename` 新 inode（防 Apple Silicon 签名失效 `SIGKILL`/`SIGBUS`） | `FILE_SHARE_DELETE` + 退避 `rename`；独立副本加载 `.dll` 防锁死 | 同目录临时文件 `fsync` + 原子 `rename` + 目录 `fsync` |
@@ -190,7 +191,7 @@ zenpie-plugins/
 - **受控 `[release]` 四段发版流水线**：PR 仅做三平台全量检查与发版脚本自测，永不发版；仅当 `main` 推送（非 bot）包含 `[release]` 标记且 `CHANGELOG.md` 具备真实变更说明时，才在临时引用 `ci/release-<ver>-<run_id>` 上统一锁定版本并并行构建三平台产物，全绿后发布 GitHub Release 与 `.sha256` sidecar，再无强推推进 `main` 并回收临时引用（[04-cicd-ota.md §2–§3](04-cicd-ota.md)）。
 - **三平台对等产物与分阶段签名**：同步产出桌面套件（`zenpie-desktop` + 同版本 `zenpied`）与独立无头 `zenpied`（含多架构 OCI 镜像）；早期 0→1 阶段免外部证书依赖（macOS ad-hoc `.dmg` + 全量 `.sha256`），公开版本 `v0.1+` 切入 Developer ID 公证（因 `wasmi` 无 JIT，无需 `allow-jit`）与 Authenticode 签名（[04-cicd-ota.md §4](04-cicd-ota.md)）。
 - **双进程纯 Rust OTA 与崩溃韧性对账**：复用纯 Rust `reqwest` + `rustls-graviola` + 流式四重 SHA-256 校验，将验证后的双二进制持久暂存至 `<data-dir>/update/` 并立即装弹替换器（Windows 自拷贝脱离 helper + 排他锁；Unix 严格单引号原子 `mv` 新 inode）；替换前经 `daemonctl` 优雅排空本地 `zenpied`，启动期自动对账（3 次失败熔断防死循环），默认不越界且无遥测（[04-cicd-ota.md §5](04-cicd-ota.md)）。
-- **插件索引自发现与安全热更新**：插件仓库 CI 自动重建校验 `registry.json`（含 `revision`、各插件版本、兼容字段与 SHA-256）；客户端 1 次 `ETag` 请求同步整仓，自动识别新上架插件与已装插件新版本，经 Stage 0 权限 Diff 人工确认后保留 `data/` 原子热更新并留存上一版快照秒级回滚（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)）。
+- **插件索引自发现与安全热更新**：插件仓库 CI 自动重建校验 `registry.json`（含 `revision`、各插件版本、兼容字段与 SHA-256）；客户端坚持**本地优先 + SWR 缓存**——先秒显本机已装插件与本地缓存目录，双宿主共享缓存并经 Fresh TTL + Single-Flight + `ETag` 后台增量同步，自动识别新上架插件与已装插件新版本，经 Stage 0 权限 Diff 人工确认后保留 `data/` 原子热更新并留存上一版快照秒级回滚（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)）。
 
 ---
 
