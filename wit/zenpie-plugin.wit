@@ -121,17 +121,10 @@ interface router {
 interface mcp-hub {
     use types.{json-bytes, plugin-error};
 
-    // 按目标 Agent 与用户在界面勾选的静态/动态模式返回对应目录视图
+    // 按目标 Agent 与用户在界面勾选的静态/动态模式返回对应目录视图（含 web_search / fetch 等反射工具）
     discover-catalog: func(ctx: json-bytes) -> result<json-bytes, plugin-error>;
     load-tool-schema: func(ctx: json-bytes, tool-id: string) -> result<json-bytes, plugin-error>;
     call-tool:        func(ctx: json-bytes, tool-id: string, args: json-bytes) -> result<json-bytes, plugin-error>;
-}
-
-interface websearch {
-    use types.{json-bytes, plugin-error};
-
-    search: func(query: json-bytes) -> result<json-bytes, plugin-error>;
-    fetch:  func(req: json-bytes) -> result<json-bytes, plugin-error>;
 }
 
 interface skills-hub {
@@ -188,7 +181,6 @@ world local-base {
 world provider-plugin   { include gateway-base; export provider; }
 world router-plugin     { include gateway-base; export router; }
 world mcp-hub-plugin    { include gateway-base; export mcp-hub; }
-world websearch-plugin  { include gateway-base; export websearch; }
 world middleware-plugin { include gateway-base; export middleware; }
 world observer-plugin   { include gateway-base; export observer; }
 world skills-hub-plugin { include local-base;   export skills-hub; }

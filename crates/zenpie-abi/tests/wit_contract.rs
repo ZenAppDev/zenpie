@@ -33,12 +33,11 @@ fn all_eight_slots_have_a_world() {
         .map(|(_, world)| world.name.as_str())
         .collect();
 
-    // 8 类槽位（§1.1）必须各有对应的 world，供加载器按槽位挑选实例化入口。
+    // 7 类槽位（§1.1）必须各有对应的 world，供加载器按槽位挑选实例化入口。
     for expected in [
         "provider-plugin",
         "router-plugin",
         "mcp-hub-plugin",
-        "websearch-plugin",
         "middleware-plugin",
         "observer-plugin",
         "skills-hub-plugin",

@@ -1,7 +1,7 @@
 //! `plugin.toml` 与 Stage 0/1 的外部验收测试。
 //!
 //! 用例全部取自 03-plugin-abi.md §6.3 的规范原文，包括那份完整的
-//! `websearch-hub` 示例清单——如果我们的解析器装不下规范给的例子，就是实现错了。
+//! `mcp-hub` 示例清单——如果我们的解析器装不下规范给的例子，就是实现错了。
 
 use zenpie_host::{
     Activation, Cardinality, HostPolicy, Manifest, ManifestError, NavSlot, PluginKind, Slot,
@@ -9,10 +9,10 @@ use zenpie_host::{
 };
 
 /// §6.3 的完整示例，原样照抄。
-const WEBSEARCH_HUB: &str = r#"
+const MCP_HUB: &str = r#"
 schema_version = 1
-id = "websearch-hub"
-name = "WebSearch Hub"
+id = "mcp-hub"
+name = "MCP Hub"
 version = "0.1.0"
 abi_version = "0.1"
 decl_version = "0.1"
@@ -20,22 +20,22 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Unified web search hub with multi-provider and multi-key pool scheduling"
+description = "Unified MCP hub exposing external MCP servers and web_search/fetch tools with KeyPool scheduling"
 
 [[modules]]
-slot = "websearch"
+slot = "mcp"
 name = "default"
 cardinality = "exclusive"
 
 [ui]
 nav_slot = "capability"
 layout = "master_detail"
-label = "WebSearch"
+label = "MCP"
 icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]
-use_slots = []
+use_slots = ["skills"]
 storage = true
 agent_paths = []
 probe_binaries = []
@@ -83,11 +83,11 @@ fn parse_ok(text: &str) -> Manifest {
 
 #[test]
 fn parses_the_spec_example_verbatim() {
-    let m = parse_ok(WEBSEARCH_HUB);
-    assert_eq!(m.id, "websearch-hub");
+    let m = parse_ok(MCP_HUB);
+    assert_eq!(m.id, "mcp-hub");
     assert_eq!(m.kind, PluginKind::Wasm);
     assert_eq!(m.activation, Activation::Lazy);
-    assert_eq!(m.primary_slot(), Some(Slot::Websearch));
+    assert_eq!(m.primary_slot(), Some(Slot::Mcp));
     assert_eq!(m.capabilities.http_allow_hosts.len(), 3);
     assert!(m.capabilities.storage);
     assert_eq!(m.limits.max_memory_mb, Some(64));
@@ -112,7 +112,7 @@ fn parses_local_agent_example() {
 
 #[test]
 fn slot_cardinality_is_a_host_rule() {
-    for exclusive in [Slot::Router, Slot::Mcp, Slot::Websearch, Slot::Skills] {
+    for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills] {
         assert_eq!(exclusive.cardinality(), Cardinality::Exclusive);
     }
     for multi in [
@@ -128,7 +128,7 @@ fn slot_cardinality_is_a_host_rule() {
 #[test]
 fn rejects_lying_about_cardinality() {
     // 清单伪报：独占槽位声明成 multi，必须拒绝（§6.3）。
-    let text = WEBSEARCH_HUB.replace(r#"cardinality = "exclusive""#, r#"cardinality = "multi""#);
+    let text = MCP_HUB.replace(r#"cardinality = "exclusive""#, r#"cardinality = "multi""#);
     let m = Manifest::parse(&text).expect("语法仍合法");
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
     assert!(matches!(err, ManifestError::CardinalityMismatch { .. }));
@@ -139,14 +139,14 @@ fn local_slots_do_not_run_in_gateway() {
     assert!(!Slot::Skills.runs_in_gateway());
     assert!(!Slot::Agent.runs_in_gateway());
     assert!(Slot::Provider.runs_in_gateway());
-    assert!(Slot::Websearch.runs_in_gateway());
+    assert!(Slot::Mcp.runs_in_gateway());
 }
 
 // ---------- 版本兼容 ----------
 
 #[test]
 fn rejects_wrong_schema_version() {
-    let text = WEBSEARCH_HUB.replace("schema_version = 1", "schema_version = 2");
+    let text = MCP_HUB.replace("schema_version = 1", "schema_version = 2");
     let m = Manifest::parse(&text).expect("语法合法");
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
     assert!(matches!(
@@ -157,7 +157,7 @@ fn rejects_wrong_schema_version() {
 
 #[test]
 fn rejects_incompatible_abi_major() {
-    let text = WEBSEARCH_HUB.replace(r#"abi_version = "0.1""#, r#"abi_version = "1.0""#);
+    let text = MCP_HUB.replace(r#"abi_version = "0.1""#, r#"abi_version = "1.0""#);
     let m = Manifest::parse(&text).expect("语法合法");
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
     assert!(matches!(err, ManifestError::IncompatibleAbiVersion { .. }));
@@ -166,7 +166,7 @@ fn rejects_incompatible_abi_major() {
 #[test]
 fn accepts_newer_minor_abi_in_zero_series() {
     // 0.x 阶段允许次版本调整。
-    let text = WEBSEARCH_HUB.replace(r#"abi_version = "0.1""#, r#"abi_version = "0.9""#);
+    let text = MCP_HUB.replace(r#"abi_version = "0.1""#, r#"abi_version = "0.9""#);
     let m = Manifest::parse(&text).expect("语法合法");
     m.validate(&HostPolicy::default())
         .expect("0.x 次版本应兼容");
@@ -177,7 +177,7 @@ fn accepts_newer_minor_abi_in_zero_series() {
 #[test]
 fn rejects_bad_plugin_ids() {
     for bad in ["", "A", "1", "-abc", "a b", "ab_c", &"x".repeat(64)] {
-        let text = WEBSEARCH_HUB.replace(r#"id = "websearch-hub""#, &format!(r#"id = "{bad}""#));
+        let text = MCP_HUB.replace(r#"id = "mcp-hub""#, &format!(r#"id = "{bad}""#));
         let Ok(m) = Manifest::parse(&text) else {
             continue;
         };
@@ -193,13 +193,13 @@ fn rejects_bad_plugin_ids() {
 
 #[test]
 fn accepts_two_char_id_at_the_lower_bound() {
-    let text = WEBSEARCH_HUB.replace(r#"id = "websearch-hub""#, r#"id = "ab""#);
+    let text = MCP_HUB.replace(r#"id = "mcp-hub""#, r#"id = "ab""#);
     parse_ok(&text);
 }
 
 #[test]
 fn rejects_non_https_repository() {
-    let text = WEBSEARCH_HUB.replace(
+    let text = MCP_HUB.replace(
         r#"repository = "https://github.com/ZenAppDev/zenpie-plugins""#,
         r#"repository = "http://example.com/x""#,
     );
@@ -232,18 +232,18 @@ description = "没有模块"
 
 #[test]
 fn rejects_duplicate_module_names() {
-    let text = WEBSEARCH_HUB.replace(
+    let text = MCP_HUB.replace(
         r#"[[modules]]
-slot = "websearch"
+slot = "mcp"
 name = "default"
 cardinality = "exclusive""#,
         r#"[[modules]]
-slot = "websearch"
+slot = "mcp"
 name = "default"
 cardinality = "exclusive"
 
 [[modules]]
-slot = "websearch"
+slot = "mcp"
 name = "default"
 cardinality = "exclusive""#,
     );
@@ -269,7 +269,7 @@ fn multi_slot_plugin_cannot_enter_capability_sidebar() {
 
 #[test]
 fn capability_plugin_must_declare_a_layout() {
-    let text = WEBSEARCH_HUB.replace(r#"layout = "master_detail""#, "");
+    let text = MCP_HUB.replace(r#"layout = "master_detail""#, "");
     let m = Manifest::parse(&text).expect("语法合法");
     let err = m.validate(&HostPolicy::default()).expect_err("必须拒绝");
     assert!(matches!(err, ManifestError::InvalidField { field, .. } if field == "ui.layout"));
@@ -325,14 +325,14 @@ fn rejects_probe_binaries_with_path_separators() {
 
 #[test]
 fn non_local_slot_cannot_claim_agent_paths() {
-    let text = WEBSEARCH_HUB.replace(
+    let text = MCP_HUB.replace(
         r#"agent_paths = []"#,
         r#"agent_paths = ["$HOME/.codex/**"]"#,
     );
     let m = Manifest::parse(&text).expect("语法合法");
     let err = m
         .validate(&HostPolicy::default())
-        .expect_err("websearch 槽位不得探测本地路径");
+        .expect_err("mcp 槽位不得探测本地路径");
     assert!(matches!(
         err,
         ManifestError::CapabilityNotAllowedForSlot { capability, .. } if capability == "agent_paths"
@@ -347,7 +347,7 @@ fn rejects_allow_hosts_with_scheme_or_port() {
         "api.tavily.com/v1",
         "*.tavily.com",
     ] {
-        let text = WEBSEARCH_HUB.replace(
+        let text = MCP_HUB.replace(
             r#"http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]"#,
             &format!(r#"http_allow_hosts = ["{bad}"]"#),
         );
@@ -362,7 +362,7 @@ fn rejects_allow_hosts_with_scheme_or_port() {
 
 #[test]
 fn accepts_plain_hostnames() {
-    parse_ok(WEBSEARCH_HUB);
+    parse_ok(MCP_HUB);
 }
 
 // ---------- 宿主策略 ----------
@@ -370,7 +370,7 @@ fn accepts_plain_hostnames() {
 #[test]
 fn headless_host_rejects_dylib_plugins() {
     // §7 Stage 2：远端无头默认 --allow-dylib-plugins=false。
-    let text = WEBSEARCH_HUB.replace(r#"kind = "wasm""#, r#"kind = "rust-dylib""#);
+    let text = MCP_HUB.replace(r#"kind = "wasm""#, r#"kind = "rust-dylib""#);
     let m = Manifest::parse(&text).expect("语法合法");
     assert!(
         m.validate(&HostPolicy::headless()).is_err(),
@@ -406,8 +406,8 @@ fn scan_reports_missing_manifest() {
 #[test]
 fn scan_reports_missing_wasm_entry() {
     let tmp = tempfile::tempdir().expect("临时目录");
-    let dir = tmp.path().join("websearch-hub");
-    write_plugin(&dir, WEBSEARCH_HUB, &[]);
+    let dir = tmp.path().join("mcp-hub");
+    write_plugin(&dir, MCP_HUB, &[]);
     let err = scan_dir(&dir, &HostPolicy::default()).expect_err("缺 plugin.wasm 必须报错");
     assert!(format!("{err}").contains("plugin.wasm"), "实际：{err}");
 }
@@ -415,10 +415,10 @@ fn scan_reports_missing_wasm_entry() {
 #[test]
 fn scan_succeeds_when_all_entries_present() {
     let tmp = tempfile::tempdir().expect("临时目录");
-    let dir = tmp.path().join("websearch-hub");
-    write_plugin(&dir, WEBSEARCH_HUB, &["plugin.wasm", "icon.svg"]);
+    let dir = tmp.path().join("mcp-hub");
+    write_plugin(&dir, MCP_HUB, &["plugin.wasm", "icon.svg"]);
     let (plugin, manifest) = scan_dir(&dir, &HostPolicy::default()).expect("应当扫描成功");
-    assert_eq!(manifest.id, "websearch-hub");
+    assert_eq!(manifest.id, "mcp-hub");
     assert!(plugin.dir_name_matches_id);
 }
 
@@ -435,8 +435,8 @@ fn scan_root_is_isolated_per_plugin() {
     // 一个坏插件不能拖垮整次扫描。
     let tmp = tempfile::tempdir().expect("临时目录");
     write_plugin(
-        &tmp.path().join("websearch-hub"),
-        WEBSEARCH_HUB,
+        &tmp.path().join("mcp-hub"),
+        MCP_HUB,
         &["plugin.wasm", "icon.svg"],
     );
     write_plugin(
@@ -454,8 +454,8 @@ fn scan_root_is_isolated_per_plugin() {
 #[test]
 fn combined_hash_is_deterministic_across_scans() {
     let tmp = tempfile::tempdir().expect("临时目录");
-    let dir = tmp.path().join("websearch-hub");
-    write_plugin(&dir, WEBSEARCH_HUB, &["plugin.wasm", "icon.svg"]);
+    let dir = tmp.path().join("mcp-hub");
+    write_plugin(&dir, MCP_HUB, &["plugin.wasm", "icon.svg"]);
 
     let read = |dir: &std::path::Path| {
         let mut map = std::collections::BTreeMap::new();

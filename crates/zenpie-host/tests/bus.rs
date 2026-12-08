@@ -70,30 +70,30 @@ fn text(result: Result<Vec<u8>, BusError>) -> String {
 #[tokio::test]
 async fn host_can_invoke_active_exclusive_slot() {
     let bus = SlotBus::new();
-    bus.activate(Slot::Websearch, "websearch-hub", echo("ws", counter()))
-        .expect("websearch is exclusive");
+    bus.activate(Slot::Skills, "skills-hub", echo("sk", counter()))
+        .expect("skills is exclusive");
     let out = bus
-        .invoke(&CallContext::host(), Slot::Websearch, "search", b"rust")
+        .invoke(&CallContext::host(), Slot::Skills, "search", b"rust")
         .await;
-    assert_eq!(text(out), "ws:search:rust");
+    assert_eq!(text(out), "sk:search:rust");
 }
 
 #[tokio::test]
 async fn undeclared_slot_is_denied_before_reaching_target() {
     let bus = Arc::new(SlotBus::new());
-    let ws_calls = counter();
+    let sk_calls = counter();
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
-        forward(Arc::clone(&bus), Slot::Websearch),
+        forward(Arc::clone(&bus), Slot::Skills),
     )
     .expect("activate mcp");
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
-        echo("ws", ws_calls.clone()),
+        Slot::Skills,
+        "skills-hub",
+        echo("sk", sk_calls.clone()),
     )
-    .expect("activate websearch");
+    .expect("activate skills");
     // mcp-hub 没有登记 use_slots。
 
     let err = bus
@@ -104,11 +104,11 @@ async fn undeclared_slot_is_denied_before_reaching_target() {
         err,
         BusError::CapabilityDenied {
             caller: "mcp-hub".to_string(),
-            slot: Slot::Websearch,
+            slot: Slot::Skills,
         }
     );
     assert_eq!(err.code(), ErrorCode::CapabilityDenied);
-    assert_eq!(ws_calls.load(Ordering::SeqCst), 0, "目标插件不应被调用");
+    assert_eq!(sk_calls.load(Ordering::SeqCst), 0, "目标插件不应被调用");
 }
 
 #[tokio::test]
@@ -134,17 +134,17 @@ async fn granted_slot_passes_and_revoke_takes_effect_immediately() {
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
-        forward(Arc::clone(&bus), Slot::Websearch),
+        forward(Arc::clone(&bus), Slot::Skills),
     )
     .expect("activate mcp");
-    bus.activate(Slot::Websearch, "websearch-hub", echo("ws", counter()))
-        .expect("activate websearch");
-    bus.grant("mcp-hub", &[Slot::Websearch, Slot::Skills]);
+    bus.activate(Slot::Skills, "skills-hub", echo("sk", counter()))
+        .expect("activate skills");
+    bus.grant("mcp-hub", &[Slot::Skills, Slot::Router]);
 
     let out = bus
         .invoke(&CallContext::host(), Slot::Mcp, "search", b"q")
         .await;
-    assert_eq!(text(out), "ws:search:q");
+    assert_eq!(text(out), "sk:search:q");
 
     bus.revoke("mcp-hub");
     let err = bus
@@ -207,17 +207,17 @@ async fn cycle_between_two_plugins_is_detected() {
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
-        forward(Arc::clone(&bus), Slot::Websearch),
+        forward(Arc::clone(&bus), Slot::Skills),
     )
     .expect("activate mcp");
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         forward(Arc::clone(&bus), Slot::Mcp),
     )
-    .expect("activate websearch");
-    bus.grant("mcp-hub", &[Slot::Websearch]);
-    bus.grant("websearch-hub", &[Slot::Mcp]);
+    .expect("activate skills");
+    bus.grant("mcp-hub", &[Slot::Skills]);
+    bus.grant("skills-hub", &[Slot::Mcp]);
 
     let err = bus
         .invoke(&CallContext::host(), Slot::Mcp, "loop", b"")
@@ -228,7 +228,7 @@ async fn cycle_between_two_plugins_is_detected() {
         BusError::CycleDetected {
             path: vec![
                 "mcp-hub".to_string(),
-                "websearch-hub".to_string(),
+                "skills-hub".to_string(),
                 "mcp-hub".to_string(),
             ],
         }
@@ -242,12 +242,12 @@ async fn plugin_occupying_two_slots_cannot_call_itself() {
     bus.activate(
         Slot::Mcp,
         "dual",
-        forward(Arc::clone(&bus), Slot::Websearch),
+        forward(Arc::clone(&bus), Slot::Skills),
     )
     .expect("activate mcp");
-    bus.activate(Slot::Websearch, "dual", echo("dual", counter()))
-        .expect("activate websearch");
-    bus.grant("dual", &[Slot::Websearch]);
+    bus.activate(Slot::Skills, "dual", echo("dual", counter()))
+        .expect("activate skills");
+    bus.grant("dual", &[Slot::Skills]);
 
     let err = bus
         .invoke(&CallContext::host(), Slot::Mcp, "x", b"")
@@ -273,15 +273,15 @@ async fn hop_limit_is_enforced() {
     bus.activate(
         Slot::Mcp,
         "mcp-hub",
-        forward(Arc::clone(&bus), Slot::Websearch),
+        forward(Arc::clone(&bus), Slot::Skills),
     )
     .expect("activate mcp");
-    bus.activate(Slot::Websearch, "websearch-hub", echo("ws", counter()))
-        .expect("activate websearch");
+    bus.activate(Slot::Skills, "skills-hub", echo("sk", counter()))
+        .expect("activate skills");
     bus.grant("router-core", &[Slot::Mcp]);
-    bus.grant("mcp-hub", &[Slot::Websearch]);
+    bus.grant("mcp-hub", &[Slot::Skills]);
 
-    // 宿主 -> router（第 1 跳）-> mcp（第 2 跳）-> websearch（第 3 跳，超限）
+    // 宿主 -> router（第 1 跳）-> mcp（第 2 跳）-> skills（第 3 跳，超限）
     let err = bus
         .invoke(&CallContext::host(), Slot::Router, "x", b"")
         .await
@@ -291,7 +291,7 @@ async fn hop_limit_is_enforced() {
 
     // 只走两跳则成功。
     let out = bus.invoke(&CallContext::host(), Slot::Mcp, "x", b"").await;
-    assert_eq!(text(out), "ws:x:");
+    assert_eq!(text(out), "sk:x:");
 }
 
 // ---------- 超时预算 ----------
@@ -300,11 +300,11 @@ async fn hop_limit_is_enforced() {
 async fn exhausted_budget_never_reaches_handler() {
     let bus = SlotBus::new();
     let calls = counter();
-    bus.activate(Slot::Websearch, "websearch-hub", echo("ws", calls.clone()))
+    bus.activate(Slot::Skills, "skills-hub", echo("sk", calls.clone()))
         .expect("activate");
     let ctx = CallContext::host().with_budget(Duration::ZERO);
     let err = bus
-        .invoke(&ctx, Slot::Websearch, "search", b"")
+        .invoke(&ctx, Slot::Skills, "search", b"")
         .await
         .expect_err("no budget");
     assert_eq!(err, BusError::Timeout);
@@ -315,8 +315,8 @@ async fn exhausted_budget_never_reaches_handler() {
 async fn slow_handler_is_cut_off_at_deadline() {
     let bus = SlotBus::new();
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         handler(|_ctx, _m, _p| async {
             tokio::time::sleep(Duration::from_secs(10)).await;
             Ok(b"too late".to_vec())
@@ -327,7 +327,7 @@ async fn slow_handler_is_cut_off_at_deadline() {
     let start = tokio::time::Instant::now();
     let ctx = CallContext::host().with_budget(Duration::from_secs(1));
     let err = bus
-        .invoke(&ctx, Slot::Websearch, "search", b"")
+        .invoke(&ctx, Slot::Skills, "search", b"")
         .await
         .expect_err("timeout");
     assert_eq!(err, BusError::Timeout);
@@ -353,18 +353,18 @@ async fn deadline_propagates_unchanged_across_hops() {
                     .await
                     .push((ctx.chain().to_vec(), ctx.deadline()));
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                bus.invoke(&ctx, Slot::Websearch, &method, &payload).await
+                bus.invoke(&ctx, Slot::Skills, &method, &payload).await
             }
         }),
     )
     .expect("activate mcp");
 
-    let seen_ws = Arc::clone(&seen);
+    let seen_sk = Arc::clone(&seen);
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         handler(move |ctx, _m, _p| {
-            let seen = Arc::clone(&seen_ws);
+            let seen = Arc::clone(&seen_sk);
             async move {
                 seen.lock()
                     .await
@@ -377,8 +377,8 @@ async fn deadline_propagates_unchanged_across_hops() {
             }
         }),
     )
-    .expect("activate websearch");
-    bus.grant("mcp-hub", &[Slot::Websearch]);
+    .expect("activate skills");
+    bus.grant("mcp-hub", &[Slot::Skills]);
 
     let ctx = CallContext::host().with_budget(Duration::from_secs(1));
     let deadline = ctx.deadline();
@@ -391,7 +391,7 @@ async fn deadline_propagates_unchanged_across_hops() {
     assert_eq!(
         seen[1],
         (
-            vec!["mcp-hub".to_string(), "websearch-hub".to_string()],
+            vec!["mcp-hub".to_string(), "skills-hub".to_string()],
             deadline
         )
     );
@@ -540,12 +540,12 @@ async fn lazy_plugin_instantiates_once_under_concurrency() {
     let bus = Arc::new(SlotBus::new());
     let instantiations = counter();
     bus.activate_lazy(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         lazy_factory(instantiations.clone(), false),
     )
     .expect("activate lazy");
-    assert!(!bus.active(Slot::Websearch).expect("active").instantiated);
+    assert!(!bus.active(Slot::Skills).expect("active").instantiated);
 
     let mut set = tokio::task::JoinSet::new();
     for i in 0..32 {
@@ -553,7 +553,7 @@ async fn lazy_plugin_instantiates_once_under_concurrency() {
         set.spawn(async move {
             bus.invoke(
                 &CallContext::host(),
-                Slot::Websearch,
+                Slot::Skills,
                 "q",
                 i.to_string().as_bytes(),
             )
@@ -567,7 +567,7 @@ async fn lazy_plugin_instantiates_once_under_concurrency() {
     }
     assert_eq!(ok, 32);
     assert_eq!(instantiations.load(Ordering::SeqCst), 1, "single-flight");
-    assert!(bus.active(Slot::Websearch).expect("active").instantiated);
+    assert!(bus.active(Slot::Skills).expect("active").instantiated);
 }
 
 #[tokio::test(start_paused = true)]
@@ -575,24 +575,24 @@ async fn failed_lazy_instantiation_is_retried_on_next_call() {
     let bus = SlotBus::new();
     let instantiations = counter();
     bus.activate_lazy(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         lazy_factory(instantiations.clone(), true),
     )
     .expect("activate lazy");
 
     let err = bus
-        .invoke(&CallContext::host(), Slot::Websearch, "q", b"")
+        .invoke(&CallContext::host(), Slot::Skills, "q", b"")
         .await
         .expect_err("first instantiation fails");
     assert!(
-        matches!(err, BusError::InstantiateFailed { ref plugin, .. } if plugin == "websearch-hub")
+        matches!(err, BusError::InstantiateFailed { ref plugin, .. } if plugin == "skills-hub")
     );
     assert_eq!(err.code(), ErrorCode::Internal);
-    assert!(!bus.active(Slot::Websearch).expect("active").instantiated);
+    assert!(!bus.active(Slot::Skills).expect("active").instantiated);
 
     let out = bus
-        .invoke(&CallContext::host(), Slot::Websearch, "q", b"")
+        .invoke(&CallContext::host(), Slot::Skills, "q", b"")
         .await;
     assert_eq!(text(out), "lazy:q:");
     assert_eq!(instantiations.load(Ordering::SeqCst), 2);
@@ -602,15 +602,15 @@ async fn failed_lazy_instantiation_is_retried_on_next_call() {
 async fn lazy_instantiation_counts_against_budget() {
     let bus = SlotBus::new();
     bus.activate_lazy(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         lazy_factory(counter(), false),
     )
     .expect("activate lazy");
     // 实例化要 50ms，预算只有 10ms。
     let ctx = CallContext::host().with_budget(Duration::from_millis(10));
     let err = bus
-        .invoke(&ctx, Slot::Websearch, "q", b"")
+        .invoke(&ctx, Slot::Skills, "q", b"")
         .await
         .expect_err("timeout during cold start");
     assert_eq!(err, BusError::Timeout);
@@ -628,8 +628,8 @@ async fn plugin_errors_pass_through_intact() {
     };
     let returned = original.clone();
     bus.activate(
-        Slot::Websearch,
-        "websearch-hub",
+        Slot::Skills,
+        "skills-hub",
         handler(move |_ctx, _m, _p| {
             let e = returned.clone();
             async move { Err(BusError::Plugin(e)) }
@@ -637,7 +637,7 @@ async fn plugin_errors_pass_through_intact() {
     )
     .expect("activate");
     let err = bus
-        .invoke(&CallContext::host(), Slot::Websearch, "q", b"")
+        .invoke(&CallContext::host(), Slot::Skills, "q", b"")
         .await
         .expect_err("plugin error");
     assert_eq!(err.code(), ErrorCode::QuotaExhausted);

@@ -1,4 +1,6 @@
-//! 8 类槽位与基数约束（01-architecture.md §1.1）。
+//! 7 类槽位与基数约束（01-architecture.md §1.1）。
+//!
+//! 联网搜索不单设槽位：`web_search` / `fetch` 反射为 MCP 工具，由独占 `mcp` 槽位统一承载（07-websearch.md）。
 
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +13,6 @@ pub enum Slot {
     Router,
     /// 唯一 MCP 总控。
     Mcp,
-    /// 唯一联网搜索入口。
-    Websearch,
     /// 唯一 Skills 总控。
     Skills,
     /// 模型供应商（可多例）。
@@ -26,11 +26,10 @@ pub enum Slot {
 }
 
 impl Slot {
-    /// 全部 8 类槽位。
-    pub const ALL: [Slot; 8] = [
+    /// 全部 7 类槽位。
+    pub const ALL: [Slot; 7] = [
         Slot::Router,
         Slot::Mcp,
-        Slot::Websearch,
         Slot::Skills,
         Slot::Provider,
         Slot::Agent,
@@ -49,7 +48,7 @@ impl Slot {
     /// 插件若声明成 `multi` 属于清单伪报，必须拒绝（§6.3 的 `cardinality` 一致性）。
     pub const fn cardinality(self) -> Cardinality {
         match self {
-            Slot::Router | Slot::Mcp | Slot::Websearch | Slot::Skills => Cardinality::Exclusive,
+            Slot::Router | Slot::Mcp | Slot::Skills => Cardinality::Exclusive,
             Slot::Provider | Slot::Agent | Slot::Middleware | Slot::Observer => Cardinality::Multi,
         }
     }
@@ -67,7 +66,6 @@ impl Slot {
         match self {
             Slot::Router => "router",
             Slot::Mcp => "mcp",
-            Slot::Websearch => "websearch",
             Slot::Skills => "skills",
             Slot::Provider => "provider",
             Slot::Agent => "agent",

@@ -212,11 +212,6 @@ pub const MCP_HUB: ExportInterface = ExportInterface {
     name: "mcp-hub",
     functions: &["discover-catalog", "load-tool-schema", "call-tool"],
 };
-/// `websearch`
-pub const WEBSEARCH: ExportInterface = ExportInterface {
-    name: "websearch",
-    functions: &["search", "fetch"],
-};
 /// `skills-hub`
 pub const SKILLS_HUB: ExportInterface = ExportInterface {
     name: "skills-hub",
@@ -240,7 +235,7 @@ pub const OBSERVER: ExportInterface = ExportInterface {
 
 /// 全部可导出接口。
 pub const EXPORT_INTERFACES: &[ExportInterface] = &[
-    UI_DECL, PROVIDER, ROUTER, MCP_HUB, WEBSEARCH, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER,
+    UI_DECL, PROVIDER, ROUTER, MCP_HUB, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER,
 ];
 
 /// 一个 world：导入哪些宿主接口、导出哪些槽位接口。
@@ -256,7 +251,7 @@ pub struct World {
     pub exports: &'static [ExportInterface],
 }
 
-/// 8 个槽位 world（WIT 末尾的 `world *-plugin` 声明）。
+/// 7 个槽位 world（WIT 末尾的 `world *-plugin` 声明）。
 pub const WORLDS: &[World] = &[
     World {
         name: "provider-plugin",
@@ -275,12 +270,6 @@ pub const WORLDS: &[World] = &[
         slot: "mcp",
         local: false,
         exports: &[UI_DECL, MCP_HUB],
-    },
-    World {
-        name: "websearch-plugin",
-        slot: "websearch",
-        local: false,
-        exports: &[UI_DECL, WEBSEARCH],
     },
     World {
         name: "middleware-plugin",
@@ -379,11 +368,11 @@ mod tests {
 
     #[test]
     fn export_name_roundtrip() {
-        let name = export_name("websearch", "search");
-        assert_eq!(name, "zenpie:plugin/websearch@0.1.0#search");
-        assert_eq!(parse_export_name(&name), Some(("websearch", "search")));
+        let name = export_name("mcp-hub", "call-tool");
+        assert_eq!(name, "zenpie:plugin/mcp-hub@0.1.0#call-tool");
+        assert_eq!(parse_export_name(&name), Some(("mcp-hub", "call-tool")));
         assert_eq!(
-            parse_export_name("zenpie:plugin/websearch@9.9.9#search"),
+            parse_export_name("zenpie:plugin/mcp-hub@9.9.9#call-tool"),
             None
         );
         assert_eq!(parse_export_name("memory"), None);
@@ -401,7 +390,6 @@ mod tests {
         for slot in [
             "router",
             "mcp",
-            "websearch",
             "skills",
             "provider",
             "agent",
