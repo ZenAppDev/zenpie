@@ -143,8 +143,14 @@ impl Shared {
             }
             net
         };
-        let discovery_http =
-            zenpie_core::net::http_client(&net).map_err(|e| GatewayError::Config(e.to_string()))?;
+        // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
+        // 插件出站 `transport` 仍严格保持 `max_redirects = 0`（防 302 绕过 `http_allow_hosts`）。
+        let discovery_net = zenpie_core::net::NetConfig {
+            max_redirects: 5,
+            ..net.clone()
+        };
+        let discovery_http = zenpie_core::net::http_client(&discovery_net)
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
         let transport =
             ReqwestTransport::from_config(&net).map_err(|e| GatewayError::Config(e.to_string()))?;
         let services = HostServices {
