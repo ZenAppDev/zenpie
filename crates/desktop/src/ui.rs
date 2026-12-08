@@ -117,6 +117,10 @@ pub struct ShellView {
     filter: usize,
     live: Option<LiveMatrix>,
     ota_hint: Option<String>,
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl ShellView {
@@ -136,9 +140,19 @@ impl ShellView {
             filter: 0,
             live: None,
             ota_hint: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            focus_handle: None,
         };
         view.goto(page);
         view
+    }
+
+    /// 绑定窗口焦点句柄以启用 `⌘K / Ctrl+K` 全局命令面板快捷键。
+    pub fn with_focus(mut self, cx: &mut Context<Self>) -> Self {
+        self.focus_handle = Some(cx.focus_handle());
+        self
     }
 
     /// 展示启动对账产生的一次性「已更新到 vX.Y.Z」顶栏素净提示（04-cicd-ota.md §5.4）。
@@ -201,6 +215,7 @@ impl ShellView {
             )
             .child(
                 div()
+                    .id("open-command-palette")
                     .w(px(size::COMMAND_BAR_W.1))
                     .h(px(28.))
                     .px(px(10.))
@@ -211,12 +226,22 @@ impl ShellView {
                     .bg(c(p.elevated))
                     .border_1()
                     .border_color(c(p.hairline))
+                    .cursor_pointer()
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
                         "搜索插件、Agent、模型或动作…",
                     ))
-                    .child(text(type_scale::SUB, p.text_secondary, shortcut)),
+                    .child(text(type_scale::SUB, p.text_secondary, shortcut))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.palette_open = !this.palette_open;
+                        this.palette_query.clear();
+                        this.palette_selected = 0;
+                        if let Some(fh) = &this.focus_handle {
+                            window.focus(fh, cx);
+                        }
+                        cx.notify();
+                    })),
             )
             .child(
                 div()
@@ -343,12 +368,15 @@ impl ShellView {
 
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(live) = &self.live {
-            match &self.page {
-                PageId::Capability(plugin) => return self.live_matrix(live, plugin, cx),
-                PageId::Plugins => return self.live_plugins(live, cx),
-                PageId::Agents => return self.live_agents(live, cx),
-                _ => {}
-            }
+            return match &self.page {
+                PageId::Overview => self.live_overview(live, cx),
+                PageId::Models => self.live_models(live, cx),
+                PageId::Usage => self.live_usage(live, cx),
+                PageId::Settings => self.live_settings(live, cx),
+                PageId::Capability(plugin) => self.live_matrix(live, plugin, cx),
+                PageId::Plugins => self.live_plugins(live, cx),
+                PageId::Agents => self.live_agents(live, cx),
+            };
         }
         let content = demo_page(&self.page, self.drawer);
         debug_assert_eq!(
@@ -1123,12 +1151,74 @@ impl Render for ShellView {
         let width = f32::from(window.viewport_size().width);
         let collapsed = sidebar_collapsed(width);
         let _ = cx.theme();
-        div()
+        let mut root = div()
+            .id("zenpie-shell-root")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(c(p.canvas))
             .text_color(c(p.text_primary))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                let toggle_mod = if cfg!(target_os = "macos") {
+                    ks.modifiers.platform
+                } else {
+                    ks.modifiers.control
+                };
+                if toggle_mod && ks.key.eq_ignore_ascii_case("k") {
+                    this.palette_open = !this.palette_open;
+                    this.palette_query.clear();
+                    this.palette_selected = 0;
+                    cx.notify();
+                    return;
+                }
+                if !this.palette_open {
+                    return;
+                }
+                let all = this.command_palette_items();
+                let filtered = live::filter_palette_items(&this.palette_query, &all);
+                match ks.key.as_str() {
+                    "escape" => {
+                        this.palette_open = false;
+                        this.palette_query.clear();
+                        cx.notify();
+                    }
+                    "up" => {
+                        this.palette_selected = this.palette_selected.saturating_sub(1);
+                        cx.notify();
+                    }
+                    "down" => {
+                        if !filtered.is_empty() {
+                            this.palette_selected =
+                                (this.palette_selected + 1).min(filtered.len() - 1);
+                        }
+                        cx.notify();
+                    }
+                    "enter" => {
+                        let idx = this.palette_selected.min(filtered.len().saturating_sub(1));
+                        if let Some(item) = filtered.get(idx) {
+                            this.execute_palette_action(item.action.clone(), window, cx);
+                        }
+                    }
+                    "backspace" => {
+                        this.palette_query.pop();
+                        this.palette_selected = 0;
+                        cx.notify();
+                    }
+                    _ => {
+                        if !ks.modifiers.platform
+                            && !ks.modifiers.control
+                            && !ks.modifiers.alt
+                            && let Some(ch) = &ks.key_char
+                        {
+                            this.palette_query.push_str(ch);
+                            this.palette_selected = 0;
+                            cx.notify();
+                        }
+                    }
+                }
+            }))
             .child(self.top_bar(cx))
             .child(
                 div()
@@ -1144,5 +1234,12 @@ impl Render for ShellView {
                             .child(self.content(window, cx)),
                     ),
             )
+            .when(self.palette_open, |d| {
+                d.child(self.command_palette_overlay(cx))
+            });
+        if let Some(fh) = &self.focus_handle {
+            root = root.track_focus(fh);
+        }
+        root
     }
 }

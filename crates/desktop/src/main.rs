@@ -97,7 +97,9 @@ impl Drop for DesktopSingleInstance {
 
 /// 抢占桌面端单实例端点（04-cicd-ota.md §5.5.4 第 3 步）。
 /// 返回 `Ok(Some(guard))` 表示当前进程成为唯一实例；`Ok(None)` 表示已有实例在运行（已通知后可直接退出）。
-fn acquire_desktop_instance(runtime: &std::path::Path) -> std::io::Result<Option<DesktopSingleInstance>> {
+fn acquire_desktop_instance(
+    runtime: &std::path::Path,
+) -> std::io::Result<Option<DesktopSingleInstance>> {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, "zenpie-desktop");
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::io::Result<bool>>();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -117,12 +119,9 @@ fn acquire_desktop_instance(runtime: &std::path::Path) -> std::io::Result<Option
                     Ok(server) => {
                         let _ = ready_tx.send(Ok(true));
                         let _ = server
-                            .serve(
-                                |_req| async { br#"{"ok":"focused"}"#.to_vec() },
-                                async {
-                                    let _ = stop_rx.await;
-                                },
-                            )
+                            .serve(|_req| async { br#"{"ok":"focused"}"#.to_vec() }, async {
+                                let _ = stop_rx.await;
+                            })
                             .await;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -245,7 +244,7 @@ fn main() -> ExitCode {
             let notice = applied_notice.clone();
             gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|cx| {
-                    let mut view = ShellView::new(page, theme, drawer);
+                    let mut view = ShellView::new(page, theme, drawer).with_focus(cx);
                     if let Some(ver) = notice {
                         view.set_ota_hint(Some(format!("已更新到 v{ver}")));
                     }
