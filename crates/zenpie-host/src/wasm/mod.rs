@@ -30,14 +30,14 @@ use tokio::time::Instant;
 use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
 
-pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY};
+pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, live_body_handles};
 pub use instance::{CallError, CallOptions};
 pub use net::ReqwestTransport;
 pub use services::{
     DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools, HostServices, HttpPolicy,
-    HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, LocalProbe, LogRecord,
-    LogSink, MemorySettings, MemorySink, OutboundRequest, PersistedKeyHealth, PluginStorage,
-    SettingsProvider, validate_storage_key,
+    HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, KeyPoolReportHook,
+    LocalProbe, LogRecord, LogSink, MemorySettings, MemorySink, OutboundRequest,
+    PersistedKeyHealth, PluginStorage, SettingsProvider, validate_storage_key,
 };
 pub use validate::{AbiSection, LoadError, validate_module};
 

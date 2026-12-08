@@ -17,21 +17,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body as AxumBody, Bytes};
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
-use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::time::Instant;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpTool, FederationModel,
-    NetworkZone, PeerHealth, TraceHop, federation_headers, paths,
+    NetworkZone, PeerHealth, PipelineSurface, TraceHop, federation_headers, paths,
 };
 use zenpie_core::crypto::{generate_secret, verify_secret};
 use zenpie_decl::LoadMode;
@@ -41,6 +40,10 @@ use zenpie_host::wasm::{Body, unwrap_result};
 
 use super::Shared;
 use super::federation::build_peer_http;
+use super::pipeline::{
+    MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
+    scope_violation_response,
+};
 use super::trace::{TraceBuilder, hop};
 
 /// 单次模型请求的宿主侧总预算。
@@ -192,20 +195,32 @@ fn attach_request_id(mut resp: Response, request_id: &str) -> Response {
     resp
 }
 
-fn attach_exhausted(mut resp: Response) -> Response {
-    resp.headers_mut().insert(
-        HeaderName::from_static(federation_headers::EXHAUSTED),
-        HeaderValue::from_static("true"),
-    );
-    resp
-}
-
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (
         status,
         Json(json!({"error": {"type": code, "code": code, "message": message.into()}})),
     )
         .into_response()
+}
+
+fn pipeline_error(status: StatusCode, code: &str, message: impl Into<String>) -> PipelineResponse {
+    let body = serde_json::to_vec(
+        &json!({"error": {"type": code, "code": code, "message": message.into()}}),
+    )
+    .unwrap_or_default();
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    PipelineResponse::from_bytes(status, headers, Bytes::from(body))
+}
+
+fn presented_api_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Response> {
@@ -444,7 +459,7 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     )
 }
 
-fn plugin_error_response(e: &PluginError) -> Response {
+fn plugin_error_pipeline(e: &PluginError) -> PipelineResponse {
     let status = match e.code {
         ErrorCode::QuotaExhausted => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::Unauthorized | ErrorCode::NeedsReauth | ErrorCode::AuthExpired => {
@@ -456,12 +471,28 @@ fn plugin_error_response(e: &PluginError) -> Response {
         ErrorCode::CapabilityDenied => StatusCode::FORBIDDEN,
         _ => StatusCode::BAD_GATEWAY,
     };
-    let mut resp = error(status, e.code.as_wit(), e.message.clone());
+    let mut resp = pipeline_error(status, e.code.as_wit(), e.message.clone());
     if let Some(ms) = e.retry_after_ms
         && let Ok(v) = HeaderValue::from_str(&ms.div_ceil(1000).to_string())
     {
-        resp.headers_mut().insert("retry-after", v);
+        resp.headers.insert("retry-after", v);
     }
+    resp
+}
+
+fn attach_pipeline_request_id(mut resp: PipelineResponse, request_id: &str) -> PipelineResponse {
+    if let Ok(v) = HeaderValue::from_str(request_id) {
+        resp.headers
+            .insert(HeaderName::from_static(federation_headers::REQUEST_ID), v);
+    }
+    resp
+}
+
+fn attach_pipeline_exhausted(mut resp: PipelineResponse) -> PipelineResponse {
+    resp.headers.insert(
+        HeaderName::from_static(federation_headers::EXHAUSTED),
+        HeaderValue::from_static("true"),
+    );
     resp
 }
 
@@ -583,10 +614,17 @@ async fn proxy(
     resp
 }
 
+struct DispatchMeta {
+    target_type: &'static str,
+    target_id: Option<String>,
+    zone: String,
+    cross_zone_fallback: bool,
+}
+
 async fn proxy_inner(
     s: Arc<Shared>,
-    headers: HeaderMap,
-    body: Bytes,
+    mut headers: HeaderMap,
+    mut body: Bytes,
     protocol: &str,
     path: &str,
     tb: &mut TraceBuilder,
@@ -595,6 +633,9 @@ async fn proxy_inner(
         Ok(c) => c,
         Err(r) => return r,
     };
+    let req_t0 = Instant::now();
+    let presented_key = presented_api_key(&headers).map(str::to_string);
+    let extra_secrets: Vec<&str> = presented_key.iter().map(String::as_str).collect();
     tb.trace.key_id = Some(caller.key_id.clone());
     let fed = match check_federation_headers(&s, &headers) {
         Ok(f) => f,
@@ -604,16 +645,227 @@ async fn proxy_inner(
     tb.trace.request_id = fed.request_id.clone();
     tb.trace.via = fed.via.clone();
     tb.trace.agent = effective_agent.clone();
-    let mut request: Value = match serde_json::from_slice(&body) {
+
+    let orig_model = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string));
+
+    s.pipeline.emit_event(
+        &s,
+        "request.started",
+        json!({
+            "request_id": fed.request_id,
+            "surface": "inference",
+            "agent_id": effective_agent,
+            "model": orig_model,
+        }),
+        &extra_secrets,
+    );
+
+    let cfg_zone = s.config().zone;
+    let mut mw_ctx = MiddlewareContext {
+        request_id: fed.request_id.clone(),
+        surface: PipelineSurface::Inference,
+        agent_id: effective_agent.clone(),
+        model: orig_model.clone(),
+        target_zone: Some(cfg_zone.clone()),
+        short_circuited_by: None,
+        middleware_meta: BTreeMap::new(),
+        trace_ids: Vec::new(),
+    };
+
+    let mut passed_mws = Vec::new();
+    let mut mw_rewrote_request = false;
+    if s.pipeline
+        .has_active_middlewares(&s, PipelineSurface::Inference)
+    {
+        let p_req = PipelineRequest {
+            method: "POST".into(),
+            url: path.to_string(),
+            headers,
+            body,
+        };
+        match s.pipeline.run_on_request(&s, p_req, mw_ctx).await {
+            OnRequestOutcome::Continue { req, ctx, passed } => {
+                headers = req.headers;
+                body = req.body;
+                mw_ctx = ctx;
+                passed_mws = passed;
+                mw_rewrote_request = !passed_mws.is_empty();
+            }
+            OnRequestOutcome::ShortCircuit {
+                resp,
+                ctx,
+                passed,
+                by,
+            } => {
+                let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
+                let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
+                let status = final_resp.status.as_u16();
+                s.pipeline.emit_event(
+                    &s,
+                    "request.completed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "inference",
+                        "agent_id": effective_agent,
+                        "model": ctx.model,
+                        "target_type": "short_circuit",
+                        "target_id": by,
+                        "zone": cfg_zone,
+                        "cross_zone_fallback": false,
+                        "status": status,
+                        "ttft_ms": ms_since(req_t0),
+                        "latency_ms": ms_since(req_t0),
+                        "middleware_trace": ctx.trace_ids,
+                    }),
+                    &extra_secrets,
+                );
+                return final_resp.into_axum();
+            }
+            OnRequestOutcome::FailClosed { plugin_id, message } => {
+                s.pipeline.emit_event(
+                    &s,
+                    "request.failed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "inference",
+                        "agent_id": effective_agent,
+                        "error_code": "middleware_failed",
+                        "plugin_id": plugin_id,
+                        "stage": "middleware.on_request",
+                        "latency_ms": ms_since(req_t0),
+                    }),
+                    &extra_secrets,
+                );
+                return attach_pipeline_request_id(
+                    fail_closed_response(&plugin_id, &message),
+                    &fed.request_id,
+                )
+                .into_axum();
+            }
+            OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                s.pipeline.emit_event(
+                    &s,
+                    "request.failed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "inference",
+                        "agent_id": effective_agent,
+                        "error_code": "scope_violation",
+                        "plugin_id": plugin_id,
+                        "stage": "middleware.on_request",
+                        "latency_ms": ms_since(req_t0),
+                    }),
+                    &extra_secrets,
+                );
+                return attach_pipeline_request_id(
+                    scope_violation_response(&plugin_id, &message),
+                    &fed.request_id,
+                )
+                .into_axum();
+            }
+        }
+    }
+
+    let (p_resp, dmeta) = proxy_dispatch(
+        Arc::clone(&s),
+        &caller,
+        &fed,
+        effective_agent.as_deref(),
+        &headers,
+        &body,
+        protocol,
+        path,
+        mw_rewrote_request,
+        orig_model.as_deref(),
+        tb,
+    )
+    .await;
+
+    let final_resp = if passed_mws.is_empty() {
+        p_resp
+    } else {
+        mw_ctx.target_zone = Some(dmeta.zone.clone());
+        s.pipeline
+            .run_on_response(p_resp, &mw_ctx, passed_mws)
+            .await
+    };
+    let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
+    let status = final_resp.status.as_u16();
+    let elapsed = ms_since(req_t0);
+    if status < 400 {
+        s.pipeline.emit_event(
+            &s,
+            "request.completed",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "inference",
+                "agent_id": effective_agent,
+                "model": tb.trace.model,
+                "target_type": dmeta.target_type,
+                "target_id": dmeta.target_id,
+                "zone": dmeta.zone,
+                "cross_zone_fallback": dmeta.cross_zone_fallback,
+                "status": status,
+                "ttft_ms": elapsed,
+                "latency_ms": elapsed,
+                "middleware_trace": mw_ctx.trace_ids,
+            }),
+            &extra_secrets,
+        );
+    } else {
+        s.pipeline.emit_event(
+            &s,
+            "request.failed",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "inference",
+                "agent_id": effective_agent,
+                "model": tb.trace.model,
+                "error_code": format!("http_{status}"),
+                "stage": dmeta.target_type,
+                "latency_ms": elapsed,
+            }),
+            &extra_secrets,
+        );
+    }
+    final_resp.into_axum()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy_dispatch(
+    s: Arc<Shared>,
+    caller: &Caller,
+    fed: &FederationContext,
+    effective_agent: Option<&str>,
+    headers: &HeaderMap,
+    body: &Bytes,
+    protocol: &str,
+    path: &str,
+    mw_rewrote_request: bool,
+    orig_model: Option<&str>,
+    tb: &mut TraceBuilder,
+) -> (PipelineResponse, DispatchMeta) {
+    let cfg_snapshot = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg_snapshot.zone);
+    let default_meta = DispatchMeta {
+        target_type: "provider",
+        target_id: None,
+        zone: local_zone.as_str().to_string(),
+        cross_zone_fallback: false,
+    };
+
+    let mut request: Value = match serde_json::from_slice(body) {
         Ok(v @ Value::Object(_)) => v,
         _ => {
-            return attach_request_id(
-                error(
+            return (
+                pipeline_error(
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "请求体必须是 JSON 对象",
                 ),
-                &fed.request_id,
+                default_meta,
             );
         }
     };
@@ -624,14 +876,39 @@ async fn proxy_inner(
         .to_string();
     tb.trace.model = Some(model.clone()).filter(|m| !m.is_empty());
     if !caller.models.is_empty() && !caller.models.iter().any(|m| m == &model) {
-        return attach_request_id(
-            error(
+        let code = if mw_rewrote_request && orig_model != Some(model.as_str()) {
+            "scope_violation"
+        } else {
+            "model_not_allowed"
+        };
+        return (
+            pipeline_error(
                 StatusCode::FORBIDDEN,
-                "model_not_allowed",
+                code,
                 format!("该 API Key 不允许使用模型 {model}"),
             ),
-            &fed.request_id,
+            default_meta,
         );
+    }
+    // 中间件改写为越界安全域的 Peer 模型时，立即以 scope_violation 拦截（12 规范 §3.5）
+    if mw_rewrote_request
+        && orig_model != Some(model.as_str())
+        && let Some((peer_id, _)) = model.split_once('/')
+        && let Some(peer) = cfg_snapshot.peers.iter().find(|p| p.id == peer_id)
+    {
+        let pzone = NetworkZone::parse_lossy(&peer.zone);
+        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+            return (
+                scope_violation_response(
+                    "middleware",
+                    &format!(
+                        "中间件改写目标模型 `{model}` 越出允许的安全域 {}",
+                        pzone.as_str()
+                    ),
+                ),
+                default_meta,
+            );
+        }
     }
     let stream = request
         .get("stream")
@@ -647,7 +924,7 @@ async fn proxy_inner(
     };
     if candidates.is_empty()
         && let Some((peer_id, remote_model)) = model.split_once('/')
-        && s.config().peers.iter().any(|p| p.id == peer_id)
+        && cfg_snapshot.peers.iter().any(|p| p.id == peer_id)
     {
         candidates.push(RouteCandidate {
             target: "peer".into(),
@@ -660,16 +937,17 @@ async fn proxy_inner(
         });
     }
     if candidates.is_empty() {
-        return attach_request_id(
-            error(
+        return (
+            pipeline_error(
                 StatusCode::NOT_FOUND,
                 "model_not_found",
                 format!("没有可用路由：{model}"),
             ),
-            &fed.request_id,
+            default_meta,
         );
     }
-    let forward: Vec<Value> = FORWARD_HEADERS
+    // 透传白名单头 + 中间件注入的非敏感非联邦自定义业务头（如 x-mw-*）
+    let mut forward: Vec<Value> = FORWARD_HEADERS
         .iter()
         .filter_map(|name| {
             headers
@@ -677,12 +955,20 @@ async fn proxy_inner(
                 .map(|v| json!({"name": name, "value": b64(v.as_bytes())}))
         })
         .collect();
+    for (k, v) in headers {
+        let ks = k.as_str();
+        if ks.starts_with("x-")
+            && !ks.starts_with("x-zenpie-")
+            && !ks.eq_ignore_ascii_case("x-api-key")
+            && !FORWARD_HEADERS.iter().any(|f| f.eq_ignore_ascii_case(ks))
+        {
+            forward.push(json!({"name": ks, "value": b64(v.as_bytes())}));
+        }
+    }
 
     let ctx = CallContext::host().with_budget(fed.budget);
-    let mut last: Option<Response> = None;
+    let mut last: Option<PipelineResponse> = None;
     let total = candidates.len();
-    let cfg_snapshot = s.config();
-    let local_zone = NetworkZone::parse_lossy(&cfg_snapshot.zone);
     let mut attempted_private_zone = false;
     let mut exhausted_peers: BTreeSet<String> = BTreeSet::new();
 
@@ -691,13 +977,16 @@ async fn proxy_inner(
         if candidate.is_peer() {
             // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
             if fed.no_peer_forward {
-                return attach_request_id(
-                    error(
+                return (
+                    pipeline_error(
                         StatusCode::LOOP_DETECTED,
                         "federation_hop_limit",
                         "联邦单跳非传递限制：禁止二次转发至其他对等节点",
                     ),
-                    &fed.request_id,
+                    DispatchMeta {
+                        target_type: "peer",
+                        ..default_meta
+                    },
                 );
             }
             let Some(peer_id) = candidate.resolved_peer_id() else {
@@ -705,7 +994,7 @@ async fn proxy_inner(
                     detail: Some("路由候选缺少 peer_id".into()),
                     ..hop("peer", "failed")
                 });
-                last = Some(error(
+                last = Some(pipeline_error(
                     StatusCode::BAD_GATEWAY,
                     "invalid_peer_candidate",
                     "路由候选缺少 peer_id",
@@ -729,7 +1018,7 @@ async fn proxy_inner(
                     "failed",
                     Some("对等节点不存在".into()),
                 ));
-                last = Some(error(
+                last = Some(pipeline_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "peer_unreachable",
                     format!("对等节点 {peer_id} 不存在"),
@@ -744,7 +1033,7 @@ async fn proxy_inner(
                     "blocked",
                     Some(format!("API Key 不允许安全域 {}", peer_zone.as_str())),
                 ));
-                last = Some(error(
+                last = Some(pipeline_error(
                     StatusCode::FORBIDDEN,
                     "zone_not_allowed",
                     format!("当前 API Key 不允许访问安全域 {}", peer_zone.as_str()),
@@ -762,15 +1051,20 @@ async fn proxy_inner(
                     "blocked",
                     Some("未开启跨安全域回退，拦截从本机/内网回退到远端".into()),
                 ));
-                return attach_request_id(
-                    error(
+                return (
+                    pipeline_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "peer_unreachable",
                         format!(
                             "本地/内网节点不可达，且未开启跨安全域回退，已拦截发往远端节点 `{peer_id}` 的回退请求"
                         ),
                     ),
-                    &fed.request_id,
+                    DispatchMeta {
+                        target_type: "peer",
+                        target_id: Some(peer_id.to_string()),
+                        zone: peer_zone.as_str().to_string(),
+                        cross_zone_fallback: false,
+                    },
                 );
             }
             let crossing_zone = attempted_private_zone && peer_zone == NetworkZone::External;
@@ -791,7 +1085,7 @@ async fn proxy_inner(
                         "节点已停用".into()
                     }),
                 ));
-                last = Some(error(
+                last = Some(pipeline_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "peer_unreachable",
                     format!(
@@ -812,7 +1106,7 @@ async fn proxy_inner(
                         attempted_private_zone = true;
                     }
                     tb.hop(peer_hop(peer_id, cand_model, "failed", Some(e.to_string())));
-                    last = Some(error(
+                    last = Some(pipeline_error(
                         StatusCode::BAD_GATEWAY,
                         "peer_client_error",
                         e.to_string(),
@@ -838,7 +1132,7 @@ async fn proxy_inner(
                     fed.budget.as_millis().to_string(),
                 )
                 .timeout(fed.budget);
-            if let Some(ag) = &effective_agent {
+            if let Some(ag) = effective_agent {
                 builder = builder.header(federation_headers::AGENT, ag);
             }
             for name in FORWARD_HEADERS {
@@ -928,7 +1222,7 @@ async fn proxy_inner(
                         &format!("peer {}", status.as_u16()),
                     )
                     .await;
-                    let mut out_resp = Response::builder().status(status);
+                    let mut out_headers = HeaderMap::new();
                     for (k, v) in resp.headers() {
                         if DROP_RESPONSE_HEADERS
                             .iter()
@@ -936,15 +1230,41 @@ async fn proxy_inner(
                         {
                             continue;
                         }
-                        out_resp = out_resp.header(k.clone(), v.clone());
+                        out_headers.append(k.clone(), v.clone());
                     }
-                    let stream = resp.bytes_stream().map_err(std::io::Error::other);
-                    let built = out_resp
-                        .body(AxumBody::from_stream(stream))
-                        .unwrap_or_else(|_| {
-                            error(StatusCode::BAD_GATEWAY, "bad_upstream", "上游响应头不合法")
-                        });
-                    return attach_request_id(built, &fed.request_id);
+                    let (tx, body_stream) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+                    let mut byte_stream = resp.bytes_stream();
+                    tokio::spawn(async move {
+                        while let Some(item) = futures_util::StreamExt::next(&mut byte_stream).await
+                        {
+                            match item {
+                                Ok(chunk) => {
+                                    if tx.send(Ok(chunk)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ =
+                                        tx.send(Err(PluginError::internal(e.to_string()))).await;
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    return (
+                        PipelineResponse {
+                            status,
+                            headers: out_headers,
+                            body: body_stream,
+                            hold: Vec::new(),
+                        },
+                        DispatchMeta {
+                            target_type: "peer",
+                            target_id: Some(peer_id.to_string()),
+                            zone: peer_zone.as_str().to_string(),
+                            cross_zone_fallback: crossing_zone,
+                        },
+                    );
                 }
                 Err(e) => {
                     if is_private_peer {
@@ -966,7 +1286,7 @@ async fn proxy_inner(
                         Some(format!("转发失败：{e}")),
                     );
                     report_outcome(&s, candidate, false, "peer_unreachable").await;
-                    last = Some(error(
+                    last = Some(pipeline_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "peer_unreachable",
                         format!("对等节点 `{peer_id}` 不可达：{e}"),
@@ -983,7 +1303,7 @@ async fn proxy_inner(
                 "blocked",
                 Some(format!("API Key 不允许安全域 {}", local_zone.as_str())),
             ));
-            last = Some(error(
+            last = Some(pipeline_error(
                 StatusCode::FORBIDDEN,
                 "zone_not_allowed",
                 format!("当前 API Key 不允许访问安全域 {}", local_zone.as_str()),
@@ -1001,7 +1321,7 @@ async fn proxy_inner(
                     attempted_private_zone = true;
                 }
                 tb.hop(provider_hop(candidate, "failed", Some(e.to_string())));
-                last = Some(error(
+                last = Some(pipeline_error(
                     StatusCode::BAD_GATEWAY,
                     "provider_unavailable",
                     e.to_string(),
@@ -1038,7 +1358,7 @@ async fn proxy_inner(
                     ..provider_hop(candidate, "failed", Some(e.to_string()))
                 });
                 report_outcome(&s, candidate, false, &e.to_string()).await;
-                last = Some(plugin_error_response(&e.into_plugin_error()));
+                last = Some(plugin_error_pipeline(&e.into_plugin_error()));
                 continue;
             }
         };
@@ -1054,7 +1374,7 @@ async fn proxy_inner(
                 });
                 report_outcome(&s, candidate, false, e.code.as_wit()).await;
                 let retry = retryable(e.code);
-                last = Some(plugin_error_response(&e));
+                last = Some(plugin_error_pipeline(&e));
                 if retry {
                     continue;
                 }
@@ -1084,8 +1404,7 @@ async fn proxy_inner(
         report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
         let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
         let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
-        let mut response = Response::builder()
-            .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
+        let mut resp_headers = HeaderMap::new();
         if let Some(list) = resp.get("headers").and_then(Value::as_array) {
             for h in list {
                 let (Some(name), Some(value)) = (
@@ -1107,36 +1426,39 @@ async fn proxy_inner(
                     HeaderName::from_bytes(name.as_bytes()),
                     HeaderValue::from_bytes(&bytes),
                 ) {
-                    response = response.header(n, v);
+                    resp_headers.append(n, v);
                 }
             }
         }
         if status == 429 || status >= 500 {
-            response = response.header(
+            resp_headers.insert(
                 HeaderName::from_static(federation_headers::EXHAUSTED),
                 HeaderValue::from_static("true"),
             );
         }
-        let stream = futures_util::stream::unfold((upstream, out), |(mut body, out)| async move {
-            match body.next_chunk().await {
-                Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), (body, out))),
-                Some(Err(e)) => Some((Err(std::io::Error::other(e.message)), (body, out))),
-                None => None,
-            }
-        });
-        let built = response
-            .body(AxumBody::from_stream(stream))
-            .unwrap_or_else(|_| error(StatusCode::BAD_GATEWAY, "bad_upstream", "上游响应头不合法"));
-        return attach_request_id(built, &fed.request_id);
+        return (
+            PipelineResponse {
+                status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+                headers: resp_headers,
+                body: upstream,
+                hold: vec![out],
+            },
+            DispatchMeta {
+                target_type: "provider",
+                target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                zone: local_zone.as_str().to_string(),
+                cross_zone_fallback: false,
+            },
+        );
     }
     let failed = last.unwrap_or_else(|| {
-        error(
+        pipeline_error(
             StatusCode::BAD_GATEWAY,
             "all_candidates_failed",
             "全部候选均失败",
         )
     });
-    attach_request_id(attach_exhausted(failed), &fed.request_id)
+    (attach_pipeline_exhausted(failed), default_meta)
 }
 
 // ------------------------------------------------------------------ /mcp
@@ -1508,16 +1830,154 @@ fn mcp_trace(
     tb.finish(200, None)
 }
 
-async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, mut body: Bytes) -> Response {
     let caller = match authenticate(&s, &headers) {
         Ok(c) => c,
         Err(r) => return r,
     };
+    let req_t0 = Instant::now();
+    let presented_key = presented_api_key(&headers).map(str::to_string);
+    let extra_secrets: Vec<&str> = presented_key.iter().map(String::as_str).collect();
     let fed = match check_federation_headers(&s, &headers) {
         Ok(f) => f,
         Err(r) => return r,
     };
     let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let cfg_zone = s.config().zone;
+
+    s.pipeline.emit_event(
+        &s,
+        "request.started",
+        json!({
+            "request_id": fed.request_id,
+            "surface": "mcp",
+            "agent_id": agent,
+            "model": Value::Null,
+        }),
+        &extra_secrets,
+    );
+
+    let mut mw_ctx = MiddlewareContext {
+        request_id: fed.request_id.clone(),
+        surface: PipelineSurface::Mcp,
+        agent_id: agent.map(str::to_string),
+        model: None,
+        target_zone: Some(cfg_zone.clone()),
+        short_circuited_by: None,
+        middleware_meta: BTreeMap::new(),
+        trace_ids: Vec::new(),
+    };
+    let mut passed_mws = Vec::new();
+    if s.pipeline.has_active_middlewares(&s, PipelineSurface::Mcp) {
+        let p_req = PipelineRequest {
+            method: "POST".into(),
+            url: "/mcp".into(),
+            headers,
+            body,
+        };
+        match s.pipeline.run_on_request(&s, p_req, mw_ctx).await {
+            OnRequestOutcome::Continue { req, ctx, passed } => {
+                body = req.body;
+                mw_ctx = ctx;
+                passed_mws = passed;
+            }
+            OnRequestOutcome::ShortCircuit {
+                resp,
+                ctx,
+                passed,
+                by,
+            } => {
+                let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
+                let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
+                let status = final_resp.status.as_u16();
+                s.pipeline.emit_event(
+                    &s,
+                    "request.completed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "mcp",
+                        "agent_id": agent,
+                        "target_type": "short_circuit",
+                        "target_id": by,
+                        "zone": cfg_zone,
+                        "status": status,
+                        "latency_ms": ms_since(req_t0),
+                        "middleware_trace": ctx.trace_ids,
+                    }),
+                    &extra_secrets,
+                );
+                return final_resp.into_axum();
+            }
+            OnRequestOutcome::FailClosed { plugin_id, message } => {
+                s.pipeline.emit_event(
+                    &s,
+                    "request.failed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "mcp",
+                        "agent_id": agent,
+                        "error_code": "middleware_failed",
+                        "plugin_id": plugin_id,
+                        "stage": "middleware.on_request",
+                        "latency_ms": ms_since(req_t0),
+                    }),
+                    &extra_secrets,
+                );
+                return attach_pipeline_request_id(
+                    fail_closed_response(&plugin_id, &message),
+                    &fed.request_id,
+                )
+                .into_axum();
+            }
+            OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                s.pipeline.emit_event(
+                    &s,
+                    "request.failed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "mcp",
+                        "agent_id": agent,
+                        "error_code": "scope_violation",
+                        "plugin_id": plugin_id,
+                        "stage": "middleware.on_request",
+                        "latency_ms": ms_since(req_t0),
+                    }),
+                    &extra_secrets,
+                );
+                return attach_pipeline_request_id(
+                    scope_violation_response(&plugin_id, &message),
+                    &fed.request_id,
+                )
+                .into_axum();
+            }
+        }
+    }
+
+    let req: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            let err_resp = error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "MCP 请求体必须是合法 JSON",
+            );
+            s.pipeline.emit_event(
+                &s,
+                "request.failed",
+                json!({
+                    "request_id": fed.request_id,
+                    "surface": "mcp",
+                    "agent_id": agent,
+                    "error_code": "invalid_request",
+                    "stage": "mcp",
+                    "latency_ms": ms_since(req_t0),
+                }),
+                &extra_secrets,
+            );
+            return attach_request_id(err_resp, &fed.request_id);
+        }
+    };
+
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req
         .get("method")
@@ -1563,61 +2023,122 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             // 检索与调用才展开动态服务（会连接其上游）；占位条目本身不可调用
-            let entries: Vec<CatalogEntry> =
-                match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
-                    Ok(e) => e.into_iter().filter(|e| !e.placeholder).collect(),
-                    Err(e) => {
-                        return attach_request_id(
-                            rpc_err(&id, -32603, e.to_string()),
-                            &fed.request_id,
-                        );
-                    }
-                };
-            if name == "zenpie_find_tools" {
-                let q = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_lowercase();
-                let mut hits = Vec::new();
-                for e in entries.iter().filter(|e| e.load_mode == LoadMode::Dynamic) {
-                    if q.is_empty()
-                        || e.name.to_lowercase().contains(&q)
-                        || e.description.to_lowercase().contains(&q)
-                    {
-                        hits.push(tool_json(e, tool_schema(&s, agent, e).await));
+            match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
+                Err(e) => rpc_err(&id, -32603, e.to_string()),
+                Ok(raw_entries) => {
+                    let entries: Vec<CatalogEntry> =
+                        raw_entries.into_iter().filter(|e| !e.placeholder).collect();
+                    if name == "zenpie_find_tools" {
+                        let q = args
+                            .get("query")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_lowercase();
+                        let mut hits = Vec::new();
+                        for e in entries.iter().filter(|e| e.load_mode == LoadMode::Dynamic) {
+                            if q.is_empty()
+                                || e.name.to_lowercase().contains(&q)
+                                || e.description.to_lowercase().contains(&q)
+                            {
+                                hits.push(tool_json(e, tool_schema(&s, agent, e).await));
+                            }
+                        }
+                        rpc_ok(&id, text_result(&json!({"tools": hits}), false))
+                    } else {
+                        let (target, args) = if name == "zenpie_call_tool" {
+                            (
+                                args.get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                args.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                            )
+                        } else {
+                            (name, args)
+                        };
+                        match entries.iter().find(|e| e.name == target) {
+                            Some(entry) => {
+                                let t0 = Instant::now();
+                                let result = call_tool(&s, &fed, agent, entry, args).await;
+                                let tool_ms = ms_since(t0);
+                                let ok = !result
+                                    .get("isError")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                s.traces.push(mcp_trace(
+                                    &s, &caller, &fed, agent, &target, entry, &result, t0,
+                                ));
+                                s.pipeline.emit_event(
+                                    &s,
+                                    "mcp.tool_called",
+                                    json!({
+                                        "request_id": fed.request_id,
+                                        "agent_id": agent,
+                                        "tool_id": entry.id,
+                                        "source": entry.peer.as_ref().map_or("local".to_string(), |(pid, _)| format!("peer:{pid}")),
+                                        "load_mode": format!("{:?}", entry.load_mode).to_lowercase(),
+                                        "latency_ms": tool_ms,
+                                        "ok": ok,
+                                    }),
+                                    &extra_secrets,
+                                );
+                                rpc_ok(&id, result)
+                            }
+                            // 不可见与不存在不区分，避免向未授权 Agent 泄露工具是否存在
+                            None => rpc_err(&id, -32602, format!("未知工具 {target}")),
+                        }
                     }
                 }
-                return attach_request_id(
-                    rpc_ok(&id, text_result(&json!({"tools": hits}), false)),
-                    &fed.request_id,
-                );
-            }
-            let (target, args) = if name == "zenpie_call_tool" {
-                (
-                    args.get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    args.get("arguments").cloned().unwrap_or_else(|| json!({})),
-                )
-            } else {
-                (name, args)
-            };
-            match entries.iter().find(|e| e.name == target) {
-                Some(entry) => {
-                    let t0 = Instant::now();
-                    let result = call_tool(&s, &fed, agent, entry, args).await;
-                    s.traces.push(mcp_trace(
-                        &s, &caller, &fed, agent, &target, entry, &result, t0,
-                    ));
-                    rpc_ok(&id, result)
-                }
-                // 不可见与不存在不区分，避免向未授权 Agent 泄露工具是否存在
-                None => rpc_err(&id, -32602, format!("未知工具 {target}")),
             }
         }
         other => rpc_err(&id, -32601, format!("不支持的方法 {other}")),
     };
-    attach_request_id(resp, &fed.request_id)
+
+    let final_resp = if passed_mws.is_empty() {
+        attach_request_id(resp, &fed.request_id)
+    } else {
+        let p_resp = PipelineResponse::from_axum(resp);
+        let after = s
+            .pipeline
+            .run_on_response(p_resp, &mw_ctx, passed_mws)
+            .await;
+        attach_pipeline_request_id(after, &fed.request_id).into_axum()
+    };
+
+    let status = final_resp.status().as_u16();
+    let elapsed = ms_since(req_t0);
+    if status < 400 {
+        s.pipeline.emit_event(
+            &s,
+            "request.completed",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "mcp",
+                "agent_id": agent,
+                "target_type": "mcp",
+                "target_id": method,
+                "zone": cfg_zone,
+                "cross_zone_fallback": false,
+                "status": status,
+                "latency_ms": elapsed,
+                "middleware_trace": mw_ctx.trace_ids,
+            }),
+            &extra_secrets,
+        );
+    } else {
+        s.pipeline.emit_event(
+            &s,
+            "request.failed",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "mcp",
+                "agent_id": agent,
+                "error_code": format!("http_{status}"),
+                "stage": "mcp",
+                "latency_ms": elapsed,
+            }),
+            &extra_secrets,
+        );
+    }
+    final_resp
 }

@@ -5,8 +5,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
-    AddPoolKeyRequest, LogEntry, PeerInfo, PluginState, PoolStatus, Status as GatewayStatus,
-    StorageStats,
+    AddPoolKeyRequest, LogEntry, PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus,
+    Status as GatewayStatus, StorageStats,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
@@ -115,6 +115,10 @@ pub(crate) enum Command {
         pool: String,
         key_id: u64,
     },
+    SavePipeline(PipelineConfig),
+    FlushObserver {
+        id: String,
+    },
     PlanAgentSync {
         plugin_id: String,
     },
@@ -141,6 +145,7 @@ pub(crate) enum Update {
     Peers(Vec<PeerInfo>),
     Logs(Vec<LogEntry>),
     Traces(Vec<TraceRow>),
+    Pipeline(PipelineStatus),
     Autostart(bool),
     Ota(OtaSnapshot),
     QuitApp,
@@ -334,6 +339,9 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let _ = tx.send(Update::KeyPools(pools));
     let _ = tx.send(Update::Peers(peers));
     let _ = tx.send(Update::Logs(logs));
+    if let Ok(pipeline) = admin.pipeline().await {
+        let _ = tx.send(Update::Pipeline(pipeline));
+    }
     if let Ok(stats) = admin.storage_stats().await {
         let _ = tx.send(Update::Storage(stats));
     }
@@ -644,6 +652,31 @@ async fn run(
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
                     }
+                    Command::SavePipeline(cfg) => {
+                        match admin.put_pipeline(&cfg).await {
+                            Ok(status) => {
+                                let _ = tx.send(Update::Pipeline(status));
+                                let _ = tx.send(Update::Notice("请求管线配置已更新".into()));
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::FlushObserver { id } => {
+                        match admin.flush_observer(&id).await {
+                            Ok(res) => {
+                                let msg = if res.flushed {
+                                    format!("观察者 {id} 刷盘完成（累计送达 {} 条）", res.delivered_events)
+                                } else {
+                                    format!("观察者 {id} 刷盘失败：{}", res.error.unwrap_or_default())
+                                };
+                                let _ = tx.send(Update::Notice(msg));
+                                if let Ok(p) = admin.pipeline().await {
+                                    let _ = tx.send(Update::Pipeline(p));
+                                }
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
                     Command::PlanAgentSync { plugin_id } => {
                         let agent_id = plugin_id
                             .strip_prefix("agent-")
@@ -756,6 +789,8 @@ async fn run(
                         | "plugin.updated"
                         | "plugin.rolled_back"
                         | "plugin.removed"
+                        | "pipeline.updated"
+                        | "observer.health_changed"
                 ) => {
                     // SSE 回调严禁发起外网索引拉取，彻底根除回流请求风暴（11 规范 §4.3 第 3 条）
                     let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);

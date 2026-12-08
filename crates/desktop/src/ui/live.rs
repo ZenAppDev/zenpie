@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    LogEntry, NetworkZone, PeerHealth, PeerInfo, PluginUpdateStatus, PoolStatus, StorageStats,
+    LogEntry, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
+    ObserverCircuitState, PeerHealth, PeerInfo, PipelineConfig, PipelineStatus, PipelineSurface,
+    PluginUpdateStatus, PoolStatus, StorageStats,
 };
 use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
@@ -159,6 +161,34 @@ fn key(row: &MatrixRow) -> RowKey {
     (row.plugin_id.clone(), row.assignment.id.clone())
 }
 
+fn pipeline_status_to_config(status: &PipelineStatus) -> PipelineConfig {
+    PipelineConfig {
+        middlewares: status
+            .middlewares
+            .iter()
+            .map(|m| MiddlewareBinding {
+                plugin_id: m.plugin_id.clone(),
+                enabled: m.enabled,
+                surfaces: m.surfaces.clone(),
+                on_error: m.on_error,
+                timeout_ms: m.timeout_ms,
+            })
+            .collect(),
+        observers: status
+            .observers
+            .iter()
+            .map(|o| ObserverBinding {
+                plugin_id: o.plugin_id.clone(),
+                enabled: o.enabled,
+                events: o.events.clone(),
+                queue_capacity: o.queue_capacity,
+                flush_interval_secs: o.flush_interval_secs,
+                timeout_ms: o.timeout_ms,
+            })
+            .collect(),
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct LiveMatrix {
     pub(super) tx: UnboundedSender<Command>,
@@ -171,6 +201,7 @@ pub(super) struct LiveMatrix {
     pub(super) peers: Vec<PeerInfo>,
     pub(super) logs: Vec<LogEntry>,
     pub(super) traces: Vec<TraceRow>,
+    pub(super) pipeline: PipelineStatus,
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
     pub(super) ota: Option<OtaSnapshot>,
@@ -259,6 +290,7 @@ impl ShellView {
             peers: vec![],
             logs: vec![],
             traces: vec![],
+            pipeline: PipelineStatus::default(),
             log_filter: 0,
             autostart: false,
             ota: None,
@@ -304,6 +336,9 @@ impl ShellView {
                             }
                             Update::Traces(traces) => {
                                 live.traces = traces;
+                            }
+                            Update::Pipeline(pipeline) => {
+                                live.pipeline = pipeline;
                             }
                             Update::Autostart(enabled) => {
                                 live.autostart = enabled;
@@ -1711,6 +1746,10 @@ impl ShellView {
             .gap(px(12.));
 
         let show_local_pools = selected_zone.is_none() || selected_zone == Some(NetworkZone::Local);
+        // 12 规范 §5.3：零插件极简态下保持静默；仅当存在已注册中间件时在「模型与路由」内展示管线编排区
+        if !live.pipeline.middlewares.is_empty() {
+            list = list.child(self.pipeline_middleware_card(live, cx));
+        }
         if !live.peers.is_empty() {
             let matching_peers: Vec<&PeerInfo> = live
                 .peers
@@ -2132,13 +2171,18 @@ impl ShellView {
                 .into_any_element()
             });
 
-        self.padded()
+        let mut page = self
+            .padded()
             .id("live-usage-scroll")
             .overflow_y_scroll()
             .gap(px(14.))
             .child(header)
-            .child(summary)
-            .child(traces)
+            .child(summary);
+        // 12 规范 §5.3：零插件极简态下静默；存在观察者插件时在「用量与日志」内展示观测器健康度与刷盘面板
+        if !live.pipeline.observers.is_empty() {
+            page = page.child(self.pipeline_observer_card(live, cx));
+        }
+        page.child(traces)
             .child(filters)
             .child(if filtered.is_empty() {
                 text(
@@ -2160,6 +2204,313 @@ impl ShellView {
                 .into_any_element()
             })
             .into_any_element()
+    }
+
+    fn pipeline_middleware_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let total = live.pipeline.middlewares.len();
+        let mut card = div()
+            .p(px(14.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::GROUP,
+                        p.text_primary,
+                        "请求管线（中间件 · 按序洋葱执行）",
+                    ))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!(
+                            "{total} 个已编排 · 活跃句柄 {}",
+                            live.pipeline.live_body_handles
+                        ),
+                    )),
+            );
+
+        for (idx, mw) in live.pipeline.middlewares.iter().enumerate() {
+            let st = if !mw.active {
+                Status::Idle
+            } else if mw.error_count > 0 {
+                Status::Warn
+            } else if mw.enabled {
+                Status::Ok
+            } else {
+                Status::Idle
+            };
+            let policy_label = match mw.on_error {
+                MiddlewareErrorPolicy::FailClosed => "失败阻断 (fail_closed)",
+                MiddlewareErrorPolicy::FailOpen | _ => "旁路放行 (fail_open)",
+            };
+            let has_inf = mw.surfaces.contains(&PipelineSurface::Inference);
+            let has_mcp = mw.surfaces.contains(&PipelineSurface::Mcp);
+            let surface_label = match (has_inf, has_mcp) {
+                (true, true) => "推理 + MCP",
+                (true, false) => "仅推理",
+                (false, true) => "仅 MCP",
+                (false, false) => "未订阅入口",
+            };
+            let mut row_controls = div().flex().items_center().gap(px(6.));
+            if idx > 0 {
+                row_controls = row_controls.child(
+                    Button::new(SharedString::from(format!("mw-up-{}", mw.plugin_id)))
+                        .label("上移")
+                        .ghost()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &this.live {
+                                let mut cfg = pipeline_status_to_config(&live.pipeline);
+                                if idx < cfg.middlewares.len() && idx > 0 {
+                                    cfg.middlewares.swap(idx - 1, idx);
+                                    let _ = live.tx.send(Command::SavePipeline(cfg));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            if idx + 1 < total {
+                row_controls = row_controls.child(
+                    Button::new(SharedString::from(format!("mw-down-{}", mw.plugin_id)))
+                        .label("下移")
+                        .ghost()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &this.live {
+                                let mut cfg = pipeline_status_to_config(&live.pipeline);
+                                if idx + 1 < cfg.middlewares.len() {
+                                    cfg.middlewares.swap(idx, idx + 1);
+                                    let _ = live.tx.send(Command::SavePipeline(cfg));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            row_controls = row_controls
+                .child(
+                    Button::new(SharedString::from(format!("mw-surface-{}", mw.plugin_id)))
+                        .label(surface_label)
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &this.live {
+                                let mut cfg = pipeline_status_to_config(&live.pipeline);
+                                if let Some(item) = cfg.middlewares.get_mut(idx) {
+                                    let inf = item.surfaces.contains(&PipelineSurface::Inference);
+                                    let mcp = item.surfaces.contains(&PipelineSurface::Mcp);
+                                    item.surfaces = match (inf, mcp) {
+                                        (true, true) => vec![PipelineSurface::Inference],
+                                        (true, false) => vec![PipelineSurface::Mcp],
+                                        _ => vec![PipelineSurface::Inference, PipelineSurface::Mcp],
+                                    };
+                                    let _ = live.tx.send(Command::SavePipeline(cfg));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("mw-policy-{}", mw.plugin_id)))
+                        .label(policy_label)
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &this.live {
+                                let mut cfg = pipeline_status_to_config(&live.pipeline);
+                                if let Some(item) = cfg.middlewares.get_mut(idx) {
+                                    item.on_error = match item.on_error {
+                                        MiddlewareErrorPolicy::FailClosed => {
+                                            MiddlewareErrorPolicy::FailOpen
+                                        }
+                                        MiddlewareErrorPolicy::FailOpen | _ => {
+                                            MiddlewareErrorPolicy::FailClosed
+                                        }
+                                    };
+                                    let _ = live.tx.send(Command::SavePipeline(cfg));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("mw-toggle-{}", mw.plugin_id)))
+                        .label(if mw.enabled { "已启用" } else { "已停用" })
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &this.live {
+                                let mut cfg = pipeline_status_to_config(&live.pipeline);
+                                if let Some(item) = cfg.middlewares.get_mut(idx) {
+                                    item.enabled = !item.enabled;
+                                    let _ = live.tx.send(Command::SavePipeline(cfg));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+
+            card = card.child(
+                div()
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(mono(p.text_secondary, format!("#{}", idx + 1)))
+                            .child(dot(p, st))
+                            .child(text(type_scale::BODY, p.text_primary, mw.plugin_id.clone()))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!(
+                                    "处理 {} · 短路 {} · 错误 {} · {}ms",
+                                    mw.requests_processed,
+                                    mw.short_circuited,
+                                    mw.error_count,
+                                    mw.timeout_ms
+                                ),
+                            )),
+                    )
+                    .child(row_controls),
+            );
+        }
+        card
+    }
+
+    fn pipeline_observer_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let mut card = div()
+            .p(px(14.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::GROUP,
+                        p.text_primary,
+                        "观测器（Observers · 异步只读）",
+                    ))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!("{} 个已订阅", live.pipeline.observers.len()),
+                    )),
+            );
+
+        for (idx, obs) in live.pipeline.observers.iter().enumerate() {
+            let (st, circuit_desc) = match obs.circuit_state {
+                ObserverCircuitState::Open => (Status::Error, "已熔断"),
+                ObserverCircuitState::HalfOpen => (Status::Warn, "半开探测"),
+                ObserverCircuitState::Closed | _ => {
+                    if !obs.active || !obs.enabled {
+                        (Status::Idle, "未运行")
+                    } else if obs.dropped_events > 0 {
+                        (Status::Warn, "队列有丢弃")
+                    } else {
+                        (Status::Ok, "正常")
+                    }
+                }
+            };
+            let flush_id = obs.plugin_id.clone();
+            card = card.child(
+                div()
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(dot(p, st))
+                            .child(text(type_scale::BODY, p.text_primary, obs.plugin_id.clone()))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!(
+                                    "{circuit_desc} · 队列 {}/{} · 送达 {} · 丢弃 {} · 熔断丢弃 {} · 订阅 {} 类事件",
+                                    obs.queued,
+                                    obs.queue_capacity,
+                                    obs.delivered_events,
+                                    obs.dropped_events,
+                                    obs.circuit_open_drops,
+                                    obs.events.len()
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "obs-toggle-{}",
+                                    obs.plugin_id
+                                )))
+                                .label(if obs.enabled { "已启用" } else { "已停用" })
+                                .outline()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &this.live {
+                                        let mut cfg = pipeline_status_to_config(&live.pipeline);
+                                        if let Some(item) = cfg.observers.get_mut(idx) {
+                                            item.enabled = !item.enabled;
+                                            let _ = live.tx.send(Command::SavePipeline(cfg));
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "obs-flush-{}",
+                                    obs.plugin_id
+                                )))
+                                .label("立即刷盘 (Flush)")
+                                .outline()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &this.live {
+                                        let _ = live.tx.send(Command::FlushObserver {
+                                            id: flush_id.clone(),
+                                        });
+                                    }
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
+            );
+        }
+        card
     }
 
     /// 实时「通用设置与 OTA 更新」页（02-layout.md §4.3、04-cicd-ota.md §5.6）。

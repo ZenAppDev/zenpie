@@ -415,6 +415,9 @@ struct PoolEntry {
     secrets: BTreeMap<u64, String>,
 }
 
+/// KeyPool 上报事件回调：参数依次为 `(plugin_id, pool_id, key_id, outcome)`。
+pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
+
 /// 持久化到 `state/keypool-health.json` 的单把 Key 健康记录（11-persistence-and-caching.md §3.2）。
 ///
 /// **安全约束**：严禁包含任何明文凭据，仅记录标识与冷却/失效状态。
@@ -440,6 +443,7 @@ pub struct PersistedKeyHealth {
 #[derive(Default)]
 pub struct HostKeyPools {
     pools: Mutex<BTreeMap<(String, String), Arc<PoolEntry>>>,
+    on_report: Mutex<Option<KeyPoolReportHook>>,
     on_change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -512,6 +516,14 @@ impl HostKeyPools {
         self.entry(plugin_id, pool_id)
             .map(|e| e.pool.snapshot())
             .unwrap_or_default()
+    }
+
+    /// 登记 `keypool-report` 回报后的观察回调（供观察者总线发射 `keypool.outcome` 事件）。
+    pub fn set_on_report(&self, hook: KeyPoolReportHook) {
+        *self
+            .on_report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
     /// 导出全部处于冷却或失效态的 Key 健康快照（绝不含任何明文凭据）。
@@ -617,6 +629,14 @@ impl KeyPoolRegistry for HostKeyPools {
             KeyOutcome::Unauthorized => zenpie_core::Report::InvalidCredential,
         };
         entry.pool.report(zenpie_core::KeyId(id), report);
+        let hook = self
+            .on_report
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = hook {
+            cb(plugin_id, pool_id, key_id, outcome);
+        }
         self.notify_change();
     }
 

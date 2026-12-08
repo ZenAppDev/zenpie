@@ -15,8 +15,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
     ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NetworkZone,
-    NewKeyRequest, NewKeyResponse, PoolKeyStatus, PoolStatus, RequestTrace, Status, ZoneProfile,
-    mask_secret, paths,
+    NewKeyRequest, NewKeyResponse, ObserverFlushResult, PipelineConfig, PipelineStatus,
+    PoolKeyStatus, PoolStatus, RequestTrace, Status, ZoneProfile, mask_secret, paths,
 };
 use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey, ZoneProfileRecord};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
@@ -114,6 +114,8 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             "/api/v1/zone-profiles/{id}",
             put(update_zone_profile).delete(remove_zone_profile),
         )
+        .route(paths::PIPELINE, get(get_pipeline).put(put_pipeline))
+        .route("/api/v1/observers/{id}/flush", post(flush_observer))
         .merge(discovery::admin_routes())
         .merge(super::federation::admin_routes())
         .route_layer(middleware::from_fn_with_state(
@@ -896,4 +898,87 @@ async fn put_grants(
         Ok(())
     })?;
     Ok(Json(json!({"ok": true, "hosts": hosts})))
+}
+
+async fn get_pipeline(State(s): State<Arc<Shared>>) -> Json<PipelineStatus> {
+    Json(s.pipeline.status(&s))
+}
+
+async fn put_pipeline(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<PipelineConfig>,
+) -> AdminResult<PipelineStatus> {
+    let record = super::pipeline::api_to_record(&req);
+    record
+        .validate()
+        .map_err(|msg| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", msg))?;
+
+    // 校验引用的插件均已安装且声明了匹配的槽位（12 规范 §5.2）
+    {
+        let plugins = super::lock(&s.plugins);
+        for mw in &record.middlewares {
+            let Some(rec) = plugins.get(&mw.plugin_id) else {
+                return Err(AdminError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!("中间件插件 `{}` 未安装", mw.plugin_id),
+                ));
+            };
+            let declares_mw = rec.candidate.as_ref().is_some_and(|c| {
+                c.manifest
+                    .modules
+                    .iter()
+                    .any(|m| m.slot == zenpie_host::Slot::Middleware)
+            });
+            if !declares_mw {
+                return Err(AdminError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!("插件 `{}` 未声明 middleware 槽位", mw.plugin_id),
+                ));
+            }
+        }
+        for obs in &record.observers {
+            let Some(rec) = plugins.get(&obs.plugin_id) else {
+                return Err(AdminError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!("观察者插件 `{}` 未安装", obs.plugin_id),
+                ));
+            };
+            let declares_obs = rec.candidate.as_ref().is_some_and(|c| {
+                c.manifest
+                    .modules
+                    .iter()
+                    .any(|m| m.slot == zenpie_host::Slot::Observer)
+            });
+            if !declares_obs {
+                return Err(AdminError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    format!("插件 `{}` 未声明 observer 槽位", obs.plugin_id),
+                ));
+            }
+        }
+    }
+
+    s.mutate_config("pipeline.updated", |cfg| {
+        cfg.pipeline = record;
+        Ok(())
+    })?;
+    s.pipeline.reconcile_observers(&s).await;
+    s.emit("pipeline.updated", json!({"source": "admin"}));
+    Ok(Json(s.pipeline.status(&s)))
+}
+
+async fn flush_observer(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+) -> AdminResult<ObserverFlushResult> {
+    let res = s
+        .pipeline
+        .flush_observer(&id)
+        .await
+        .map_err(|msg| AdminError::new(StatusCode::NOT_FOUND, "not_found", msg))?;
+    Ok(Json(res))
 }

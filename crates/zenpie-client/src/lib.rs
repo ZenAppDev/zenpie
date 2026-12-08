@@ -21,10 +21,10 @@ use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddPeerRequest, AddPoolKeyRequest, ApiError, ApplyUpdateResult, CacheMode,
     ClearCacheResult, ConfirmRequest, DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest,
-    NewKeyResponse, PeerInfo, PluginCatalogResponse, PluginInfo, PluginSyncRequest,
-    PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus, PoolStatus, RequestTrace,
-    RollbackResult, SourceInfo, SourcesList, Status, StorageStats, UpdatePeerRequest, ZoneProfile,
-    paths,
+    NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
+    PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
+    PluginUpdateStatus, PoolStatus, RequestTrace, RollbackResult, SourceInfo, SourcesList, Status,
+    StorageStats, UpdatePeerRequest, ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -347,6 +347,21 @@ impl AdminClient {
     /// 删除安全域 Profile（仍被 API Key 绑定时网关拒绝）。
     pub async fn remove_zone_profile(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&paths::zone_profile(id)).await
+    }
+
+    /// 读取中间件与观察者执行管线配置及运行态（12 规范 §5.2）。
+    pub async fn pipeline(&self) -> Result<PipelineStatus, ClientError> {
+        self.get(paths::PIPELINE).await
+    }
+
+    /// 原子更新中间件编排与观察者订阅配置（12 规范 §5.2）。
+    pub async fn put_pipeline(&self, cfg: &PipelineConfig) -> Result<PipelineStatus, ClientError> {
+        self.put(paths::PIPELINE, cfg).await
+    }
+
+    /// 手动触发指定观察者的 `flush()`（12 规范 §5.2）。
+    pub async fn flush_observer(&self, id: &str) -> Result<ObserverFlushResult, ClientError> {
+        self.post(&paths::observer_flush(id), &json!({})).await
     }
 
     /// 请求网关排空退出。
