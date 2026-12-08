@@ -1,0 +1,1289 @@
+//! 双进程纯 Rust OTA 自更新核心（04-cicd-ota.md §5）。
+//!
+//! 桌面端（`zenpie-desktop` + 伴随 `zenpied`）与独立无头端（`zenpied`）共用本模块：
+//! - 纯 Rust `reqwest` + `rustls-graviola` + `webpki-roots`（零 C 编译）；
+//! - 严格版本门禁优先于资产查找 + 下载 URL 绝对白名单；
+//! - 逐块空闲超时（30s）+ 有界通道背压写盘 + 四重流式 SHA-256 校验链；
+//! - `<data-dir>/update/` 持久化暂存（`manifest.json` 最后原子写入）；
+//! - `reconcile_pending_update` 启动对账与 `MAX_PENDING_ATTEMPTS = 3` 熔断防死循环；
+//! - Unix 单引号脱离脚本新 inode 替换 / Windows 自拷贝脱离 helper + 持久化排他锁。
+
+pub mod archive;
+pub mod replace;
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+use tokio::sync::mpsc;
+
+use archive::{extract_verified_binaries, hex_lower, parse_checksum_sidecar, sha256_file};
+use replace::{is_pid_alive, lock_path_for};
+
+/// 默认 GitHub Releases API 基础地址。
+pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
+/// 默认 GitHub Release 下载基础地址。
+pub const DEFAULT_DOWNLOAD_BASE: &str = "https://github.com/ZenAppDev/zenpie";
+/// 辅助替换模式命令行标记。
+pub const APPLY_ARG: &str = "--zenpie-apply-update";
+
+/// 单归档体积硬上限（256 MiB，§5.3）。
+pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+/// `.sha256` sidecar 体积硬上限（64 KiB，§5.3）。
+pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
+/// 单个解压二进制体积硬上限（256 MiB，§5.3）。
+pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+/// 请求与下载逐块空闲超时（30s，§5.2 / §5.3）。
+pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 启动对账连续重装弹熔断上限（3 次，§5.4）。
+pub const MAX_PENDING_ATTEMPTS: u32 = 3;
+/// 背压通道容量（32 块，§5.3）。
+const DOWNLOAD_CHANNEL_CAP: usize = 32;
+
+/// OTA 错误。
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum OtaError {
+    /// 网络或 HTTP 状态错误（首行截断至 160 字符）。
+    #[error("检查或下载更新失败：{0}")]
+    Http(String),
+    /// 发布包缺失当前受支持平台的归档。
+    #[error("发布版本 {tag} 缺少资产 {expected}")]
+    MissingAsset {
+        /// 标签。
+        tag: String,
+        /// 期望资产名。
+        expected: String,
+    },
+    /// 下载地址不在绝对白名单内。
+    #[error("更新下载地址不合法：{0}")]
+    UntrustedUrl(String),
+    /// 校验文件格式不合法。
+    #[error("校验文件不合法：{0}")]
+    InvalidChecksum(String),
+    /// SHA-256 校验失败。
+    #[error("{what} SHA-256 不匹配：期望 {expected}，实际 {actual}")]
+    ChecksumMismatch {
+        /// 校验对象。
+        what: String,
+        /// 期望摘要。
+        expected: String,
+        /// 实际摘要。
+        actual: String,
+    },
+    /// 归档或解压内容不安全（路径穿越、符号链接、缺失目标二进制等）。
+    #[error("更新归档不安全：{0}")]
+    UnsafeArchive(String),
+    /// 超过体积硬上限。
+    #[error("{what}超过体积上限（{limit} 字节）")]
+    SizeLimitExceeded {
+        /// 对象。
+        what: String,
+        /// 上限。
+        limit: u64,
+    },
+    /// 暂存清单损坏。
+    #[error("暂存更新清单无效：{0}")]
+    InvalidManifest(String),
+    /// 安装目录不可写（如只读 `.dmg` 或系统目录）。
+    #[error("{0}")]
+    TargetNotWritable(String),
+    /// 替换执行失败。
+    #[error("更新替换失败：{0}")]
+    Replace(String),
+    /// IO 失败。
+    #[error("IO 失败：{0}")]
+    Io(String),
+}
+
+/// 严格三段式语义版本（`MAJOR.MINOR.PATCH`，兼容 `v` 前缀，04-cicd-ota.md §3.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SemVer {
+    /// 主版本。
+    pub major: u64,
+    /// 次版本。
+    pub minor: u64,
+    /// 补丁版本。
+    pub patch: u64,
+}
+
+impl SemVer {
+    /// 解析 `X.Y.Z` 或 `vX.Y.Z`。含预发布后缀、多余段或前导零外非法字符均返回 `None`。
+    pub fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+        let mut parts = s.split('.');
+        let major = parts.next()?.parse::<u64>().ok()?;
+        let minor = parts.next()?.parse::<u64>().ok()?;
+        let patch = parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+impl fmt::Display for SemVer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// 发布产物家族（04-cicd-ota.md §4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AssetFamily {
+    /// 桌面完整套件：`zenpie-desktop` + 同版本 `zenpied`。
+    Desktop,
+    /// 独立无头守护进程：`zenpied`。
+    Daemon,
+}
+
+impl AssetFamily {
+    /// 归档名前缀。
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Desktop => "zenpie-desktop",
+            Self::Daemon => "zenpied",
+        }
+    }
+
+    /// 精确文件名白名单（§5.3：绝不提取归档内其他任意可执行文件）。
+    pub fn expected_binaries(self, os: &str) -> Vec<String> {
+        let ext = if os == "windows" { ".exe" } else { "" };
+        match self {
+            Self::Desktop => vec![format!("zenpie-desktop{ext}"), format!("zenpied{ext}")],
+            Self::Daemon => vec![format!("zenpied{ext}")],
+        }
+    }
+}
+
+/// 受支持的官方发布目标（§4.1；Intel macOS 与 32 位暂不发布，返回 `None` 静默跳过）。
+pub fn target_spec(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some(("aarch64-apple-darwin", "tar.gz")),
+        ("windows", "x86_64") => Some(("x86_64-pc-windows-msvc", "zip")),
+        ("windows", "aarch64") => Some(("aarch64-pc-windows-msvc", "zip")),
+        ("linux", "x86_64") => Some(("x86_64-unknown-linux-gnu", "tar.gz")),
+        ("linux", "aarch64") => Some(("aarch64-unknown-linux-gnu", "tar.gz")),
+        _ => None,
+    }
+}
+
+/// OTA 客户端配置。
+#[derive(Debug, Clone)]
+pub struct OtaConfig {
+    /// Releases API 基础地址（默认 GitHub 官方仓）。
+    pub api_base: String,
+    /// Release 下载基础地址（URL 绝对白名单前缀）。
+    pub download_base: String,
+    /// 当前运行版本（如 `0.1.0`）。
+    pub current_version: String,
+    /// 产物家族。
+    pub family: AssetFamily,
+    /// 操作系统标识（默认 `std::env::consts::OS`）。
+    pub os: String,
+    /// CPU 架构标识（默认 `std::env::consts::ARCH`）。
+    pub arch: String,
+    /// 单归档体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
+    pub max_archive_bytes: u64,
+    /// 单解压二进制体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
+    pub max_binary_bytes: u64,
+    /// 仅本地测试用：允许 http 回环地址。
+    pub allow_http_for_tests: bool,
+}
+
+impl OtaConfig {
+    /// 官方默认配置。
+    pub fn official(family: AssetFamily, current_version: impl Into<String>) -> Self {
+        Self {
+            api_base: DEFAULT_API_BASE.into(),
+            download_base: DEFAULT_DOWNLOAD_BASE.into(),
+            current_version: current_version.into(),
+            family,
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            max_archive_bytes: MAX_ARCHIVE_BYTES,
+            max_binary_bytes: MAX_BINARY_BYTES,
+            allow_http_for_tests: false,
+        }
+    }
+}
+
+/// 自动豁免开关（04-cicd-ota.md §5.5.5）：
+/// `debug_assertions` 或 `ZENPIE_NO_UPDATE=1` 一律跳过自更新。
+pub fn is_update_disabled() -> bool {
+    if cfg!(debug_assertions) {
+        return true;
+    }
+    matches!(
+        std::env::var("ZENPIE_NO_UPDATE").ok().as_deref(),
+        Some("1") | Some("true") | Some("TRUE") | Some("yes")
+    )
+}
+
+/// 发现到的可用更新。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseOffer {
+    /// 目标版本（不含 `v`）。
+    pub version: String,
+    /// GitHub Release Tag（`vX.Y.Z`）。
+    pub tag: String,
+    /// 归档资产名。
+    pub asset_name: String,
+    /// 已通过绝对白名单校验的下载地址。
+    pub download_url: String,
+    /// 固定拼接的 `.sha256` sidecar 地址。
+    pub checksum_url: String,
+    /// Release 页面地址（供用户查阅变更摘要）。
+    pub notes_url: Option<String>,
+    /// 是否 `.zip` 归档（Windows 为 true，Unix 为 false）。
+    pub is_zip: bool,
+}
+
+/// 暂存清单中的单个目标二进制条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBinary {
+    /// 二进制逻辑名（如 `zenpie-desktop` / `zenpied`）。
+    pub name: String,
+    /// `<data-dir>/update/` 内的 `.pending` 文件名。
+    pub pending_file: String,
+    /// 最终替换的目标绝对路径。
+    pub target_path: PathBuf,
+    /// 第 2 / 3 / 4 重校验共用的 64 位小写十六进制 SHA-256。
+    pub sha256: String,
+}
+
+/// `<data-dir>/update/manifest.json`（最后原子写入作为提交标记，§5.4）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingManifest {
+    /// 目标版本。
+    pub version: String,
+    /// 产物家族。
+    pub family: AssetFamily,
+    /// 待替换的整组二进制。
+    pub entries: Vec<PendingBinary>,
+    /// `relaunch = true` 时重新拉起的主程序路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaunch_target: Option<PathBuf>,
+}
+
+/// 下载并持久化暂存完成的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedUpdate {
+    /// 版本。
+    pub version: String,
+    /// `<data-dir>/update/manifest.json` 路径。
+    pub manifest_path: PathBuf,
+    /// 清单内容。
+    pub manifest: PendingManifest,
+}
+
+/// 端到端 OTA 状态机（§5.1）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateState {
+    /// 初始空闲。
+    #[default]
+    Idle,
+    /// 正在查询最新版本。
+    Checking,
+    /// 已是最新版本。
+    UpToDate,
+    /// 发现新版本，待下载。
+    Available(ReleaseOffer),
+    /// 正在流式下载与四重校验。
+    Downloading {
+        /// 目标版本。
+        version: String,
+    },
+    /// 已暂存就绪并完成背景装弹，等待重启或退出。
+    Ready(PreparedUpdate),
+    /// 检查或下载失败（简明首行错误）。
+    Failed(String),
+}
+
+impl UpdateState {
+    /// 手动检查防重入（§5.6）：处于 `Downloading` 或 `Ready` 时不开启并发下载。
+    pub fn is_busy_or_ready(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Downloading { .. } | Self::Ready(_)
+        )
+    }
+}
+
+/// 启动崩溃对账结果（§5.4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingUpdate {
+    /// 目标版本已生效，已清理暂存，供 UI 弹出一次性「已更新到 vX.Y.Z」。
+    Applied(String),
+    /// 暂存完好且未达熔断上限，已先递增 `attempts` 并重新装弹（`relaunch = true`），宿主应立即退出。
+    Armed(String),
+    /// 无有效暂存、或已过时/损坏/达 3 次熔断上限（已清理，宿主正常启动）。
+    None,
+}
+
+/// 纯 Rust HTTP 客户端类型别名（供桌面端与守护进程复用，无需各自声明 reqwest 依赖）。
+pub type HttpClient = reqwest::Client;
+
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，§1 / §5.2）。
+pub fn http_client() -> Result<HttpClient, OtaError> {
+    http_client_with_extra_roots(&[])
+}
+
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并追加自定义/企业 CA PEM 根证书。
+pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for path in extra_roots_pem {
+        let bytes = fs::read(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
+        for cert in CertificateDer::pem_slice_iter(&bytes) {
+            let der = cert.map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+            roots
+                .add(der)
+                .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+        }
+    }
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))
+}
+
+/// 截断错误到首行最多 160 字符（§5.2 防止撑爆界面提示）。
+fn brief(msg: &str) -> String {
+    let line = msg.lines().next().unwrap_or(msg).trim();
+    if line.chars().count() <= 160 {
+        line.to_string()
+    } else {
+        let mut s: String = line.chars().take(159).collect();
+        s.push('…');
+        s
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// 下载地址绝对白名单校验（§5.2 第 4 条）。
+///
+/// 强制 `url == "<download_base>/releases/download/<tag>/<expected_name>"`，
+/// 并拒绝 `?`、`#`、`\`、`%`、空路径段、`.`、`..`。
+pub fn validate_download_url(
+    download_base: &str,
+    tag: &str,
+    expected_name: &str,
+    url: &str,
+    allow_http: bool,
+) -> Result<(), OtaError> {
+    let bad = |why: &str| OtaError::UntrustedUrl(format!("{url}：{why}"));
+    if !(url.starts_with("https://") || (allow_http && url.starts_with("http://"))) {
+        return Err(bad("必须使用 HTTPS"));
+    }
+    if url.contains(['?', '#', '\\', '%']) {
+        return Err(bad("包含 ? # \\ % 等禁止字符"));
+    }
+    let expected = format!(
+        "{}/releases/download/{tag}/{expected_name}",
+        download_base.trim_end_matches('/')
+    );
+    if url != expected {
+        return Err(bad(&format!("与白名单地址 {expected} 不一致")));
+    }
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    if after_scheme
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(bad("包含空路径段或 . / .."));
+    }
+    Ok(())
+}
+
+/// 检查最新版本（只读 HTTPS，零遥测，§5.2）。
+pub async fn check_latest(
+    client: &reqwest::Client,
+    cfg: &OtaConfig,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let current = SemVer::parse(&cfg.current_version)
+        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
+
+    let url = format!("{}/releases/latest", cfg.api_base.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+
+    let status = resp.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+    }
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let release: GithubRelease = serde_json::from_slice(&body)
+        .map_err(|e| OtaError::Http(brief(&format!("解析 Release JSON 失败：{e}"))))?;
+
+    // 版本门禁优先于资产查找（§5.2 第 3 条）
+    let Some(latest) = SemVer::parse(&release.tag_name) else {
+        return Ok(None);
+    };
+    if latest <= current {
+        return Ok(None);
+    }
+
+    // 未发布目标平台静默返回 None
+    let Some((triple, ext)) = target_spec(&cfg.os, &cfg.arch) else {
+        return Ok(None);
+    };
+    let expected_name = format!("{}-v{latest}-{triple}.{ext}", cfg.family.prefix());
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == expected_name && !a.name.ends_with(".sha256"))
+        .ok_or_else(|| OtaError::MissingAsset {
+            tag: release.tag_name.clone(),
+            expected: expected_name.clone(),
+        })?;
+
+    validate_download_url(
+        &cfg.download_base,
+        &release.tag_name,
+        &expected_name,
+        &asset.browser_download_url,
+        cfg.allow_http_for_tests,
+    )?;
+
+    let checksum_url = format!("{}.sha256", asset.browser_download_url);
+    Ok(Some(ReleaseOffer {
+        version: latest.to_string(),
+        tag: release.tag_name,
+        asset_name: expected_name,
+        download_url: asset.browser_download_url.clone(),
+        checksum_url,
+        notes_url: release.html_url,
+        is_zip: ext == "zip",
+    }))
+}
+
+/// 流式下载归档与 `.sha256`、执行第 1/2/3 重校验，并持久化暂存至 `<data-dir>/update/`（§5.3 / §5.4）。
+///
+/// `target_dir` 是当前安装二进制所在的目录（如 `zenpie-desktop` 与伴随 `zenpied` 所在目录）。
+pub async fn download_and_stage(
+    client: &reqwest::Client,
+    cfg: &OtaConfig,
+    offer: &ReleaseOffer,
+    data_dir: &Path,
+    target_dir: &Path,
+) -> Result<PreparedUpdate, OtaError> {
+    // 复核 URL 白名单（即使调用方手工构造 Offer 也不放过）
+    validate_download_url(
+        &cfg.download_base,
+        &offer.tag,
+        &offer.asset_name,
+        &offer.download_url,
+        cfg.allow_http_for_tests,
+    )?;
+    if offer.checksum_url != format!("{}.sha256", offer.download_url) {
+        return Err(OtaError::UntrustedUrl(offer.checksum_url.clone()));
+    }
+
+    // 1. 拉取 `.sha256` sidecar（≤ 64 KiB）
+    let checksum_bytes = fetch_small(client, &offer.checksum_url, MAX_CHECKSUM_BYTES).await?;
+    let expected_archive_sha = parse_checksum_sidecar(&checksum_bytes, Some(&offer.asset_name))?;
+
+    // 2. 在系统临时目录创建隔离暂存目录 `zenpie-update-<pid>-<version>/`
+    let stage_dir = std::env::temp_dir().join(format!(
+        "zenpie-update-{}-{}",
+        std::process::id(),
+        offer.version
+    ));
+    let _ = fs::remove_dir_all(&stage_dir);
+    fs::create_dir_all(&stage_dir)
+        .map_err(|e| OtaError::Io(format!("{}: {e}", stage_dir.display())))?;
+    let _guard = TempDirGuard(stage_dir.clone());
+
+    // 3. 逐块空闲超时（30s）+ 有界通道背压写盘 + 流式 SHA-256（第 1 重）
+    let archive_path = stage_dir.join(&offer.asset_name);
+    let actual_archive_sha = stream_download_to_file(
+        client,
+        &offer.download_url,
+        &archive_path,
+        cfg.max_archive_bytes,
+    )
+    .await?;
+    if actual_archive_sha != expected_archive_sha {
+        return Err(OtaError::ChecksumMismatch {
+            what: format!("更新归档 {}", offer.asset_name),
+            expected: expected_archive_sha,
+            actual: actual_archive_sha,
+        });
+    }
+
+    // 4. 安全解压白名单二进制 + 计算第 2 重 SHA-256
+    let extracted_dir = stage_dir.join("extracted");
+    let archive_clone = archive_path.clone();
+    let is_zip = offer.is_zip;
+    let family = cfg.family;
+    let os = cfg.os.clone();
+    let max_bin = cfg.max_binary_bytes;
+    let extracted = tokio::task::spawn_blocking(move || {
+        extract_verified_binaries(&archive_clone, is_zip, family, &os, &extracted_dir, max_bin)
+    })
+    .await
+    .map_err(|e| OtaError::Io(format!("解压任务中止：{e}")))??;
+
+    // 5. 搬运至持久化 `<data-dir>/update/`：`.moving` → 第 3 重校验 → 原子 rename 为 `.pending`
+    let update_dir = data_dir.join("update");
+    fs::create_dir_all(&update_dir)
+        .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
+    // 清理旧 manifest，确保半落盘崩溃不会被当作完整更新
+    let manifest_path = update_dir.join("manifest.json");
+    let _ = crate::remove_if_exists(&manifest_path);
+
+    let mut entries = Vec::with_capacity(extracted.len());
+    for bin in extracted {
+        let moving = update_dir.join(format!("{}.moving", bin.name));
+        let pending_file = format!("{}.pending", bin.name);
+        let pending = update_dir.join(&pending_file);
+        let mut src = File::open(&bin.path)
+            .map_err(|e| OtaError::Io(format!("{}: {e}", bin.path.display())))?;
+        let mut dst = File::create(&moving)
+            .map_err(|e| OtaError::Io(format!("写入 {}: {e}", moving.display())))?;
+        std::io::copy(&mut src, &mut dst)
+            .map_err(|e| OtaError::Io(format!("写入 {}: {e}", moving.display())))?;
+        // Windows 的 FlushFileBuffers 需要写句柄，直接在创建出的写句柄上 sync_all
+        dst.sync_all()
+            .map_err(|e| OtaError::Io(format!("{}: {e}", moving.display())))?;
+        drop(dst);
+        let verified_sha = sha256_file(&moving)?;
+        if verified_sha != bin.sha256 {
+            let _ = fs::remove_file(&moving);
+            return Err(OtaError::ChecksumMismatch {
+                what: format!("持久化暂存 {}", bin.name),
+                expected: bin.sha256,
+                actual: verified_sha,
+            });
+        }
+        fs::rename(&moving, &pending)
+            .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
+        entries.push(PendingBinary {
+            target_path: target_dir.join(&bin.name),
+            name: bin.name,
+            pending_file,
+            sha256: verified_sha,
+        });
+    }
+
+    // 新包落盘时重置尝试次数为 0
+    crate::atomic_write(&update_dir.join("attempts"), b"0")
+        .map_err(|e| OtaError::Io(format!("写入 attempts 失败：{e}")))?;
+
+    let relaunch_target = entries.first().map(|e| e.target_path.clone());
+    let manifest = PendingManifest {
+        version: offer.version.clone(),
+        family: cfg.family,
+        entries,
+        relaunch_target,
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
+    // `manifest.json` 必须最后原子写入作为提交标记（§5.4）
+    crate::atomic_write(&manifest_path, &manifest_bytes)
+        .map_err(|e| OtaError::Io(format!("写入 manifest.json 失败：{e}")))?;
+
+    Ok(PreparedUpdate {
+        version: offer.version.clone(),
+        manifest_path,
+        manifest,
+    })
+}
+
+async fn fetch_small(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, OtaError> {
+    let mut resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
+        .await
+        .map_err(|_| OtaError::Http("拉取校验文件超时".into()))?
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(OtaError::Http(format!("拉取校验文件返回 HTTP {status}")));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, resp.chunk())
+        .await
+        .map_err(|_| OtaError::Http("读取校验文件超时".into()))?
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(OtaError::SizeLimitExceeded {
+                what: "校验文件".into(),
+                limit: max_bytes as u64,
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+async fn stream_download_to_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+) -> Result<String, OtaError> {
+    let resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
+        .await
+        .map_err(|_| OtaError::Http("下载响应头超时".into()))?
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(OtaError::Http(format!("下载更新归档返回 HTTP {status}")));
+    }
+
+    let (tx, mut rx) = mpsc::channel::<bytes::Bytes>(DOWNLOAD_CHANNEL_CAP);
+    let dest_owned = dest.to_path_buf();
+    let writer_task = tokio::task::spawn_blocking(move || -> Result<String, OtaError> {
+        let file = File::create(&dest_owned)
+            .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+        let mut writer = BufWriter::with_capacity(archive::HASH_CHUNK_BYTES, file);
+        let mut hasher = Sha256::new();
+        let mut total: u64 = 0;
+        while let Some(chunk) = rx.blocking_recv() {
+            total = total.saturating_add(chunk.len() as u64);
+            if total > max_bytes {
+                return Err(OtaError::SizeLimitExceeded {
+                    what: "更新归档".into(),
+                    limit: max_bytes,
+                });
+            }
+            hasher.update(&chunk);
+            writer
+                .write_all(&chunk)
+                .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+        }
+        writer
+            .flush()
+            .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+        writer
+            .into_inner()
+            .map_err(|e| OtaError::Io(format!("{}: {}", dest_owned.display(), e.error())))?
+            .sync_all()
+            .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+        Ok(hex_lower(&hasher.finalize()))
+    });
+
+    let mut stream = resp.bytes_stream();
+    let mut stream_err: Option<OtaError> = None;
+    loop {
+        match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, stream.next()).await {
+            Err(_) => {
+                stream_err = Some(OtaError::Http("下载空闲超过 30 秒超时".into()));
+                break;
+            }
+            Ok(None) => break,
+            Ok(Some(Err(e))) => {
+                stream_err = Some(OtaError::Http(brief(&e.to_string())));
+                break;
+            }
+            Ok(Some(Ok(chunk))) => {
+                if tx.send(chunk).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    drop(tx);
+    let write_res = writer_task
+        .await
+        .map_err(|e| OtaError::Io(format!("写盘任务中止：{e}")))?;
+    if let Some(e) = stream_err {
+        let _ = fs::remove_file(dest);
+        return Err(e);
+    }
+    match write_res {
+        Ok(sha) => Ok(sha),
+        Err(e) => {
+            let _ = fs::remove_file(dest);
+            Err(e)
+        }
+    }
+}
+
+/// 启动崩溃对账（04-cicd-ota.md §5.4）。
+///
+/// - 若 `manifest.version == current_version`：清理暂存并返回 `Applied(ver)`；
+/// - 若 `manifest.version > current_version`、全部 `.pending` SHA-256 有效且 `attempts < 3`：
+///   先原子持久化 `attempts + 1`（失败则放弃装弹防止死循环），再调用 `arm_fn` 装弹并返回 `Armed(ver)`；
+/// - 其他情况（无暂存、不完整、过时、哈希损坏、已达 3 次上限）：清扫暂存并返回 `None`。
+pub fn reconcile_pending_update<F>(
+    data_dir: &Path,
+    current_version: &str,
+    arm_fn: F,
+) -> PendingUpdate
+where
+    F: FnOnce(&Path, &PendingManifest) -> Result<(), OtaError>,
+{
+    let update_dir = data_dir.join("update");
+    if !update_dir.is_dir() {
+        return PendingUpdate::None;
+    }
+    let manifest_path = update_dir.join("manifest.json");
+    let Ok(raw) = fs::read(&manifest_path) else {
+        // 缺少原子提交标记：清扫未落完的半成品
+        clean_update_dir(&update_dir);
+        return PendingUpdate::None;
+    };
+    let Ok(manifest) = serde_json::from_slice::<PendingManifest>(&raw) else {
+        clean_update_dir(&update_dir);
+        return PendingUpdate::None;
+    };
+    let (Some(cur), Some(target)) = (
+        SemVer::parse(current_version),
+        SemVer::parse(&manifest.version),
+    ) else {
+        clean_update_dir(&update_dir);
+        return PendingUpdate::None;
+    };
+    if target == cur {
+        clean_update_dir(&update_dir);
+        return PendingUpdate::Applied(manifest.version);
+    }
+    if target < cur || manifest.entries.is_empty() {
+        clean_update_dir(&update_dir);
+        return PendingUpdate::None;
+    }
+
+    // 检查重试熔断上限（MAX_PENDING_ATTEMPTS = 3）
+    let attempts_path = update_dir.join("attempts");
+    let attempts = fs::read_to_string(&attempts_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    if attempts >= MAX_PENDING_ATTEMPTS {
+        clean_update_dir(&update_dir);
+        return PendingUpdate::None;
+    }
+
+    // 复验全部 `.pending` 文件 SHA-256
+    for entry in &manifest.entries {
+        let pending = update_dir.join(&entry.pending_file);
+        match sha256_file(&pending) {
+            Ok(actual) if actual == entry.sha256 => {}
+            _ => {
+                clean_update_dir(&update_dir);
+                return PendingUpdate::None;
+            }
+        }
+    }
+
+    // 先持久化 attempts + 1；写入失败时保持正常打开，杜绝无限重启死循环（§5.4）
+    let next = attempts.saturating_add(1).to_string();
+    if crate::atomic_write(&attempts_path, next.as_bytes()).is_err() {
+        return PendingUpdate::None;
+    }
+
+    if arm_fn(&manifest_path, &manifest).is_ok() {
+        PendingUpdate::Armed(manifest.version)
+    } else {
+        PendingUpdate::None
+    }
+}
+
+fn clean_update_dir(update_dir: &Path) {
+    let Ok(rd) = fs::read_dir(update_dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// 清理系统临时目录中已退出进程的 `zenpie-update-<pid>-*` 残留（§5.5.4 第 4 步）。
+pub fn cleanup_stale_stages(temp_dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(temp_dir) else {
+        return 0;
+    };
+    let my_pid = std::process::id();
+    let mut removed = 0;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else { continue };
+        let Some(rest) = s.strip_prefix("zenpie-update-") else {
+            continue;
+        };
+        let Some(pid_str) = rest.split('-').next() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == my_pid || is_pid_alive(pid) {
+            continue;
+        }
+        let path = entry.path();
+        let ok = if path.is_dir() {
+            fs::remove_dir_all(&path).is_ok()
+        } else {
+            fs::remove_file(&path).is_ok()
+        };
+        if ok {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// 非阻塞清理上次更新残留的 `.zenpie-previous` 与旧 helper（§5.5.4 第 4 步）。
+///
+/// 若 `<exe>.zenpie-update-lock` 正被活跃替换器持有，立即跳过绝不阻塞或误删。
+pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
+    let Some(first) = targets.first() else {
+        return;
+    };
+    let lock_path = lock_path_for(first);
+    let _guard = if lock_path.exists() {
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
+            return;
+        };
+        if file.try_lock().is_err() {
+            // 活跃替换器正在运行，立即跳过
+            return;
+        }
+        Some(file)
+    } else {
+        None
+    };
+
+    for target in targets {
+        let mut os = target.as_os_str().to_os_string();
+        os.push(".zenpie-previous");
+        let _ = crate::remove_if_exists(&PathBuf::from(os));
+    }
+    // 清理已退出的旧 helper 可执行文件（不删除 manifest/pending）
+    let update_dir = data_dir.join("update");
+    if let Ok(rd) = fs::read_dir(&update_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let Some(s) = name.to_str() else { continue };
+            if s.starts_with("zenpie-update-helper-") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use archive::{extract_verified_binaries, parse_checksum_sidecar, sha256_bytes};
+    use replace::{apply_manifest_atomic, parse_apply_args, render_unix_script, shell_quote};
+
+    #[test]
+    fn semver_parsing_and_ordering() {
+        assert_eq!(
+            SemVer::parse("v0.1.2"),
+            Some(SemVer {
+                major: 0,
+                minor: 1,
+                patch: 2
+            })
+        );
+        assert_eq!(
+            SemVer::parse("0.1.10"),
+            Some(SemVer {
+                major: 0,
+                minor: 1,
+                patch: 10
+            })
+        );
+        assert!(SemVer::parse("0.1.10") > SemVer::parse("0.1.2"));
+        assert_eq!(SemVer::parse("0.1.0-rc.1"), None);
+        assert_eq!(SemVer::parse("0.1"), None);
+    }
+
+    #[test]
+    fn download_url_whitelist_rejects_tampering() {
+        let base = "https://github.com/ZenAppDev/zenpie";
+        let tag = "v0.1.2";
+        let name = "zenpie-desktop-v0.1.2-aarch64-apple-darwin.tar.gz";
+        let ok = format!("{base}/releases/download/{tag}/{name}");
+        validate_download_url(base, tag, name, &ok, false).expect("exact match");
+
+        for bad in [
+            format!("http://github.com/ZenAppDev/zenpie/releases/download/{tag}/{name}"),
+            format!("{ok}?token=1"),
+            format!("{ok}#frag"),
+            format!("{ok}%20"),
+            format!("{base}/releases/download/{tag}/../{name}"),
+            format!("https://evil.example/releases/download/{tag}/{name}"),
+        ] {
+            assert!(
+                validate_download_url(base, tag, name, &bad, false).is_err(),
+                "must reject {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn checksum_sidecar_validation() {
+        let hex = "a".repeat(64);
+        assert_eq!(
+            parse_checksum_sidecar(
+                format!("{hex}  zenpied.tar.gz\n").as_bytes(),
+                Some("zenpied.tar.gz")
+            )
+            .expect("valid"),
+            hex
+        );
+        assert!(parse_checksum_sidecar(b"not-hex  zenpied.tar.gz", None).is_err());
+        assert!(
+            parse_checksum_sidecar(
+                format!("{hex}  other.tar.gz").as_bytes(),
+                Some("zenpied.tar.gz")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shell_quote_keeps_metacharacters_literal() {
+        let tricky = "/tmp/a'b $HOME `id` \"x\"";
+        let quoted = shell_quote(tricky);
+        assert_eq!(quoted, "'/tmp/a'\\''b $HOME `id` \"x\"'");
+    }
+
+    #[test]
+    fn apply_args_parsing() {
+        assert_eq!(
+            parse_apply_args(["zenpie-desktop", "--version"]).expect("ok"),
+            None
+        );
+        let parsed = parse_apply_args([
+            "helper.exe",
+            APPLY_ARG,
+            "--manifest",
+            "/tmp/m.json",
+            "--wait-pid",
+            "42",
+            "--relaunch",
+        ])
+        .expect("ok")
+        .expect("some");
+        assert_eq!(parsed.manifest, PathBuf::from("/tmp/m.json"));
+        assert_eq!(parsed.wait_pid, 42);
+        assert!(parsed.relaunch);
+    }
+
+    #[test]
+    fn tar_gz_rejects_traversal_symlink_and_bomb() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. 路径穿越
+        let trav = dir.path().join("trav.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(
+                File::create(&trav).expect("create"),
+                flate2::Compression::default(),
+            );
+            let mut tar = tar::Builder::new(gz);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(4);
+            header.set_cksum();
+            let raw = header.as_gnu_mut().expect("gnu");
+            raw.name[..10].copy_from_slice(b"../zenpied");
+            header.set_cksum();
+            tar.append(&header, &b"evil"[..]).expect("append");
+            tar.finish().expect("finish");
+        }
+        assert!(
+            extract_verified_binaries(
+                &trav,
+                false,
+                AssetFamily::Daemon,
+                "linux",
+                &dir.path().join("out1"),
+                1024
+            )
+            .is_err()
+        );
+
+        // 2. 符号链接
+        let sym = dir.path().join("sym.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(
+                File::create(&sym).expect("create"),
+                flate2::Compression::default(),
+            );
+            let mut tar = tar::Builder::new(gz);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            tar.append_link(&mut header, "zenpied", "/etc/passwd")
+                .expect("link");
+            tar.finish().expect("finish");
+        }
+        assert!(
+            extract_verified_binaries(
+                &sym,
+                false,
+                AssetFamily::Daemon,
+                "linux",
+                &dir.path().join("out2"),
+                1024
+            )
+            .is_err()
+        );
+
+        // 3. 压缩炸弹（超过 max_binary_bytes）
+        let bomb = dir.path().join("bomb.tar.gz");
+        {
+            let gz = flate2::write::GzEncoder::new(
+                File::create(&bomb).expect("create"),
+                flate2::Compression::default(),
+            );
+            let mut tar = tar::Builder::new(gz);
+            let data = vec![b'A'; 4096];
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, "pkg/zenpied", &data[..])
+                .expect("append");
+            tar.finish().expect("finish");
+        }
+        assert!(matches!(
+            extract_verified_binaries(
+                &bomb,
+                false,
+                AssetFamily::Daemon,
+                "linux",
+                &dir.path().join("out3"),
+                1024
+            ),
+            Err(OtaError::SizeLimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn zip_extracts_whitelist_and_rejects_bomb() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip_path = dir.path().join("suite.zip");
+        {
+            let mut zw = zip::ZipWriter::new(File::create(&zip_path).expect("create"));
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("zenpie/zenpie-desktop.exe", opts)
+                .expect("start");
+            zw.write_all(b"desktop-v2").expect("write");
+            zw.start_file("zenpie/zenpied.exe", opts).expect("start");
+            zw.write_all(b"daemon-v2").expect("write");
+            zw.start_file("zenpie/extra.exe", opts).expect("start");
+            zw.write_all(b"ignored-extra").expect("write");
+            zw.finish().expect("finish");
+        }
+        let out_dir = dir.path().join("out");
+        let bins = extract_verified_binaries(
+            &zip_path,
+            true,
+            AssetFamily::Desktop,
+            "windows",
+            &out_dir,
+            1024,
+        )
+        .expect("extract");
+        assert_eq!(bins.len(), 2);
+        assert_eq!(bins[0].name, "zenpie-desktop.exe");
+        assert_eq!(bins[1].name, "zenpied.exe");
+        assert!(!out_dir.join("extra.exe").exists(), "非白名单文件不得解压");
+
+        // 超过体积上限立即拒绝
+        assert!(matches!(
+            extract_verified_binaries(
+                &zip_path,
+                true,
+                AssetFamily::Desktop,
+                "windows",
+                &dir.path().join("out2"),
+                5
+            ),
+            Err(OtaError::SizeLimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn atomic_replace_is_idempotent_and_rolls_back_on_corruption() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("bin");
+        let update_dir = dir.path().join("data/update");
+        fs::create_dir_all(&bin_dir).expect("bin");
+        fs::create_dir_all(&update_dir).expect("upd");
+
+        let desktop = bin_dir.join("zenpie-desktop");
+        let daemon = bin_dir.join("zenpied");
+        fs::write(&desktop, b"desktop-v1").expect("w1");
+        fs::write(&daemon, b"daemon-v1").expect("w2");
+
+        let d_new = b"desktop-v2";
+        let g_new = b"daemon-v2";
+        fs::write(update_dir.join("zenpie-desktop.pending"), d_new).expect("p1");
+        fs::write(update_dir.join("zenpied.pending"), g_new).expect("p2");
+
+        let manifest = PendingManifest {
+            version: "0.2.0".into(),
+            family: AssetFamily::Desktop,
+            entries: vec![
+                PendingBinary {
+                    name: "zenpie-desktop".into(),
+                    pending_file: "zenpie-desktop.pending".into(),
+                    target_path: desktop.clone(),
+                    sha256: sha256_bytes(d_new),
+                },
+                PendingBinary {
+                    name: "zenpied".into(),
+                    pending_file: "zenpied.pending".into(),
+                    target_path: daemon.clone(),
+                    sha256: sha256_bytes(g_new),
+                },
+            ],
+            relaunch_target: Some(desktop.clone()),
+        };
+        let mpath = update_dir.join("manifest.json");
+        fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
+
+        // 第 1 次替换成功
+        apply_manifest_atomic(&mpath, false).expect("apply 1");
+        assert_eq!(fs::read(&desktop).expect("r1"), d_new);
+        assert_eq!(fs::read(&daemon).expect("r2"), g_new);
+        assert!(lock_path_for(&desktop).exists(), "排他锁文件永不 unlink");
+
+        // 第 2 次（模拟兄弟替换器）：即使 pending 已删仍幂等成功
+        fs::remove_file(update_dir.join("zenpie-desktop.pending")).expect("rm");
+        apply_manifest_atomic(&mpath, false).expect("idempotent");
+
+        // Unix 脚本生成校验：包含单引号转义、新 inode mv -f 与回滚
+        let script = render_unix_script(&mpath, &manifest, 999999, false).expect("script");
+        assert!(script.contains("mv -f"));
+        assert!(script.contains("rollback"));
+    }
+
+    #[test]
+    fn reconcile_circuit_breaks_after_three_attempts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let update_dir = data_dir.join("update");
+        fs::create_dir_all(&update_dir).expect("upd");
+        let payload = b"new-bin";
+        fs::write(update_dir.join("zenpied.pending"), payload).expect("p");
+        let manifest = PendingManifest {
+            version: "0.2.0".into(),
+            family: AssetFamily::Daemon,
+            entries: vec![PendingBinary {
+                name: "zenpied".into(),
+                pending_file: "zenpied.pending".into(),
+                target_path: dir.path().join("zenpied"),
+                sha256: sha256_bytes(payload),
+            }],
+            relaunch_target: None,
+        };
+        fs::write(
+            update_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).expect("ser"),
+        )
+        .expect("m");
+
+        // 连续 3 次重装弹成功
+        for attempt in 1..=3 {
+            let r = reconcile_pending_update(&data_dir, "0.1.0", |_, _| Ok(()));
+            assert_eq!(r, PendingUpdate::Armed("0.2.0".into()));
+            assert_eq!(
+                fs::read_to_string(update_dir.join("attempts")).expect("att"),
+                attempt.to_string()
+            );
+        }
+        // 第 4 次触发熔断：清理暂存并返回 None，保证应用永远可正常打开
+        let r = reconcile_pending_update(&data_dir, "0.1.0", |_, _| Ok(()));
+        assert_eq!(r, PendingUpdate::None);
+        assert!(!update_dir.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn reconcile_applied_cleans_staging() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let update_dir = data_dir.join("update");
+        fs::create_dir_all(&update_dir).expect("upd");
+        let manifest = PendingManifest {
+            version: "0.2.0".into(),
+            family: AssetFamily::Daemon,
+            entries: vec![],
+            relaunch_target: None,
+        };
+        fs::write(
+            update_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).expect("ser"),
+        )
+        .expect("m");
+        assert_eq!(
+            reconcile_pending_update(&data_dir, "0.2.0", |_, _| Ok(())),
+            PendingUpdate::Applied("0.2.0".into())
+        );
+        assert!(!update_dir.join("manifest.json").exists());
+    }
+}

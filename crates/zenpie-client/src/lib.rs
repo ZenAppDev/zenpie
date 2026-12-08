@@ -12,8 +12,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
-    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, Event, KeySummary, NewKeyRequest,
-    NewKeyResponse, PluginInfo, PoolStatus, Status, paths,
+    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ApplyUpdateResult, ConfirmRequest, DiscoverResponse,
+    Event, KeySummary, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUpdateDiff,
+    PluginUpdateStatus, PoolStatus, RollbackResult, SourceInfo, SourcesList, Status, paths,
 };
 
 /// 客户端错误。
@@ -255,6 +256,92 @@ impl AdminClient {
     /// 请求网关排空退出。
     pub async fn shutdown(&self) -> Result<Value, ClientError> {
         self.post(paths::SHUTDOWN, &json!({})).await
+    }
+
+    /// 订阅源清单。
+    pub async fn sources(&self) -> Result<SourcesList, ClientError> {
+        self.get(paths::SOURCES).await
+    }
+
+    /// 添加订阅源。
+    pub async fn add_source(
+        &self,
+        id: &str,
+        repository: &str,
+        index_url: Option<&str>,
+    ) -> Result<SourceInfo, ClientError> {
+        self.post(
+            paths::SOURCES,
+            &json!({"id": id, "repository": repository, "index_url": index_url}),
+        )
+        .await
+    }
+
+    /// 删除订阅源。
+    pub async fn remove_source(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&format!("{}/{id}", paths::SOURCES)).await
+    }
+
+    /// 刷新索引自发现目录（绝不自动安装）。
+    pub async fn discover(
+        &self,
+        source: Option<&str>,
+        mark_seen: bool,
+    ) -> Result<DiscoverResponse, ClientError> {
+        self.post(
+            paths::DISCOVER,
+            &json!({"source": source, "mark_seen": mark_seen}),
+        )
+        .await
+    }
+
+    /// 检查已安装插件更新。
+    pub async fn check_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
+        self.post(paths::CHECK_UPDATES, &json!({})).await
+    }
+
+    /// 从索引暂存安装并返回 Stage 0 权限 Diff。
+    pub async fn install_preview(
+        &self,
+        id: &str,
+        source: Option<&str>,
+    ) -> Result<PluginUpdateDiff, ClientError> {
+        self.post(paths::INSTALL, &json!({"id": id, "source": source}))
+            .await
+    }
+
+    /// 暂存已安装网关插件的更新并返回 Stage 0 权限 Diff。
+    pub async fn update_preview(&self, id: &str) -> Result<PluginUpdateDiff, ClientError> {
+        self.post(&paths::plugin(id, "update/preview"), &json!({}))
+            .await
+    }
+
+    /// 携带用户确认的联合 SHA-256 应用更新并热重载。
+    pub async fn update_apply(
+        &self,
+        id: &str,
+        expected_combined_sha256: &str,
+    ) -> Result<ApplyUpdateResult, ClientError> {
+        self.post(
+            &paths::plugin(id, "update/apply"),
+            &json!({"expected_combined_sha256": expected_combined_sha256}),
+        )
+        .await
+    }
+
+    /// 回退插件到上一版本快照。
+    pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackResult, ClientError> {
+        self.post(&paths::plugin(id, "rollback"), &json!({})).await
+    }
+
+    /// 锁定插件版本。
+    pub async fn pin_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "pin"), &json!({})).await
+    }
+
+    /// 解除插件版本锁定。
+    pub async fn unpin_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "unpin"), &json!({})).await
     }
 
     /// 订阅事件流（SSE）。

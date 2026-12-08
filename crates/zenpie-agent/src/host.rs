@@ -19,12 +19,12 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
-use zenpie_host::discovery::InstallState;
+use zenpie_host::discovery::{self, InstallState, Sources, Staged};
 use zenpie_host::loader::Loader;
 use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, MemorySettings, WasmRuntime};
 use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, PluginKind, Slot, TrustLedger, Version, digest_dir, gate,
-    scan_root,
+    Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, Slot, TrustLedger, TrustRecord,
+    Version, digest_dir, gate, scan_root,
 };
 
 use crate::sync::{Preview, SyncError, SyncExecutor};
@@ -101,17 +101,40 @@ pub enum LocalState {
 pub struct LocalPlugin {
     /// id。
     pub id: String,
+    /// 展示名。
+    pub name: String,
     /// 版本。
     pub version: String,
+    /// 执行形态（`declarative` / `wasm` / `rust-dylib`）。
+    pub kind: String,
     /// 槽位。
     pub slots: Vec<String>,
     /// 联合 SHA-256（确认时回传）。
     pub sha256: Option<String>,
+    /// 来源标签。
+    pub source: String,
     /// 是否启用。
     pub enabled: bool,
+    /// 是否存在上一版本回退快照。
+    pub can_rollback: bool,
     /// 状态。
     #[serde(flatten)]
     pub state: LocalState,
+}
+
+/// 本机插件应用暂存更新的结果（与管理面 `ApplyUpdateResult` 语义对称）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LocalApplyOutcome {
+    /// 是否成功落盘激活（失败自动回滚时为 `false`）。
+    pub applied: bool,
+    /// 插件 id。
+    pub id: String,
+    /// 目标版本号。
+    pub version: String,
+    /// 若失败自动回滚，记录还原后的旧版本。
+    pub rolled_back: Option<String>,
+    /// 失败并自动回滚的原因。
+    pub reason: Option<String>,
 }
 
 struct Record {
@@ -140,6 +163,9 @@ pub struct LocalHost {
     refresh_lock: tokio::sync::Mutex<()>,
     settings: Arc<MemorySettings>,
     saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
+    http: zenpie_x::ota::HttpClient,
+    staged: Mutex<BTreeMap<String, Staged>>,
+    host_policy: HostPolicy,
 }
 
 impl fmt::Debug for LocalHost {
@@ -205,6 +231,7 @@ impl LocalHost {
             ..HostServices::default()
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
+        let http = zenpie_x::ota::http_client().map_err(io)?;
         Ok(Self {
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
             data_dir,
@@ -215,7 +242,16 @@ impl LocalHost {
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
             saved_settings: Mutex::new(saved),
+            http,
+            staged: Mutex::new(BTreeMap::new()),
+            host_policy: HostPolicy::default(),
         })
+    }
+
+    /// 替换出站索引/下载 HTTP 客户端（如追加企业自签 CA 或测试 CA）。
+    pub fn with_http_client(mut self, http: zenpie_x::ota::HttpClient) -> Self {
+        self.http = http;
+        self
     }
 
     /// 写入插件某个模块的设置（桌面端能力中心同步过来的配置，插件经 `settings` 导入读取）。
@@ -398,9 +434,19 @@ impl LocalHost {
             .iter()
             .map(|(id, r)| {
                 let m = r.candidate.as_ref().map(|c| &c.manifest);
+                let kind = m
+                    .map(|m| match m.kind {
+                        PluginKind::Declarative => "declarative",
+                        PluginKind::Wasm => "wasm",
+                        PluginKind::RustDylib => "rust-dylib",
+                    })
+                    .unwrap_or_default()
+                    .to_string();
                 LocalPlugin {
                     id: id.clone(),
+                    name: m.map(|m| m.name.clone()).unwrap_or_else(|| id.clone()),
                     version: m.map(|m| m.version.clone()).unwrap_or_default(),
+                    kind,
                     slots: m
                         .map(|m| {
                             m.modules
@@ -410,11 +456,275 @@ impl LocalHost {
                         })
                         .unwrap_or_default(),
                     sha256: r.candidate.as_ref().map(|c| c.sha256.clone()),
+                    source: r
+                        .candidate
+                        .as_ref()
+                        .map(|c| c.source.clone())
+                        .unwrap_or_default(),
                     enabled: active.contains(id),
+                    can_rollback: self.has_rollback(id),
                     state: r.state.clone(),
                 }
             })
             .collect()
+    }
+
+    /// 插件是否存在本地上一版本回退快照。
+    pub fn has_rollback(&self, id: &str) -> bool {
+        if discovery::check_plugin_id(id).is_err() {
+            return false;
+        }
+        let root = self.plugins_dir().join(".rollback").join(id);
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
+    }
+
+    /// 原子切换独占本机槽位（如 `skills`）：先停用同槽位旧插件再启用新插件，避免独占冲突。
+    pub async fn switch_exclusive(&self, slot: &str, activate_id: &str) -> Result<(), HostError> {
+        let target_slot = Slot::parse(slot)
+            .ok_or_else(|| HostError::InvalidPlan(format!("未知槽位 `{slot}`")))?;
+        if target_slot.runs_in_gateway() {
+            return Err(HostError::InvalidPlan(format!(
+                "槽位 `{slot}` 由网关 zenpied 托管"
+            )));
+        }
+        let same_slot: Vec<String> = {
+            let records = lock(&self.records);
+            let Some(target) = records.get(activate_id) else {
+                return Err(HostError::NotFound(activate_id.to_string()));
+            };
+            let ok = target
+                .candidate
+                .as_ref()
+                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == target_slot));
+            if !ok {
+                return Err(HostError::InvalidPlan(format!(
+                    "插件 {activate_id} 未声明 `{slot}` 槽位"
+                )));
+            }
+            records
+                .iter()
+                .filter(|(id, r)| {
+                    id.as_str() != activate_id
+                        && r.candidate.as_ref().is_some_and(|c| {
+                            c.manifest.modules.iter().any(|m| m.slot == target_slot)
+                        })
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        let bytes = {
+            let mut active = lock(&self.active);
+            for old in same_slot {
+                active.remove(&old);
+            }
+            active.insert(activate_id.to_string());
+            serde_json::to_vec_pretty(&*active).map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
+        self.refresh().await
+    }
+
+    /// 按 `<data>/plugin-sources.toml` 检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
+    pub async fn check_updates_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
+        let sources = Sources::load(&self.data_dir.join("plugin-sources.toml")).map_err(io)?;
+        let mut indexes = BTreeMap::new();
+        for src in sources.sources.into_iter().filter(|s| s.enabled) {
+            if let Ok(fetched) = discovery::fetch_index(&self.http, &src, cache_dir).await {
+                indexes.insert(src.id.clone(), fetched.index);
+            }
+        }
+        let mut out = Vec::new();
+        let manifests: Vec<Manifest> = lock(&self.records)
+            .values()
+            .filter_map(|r| r.candidate.as_ref().map(|c| c.manifest.clone()))
+            .collect();
+        for m in manifests {
+            let state = InstallState::load(&self.data_dir, &m.id);
+            out.push(discovery::check_update(
+                &m,
+                state.as_ref(),
+                &indexes,
+                host_version(),
+                &self.host_policy,
+            ));
+        }
+        serde_json::to_value(out).map_err(io)
+    }
+
+    /// 暂存本机槽位插件（`skills` / `agent`）的安装或更新并返回 Stage 0 `UpdateDiff` JSON。
+    pub async fn preview_update_json(
+        &self,
+        cache_dir: &Path,
+        id: &str,
+        source: Option<&str>,
+    ) -> Result<Value, HostError> {
+        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let dir = self.plugins_dir().join(id);
+        let current = std::fs::read_to_string(dir.join("plugin.toml"))
+            .ok()
+            .and_then(|t| Manifest::parse(&t).ok());
+        let state = InstallState::load(&self.data_dir, id);
+        let source_id = match (&current, &state) {
+            (Some(_), Some(st)) => st.source_id.clone().ok_or_else(|| {
+                HostError::InvalidPlan(format!("插件 {id} 是本地安装，不能从索引更新"))
+            })?,
+            (Some(_), None) => {
+                return Err(HostError::InvalidPlan(format!(
+                    "插件 {id} 没有安装来源记录，不能从索引更新"
+                )));
+            }
+            (None, _) => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
+        };
+        let sources = Sources::load(&self.data_dir.join("plugin-sources.toml")).map_err(io)?;
+        let src = sources
+            .get(&source_id)
+            .cloned()
+            .ok_or_else(|| HostError::NotFound(format!("订阅源 {source_id}")))?;
+        let fetched = discovery::fetch_index(&self.http, &src, cache_dir)
+            .await
+            .map_err(io)?;
+        let entry = fetched
+            .index
+            .get(id)
+            .cloned()
+            .ok_or_else(|| HostError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
+        discovery::compatibility(&entry, host_version(), &self.host_policy)
+            .map_err(HostError::InvalidPlan)?;
+        if !entry
+            .slots
+            .iter()
+            .any(|s| s.slot == "skills" || s.slot == "agent")
+        {
+            return Err(HostError::InvalidPlan(format!(
+                "{id} 是网关槽位插件，应由 zenpied 安装与管理"
+            )));
+        }
+        discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
+            .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let archive = discovery::download(&self.http, &entry.download_url)
+            .await
+            .map_err(io)?;
+        let current_sha = state
+            .as_ref()
+            .map(|s| s.combined_sha256.clone())
+            .unwrap_or_default();
+        let staged = discovery::stage_archive(
+            &archive,
+            &entry,
+            &src,
+            &self.plugins_dir(),
+            current.as_ref().map(|m| (m, current_sha.as_str())),
+            &self.host_policy,
+        )
+        .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
+        lock(&self.staged).insert(id.to_string(), staged);
+        Ok(diff_json)
+    }
+
+    /// 携带用户确认的联合 SHA-256 落盘更新本机插件、更新账本并触发 Stage 6 热重载；
+    /// 停用态保持停用，激活态新版实例化失败自动回滚。
+    pub async fn apply_staged(
+        &self,
+        id: &str,
+        confirmed_sha256: &str,
+    ) -> Result<LocalApplyOutcome, HostError> {
+        let staged = lock(&self.staged)
+            .remove(id)
+            .ok_or_else(|| HostError::InvalidPlan(format!("没有 {id} 的暂存预览，请先查看更新")))?;
+        let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
+        let rollback_root = self.plugins_dir().join(".rollback").join(id);
+        let was_installed = self.plugins_dir().join(id).join("plugin.toml").is_file();
+
+        discovery::apply(
+            &self.plugins_dir(),
+            &self.data_dir,
+            &staged,
+            confirmed_sha256,
+        )
+        .map_err(|e| match e {
+            discovery::DiscoveryError::ConfirmMismatch { .. } => HostError::ConfirmMismatch,
+            other => io(other),
+        })?;
+
+        if let Some(t) = &old_trust
+            && was_installed
+        {
+            let bytes = serde_json::to_vec(t).map_err(io)?;
+            zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(io)?;
+        }
+
+        let ledger_text = {
+            let candidate = Candidate {
+                manifest: staged.manifest.clone(),
+                sha256: staged.state.combined_sha256.clone(),
+                source: staged.state.source_label(),
+            };
+            let mut ledger = lock(&self.ledger);
+            ledger.confirm(&candidate);
+            ledger.to_toml().map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
+            .map_err(io)?;
+
+        self.refresh().await?;
+        let state = lock(&self.records).get(id).map(|r| r.state.clone());
+        if let Some(LocalState::Failed { reason }) = state
+            && was_installed
+        {
+            let rolled = self.rollback_plugin(id).await?;
+            return Ok(LocalApplyOutcome {
+                applied: false,
+                id: id.to_string(),
+                version: staged.manifest.version,
+                rolled_back: Some(rolled),
+                reason: Some(reason),
+            });
+        }
+        Ok(LocalApplyOutcome {
+            applied: true,
+            id: id.to_string(),
+            version: staged.manifest.version,
+            rolled_back: None,
+            reason: None,
+        })
+    }
+
+    /// 回退本机插件到最近一份本地快照并恢复旧信任记录，无需联网。
+    pub async fn rollback_plugin(&self, id: &str) -> Result<String, HostError> {
+        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let root = self.plugins_dir().join(".rollback").join(id);
+        let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let (version, _) =
+            discovery::rollback(&self.plugins_dir(), &self.data_dir, id).map_err(io)?;
+        let ledger_text = {
+            let mut ledger = lock(&self.ledger);
+            match trust {
+                Some(t) => ledger.restore(t),
+                None => {
+                    ledger.revoke(id);
+                }
+            }
+            ledger.to_toml().map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
+            .map_err(io)?;
+        self.refresh().await?;
+        Ok(version)
+    }
+
+    /// 锁定或解除本机插件版本锁定。
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), HostError> {
+        let mut st = InstallState::load(&self.data_dir, id)
+            .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
+        st.pinned = pinned;
+        st.save(&self.data_dir, id).map_err(io)
     }
 
     /// 启用 / 停用（持久化后刷新）。
