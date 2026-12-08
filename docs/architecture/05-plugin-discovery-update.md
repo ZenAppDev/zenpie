@@ -1,6 +1,6 @@
 # zenpie 插件索引自发现与更新规范
 
-> 状态：草案 v2（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，主仓 CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)。
+> 状态：草案 v3（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，主仓 CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：定义插件仓库索引（`registry.json`）的自动化生成与校验契约，以及 ZenPie 双宿主（`zenpied` + `zenpie-agent`）基于该索引完成**官方/订阅源新插件自发现**与**已安装插件版本更新、权限 Diff 审批、无感热重载及回滚**的完整机制。
 
 ---
@@ -12,7 +12,9 @@ ZenPie 的微内核与插件物理分仓，插件生态不依赖中心化应用�
 1. **新插件自发现（New Plugin Discovery）**：当官方插件仓库 `ZenAppDev/zenpie-plugins`（或用户订阅的社区插件集合仓）上架新插件并刷新 `registry.json` 后，客户端下次刷新索引即可自动发现新上架插件并按槽位呈现，无需升级 ZenPie 本体，也无需手工粘贴 URL。
 2. **已安装插件版本更新（Installed Plugin Update）**：将本机已安装插件清单与对应来源仓库的 `registry.json` 最新版本号比对，自动检出可升级版本，经兼容性预筛、包级与联合 SHA-256 校验、权限 Diff 人工确认后原子热更新。
 
-同时严守五条产品与安全红线（对齐 [PRODUCT.md](../../PRODUCT.md) 与 [03-plugin-abi.md](03-plugin-abi.md)）：
+同时严守六条产品与安全红线（对齐 [PRODUCT.md](../../PRODUCT.md)、[03-plugin-abi.md](03-plugin-abi.md) 与 [11-persistence-and-caching.md](11-persistence-and-caching.md)）：
+
+- **本地优先、缓存先行，绝不阻塞本地插件展示**：本机已安装插件清单与独占槽位状态属于纯本地资产，打开插件中心或启动桌面端时必须第一帧立即可见；远端 `registry.json` 与更新比对默认秒读本地持久化缓存，后台走 Fresh TTL + Single-Flight + `ETag` 异步刷新（SWR），**严禁把本地已装插件挡在远端拉网之后**。
 
 - **官方与社区零特权同权**：`ZenAppDev/zenpie-plugins` 只是默认预置的第一个索引订阅源，任何社区或团队仓库只要维护同格式 `registry.json`，加入订阅后即享有完全一致的新插件自发现与版本更新能力；官方源也可禁用或移除。
 - **默认不越界与零遥测**：只读拉取公开 `registry.json`，不上传本机已安装插件清单、账号或设备指纹；发现的新插件仅在插件中心展示，**绝不自动下载或启用**。
@@ -78,9 +80,9 @@ ZenPie 的微内核与插件物理分仓，插件生态不依赖中心化应用�
 
 ## 3. 客户端订阅源管理与增量同步
 
-### 3.1 多源订阅清单（`<data-dir>/plugin-sources.toml`）
+### 3.1 多源订阅清单（`<config-dir>/plugin-sources.toml`）
 
-客户端本地维护订阅源清单，开箱默认仅预置官方插件仓 1 条索引，用户可随时添加社区或团队内部插件集合仓：
+客户端本地维护订阅源清单（默认落盘在 `~/.zenpie/config/plugin-sources.toml`，向下兼容历史 `<data-dir>/plugin-sources.toml` 平滑迁移，见 [11-persistence-and-caching.md §2 / §6.3](11-persistence-and-caching.md)），开箱默认仅预置官方插件仓 1 条索引，用户可随时添加社区或团队内部插件集合仓：
 
 ```toml
 schema_version = 1
@@ -96,14 +98,18 @@ enabled = true
 - **单仓库补充能力**：对于未维护 `registry.json` 的独立社区单插件 GitHub 仓库，用户仍可直接粘贴 `https://github.com/<owner>/<repo>` 安装（按 `registry.json` → GitHub Releases `.zenpie-plugin` → 根目录纯声明 `plugin.toml` 顺序只读探测），其后续更新通过该仓库的 GitHub Releases API 检查。
 - **来源绑定防劫持**：每个已安装插件在宿主状态目录 `<data-dir>/plugin-state/<id>.json`（**存放在插件目录之外，绝不干扰 `combine_sha256`**）记录 `source_id`、`repository`、`installed_version`、`installed_tag`、`package_sha256`、`combined_sha256`、`pinned`（版本锁定开关）。**更新检查只认该插件最初安装的来源仓库**，即使另一个订阅源出现同名 `id` 也绝不会跨源劫持替换。
 
-### 3.2 低开销拉取、ETag 缓存与防限流
+### 3.2 本地优先缓存、SWR 后台同步与防限流（对齐 [11-persistence-and-caching.md §4](11-persistence-and-caching.md)）
 
-- **1 次请求覆盖整仓**：`ZenAppDev/zenpie-plugins` 中全部官方插件（`router-core`、`mcp-hub`、`skills-hub`、`provider-std` 及 6 家 Agent 插件及未来新增插件）统一通过 **1 次** `registry.json` 拉取完成新插件发现与全量版本比对，彻底避免逐个插件调 GitHub API 触碰 60 次/小时未认证限流。
-- **条件请求缓存**：客户端将每个源的响应正文、`revision`、`ETag` 与拉取时间缓存在 `<cache-dir>/discovery/<source-id>.json`；刷新时携带 `If-None-Match`，服务端返回 `304 Not Modified` 时零正文传输、直接复用本地缓存。
-- **刷新时机与限流退让**：
-  - 支持用户随时手动刷新；后台默认仅在启动延迟后检查 1 次及每 24 小时检查 1 次（设置页可一键关闭后台检查）；
-  - 遇 `403`/`429` 限流时遵循 `X-RateLimit-Reset` 暂停退让；用户可在设置页可选填个人只读 GitHub Token（以 `enc:v1:` 加密存储）提高限额，始终不强制登录；
-  - 离线状态下直接读取本地缓存快照与 `<plugins-dir>` 扫描结果，清晰标注“上次同步时间”，不影响已安装插件管理与本地快照回滚。
+- **1 次请求覆盖整仓 + 双宿主共享缓存**：`ZenAppDev/zenpie-plugins` 中全部官方插件统一通过 **1 次** `registry.json` 拉取完成新插件发现与全量版本比对；`zenpied` 与 `zenpie-agent` **共享同一份** `<cache-dir>/discovery/<source-id>.json` 缓存，单次刷新绝不对同一源重复发多次外网请求，彻底避免触碰 GitHub 60 次/小时未认证限流。
+- **缓存先行 + Fresh TTL + Single-Flight 条件刷新（SWR）**：
+  - **纯本地秒读（默认打开路径）**：打开插件中心、切换页面或响应本地状态变更事件时，**只读本地已装清单与本地缓存快照（`<cache-dir>/discovery/<source-id>.json` + `update-summary.json`）**，外网请求数为 `0`，首帧 `< 16 ms` 呈现；
+  - **Fresh TTL（默认 30 分钟）与 Single-Flight 合并**：距上次成功拉取未超过 `30 分钟` 时，后台常规触发直接复用本地缓存不打网；超过 `30 分钟` 或用户显式点击「刷新」时，按 `source_id` 经 Single-Flight 合并（同源同时最多 1 个在途请求）携带 `If-None-Match` 发起条件请求（连接超时 `5s`、总超时 `10s`），返回 `304 Not Modified` 时仅更新 `fetched_at`、零正文解析、零界面闪烁；
+  - **已读基线独立于缓存**：`last_seen_ids` 持久化在 `<state-dir>/discovery-seen.json` 而非可丢弃的 `cache/` 文件内，清理缓存不会导致历史插件反复重弹 `新上架`；
+  - **内容寻址归档缓存**：下载校验通过的 `.zenpie-plugin` 同步缓存在 `<cache-dir>/packages/<sha256>.zenpie-plugin`（LRU + `256 MiB` 上限，复用前强制复算 SHA-256），重复预览或重装同版本零二次下载。
+- **刷新时机、限流退让与离线可用**：
+  - 支持用户随时手动强制刷新（绕过 Fresh TTL）；后台默认仅在首帧就绪延迟后按 TTL 检查 1 次及每 24 小时检查 1 次（设置页可一键关闭后台检查），**严禁在进入事件循环前同步阻塞等待外网**；
+  - 遇 `403`/`429` 限流时记录 `rate_limit_until` 并遵循 `X-RateLimit-Reset` 暂停退让；用户可在设置页可选填个人只读 GitHub Token（以 `enc:v1:` 加密存储）提高限额，始终不强制登录；
+  - 离线或弱网状态下直接读取本地缓存快照与 `<plugins-dir>` 扫描结果，清晰标注“上次同步时间”，不影响已安装插件管理、启停、卸载与本地快照回滚。
 
 ---
 
@@ -201,18 +207,23 @@ zenpied plugins rollback <plugin-id>
 
 ### 6.2 管理面 API（`127.0.0.1:3626`）与 SSE
 
+读缓存与远端同步严格拆分为两类端点，杜绝打开界面或收到 SSE 事件时反复阻塞拉网（详设见 [11-persistence-and-caching.md §4.3](11-persistence-and-caching.md)）：
+
 | 端点 / 事件 | 说明 |
 | --- | --- |
 | `GET / POST / DELETE /api/v1/plugins/sources` | 订阅源增删改查与启停 |
-| `POST /api/v1/plugins/discover` | 刷新索引并返回目录视图、兼容状态与 `NewInRegistry` 新插件标记 |
-| `POST /api/v1/plugins/check-updates` | 按绑定来源比对所有已装插件，汇总返回 `zenpied` 与本地 `zenpie-agent` 的更新状态 |
-| `POST /api/v1/plugins/:id/update/preview` | 下载暂存、校验双 SHA-256 并返回 Stage 0 `UpdateDiff`（零代码执行） |
+| `GET /api/v1/plugins/catalog` | **纯本地秒读（零外网）**：读取本地缓存目录、`last_synced_at`、`stale` 标记与 `NewInRegistry` 新插件差集 |
+| `GET /api/v1/plugins/updates` | **纯本地秒读（零外网）**：按绑定来源基于本地缓存索引比对已装插件版本状态 |
+| `POST /api/v1/plugins/sync` | 异步后台同步订阅源（`{ "source"?: id, "force"?: bool }`），走 Fresh TTL + Single-Flight + `ETag`，完成后经 SSE 增量推送 |
+| `POST /api/v1/plugins/discover` / `check-updates` | 兼容保留端点，支持 `cache_mode = "cache_only" \| "swr" \| "force_refresh"`；桌面端常规刷新一律优先走本地秒读 + 后台 `sync`，**严禁在 SSE 回调里再次触发外网拉取（防回流风暴）** |
+| `POST /api/v1/plugins/:id/update/preview` | 优先命中 `cache/packages/<sha256>`（未命中再下载），校验双 SHA-256 并返回 Stage 0 `UpdateDiff`（零代码执行） |
 | `POST /api/v1/plugins/:id/update/apply` | 携带核对后的 `expected_combined_sha256` 落盘切换、更新信任账本并热重载 |
 | `POST /api/v1/plugins/:id/rollback` | 回退至本地最近 1 份稳定快照 |
-| SSE：`plugin.index_refreshed` / `plugin.updates_checked` / `plugin.updated` / `plugin.rolled_back` | 实时推送桌面端更新状态与自发现结果 |
+| SSE：`plugin.index_refreshed` / `plugin.updates_checked` / `plugin.updated` / `plugin.rolled_back` | 实时推送桌面端更新状态与自发现结果；客户端收到后仅刷新纯本地读视图 |
 
-### 6.3 桌面端交互对齐（[02-layout.md §4.3](02-layout.md)）
+### 6.3 桌面端交互对齐（[02-layout.md §4.3](02-layout.md)、[11-persistence-and-caching.md §5](11-persistence-and-caching.md)）
 
+- **本地优先、首帧即现**：打开桌面端或进入「插件中心」时，**必须立即展示本机已安装插件与独占槽位状态（`< 16 ms`）**，严禁因等待远端索引而整页显示「正在加载插件索引…」屏蔽本地插件；切到「官方与社区仓库」秒读本地缓存并标注「上次同步时间」，后台静默刷新仅在右上角呈现轻态「刷新中…」，绝不清空已有目录。
 - **克制提示**：无更新时界面保持完全安静；检出已装插件更新时仅在侧栏「插件中心」旁显示素净计数，在「插件中心」顶栏展示单行可折叠提示条；发现官方/订阅源新上架插件时仅在「官方与社区仓库」标签页内以素净文字标注 `新上架`（禁用彩色营销角标）。
 - **原生更新确认对话框**：系统级模态、插件不可伪造；清晰列示版本变化、来源仓库、双 SHA-256 与逐条权限 Diff，无权限新增时素净注明「本次更新未请求新增权限」，有权限扩张或 `rust-dylib` 升格时琥珀色高亮逐条呈现，底部仅设 `取消` 与唯一主按钮 `确认并更新`。
 

@@ -15,6 +15,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - **多实例对等联邦规范**：[docs/architecture/08-multi-instance-federation.md](docs/architecture/08-multi-instance-federation.md)（多机对等无序互联、默认单跳非传递汇聚、桌面端零黑盒直管与安全域防外泄）
 - **MCP Hub 规范**：[docs/architecture/09-mcp-hub.md](docs/architecture/09-mcp-hub.md)（自由接入远程 HTTP / 本机 stdio MCP、Official MCP Registry 与社区黄页一键发现、三维矩阵与全 GUI 掌控）
 - **Skills Hub 规范**：[docs/architecture/10-skills-hub.md](docs/architecture/10-skills-hub.md)（开放 `SKILL.md` 规范、纯 Rust 对接 `skills.sh` / GitHub / 本地目录一键发现、安全审计、L1/L2/L3 渐进加载与安全落盘）
+- **本地优先持久化与多层缓存规范**：[docs/architecture/11-persistence-and-caching.md](docs/architecture/11-persistence-and-caching.md)（`~/.zenpie/` 统一布局与单写者边界、UI/运行态/日志持久化、SWR 索引与归档缓存、插件中心零阻塞首帧与损坏分级自愈）
 - **Core Wasm ABI 规范**：[docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md)（Core Wasm 线性内存 JSON 载荷、`BodyHandle` 零拷贝流式直通与 `wasmi` 宿主桥接协议）
 - **文档与决策索引**：[docs/INDEX.md](docs/INDEX.md)（全仓文档与 `docs/adr/` 索引）
 - **团队协作与提交流程**：[CONTRIBUTING.md](CONTRIBUTING.md)（0→1 探索期共识规则、PR/Commit 规范、AI 协作底线）
