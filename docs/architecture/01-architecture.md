@@ -1,6 +1,6 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v8（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)。
+> 状态：草案 v8（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
 > 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务或 Skills，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的核心决策
@@ -76,7 +76,7 @@
 ### 2.1 双进程分工与 `zenpied` CLI
 
 - **`zenpied`（网关加载器）**：内置双端口 `axum`、纯 Rust `reqwest` 受控客户端、通用 `KeyPool`、加密存储与 `zenpie-host`；本机 CLI 子命令经平台安全 IPC 委托运行中的 `zenpied` 执行，确保数据目录唯一写入者。核心子命令：`serve`、`mcp [--profile <name>]`（stdio→`/mcp` 桥接）、`admin-header list|add|remove|rotate`、`plugins list|install <repo-or-pkg>|install --dev <dir>|confirm|activate|disable|reload|remove|pack`、`update check|apply`、`stop`、`safe-mode status|clear`、`version [--json]`。
-- **ZenPie Desktop（外壳与本地加载器）**：负责渲染插件声明 UI、多实例管理与 `daemonctl` 托管；内嵌 `zenpie-agent` 运行 `skills` 与 `agent.*` 插件并执行 `Plan-Only` 安全落盘。
+- **ZenPie Desktop（外壳与本地加载器）**：负责渲染插件声明 UI、多实例联邦与透明下钻管理（[08-multi-instance-federation.md](08-multi-instance-federation.md)）及 `daemonctl` 托管；内嵌 `zenpie-agent` 运行 `skills` 与 `agent.*` 插件并执行 `Plan-Only` 安全落盘。
 
 ### 2.2 三平台系统集成对等表（macOS · Windows · Linux）
 
@@ -213,7 +213,7 @@ zenpie-plugins/
 | **M0 加载器与布局原型** | 纯 Rust `reqwest` + `tests/deps` 与三平台 CI 守门；`zenpie-host` Stage 0–7（基于纯 Rust **`wasmi`** Core Wasm 运行时原型、独占互斥、总线、`ResumableCall` 异步桥接与 `KeyPool`）；`gpui-component` 主骨架与 4 套模板三平台实跑 | 网关全树（含 `wasmi`）`CC=/bin/false` 全绿；`wasmi::Module` 加载 `< 5 ms`、流式代理开销 `< 1 ms`；独占互斥与故障隔离全绿；三平台截图 |
 | **M1 网关与首批网关插件** | `zenpied` 双平面底座与加密存储；建 `ZenAppDev/zenpie-plugins` 交付 `router-core`、`provider-std`、首个订阅插件、`mcp-hub`（含 WebSearch MCP 工具，见 [07-websearch.md](07-websearch.md)）与自动生成 `registry.json`；落地 `[release]` 发版流水线与插件索引发现/更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） | 装入插件后模型流式推理、多 Key 冷却回退与静/动态 MCP（含联网搜索工具）全通；插件索引自发现、权限 Diff 更新与内部三平台发版冒烟全通 |
 | **M2 桌面端与首批 6 家 Agent** | 桌面端主骨架、能力中心导航与 `daemonctl`；`zenpie-agent` 与 `zenpie-edit`；`skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}`；双进程 OTA 原子替换与插件中心索引更新弹窗（[04-cicd-ota.md §7](04-cicd-ota.md)、[05-plugin-discovery-update.md §7](05-plugin-discovery-update.md)） | 三平台界面自由勾选 MCP（含 WebSearch 工具）/Skills 分配与静/动态模式，Diff 预览落盘与回滚全通；三平台实机 OTA 与插件热更新全通（首个公开版 `v0.1`） |
-| **M3 多实例与社区生态** | 多实例管理；对接 `registry.json` 与任意社区 GitHub 仓库一键安装/独占切换；`zenpie-preview`；`api`/`abi`/`decl` 定版 `1.0` | 社区新建 GitHub 仓库数分钟即可开发发布新供应商、新 Agent 或替代型独占插件 |
+| **M3 多实例与社区生态** | 多实例对等联邦管理（多机平等无序互联、默认单跳非传递汇聚、桌面端零黑盒直管与安全域防外泄，见 [08-multi-instance-federation.md](08-multi-instance-federation.md)）；对接 `registry.json` 与任意社区 GitHub 仓库一键安装/独占切换；`zenpie-preview`；`api`/`abi`/`decl` 定版 `1.0` | 本地与远端/内网多节点并发使用且 GUI 零黑盒管理全通；社区新建 GitHub 仓库数分钟即可开发发布新供应商、新 Agent 或替代型独占插件 |
 | **M4 生态深化** | 开放更多 `middleware.*`、`observer.*` 插件与跨设备配置同步 | — |
 
 ---
