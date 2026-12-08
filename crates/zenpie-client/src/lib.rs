@@ -4,6 +4,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod manager;
+
+pub use manager::{
+    DiscoveredPeerHint, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
+};
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,9 +18,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
-    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ApplyUpdateResult, ConfirmRequest, DiscoverResponse,
-    Event, KeySummary, LogEntry, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUpdateDiff,
-    PluginUpdateStatus, PoolStatus, RollbackResult, SourceInfo, SourcesList, Status, paths,
+    ADMIN_HEADER, AddPeerRequest, AddPoolKeyRequest, ApiError, ApplyUpdateResult, ConfirmRequest,
+    DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest, NewKeyResponse, PeerInfo,
+    PluginInfo, PluginUpdateDiff, PluginUpdateStatus, PoolStatus, RollbackResult, SourceInfo,
+    SourcesList, Status, UpdatePeerRequest, paths,
 };
 
 /// 客户端错误。
@@ -231,8 +238,7 @@ impl AdminClient {
             paths::ADMIN_KEYS,
             &NewKeyRequest {
                 label: label.into(),
-                agent: None,
-                models: Vec::new(),
+                ..NewKeyRequest::default()
             },
         )
         .await
@@ -342,6 +348,54 @@ impl AdminClient {
     ) -> Result<PluginUpdateDiff, ClientError> {
         self.post(paths::INSTALL, &json!({"id": id, "source": source}))
             .await
+    }
+
+    /// 从无 `registry.json` 的社区单插件仓库直接暂存安装并返回 Stage 0 权限 Diff。
+    pub async fn install_repo_preview(
+        &self,
+        repository: &str,
+        release_api_url: Option<&str>,
+    ) -> Result<PluginUpdateDiff, ClientError> {
+        self.post(
+            paths::INSTALL,
+            &json!({"repository": repository, "release_api_url": release_api_url}),
+        )
+        .await
+    }
+
+    /// 原子切换独占槽位到指定插件（停用同槽位旧插件并激活新插件）。
+    pub async fn activate_exclusive(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "activate-exclusive"), &json!({}))
+            .await
+    }
+
+    /// 列出已关联的对等联邦节点。
+    pub async fn peers(&self) -> Result<Vec<PeerInfo>, ClientError> {
+        self.get(paths::PEERS).await
+    }
+
+    /// 添加一个对等联邦节点（推理 API Key 立即加密落盘）。
+    pub async fn add_peer(&self, req: &AddPeerRequest) -> Result<PeerInfo, ClientError> {
+        self.post(paths::PEERS, req).await
+    }
+
+    /// 更新对等联邦节点配置。
+    pub async fn update_peer(
+        &self,
+        id: &str,
+        req: &UpdatePeerRequest,
+    ) -> Result<PeerInfo, ClientError> {
+        self.put(&paths::peer(id), req).await
+    }
+
+    /// 移除对等联邦节点。
+    pub async fn remove_peer(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::peer(id)).await
+    }
+
+    /// 立即探活对等联邦节点并刷新对方自有能力目录。
+    pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, ClientError> {
+        self.post(&paths::peer_probe(id), &json!({})).await
     }
 
     /// 暂存已安装网关插件的更新并返回 Stage 0 权限 Diff。

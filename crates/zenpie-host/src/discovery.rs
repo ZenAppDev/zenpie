@@ -995,6 +995,166 @@ pub fn stage_dir(
     })
 }
 
+#[derive(Debug, Deserialize)]
+struct StandaloneRelease {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<StandaloneAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StandaloneAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// 解析无 `registry.json` 的社区单插件仓库最新 GitHub Release（`E2E-DISCOVERY-003`）。
+///
+/// 返回 `(tag, package_download_url, expected_package_sha256)`；严格校验 `.zenpie-plugin` 资产与
+/// 同名 `.sha256` sidecar 均位于 `<repository>/releases/download/<tag>/` 下。
+pub async fn resolve_standalone_release(
+    client: &reqwest::Client,
+    repository: &str,
+    release_api_url: Option<&str>,
+) -> Result<(String, String, String), DiscoveryError> {
+    let repo = repository.trim_end_matches('/');
+    let api_url = match release_api_url {
+        Some(u) => u.to_string(),
+        None => {
+            let path = repo.strip_prefix("https://github.com/").ok_or_else(|| {
+                DiscoveryError::UntrustedUrl(format!(
+                    "无法从 {repo} 推导 GitHub Releases API 地址，请提供标准 GitHub 仓库地址"
+                ))
+            })?;
+            format!("https://api.github.com/repos/{path}/releases/latest")
+        }
+    };
+    let resp = client
+        .get(&api_url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(DiscoveryError::Http(format!(
+            "{api_url} 返回 {}",
+            resp.status().as_u16()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+    let rel: StandaloneRelease =
+        serde_json::from_slice(&bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
+    let pkg = rel
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(".zenpie-plugin"))
+        .ok_or_else(|| DiscoveryError::Index("Release 缺少 .zenpie-plugin 资产".into()))?;
+    let sha_name = format!("{}.sha256", pkg.name);
+    let sha_asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name == sha_name)
+        .ok_or_else(|| DiscoveryError::Index(format!("Release 缺少 {sha_name} 校验文件")))?;
+    validate_download_url(repo, &rel.tag_name, &pkg.browser_download_url)?;
+
+    let sha_bytes = download(client, &sha_asset.browser_download_url).await?;
+    let sha_text = String::from_utf8_lossy(&sha_bytes);
+    let expected = sha_text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(DiscoveryError::Index(format!(
+            "{sha_name} 不是合法的 64 位 SHA-256 摘要"
+        )));
+    }
+    Ok((rel.tag_name, pkg.browser_download_url.clone(), expected))
+}
+
+/// 校验并暂存来自社区单插件仓库 Release 的归档包（Stage 0 全程不执行插件代码）。
+pub fn stage_standalone_archive(
+    archive: &[u8],
+    repository: &str,
+    tag: &str,
+    expected_sha256: &str,
+    plugins_dir: &Path,
+    current: Option<(&Manifest, &str)>,
+    policy: &HostPolicy,
+) -> Result<Staged, DiscoveryError> {
+    let actual = package::sha256_hex(archive);
+    if actual != expected_sha256 {
+        return Err(DiscoveryError::PackageDigest {
+            expected: expected_sha256.to_string(),
+            actual,
+        });
+    }
+    let dir = plugins_dir
+        .join(".staging")
+        .join(format!("repo-{}", &actual[..12]));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(io)?;
+    }
+    let unpacked = package::unpack(archive, &dir, policy)?;
+    let m = unpacked.manifest;
+    check_plugin_id(&m.id)?;
+    if m.repository.trim_end_matches('/') != repository.trim_end_matches('/') {
+        return Err(DiscoveryError::Mismatch(format!(
+            "包内 repository {} 与仓库地址 {} 不一致",
+            m.repository, repository
+        )));
+    }
+    let combined = digest_dir(&dir, &m).map_err(|e| DiscoveryError::Io(e.to_string()))?;
+    let (from_version, old_sha, added, kind_escalated) = match current {
+        Some((old, old_sha)) => (
+            Some(old.version.clone()),
+            Some(old_sha.to_string()),
+            CapabilityDelta::added(&old.capabilities, &m.capabilities),
+            !old.kind.is_dylib() && m.kind.is_dylib(),
+        ),
+        None => (
+            None,
+            None,
+            CapabilityDelta::added(&Capabilities::default(), &m.capabilities),
+            m.kind.is_dylib(),
+        ),
+    };
+    let diff = UpdateDiff {
+        id: m.id.clone(),
+        repository: repository.trim_end_matches('/').to_string(),
+        from_version,
+        to_version: m.version.clone(),
+        old_combined_sha256: old_sha,
+        new_combined_sha256: combined.clone(),
+        package_sha256: actual.clone(),
+        requires_individual_confirmation: !added.is_empty() || kind_escalated,
+        added,
+        capabilities: m.capabilities.clone(),
+        kind: m.kind,
+        kind_escalated,
+    };
+    let state = InstallState {
+        source_id: None,
+        repository: repository.trim_end_matches('/').to_string(),
+        installed_version: m.version.clone(),
+        installed_tag: Some(tag.to_string()),
+        package_sha256: Some(actual),
+        combined_sha256: combined,
+        pinned: false,
+        origin_kind: "repo_release".into(),
+    };
+    Ok(Staged {
+        dir,
+        manifest: m,
+        diff,
+        state,
+    })
+}
+
 fn rollback_root(plugins_dir: &Path, id: &str) -> PathBuf {
     plugins_dir.join(".rollback").join(id)
 }

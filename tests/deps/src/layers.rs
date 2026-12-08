@@ -127,8 +127,14 @@ pub const LAYERS: &[Layer] = &[
             "zenpie-edit",
             "zenpie-host",
             "zenpie-plugin",
+            "zenpie-plugin-test",
             "zenpie-x",
         ],
+    },
+    Layer {
+        name: "zenpie-preview",
+        role: "插件声明式界面离线预览工具（不发布）",
+        allows: &["zenpie-decl", "zenpie-host"],
     },
     // 桌面端：只能经管理 API 契约与网关通信；内嵌 zenpie-agent 见 D5；
     // 不得依赖 zenpie-core / zenpied / zenpie-plugin（§8 红线）。

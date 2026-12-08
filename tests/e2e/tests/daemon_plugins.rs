@@ -70,7 +70,7 @@ async fn api_key(admin: &AdminClient, agent: Option<&str>) -> String {
         .add_api_key(&NewKeyRequest {
             label: "test".into(),
             agent: agent.map(str::to_string),
-            models: vec![],
+            ..NewKeyRequest::default()
         })
         .await
         .expect("api key")

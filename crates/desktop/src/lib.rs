@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod daemonctl;
+pub mod federation;
 pub mod matrix;
 pub mod pages;
 pub mod plugins;

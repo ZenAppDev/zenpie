@@ -11,6 +11,7 @@
 
 pub(crate) mod admin;
 pub mod discovery;
+pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
 mod state;
@@ -74,6 +75,10 @@ pub struct GatewayOptions {
     pub create_master_key: bool,
     /// 引导管理 Key：设置时确保其哈希存在（`ZENPIE_ADMIN_KEY`，供 Docker / daemonctl 首次启动）。
     pub bootstrap_admin_key: Option<String>,
+    /// 本节点声明的安全域（`local` / `intranet` / `external`；未指定时沿用配置）。
+    pub zone: Option<String>,
+    /// 本节点可选环境标签（如 `公司` / `家里` / `远端云`）。
+    pub env: Option<String>,
     /// 是否监听本机 IPC。
     pub ipc: bool,
 }
@@ -89,6 +94,8 @@ impl GatewayOptions {
             http_policy: HttpPolicy::default(),
             create_master_key: true,
             bootstrap_admin_key: None,
+            zone: None,
+            env: None,
             ipc: true,
         }
     }
@@ -166,6 +173,24 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
         .map_err(|e| GatewayError::Config(e.to_string()))?;
     let mut config = GatewayConfig::load(&opts.dirs.data.join("gateway.json"), &key)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let prev_instance = config.instance_id.clone();
+    let instance_id = federation::load_or_create_instance_id(&opts.dirs.data, &mut config)?;
+    let mut dirty = config.instance_id != prev_instance;
+    if let Some(zone) = opts.zone {
+        let normalized = zenpie_api::NetworkZone::parse_lossy(&zone)
+            .as_str()
+            .to_string();
+        if config.zone != normalized {
+            config.zone = normalized;
+            dirty = true;
+        }
+    }
+    if let Some(env) = opts.env.filter(|e| !e.trim().is_empty())
+        && config.env.as_deref() != Some(env.as_str())
+    {
+        config.env = Some(env);
+        dirty = true;
+    }
     if let Some(admin) = &opts.bootstrap_admin_key {
         let h = hash_secret(admin);
         if !config.admin_keys.iter().any(|k| k.sha256 == h) {
@@ -175,14 +200,18 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
                 sha256: h,
                 created_at: now_secs(),
             });
-            config
-                .save(&opts.dirs.data.join("gateway.json"))
-                .map_err(|e| GatewayError::Config(e.to_string()))?;
+            dirty = true;
         }
+    }
+    if dirty {
+        config
+            .save(&opts.dirs.data.join("gateway.json"))
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
     }
 
     let shared = Shared::new(
         opts.dirs.clone(),
+        instance_id,
         key,
         config,
         opts.host_policy,
@@ -247,6 +276,10 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
             }
         }
     }));
+    // 联邦对等节点后台轻量探活循环（无 Peer 时零网络请求）
+    tasks.push(tokio::spawn(federation::peer_probe_loop(Arc::clone(
+        &shared,
+    ))));
 
     tracing::info!(%inference_addr, %admin_addr, "zenpied 已启动");
     Ok(RunningGateway {

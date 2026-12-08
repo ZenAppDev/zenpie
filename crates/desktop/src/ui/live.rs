@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{LogEntry, PluginUpdateStatus, PoolStatus};
+use zenpie_api::{LogEntry, NetworkZone, PeerHealth, PeerInfo, PluginUpdateStatus, PoolStatus};
 use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
 
@@ -162,6 +162,7 @@ pub(super) struct LiveMatrix {
     drafts: BTreeMap<RowKey, MatrixRow>,
     pub(super) overview: Option<LiveOverview>,
     pub(super) keypools: Vec<PoolStatus>,
+    pub(super) peers: Vec<PeerInfo>,
     pub(super) logs: Vec<LogEntry>,
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
@@ -208,6 +209,7 @@ impl ShellView {
             drafts: BTreeMap::new(),
             overview: None,
             keypools: vec![],
+            peers: vec![],
             logs: vec![],
             log_filter: 0,
             autostart: false,
@@ -241,6 +243,9 @@ impl ShellView {
                             }
                             Update::KeyPools(pools) => {
                                 live.keypools = pools;
+                            }
+                            Update::Peers(peers) => {
+                                live.peers = peers;
                             }
                             Update::Logs(logs) => {
                                 live.logs = logs;
@@ -635,8 +640,15 @@ impl ShellView {
                         let id_upd = row.id.clone();
                         let id_rb = row.id.clone();
                         let id_rm = row.id.clone();
+                        let id_sw = row.id.clone();
                         let host = row.host;
                         let can_remove = host == PluginHost::Gateway;
+                        let can_switch_exclusive = host == PluginHost::Gateway
+                            && row
+                                .slots
+                                .iter()
+                                .any(|s| matches!(s.as_str(), "router" | "mcp" | "skills"))
+                            && row.state_label != "运行中";
                         let avail_ver = match &row.update {
                             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) => {
                                 Some(latest.clone())
@@ -717,6 +729,27 @@ impl ShellView {
                                                                 id: id_upd.clone(),
                                                                 host,
                                                             });
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .when(can_switch_exclusive, |d| {
+                                            d.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "sw-{}",
+                                                    row.id
+                                                )))
+                                                .label("切换激活")
+                                                .outline()
+                                                .compact()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(live) = &mut this.live {
+                                                        let _ = live.tx.send(
+                                                            Command::SwitchExclusive {
+                                                                id: id_sw.clone(),
+                                                            },
+                                                        );
                                                     }
                                                     cx.notify();
                                                 })),
@@ -944,6 +977,7 @@ impl ShellView {
     /// 实时「Agent 接入」页与 `Plan-Only` Diff 审批抽屉（02-layout.md §4.2、01-architecture.md §5）。
     pub(super) fn live_agents(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
+        let remote_scoped = matches!(&self.scope, InstanceScope::Node(id) if id != "local");
         let mut list = div()
             .id("live-agents-scroll")
             .flex_1()
@@ -951,6 +985,22 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(px(10.));
+
+        if remote_scoped {
+            list = list.child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(size::CARD_RADIUS))
+                    .bg(c(p.elevated))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .child(text(
+                        type_scale::SUB,
+                        p.warn,
+                        "D5 边界提示：当前视图已聚焦到远端无头节点，本机 Agent 配置文件同步仅适用于本机或联邦视图。",
+                    )),
+            );
+        }
 
         if live.agent_rows.is_empty() {
             list = list.child(text(
@@ -1365,6 +1415,90 @@ impl ShellView {
                 recent.child(self.table(&["插件".into(), "级别".into(), "内容".into()], &rows));
         }
 
+        let peer_section = if live.peers.is_empty() {
+            None
+        } else {
+            let mut card = div()
+                .p(px(16.))
+                .rounded(px(size::CARD_RADIUS))
+                .bg(c(p.elevated))
+                .border_1()
+                .border_color(c(p.hairline))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(text(
+                    type_scale::GROUP,
+                    p.text_primary,
+                    format!("对等联邦节点（{}）", live.peers.len()),
+                ));
+            for peer in &live.peers {
+                let peer_status = match peer.health {
+                    PeerHealth::Online => Status::Ok,
+                    PeerHealth::Degraded => Status::Warn,
+                    PeerHealth::Unreachable | _ => Status::Error,
+                };
+                let health_str = match peer.health {
+                    PeerHealth::Online => "在线",
+                    PeerHealth::Degraded => "降级",
+                    PeerHealth::Unreachable | _ => "离线",
+                };
+                let lat = peer
+                    .latency_ms
+                    .map(|ms| format!("{ms}ms"))
+                    .unwrap_or_else(|| "-".into());
+                let pid_probe = peer.id.clone();
+                card = card.child(
+                    div()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(c(p.hairline))
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(dot(p, peer_status))
+                                .child(text(
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    format!("{} ({})", peer.name, peer.id),
+                                ))
+                                .child(text(
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!(
+                                        "{} · {} · {} · {} 模型 · {} MCP",
+                                        zone_label(peer.zone),
+                                        health_str,
+                                        lat,
+                                        peer.model_count,
+                                        peer.mcp_tool_count
+                                    ),
+                                )),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("ov-probe-{}", peer.id)))
+                                .label("探活")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(Command::ProbePeer {
+                                            id: pid_probe.clone(),
+                                        });
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            Some(card)
+        };
+
         self.padded()
             .id("live-overview-scroll")
             .overflow_y_scroll()
@@ -1372,6 +1506,7 @@ impl ShellView {
             .child(header)
             .child(metrics)
             .child(endpoints)
+            .when_some(peer_section, |d, sec| d.child(sec))
             .child(quick)
             .child(recent)
             .into_any_element()
@@ -1380,22 +1515,50 @@ impl ShellView {
     /// 实时「模型与 KeyPool」页（02-layout.md §4.1 `KeyPoolEditor`）。
     pub(super) fn live_models(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
+        let zone_tabs = vec![
+            "全部".to_string(),
+            "本机".to_string(),
+            "内网".to_string(),
+            "远端".to_string(),
+        ];
+        let zone_ctrl = self.segmented(
+            "models-zone-filter",
+            &zone_tabs,
+            self.zone_filter,
+            |this, idx| {
+                this.zone_filter = idx;
+            },
+            cx,
+        );
+        let selected_zone = match self.zone_filter {
+            1 => Some(NetworkZone::Local),
+            2 => Some(NetworkZone::Intranet),
+            3 => Some(NetworkZone::External),
+            _ => None,
+        };
         let header = div()
             .flex()
             .justify_between()
             .items_center()
             .child(self.page_header("模型与 KeyPool"))
             .child(
-                Button::new("models-refresh")
-                    .label("刷新 KeyPool")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::RefreshAll);
-                        }
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(zone_ctrl)
+                    .child(
+                        Button::new("models-refresh")
+                            .label("刷新 KeyPool")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::RefreshAll);
+                                }
+                                cx.notify();
+                            })),
+                    ),
             );
 
         let mut list = div()
@@ -1406,7 +1569,78 @@ impl ShellView {
             .flex_col()
             .gap(px(12.));
 
-        if live.keypools.is_empty() {
+        let show_local_pools = selected_zone.is_none() || selected_zone == Some(NetworkZone::Local);
+        if !live.peers.is_empty() {
+            let matching_peers: Vec<&PeerInfo> = live
+                .peers
+                .iter()
+                .filter(|pr| selected_zone.is_none() || selected_zone == Some(pr.zone))
+                .collect();
+            if !matching_peers.is_empty() {
+                let mut peer_models_card = div()
+                    .p(px(14.))
+                    .rounded(px(size::CARD_RADIUS))
+                    .bg(c(p.elevated))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(text(
+                        type_scale::GROUP,
+                        p.text_primary,
+                        "对等节点远端模型目录（单跳汇聚）",
+                    ));
+                for pr in matching_peers {
+                    let st = match pr.health {
+                        PeerHealth::Online => Status::Ok,
+                        PeerHealth::Degraded => Status::Warn,
+                        PeerHealth::Unreachable | _ => Status::Error,
+                    };
+                    peer_models_card = peer_models_card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(dot(p, st))
+                                    .child(text(
+                                        type_scale::BODY,
+                                        p.text_primary,
+                                        format!("{}（{}）", pr.name, zone_label(pr.zone)),
+                                    )),
+                            )
+                            .child(mono(
+                                p.text_secondary,
+                                format!("{}/* · {} 个模型", pr.id, pr.model_count),
+                            )),
+                    );
+                }
+                list = list.child(peer_models_card);
+            }
+        }
+
+        if !show_local_pools {
+            if live.peers.iter().all(|pr| selected_zone != Some(pr.zone)) {
+                list = list.child(
+                    div()
+                        .p(px(16.))
+                        .rounded(px(size::CARD_RADIUS))
+                        .bg(c(p.elevated))
+                        .border_1()
+                        .border_color(c(p.hairline))
+                        .child(text(
+                            type_scale::BODY,
+                            p.text_secondary,
+                            "当前安全域下暂无关联节点或 KeyPool。",
+                        )),
+                );
+            }
+        } else if live.keypools.is_empty() {
             let providers: Vec<String> = live
                 .plugins
                 .as_ref()
@@ -1973,12 +2207,131 @@ impl ShellView {
             )
             .child(actions);
 
+        let (instance_id_val, local_zone_val) = live
+            .overview
+            .as_ref()
+            .map(|o| {
+                let iid = if o.status.instance_id.is_empty() {
+                    "-".to_string()
+                } else {
+                    o.status.instance_id.clone()
+                };
+                (iid, zone_label(o.status.zone).to_string())
+            })
+            .unwrap_or_else(|| ("-".into(), "本机".into()));
+
+        let mut federation_card = div()
+            .p(px(16.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(text(type_scale::GROUP, p.text_primary, "节点与对等联邦"))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "本机实例 ID · 安全域",
+                    ))
+                    .child(mono(
+                        p.text_primary,
+                        format!("{instance_id_val} · {local_zone_val}"),
+                    )),
+            );
+        if live.peers.is_empty() {
+            federation_card = federation_card.child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "当前为单机模式，未关联对等节点。可通过 `zenpied peers add` 或管理 API `/api/v1/peers` 添加内网/远端节点。",
+            ));
+        } else {
+            for peer in &live.peers {
+                let pid_probe = peer.id.clone();
+                let pid_rm = peer.id.clone();
+                let st = match peer.health {
+                    PeerHealth::Online => Status::Ok,
+                    PeerHealth::Degraded => Status::Warn,
+                    PeerHealth::Unreachable | _ => Status::Error,
+                };
+                federation_card = federation_card.child(
+                    div()
+                        .pt(px(8.))
+                        .border_t_1()
+                        .border_color(c(p.hairline))
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(dot(p, st))
+                                .child(text(
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    format!("{}（{}）", peer.name, zone_label(peer.zone)),
+                                ))
+                                .child(mono(p.text_secondary, peer.inference_url.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "set-probe-{}",
+                                        peer.id
+                                    )))
+                                    .label("探测")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::ProbePeer {
+                                                id: pid_probe.clone(),
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "set-rm-peer-{}",
+                                        peer.id
+                                    )))
+                                    .label("移除")
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live
+                                                .tx
+                                                .send(Command::RemovePeer { id: pid_rm.clone() });
+                                        }
+                                        cx.notify();
+                                    })),
+                                ),
+                        ),
+                );
+            }
+        }
+
         self.padded()
             .id("live-settings-scroll")
             .overflow_y_scroll()
             .gap(px(16.))
             .child(self.page_header("通用设置"))
             .child(general)
+            .child(federation_card)
             .child(ota_card)
             .into_any_element()
     }
@@ -2210,6 +2563,182 @@ impl ShellView {
             .items_start()
             .justify_center()
             .child(card)
+    }
+
+    /// 聚焦到非本机远端节点时在内容区顶部展示高辨识度提醒条（02-layout.md §4.5）。
+    pub(super) fn remote_scope_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let InstanceScope::Node(id) = &self.scope else {
+            return None;
+        };
+        if id == "local" {
+            return None;
+        }
+        let p = self.palette();
+        let label = self
+            .live
+            .as_ref()
+            .and_then(|l| l.peers.iter().find(|pr| &pr.id == id))
+            .map(|pr| format!("{}（{}）", pr.name, zone_label(pr.zone)))
+            .unwrap_or_else(|| id.clone());
+        Some(
+            div()
+                .w_full()
+                .px(px(16.))
+                .py(px(6.))
+                .bg(c(p.elevated))
+                .border_b_1()
+                .border_color(c(p.hairline))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(text(
+                    type_scale::SUB,
+                    p.warn,
+                    format!("当前视图已聚焦远端节点：{label} —— 操作将作用于该节点"),
+                ))
+                .child(
+                    Button::new("scope-return-all")
+                        .label("返回联邦视图")
+                        .ghost()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.scope = InstanceScope::FederationAll;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    /// 顶栏多节点分组作用域下拉浮层（本机 / 内网 / 远端，02-layout.md §4.5）。
+    pub(super) fn scope_dropdown_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        let peers = self
+            .live
+            .as_ref()
+            .map(|l| l.peers.clone())
+            .unwrap_or_default();
+        let mut menu = div()
+            .w(px(300.))
+            .p(px(10.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("scope-opt-all")
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(self.scope == InstanceScope::FederationAll, |d| {
+                        d.bg(c(p.hover))
+                    })
+                    .hover(|d| d.bg(c(p.hover)))
+                    .child(text(
+                        type_scale::BODY,
+                        p.text_primary,
+                        "全部节点（联邦汇总）",
+                    ))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.scope = InstanceScope::FederationAll;
+                        this.scope_menu_open = false;
+                        cx.notify();
+                    })),
+            )
+            .child(hairline_h(p))
+            .child(text(type_scale::SUB, p.text_secondary, "本机"))
+            .child(
+                div()
+                    .id("scope-opt-local")
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(self.scope == InstanceScope::Node("local".into()), |d| {
+                        d.bg(c(p.hover))
+                    })
+                    .hover(|d| d.bg(c(p.hover)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(dot(p, Status::Ok))
+                    .child(text(type_scale::BODY, p.text_primary, "本机网关 (local)"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.scope = InstanceScope::Node("local".into());
+                        this.scope_menu_open = false;
+                        cx.notify();
+                    })),
+            );
+
+        for (zone, heading) in [
+            (NetworkZone::Intranet, "内网"),
+            (NetworkZone::External, "远端"),
+        ] {
+            let group: Vec<&PeerInfo> = peers.iter().filter(|pr| pr.zone == zone).collect();
+            if group.is_empty() {
+                continue;
+            }
+            menu =
+                menu.child(hairline_h(p))
+                    .child(text(type_scale::SUB, p.text_secondary, heading));
+            for pr in group {
+                let pid = pr.id.clone();
+                let is_sel = matches!(&self.scope, InstanceScope::Node(cur) if cur == &pr.id);
+                let st = match pr.health {
+                    PeerHealth::Online => Status::Ok,
+                    PeerHealth::Degraded => Status::Warn,
+                    PeerHealth::Unreachable | _ => Status::Error,
+                };
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("scope-opt-{}", pr.id)))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(is_sel, |d| d.bg(c(p.hover)))
+                        .hover(|d| d.bg(c(p.hover)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(dot(p, st))
+                                .child(text(type_scale::BODY, p.text_primary, pr.name.clone())),
+                        )
+                        .child(mono(p.text_secondary, pr.id.clone()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.scope = InstanceScope::Node(pid.clone());
+                            this.scope_menu_open = false;
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("scope-overlay-backdrop")
+            .absolute()
+            .inset_0()
+            .pt(px(size::TOPBAR_H + 4.))
+            .pl(px(if cfg!(target_os = "macos") {
+                size::MACOS_TRAFFIC_LIGHTS + 8.
+            } else {
+                16.
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.scope_menu_open = false;
+                cx.notify();
+            }))
+            .child(menu)
     }
 }
 
