@@ -75,7 +75,7 @@ Manage local and remote `zenpied` instances from the desktop app. A node can use
 
 | Host | Responsibility |
 | --- | --- |
-| **ZenPie Desktop** and `zenpie-agent` | Run the local skills and agent plugins, render plugin-declared settings, and apply approved changes to local agent files. |
+| **ZenPie Desktop** | Run the local skills and agent plugins, render plugin-declared settings, and apply approved changes to local agent files. |
 | **`zenpied`** | Runs routing, provider, and MCP plugins on your machine or a server. Inference and MCP share one listener. The authenticated management API has its own listener. The gateway builds without a C/C++ compiler. Desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) |
 
 The microkernel enforces plugin permissions and lets official and community plugins use the same interfaces. Each of the `router`, `mcp`, and `skills` slots can have at most one active plugin. Multiple provider and agent plugins can run side by side.

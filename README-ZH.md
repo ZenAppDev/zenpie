@@ -75,7 +75,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 | 宿主 | 职责 |
 | --- | --- |
-| **ZenPie Desktop** 与 `zenpie-agent` | 运行本地 Skills 和 Agent 插件，渲染插件声明的设置界面，应用经用户确认的本地 Agent 配置变更。 |
+| **ZenPie Desktop** | 运行本地 Skills 和 Agent 插件，渲染插件声明的设置界面，应用经用户确认的本地 Agent 配置变更。 |
 | **`zenpied`** | 承载模型路由、供应商和 MCP 插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。网关可在没有 C/C++ 编译器的环境中构建，桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) |
 
 微内核负责执行插件权限约束，官方与社区插件共用同一套接口。`router`、`mcp` 和 `skills` 各自为独占槽位，同一槽位最多启用一个插件。多个供应商和 Agent 插件可以同时运行。
