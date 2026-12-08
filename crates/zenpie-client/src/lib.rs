@@ -231,8 +231,7 @@ impl AdminClient {
             paths::ADMIN_KEYS,
             &NewKeyRequest {
                 label: label.into(),
-                agent: None,
-                models: Vec::new(),
+                ..NewKeyRequest::default()
             },
         )
         .await

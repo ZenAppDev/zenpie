@@ -71,6 +71,7 @@ pub(crate) struct PluginRecord {
 /// 网关共享状态。
 pub struct Shared {
     pub(crate) dirs: Dirs,
+    pub(crate) instance_id: String,
     pub(crate) key: MasterKey,
     pub(crate) config: Arc<RwLock<GatewayConfig>>,
     pub(crate) revision: AtomicU64,
@@ -78,6 +79,7 @@ pub struct Shared {
     pub(crate) loader: Loader,
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) keypools: Arc<HostKeyPools>,
+    pub(crate) peers: Arc<super::federation::PeerManager>,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -117,8 +119,10 @@ pub(crate) fn host_version() -> Version {
 }
 
 impl Shared {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         dirs: Dirs,
+        instance_id: String,
         key: MasterKey,
         config: GatewayConfig,
         host_policy: HostPolicy,
@@ -175,6 +179,7 @@ impl Shared {
         let (events, _) = broadcast::channel(256);
         let shared = Arc::new(Self {
             dirs,
+            instance_id,
             key,
             config,
             revision: AtomicU64::new(1),
@@ -182,6 +187,7 @@ impl Shared {
             loader,
             bus,
             keypools,
+            peers: Arc::new(super::federation::PeerManager::default()),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
@@ -204,6 +210,11 @@ impl Shared {
     /// 请求优雅停机（管理面 `/api/v1/shutdown`、IPC `stop`、信号处理共用）。
     pub fn request_shutdown(&self) {
         self.shutdown.send_replace(true);
+    }
+
+    /// 本节点全局唯一不可变身份。
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
     }
 
     /// 当前配置修订号。

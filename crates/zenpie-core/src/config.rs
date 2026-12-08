@@ -80,6 +80,12 @@ pub struct ApiKeyRecord {
     /// 允许的模型（空为不限）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// 允许访问的安全域白名单（`"local"` / `"intranet"` / `"external"`，空为不限）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_zones: Vec<String>,
+    /// 允许访问的环境标签白名单（如 `["公司"]`，空为不限）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_envs: Vec<String>,
     /// 创建时间（Unix 秒）。
     pub created_at: u64,
 }
@@ -128,11 +134,64 @@ pub struct NetSettings {
     pub extra_roots: Vec<PathBuf>,
 }
 
+/// 对等联邦节点记录（08-multi-instance-federation.md §8.3）。
+///
+/// 仅存储加密后的**对端推理 API Key**（`enc:v1:`），绝不保存任何对端管理 Key。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerRecord {
+    /// 本地别名 id。
+    pub id: String,
+    /// 展示名。
+    #[serde(default)]
+    pub name: String,
+    /// 安全域：`local` / `intranet` / `external`。
+    pub zone: String,
+    /// 可选环境标签（如 `公司` / `家里` / `远端云`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// 对端推理面基础 URL。
+    pub inference_url: String,
+    /// 可选管理面 URL 提示（仅用于桌面端经用户确认直连）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_url: Option<String>,
+    /// 对端推理 API Key 密文（`enc:v1:`）。
+    pub api_key: String,
+    /// 独立代理：`None` 跟随全局、`"direct"` 强制直连、其他为显式代理 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// 额外信任的根证书文件（PEM）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_roots: Vec<PathBuf>,
+    /// 是否允许内网明文 HTTP（`external` 强制拒绝）。
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+    /// 是否启用。
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_local_zone() -> String {
+    "local".into()
+}
+
 /// `gateway.json` 的全部内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayConfig {
     /// 格式版本。
     pub schema_version: u32,
+    /// 不可变节点身份（`inst_<id>`，首次初始化写入）。
+    #[serde(default)]
+    pub instance_id: String,
+    /// 本节点声明的安全域（`local` / `intranet` / `external`）。
+    #[serde(default = "default_local_zone")]
+    pub zone: String,
+    /// 本节点可选环境标签（如 `公司` / `家里` / `远端云`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
     /// 管理 Key。
     #[serde(default)]
     pub admin_keys: Vec<AdminKeyRecord>,
@@ -151,6 +210,9 @@ pub struct GatewayConfig {
     /// 用户运行期为插件授权的额外主机：`plugin_id → [host]`（如自建 MCP 服务、OpenAI 兼容端点）。
     #[serde(default)]
     pub granted_hosts: BTreeMap<String, Vec<String>>,
+    /// 关联的对等联邦节点（08 规范 §8.3）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<PeerRecord>,
     /// 出站网络。
     #[serde(default)]
     pub net: NetSettings,
@@ -160,15 +222,59 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
+            instance_id: String::new(),
+            zone: default_local_zone(),
+            env: None,
             admin_keys: Vec::new(),
             api_keys: Vec::new(),
             active_plugins: Vec::new(),
             plugin_settings: BTreeMap::new(),
             keypools: BTreeMap::new(),
             granted_hosts: BTreeMap::new(),
+            peers: Vec::new(),
             net: NetSettings::default(),
         }
     }
+}
+
+/// Peer 推理 API Key 的加密上下文。
+pub fn peer_key_context(peer_id: &str) -> String {
+    format!("peers/{peer_id}/api_key")
+}
+
+/// 校验 Peer URL 传输安全（08 规范 §7.2）：
+/// 非回环地址默认强制 HTTPS；`external` 公网严禁明文 HTTP；仅 `intranet` 在 `allow_insecure_http = true` 时放行 HTTP。
+pub fn validate_peer_url(url: &str, zone: &str, allow_insecure_http: bool) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") {
+        return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = if host.starts_with('[') {
+            host.trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or_default()
+        } else {
+            host.split(':').next().unwrap_or_default()
+        }
+        .to_ascii_lowercase();
+        let is_loopback = host == "localhost" || host == "127.0.0.1" || host == "::1";
+        if is_loopback {
+            return Ok(());
+        }
+        if zone == "external" {
+            return Err("公网节点（external）禁止明文 HTTP，必须使用 https://".into());
+        }
+        if allow_insecure_http {
+            return Ok(());
+        }
+        return Err(
+            "非回环节点默认强制 HTTPS；若确为受信内网节点，请显式开启 allow_insecure_http".into(),
+        );
+    }
+    Err(format!("节点地址 `{url}` 必须以 https:// 或 http:// 开头"))
 }
 
 /// KeyPool 凭据的加密上下文。
@@ -289,7 +395,36 @@ impl GatewayConfig {
                 self.pool_keys(key, plugin, pool)?;
             }
         }
+        for peer in &self.peers {
+            self.peer_api_key(key, &peer.id)?;
+        }
         Ok(())
+    }
+
+    /// 加密并写入或更新一条 Peer 的推理 API Key（明文不落盘）。
+    pub fn seal_peer_api_key(
+        key: &MasterKey,
+        peer_id: &str,
+        secret: &str,
+    ) -> Result<String, ConfigError> {
+        let context = peer_key_context(peer_id);
+        key.seal(&context, secret.as_bytes())
+            .map_err(|source| ConfigError::Crypto { context, source })
+    }
+
+    /// 解密某个 Peer 的推理 API Key 明文。
+    pub fn peer_api_key(&self, key: &MasterKey, peer_id: &str) -> Result<String, ConfigError> {
+        let Some(peer) = self.peers.iter().find(|p| p.id == peer_id) else {
+            return Err(ConfigError::Parse {
+                path: "peers".into(),
+                reason: format!("对等节点 {peer_id} 不存在"),
+            });
+        };
+        let context = peer_key_context(peer_id);
+        let plain = key
+            .open(&context, &peer.api_key)
+            .map_err(|source| ConfigError::Crypto { context, source })?;
+        Ok(String::from_utf8_lossy(&plain).into_owned())
     }
 
     /// 往池里加一把 Key（明文在这里加密），返回分配的 id。
@@ -389,5 +524,53 @@ mod tests {
             GatewayConfig::load(&dir.path().join("missing.json"), &key).expect("default"),
             GatewayConfig::default()
         );
+    }
+
+    #[test]
+    fn peer_api_key_is_encrypted_and_url_policy_enforced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+        let sealed = GatewayConfig::seal_peer_api_key(&key, "cloud-hk", "zpk_live_peer_secret")
+            .expect("seal");
+        assert!(sealed.starts_with("enc:v1:"));
+        let mut cfg = GatewayConfig {
+            instance_id: "inst_test1".into(),
+            ..GatewayConfig::default()
+        };
+        cfg.peers.push(PeerRecord {
+            id: "cloud-hk".into(),
+            name: "香港云".into(),
+            zone: "external".into(),
+            env: Some("远端云".into()),
+            inference_url: "https://zp.example.com".into(),
+            admin_url: Some("https://admin.zp.example.com".into()),
+            api_key: sealed,
+            proxy: Some("direct".into()),
+            extra_roots: Vec::new(),
+            allow_insecure_http: false,
+            enabled: true,
+        });
+        cfg.save(&path).expect("save");
+        let raw = std::fs::read_to_string(&path).expect("read");
+        assert!(!raw.contains("zpk_live_peer_secret"));
+
+        let loaded = GatewayConfig::load(&path, &key).expect("load");
+        assert_eq!(
+            loaded.peer_api_key(&key, "cloud-hk").expect("decrypt"),
+            "zpk_live_peer_secret"
+        );
+
+        let wrong = MasterKey::generate().expect("wrong");
+        assert!(matches!(
+            GatewayConfig::load(&path, &wrong),
+            Err(ConfigError::Crypto { .. })
+        ));
+
+        assert!(validate_peer_url("https://zp.example.com", "external", false).is_ok());
+        assert!(validate_peer_url("http://zp.example.com", "external", true).is_err());
+        assert!(validate_peer_url("http://10.0.0.5:3625", "intranet", false).is_err());
+        assert!(validate_peer_url("http://10.0.0.5:3625", "intranet", true).is_ok());
+        assert!(validate_peer_url("http://127.0.0.1:3625", "local", false).is_ok());
     }
 }

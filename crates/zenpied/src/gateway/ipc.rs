@@ -36,6 +36,9 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
         match cmd {
             "status" => Ok(serde_json::to_value(Status {
                 version: env!("CARGO_PKG_VERSION").to_string(),
+                instance_id: s.instance_id().to_string(),
+                zone: zenpie_api::NetworkZone::parse_lossy(&s.config().zone),
+                federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
                 inference_addr: lock(&s.inference_addr).clone(),
                 admin_addr: lock(&s.admin_addr).clone(),
                 uptime_secs: s.started.elapsed().as_secs(),
@@ -93,7 +96,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                             .collect()
                     })
                     .unwrap_or_default();
-                admin::create_api_key(&s, label, agent, models)
+                admin::create_api_key(&s, label, agent, models, Vec::new(), Vec::new())
                     .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
@@ -180,6 +183,25 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
             "plugins.pin" | "plugins.unpin" => s
                 .set_pinned(str_arg(&req, "id")?, cmd == "plugins.pin")
                 .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            "peers.list" => Ok(serde_json::to_value(s.list_peers()).unwrap_or(Value::Null)),
+            "peers.add" => {
+                let add: zenpie_api::AddPeerRequest =
+                    serde_json::from_value(req.get("peer").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| format!("参数 peer 不合法：{e}"))?;
+                s.add_peer(add)
+                    .await
+                    .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "peers.remove" => s
+                .remove_peer(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "peers.probe" => s
+                .probe_peer(str_arg(&req, "id")?)
+                .await
+                .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
             other => Err(format!("未知命令 {other}")),
         }

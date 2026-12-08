@@ -65,7 +65,7 @@ async fn e2e_gateway_001_dual_plane_auth_encrypted_store_and_fail_closed() {
         .add_api_key(&NewKeyRequest {
             label: "claude".into(),
             agent: Some("claude".into()),
-            models: vec![],
+            ..NewKeyRequest::default()
         })
         .await
         .expect("api key");

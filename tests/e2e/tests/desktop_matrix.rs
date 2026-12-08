@@ -55,7 +55,7 @@ async fn api_key(admin: &AdminClient, agent: &str) -> String {
         .add_api_key(&NewKeyRequest {
             label: agent.into(),
             agent: Some(agent.into()),
-            models: vec![],
+            ..NewKeyRequest::default()
         })
         .await
         .expect("api key")

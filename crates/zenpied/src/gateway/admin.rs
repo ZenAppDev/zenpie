@@ -103,6 +103,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::SHUTDOWN, post(shutdown))
         .route("/api/v1/logs", get(logs))
         .merge(discovery::admin_routes())
+        .merge(super::federation::admin_routes())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             require_admin,
@@ -143,6 +144,9 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
 async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        instance_id: s.instance_id().to_string(),
+        zone: zenpie_api::NetworkZone::parse_lossy(&s.config().zone),
+        federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
         inference_addr: super::lock(&s.inference_addr).clone(),
         admin_addr: super::lock(&s.admin_addr).clone(),
         uptime_secs: s.started.elapsed().as_secs(),
@@ -370,6 +374,8 @@ pub(crate) fn create_api_key(
     label: String,
     agent: Option<String>,
     models: Vec<String>,
+    allowed_zones: Vec<String>,
+    allowed_envs: Vec<String>,
 ) -> Result<NewKeyResponse, GatewayError> {
     let secret = generate_secret("zpk").map_err(|e| GatewayError::Config(e.to_string()))?;
     let id = new_id("key")?;
@@ -379,6 +385,8 @@ pub(crate) fn create_api_key(
         sha256: hash_secret(&secret),
         agent,
         models,
+        allowed_zones,
+        allowed_envs,
         created_at: now_secs(),
     };
     s.mutate_config("api_key.added", |cfg| {
@@ -403,7 +411,19 @@ async fn add_api_key(
     State(s): State<Arc<Shared>>,
     Json(req): Json<NewKeyRequest>,
 ) -> AdminResult<NewKeyResponse> {
-    Ok(Json(create_api_key(&s, req.label, req.agent, req.models)?))
+    let zones = req
+        .allowed_zones
+        .iter()
+        .map(|z| z.as_str().to_string())
+        .collect();
+    Ok(Json(create_api_key(
+        &s,
+        req.label,
+        req.agent,
+        req.models,
+        zones,
+        req.allowed_envs,
+    )?))
 }
 
 async fn remove_api_key(

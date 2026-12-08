@@ -12,6 +12,25 @@ pub use zenpie_decl::{Assignment, LoadMode, Targets};
 /// 管理面鉴权头（§6）。
 pub const ADMIN_HEADER: &str = "x-zenpie-admin-key";
 
+/// 多实例对等联邦协议版本（08-multi-instance-federation.md §8.1）。
+pub const FEDERATION_PROTOCOL_VERSION: u32 = 1;
+
+/// 联邦标准 HTTP 头常量（08-multi-instance-federation.md §3.2）。
+pub mod federation_headers {
+    /// 发起转发节点的不可变 `instance_id`（纵深防环）。
+    pub const VIA: &str = "x-zenpie-via";
+    /// 剩余允许跳数（默认固定为 `0`，单跳非传递止步）。
+    pub const HOPS_REMAINING: &str = "x-zenpie-hops-remaining";
+    /// 跨节点共享追踪请求 ID。
+    pub const REQUEST_ID: &str = "x-zenpie-request-id";
+    /// 入口剩余超时预算（毫秒）。
+    pub const DEADLINE_MS: &str = "x-zenpie-deadline-ms";
+    /// 逻辑 Agent 标识提示（仅收窄，不放大权限）。
+    pub const AGENT: &str = "x-zenpie-agent";
+    /// 上游节点内部 KeyPool 与同源回退均已耗尽标记（`true`），防止重试风暴。
+    pub const EXHAUSTED: &str = "x-zenpie-exhausted";
+}
+
 /// 默认推理面端口。
 pub const DEFAULT_INFERENCE_PORT: u16 = 3625;
 /// 默认管理面端口。
@@ -45,6 +64,20 @@ pub mod paths {
     pub const SHUTDOWN: &str = "/api/v1/shutdown";
     /// 最近插件与网关日志（已打码）。
     pub const LOGS: &str = "/api/v1/logs";
+    /// 管理面对等节点列表与注册（08 规范 §8.2）。
+    pub const PEERS: &str = "/api/v1/peers";
+    /// 推理面只读联邦自有能力目录（08 规范 §8.1）。
+    pub const FEDERATION_CATALOG: &str = "/v1/federation/catalog";
+
+    /// `/api/v1/peers/{id}`。
+    pub fn peer(id: &str) -> String {
+        format!("/api/v1/peers/{id}")
+    }
+
+    /// `/api/v1/peers/{id}/probe`。
+    pub fn peer_probe(id: &str) -> String {
+        format!("/api/v1/peers/{id}/probe")
+    }
 
     /// `/api/v1/plugins/{id}/{action}`。
     pub fn plugin(id: &str, action: &str) -> String {
@@ -86,11 +119,119 @@ pub struct ApiError {
     pub message: String,
 }
 
+/// 节点所属安全域（08-multi-instance-federation.md §4.3）。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NetworkZone {
+    /// 当前本机回环（`127.0.0.1` / `::1` / `localhost`）。
+    #[default]
+    Local,
+    /// 公司内网 / 家庭局域网 / 私有组网。
+    Intranet,
+    /// 公网自托管远端节点。
+    External,
+}
+
+impl NetworkZone {
+    /// 稳定线上传输名。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Intranet => "intranet",
+            Self::External => "external",
+        }
+    }
+
+    /// 中文展示名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "本机",
+            Self::Intranet => "内网",
+            Self::External => "远端",
+        }
+    }
+
+    /// 从字符串宽容解析（未知值降级为 `External`，保守防外泄）。
+    pub fn parse_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "local" => Self::Local,
+            "intranet" => Self::Intranet,
+            _ => Self::External,
+        }
+    }
+
+    /// 从节点 URL 推断默认安全域（08 规范 §4.3 推断规则）。
+    pub fn infer_from_url(url: &str) -> Self {
+        let host = url
+            .split_once("://")
+            .map_or(url, |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        let host = if host.starts_with('[') {
+            host.trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or_default()
+        } else {
+            host.split(':').next().unwrap_or_default()
+        }
+        .to_ascii_lowercase();
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+            return Self::Local;
+        }
+        if host.ends_with(".local") || host.ends_with(".internal") || host.ends_with(".lan") {
+            return Self::Intranet;
+        }
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            return match ip {
+                std::net::IpAddr::V4(v4) => {
+                    let o = v4.octets();
+                    if v4.is_loopback() {
+                        Self::Local
+                    } else if v4.is_private()
+                        || v4.is_link_local()
+                        || (o[0] == 100 && (64..=127).contains(&o[1]))
+                    {
+                        Self::Intranet
+                    } else {
+                        Self::External
+                    }
+                }
+                std::net::IpAddr::V6(v6) => {
+                    if v6.is_loopback() {
+                        Self::Local
+                    } else if (v6.segments()[0] & 0xfe00) == 0xfc00
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    {
+                        Self::Intranet
+                    } else {
+                        Self::External
+                    }
+                }
+            };
+        }
+        Self::External
+    }
+}
+
 /// `GET /api/v1/status`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// 版本。
     pub version: String,
+    /// 不可变节点身份（`inst_<id>`，08 规范 §3.2）。
+    #[serde(default)]
+    pub instance_id: String,
+    /// 节点安全域。
+    #[serde(default)]
+    pub zone: NetworkZone,
+    /// 联邦协议版本。
+    #[serde(default)]
+    pub federation_protocol_version: u32,
     /// 推理面地址。
     pub inference_addr: String,
     /// 管理面地址。
@@ -190,7 +331,7 @@ pub struct ConfirmRequest {
 }
 
 /// 新建凭据请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NewKeyRequest {
     /// 备注。
     pub label: String,
@@ -200,6 +341,12 @@ pub struct NewKeyRequest {
     /// 允许的模型（仅 API Key）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// 允许访问的安全域白名单（空为不限，用于 Project Profile 防外泄收窄，08 规范 §4.4）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_zones: Vec<NetworkZone>,
+    /// 允许访问的环境标签白名单（如 `["公司"]`，空为不限）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_envs: Vec<String>,
 }
 
 /// 新建凭据响应：明文只在这里出现一次。
@@ -612,6 +759,197 @@ pub struct RollbackResult {
     pub version: String,
 }
 
+// ------------------------------------------------------------------ 多实例对等联邦契约（08 规范 §8）
+
+/// 对等节点可达性健康态（08 规范 §4.5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PeerHealth {
+    /// 探活与业务调用正常。
+    Online,
+    /// 间歇超时或上游 5xx / 429。
+    Degraded,
+    /// 不可达 / 离线（例如移动办公切换网络），触发 0 ms 快速失败。
+    #[default]
+    Unreachable,
+}
+
+/// 联邦自有模型条目（`GET /v1/federation/catalog`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederationModel {
+    /// 模型 ID（本节点自有，不带节点前缀）。
+    pub id: String,
+    /// 支持协议（`openai` / `anthropic`）。
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    /// 健康状态（`healthy` / `degraded` / `unavailable`）。
+    #[serde(default)]
+    pub health: String,
+    /// 上游摘要（已脱敏，如 `provider-std · 3/4 Key 正常`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_summary: Option<String>,
+}
+
+/// 联邦自有 MCP 工具条目（`GET /v1/federation/catalog`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederationMcpTool {
+    /// 工具 ID。
+    pub id: String,
+    /// 暴露工具名。
+    pub name: String,
+    /// 说明。
+    #[serde(default)]
+    pub description: String,
+    /// 建议加载模式（`static` / `dynamic`）。
+    #[serde(default)]
+    pub suggested_load_mode: LoadMode,
+    /// 输入 JSON Schema（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<Value>,
+}
+
+/// `GET /v1/federation/catalog`：只导出本节点**自有能力**（`origin = local`），绝不转售其他 Peer。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederationCatalog {
+    /// 联邦协议版本。
+    pub protocol_version: u32,
+    /// 不可变节点身份。
+    pub instance_id: String,
+    /// 节点名称。
+    pub name: String,
+    /// 安全域。
+    pub zone: NetworkZone,
+    /// 可选环境标签（如 `公司`、`家里`、`远端云`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// 配置修订号。
+    pub revision: u64,
+    /// 能力列表（如 `["inference", "mcp", "catalog"]`）。
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 本节点自有模型列表。
+    #[serde(default)]
+    pub models: Vec<FederationModel>,
+    /// 本节点自有 MCP 工具列表（含反射的 `web_search` / `fetch`）。
+    #[serde(default)]
+    pub mcp_tools: Vec<FederationMcpTool>,
+}
+
+/// `GET /api/v1/peers` 的一项对等节点视图。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerInfo {
+    /// 本地别名 ID（用于 `<id>/<model>` 坐标）。
+    pub id: String,
+    /// 展示名。
+    pub name: String,
+    /// 握手确认的对端不可变 `instance_id`（尚未握手时为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    /// 安全域。
+    pub zone: NetworkZone,
+    /// 可选环境标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// 推理面 URL。
+    pub inference_url: String,
+    /// 可选管理面 URL 提示（仅作桌面端经用户确认直连用；网关不持有对端 Admin Key）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_url: Option<String>,
+    /// 是否启用。
+    pub enabled: bool,
+    /// 实时健康态。
+    pub health: PeerHealth,
+    /// 最近探测延迟（毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    /// 最近错误说明（已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// 已镜像对方自有模型数。
+    #[serde(default)]
+    pub model_count: usize,
+    /// 已镜像对方自有 MCP 工具数。
+    #[serde(default)]
+    pub mcp_tool_count: usize,
+    /// 对端最近目录修订号。
+    #[serde(default)]
+    pub revision: u64,
+    /// 独立代理设置（`None` 跟随全局 / `"direct"` 直连 / 代理 URL）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// 是否显式允许内网明文 HTTP。
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+}
+
+/// `POST /api/v1/peers` 注册对等节点请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddPeerRequest {
+    /// 本地别名 ID（仅限小写字母、数字与 `-` / `_`）。
+    pub id: String,
+    /// 展示名（缺省同 `id`）。
+    #[serde(default)]
+    pub name: String,
+    /// 安全域（缺省按 `inference_url` 自动推断）。
+    #[serde(default)]
+    pub zone: Option<NetworkZone>,
+    /// 可选环境标签（如 `公司`、`家里`、`远端云`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// 对端推理面基础地址（如 `https://zp.example.com`）。
+    pub inference_url: String,
+    /// 可选管理面地址提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_url: Option<String>,
+    /// 对端推理 API Key 明文（服务端立即以 `enc:v1:` 加密落盘，绝不回传）。
+    pub api_key: String,
+    /// 独立代理（`None` 继承全局 / `"direct"` 强制直连 / 显式代理 URL）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// 额外企业 CA 根证书路径。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_roots: Vec<String>,
+    /// 允许内网明文 HTTP（仅 `intranet` 或回环有效，`external` 强制拒绝）。
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+    /// 是否立即启用（默认 true）。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// `PUT /api/v1/peers/{id}` 更新对等节点请求。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdatePeerRequest {
+    /// 展示名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 安全域。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<NetworkZone>,
+    /// 环境标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// 推理面地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_url: Option<String>,
+    /// 管理面地址提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_url: Option<String>,
+    /// 更换推理 API Key 明文（为空时保持不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// 代理设置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// 是否启用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// 允许内网明文 HTTP。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_insecure_http: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,6 +988,42 @@ mod tests {
         assert_eq!(
             paths::plugin("mcp-hub", "confirm"),
             "/api/v1/plugins/mcp-hub/confirm"
+        );
+    }
+
+    #[test]
+    fn network_zone_inference_matches_spec() {
+        assert_eq!(
+            NetworkZone::infer_from_url("http://127.0.0.1:3625"),
+            NetworkZone::Local
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("http://localhost:3625"),
+            NetworkZone::Local
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("https://[::1]:3625"),
+            NetworkZone::Local
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("https://192.168.1.50:3625"),
+            NetworkZone::Intranet
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("https://10.0.5.12:3625"),
+            NetworkZone::Intranet
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("https://100.88.1.2:3625"),
+            NetworkZone::Intranet
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("https://gpu.corp.internal:3625"),
+            NetworkZone::Intranet
+        );
+        assert_eq!(
+            NetworkZone::infer_from_url("https://zp.example.com"),
+            NetworkZone::External
         );
     }
 }

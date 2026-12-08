@@ -20,14 +20,22 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
+use futures_util::TryStreamExt;
 use serde_json::{Value, json};
-use zenpie_core::crypto::verify_secret;
+use std::collections::BTreeSet;
+use std::time::Instant;
+use zenpie_api::{
+    FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpTool, FederationModel,
+    NetworkZone, PeerHealth, federation_headers, paths,
+};
+use zenpie_core::crypto::{generate_secret, verify_secret};
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::{Body, unwrap_result};
 
 use super::Shared;
+use super::federation::build_peer_http;
 
 /// 单次模型请求的宿主侧总预算。
 const REQUEST_BUDGET: Duration = Duration::from_secs(600);
@@ -38,6 +46,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { Json(json!({"ok": true})) }))
         .route("/v1/models", get(models))
+        .route(paths::FEDERATION_CATALOG, get(federation_catalog))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages))
         .route("/mcp", post(mcp))
@@ -51,6 +60,115 @@ pub(crate) struct Caller {
     pub(crate) key_id: String,
     pub(crate) agent: Option<String>,
     pub(crate) models: Vec<String>,
+    pub(crate) allowed_zones: Vec<String>,
+    pub(crate) allowed_envs: Vec<String>,
+}
+
+impl Caller {
+    fn allows_zone_env(&self, zone: NetworkZone, env: Option<&str>) -> bool {
+        if !self.allowed_zones.is_empty()
+            && !self
+                .allowed_zones
+                .iter()
+                .any(|z| z.eq_ignore_ascii_case(zone.as_str()))
+        {
+            return false;
+        }
+        if !self.allowed_envs.is_empty() {
+            let Some(e) = env else {
+                return false;
+            };
+            if !self.allowed_envs.iter().any(|allowed| allowed == e) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// 联邦入站上下文（纵深防环、单跳止步、共享追踪与预算透传）。
+#[derive(Debug, Clone)]
+struct FederationContext {
+    via: Vec<String>,
+    no_peer_forward: bool,
+    request_id: String,
+    budget: Duration,
+    agent_hint: Option<String>,
+}
+
+fn check_federation_headers(
+    s: &Shared,
+    headers: &HeaderMap,
+) -> Result<FederationContext, Response> {
+    let via: Vec<String> = headers
+        .get(federation_headers::VIA)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if via.iter().any(|id| id == s.instance_id()) {
+        return Err(error(
+            StatusCode::LOOP_DETECTED,
+            "federation_loop_detected",
+            "检测到跨节点环路请求（X-Zenpie-Via 包含本节点 instance_id）",
+        ));
+    }
+    let hops_remaining = headers
+        .get(federation_headers::HOPS_REMAINING)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let no_peer_forward = hops_remaining == Some(0);
+    let request_id = headers
+        .get(federation_headers::REQUEST_ID)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            generate_secret("req")
+                .map(|r| r.chars().take(20).collect())
+                .unwrap_or_else(|_| "req_local".into())
+        });
+    let budget = headers
+        .get(federation_headers::DEADLINE_MS)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.max(100)).min(REQUEST_BUDGET))
+        .unwrap_or(REQUEST_BUDGET);
+    let agent_hint = headers
+        .get(federation_headers::AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    Ok(FederationContext {
+        via,
+        no_peer_forward,
+        request_id,
+        budget,
+        agent_hint,
+    })
+}
+
+fn attach_request_id(mut resp: Response, request_id: &str) -> Response {
+    if let Ok(v) = HeaderValue::from_str(request_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(federation_headers::REQUEST_ID), v);
+    }
+    resp
+}
+
+fn attach_exhausted(mut resp: Response) -> Response {
+    resp.headers_mut().insert(
+        HeaderName::from_static(federation_headers::EXHAUSTED),
+        HeaderValue::from_static("true"),
+    );
+    resp
 }
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
@@ -85,19 +203,34 @@ pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Re
             key_id: k.id.clone(),
             agent: k.agent.clone(),
             models: k.models.clone(),
+            allowed_zones: k.allowed_zones.clone(),
+            allowed_envs: k.allowed_envs.clone(),
         })
         .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "unauthorized", "API Key 无效"))
 }
 
-/// router 返回的一个候选。
+fn default_target() -> String {
+    "provider".into()
+}
+
+/// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，08 规范 §4.2）。
 #[derive(Debug, Clone, serde::Deserialize)]
 struct RouteCandidate {
+    #[serde(default = "default_target")]
+    target: String,
+    #[serde(default)]
     plugin: String,
+    #[serde(default)]
     provider: String,
+    #[serde(default)]
+    peer_id: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     pool: Option<String>,
+    /// 默认 `false`：严禁从本机/内网静默回退到外部公网节点（08 规范 §4.3）。
+    #[serde(default)]
+    allow_cross_zone_fallback: bool,
 }
 
 async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
@@ -116,24 +249,128 @@ async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
         .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
 }
 
+/// 收集本节点自有模型 ID（不含任何 Peer 模型，用于 `/v1/models` 与 `/v1/federation/catalog`）。
+async fn local_model_ids(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<String> {
+    match ask_router(s, json!({"op": "list-models", "agent": agent})).await {
+        Ok(Value::Array(items)) => items
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str).or_else(|| m.as_str()))
+            .filter(|id| caller.models.is_empty() || caller.models.iter().any(|m| m == id))
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `GET /v1/federation/catalog`：只导出本节点自有模型与自有 MCP 工具（`origin = local`），绝不二次转售其他 Peer。
+async fn federation_catalog(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    let caller = match authenticate(&s, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+
+    let local_models = local_model_ids(&s, &caller, effective_agent)
+        .await
+        .into_iter()
+        .map(|id| FederationModel {
+            id,
+            protocols: vec!["openai".into(), "anthropic".into()],
+            health: "healthy".into(),
+            upstream_summary: None,
+        })
+        .collect();
+
+    let local_tools = match local_mcp_catalog(&s, effective_agent, false).await {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|e| !e.placeholder)
+            .map(|e| FederationMcpTool {
+                id: e.id,
+                name: e.name,
+                description: e.description,
+                suggested_load_mode: e.load_mode,
+                input_schema: e.schema,
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+
+    let cat = FederationCatalog {
+        protocol_version: FEDERATION_PROTOCOL_VERSION,
+        instance_id: s.instance_id().to_string(),
+        name: cfg.env.clone().unwrap_or_else(|| "zenpied".into()),
+        zone: local_zone,
+        env: cfg.env.clone(),
+        revision: s.revision(),
+        capabilities: vec!["inference".into(), "mcp".into(), "catalog".into()],
+        models: local_models,
+        mcp_tools: local_tools,
+    };
+    attach_request_id(Json(cat).into_response(), &fed.request_id)
+}
+
 async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let caller = match authenticate(&s, &headers) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    match ask_router(&s, json!({"op": "list-models", "agent": caller.agent})).await {
-        Ok(Value::Array(items)) => {
-            let data: Vec<Value> = items
-                .iter()
-                .filter_map(|m| m.get("id").and_then(Value::as_str).or_else(|| m.as_str()))
-                .filter(|id| caller.models.is_empty() || caller.models.iter().any(|m| m == id))
-                .map(|id| json!({"id": id, "object": "model", "owned_by": "zenpie"}))
-                .collect();
-            Json(json!({"object": "list", "data": data})).into_response()
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let mut data: Vec<Value> = Vec::new();
+    if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
+        for id in local_model_ids(&s, &caller, effective_agent).await {
+            data.push(json!({"id": id, "object": "model", "owned_by": "zenpie", "zone": local_zone.as_str()}));
         }
-        Ok(_) => Json(json!({"object": "list", "data": []})).into_response(),
-        Err(e) => plugin_error_response(&e),
     }
+    if !fed.no_peer_forward {
+        let catalogs = s.peers.catalogs();
+        for peer in cfg.peers.iter().filter(|p| p.enabled) {
+            let pzone = NetworkZone::parse_lossy(&peer.zone);
+            if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+                continue;
+            }
+            let Some((health, cat)) = catalogs.get(&peer.id) else {
+                continue;
+            };
+            if *health == PeerHealth::Unreachable {
+                continue;
+            }
+            for m in &cat.models {
+                let qualified = format!("{}/{}", peer.id, m.id);
+                if !caller.models.is_empty()
+                    && !caller
+                        .models
+                        .iter()
+                        .any(|allowed| allowed == &qualified || allowed == &m.id)
+                {
+                    continue;
+                }
+                data.push(json!({
+                    "id": qualified,
+                    "object": "model",
+                    "owned_by": format!("peer:{}", peer.id),
+                    "zone": pzone.as_str(),
+                    "env": peer.env,
+                }));
+            }
+        }
+    }
+    attach_request_id(
+        Json(json!({"object": "list", "data": data})).into_response(),
+        &fed.request_id,
+    )
 }
 
 fn plugin_error_response(e: &PluginError) -> Response {
@@ -232,13 +469,21 @@ async fn proxy(
         Ok(c) => c,
         Err(r) => return r,
     };
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let effective_agent = caller.agent.clone().or_else(|| fed.agent_hint.clone());
     let mut request: Value = match serde_json::from_slice(&body) {
         Ok(v @ Value::Object(_)) => v,
         _ => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "请求体必须是 JSON 对象",
+            return attach_request_id(
+                error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求体必须是 JSON 对象",
+                ),
+                &fed.request_id,
             );
         }
     };
@@ -248,27 +493,49 @@ async fn proxy(
         .unwrap_or_default()
         .to_string();
     if !caller.models.is_empty() && !caller.models.iter().any(|m| m == &model) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "model_not_allowed",
-            format!("该 API Key 不允许使用模型 {model}"),
+        return attach_request_id(
+            error(
+                StatusCode::FORBIDDEN,
+                "model_not_allowed",
+                format!("该 API Key 不允许使用模型 {model}"),
+            ),
+            &fed.request_id,
         );
     }
     let stream = request
         .get("stream")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    tracing::debug!(key = %caller.key_id, agent = ?caller.agent, %model, %protocol, "模型请求");
-    let route_ctx = json!({"op": "route", "model": model, "protocol": protocol, "agent": caller.agent, "stream": stream});
-    let candidates: Vec<RouteCandidate> = match ask_router(&s, route_ctx).await {
+    tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, %protocol, req_id = %fed.request_id, "模型请求");
+
+    // 优先查本机 router；若未命中（或未装 router）且 model 形如 `<peer_id>/<remote_model>`，直通该对等节点
+    let route_ctx = json!({"op": "route", "model": model, "protocol": protocol, "agent": effective_agent, "stream": stream});
+    let mut candidates: Vec<RouteCandidate> = match ask_router(&s, route_ctx).await {
         Ok(v) => serde_json::from_value(v).unwrap_or_default(),
-        Err(e) => return plugin_error_response(&e),
+        Err(_) => Vec::new(),
     };
+    if candidates.is_empty()
+        && let Some((peer_id, remote_model)) = model.split_once('/')
+        && s.config().peers.iter().any(|p| p.id == peer_id)
+    {
+        candidates.push(RouteCandidate {
+            target: "peer".into(),
+            plugin: String::new(),
+            provider: String::new(),
+            peer_id: Some(peer_id.to_string()),
+            model: Some(remote_model.to_string()),
+            pool: None,
+            allow_cross_zone_fallback: false,
+        });
+    }
     if candidates.is_empty() {
-        return error(
-            StatusCode::NOT_FOUND,
-            "model_not_found",
-            format!("没有可用路由：{model}"),
+        return attach_request_id(
+            error(
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                format!("没有可用路由：{model}"),
+            ),
+            &fed.request_id,
         );
     }
     let forward: Vec<Value> = FORWARD_HEADERS
@@ -280,17 +547,253 @@ async fn proxy(
         })
         .collect();
 
-    let ctx = CallContext::host().with_budget(REQUEST_BUDGET);
+    let ctx = CallContext::host().with_budget(fed.budget);
     let mut last: Option<Response> = None;
     let total = candidates.len();
+    let cfg_snapshot = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg_snapshot.zone);
+    let mut attempted_private_zone = false;
+    let mut exhausted_peers: BTreeSet<String> = BTreeSet::new();
+
     for (i, candidate) in candidates.iter().enumerate() {
         let has_next = i + 1 < total;
+        if candidate.target == "peer" {
+            // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
+            if fed.no_peer_forward {
+                return attach_request_id(
+                    error(
+                        StatusCode::LOOP_DETECTED,
+                        "federation_hop_limit",
+                        "联邦单跳非传递限制：禁止二次转发至其他对等节点",
+                    ),
+                    &fed.request_id,
+                );
+            }
+            let Some(peer_id) = candidate.peer_id.as_deref() else {
+                last = Some(error(
+                    StatusCode::BAD_GATEWAY,
+                    "invalid_peer_candidate",
+                    "路由候选缺少 peer_id",
+                ));
+                continue;
+            };
+            if exhausted_peers.contains(peer_id) {
+                continue;
+            }
+            let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
+                last = Some(error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "peer_unreachable",
+                    format!("对等节点 {peer_id} 不存在"),
+                ));
+                continue;
+            };
+            let peer_zone = NetworkZone::parse_lossy(&rec.zone);
+            if !caller.allows_zone_env(peer_zone, rec.env.as_deref()) {
+                last = Some(error(
+                    StatusCode::FORBIDDEN,
+                    "zone_not_allowed",
+                    format!("当前 API Key 不允许访问安全域 {}", peer_zone.as_str()),
+                ));
+                continue;
+            }
+            // 安全域防外泄硬门禁（08 规范 §4.3）：本机/内网失败后默认严禁静默回退至公网 external 节点
+            if attempted_private_zone
+                && peer_zone == NetworkZone::External
+                && !candidate.allow_cross_zone_fallback
+            {
+                return attach_request_id(
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "peer_unreachable",
+                        format!(
+                            "本地/内网节点不可达，且未开启跨安全域回退，已拦截发往远端节点 `{peer_id}` 的回退请求"
+                        ),
+                    ),
+                    &fed.request_id,
+                );
+            }
+            let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
+            let rt = s.peers.runtime(peer_id);
+            // 0 ms 快速失败（08 规范 §4.5）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
+            if !rec.enabled || rt.health == PeerHealth::Unreachable {
+                if is_private_peer {
+                    attempted_private_zone = true;
+                }
+                last = Some(error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "peer_unreachable",
+                    format!(
+                        "节点 `{peer_id}`（{}）当前不可达",
+                        rec.env.as_deref().unwrap_or(peer_zone.label())
+                    ),
+                ));
+                continue;
+            }
+            let mut peer_req = request.clone();
+            if let Some(m) = &candidate.model {
+                peer_req["model"] = Value::String(m.clone());
+            }
+            let client = match build_peer_http(&cfg_snapshot.net, &rec) {
+                Ok(c) => c,
+                Err(e) => {
+                    if is_private_peer {
+                        attempted_private_zone = true;
+                    }
+                    last = Some(error(
+                        StatusCode::BAD_GATEWAY,
+                        "peer_client_error",
+                        e.to_string(),
+                    ));
+                    continue;
+                }
+            };
+            let via_val = if fed.via.is_empty() {
+                s.instance_id().to_string()
+            } else {
+                format!("{},{}", fed.via.join(","), s.instance_id())
+            };
+            let target_url = format!("{}{path}", rec.inference_url.trim_end_matches('/'));
+            let mut builder = client
+                .post(&target_url)
+                .header("authorization", format!("Bearer {secret}"))
+                .header("content-type", "application/json")
+                .header(federation_headers::VIA, via_val)
+                .header(federation_headers::HOPS_REMAINING, "0")
+                .header(federation_headers::REQUEST_ID, &fed.request_id)
+                .header(
+                    federation_headers::DEADLINE_MS,
+                    fed.budget.as_millis().to_string(),
+                )
+                .timeout(fed.budget);
+            if let Some(ag) = &effective_agent {
+                builder = builder.header(federation_headers::AGENT, ag);
+            }
+            for name in FORWARD_HEADERS {
+                if *name != "content-type"
+                    && let Some(val) = headers.get(*name)
+                    && let Ok(vs) = val.to_str()
+                {
+                    builder = builder.header(*name, vs);
+                }
+            }
+            let t0 = Instant::now();
+            match builder
+                .body(serde_json::to_vec(&peer_req).unwrap_or_default())
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let latency = t0.elapsed().as_millis() as u64;
+                    let status = resp.status();
+                    let exhausted = resp
+                        .headers()
+                        .get(federation_headers::EXHAUSTED)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                    if exhausted {
+                        exhausted_peers.insert(peer_id.to_string());
+                    }
+                    if (status == StatusCode::TOO_MANY_REQUESTS
+                        || status == StatusCode::UNAUTHORIZED
+                        || status == StatusCode::FORBIDDEN
+                        || status.is_server_error())
+                        && has_next
+                    {
+                        if is_private_peer {
+                            attempted_private_zone = true;
+                        }
+                        s.peers.record_outcome(
+                            peer_id,
+                            PeerHealth::Degraded,
+                            Some(latency),
+                            Some(format!("HTTP {}", status.as_u16())),
+                        );
+                        report_outcome(
+                            &s,
+                            candidate,
+                            false,
+                            &format!("peer status {}", status.as_u16()),
+                        )
+                        .await;
+                        continue;
+                    }
+                    if status.is_success() {
+                        s.peers
+                            .record_outcome(peer_id, PeerHealth::Online, Some(latency), None);
+                    } else if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                        s.peers.record_outcome(
+                            peer_id,
+                            PeerHealth::Degraded,
+                            Some(latency),
+                            Some(format!("HTTP {}", status.as_u16())),
+                        );
+                    }
+                    report_outcome(
+                        &s,
+                        candidate,
+                        status.is_success(),
+                        &format!("peer {}", status.as_u16()),
+                    )
+                    .await;
+                    let mut out_resp = Response::builder().status(status);
+                    for (k, v) in resp.headers() {
+                        if DROP_RESPONSE_HEADERS
+                            .iter()
+                            .any(|d| d.eq_ignore_ascii_case(k.as_str()))
+                        {
+                            continue;
+                        }
+                        out_resp = out_resp.header(k.clone(), v.clone());
+                    }
+                    let stream = resp.bytes_stream().map_err(std::io::Error::other);
+                    let built = out_resp
+                        .body(AxumBody::from_stream(stream))
+                        .unwrap_or_else(|_| {
+                            error(StatusCode::BAD_GATEWAY, "bad_upstream", "上游响应头不合法")
+                        });
+                    return attach_request_id(built, &fed.request_id);
+                }
+                Err(e) => {
+                    if is_private_peer {
+                        attempted_private_zone = true;
+                    }
+                    s.peers.record_outcome(
+                        peer_id,
+                        PeerHealth::Unreachable,
+                        None,
+                        Some(format!("转发失败：{e}")),
+                    );
+                    report_outcome(&s, candidate, false, "peer_unreachable").await;
+                    last = Some(error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "peer_unreachable",
+                        format!("对等节点 `{peer_id}` 不可达：{e}"),
+                    ));
+                    continue;
+                }
+            }
+        }
+
+        // 本节点自有 provider 候选
+        if !caller.allows_zone_env(local_zone, cfg_snapshot.env.as_deref()) {
+            last = Some(error(
+                StatusCode::FORBIDDEN,
+                "zone_not_allowed",
+                format!("当前 API Key 不允许访问安全域 {}", local_zone.as_str()),
+            ));
+            continue;
+        }
+        let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
         if let Some(upstream_model) = &candidate.model {
             request["model"] = Value::String(upstream_model.clone());
         }
         let plugin = match s.loader.plugin(&candidate.plugin).await {
             Ok(p) => p,
             Err(e) => {
+                if is_private_local {
+                    attempted_private_zone = true;
+                }
                 last = Some(error(
                     StatusCode::BAD_GATEWAY,
                     "provider_unavailable",
@@ -319,6 +822,9 @@ async fn proxy(
         let out = match call {
             Ok(out) => out,
             Err(e) => {
+                if is_private_local {
+                    attempted_private_zone = true;
+                }
                 report_outcome(&s, candidate, false, &e.to_string()).await;
                 last = Some(plugin_error_response(&e.into_plugin_error()));
                 continue;
@@ -327,6 +833,9 @@ async fn proxy(
         let resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
             Ok(r) => r,
             Err(e) => {
+                if is_private_local {
+                    attempted_private_zone = true;
+                }
                 report_outcome(&s, candidate, false, e.code.as_wit()).await;
                 let retry = retryable(e.code);
                 last = Some(plugin_error_response(&e));
@@ -340,6 +849,9 @@ async fn proxy(
         // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
         // 其余 4xx 是请求本身的问题，原样返回给客户端
         if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
+            if is_private_local {
+                attempted_private_zone = true;
+            }
             report_outcome(&s, candidate, false, &format!("status {status}")).await;
             continue;
         }
@@ -373,6 +885,12 @@ async fn proxy(
                 }
             }
         }
+        if status == 429 || status >= 500 {
+            response = response.header(
+                HeaderName::from_static(federation_headers::EXHAUSTED),
+                HeaderValue::from_static("true"),
+            );
+        }
         let stream = futures_util::stream::unfold((upstream, out), |(mut body, out)| async move {
             match body.next_chunk().await {
                 Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), (body, out))),
@@ -380,24 +898,24 @@ async fn proxy(
                 None => None,
             }
         });
-        return response
+        let built = response
             .body(AxumBody::from_stream(stream))
-            .unwrap_or_else(|_| {
-                error(StatusCode::BAD_GATEWAY, "bad_upstream", "上游响应头不合法")
-            });
+            .unwrap_or_else(|_| error(StatusCode::BAD_GATEWAY, "bad_upstream", "上游响应头不合法"));
+        return attach_request_id(built, &fed.request_id);
     }
-    last.unwrap_or_else(|| {
+    let failed = last.unwrap_or_else(|| {
         error(
             StatusCode::BAD_GATEWAY,
             "all_candidates_failed",
             "全部候选均失败",
         )
-    })
+    });
+    attach_request_id(attach_exhausted(failed), &fed.request_id)
 }
 
 // ------------------------------------------------------------------ /mcp
 
-/// 目录中的一个工具。
+/// 目录中的一个工具（本机自有或单跳对等节点镜像）。
 #[derive(Debug, Clone)]
 struct CatalogEntry {
     id: String,
@@ -407,6 +925,8 @@ struct CatalogEntry {
     schema: Option<Value>,
     /// mcp-hub 对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
     placeholder: bool,
+    /// 若来自对等节点，记录 `(peer_id, remote_tool_name)`；本机自有为 `None`。
+    peer: Option<(String, String)>,
 }
 
 fn rpc_ok(id: &Value, result: Value) -> Response {
@@ -418,8 +938,8 @@ fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// 工具目录。`include_dynamic` 为假时动态服务只给占位、不连接上游（命中才展开）。
-async fn catalog(
+/// 仅拉取本节点自有 MCP 工具目录（用于 `/v1/federation/catalog` 与联邦入口聚合）。
+async fn local_mcp_catalog(
     s: &Shared,
     agent: Option<&str>,
     include_dynamic: bool,
@@ -466,6 +986,62 @@ async fn catalog(
                     .get("placeholder")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                peer: None,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// 聚合目录：本机自有工具 +（当允许单跳联邦时）各在线 Peer 的自有 MCP 工具，同名自动以 `<peer>__<tool>` 防碰撞。
+async fn catalog(
+    s: &Shared,
+    caller: &Caller,
+    agent: Option<&str>,
+    include_dynamic: bool,
+    include_peers: bool,
+) -> Result<Vec<CatalogEntry>, PluginError> {
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let mut out = if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
+        local_mcp_catalog(s, agent, include_dynamic).await?
+    } else {
+        Vec::new()
+    };
+    if !include_peers {
+        return Ok(out);
+    }
+    let mut used_names: BTreeSet<String> = out.iter().map(|e| e.name.clone()).collect();
+    let catalogs = s.peers.catalogs();
+    for peer in cfg.peers.iter().filter(|p| p.enabled) {
+        let pzone = NetworkZone::parse_lossy(&peer.zone);
+        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+            continue;
+        }
+        let Some((health, cat)) = catalogs.get(&peer.id) else {
+            continue;
+        };
+        if *health == PeerHealth::Unreachable {
+            continue;
+        }
+        for t in &cat.mcp_tools {
+            let exposed = if used_names.contains(&t.name) {
+                format!("{}__{}", peer.id, t.name)
+            } else {
+                t.name.clone()
+            };
+            used_names.insert(exposed.clone());
+            out.push(CatalogEntry {
+                id: format!("peer:{}:{}", peer.id, t.id),
+                name: exposed,
+                description: t.description.clone(),
+                load_mode: t.suggested_load_mode,
+                schema: t
+                    .input_schema
+                    .clone()
+                    .or_else(|| Some(json!({"type": "object"}))),
+                placeholder: false,
+                peer: Some((peer.id.clone(), t.name.clone())),
             });
         }
     }
@@ -508,7 +1084,90 @@ fn text_result(v: &Value, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": if let Some(s) = v.as_str() { s.to_string() } else { v.to_string() }}], "isError": is_error})
 }
 
-async fn call_tool(s: &Shared, agent: Option<&str>, entry: &CatalogEntry, args: Value) -> Value {
+async fn call_tool(
+    s: &Shared,
+    fed: &FederationContext,
+    agent: Option<&str>,
+    entry: &CatalogEntry,
+    args: Value,
+) -> Value {
+    if let Some((peer_id, remote_name)) = &entry.peer {
+        let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
+            return text_result(
+                &json!(format!("[peer_unreachable] 对等节点 {peer_id} 不存在")),
+                true,
+            );
+        };
+        if !rec.enabled || s.peers.runtime(peer_id).health == PeerHealth::Unreachable {
+            return text_result(
+                &json!(format!("[peer_unreachable] 对等节点 {peer_id} 当前不可达")),
+                true,
+            );
+        }
+        let client = match build_peer_http(&s.config().net, &rec) {
+            Ok(c) => c,
+            Err(e) => return text_result(&json!(format!("[internal] {e}")), true),
+        };
+        let via_val = if fed.via.is_empty() {
+            s.instance_id().to_string()
+        } else {
+            format!("{},{}", fed.via.join(","), s.instance_id())
+        };
+        let rpc_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": remote_name, "arguments": args},
+        });
+        let mut req = client
+            .post(format!("{}/mcp", rec.inference_url.trim_end_matches('/')))
+            .header("authorization", format!("Bearer {secret}"))
+            .header("content-type", "application/json")
+            .header(federation_headers::VIA, via_val)
+            .header(federation_headers::HOPS_REMAINING, "0")
+            .header(federation_headers::REQUEST_ID, &fed.request_id)
+            .timeout(CONTROL_BUDGET);
+        if let Some(ag) = agent {
+            req = req.header(federation_headers::AGENT, ag);
+        }
+        return match req
+            .body(serde_json::to_vec(&rpc_body).unwrap_or_default())
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let bytes = resp.bytes().await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(res) = v.get("result") {
+                    res.clone()
+                } else if let Some(err) = v.get("error") {
+                    text_result(
+                        &json!(
+                            err.get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("对端调用失败")
+                        ),
+                        true,
+                    )
+                } else {
+                    text_result(&v, false)
+                }
+            }
+            Ok(resp) => text_result(
+                &json!(format!(
+                    "[peer_error] 对端返回 HTTP {}",
+                    resp.status().as_u16()
+                )),
+                true,
+            ),
+            Err(e) => {
+                s.peers
+                    .record_outcome(peer_id, PeerHealth::Unreachable, None, Some(e.to_string()));
+                text_result(&json!(format!("[peer_unreachable] {e}")), true)
+            }
+        };
+    }
+
     let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
     let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
     match s
@@ -543,14 +1202,18 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
         Ok(c) => c,
         Err(r) => return r,
     };
-    let agent = caller.agent.as_deref();
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = req.get("params").cloned().unwrap_or(Value::Null);
-    match method {
+    let resp = match method {
         "initialize" => rpc_ok(
             &id,
             json!({
@@ -561,7 +1224,7 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
         ),
         m if m.starts_with("notifications/") => StatusCode::ACCEPTED.into_response(),
         "ping" => rpc_ok(&id, json!({})),
-        "tools/list" => match catalog(&s, agent, false).await {
+        "tools/list" => match catalog(&s, &caller, agent, false, !fed.no_peer_forward).await {
             Ok(entries) => {
                 let mut tools = Vec::new();
                 let mut any_dynamic = false;
@@ -589,10 +1252,16 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             // 检索与调用才展开动态服务（会连接其上游）；占位条目本身不可调用
-            let entries: Vec<CatalogEntry> = match catalog(&s, agent, true).await {
-                Ok(e) => e.into_iter().filter(|e| !e.placeholder).collect(),
-                Err(e) => return rpc_err(&id, -32603, e.to_string()),
-            };
+            let entries: Vec<CatalogEntry> =
+                match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
+                    Ok(e) => e.into_iter().filter(|e| !e.placeholder).collect(),
+                    Err(e) => {
+                        return attach_request_id(
+                            rpc_err(&id, -32603, e.to_string()),
+                            &fed.request_id,
+                        );
+                    }
+                };
             if name == "zenpie_find_tools" {
                 let q = args
                     .get("query")
@@ -608,7 +1277,10 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                         hits.push(tool_json(e, tool_schema(&s, agent, e).await));
                     }
                 }
-                return rpc_ok(&id, text_result(&json!({"tools": hits}), false));
+                return attach_request_id(
+                    rpc_ok(&id, text_result(&json!({"tools": hits}), false)),
+                    &fed.request_id,
+                );
             }
             let (target, args) = if name == "zenpie_call_tool" {
                 (
@@ -622,11 +1294,12 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
                 (name, args)
             };
             match entries.iter().find(|e| e.name == target) {
-                Some(entry) => rpc_ok(&id, call_tool(&s, agent, entry, args).await),
+                Some(entry) => rpc_ok(&id, call_tool(&s, &fed, agent, entry, args).await),
                 // 不可见与不存在不区分，避免向未授权 Agent 泄露工具是否存在
                 None => rpc_err(&id, -32602, format!("未知工具 {target}")),
             }
         }
         other => rpc_err(&id, -32601, format!("不支持的方法 {other}")),
-    }
+    };
+    attach_request_id(resp, &fed.request_id)
 }

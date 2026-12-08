@@ -49,6 +49,12 @@ enum Command {
         /// 远端无头策略：拒绝 `rust-dylib` 插件，且主密钥必须由 `ZENPIE_MASTER_KEY` 或已有密钥文件提供。
         #[arg(long)]
         headless: bool,
+        /// 本节点安全域（`local` / `intranet` / `external`）。
+        #[arg(long, env = "ZENPIE_ZONE")]
+        zone: Option<String>,
+        /// 本节点环境标签（如 `公司` / `家里` / `远端云`）。
+        #[arg(long, env = "ZENPIE_ENV")]
+        env: Option<String>,
         /// 允许插件访问本机回环 / 私有地址与明文 HTTP（仅开发调试）。
         #[arg(long, hide = true)]
         dev_allow_private_network: bool,
@@ -75,6 +81,11 @@ enum Command {
     Plugins {
         #[command(subcommand)]
         command: PluginsCommand,
+    },
+    /// 多实例对等联邦节点管理（08-multi-instance-federation.md）。
+    Peers {
+        #[command(subcommand)]
+        command: PeersCommand,
     },
     /// 无头 `zenpied` OTA 自更新（04-cicd-ota.md §5.6）。
     Update {
@@ -245,6 +256,50 @@ enum SourcesCommand {
     /// 删除订阅源。
     Remove {
         /// 源 id。
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PeersCommand {
+    /// 列出已关联的对等节点及其实时状态。
+    List,
+    /// 添加一个对等节点（推理 API Key 立即以 `enc:v1:` 加密保存）。
+    Add {
+        /// 本地别名 id（如 `cloud-hk`、`corp-gpu`）。
+        id: String,
+        /// 对端推理面 URL。
+        inference_url: String,
+        /// 对端推理 API Key。
+        #[arg(long)]
+        api_key: String,
+        /// 展示名（缺省同 id）。
+        #[arg(long)]
+        name: Option<String>,
+        /// 安全域（`local` / `intranet` / `external`；缺省按 URL 自动推断）。
+        #[arg(long)]
+        zone: Option<String>,
+        /// 环境标签（如 `公司` / `家里` / `远端云`）。
+        #[arg(long)]
+        env: Option<String>,
+        /// 可选管理面 URL 提示。
+        #[arg(long)]
+        admin_url: Option<String>,
+        /// 独立代理（`direct` / `inherit` / 代理 URL）。
+        #[arg(long)]
+        proxy: Option<String>,
+        /// 允许受信内网明文 HTTP（公网 `external` 强制拒绝）。
+        #[arg(long)]
+        allow_insecure_http: bool,
+    },
+    /// 移除一个对等节点。
+    Remove {
+        /// 节点 id。
+        id: String,
+    },
+    /// 立即探测对等节点并刷新自有目录。
+    Probe {
+        /// 节点 id。
         id: String,
     },
 }
@@ -709,6 +764,8 @@ fn serve(
     inference_addr: std::net::SocketAddr,
     admin_addr: std::net::SocketAddr,
     headless: bool,
+    zone: Option<String>,
+    env_label: Option<String>,
     dev_allow_private_network: bool,
 ) -> ExitCode {
     let _ = tracing_subscriber::fmt()
@@ -747,6 +804,8 @@ fn serve(
     let mut opts = zenpied::gateway::GatewayOptions::local(d);
     opts.inference_addr = inference_addr;
     opts.admin_addr = admin_addr;
+    opts.zone = zone;
+    opts.env = env_label;
     if headless {
         opts.host_policy = HostPolicy::headless();
         opts.create_master_key = false;
@@ -762,10 +821,15 @@ fn serve(
             Ok(r) => r,
             Err(e) => return fail(e),
         };
-        // 机器可读的就绪行：daemonctl / e2e 读取实际端口
+        // 机器可读的就绪行：daemonctl / e2e 读取实际端口与不可变节点身份
         println!(
             "{}",
-            serde_json::json!({"event": "ready", "inference": running.inference_addr.to_string(), "admin": running.admin_addr.to_string()})
+            serde_json::json!({
+                "event": "ready",
+                "instance_id": running.shared.instance_id(),
+                "inference": running.inference_addr.to_string(),
+                "admin": running.admin_addr.to_string(),
+            })
         );
         let shared = std::sync::Arc::clone(&running.shared);
         tokio::spawn(async move {
@@ -946,12 +1010,16 @@ fn main() -> ExitCode {
             inference_addr,
             admin_addr,
             headless,
+            zone,
+            env,
             dev_allow_private_network,
         } => serve(
             home,
             inference_addr,
             admin_addr,
             headless,
+            zone,
+            env,
             dev_allow_private_network,
         ),
         Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),
@@ -1070,6 +1138,43 @@ fn main() -> ExitCode {
             }
             PluginsCommand::Pack { dir, output } => pack(&dir, output),
         },
+        Command::Peers { command } => ipc_print(
+            home,
+            match command {
+                PeersCommand::List => serde_json::json!({"cmd": "peers.list"}),
+                PeersCommand::Add {
+                    id,
+                    inference_url,
+                    api_key,
+                    name,
+                    zone,
+                    env,
+                    admin_url,
+                    proxy,
+                    allow_insecure_http,
+                } => serde_json::json!({
+                    "cmd": "peers.add",
+                    "peer": {
+                        "id": id,
+                        "name": name.unwrap_or_default(),
+                        "zone": zone.map(|z| zenpie_api::NetworkZone::parse_lossy(&z)),
+                        "env": env,
+                        "inference_url": inference_url,
+                        "admin_url": admin_url,
+                        "api_key": api_key,
+                        "proxy": proxy,
+                        "allow_insecure_http": allow_insecure_http,
+                        "enabled": true,
+                    }
+                }),
+                PeersCommand::Remove { id } => {
+                    serde_json::json!({"cmd": "peers.remove", "id": id})
+                }
+                PeersCommand::Probe { id } => {
+                    serde_json::json!({"cmd": "peers.probe", "id": id})
+                }
+            },
+        ),
         Command::Update { command } => update_cli(home, command),
         Command::SafeMode { state_dir, command } => safe_mode(state_dir, command),
     }
