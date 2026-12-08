@@ -1,0 +1,12 @@
+target/
+.git/
+.github/
+.zenpie-plugins/
+docs/
+spikes/
+node_modules/
+shots/
+*.log
+*.dmg
+*.tar.gz
+*.zip

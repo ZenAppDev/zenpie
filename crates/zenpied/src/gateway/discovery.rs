@@ -267,6 +267,82 @@ impl Shared {
         Ok(diff)
     }
 
+    /// 从本地开发目录暂存插件并返回 Diff（`zenpied plugins install --dev <dir>`）。
+    pub fn preview_dev(&self, dir: &Path) -> Result<UpdateDiff, GatewayError> {
+        if !dir.is_dir() {
+            return Err(GatewayError::Invalid(format!(
+                "插件目录不存在或不是目录：{}",
+                dir.display()
+            )));
+        }
+        let manifest = read_manifest(dir).ok_or_else(|| {
+            GatewayError::Invalid(format!("目录 {} 缺少合法的 plugin.toml", dir.display()))
+        })?;
+        if manifest.modules.iter().any(|m| !m.slot.runs_in_gateway()) {
+            return Err(GatewayError::Invalid(format!(
+                "{} 是本机槽位插件，由桌面端 zenpie-agent 安装与管理",
+                manifest.id
+            )));
+        }
+        let id = manifest.id.clone();
+        discovery::check_plugin_id(&id).map_err(de)?;
+        let installed_dir = self.dirs.plugins().join(&id);
+        let current = read_manifest(&installed_dir);
+        let current_sha = current
+            .as_ref()
+            .and_then(|m| {
+                InstallState::load(&self.dirs.data, &id)
+                    .map(|s| s.combined_sha256)
+                    .or_else(|| zenpie_host::digest_dir(&installed_dir, m).ok())
+            })
+            .unwrap_or_default();
+        let staged = discovery::stage_dir(
+            dir,
+            &self.dirs.plugins(),
+            current.as_ref().map(|m| (m, current_sha.as_str())),
+            &self.host_policy,
+        )
+        .map_err(de)?;
+        let diff = staged.diff.clone();
+        lock(&self.staged).insert(id, staged);
+        Ok(diff)
+    }
+
+    /// 彻底卸载插件：停用并从 `active_plugins` 移除、吊销信任账本、清理目录与回滚快照。
+    pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let dir = self.dirs.plugins().join(id);
+        let rollback = self.dirs.plugins().join(".rollback").join(id);
+        let known = dir.exists()
+            || rollback.exists()
+            || InstallState::load(&self.dirs.data, id).is_some()
+            || lock(&self.plugins).contains_key(id);
+        if !known {
+            return Err(GatewayError::NotFound(format!("插件 {id}")));
+        }
+        let was_active = self.config().active_plugins.iter().any(|p| p == id);
+        if was_active {
+            self.mutate_config("plugin.removed", |cfg| {
+                cfg.active_plugins.retain(|p| p != id);
+                Ok(())
+            })?;
+        }
+        self.loader.deactivate(id).await;
+        lock(&self.staged).remove(id);
+        lock(&self.ledger).revoke(id);
+        self.save_ledger()?;
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(de)?;
+        }
+        if rollback.exists() {
+            std::fs::remove_dir_all(&rollback).map_err(de)?;
+        }
+        InstallState::remove(&self.dirs.data, id).map_err(de)?;
+        self.refresh_plugins().await?;
+        self.emit("plugin.removed", json!({"id": id}));
+        Ok(())
+    }
+
     /// 应用暂存包：落盘、写信任账本（用户已在原生对话框确认 `confirmed_sha256`）、热重载；新版起不来自动回滚。
     pub async fn apply_staged(
         self: &Arc<Self>,
@@ -392,6 +468,7 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route("/api/v1/plugins/{id}/rollback", post(rollback_route))
         .route("/api/v1/plugins/{id}/pin", post(pin_route))
         .route("/api/v1/plugins/{id}/unpin", post(unpin_route))
+        .route("/api/v1/plugins/{id}", axum::routing::delete(remove_route))
 }
 
 async fn list_sources(State(s): State<Arc<Shared>>) -> R<Sources> {
@@ -481,5 +558,10 @@ async fn pin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -
 
 async fn unpin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
     s.set_pinned(&id, false)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn remove_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+    s.remove_plugin(&id).await?;
     Ok(Json(json!({"ok": true})))
 }

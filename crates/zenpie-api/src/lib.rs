@@ -43,10 +43,17 @@ pub mod paths {
     pub const INSTALL: &str = "/api/v1/plugins/install";
     /// 网关停机（排空后退出，供 daemonctl / OTA 使用）。
     pub const SHUTDOWN: &str = "/api/v1/shutdown";
+    /// 最近插件与网关日志（已打码）。
+    pub const LOGS: &str = "/api/v1/logs";
 
     /// `/api/v1/plugins/{id}/{action}`。
     pub fn plugin(id: &str, action: &str) -> String {
         format!("/api/v1/plugins/{id}/{action}")
+    }
+
+    /// `/api/v1/plugins/{id}`。
+    pub fn plugin_root(id: &str) -> String {
+        format!("/api/v1/plugins/{id}")
     }
 
     /// `/api/v1/plugins/{id}/settings/{module}`。
@@ -57,6 +64,16 @@ pub mod paths {
     /// `/api/v1/keypools/{plugin}/{pool}/keys`。
     pub fn pool_keys(plugin: &str, pool: &str) -> String {
         format!("/api/v1/keypools/{plugin}/{pool}/keys")
+    }
+
+    /// `/api/v1/keypools/{plugin}/{pool}/keys/{key_id}`。
+    pub fn pool_key(plugin: &str, pool: &str, key_id: u64) -> String {
+        format!("/api/v1/keypools/{plugin}/{pool}/keys/{key_id}")
+    }
+
+    /// `/api/v1/keypools/{plugin}/{pool}/strategy`。
+    pub fn pool_strategy(plugin: &str, pool: &str) -> String {
+        format!("/api/v1/keypools/{plugin}/{pool}/strategy")
     }
 }
 
@@ -257,6 +274,20 @@ pub struct PoolStatus {
     pub strategy: String,
     /// Key 状态。
     pub keys: Vec<PoolKeyStatus>,
+}
+
+/// `GET /api/v1/logs` 的一条已打码日志。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// 插件 id。
+    pub plugin: String,
+    /// 日志级别（`info` / `warn` / `error` / `debug`）。
+    pub level: String,
+    /// 日志目标模块。
+    #[serde(default)]
+    pub target: String,
+    /// 日志内容（已由宿主做敏感信息打码）。
+    pub message: String,
 }
 
 /// 管理面事件（`/api/v1/events` SSE 的 `event:` 名与 JSON 载荷）。

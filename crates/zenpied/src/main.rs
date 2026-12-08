@@ -57,6 +57,15 @@ enum Command {
     Stop,
     /// 查看运行中网关的状态。
     Status,
+    /// 将本机 stdio JSON-RPC 2.0 桥接到运行中网关的 `/mcp` 端点（供不支持远程 HTTP 的 MCP 客户端使用）。
+    Mcp {
+        /// 绑定的 Agent profile 名称（用于按 Agent 过滤可见工具目录）。
+        #[arg(long)]
+        profile: Option<String>,
+        /// 指定推理面 API Key（缺省时经本机 IPC 签发临时 Key 并在退出时自动吊销）。
+        #[arg(long, env = "ZENPIE_API_KEY")]
+        api_key: Option<String>,
+    },
     /// 管理面多设备管理 Key（`X-Zenpie-Admin-Key`）。
     AdminHeader {
         #[command(subcommand)]
@@ -163,16 +172,25 @@ enum PluginsCommand {
     },
     /// 检查已安装插件的更新（只比对最初安装来源）。
     CheckUpdates,
-    /// 从索引安装插件：先展示权限 Diff，需 `--sha256` 回传确认的联合摘要才会落盘。
+    /// 从索引或本地开发目录安装插件：先展示权限 Diff，需 `--sha256` 回传确认的联合摘要才会落盘。
     Install {
-        /// 插件 id。
-        id: String,
+        /// 插件 id（与 `--dev` 二选一）。
+        #[arg(required_unless_present = "dev", conflicts_with = "dev")]
+        id: Option<String>,
+        /// 从本地开发目录安装（不参与远端索引更新，走全部 Stage 0 校验）。
+        #[arg(long, conflicts_with = "source")]
+        dev: Option<PathBuf>,
         /// 订阅源（缺省官方源）。
         #[arg(long)]
         source: Option<String>,
         /// 确认的联合 SHA-256（来自 Diff 的 `new_combined_sha256`）。
         #[arg(long)]
         sha256: Option<String>,
+    },
+    /// 彻底卸载插件（停用、吊销信任账本并清理目录与回滚快照）。
+    Remove {
+        /// 插件 id。
+        id: String,
     },
     /// 更新插件：不带 `--sha256` 时只展示 Diff；`--yes-unchanged-perms` 批量放行权限未扩张的更新。
     Update {
@@ -486,6 +504,182 @@ fn ipc_print(home: Option<&PathBuf>, request: serde_json::Value) -> ExitCode {
     }
 }
 
+/// 从本地开发目录暂存并展示 Diff；给了 `--sha256` 且一致才落盘。
+fn preview_dev_then_apply(
+    home: Option<&PathBuf>,
+    dir: &std::path::Path,
+    sha256: Option<&str>,
+) -> ExitCode {
+    let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let diff = match ipc(
+        home,
+        serde_json::json!({"cmd": "plugins.preview-dev", "dir": abs.to_string_lossy()}),
+    ) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let Some(confirmed) = sha256 else {
+        eprintln!("核对下面的权限 Diff 后，用 --sha256 <new_combined_sha256> 确认：");
+        return print_json(&diff);
+    };
+    let Some(id) = diff.get("id").and_then(serde_json::Value::as_str) else {
+        return fail("预览响应缺少插件 id");
+    };
+    ipc_print(
+        home,
+        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": confirmed}),
+    )
+}
+
+/// stdio MCP 桥接：逐行读入 JSON-RPC 2.0 请求，转发至运行中 `zenpied` 的 `http://<inference>/mcp`。
+fn mcp_stdio(home: Option<&PathBuf>, profile: Option<String>, api_key: Option<String>) -> ExitCode {
+    use std::io::{BufRead, Write};
+
+    let status = match ipc(home, serde_json::json!({"cmd": "status"})) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let Some(inference_addr) = status
+        .get("inference_addr")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return fail("运行中的 zenpied 未报告 inference_addr");
+    };
+    let url = format!("http://{inference_addr}/mcp");
+
+    let (token, ephemeral_id) = match api_key.filter(|k| !k.trim().is_empty()) {
+        Some(k) => (k, None),
+        None => {
+            let label = format!("mcp-stdio:{}", profile.as_deref().unwrap_or("default"));
+            match ipc(
+                home,
+                serde_json::json!({
+                    "cmd": "api-key.add",
+                    "label": label,
+                    "agent": profile,
+                }),
+            ) {
+                Ok(v) => {
+                    let id = v
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string);
+                    let secret = v
+                        .get("secret")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string);
+                    match (id, secret) {
+                        (Some(id), Some(secret)) => (secret, Some(id)),
+                        _ => return fail("经 IPC 签发临时 API Key 失败：响应缺少字段"),
+                    }
+                }
+                Err(e) => return fail(format!("无法签发 MCP stdio 临时 API Key：{e}")),
+            }
+        }
+    };
+
+    let rt = runtime();
+    let client = match zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+        no_proxy: true,
+        ..zenpie_core::net::NetConfig::default()
+    }) {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(id) = &ephemeral_id {
+                let _ = ipc(home, serde_json::json!({"cmd": "api-key.remove", "id": id}));
+            }
+            return fail(format!("初始化 HTTP 客户端失败：{e}"));
+        }
+    };
+
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut code = ExitCode::SUCCESS;
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("zenpied mcp: 读取 stdin 失败：{e}");
+                code = ExitCode::FAILURE;
+                break;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_line = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": {"code": -32700, "message": format!("非法 JSON：{e}")},
+                });
+                let _ = writeln!(out, "{err_line}");
+                let _ = out.flush();
+                continue;
+            }
+        };
+        let req_id = parsed.get("id").cloned();
+        let resp = rt.block_on(async {
+            client
+                .post(&url)
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(trimmed.to_string())
+                .send()
+                .await
+        });
+        match resp {
+            Ok(r) if r.status() == reqwest::StatusCode::ACCEPTED => {}
+            Ok(r) => {
+                let status = r.status();
+                let bytes = rt.block_on(r.bytes()).unwrap_or_default();
+                if bytes.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Ok(compact) = serde_json::to_string(&v) {
+                        let _ = writeln!(out, "{compact}");
+                        let _ = out.flush();
+                    }
+                } else if let Some(id) = req_id {
+                    let msg = String::from_utf8_lossy(&bytes);
+                    let err_line = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32603, "message": format!("HTTP {status}: {msg}")},
+                    });
+                    let _ = writeln!(out, "{err_line}");
+                    let _ = out.flush();
+                }
+            }
+            Err(e) => {
+                if let Some(id) = req_id {
+                    let err_line = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32603, "message": format!("连接网关 /mcp 失败：{e}")},
+                    });
+                    let _ = writeln!(out, "{err_line}");
+                    let _ = out.flush();
+                } else {
+                    eprintln!("zenpied mcp: 转发通知失败：{e}");
+                }
+            }
+        }
+    }
+
+    if let Some(id) = ephemeral_id {
+        let _ = ipc(home, serde_json::json!({"cmd": "api-key.remove", "id": id}));
+    }
+    code
+}
+
 /// 暂存并展示 Diff；给了 `--sha256` 且与暂存一致才落盘（CLI 等价于原生确认框）。
 fn preview_then_apply(
     home: Option<&PathBuf>,
@@ -762,6 +956,7 @@ fn main() -> ExitCode {
         ),
         Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),
         Command::Status => ipc_print(home, serde_json::json!({"cmd": "status"})),
+        Command::Mcp { profile, api_key } => mcp_stdio(home, profile, api_key),
         Command::AdminHeader { command } => ipc_print(
             home,
             match command {
@@ -836,8 +1031,20 @@ fn main() -> ExitCode {
             PluginsCommand::CheckUpdates => {
                 ipc_print(home, serde_json::json!({"cmd": "plugins.check-updates"}))
             }
-            PluginsCommand::Install { id, source, sha256 } => {
-                preview_then_apply(home, &id, source.as_deref(), sha256.as_deref())
+            PluginsCommand::Install {
+                dev: Some(dir),
+                sha256,
+                ..
+            } => preview_dev_then_apply(home, &dir, sha256.as_deref()),
+            PluginsCommand::Install {
+                id: Some(id),
+                source,
+                sha256,
+                ..
+            } => preview_then_apply(home, &id, source.as_deref(), sha256.as_deref()),
+            PluginsCommand::Install { .. } => fail("需要插件 id 或 --dev <dir>"),
+            PluginsCommand::Remove { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.remove", "id": id}))
             }
             PluginsCommand::Update {
                 yes_unchanged_perms: true,

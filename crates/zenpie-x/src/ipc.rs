@@ -27,12 +27,27 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// 某个运行期目录对应的端点（每个实例一个）。
+    /// 某个运行期目录对应的默认 `zenpied` 端点（每个实例一个）。
     pub fn for_runtime(runtime: &Path) -> Self {
+        Self::for_named(runtime, "zenpied")
+    }
+
+    /// 某个运行期目录下指定名称的命名端点（例如桌面端使用 `"zenpie-desktop"`）。
+    pub fn for_named(runtime: &Path, name: &str) -> Self {
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         #[cfg(unix)]
         {
             Self {
-                path: runtime.join("zenpied.sock"),
+                path: runtime.join(format!("{safe}.sock")),
             }
         }
         #[cfg(windows)]
@@ -41,7 +56,7 @@ impl Endpoint {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             runtime.hash(&mut h);
             Self {
-                name: format!(r"\\.\pipe\zenpied-{:016x}", h.finish()),
+                name: format!(r"\\.\pipe\{safe}-{:016x}", h.finish()),
             }
         }
     }
@@ -280,5 +295,20 @@ mod tests {
         task.await.expect("join").expect("serve");
         // 关闭后端点可以重新绑定
         IpcServer::bind(&ep).await.expect("rebind");
+    }
+
+    #[tokio::test]
+    async fn named_endpoints_do_not_collide_with_daemon() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let run = tmp.path().join("run");
+        let daemon_ep = Endpoint::for_runtime(&run);
+        let desktop_ep = Endpoint::for_named(&run, "zenpie-desktop");
+        assert_ne!(daemon_ep, desktop_ep);
+        let _s1 = IpcServer::bind(&daemon_ep).await.expect("bind daemon");
+        let _s2 = IpcServer::bind(&desktop_ep).await.expect("bind desktop");
+        let dup = IpcServer::bind(&desktop_ep)
+            .await
+            .expect_err("desktop single instance");
+        assert_eq!(dup.kind(), io::ErrorKind::AddrInUse);
     }
 }

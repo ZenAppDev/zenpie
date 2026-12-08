@@ -1,16 +1,20 @@
-//! 窗口与本机双宿主之间的异步通信。所有网络和插件调用都在后台运行。
+//! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
+use zenpie_api::{AddPoolKeyRequest, LogEntry, PluginState, PoolStatus, Status as GatewayStatus};
 use zenpie_client::AdminClient;
 use zenpie_decl::PageLayout;
+use zenpie_x::autostart::{self, AutostartConfig};
+use zenpie_x::ota::{ReleaseOffer, UpdateState};
 
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::matrix::{Matrix, MatrixRow};
 use crate::plugins::{ApprovalDialogModel, PluginCenter, PluginCenterSnapshot, PluginHost};
 use crate::shell::CapabilityPlugin;
+use crate::updater::{DesktopUpdater, UpdatePreferences};
 
 #[derive(Debug, Clone)]
 pub(crate) struct LiveAgentRow {
@@ -21,9 +25,29 @@ pub(crate) struct LiveAgentRow {
     pub(crate) last_snapshot: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct LiveOverview {
+    pub(crate) status: GatewayStatus,
+    pub(crate) active_plugins: usize,
+    pub(crate) total_plugins: usize,
+    pub(crate) agent_count: usize,
+    pub(crate) pool_count: usize,
+    pub(crate) key_count: usize,
+    pub(crate) healthy_keys: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct OtaSnapshot {
+    pub(crate) prefs: UpdatePreferences,
+    pub(crate) state: UpdateState,
+    pub(crate) topbar_hint: Option<String>,
+    pub(crate) auto_disabled: bool,
+}
+
 #[derive(Debug)]
 pub(crate) enum Command {
     SaveMatrix(MatrixRow),
+    RefreshAll,
     RefreshPlugins {
         mark_seen: bool,
     },
@@ -44,6 +68,26 @@ pub(crate) enum Command {
         id: String,
         host: PluginHost,
     },
+    RemovePlugin {
+        id: String,
+    },
+    SetPoolStrategy {
+        plugin: String,
+        pool: String,
+        strategy: String,
+    },
+    #[allow(dead_code)]
+    AddPoolKey {
+        plugin: String,
+        pool: String,
+        label: String,
+        secret: String,
+    },
+    RemovePoolKey {
+        plugin: String,
+        pool: String,
+        key_id: u64,
+    },
     PlanAgentSync {
         plugin_id: String,
     },
@@ -55,11 +99,22 @@ pub(crate) enum Command {
         plugin_id: String,
         snapshot: String,
     },
+    SetAutostart(bool),
+    SetUpdatePrefs(UpdatePreferences),
+    OtaCheck,
+    OtaDownload(ReleaseOffer),
+    OtaRestartAndApply,
 }
 
 #[derive(Debug)]
 pub(crate) enum Update {
     Snapshot(Vec<CapabilityPlugin>, Vec<MatrixRow>, Vec<String>),
+    Overview(LiveOverview),
+    KeyPools(Vec<PoolStatus>),
+    Logs(Vec<LogEntry>),
+    Autostart(bool),
+    Ota(OtaSnapshot),
+    QuitApp,
     Saved(MatrixRow),
     Plugins(PluginCenterSnapshot),
     Approval(ApprovalDialogModel),
@@ -93,7 +148,7 @@ async fn snapshot(
 ) -> Result<Update, String> {
     let mut caps = Vec::new();
     for plugin in admin.plugins().await.map_err(|e| e.to_string())? {
-        if !matches!(plugin.state, zenpie_api::PluginState::Active { .. }) {
+        if !matches!(plugin.state, PluginState::Active { .. }) {
             continue;
         }
         let Some(ui) = plugin.ui.filter(|ui| ui.nav_slot == "capability") else {
@@ -135,28 +190,95 @@ fn live_agent_rows(host: &LocalHost) -> Vec<LiveAgentRow> {
         .collect()
 }
 
+fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
+    OtaSnapshot {
+        prefs: updater.prefs().clone(),
+        state: updater.state().clone(),
+        topbar_hint: updater.topbar_hint(),
+        auto_disabled: DesktopUpdater::auto_disabled(),
+    }
+}
+
+async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &UnboundedSender<Update>) {
+    let pools = admin.keypools().await.unwrap_or_default();
+    let logs = admin.logs().await.unwrap_or_default();
+    let plugins = admin.plugins().await.unwrap_or_default();
+    let local_plugins = host.plugins();
+    if let Ok(status) = admin.status().await {
+        let active_gw = plugins
+            .iter()
+            .filter(|p| matches!(p.state, PluginState::Active { .. }))
+            .count();
+        let active_local = local_plugins
+            .iter()
+            .filter(|p| p.state == LocalState::Active)
+            .count();
+        let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
+        let healthy_keys: usize = pools
+            .iter()
+            .flat_map(|p| &p.keys)
+            .filter(|k| k.health == "healthy")
+            .count();
+        let _ = tx.send(Update::Overview(LiveOverview {
+            status,
+            active_plugins: active_gw + active_local,
+            total_plugins: plugins.len() + local_plugins.len(),
+            agent_count: host.agent_ids().len(),
+            pool_count: pools.len(),
+            key_count,
+            healthy_keys,
+        }));
+    }
+    let _ = tx.send(Update::KeyPools(pools));
+    let _ = tx.send(Update::Logs(logs));
+}
+
 async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
 ) -> Result<(), String> {
-    let path = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name(format!("zenpied{}", std::env::consts::EXE_SUFFIX));
-    let ctl = DaemonCtl::start(&DaemonOptions::new(path))
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let autostart_cfg = AutostartConfig::desktop(exe.clone());
+    let _ = tx.send(Update::Autostart(
+        autostart::is_enabled(&autostart_cfg).unwrap_or(false),
+    ));
+
+    let daemon_path = exe.with_file_name(format!("zenpied{}", std::env::consts::EXE_SUFFIX));
+    let ctl = DaemonCtl::start(&DaemonOptions::new(daemon_path))
         .await
         .map_err(|e| e.to_string())?;
-    let host = Arc::new(
-        LocalHost::open_for_current_user(ctl.dirs().data.clone()).map_err(|e| e.to_string())?,
-    );
+    let data_dir = ctl.dirs().data.clone();
+    let cache_dir = ctl.dirs().cache.clone();
+    let inference_url = ctl.inference_url().to_string();
+    let admin = ctl.admin().clone();
+    let mut ctl = Some(ctl);
+
+    let host =
+        Arc::new(LocalHost::open_for_current_user(data_dir.clone()).map_err(|e| e.to_string())?);
     host.refresh().await.map_err(|e| e.to_string())?;
-    let admin = ctl.admin();
     let matrix = Matrix::new(admin.clone(), Some(host.clone()));
     let plugins = PluginCenter::new(
         admin.clone(),
         Some(host.clone()),
-        ctl.dirs().data.clone(),
-        ctl.dirs().cache.clone(),
+        data_dir.clone(),
+        cache_dir,
     );
+
+    let mut updater = DesktopUpdater::for_current_process(data_dir).ok();
+    if let Some(u) = &mut updater {
+        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+        if !DesktopUpdater::auto_disabled() && u.prefs().auto_check {
+            let _ = u.check().await;
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            if u.prefs().auto_download
+                && let UpdateState::Available(offer) = u.state().clone()
+            {
+                let _ = u.download_and_arm(offer).await;
+                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            }
+        }
+    }
+
     let mut stream = None;
     loop {
         if stream.is_none() {
@@ -166,7 +288,10 @@ async fn run(
                     if tx.send(Update::Error(e.to_string())).is_err() {
                         break;
                     }
-                    tokio::select! { _ = tx.closed() => break, _ = tokio::time::sleep(Duration::from_secs(2)) => continue }
+                    tokio::select! {
+                        _ = tx.closed() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
+                    }
                 }
             }
         }
@@ -180,6 +305,16 @@ async fn run(
                         Ok(_) => { let _ = tx.send(Update::Saved(row)); }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
+                    Command::RefreshAll => {
+                        push_runtime_views(&admin, &host, tx).await;
+                        let _ = tx.send(Update::Agents(live_agent_rows(&host)));
+                        if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                            let _ = tx.send(s);
+                        }
+                        if let Ok(psnap) = plugins.snapshot(false).await {
+                            let _ = tx.send(Update::Plugins(psnap));
+                        }
+                    }
                     Command::RefreshPlugins { mark_seen } => match plugins.snapshot(mark_seen).await {
                         Ok(snap) => { let _ = tx.send(Update::Plugins(snap)); }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -208,9 +343,10 @@ async fn run(
                                 if let Ok(snap) = plugins.snapshot(false).await {
                                     let _ = tx.send(Update::Plugins(snap));
                                 }
-                                if let Ok(s) = snapshot(admin, &host, &matrix).await {
+                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
                                 }
+                                push_runtime_views(&admin, &host, tx).await;
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
@@ -221,20 +357,67 @@ async fn run(
                             if let Ok(snap) = plugins.snapshot(false).await {
                                 let _ = tx.send(Update::Plugins(snap));
                             }
-                            if let Ok(s) = snapshot(admin, &host, &matrix).await {
+                            if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
                             }
+                            push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
+                    Command::RemovePlugin { id } => match admin.remove_plugin(&id).await {
+                        Ok(_) => {
+                            let _ = tx.send(Update::Notice(format!("已卸载插件 {id}")));
+                            if let Ok(snap) = plugins.snapshot(false).await {
+                                let _ = tx.send(Update::Plugins(snap));
+                            }
+                            if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                let _ = tx.send(s);
+                            }
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::SetPoolStrategy { plugin, pool, strategy } => {
+                        match admin.set_pool_strategy(&plugin, &pool, &strategy).await {
+                            Ok(_) => {
+                                let _ = tx.send(Update::Notice(format!("{plugin}/{pool} 策略已切为 {strategy}")));
+                                push_runtime_views(&admin, &host, tx).await;
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::AddPoolKey { plugin, pool, label, secret } => {
+                        let req = AddPoolKeyRequest {
+                            label,
+                            secret,
+                            weight: 1,
+                            priority: 0,
+                        };
+                        match admin.add_pool_key(&plugin, &pool, &req).await {
+                            Ok(_) => {
+                                let _ = tx.send(Update::Notice(format!("已向 {plugin}/{pool} 添加 Key")));
+                                push_runtime_views(&admin, &host, tx).await;
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::RemovePoolKey { plugin, pool, key_id } => {
+                        match admin.remove_pool_key(&plugin, &pool, key_id).await {
+                            Ok(_) => {
+                                let _ = tx.send(Update::Notice(format!("已从 {plugin}/{pool} 移除 Key #{key_id}")));
+                                push_runtime_views(&admin, &host, tx).await;
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
                     Command::PlanAgentSync { plugin_id } => {
                         let agent_id = plugin_id
                             .strip_prefix("agent-")
                             .unwrap_or(&plugin_id)
                             .to_string();
                         let input = serde_json::json!({
-                            "gateway_url": ctl.inference_url(),
-                            "mcp_url": format!("{}/mcp", ctl.inference_url()),
+                            "gateway_url": inference_url,
+                            "mcp_url": format!("{inference_url}/mcp"),
                         });
                         match host.plan_sync(&plugin_id, &agent_id, input).await {
                             Ok(preview) => {
@@ -264,6 +447,64 @@ async fn run(
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
                     }
+                    Command::SetAutostart(enabled) => {
+                        let res = if enabled {
+                            autostart::enable(&autostart_cfg).map(|_| ())
+                        } else {
+                            autostart::disable(&autostart_cfg)
+                        };
+                        match res {
+                            Ok(()) => {
+                                let _ = tx.send(Update::Autostart(enabled));
+                                let _ = tx.send(Update::Notice(if enabled {
+                                    "已开启登录自启".into()
+                                } else {
+                                    "已关闭登录自启".into()
+                                }));
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::SetUpdatePrefs(prefs) => {
+                        if let Some(u) = &mut updater {
+                            match u.set_prefs(prefs) {
+                                Ok(()) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    let _ = tx.send(Update::Notice("更新偏好已保存".into()));
+                                }
+                                Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                            }
+                        }
+                    }
+                    Command::OtaCheck => {
+                        if let Some(u) = &mut updater {
+                            let _ = u.check().await;
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        }
+                    }
+                    Command::OtaDownload(offer) => {
+                        if let Some(u) = &mut updater {
+                            let res = u.download_and_arm(offer).await.map(|_| ());
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            if let Err(e) = res {
+                                let _ = tx.send(Update::Error(e.to_string()));
+                            }
+                        }
+                    }
+                    Command::OtaRestartAndApply => {
+                        if let Some(u) = &mut updater {
+                            match u.restart_to_apply(ctl.take()).await {
+                                Ok(armed) => {
+                                    std::mem::forget(armed);
+                                    let _ = tx.send(Update::QuitApp);
+                                    break;
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Error(e.to_string()));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             ev = sse.next() => match ev {
@@ -271,16 +512,20 @@ async fn run(
                     e.event.as_str(),
                     "hello"
                         | "resync"
+                        | "config.changed"
+                        | "keypool.changed"
                         | "plugin.settings_changed"
                         | "plugin.state_changed"
                         | "plugin.index_refreshed"
                         | "plugin.updates_checked"
                         | "plugin.updated"
                         | "plugin.rolled_back"
+                        | "plugin.removed"
                 ) => {
-                    let update = snapshot(admin, &host, &matrix).await.unwrap_or_else(Update::Error);
+                    let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);
                     if tx.send(update).is_err() { break; }
                     let _ = tx.send(Update::Agents(live_agent_rows(&host)));
+                    push_runtime_views(&admin, &host, tx).await;
                     if let Ok(psnap) = plugins.snapshot(false).await {
                         let _ = tx.send(Update::Plugins(psnap));
                     }

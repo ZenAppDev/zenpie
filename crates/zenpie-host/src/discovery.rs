@@ -470,6 +470,16 @@ impl InstallState {
         .map_err(io)
     }
 
+    /// 删除安装记录（文件不存在时静默成功）。
+    pub fn remove(data_dir: &Path, id: &str) -> Result<(), DiscoveryError> {
+        check_plugin_id(id)?;
+        match std::fs::remove_file(state_path(data_dir, id)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io(e)),
+        }
+    }
+
     /// 写进信任账本的来源串（`<repository>@<tag>`）。
     pub fn source_label(&self) -> String {
         match &self.installed_tag {
@@ -902,6 +912,80 @@ pub fn stage_archive(
         combined_sha256: combined,
         pinned: false,
         origin_kind: "registry".into(),
+    };
+    Ok(Staged {
+        dir,
+        manifest: m,
+        diff,
+        state,
+    })
+}
+
+/// 从本地开发目录暂存插件（`zenpied plugins install --dev <dir>`）：
+/// 先走 `package::pack` + `package::unpack` 复用全部 Stage 0 安全校验（拒软链、路径穿越与大小上限），
+/// 再计算联合摘要与权限 Diff；应用后记为 `origin_kind = "dev_dir"`（不参与远端索引更新）。
+pub fn stage_dir(
+    src_dir: &Path,
+    plugins_dir: &Path,
+    current: Option<(&Manifest, &str)>,
+    policy: &HostPolicy,
+) -> Result<Staged, DiscoveryError> {
+    let (archive, actual) = package::pack(src_dir)?;
+    let stage_id = src_dir
+        .join("plugin.toml")
+        .exists()
+        .then(|| std::fs::read_to_string(src_dir.join("plugin.toml")).ok())
+        .flatten()
+        .and_then(|t| Manifest::parse(&t).ok())
+        .map(|m| m.id)
+        .ok_or_else(|| DiscoveryError::State("本地目录缺少合法的 plugin.toml".into()))?;
+    check_plugin_id(&stage_id)?;
+    let dir = plugins_dir
+        .join(".staging")
+        .join(format!("{stage_id}-dev-{}", &actual[..12]));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(io)?;
+    }
+    let unpacked = package::unpack(&archive, &dir, policy)?;
+    let m = unpacked.manifest;
+    let combined = digest_dir(&dir, &m).map_err(|e| DiscoveryError::Io(e.to_string()))?;
+    let (from_version, old_sha, added, kind_escalated) = match current {
+        Some((old, old_sha)) => (
+            Some(old.version.clone()),
+            Some(old_sha.to_string()),
+            CapabilityDelta::added(&old.capabilities, &m.capabilities),
+            !old.kind.is_dylib() && m.kind.is_dylib(),
+        ),
+        None => (
+            None,
+            None,
+            CapabilityDelta::added(&Capabilities::default(), &m.capabilities),
+            m.kind.is_dylib(),
+        ),
+    };
+    let diff = UpdateDiff {
+        id: m.id.clone(),
+        repository: m.repository.clone(),
+        from_version,
+        to_version: m.version.clone(),
+        old_combined_sha256: old_sha,
+        new_combined_sha256: combined.clone(),
+        package_sha256: actual.clone(),
+        requires_individual_confirmation: !added.is_empty() || kind_escalated,
+        added,
+        capabilities: m.capabilities.clone(),
+        kind: m.kind,
+        kind_escalated,
+    };
+    let state = InstallState {
+        source_id: None,
+        repository: m.repository.clone(),
+        installed_version: m.version.clone(),
+        installed_tag: None,
+        package_sha256: Some(actual),
+        combined_sha256: combined,
+        pinned: false,
+        origin_kind: "dev_dir".into(),
     };
     Ok(Staged {
         dir,

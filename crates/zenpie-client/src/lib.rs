@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddPoolKeyRequest, ApiError, ApplyUpdateResult, ConfirmRequest, DiscoverResponse,
-    Event, KeySummary, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUpdateDiff,
+    Event, KeySummary, LogEntry, NewKeyRequest, NewKeyResponse, PluginInfo, PluginUpdateDiff,
     PluginUpdateStatus, PoolStatus, RollbackResult, SourceInfo, SourcesList, Status, paths,
 };
 
@@ -251,6 +251,40 @@ impl AdminClient {
         req: &AddPoolKeyRequest,
     ) -> Result<Value, ClientError> {
         self.post(&paths::pool_keys(plugin, pool), req).await
+    }
+
+    /// 从 KeyPool 删除一把 Key。
+    pub async fn remove_pool_key(
+        &self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+    ) -> Result<Value, ClientError> {
+        self.delete(&paths::pool_key(plugin, pool, key_id)).await
+    }
+
+    /// 修改 KeyPool 负载均衡策略（`random` / `round_robin` / `failover`）。
+    pub async fn set_pool_strategy(
+        &self,
+        plugin: &str,
+        pool: &str,
+        strategy: &str,
+    ) -> Result<Value, ClientError> {
+        self.put(
+            &paths::pool_strategy(plugin, pool),
+            &json!({"strategy": strategy}),
+        )
+        .await
+    }
+
+    /// 彻底卸载网关插件。
+    pub async fn remove_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::plugin_root(id)).await
+    }
+
+    /// 最近的网关与插件日志（已打码）。
+    pub async fn logs(&self) -> Result<Vec<LogEntry>, ClientError> {
+        self.get(paths::LOGS).await
     }
 
     /// 请求网关排空退出。

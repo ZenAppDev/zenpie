@@ -1,14 +1,152 @@
 use std::collections::BTreeMap;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::PluginUpdateStatus;
+use zenpie_api::{LogEntry, PluginUpdateStatus, PoolStatus};
 use zenpie_decl::Targets;
+use zenpie_x::ota::UpdateState;
 
 use super::*;
 use crate::matrix::MatrixRow;
-use crate::plugins::{ApprovalDialogModel, PluginCenterSnapshot};
-use crate::session::{self, Command, LiveAgentRow, Update};
+use crate::plugins::{ApprovalDialogModel, PluginCenterSnapshot, PluginHost};
+use crate::session::{self, Command, LiveAgentRow, LiveOverview, OtaSnapshot, Update};
+use crate::updater::UpdatePreferences;
 use zenpie_agent::Preview;
+
+/// 逐行 Diff 的行类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiffKind {
+    Context,
+    Removed,
+    Added,
+}
+
+/// 逐行 Diff 的一行结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DiffLine {
+    pub(super) kind: DiffKind,
+    pub(super) text: String,
+}
+
+/// 基于 LCS 计算 `before` 与 `after` 的真实逐行增删对比（超出行数保护上限时回退为整块替换）。
+pub(super) fn unified_diff_lines(before: Option<&str>, after: Option<&str>) -> Vec<DiffLine> {
+    let old: Vec<&str> = before.map(|s| s.lines().collect()).unwrap_or_default();
+    let new: Vec<&str> = after.map(|s| s.lines().collect()).unwrap_or_default();
+    if old == new {
+        return Vec::new();
+    }
+    const MAX_LCS_LINES: usize = 400;
+    if old.len() > MAX_LCS_LINES || new.len() > MAX_LCS_LINES {
+        let mut out = Vec::with_capacity(old.len() + new.len());
+        for l in old {
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: l.to_string(),
+            });
+        }
+        for l in new {
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: l.to_string(),
+            });
+        }
+        return out;
+    }
+    let m = old.len();
+    let n = new.len();
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if old[i] == new[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if old[i] == new[j] {
+            out.push(DiffLine {
+                kind: DiffKind::Context,
+                text: old[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: old[i].to_string(),
+            });
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: new[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < m {
+        out.push(DiffLine {
+            kind: DiffKind::Removed,
+            text: old[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < n {
+        out.push(DiffLine {
+            kind: DiffKind::Added,
+            text: new[j].to_string(),
+        });
+        j += 1;
+    }
+    out
+}
+
+/// 命令面板动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PaletteAction {
+    Goto(PageId),
+    ToggleTheme,
+    RefreshPlugins,
+    CheckUpdates,
+    RefreshAll,
+}
+
+/// 命令面板候选项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PaletteItem {
+    pub(super) title: String,
+    pub(super) subtitle: String,
+    pub(super) keywords: String,
+    pub(super) action: PaletteAction,
+}
+
+/// 按关键词（不区分大小写、多词 AND 匹配）过滤命令面板条目。
+pub(super) fn filter_palette_items(query: &str, items: &[PaletteItem]) -> Vec<PaletteItem> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            let hay = format!(
+                "{} {} {}",
+                item.title.to_lowercase(),
+                item.subtitle.to_lowercase(),
+                item.keywords.to_lowercase()
+            );
+            terms.iter().all(|t| hay.contains(t))
+        })
+        .cloned()
+        .collect()
+}
 
 type RowKey = (String, String);
 fn key(row: &MatrixRow) -> RowKey {
@@ -17,11 +155,17 @@ fn key(row: &MatrixRow) -> RowKey {
 
 #[derive(Debug)]
 pub(super) struct LiveMatrix {
-    tx: UnboundedSender<Command>,
+    pub(super) tx: UnboundedSender<Command>,
     rows: Vec<MatrixRow>,
     agents: Vec<String>,
     selected: BTreeMap<String, String>,
     drafts: BTreeMap<RowKey, MatrixRow>,
+    pub(super) overview: Option<LiveOverview>,
+    pub(super) keypools: Vec<PoolStatus>,
+    pub(super) logs: Vec<LogEntry>,
+    pub(super) log_filter: usize,
+    pub(super) autostart: bool,
+    pub(super) ota: Option<OtaSnapshot>,
     pub(super) plugins: Option<PluginCenterSnapshot>,
     pub(super) plugin_tab: usize,
     pub(super) approval: Option<ApprovalDialogModel>,
@@ -62,6 +206,12 @@ impl ShellView {
             agents: vec![],
             selected: BTreeMap::new(),
             drafts: BTreeMap::new(),
+            overview: None,
+            keypools: vec![],
+            logs: vec![],
+            log_filter: 0,
+            autostart: false,
+            ota: None,
             plugins: None,
             plugin_tab: 1,
             approval: None,
@@ -85,6 +235,28 @@ impl ShellView {
                                     live.message = None;
                                 }
                                 live.status = Status::Ok;
+                            }
+                            Update::Overview(ov) => {
+                                live.overview = Some(ov);
+                            }
+                            Update::KeyPools(pools) => {
+                                live.keypools = pools;
+                            }
+                            Update::Logs(logs) => {
+                                live.logs = logs;
+                            }
+                            Update::Autostart(enabled) => {
+                                live.autostart = enabled;
+                            }
+                            Update::Ota(ota) => {
+                                if ota.topbar_hint.is_some() {
+                                    this.ota_hint = ota.topbar_hint.clone();
+                                }
+                                live.ota = Some(ota);
+                            }
+                            Update::QuitApp => {
+                                cx.quit();
+                                return;
                             }
                             Update::Saved(row) => {
                                 let id = key(&row);
@@ -462,7 +634,9 @@ impl ShellView {
                     for row in &snap.installed {
                         let id_upd = row.id.clone();
                         let id_rb = row.id.clone();
+                        let id_rm = row.id.clone();
                         let host = row.host;
+                        let can_remove = host == PluginHost::Gateway;
                         let avail_ver = match &row.update {
                             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) => {
                                 Some(latest.clone())
@@ -542,6 +716,26 @@ impl ShellView {
                                                             live.tx.send(Command::PreviewUpdate {
                                                                 id: id_upd.clone(),
                                                                 host,
+                                                            });
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .when(can_remove, |d| {
+                                            d.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "rm-{}",
+                                                    row.id
+                                                )))
+                                                .label("卸载")
+                                                .ghost()
+                                                .compact()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(live) = &mut this.live {
+                                                        let _ =
+                                                            live.tx.send(Command::RemovePlugin {
+                                                                id: id_rm.clone(),
                                                             });
                                                     }
                                                     cx.notify();
@@ -879,9 +1073,23 @@ impl ShellView {
                 ));
             for ch in &preview.changes {
                 diff_box = diff_box.child(mono(p.text_primary, format!("▸ {}", ch.path)));
-                if let Some(after) = &ch.after {
-                    for line in after.lines().take(24) {
-                        diff_box = diff_box.child(mono(p.ok, format!("+ {line}")));
+                let diff_lines = unified_diff_lines(ch.before.as_deref(), ch.after.as_deref());
+                if diff_lines.is_empty() {
+                    diff_box = diff_box.child(mono(p.text_secondary, "  （无内容变更）"));
+                } else {
+                    for dl in diff_lines.iter().take(48) {
+                        let (color, prefix) = match dl.kind {
+                            DiffKind::Context => (p.text_secondary, "  "),
+                            DiffKind::Removed => (p.error, "- "),
+                            DiffKind::Added => (p.ok, "+ "),
+                        };
+                        diff_box = diff_box.child(mono(color, format!("{prefix}{}", dl.text)));
+                    }
+                    if diff_lines.len() > 48 {
+                        diff_box = diff_box.child(mono(
+                            p.text_secondary,
+                            format!("… 其余 {} 行已省略", diff_lines.len() - 48),
+                        ));
                     }
                 }
             }
@@ -954,5 +1162,1105 @@ impl ShellView {
             .child(main)
             .when_some(drawer, |wrap, d| wrap.child(d))
             .into_any_element()
+    }
+
+    /// 实时「总览」页（02-layout.md §4.1）：网关状态、插件/Agent 计数、KeyPool 健康度与最近日志。
+    pub(super) fn live_overview(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let header = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(self.page_header("总览"))
+            .child(
+                Button::new("overview-refresh")
+                    .label("刷新状态")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::RefreshAll);
+                            live.message = Some("正在刷新运行状态…".into());
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        let (gw_val, gw_note, gw_status, inf_addr, adm_addr, plugins_val, agents_val, keys_val) =
+            match &live.overview {
+                Some(ov) => (
+                    if ov.status.safe_mode {
+                        "安全模式".to_string()
+                    } else {
+                        "运行中".to_string()
+                    },
+                    format!("v{} · 已运行 {}s", ov.status.version, ov.status.uptime_secs),
+                    if ov.status.safe_mode {
+                        Status::Warn
+                    } else {
+                        Status::Ok
+                    },
+                    ov.status.inference_addr.clone(),
+                    ov.status.admin_addr.clone(),
+                    format!("{} / {}", ov.active_plugins, ov.total_plugins),
+                    format!("{} 个", ov.agent_count),
+                    format!("{} / {}", ov.healthy_keys, ov.key_count),
+                ),
+                None => (
+                    "连接中".to_string(),
+                    "等待本机 zenpied 响应".to_string(),
+                    Status::Idle,
+                    "-".to_string(),
+                    "-".to_string(),
+                    "-".to_string(),
+                    "-".to_string(),
+                    "-".to_string(),
+                ),
+            };
+
+        let pool_count = live
+            .overview
+            .as_ref()
+            .map_or(live.keypools.len(), |ov| ov.pool_count);
+        let metrics_data = [
+            ("网关状态", gw_val, gw_note, gw_status),
+            (
+                "已激活插件",
+                plugins_val,
+                format!("{} 个独占能力页", self.capabilities.len()),
+                Status::Ok,
+            ),
+            (
+                "本机 Agent",
+                agents_val,
+                "支持 Plan-Only 原子同步".to_string(),
+                Status::Ok,
+            ),
+            (
+                "健康凭据",
+                keys_val,
+                format!("{pool_count} 个 KeyPool"),
+                if pool_count == 0 {
+                    Status::Idle
+                } else {
+                    Status::Ok
+                },
+            ),
+        ];
+
+        let mut metrics = div()
+            .flex()
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline));
+        for (i, (label, val, note, st)) in metrics_data.into_iter().enumerate() {
+            metrics = metrics.child(
+                div()
+                    .flex_1()
+                    .p(px(16.))
+                    .when(i > 0, |x| x.border_l_1().border_color(c(p.hairline)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(text(type_scale::SUB, p.text_secondary, label))
+                    .child(text(type_scale::METRIC, p.text_primary, val))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(dot(p, st))
+                            .child(text(type_scale::SUB, p.text_secondary, note)),
+                    ),
+            );
+        }
+
+        let endpoints = div()
+            .p(px(16.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(text(type_scale::GROUP, p.text_primary, "本机网关端点"))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "推理面（OpenAI / Anthropic / MCP）",
+                    ))
+                    .child(mono(p.text_primary, format!("http://{inf_addr}"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "管理面（Admin API / SSE）",
+                    ))
+                    .child(mono(p.text_primary, format!("http://{adm_addr}"))),
+            );
+
+        let quick = div()
+            .flex()
+            .gap(px(8.))
+            .child(
+                Button::new("ov-go-models")
+                    .label("管理模型与 KeyPool")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.goto(PageId::Models);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("ov-go-agents")
+                    .label("同步 Agent 配置")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.goto(PageId::Agents);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("ov-go-plugins")
+                    .label("浏览插件中心")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.goto(PageId::Plugins);
+                        cx.notify();
+                    })),
+            );
+
+        let mut recent = div().flex().flex_col().gap(px(6.)).child(text(
+            type_scale::GROUP,
+            p.text_primary,
+            "最近网关日志",
+        ));
+        if live.logs.is_empty() {
+            recent = recent.child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "暂无日志记录，发起推理或插件调用后将实时更新。",
+            ));
+        } else {
+            let rows: Vec<Vec<String>> = live
+                .logs
+                .iter()
+                .take(8)
+                .map(|l| vec![l.plugin.clone(), l.level.to_uppercase(), l.message.clone()])
+                .collect();
+            recent =
+                recent.child(self.table(&["插件".into(), "级别".into(), "内容".into()], &rows));
+        }
+
+        self.padded()
+            .id("live-overview-scroll")
+            .overflow_y_scroll()
+            .gap(px(16.))
+            .child(header)
+            .child(metrics)
+            .child(endpoints)
+            .child(quick)
+            .child(recent)
+            .into_any_element()
+    }
+
+    /// 实时「模型与 KeyPool」页（02-layout.md §4.1 `KeyPoolEditor`）。
+    pub(super) fn live_models(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let header = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(self.page_header("模型与 KeyPool"))
+            .child(
+                Button::new("models-refresh")
+                    .label("刷新 KeyPool")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::RefreshAll);
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        let mut list = div()
+            .id("live-models-scroll")
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.));
+
+        if live.keypools.is_empty() {
+            let providers: Vec<String> = live
+                .plugins
+                .as_ref()
+                .map(|s| {
+                    s.installed
+                        .iter()
+                        .filter(|pl| pl.slots.iter().any(|sl| sl == "provider"))
+                        .map(|pl| format!("{} (v{})", pl.id, pl.version))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let note = if providers.is_empty() {
+                "当前尚未配置任何 KeyPool，请先在「插件中心」安装 provider.* 插件并通过管理 API 或 CLI 添加凭据。"
+                    .to_string()
+            } else {
+                format!(
+                    "已检测到供应商插件：{}。当前尚无已配置的 KeyPool，可通过管理 API（POST /api/v1/keypools/{{plugin}}/{{pool}}/keys）添加凭据。",
+                    providers.join("、")
+                )
+            };
+            list = list.child(
+                div()
+                    .p(px(16.))
+                    .rounded(px(size::CARD_RADIUS))
+                    .bg(c(p.elevated))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .child(text(type_scale::BODY, p.text_secondary, note)),
+            );
+        } else {
+            let strategies = ["random", "round_robin", "failover"];
+            let strategy_labels = vec![
+                "随机 (random)".to_string(),
+                "轮询 (round_robin)".to_string(),
+                "故障转移 (failover)".to_string(),
+            ];
+            for pool in &live.keypools {
+                let selected_idx = strategies
+                    .iter()
+                    .position(|s| *s == pool.strategy)
+                    .unwrap_or(0);
+                let plugin_for_strat = pool.plugin.clone();
+                let pool_for_strat = pool.pool.clone();
+                let strat_ctrl = self.segmented(
+                    &format!("kp-strat-{}-{}", pool.plugin, pool.pool),
+                    &strategy_labels,
+                    selected_idx,
+                    move |this, idx| {
+                        if let Some(live) = &mut this.live {
+                            let chosen = strategies.get(idx).copied().unwrap_or("round_robin");
+                            let _ = live.tx.send(Command::SetPoolStrategy {
+                                plugin: plugin_for_strat.clone(),
+                                pool: pool_for_strat.clone(),
+                                strategy: chosen.to_string(),
+                            });
+                        }
+                    },
+                    cx,
+                );
+
+                let mut card = div()
+                    .p(px(16.))
+                    .rounded(px(size::CARD_RADIUS))
+                    .bg(c(p.elevated))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(text(
+                                        type_scale::GROUP,
+                                        p.text_primary,
+                                        format!("{} / {}", pool.plugin, pool.pool),
+                                    ))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        format!(
+                                            "共 {} 把 Key · 当前策略 {}",
+                                            pool.keys.len(),
+                                            pool.strategy
+                                        ),
+                                    )),
+                            )
+                            .child(strat_ctrl),
+                    );
+
+                for k in &pool.keys {
+                    let st = match k.health.as_str() {
+                        "healthy" => Status::Ok,
+                        "cooldown" | "half_open" => Status::Warn,
+                        _ => Status::Error,
+                    };
+                    let health_desc = match (k.health.as_str(), k.cooldown_secs) {
+                        ("healthy", _) => "健康".to_string(),
+                        ("cooldown", Some(sec)) => format!("冷却中 ({sec}s)"),
+                        ("cooldown", None) => "冷却中".to_string(),
+                        ("half_open", _) => "半开试探".to_string(),
+                        _ => "鉴权失效 (401)".to_string(),
+                    };
+                    let plugin_rm = pool.plugin.clone();
+                    let pool_rm = pool.pool.clone();
+                    let key_id = k.id;
+                    card = card.child(
+                        div()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(c(p.hairline))
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(dot(p, st))
+                                    .child(text(type_scale::BODY, p.text_primary, k.label.clone()))
+                                    .child(mono(p.text_secondary, k.masked.clone()))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        format!(
+                                            "{health_desc} · 权重 {} · 优先级 {}",
+                                            k.weight, k.priority
+                                        ),
+                                    )),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "kp-del-{}-{}-{key_id}",
+                                    pool.plugin, pool.pool
+                                )))
+                                .label("删除")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::RemovePoolKey {
+                                                plugin: plugin_rm.clone(),
+                                                pool: pool_rm.clone(),
+                                                key_id,
+                                            });
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+                }
+                list = list.child(card);
+            }
+        }
+
+        self.padded()
+            .gap(px(12.))
+            .child(header)
+            .child(list)
+            .into_any_element()
+    }
+
+    /// 实时「用量与日志」页（02-layout.md §4.4）：读取 `GET /api/v1/logs`（已打码）并支持按级别筛选。
+    pub(super) fn live_usage(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let total = live.logs.len();
+        let warns = live
+            .logs
+            .iter()
+            .filter(|l| l.level.eq_ignore_ascii_case("warn"))
+            .count();
+        let errs = live
+            .logs
+            .iter()
+            .filter(|l| l.level.eq_ignore_ascii_case("error"))
+            .count();
+        let plugins_seen: std::collections::BTreeSet<&str> =
+            live.logs.iter().map(|l| l.plugin.as_str()).collect();
+
+        let header = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(self.page_header("用量与日志"))
+            .child(
+                Button::new("usage-refresh")
+                    .label("刷新日志")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::RefreshAll);
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        let filters = self.segmented(
+            "usage-log-level",
+            &[
+                "全部".to_string(),
+                "INFO".to_string(),
+                "WARN".to_string(),
+                "ERROR".to_string(),
+            ],
+            live.log_filter,
+            |this, i| {
+                if let Some(live) = &mut this.live {
+                    live.log_filter = i;
+                }
+            },
+            cx,
+        );
+
+        let filtered: Vec<Vec<String>> = live
+            .logs
+            .iter()
+            .filter(|l| match live.log_filter {
+                1 => l.level.eq_ignore_ascii_case("info"),
+                2 => l.level.eq_ignore_ascii_case("warn"),
+                3 => l.level.eq_ignore_ascii_case("error"),
+                _ => true,
+            })
+            .take(120)
+            .map(|l| {
+                vec![
+                    l.plugin.clone(),
+                    l.level.to_uppercase(),
+                    l.target.clone(),
+                    l.message.clone(),
+                ]
+            })
+            .collect();
+
+        let summary = div()
+            .flex()
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .child(text(type_scale::SUB, p.text_secondary, "缓冲日志"))
+                    .child(text(type_scale::METRIC, p.text_primary, total.to_string())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(14.))
+                    .border_l_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .flex_col()
+                    .child(text(type_scale::SUB, p.text_secondary, "涉及插件"))
+                    .child(text(
+                        type_scale::METRIC,
+                        p.text_primary,
+                        plugins_seen.len().to_string(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(14.))
+                    .border_l_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .flex_col()
+                    .child(text(type_scale::SUB, p.text_secondary, "告警 (WARN)"))
+                    .child(text(type_scale::METRIC, p.warn, warns.to_string())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(14.))
+                    .border_l_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .flex_col()
+                    .child(text(type_scale::SUB, p.text_secondary, "错误 (ERROR)"))
+                    .child(text(type_scale::METRIC, p.error, errs.to_string())),
+            );
+
+        self.padded()
+            .id("live-usage-scroll")
+            .overflow_y_scroll()
+            .gap(px(14.))
+            .child(header)
+            .child(summary)
+            .child(filters)
+            .child(if filtered.is_empty() {
+                text(
+                    type_scale::BODY,
+                    p.text_secondary,
+                    "当前筛选条件下暂无日志。",
+                )
+                .into_any_element()
+            } else {
+                self.table(
+                    &[
+                        "插件".into(),
+                        "级别".into(),
+                        "目标".into(),
+                        "消息（已脱敏）".into(),
+                    ],
+                    &filtered,
+                )
+                .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// 实时「通用设置与 OTA 更新」页（02-layout.md §4.3、04-cicd-ota.md §5.6）。
+    pub(super) fn live_settings(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let theme_idx = match self.mode {
+            ThemeMode::Light => 0,
+            ThemeMode::Dark => 1,
+        };
+        let (inf_addr, adm_addr) = live
+            .overview
+            .as_ref()
+            .map(|o| (o.status.inference_addr.clone(), o.status.admin_addr.clone()))
+            .unwrap_or_else(|| ("127.0.0.1:3625".into(), "127.0.0.1:3626".into()));
+
+        let general = div()
+            .p(px(16.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(text(type_scale::GROUP, p.text_primary, "常规与网关"))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(type_scale::BODY, p.text_primary, "外观主题"))
+                    .child(self.segmented(
+                        "settings-theme",
+                        &["浅色".to_string(), "深色".to_string()],
+                        theme_idx,
+                        |this, idx| {
+                            this.mode = if idx == 0 {
+                                ThemeMode::Light
+                            } else {
+                                ThemeMode::Dark
+                            };
+                        },
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(text(type_scale::BODY, p.text_primary, "登录时自动启动"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "写入当前用户级自启配置（LaunchAgent / systemd --user / HKCU Run）",
+                            )),
+                    )
+                    .child(
+                        Switch::new("settings-autostart")
+                            .checked(live.autostart)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::SetAutostart(*checked));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "推理面 / 管理面地址",
+                    ))
+                    .child(mono(p.text_primary, format!("{inf_addr} · {adm_addr}"))),
+            );
+
+        let prefs = live
+            .ota
+            .as_ref()
+            .map(|o| o.prefs.clone())
+            .unwrap_or_default();
+        let auto_disabled = live.ota.as_ref().is_some_and(|o| o.auto_disabled);
+        let ota_state = live
+            .ota
+            .as_ref()
+            .map(|o| o.state.clone())
+            .unwrap_or(UpdateState::Idle);
+
+        let state_text = match &ota_state {
+            UpdateState::Idle => format!("当前版本 v{}（空闲）", env!("CARGO_PKG_VERSION")),
+            UpdateState::Checking => "正在检查官方稳定版本…".to_string(),
+            UpdateState::UpToDate => format!("当前已是最新版本 v{}", env!("CARGO_PKG_VERSION")),
+            UpdateState::Available(offer) => {
+                format!(
+                    "发现新版本 v{}（资产：{}）",
+                    offer.version, offer.asset_name
+                )
+            }
+            UpdateState::Downloading { version } => {
+                format!("正在下载并四重校验 v{version}…")
+            }
+            UpdateState::Ready(prep) => {
+                format!("v{} 已校验就绪，点击「立即重启更新」原子切换", prep.version)
+            }
+            UpdateState::Failed(err) => format!("检查或下载失败：{err}"),
+        };
+
+        let prefs_auto_check = prefs.clone();
+        let prefs_auto_dl = prefs.clone();
+
+        let mut actions = div().flex().items_center().gap(px(8.)).child(
+            Button::new("ota-check-now")
+                .label("检查更新")
+                .outline()
+                .compact()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(live) = &mut this.live {
+                        let _ = live.tx.send(Command::OtaCheck);
+                        live.message = Some("正在检查客户端更新…".into());
+                    }
+                    cx.notify();
+                })),
+        );
+
+        match &ota_state {
+            UpdateState::Available(offer) => {
+                let offer_dl = offer.clone();
+                actions = actions.child(
+                    Button::new("ota-download-now")
+                        .label(format!("下载更新 v{}", offer.version))
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::OtaDownload(offer_dl.clone()));
+                                live.message = Some("正在下载并校验更新包…".into());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            UpdateState::Ready(_) => {
+                actions = actions.child(
+                    Button::new("ota-restart-apply")
+                        .label("立即重启更新")
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::OtaRestartAndApply);
+                                live.message = Some("正在排空网关并应用更新…".into());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            _ => {}
+        }
+
+        let ota_card = div()
+            .p(px(16.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(text(
+                type_scale::GROUP,
+                p.text_primary,
+                "软件更新（纯 Rust OTA）",
+            ))
+            .child(text(type_scale::SUB, p.text_secondary, state_text))
+            .when(auto_disabled, |d| {
+                d.child(text(
+                    type_scale::SUB,
+                    p.warn,
+                    "当前处于开发调试构建或设置了 ZENPIE_NO_UPDATE=1，自动检查已豁免。",
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::BODY,
+                        p.text_primary,
+                        "启动与每日自动检查更新",
+                    ))
+                    .child(
+                        Switch::new("ota-auto-check")
+                            .checked(prefs.auto_check)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let next = UpdatePreferences {
+                                        auto_check: *checked,
+                                        auto_download: prefs_auto_check.auto_download,
+                                    };
+                                    let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::BODY,
+                        p.text_primary,
+                        "发现新版时自动后台下载（仍需手动点击重启）",
+                    ))
+                    .child(
+                        Switch::new("ota-auto-download")
+                            .checked(prefs.auto_download)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let next = UpdatePreferences {
+                                        auto_check: prefs_auto_dl.auto_check,
+                                        auto_download: *checked,
+                                    };
+                                    let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(actions);
+
+        self.padded()
+            .id("live-settings-scroll")
+            .overflow_y_scroll()
+            .gap(px(16.))
+            .child(self.page_header("通用设置"))
+            .child(general)
+            .child(ota_card)
+            .into_any_element()
+    }
+
+    /// 构造命令面板（⌘K / Ctrl+K）全部候选项。
+    pub(super) fn command_palette_items(&self) -> Vec<PaletteItem> {
+        let mut items = vec![
+            PaletteItem {
+                title: "总览".into(),
+                subtitle: "查看网关运行状态与健康摘要".into(),
+                keywords: "overview dashboard home status".into(),
+                action: PaletteAction::Goto(PageId::Overview),
+            },
+            PaletteItem {
+                title: "模型与 KeyPool".into(),
+                subtitle: "管理供应商凭据池与负载均衡策略".into(),
+                keywords: "models providers keypool keys strategy".into(),
+                action: PaletteAction::Goto(PageId::Models),
+            },
+            PaletteItem {
+                title: "Agent 接入".into(),
+                subtitle: "预览 Diff、原子同步与一键回滚本机 Agent".into(),
+                keywords: "agents sync diff claude codex opencode zed".into(),
+                action: PaletteAction::Goto(PageId::Agents),
+            },
+            PaletteItem {
+                title: "插件中心".into(),
+                subtitle: "独占槽位、已安装插件与官方/社区仓库".into(),
+                keywords: "plugins registry install update rollback".into(),
+                action: PaletteAction::Goto(PageId::Plugins),
+            },
+            PaletteItem {
+                title: "用量与日志".into(),
+                subtitle: "查看网关与插件脱敏日志".into(),
+                keywords: "usage logs metrics".into(),
+                action: PaletteAction::Goto(PageId::Usage),
+            },
+            PaletteItem {
+                title: "通用设置".into(),
+                subtitle: "主题、开机自启与纯 Rust OTA 更新".into(),
+                keywords: "settings theme autostart ota update".into(),
+                action: PaletteAction::Goto(PageId::Settings),
+            },
+        ];
+        for cap in &self.capabilities {
+            items.push(PaletteItem {
+                title: format!("能力中心 · {}", cap.label),
+                subtitle: format!("{}（{} 槽位）", cap.plugin_id, cap.slot),
+                keywords: format!("capability {} {}", cap.plugin_id, cap.slot),
+                action: PaletteAction::Goto(PageId::Capability(cap.plugin_id.clone())),
+            });
+        }
+        items.push(PaletteItem {
+            title: "切换深色 / 浅色主题".into(),
+            subtitle: "立即切换界面外观".into(),
+            keywords: "theme dark light".into(),
+            action: PaletteAction::ToggleTheme,
+        });
+        if self.live.is_some() {
+            items.push(PaletteItem {
+                title: "刷新插件索引".into(),
+                subtitle: "拉取官方与已订阅社区仓库的 registry.json".into(),
+                keywords: "refresh plugins index discover".into(),
+                action: PaletteAction::RefreshPlugins,
+            });
+            items.push(PaletteItem {
+                title: "检查客户端更新".into(),
+                subtitle: "只读 HTTPS 查询官方最新稳定版".into(),
+                keywords: "check ota update version".into(),
+                action: PaletteAction::CheckUpdates,
+            });
+            items.push(PaletteItem {
+                title: "刷新全部运行状态".into(),
+                subtitle: "同步网关状态、KeyPool 与日志".into(),
+                keywords: "refresh reload status logs".into(),
+                action: PaletteAction::RefreshAll,
+            });
+        }
+        items
+    }
+
+    pub(super) fn execute_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        match action {
+            PaletteAction::Goto(page) => {
+                self.goto(page);
+                self.drawer = false;
+            }
+            PaletteAction::ToggleTheme => {
+                self.mode = match self.mode {
+                    ThemeMode::Light => ThemeMode::Dark,
+                    ThemeMode::Dark => ThemeMode::Light,
+                };
+                apply_theme(self.mode, Some(window), cx);
+            }
+            PaletteAction::RefreshPlugins => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::RefreshPlugins { mark_seen: false });
+                    live.message = Some("正在刷新插件索引…".into());
+                }
+            }
+            PaletteAction::CheckUpdates => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::OtaCheck);
+                    live.message = Some("正在检查客户端更新…".into());
+                }
+            }
+            PaletteAction::RefreshAll => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::RefreshAll);
+                    live.message = Some("正在刷新运行状态…".into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// ⌘K / Ctrl+K 命令面板模态层。
+    pub(super) fn command_palette_overlay(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let all = self.command_palette_items();
+        let filtered = filter_palette_items(&self.palette_query, &all);
+        let selected = self.palette_selected.min(filtered.len().saturating_sub(1));
+
+        let query_display = if self.palette_query.is_empty() {
+            "输入页面、插件或动作关键词（↑↓ 移动，Enter 执行，Esc 关闭）…".to_string()
+        } else {
+            self.palette_query.clone()
+        };
+        let query_color = if self.palette_query.is_empty() {
+            p.text_secondary
+        } else {
+            p.text_primary
+        };
+
+        let mut list = div()
+            .id("palette-list")
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+
+        if filtered.is_empty() {
+            list = list.child(div().p(px(12.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "未找到匹配条目",
+            )));
+        } else {
+            for (idx, item) in filtered.into_iter().enumerate() {
+                let is_sel = idx == selected;
+                let act = item.action.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("palette-item-{idx}")))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(is_sel, |d| d.bg(c(p.hover)))
+                        .hover(|d| d.bg(c(p.hover)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(text(
+                            type_scale::BODY,
+                            if is_sel { p.accent } else { p.text_primary },
+                            item.title,
+                        ))
+                        .child(text(type_scale::SUB, p.text_secondary, item.subtitle))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.execute_palette_action(act.clone(), window, cx);
+                        })),
+                );
+            }
+        }
+
+        let card = div()
+            .w(px(520.))
+            .p(px(14.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(6.))
+                    .bg(c(p.canvas))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(type_scale::BODY, query_color, query_display))
+                    .child(
+                        div()
+                            .id("palette-close")
+                            .cursor_pointer()
+                            .child(text(type_scale::SUB, p.text_secondary, "Esc"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.palette_open = false;
+                                this.palette_query.clear();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list);
+
+        div()
+            .absolute()
+            .inset_0()
+            .pt(px(88.))
+            .bg(Hsla::black().opacity(0.32))
+            .flex()
+            .items_start()
+            .justify_center()
+            .child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn unified_diff_computes_added_removed_and_context_lines() {
+        let before = "line1\nold_url = \"http://old\"\nline3\n";
+        let after = "line1\nnew_url = \"http://127.0.0.1:3625\"\nline3\nextra = true\n";
+        let lines = unified_diff_lines(Some(before), Some(after));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Context,
+            text: "line1".into(),
+        }));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Removed,
+            text: "old_url = \"http://old\"".into(),
+        }));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Added,
+            text: "new_url = \"http://127.0.0.1:3625\"".into(),
+        }));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Added,
+            text: "extra = true".into(),
+        }));
+        assert!(unified_diff_lines(Some(after), Some(after)).is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn palette_filter_matches_multi_term_case_insensitively() {
+        let items = vec![
+            PaletteItem {
+                title: "模型与 KeyPool".into(),
+                subtitle: "管理供应商凭据池".into(),
+                keywords: "models keypool".into(),
+                action: PaletteAction::Goto(PageId::Models),
+            },
+            PaletteItem {
+                title: "检查客户端更新".into(),
+                subtitle: "纯 Rust OTA".into(),
+                keywords: "ota update check".into(),
+                action: PaletteAction::CheckUpdates,
+            },
+        ];
+        assert_eq!(filter_palette_items("", &items).len(), 2);
+        let hits = filter_palette_items("OTA update", &items);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].action, PaletteAction::CheckUpdates);
+        assert!(filter_palette_items("nonexistent", &items).is_empty());
     }
 }
