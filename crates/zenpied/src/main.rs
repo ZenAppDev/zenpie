@@ -229,6 +229,11 @@ enum PluginsCommand {
         /// 插件 id。
         id: String,
     },
+    /// 原子切换独占槽位到指定插件（停用同槽位旧插件并激活该插件）。
+    Switch {
+        /// 插件 id。
+        id: String,
+    },
     /// 把插件目录打成确定性 `.zenpie-plugin`（纯 Rust tar + gzip），输出 SHA-256。
     Pack {
         /// 插件目录。
@@ -1135,6 +1140,9 @@ fn main() -> ExitCode {
             }
             PluginsCommand::Unpin { id } => {
                 ipc_print(home, serde_json::json!({"cmd": "plugins.unpin", "id": id}))
+            }
+            PluginsCommand::Switch { id } => {
+                ipc_print(home, serde_json::json!({"cmd": "plugins.switch", "id": id}))
             }
             PluginsCommand::Pack { dir, output } => pack(&dir, output),
         },

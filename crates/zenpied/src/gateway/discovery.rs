@@ -308,6 +308,108 @@ impl Shared {
         Ok(diff)
     }
 
+    /// 从社区单插件仓库地址直接暂存（无 `registry.json` 时自动回退探测最新 Release）。
+    pub async fn preview_repo(
+        &self,
+        repository: &str,
+        release_api_url: Option<&str>,
+    ) -> Result<UpdateDiff, GatewayError> {
+        let repo = repository.trim().trim_end_matches('/');
+        let https = repo.starts_with("https://");
+        if !(https || (self.dev_network && repo.starts_with("http://"))) {
+            return Err(GatewayError::Invalid(format!(
+                "仓库地址 {repo} 必须是 https 地址"
+            )));
+        }
+        let (tag, download_url, expected_sha) =
+            discovery::resolve_standalone_release(&self.http, repo, release_api_url)
+                .await
+                .map_err(de)?;
+        let archive = discovery::download(&self.http, &download_url)
+            .await
+            .map_err(de)?;
+        let staged = discovery::stage_standalone_archive(
+            &archive,
+            repo,
+            &tag,
+            &expected_sha,
+            &self.dirs.plugins(),
+            None,
+            &self.host_policy,
+        )
+        .map_err(de)?;
+        if staged
+            .manifest
+            .modules
+            .iter()
+            .any(|m| !m.slot.runs_in_gateway())
+        {
+            return Err(GatewayError::Invalid(format!(
+                "{} 是本机槽位插件，由桌面端 zenpie-agent 安装与管理",
+                staged.manifest.id
+            )));
+        }
+        let id = staged.manifest.id.clone();
+        let diff = staged.diff.clone();
+        lock(&self.staged).insert(id, staged);
+        Ok(diff)
+    }
+
+    /// 原子切换独占槽位：停用同独占槽位上的旧插件并激活目标插件 `id`（官方与社区零特权差异）。
+    pub async fn activate_exclusive(self: &Arc<Self>, id: &str) -> Result<Value, GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let target_slots: BTreeSet<zenpie_host::Slot> = {
+            let plugins = lock(&self.plugins);
+            let rec = plugins
+                .get(id)
+                .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+            let cand = rec
+                .candidate
+                .as_ref()
+                .ok_or_else(|| GatewayError::Invalid(format!("插件 {id} 不可加载")))?;
+            cand.manifest
+                .modules
+                .iter()
+                .filter(|m| m.slot.cardinality() == zenpie_host::Cardinality::Exclusive)
+                .map(|m| m.slot)
+                .collect()
+        };
+        if target_slots.is_empty() {
+            return Err(GatewayError::Invalid(format!(
+                "插件 {id} 不声明任何独占槽位，请直接 enable"
+            )));
+        }
+        let displaced: Vec<String> = {
+            let plugins = lock(&self.plugins);
+            plugins
+                .iter()
+                .filter(|(other_id, rec)| {
+                    other_id.as_str() != id
+                        && rec.candidate.as_ref().is_some_and(|c| {
+                            c.manifest
+                                .modules
+                                .iter()
+                                .any(|m| target_slots.contains(&m.slot))
+                        })
+                })
+                .map(|(other_id, _)| other_id.clone())
+                .collect()
+        };
+        self.mutate_config("plugin.exclusive_switch", |cfg| {
+            cfg.active_plugins
+                .retain(|p| p != id && !displaced.iter().any(|d| d == p));
+            cfg.active_plugins.push(id.to_string());
+            cfg.active_plugins.sort();
+            Ok(())
+        })?;
+        self.refresh_plugins().await?;
+        self.emit(
+            "plugin.exclusive_switched",
+            json!({"id": id, "displaced": displaced}),
+        );
+        Ok(json!({"ok": true, "active": id, "displaced": displaced}))
+    }
+
     /// 彻底卸载插件：停用并从 `active_plugins` 移除、吊销信任账本、清理目录与回滚快照。
     pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
@@ -468,6 +570,10 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route("/api/v1/plugins/{id}/rollback", post(rollback_route))
         .route("/api/v1/plugins/{id}/pin", post(pin_route))
         .route("/api/v1/plugins/{id}/unpin", post(unpin_route))
+        .route(
+            "/api/v1/plugins/{id}/activate-exclusive",
+            post(activate_exclusive_route),
+        )
         .route("/api/v1/plugins/{id}", axum::routing::delete(remove_route))
 }
 
@@ -515,13 +621,30 @@ async fn check_updates_route(State(s): State<Arc<Shared>>) -> R<Vec<UpdateStatus
 
 #[derive(Deserialize)]
 struct InstallReq {
-    id: String,
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     source: Option<String>,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    release_api_url: Option<String>,
 }
 
 async fn install_preview(State(s): State<Arc<Shared>>, Json(r): Json<InstallReq>) -> R<UpdateDiff> {
-    Ok(Json(s.preview(&r.id, r.source.as_deref()).await?))
+    if let Some(repo) = r.repository.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Ok(Json(
+            s.preview_repo(repo, r.release_api_url.as_deref()).await?,
+        ));
+    }
+    let id = r.id.ok_or_else(|| {
+        AdminError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "需要提供插件 id 或单插件仓库 repository",
+        )
+    })?;
+    Ok(Json(s.preview(&id, r.source.as_deref()).await?))
 }
 
 async fn update_preview(
@@ -564,4 +687,11 @@ async fn unpin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>)
 async fn remove_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
     s.remove_plugin(&id).await?;
     Ok(Json(json!({"ok": true})))
+}
+
+async fn activate_exclusive_route(
+    State(s): State<Arc<Shared>>,
+    UrlPath(id): UrlPath<String>,
+) -> R<Value> {
+    Ok(Json(s.activate_exclusive(&id).await?))
 }

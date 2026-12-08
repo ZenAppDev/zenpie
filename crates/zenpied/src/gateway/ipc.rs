@@ -184,6 +184,10 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .set_pinned(str_arg(&req, "id")?, cmd == "plugins.pin")
                 .map(|()| json!("ok"))
                 .map_err(|e| e.to_string()),
+            "plugins.switch" => s
+                .activate_exclusive(str_arg(&req, "id")?)
+                .await
+                .map_err(|e| e.to_string()),
             "peers.list" => Ok(serde_json::to_value(s.list_peers()).unwrap_or(Value::Null)),
             "peers.add" => {
                 let add: zenpie_api::AddPeerRequest =
