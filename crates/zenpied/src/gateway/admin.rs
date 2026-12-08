@@ -118,6 +118,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
         .merge(discovery::admin_routes())
         .merge(super::federation::admin_routes())
+        .merge(super::sync::admin_routes())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             require_admin,

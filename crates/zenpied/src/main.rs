@@ -87,6 +87,11 @@ enum Command {
         #[command(subcommand)]
         command: PeersCommand,
     },
+    /// 基于私有 Git 仓库的跨设备配置安全同步（13-cross-device-sync.md）。
+    Sync {
+        #[command(subcommand)]
+        command: SyncCommand,
+    },
     /// 无头 `zenpied` OTA 自更新（04-cicd-ota.md §5.6）。
     Update {
         #[command(subcommand)]
@@ -99,6 +104,58 @@ enum Command {
         state_dir: PathBuf,
         #[command(subcommand)]
         command: SafeModeCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SyncCommand {
+    /// 绑定用户自有私有 Git 仓库并初始化同步配置。
+    Init {
+        /// 私有 Git 仓库地址（SSH 或 HTTPS，严禁内联明文凭据）。
+        remote_url: String,
+        /// 同步分支（默认 `main`）。
+        #[arg(long, default_value = "main")]
+        branch: String,
+        /// 开启可选 E2EE 凭据同步（`enc:sync:v1:`）。
+        #[arg(long)]
+        enable_secrets: bool,
+        /// 录入已有设备生成的 SyncKey 恢复口令（缺省且开启 `--enable-secrets` 时自动生成一把新口令）。
+        #[arg(long)]
+        sync_key: Option<String>,
+        /// 本机可读设备名。
+        #[arg(long)]
+        device_name: Option<String>,
+    },
+    /// 查看当前同步状态、差异与冲突列表。
+    Status {
+        /// 以机器可读 JSON 输出（默认即 JSON，保留开关兼容脚本）。
+        #[arg(long)]
+        json: bool,
+    },
+    /// 仅只读 `git fetch` 拉取远端元数据并计算三方 Diff，不改写本机配置。
+    Fetch,
+    /// 预览或应用无冲突的远端配置变更（有冲突时拒绝盲目覆写）。
+    Pull {
+        /// 显式应用无冲突远端变更；省略时仅预览。
+        #[arg(long)]
+        apply: bool,
+    },
+    /// 规范导出并提交推送本地变更。
+    Push {
+        /// 自定义 Git 提交信息。
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+    },
+    /// 逐项解决三方并发冲突。
+    Resolve {
+        /// 冲突文件相对路径（如 `gateway/router.json`）。
+        path: String,
+        /// 保留本机版本。
+        #[arg(long, conflicts_with = "accept_remote")]
+        keep_local: bool,
+        /// 采纳远端版本。
+        #[arg(long, conflicts_with = "keep_local")]
+        accept_remote: bool,
     },
 }
 
@@ -1193,6 +1250,60 @@ fn main() -> ExitCode {
                 }
             },
         ),
+        Command::Sync { command } => match command {
+            SyncCommand::Init {
+                remote_url,
+                branch,
+                enable_secrets,
+                sync_key,
+                device_name,
+            } => {
+                let generate = enable_secrets && sync_key.is_none();
+                let cfg = zenpie_api::SyncConfigDto {
+                    enabled: true,
+                    remote_url,
+                    branch,
+                    device_name: device_name.unwrap_or_default(),
+                    sync_secrets: enable_secrets,
+                    sync_key_phrase: sync_key,
+                    generate_sync_key: generate,
+                    ..zenpie_api::SyncConfigDto::default()
+                };
+                ipc_print(
+                    home,
+                    serde_json::json!({"cmd": "sync.config", "config": cfg}),
+                )
+            }
+            SyncCommand::Status { .. } => {
+                ipc_print(home, serde_json::json!({"cmd": "sync.status"}))
+            }
+            SyncCommand::Fetch => ipc_print(home, serde_json::json!({"cmd": "sync.fetch"})),
+            SyncCommand::Pull { apply } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "sync.pull", "apply": apply}),
+            ),
+            SyncCommand::Push { message } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "sync.push", "message": message}),
+            ),
+            SyncCommand::Resolve {
+                path,
+                keep_local,
+                accept_remote,
+            } => {
+                let choice = if keep_local {
+                    "keep_local"
+                } else if accept_remote {
+                    "accept_remote"
+                } else {
+                    return fail("必须显式指定 --keep-local 或 --accept-remote");
+                };
+                ipc_print(
+                    home,
+                    serde_json::json!({"cmd": "sync.resolve", "path": path, "choice": choice}),
+                )
+            }
+        },
         Command::Update { command } => update_cli(home, command),
         Command::SafeMode { state_dir, command } => safe_mode(state_dir, command),
     }

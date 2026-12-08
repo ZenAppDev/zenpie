@@ -220,6 +220,50 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .await
                 .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
+            "sync.status" => super::sync::sync_status(&s)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.config" => {
+                let cfg: zenpie_api::SyncConfigDto =
+                    serde_json::from_value(req.get("config").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| format!("参数 config 不合法：{e}"))?;
+                super::sync::update_sync_config(&s, cfg)
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.fetch" => super::sync::sync_fetch(&s)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.pull" => {
+                let apply = req.get("apply").and_then(Value::as_bool).unwrap_or(false);
+                super::sync::sync_pull(&s, apply)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.push" => {
+                let message = req.get("message").and_then(Value::as_str);
+                super::sync::sync_push(&s, message)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.resolve" => {
+                let path = str_arg(&req, "path")?;
+                let choice = match str_arg(&req, "choice")? {
+                    "accept_remote" => zenpie_api::SyncResolutionChoice::AcceptRemote,
+                    "keep_local" => zenpie_api::SyncResolutionChoice::KeepLocal,
+                    other => {
+                        return Err(format!(
+                            "未知裁决选项 {other}（仅支持 keep_local / accept_remote）"
+                        ));
+                    }
+                };
+                super::sync::sync_resolve(&s, path, choice)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
             other => Err(format!("未知命令 {other}")),
         }
     }

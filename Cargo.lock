@@ -9751,20 +9751,27 @@ dependencies = [
 name = "zenpie-x"
 version = "0.3.0"
 dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
  "bytes",
  "dunce",
  "flate2",
  "futures-util",
+ "getrandom 0.3.4",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
  "reqwest",
  "rustls",
  "rustls-graviola",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml_edit 0.25.21+spec-1.1.0",
  "webpki-roots",
  "zip",
 ]

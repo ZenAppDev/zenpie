@@ -24,7 +24,9 @@ use zenpie_api::{
     NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
     PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
     PluginUpdateStatus, PoolStatus, RequestTrace, RollbackResult, SourceInfo, SourcesList, Status,
-    StorageStats, UpdatePeerRequest, ZoneProfile, paths,
+    StorageStats, SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
+    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
+    SyncResolveRequest, SyncStatus, UpdatePeerRequest, ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -568,6 +570,78 @@ impl AdminClient {
     /// 解除插件版本锁定。
     pub async fn unpin_plugin(&self, id: &str) -> Result<Value, ClientError> {
         self.post(&paths::plugin(id, "unpin"), &json!({})).await
+    }
+
+    /// 读取跨设备同步状态（13 规范 §8.2）。
+    pub async fn sync_status(&self) -> Result<SyncStatus, ClientError> {
+        self.get(paths::SYNC_STATUS).await
+    }
+
+    /// 更新跨设备同步配置（可同时录入或生成 `SyncKey`）。
+    pub async fn put_sync_config(
+        &self,
+        cfg: &SyncConfigDto,
+    ) -> Result<SyncConfigUpdateResponse, ClientError> {
+        self.put(paths::SYNC_CONFIG, cfg).await
+    }
+
+    /// 从网关导出规范 `gateway/*` 快照（单写者边界）。
+    pub async fn sync_export(
+        &self,
+        include_secrets: bool,
+    ) -> Result<SyncGatewaySnapshot, ClientError> {
+        let path = if include_secrets {
+            format!("{}?include_secrets=true", paths::SYNC_EXPORT)
+        } else {
+            paths::SYNC_EXPORT.to_string()
+        };
+        self.get(&path).await
+    }
+
+    /// 向网关导入规范 `gateway/*` 快照（单写者边界，由 `zenpied` 原子写盘并用本机 `MasterKey` 重加密凭据）。
+    pub async fn sync_import(
+        &self,
+        snapshot: &SyncGatewaySnapshot,
+    ) -> Result<SyncImportResult, ClientError> {
+        self.post(paths::SYNC_IMPORT, snapshot).await
+    }
+
+    /// 仅执行只读 `git fetch` 并计算三方哈希差异，不修改本地配置。
+    pub async fn sync_fetch(&self) -> Result<SyncStatus, ClientError> {
+        self.post(paths::SYNC_FETCH, &json!({})).await
+    }
+
+    /// 预览或应用无冲突的远端同步变更。
+    pub async fn sync_pull(&self, apply: bool) -> Result<SyncPullResult, ClientError> {
+        self.post(paths::SYNC_PULL, &SyncPullRequest { apply })
+            .await
+    }
+
+    /// 规范导出并提交推送本地配置变更（遇远端非快进且修改不同文件时自动无冲突合并）。
+    pub async fn sync_push(&self, message: Option<&str>) -> Result<SyncPushResult, ClientError> {
+        self.post(
+            paths::SYNC_PUSH,
+            &SyncPushRequest {
+                message: message.map(str::to_string),
+            },
+        )
+        .await
+    }
+
+    /// 逐项裁决三方并发冲突。
+    pub async fn sync_resolve(
+        &self,
+        path: &str,
+        choice: SyncResolutionChoice,
+    ) -> Result<SyncStatus, ClientError> {
+        self.post(
+            paths::SYNC_RESOLVE,
+            &SyncResolveRequest {
+                path: path.to_string(),
+                choice,
+            },
+        )
+        .await
     }
 
     /// 订阅事件流（SSE）。

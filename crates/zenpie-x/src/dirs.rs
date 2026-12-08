@@ -122,6 +122,41 @@ impl Dirs {
         self.config.join("peers.toml")
     }
 
+    /// 跨设备同步配置：`<config>/sync.toml`（13-cross-device-sync.md §8.1）。
+    pub fn sync_config_path(&self) -> PathBuf {
+        self.config.join("sync.toml")
+    }
+
+    /// 本机四维 Profile 存储目录：`<config>/profiles`（`global.json` 与 `projects/<slug>.json`）。
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.config.join("profiles")
+    }
+
+    /// 跨设备同步 Git 工作副本目录：`<data>/sync-repo`（13 规范 §2）。
+    pub fn sync_repo_dir(&self) -> PathBuf {
+        self.data.join("sync-repo")
+    }
+
+    /// 无头模式下 `SyncKey` 降级文件（`0600`）：`<data>/sync.key`（13 规范 §4.1）。
+    pub fn sync_key_path(&self) -> PathBuf {
+        self.data.join("sync.key")
+    }
+
+    /// 跨设备同步基线与冲突状态账本：`<state>/sync-state.json`（13 规范 §6.1）。
+    pub fn sync_state_path(&self) -> PathBuf {
+        self.state.join("sync-state.json")
+    }
+
+    /// 跨设备同步进程独占锁：`<runtime>/sync.lock`（13 规范 §2）。
+    pub fn sync_lock_path(&self) -> PathBuf {
+        self.runtime.join("sync.lock")
+    }
+
+    /// 受控 `git` 注入的空钩子目录（防 RCE）：`<runtime>/empty-hooks`（13 规范 §7）。
+    pub fn sync_empty_hooks_dir(&self) -> PathBuf {
+        self.runtime.join("empty-hooks")
+    }
+
     /// 订阅源已读基线：`<state>/discovery-seen.json`（与 `cache/` 物理分离）。
     pub fn discovery_seen_path(&self) -> PathBuf {
         self.state.join("discovery-seen.json")

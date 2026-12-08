@@ -17,6 +17,7 @@ pub(crate) mod ipc;
 pub(crate) mod logs;
 pub(crate) mod pipeline;
 mod state;
+pub(crate) mod sync;
 pub(crate) mod trace;
 
 use std::net::SocketAddr;
@@ -296,6 +297,10 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
     tasks.push(tokio::spawn(
         Arc::clone(&shared).run_keypool_health_flusher(shared.shutdown.subscribe()),
     ));
+    // 跨设备同步后台只读 fetch 提醒（默认关闭时零 Git 调用、零网络请求，13 规范 §1.2）
+    tasks.push(tokio::spawn(sync::background_fetch_loop(Arc::clone(
+        &shared,
+    ))));
     shared.logs.record_gateway(
         "info",
         "gateway",

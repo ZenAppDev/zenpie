@@ -13,6 +13,7 @@ pub mod autostart;
 pub mod dirs;
 pub mod ipc;
 pub mod ota;
+pub mod sync;
 
 use std::fs::{self, File};
 use std::io::{self, Write};
