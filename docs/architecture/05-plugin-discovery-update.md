@@ -1,6 +1,6 @@
 # zenpie 插件索引自发现与更新规范
 
-> 状态：草案 v1（2026-12-07），配套总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，主仓 CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)。
+> 状态：草案 v2（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，主仓 CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)。
 > 适用范围：定义插件仓库索引（`registry.json`）的自动化生成与校验契约，以及 ZenPie 双宿主（`zenpied` + `zenpie-agent`）基于该索引完成**官方/订阅源新插件自发现**与**已安装插件版本更新、权限 Diff 审批、无感热重载及回滚**的完整机制。
 
 ---
@@ -17,7 +17,7 @@ ZenPie 的微内核与插件物理分仓，插件生态不依赖中心化应用�
 - **官方与社区零特权同权**：`ZenAppDev/zenpie-plugins` 只是默认预置的第一个索引订阅源，任何社区或团队仓库只要维护同格式 `registry.json`，加入订阅后即享有完全一致的新插件自发现与版本更新能力；官方源也可禁用或移除。
 - **默认不越界与零遥测**：只读拉取公开 `registry.json`，不上传本机已安装插件清单、账号或设备指纹；发现的新插件仅在插件中心展示，**绝不自动下载或启用**。
 - **变更即失效，永不静默提权**：任何插件更新都会导致联合 SHA-256 变更；宿主必须在 **Stage 0（零代码执行）** 解析新版 `plugin.toml` 并展示版本与权限 Diff，经用户明确确认后方可落盘激活。
-- **双宿主统一核心**：网关槽位插件（`router` / `mcp` / `websearch` / `provider` / `middleware` / `observer`，运行于 `zenpied`）与本机槽位插件（`skills` / `agent`，运行于桌面端内嵌的 `zenpie-agent`）共用同一套纯 Rust `zenpie-host::discovery` / `zenpie-host::updater` 实现，全链路零 C 编译依赖（`reqwest` + `rustls-graviola` + `sha2` + `tar`/`flate2`）。
+- **双宿主统一核心**：网关槽位插件（`router` / `mcp` / `provider` / `middleware` / `observer`，运行于 `zenpied`；WebSearch 收归 `mcp`，见 [07-websearch.md](07-websearch.md)）与本机槽位插件（`skills` / `agent`，运行于桌面端内嵌的 `zenpie-agent`）共用同一套纯 Rust `zenpie-host::discovery` / `zenpie-host::updater` 实现，全链路零 C 编译依赖（`reqwest` + `rustls-graviola` + `sha2` + `tar`/`flate2`）。
 - **不断流热更新 + 保留数据 + 秒级回滚**：升级过程原样保留 `<plugins-dir>/<id>/data/` 与宿主加密凭据，留存上一版本回退快照并走 [03-plugin-abi.md §7](03-plugin-abi.md) Stage 6 旁路预热与 `ArcSwap` 原子切流，失败自动回退。
 
 ---
@@ -26,7 +26,7 @@ ZenPie 的微内核与插件物理分仓，插件生态不依赖中心化应用�
 
 ```text
   插件仓库（ZenAppDev/zenpie-plugins 或社区集合仓）
-   ├─ core/{router-core,mcp-hub,skills-hub,websearch-hub}/plugin.toml
+   ├─ core/{router-core,mcp-hub,skills-hub}/plugin.toml
    ├─ providers/std/plugin.toml
    ├─ agents/{opencode,claude,codex,pi,dsh,zed}/plugin.toml
    └─ registry.json  ◀── 插件仓 CI 发版时自动重建、校验并提交，绝不靠手工维护
@@ -50,9 +50,9 @@ ZenPie 的微内核与插件物理分仓，插件生态不依赖中心化应用�
 | `updated_at` | `string` | 是 | RFC 3339 UTC 更新时间 |
 | `plugins[].id` | `string` | 是 | 全局唯一插件 ID（须与包内 `plugin.toml` 的 `id` 严格一致） |
 | `plugins[].name` / `description` / `license` | `string` | `license` 可选 | 展示名称、简介与 SPDX 许可证 |
-| `plugins[].path` | `string` | 是 | 源码在插件仓库内的相对路径（如 `core/websearch-hub`、`agents/codex`） |
+| `plugins[].path` | `string` | 是 | 源码在插件仓库内的相对路径（如 `core/mcp-hub`、`agents/codex`） |
 | `plugins[].version` | `string` | 是 | 最新稳定 SemVer 版本号（如 `"0.1.2"`） |
-| `plugins[].tag` | `string` | 是 | 对应 GitHub Release Tag（如 `"websearch-hub-v0.1.2"`） |
+| `plugins[].tag` | `string` | 是 | 对应 GitHub Release Tag（如 `"mcp-hub-v0.1.2"`） |
 | `plugins[].abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（如 `"0.1"`） |
 | `plugins[].decl_version` / `min_host_version` | `string` | 否 | 声明式 UI 版本与最低宿主版本，供下载前兼容性预筛 |
 | `plugins[].kind` | `string` | 是 | `"declarative"` \| `"wasm"` \| `"rust-dylib"` |
@@ -98,7 +98,7 @@ enabled = true
 
 ### 3.2 低开销拉取、ETag 缓存与防限流
 
-- **1 次请求覆盖整仓**：`ZenAppDev/zenpie-plugins` 中全部官方插件（`router-core`、`mcp-hub`、`skills-hub`、`websearch-hub`、`provider-std` 及 6 家 Agent 插件及未来新增插件）统一通过 **1 次** `registry.json` 拉取完成新插件发现与全量版本比对，彻底避免逐个插件调 GitHub API 触碰 60 次/小时未认证限流。
+- **1 次请求覆盖整仓**：`ZenAppDev/zenpie-plugins` 中全部官方插件（`router-core`、`mcp-hub`、`skills-hub`、`provider-std` 及 6 家 Agent 插件及未来新增插件）统一通过 **1 次** `registry.json` 拉取完成新插件发现与全量版本比对，彻底避免逐个插件调 GitHub API 触碰 60 次/小时未认证限流。
 - **条件请求缓存**：客户端将每个源的响应正文、`revision`、`ETag` 与拉取时间缓存在 `<cache-dir>/discovery/<source-id>.json`；刷新时携带 `If-None-Match`，服务端返回 `304 Not Modified` 时零正文传输、直接复用本地缓存。
 - **刷新时机与限流退让**：
   - 支持用户随时手动刷新；后台默认仅在启动延迟后检查 1 次及每 24 小时检查 1 次（设置页可一键关闭后台检查）；
@@ -178,7 +178,7 @@ enabled = true
 - **数据隔离保留**：替换 `<plugins-dir>/<id>/` 时原样保留 `<plugins-dir>/<id>/data/`、宿主配置与加密 `KeyPool` 凭据。
 - **回滚快照**：旧版运行文件先原子移至 `<plugins-dir>/.rollback/<id>/<old_version>/`（单插件仅留最近 1 个稳定回退点，避免空间堆积）。
 - **无停机切流与停用态保护**：
-  - 对正在运行的插件（含 `router` / `mcp` / `websearch` / `skills` 独占槽位），直接触发 [03-plugin-abi.md §7 Stage 6](03-plugin-abi.md) 旁路预热（解析新版 `wasmi::Module` 字节码或动态库新 inode 副本）与 `ArcSwap` 原子切流，排空旧代后释放资源，不触发 `exclusive_slot_conflict`；
+  - 对正在运行的插件（含 `router` / `mcp` / `skills` 独占槽位），直接触发 [03-plugin-abi.md §7 Stage 6](03-plugin-abi.md) 旁路预热（解析新版 `wasmi::Module` 字节码或动态库新 inode 副本）与 `ArcSwap` 原子切流，排空旧代后释放资源，不触发 `exclusive_slot_conflict`；
   - 对原本处于停用态的插件，更新后**保持停用态**，绝不趁更新擅自激活。
 - **失败自动回滚与崩溃一键回退**：Stage 4 实例化或声明一致性核验失败时自动还原 `.rollback/` 与旧信任账本；若更新后发生 Stage 7 初始化崩溃进入 `Quarantined`，桌面端告警横幅与 CLI 直接提供「回退至 v<old>」入口，复用本地旧快照与旧信任记录秒级恢复，无需联网。
 

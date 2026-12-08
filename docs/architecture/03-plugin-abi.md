@@ -1,13 +1,13 @@
 # zenpie 插件 ABI 契约与运行时加载器规范
 
-> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)。
+> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的二进制契约、打包分发格式、能力隔离边界与加载器生命周期。
 
 ---
 
 ## 1. 设计原则与纯 Rust + Wasm 双运行时
 
-zenpie 是微内核插件加载器，所有业务能力（路由、模型供应商、MCP、Skills、联网搜索、Agent 接入、中间件、观测器）全部以插件形态在运行期动态加载。整个插件体系坚持三条铁律：
+zenpie 是微内核插件加载器，所有业务能力（路由、模型供应商、MCP 及其联网搜索工具、Skills、Agent 接入、中间件、观测器）全部以插件形态在运行期动态加载。整个插件体系坚持三条铁律：
 
 1. **零 C ABI、零 C/C++ 编译依赖**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；宿主与插件全链路严禁引入需要 `cc` / `cmake` / NASM 的依赖（封禁 `zstd-sys`、`libz-sys`、`ring`、`aws-lc-sys`、`openssl-sys`、`libsqlite3-sys`，由 `cargo-deny` 与 `tests/deps` 强制拦截）。
 2. **控制面与数据面分离**：元信息、声明式 UI（`zenpie-decl`）、配置、路由上下文、搜索参数、分配策略与 `SyncPlan` 统一以 **UTF-8 JSON 字节** 过边界，确保字段演进不破坏二进制 ABI；流式 LLM 推理与大体积 HTTP 响应体走宿主 **`BodyHandle`（`u32`）零拷贝句柄直通**。
@@ -29,13 +29,12 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 
 ### 2.1 槽位基数约束（`exclusive` vs `multi`）
 
-加载器在内核层写死 8 类标准能力槽位的并发基数，插件不能自行突破：
+加载器在内核层写死 7 类标准能力槽位的并发基数，插件不能自行突破（WebSearch 反射为 MCP 工具由 `mcp` 统一承载，见 [07-websearch.md](07-websearch.md)）：
 
 | 槽位（`slot`） | 基数（`cardinality`） | 运行宿主 | 并发与冲突规则 |
 | --- | --- | --- | --- |
 | `router` | **`exclusive`** | `zenpied` | 全局严格最多激活 **1 个**；磁盘允许装多个候选包 |
-| `mcp` | **`exclusive`** | `zenpied` | 全局严格最多激活 **1 个**；切换时原子停用旧插件并排空后再激活新插件 |
-| `websearch` | **`exclusive`** | `zenpied` | 全局严格最多激活 **1 个**；对外提供唯一联网搜索入口 |
+| `mcp` | **`exclusive`** | `zenpied` | 全局严格最多激活 **1 个**；对外提供统一 MCP（含 `web_search` / `fetch` 工具）入口，切换时原子停用旧插件并排空后再激活新插件 |
 | `skills` | **`exclusive`** | `zenpie-agent` | 全局严格最多激活 **1 个**；运行在桌面端本地加载器 |
 | `provider` | **`multi`** | `zenpied` | 允许同时激活 **0..N 个**；单个插件可注册多个 `provider_id` |
 | `agent` | **`multi`** | `zenpie-agent` | 允许同时激活 **0..N 个**；一 Agent 一插件，注册唯一 `agent_id` |
@@ -49,7 +48,7 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 
 插件之间严禁直接相互链接或跨库取函数指针，一切跨插件协作必须经由宿主总线 `bus-invoke(slot, method, payload)`：
 
-1. **白名单授权**：调用前宿主先检查调用方 `plugin.toml` 的 `[capabilities].use_slots`。例如 `mcp-hub` 声明 `use_slots = ["websearch", "skills"]` 才能把联网搜索与渐进 Skills 暴露为 MCP 工具；未声明槽位一律返回 `ErrorCode::CapabilityDenied`。
+1. **白名单授权**：调用前宿主先检查调用方 `plugin.toml` 的 `[capabilities].use_slots`。例如 `mcp-hub` 声明 `use_slots = ["skills"]` 才能把渐进 Skills 暴露为 MCP 工具；未声明槽位一律返回 `ErrorCode::CapabilityDenied`。
 2. **后端透明互通**：总线只认逻辑槽位与 JSON 载荷，`wasm` 插件与 `rust-dylib` 插件可透明互调，调用方不感知目标后端形态。
 3. **防循环与超时透传**：宿主在调用上下文维护调用栈与剩余预算——检测到环路（如 `A -> B -> A`）或超过最大跳数（默认 `8`）立刻中止并返回 `ErrorCode::InvalidInput`；上游剩余超时预算逐跳透传，避免雪崩阻塞。
 
@@ -205,17 +204,10 @@ interface router {
 interface mcp-hub {
     use types.{json-bytes, plugin-error};
 
-    // 按目标 Agent 与用户在界面勾选的静态/动态模式返回对应目录视图
+    // 按目标 Agent 与用户在界面勾选的静态/动态模式返回对应目录视图（含 web_search / fetch 等反射工具）
     discover-catalog: func(ctx: json-bytes) -> result<json-bytes, plugin-error>;
     load-tool-schema: func(ctx: json-bytes, tool-id: string) -> result<json-bytes, plugin-error>;
     call-tool:        func(ctx: json-bytes, tool-id: string, args: json-bytes) -> result<json-bytes, plugin-error>;
-}
-
-interface websearch {
-    use types.{json-bytes, plugin-error};
-
-    search: func(query: json-bytes) -> result<json-bytes, plugin-error>;
-    fetch:  func(req: json-bytes) -> result<json-bytes, plugin-error>;
 }
 
 interface skills-hub {
@@ -272,7 +264,6 @@ world local-base {
 world provider-plugin   { include gateway-base; export provider; }
 world router-plugin     { include gateway-base; export router; }
 world mcp-hub-plugin    { include gateway-base; export mcp-hub; }
-world websearch-plugin  { include gateway-base; export websearch; }
 world middleware-plugin { include gateway-base; export middleware; }
 world observer-plugin   { include gateway-base; export observer; }
 world skills-hub-plugin { include local-base;   export skills-hub; }
@@ -422,7 +413,7 @@ pub trait SabiPluginInstance: Send + Sync + 'static {
     /// 返回实际注册的模块清单 JSON，供加载器核对与 plugin.toml 一致
     fn declared_modules(&self) -> RResult<RVec<u8>, RPluginError>;
 
-    /// 统一控制面派发：覆盖 ui_decl / router / mcp / websearch / skills / agent / observer 等 JSON 方法
+    /// 统一控制面派发：覆盖 ui_decl / router / mcp / skills / agent / observer 等 JSON 方法
     fn invoke<'a>(
         &'a self,
         slot: RStr<'a>,
@@ -479,7 +470,7 @@ impl RootModule for ZenpieRootModule_Ref {
 插件作者只写一套惯用纯 Rust 异步代码，不直接感知 WIT 绑定或 `abi_stable` 细节：
 
 ```text
-         插件业务代码（实现 WebSearchPlugin / AgentPlugin / ProviderPlugin 等纯 Rust trait）
+         插件业务代码（实现 McpHubPlugin / AgentPlugin / ProviderPlugin 等纯 Rust trait）
                                               │
                                  zenpie_plugin::export_plugin!
                          ┌────────────────────┴────────────────────┐
@@ -490,16 +481,16 @@ impl RootModule for ZenpieRootModule_Ref {
            plugin.wasm（跨三平台）                     lib/<triple>/*.{dylib,dll,so}
 ```
 
-### 5.1 示例：联网搜索插件（一套源码同时编出 Wasm 与 `rust-dylib`）
+### 5.1 示例：MCP Hub 插件提供 `web_search` 工具（一套源码同时编出 Wasm 与 `rust-dylib`）
 
-以下示例展示如何借助 `zenpie-plugin` 复用宿主 `KeyPool` 与受控 `http` 客户端编写搜索插件（`agent-codex` 等本地插件只需把 `WebSearchPlugin` 替换为 `AgentPlugin` 并调用 `host.local_probe()`，同样一行宏导出双端产物）：
+以下示例展示如何在 `mcp-hub` 中借助 `zenpie-plugin` 复用宿主 `KeyPool` 与受控 `http` 客户端，将联网搜索反射为标准 MCP 工具（`agent-codex` 等本地插件只需把 `McpHubPlugin` 替换为 `AgentPlugin` 并调用 `host.local_probe()`，同样一行宏导出双端产物）：
 
 ```rust
 use serde::{Deserialize, Serialize};
 use zenpie_plugin::prelude::*;
 
 #[derive(Default)]
-pub struct TavilySearchPlugin;
+pub struct SearchMcpHubPlugin;
 
 #[derive(Deserialize)]
 struct SearchQuery {
@@ -513,9 +504,18 @@ struct SearchOutput {
 }
 
 #[async_trait]
-impl WebSearchPlugin for TavilySearchPlugin {
-    async fn search(&self, host: &Host, input: serde_json::Value) -> PluginResult<serde_json::Value> {
-        let q: SearchQuery = serde_json::from_value(input).map_err(PluginError::invalid_input)?;
+impl McpHubPlugin for SearchMcpHubPlugin {
+    async fn call_tool(
+        &self,
+        host: &Host,
+        _ctx: serde_json::Value,
+        tool_id: &str,
+        args: serde_json::Value,
+    ) -> PluginResult<serde_json::Value> {
+        if tool_id != "web_search" {
+            return Err(PluginError::invalid_input(format!("unknown tool: {tool_id}")));
+        }
+        let q: SearchQuery = serde_json::from_value(args).map_err(PluginError::invalid_input)?;
         // 1. 从宿主 KeyPool 领取健康 Key（遵循用户配置的 random / round_robin / failover）
         let lease = host.keypool().acquire("tavily-main")?;
 
@@ -552,8 +552,8 @@ impl WebSearchPlugin for TavilySearchPlugin {
 }
 
 zenpie_plugin::export_plugin!(
-    plugin = TavilySearchPlugin,
-    slots = [websearch],
+    plugin = SearchMcpHubPlugin,
+    slots = [mcp],
 );
 ```
 
@@ -604,7 +604,7 @@ zenpie 采用去中心化的 **GitHub 仓库分发模式**，官方与社区使�
 
 ```text
 ZenAppDev/zenpie-plugins/
-├── core/                           # router-core/ · mcp-hub/ · skills-hub/ · websearch-hub/
+├── core/                           # router-core/ · mcp-hub/ · skills-hub/
 ├── providers/                      # std/（id: provider-std）
 ├── agents/                         # opencode/ · claude/ · codex/ · pi/ · dsh/ · zed/（id: agent-opencode .. agent-zed）
 └── registry.json                   # 目录索引（记录每个插件的 id、path、slots、download_url 与 sha256）
@@ -624,15 +624,15 @@ ZenAppDev/zenpie-plugins/
   "updated_at": "2026-12-07T00:00:00Z",
   "plugins": [
     {
-      "id": "websearch-hub",
-      "name": "WebSearch Hub",
-      "path": "core/websearch-hub",
+      "id": "mcp-hub",
+      "name": "MCP Hub",
+      "path": "core/mcp-hub",
       "version": "0.1.0",
       "abi_version": "0.1",
       "kind": "wasm",
-      "slots": [{ "slot": "websearch", "cardinality": "exclusive" }],
+      "slots": [{ "slot": "mcp", "cardinality": "exclusive" }],
       "repository": "https://github.com/ZenAppDev/zenpie-plugins",
-      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/websearch-hub-v0.1.0/websearch-hub-0.1.0.zenpie-plugin",
+      "download_url": "https://github.com/ZenAppDev/zenpie-plugins/releases/download/mcp-hub-v0.1.0/mcp-hub-0.1.0.zenpie-plugin",
       "sha256": "<64-hex-sha256>"
     },
     {
@@ -679,7 +679,7 @@ ZenAppDev/zenpie-plugins/
 | `description` | `string` | 是 | 一句话功能说明（<= 200 字符） |
 | `license` | `string` | 否 | SPDX 许可证标识（如 `"MIT"`、`"Apache-2.0"`） |
 | `min_host_version` | `string` | 否 | 最低要求的 `zenpie` 宿主版本 |
-| `[[modules]]` | array | 是 | 至少 1 项：`slot`（8 类槽位之一）、`name`（模块名）、`cardinality`（`"exclusive"` \| `"multi"`，必须匹配该槽位内置约束） |
+| `[[modules]]` | array | 是 | 至少 1 项：`slot`（7 类槽位之一）、`name`（模块名）、`cardinality`（`"exclusive"` \| `"multi"`，必须匹配该槽位内置约束） |
 | `[ui]` | table | 否 | `nav_slot`（`"capability"` 仅独占槽位可用 \| `"none"`）、`layout`（`master_detail` \| `grid_cards` \| `form_settings` \| `dashboard`）、`label`、`icon`（默认 `"icon.svg"`） |
 | `[capabilities]` | table | 是 | 最小权限声明（缺省全部为空/`false`，未声明项一律拒绝）：`http_allow_hosts`（HTTPS 主机白名单）、`use_slots`（可调用的能力总线槽位）、`storage`（是否开放 `data/` 隔离 KV）、`agent_paths`（本地只读探测路径白名单，仅 `skills`/`agent` 可用）、`probe_binaries`（允许探测版本的 CLI 二进制名，仅本地槽位可用） |
 | `[limits]` | table | 否 | 插件自声明资源期望（`max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`），受宿主硬上限钳制 |
@@ -688,8 +688,8 @@ ZenAppDev/zenpie-plugins/
 
 ```toml
 schema_version = 1
-id = "websearch-hub"
-name = "WebSearch Hub"
+id = "mcp-hub"
+name = "MCP Hub"
 version = "0.1.0"
 abi_version = "0.1"
 decl_version = "0.1"
@@ -697,22 +697,22 @@ kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
 license = "MIT"
-description = "Unified web search hub with multi-provider and multi-key pool scheduling"
+description = "Unified MCP hub exposing external MCP servers and web_search/fetch tools with KeyPool scheduling"
 
 [[modules]]
-slot = "websearch"
+slot = "mcp"
 name = "default"
 cardinality = "exclusive"
 
 [ui]
 nav_slot = "capability"
 layout = "master_detail"
-label = "WebSearch"
+label = "MCP"
 icon = "icon.svg"
 
 [capabilities]
 http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]
-use_slots = []
+use_slots = ["skills"]
 storage = true
 agent_paths = []
 probe_binaries = []

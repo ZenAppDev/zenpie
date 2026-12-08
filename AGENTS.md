@@ -10,6 +10,9 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - **插件 ABI 与加载器**：[docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md)（WIT / `abi_stable` 契约、`plugin.toml` Schema、7 阶段生命周期）
 - **CI/CD 发版与 OTA 自更新**：[docs/architecture/04-cicd-ota.md](docs/architecture/04-cicd-ota.md)（三平台 CI 门禁、`[release]` 发版流水线、产物与分阶段签名、双进程纯 Rust OTA 自更新）
 - **插件索引自发现与更新**：[docs/architecture/05-plugin-discovery-update.md](docs/architecture/05-plugin-discovery-update.md)（`registry.json` 索引自动生成、新插件自发现、已装插件版本比对、权限 Diff 审批与热更新回滚）
+- **端到端测试与验收规范**：[docs/architecture/06-e2e-testing.md](docs/architecture/06-e2e-testing.md)（五层 E2E 架构、M0–M4 场景目录、无外网确定性工程约定、扩展步骤与 PR 证据规范）
+- **WebSearch（MCP 工具）规范**：[docs/architecture/07-websearch.md](docs/architecture/07-websearch.md)（WebSearch 反射为 MCP 工具的定位、契约、路由/Profile 归位、搜索源与 `KeyPool`、权限与安全边界）
+- **Core Wasm ABI 规范**：[docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md)（Core Wasm 线性内存 JSON 载荷、`BodyHandle` 零拷贝流式直通与 `wasmi` 宿主桥接协议）
 - **文档与决策索引**：[docs/INDEX.md](docs/INDEX.md)（全仓文档与 `docs/adr/` 索引）
 - **团队协作与提交流程**：[CONTRIBUTING.md](CONTRIBUTING.md)（0→1 探索期共识规则、PR/Commit 规范、AI 协作底线）
 

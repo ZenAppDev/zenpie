@@ -1,16 +1,16 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v7（2026-12-07），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)。
-> 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务、Skills 或搜索引擎，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
+> 状态：草案 v8（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)。
+> 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务或 Skills，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的核心决策
 
 | # | 决策 |
 | --- | --- |
 | D1 | **纯加载器底座定位**：内核仅提供插件加载与沙箱隔离、能力槽位总线、网络与 `KeyPool` 调度原语、加密存储、保格式编辑执行器（`zenpie-edit`）及声明式界面骨架；官方能力只是首批插件，与社区插件共用同一公开接口，无内核特权后门 |
-| D2 | **插槽基数约束（`exclusive` vs `multi`）**：`router`、`mcp`、`skills`、`websearch` 为**独占槽位**（全局严格只准激活 1 个，允许装多个候选包并原子切换）；`provider`、`agent`、`middleware`、`observer` 为**多例槽位**（可同时激活 0..N 个）（§1.1） |
-| D3 | **界面可控的三维矩阵**：`mcp`、`skills`、`websearch` 三个独立独占总控插件将「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」全部交给用户在桌面端自由勾选（§1.2） |
-| D4 | **宿主通用 `KeyPool` 原语**：模型 `provider` 与 `websearch` 共用宿主两层调度引擎（跨源回退 + 单源多 API Key 池），内置 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却（§1.3） |
+| D2 | **插槽基数约束（`exclusive` vs `multi`）**：`router`、`mcp`、`skills` 为**独占槽位**（全局严格只准激活 1 个，允许装多个候选包并原子切换；联网搜索不再单设独立槽位，而是反射为 MCP 工具由 `mcp` 统一承载，见 [07-websearch.md](07-websearch.md)）；`provider`、`agent`、`middleware`、`observer` 为**多例槽位**（可同时激活 0..N 个）（§1.1） |
+| D3 | **界面可控的三维矩阵**：`mcp`、`skills` 两个能力中心独占总控插件将「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」全部交给用户在桌面端自由勾选（WebSearch 作为 MCP 工具归入 `mcp` 统一编排）（§1.2） |
+| D4 | **宿主通用 `KeyPool` 原语**：模型 `provider` 与 `mcp` 联网搜索工具等能力共用宿主两层调度引擎（跨源回退 + 单源多 API Key 池），内置 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却（§1.3、[07-websearch.md §4](07-websearch.md)） |
 | D5 | **守护进程与桌面端硬边界**：`zenpied` 仅承载网关侧插件（可无头跑在远端/Docker，绝不触碰本机 Agent 目录）；本机 `skills` 与各独立 `agent.*` 插件运行在桌面端内嵌的 `zenpie-agent` 本地加载器中；本地与远端 `zenpied` 为同一纯净二进制（§2） |
 | D6 | **网关真·零 C 编译 + 桌面白名单守门**：网关侧（`zenpied` / `zenpie-core` / `zenpie-host` 含 `wasmi`）100% 纯 Rust 零 C 编译，CI 以 `CC=/bin/false` 断言；桌面侧仅白名单豁免 `gpui` 图形依赖（`freetype-sys` 仅限 Linux、`psm`、`embed-resource`）；全仓封禁 `aws-lc-sys`、`openssl-sys`、`zstd-sys`、`libz-sys`、`libsqlite3-sys`，网关严禁 `ring`（ADR-0004、ADR-0002、§7、§8） |
 | D7 | **纯 Rust `tokio` HTTP 栈**：服务端用 `axum` + `hyper` 1.x + `tower`；客户端用 **`reqwest`（关闭默认特性，启用 `rustls-tls-no-provider` / `http2` / `stream` 并注入纯 Rust `CryptoProvider`）**，统一代理、白名单与打码（§7） |
@@ -33,8 +33,7 @@
 | 槽位 | 基数 | 运行宿主 | 核心职责 | 首批官方插件（独立仓库） |
 | --- | --- | --- | --- | --- |
 | `router` | **`exclusive`** | `zenpied` | 唯一路由总控：路由组、多上游策略与冷却回退 | `router-core` |
-| `mcp` | **`exclusive`** | `zenpied` | 唯一 MCP 总控：接入 HTTP / stdio / Wasm MCP，按界面配置静/动态暴露 | `mcp-hub` |
-| `websearch` | **`exclusive`** | `zenpied` | 唯一联网搜索入口：内部多搜索引擎 + 单源多 Key 池调度 | `websearch-hub` |
+| `mcp` | **`exclusive`** | `zenpied` | 唯一 MCP 总控：接入 HTTP / stdio / Wasm MCP 与反射为 MCP 工具的联网搜索（[07-websearch.md](07-websearch.md)），按界面配置静/动态暴露 | `mcp-hub` |
 | `skills` | **`exclusive`** | `zenpie-agent` | 唯一 Skills 总控：发现本地/Git/技能包，按界面配置静态同步或渐进加载 | `skills-hub` |
 | `provider` | **`multi`** | `zenpied` | 注册新模型/订阅供应商及其鉴权表单、多 Key 池与流式调用 | `provider-std`、首批订阅插件 |
 | `agent` | **`multi`** | `zenpie-agent` | 一 Agent 一独立插件：受限只读探测 + 四维 `SyncPlan` 生成 | `agent-opencode`、`agent-claude`、`agent-codex`、`agent-pi`、`agent-dsh`、`agent-zed` |
@@ -44,17 +43,17 @@
 
 ### 1.2 界面可控的三维分配矩阵（加载什么 · 给谁用 · 静态还是动态）
 
-对 `mcp`、`skills`、`websearch` 三大能力中心，所有控制维度全部开放到桌面端界面，由用户按条目、按 Agent 精细勾选：
+对 `mcp`、`skills` 两大能力中心，所有控制维度全部开放到桌面端界面，由用户按条目、按 Agent 精细勾选（联网搜索作为 MCP 工具直接归入 `mcp` 统一配置，见 [07-websearch.md](07-websearch.md)）：
 
-| 维度 | `mcp` 表现 | `skills` 表现 | `websearch` 表现 |
-| --- | --- | --- | --- |
-| **1. 加载什么** | 勾选启用哪些上游 MCP Server 或单个工具 | 勾选启用哪些本地/Git/插件 Skills | 勾选启用哪些搜索源、配置多 Key 池与调度策略 |
-| **2. 给哪个 Agent** | 全局默认，或按单 Agent（`opencode`/`claude`/`codex`/`pi`/`dsh`/`zed`…）绑定独立 MCP Profile | 仅将勾选给该 Agent 的技能同步或暴露给它 | 仅对勾选的 Agent 开放搜索工具，未勾选者完全不可见 |
-| **3. 静态 vs 动态渐进** | `static`：完整工具 Schema 直出；`dynamic`：先仅露检索入口，命中再展开 Schema 并懒启子进程 | `static`：完整 `SKILL.md` 直接同步；`dynamic`：L1 轻索引 → L2 命中载正文 → L3 按需读脚本 | `static`：直出 `web_search`/`fetch`；`dynamic`：纳入按需发现目录，首次调用懒实例化 |
+| 维度 | `mcp` 表现（含反射为 MCP 工具的 `web_search` / `fetch`） | `skills` 表现 |
+| --- | --- | --- |
+| **1. 加载什么** | 勾选启用哪些上游 MCP Server、单个工具及内置搜索工具/搜索源配置 | 勾选启用哪些本地/Git/插件 Skills |
+| **2. 给哪个 Agent** | 全局默认，或按单 Agent（`opencode`/`claude`/`codex`/`pi`/`dsh`/`zed`…）绑定独立 MCP Profile | 仅将勾选给该 Agent 的技能同步或暴露给它 |
+| **3. 静态 vs 动态渐进** | `static`：完整工具 Schema 直出；`dynamic`：先仅露检索入口，命中再展开 Schema 并懒启子进程/适配器 | `static`：完整 `SKILL.md` 直接同步；`dynamic`：L1 轻索引 → L2 命中载正文 → L3 按需读脚本 |
 
 ### 1.3 宿主通用 `KeyPool` 多凭据调度原语
 
-由宿主统一提供、供模型 `provider` 与 `websearch` 复用的多凭据池：支持 **单源多 Key 池 + 跨源回退** 两层组合；内置 **`random`**、**`round_robin`（可加权）**、**`failover`** 三种策略；遇 `429`/额度耗尽/`5xx`/超时按 `Retry-After` 或指数退避冷却并自动半开探活，遇 `401`/`403` 失效 Key 立即标错跳过。
+由宿主统一提供、供模型 `provider` 与 `mcp` 联网搜索工具（[07-websearch.md §4](07-websearch.md)）等多凭据能力复用的调度池：支持 **单源多 Key 池 + 跨源回退** 两层组合；内置 **`random`**、**`round_robin`（可加权）**、**`failover`** 三种策略；遇 `429`/额度耗尽/`5xx`/超时按 `Retry-After` 或指数退避冷却并自动半开探活，遇 `401`/`403` 失效 Key 立即标错跳过。
 
 ---
 
@@ -70,7 +69,7 @@
 │  zenpied（本地，单一纯净二进制）               zenpied（远端无头，同一份二进制）               │
 │    127.0.0.1:3625 (/v1/*, /mcp)                 /v1/*, /mcp, /api/v1/*                       │
 │    127.0.0.1:3626 (/api/v1/*, SSE)              默认仅开放 declarative / wasm 插件            │
-│    zenpie-host 加载器：router / mcp / websearch + provider.* / middleware.* / observer.*      │
+│    zenpie-host 加载器：router / mcp + provider.* / middleware.* / observer.*                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -113,7 +112,7 @@
 
 色彩 Token、排版阶梯、线框图、交互细节与边界态规范详见 **[02-layout.md](02-layout.md)**。核心三层约束：
 
-1. **固定三段式主骨架（App Shell）**：顶部实例切换 + `⌘K/Ctrl+K` 命令面板；左侧导航分为「核心工作区（总览 / 模型与路由 / Agent 接入）」「能力中心（仅动态挂载当前激活的独占总控插件：`MCP` / `Skills` / `WebSearch` 等）」「系统管理（插件中心 / 用量与日志 / 设置）」。**多例插件（`provider.*`、`agent.*`、`middleware.*`、`observer.*`）严禁直插主侧边栏**，统一聚合在对应固定工作区内。
+1. **固定三段式主骨架（App Shell）**：顶部实例切换 + `⌘K/Ctrl+K` 命令面板；左侧导航分为「核心工作区（总览 / 模型与路由 / Agent 接入）」「能力中心（仅动态挂载当前激活的独占总控插件：`MCP` / `Skills` 等）」「系统管理（插件中心 / 用量与日志 / 设置）」。**多例插件（`provider.*`、`agent.*`、`middleware.*`、`observer.*`）严禁直插主侧边栏**，统一聚合在对应固定工作区内。
 2. **4 套标准页面模板（`PageLayout`）**：插件仅声明 `MasterDetail`（左列表+右详情）、`GridCards`（响应式卡片+右侧抽屉）、`FormSettings`（分组表单）或 `Dashboard`（指标+图表+明细表），由宿主 `desktop::ui` 统一视觉渲染。
 3. **3 个宿主内置高阶声明组件与安全降级**：`zenpie-decl` 原生提供 `SettingType::KeyPool`、`SettingType::AgentTargets`、`SettingType::LoadMode`；全部 `Node` 枚举带 `#[non_exhaustive]` + `Node::Unknown` 逐节点降级；SVG 图标经 `usvg` 清洗（`<= 32 KB`）；权限审批、独占切换与写盘 Diff 均为系统原生对话框，插件无法伪造。
 
@@ -121,7 +120,7 @@
 
 ## 5. 通用 Agent 接入中心：四维编排与 `Plan-Only` 安全落盘
 
-1. **四维正交 Profile 编排**：按 Global / Project Profile 组合 ① **模型与路由**（`provider.*` + `router`）、② **MCP**（目标 Agent 勾选条目 + 静/动态模式）、③ **Skills**（目标 Agent 勾选技能 + 静/动态模式）、④ **WebSearch 与 `AGENTS.md` 指令规则**。
+1. **四维正交 Profile 编排**：按 Global / Project Profile 组合 ① **模型与路由**（`provider.*` + `router`）、② **MCP**（含反射为 MCP 工具的 `web_search` / `fetch`，目标 Agent 勾选条目 + 静/动态模式，见 [07-websearch.md](07-websearch.md)）、③ **Skills**（目标 Agent 勾选技能 + 静/动态模式）、④ **`AGENTS.md` 指令规则**。
 2. **首批 6 家独立 `agent.*` 插件 + `Plan-Only` 沙箱落盘**：
    - 首批覆盖 **`opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`** 六家独立插件，更多 Agent 由社区独立仓库按需扩展。
    - 插件仅通过受限只读 `host-local-probe` 探测声明过的 `agent_paths` 与 `probe_binaries`，输出结构化 **`SyncPlan`**（`EditStructured`、`EditManagedMarkdown`、`SyncSkill`、`ManageOwnedFile`），绝不直接写盘。
@@ -131,7 +130,7 @@
 
 ## 6. 通信、鉴权与纯 Rust 密钥体系
 
-- **双端口物理隔离**：推理与 MCP 面（默认 `127.0.0.1:3625`：`/v1/*`、`/mcp`、`/healthz`）用 API Key 哈希鉴权（按目标 Agent 收窄模型、MCP 与 WebSearch 可见范围）；管理面（默认 `127.0.0.1:3626`：`/api/v1/*`、`/api/v1/events` SSE、`/healthz`）用多设备组 `X-Zenpie-Admin-Key` 哈希鉴权（纯 Rust `sha2` + `subtle` 常量时间比对）。
+- **双端口物理隔离**：推理与 MCP 面（默认 `127.0.0.1:3625`：`/v1/*`、`/mcp`、`/healthz`）用 API Key 哈希鉴权（按目标 Agent 收窄模型与 MCP 工具可见范围）；管理面（默认 `127.0.0.1:3626`：`/api/v1/*`、`/api/v1/events` SSE、`/healthz`）用多设备组 `X-Zenpie-Admin-Key` 哈希鉴权（纯 Rust `sha2` + `subtle` 常量时间比对）。
 - **纯 Rust 凭证加密（`enc:v1:`）**：上游账号、多 Key 池与插件 `secret` 设置全用纯 Rust `aes-gcm` + `hkdf` 加密落盘；主密钥按平台自 `ZENPIE_MASTER_KEY`、Keychain、DPAPI 或 Secret Service / `0600` 文件加载；鉴权或密钥文件读取失败一律拒绝启动（fail-closed）。
 
 ---
@@ -173,8 +172,8 @@ zenpie/
 
 # 仓库 2：ZenAppDev/zenpie-plugins（独立插件仓库，按类别分目录，仅依赖公开 zenpie-plugin / zenpie-decl）
 zenpie-plugins/
-├── core/                           # 4 个独占总控插件
-│   └── {router-core,mcp-hub,skills-hub,websearch-hub}/
+├── core/                           # 3 个独占总控插件（WebSearch 收归 mcp-hub，见 07-websearch.md）
+│   └── {router-core,mcp-hub,skills-hub}/
 ├── providers/                      # 多例模型供应商插件
 │   └── std/                        # id: provider-std
 ├── agents/                         # 首批 6 家独立 Agent 插件（id: agent-opencode .. agent-zed）
@@ -212,8 +211,8 @@ zenpie-plugins/
 | 阶段 | 核心交付 | 完成标准 |
 | --- | --- | --- |
 | **M0 加载器与布局原型** | 纯 Rust `reqwest` + `tests/deps` 与三平台 CI 守门；`zenpie-host` Stage 0–7（基于纯 Rust **`wasmi`** Core Wasm 运行时原型、独占互斥、总线、`ResumableCall` 异步桥接与 `KeyPool`）；`gpui-component` 主骨架与 4 套模板三平台实跑 | 网关全树（含 `wasmi`）`CC=/bin/false` 全绿；`wasmi::Module` 加载 `< 5 ms`、流式代理开销 `< 1 ms`；独占互斥与故障隔离全绿；三平台截图 |
-| **M1 网关与首批网关插件** | `zenpied` 双平面底座与加密存储；建 `ZenAppDev/zenpie-plugins` 交付 `router-core`、`provider-std`、首个订阅插件、`mcp-hub`、`websearch-hub` 与自动生成 `registry.json`；落地 `[release]` 发版流水线与插件索引发现/更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） | 装入插件后模型流式推理、多 Key 冷却回退、联网搜索与静/动态 MCP 全通；插件索引自发现、权限 Diff 更新与内部三平台发版冒烟全通 |
-| **M2 桌面端与首批 6 家 Agent** | 桌面端主骨架、能力中心导航与 `daemonctl`；`zenpie-agent` 与 `zenpie-edit`；`skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}`；双进程 OTA 原子替换与插件中心索引更新弹窗（[04-cicd-ota.md §7](04-cicd-ota.md)、[05-plugin-discovery-update.md §7](05-plugin-discovery-update.md)） | 三平台界面自由勾选 MCP/Skills/WebSearch 分配与静/动态模式，Diff 预览落盘与回滚全通；三平台实机 OTA 与插件热更新全通（首个公开版 `v0.1`） |
+| **M1 网关与首批网关插件** | `zenpied` 双平面底座与加密存储；建 `ZenAppDev/zenpie-plugins` 交付 `router-core`、`provider-std`、首个订阅插件、`mcp-hub`（含 WebSearch MCP 工具，见 [07-websearch.md](07-websearch.md)）与自动生成 `registry.json`；落地 `[release]` 发版流水线与插件索引发现/更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） | 装入插件后模型流式推理、多 Key 冷却回退与静/动态 MCP（含联网搜索工具）全通；插件索引自发现、权限 Diff 更新与内部三平台发版冒烟全通 |
+| **M2 桌面端与首批 6 家 Agent** | 桌面端主骨架、能力中心导航与 `daemonctl`；`zenpie-agent` 与 `zenpie-edit`；`skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}`；双进程 OTA 原子替换与插件中心索引更新弹窗（[04-cicd-ota.md §7](04-cicd-ota.md)、[05-plugin-discovery-update.md §7](05-plugin-discovery-update.md)） | 三平台界面自由勾选 MCP（含 WebSearch 工具）/Skills 分配与静/动态模式，Diff 预览落盘与回滚全通；三平台实机 OTA 与插件热更新全通（首个公开版 `v0.1`） |
 | **M3 多实例与社区生态** | 多实例管理；对接 `registry.json` 与任意社区 GitHub 仓库一键安装/独占切换；`zenpie-preview`；`api`/`abi`/`decl` 定版 `1.0` | 社区新建 GitHub 仓库数分钟即可开发发布新供应商、新 Agent 或替代型独占插件 |
 | **M4 生态深化** | 开放更多 `middleware.*`、`observer.*` 插件与跨设备配置同步 | — |
 
@@ -222,5 +221,4 @@ zenpie-plugins/
 ## 11. 待决策事项
 
 1. **命名与标识**：暂用 `zenpied`、ZenPie Desktop、`.zenpie-plugin`、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 `3625`/`3626`（dev `3635`/`3636`）。macOS Bundle ID 为 `com.zenappdev.zenpie`，开发版为 `com.zenappdev.zenpie.dev`。
-2. **`websearch-hub` 内部扩展粒度**：是在 `websearch-hub` 内置常见搜索源 + 自定义 HTTP 模板与 `KeyPool` 调度，还是进一步支持挂接二级搜索引擎子插件？
-3. **远端无头实例默认后端策略**：建议官方 Docker 镜像默认只开放 `declarative` 与 `wasm` 插件（`--allow-dylib-plugins=false`），需加载 `rust-dylib` 时显式开启。
+2. **远端无头实例默认后端策略**：建议官方 Docker 镜像默认只开放 `declarative` 与 `wasm` 插件（`--allow-dylib-plugins=false`），需加载 `rust-dylib` 时显式开启。
