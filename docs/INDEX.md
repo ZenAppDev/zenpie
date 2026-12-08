@@ -18,6 +18,8 @@
 | [architecture/06-e2e-testing.md](architecture/06-e2e-testing.md) | 架构 | 五层端到端（E2E）测试框架、M0–M4 场景目录、无外网确定性工程约定、BDD 选型评估与扩展指南 |
 | [architecture/07-websearch.md](architecture/07-websearch.md) | 架构 | WebSearch 反射为 MCP 工具架构设计（`web_search`/`fetch` 契约、Profile 归位、搜索源与 `KeyPool`、权限与安全边界） |
 | [architecture/08-multi-instance-federation.md](architecture/08-multi-instance-federation.md) | 架构 | 多实例对等联邦与集成管理规范（多机对等无序互联、默认单跳非传递汇聚、桌面端零黑盒直管与安全域防外泄） |
+| [architecture/09-mcp-hub.md](architecture/09-mcp-hub.md) | 架构 | MCP Hub 规范（HTTP/stdio 自由接入、Official MCP Registry 与社区黄页搜索一键添加、三维分配矩阵与全 GUI 掌控） |
+| [architecture/10-skills-hub.md](architecture/10-skills-hub.md) | 架构 | Skills Hub 规范（开放 `SKILL.md`、纯 Rust 对接 `skills.sh`/GitHub/本地目录、安全审计、L1/L2/L3 渐进加载与安全落盘） |
 | [specs/core-wasm-abi.md](specs/core-wasm-abi.md) | 规范 | Core Wasm ABI 字段命名 JSON 协议与 `wasmi` 宿主桥接细节 |
 | [guides/dev-environment.md](guides/dev-environment.md) | 指南 | 三平台本地开发环境搭建与常用校验命令 |
 | [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md) | 知识 | M0 桌面端原型实跑记录与界面截图 |
@@ -60,6 +62,8 @@
 - [architecture/06-e2e-testing.md](architecture/06-e2e-testing.md)
 - [architecture/07-websearch.md](architecture/07-websearch.md)
 - [architecture/08-multi-instance-federation.md](architecture/08-multi-instance-federation.md)
+- [architecture/09-mcp-hub.md](architecture/09-mcp-hub.md)
+- [architecture/10-skills-hub.md](architecture/10-skills-hub.md)
 - [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md)
 - [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
