@@ -1,8 +1,8 @@
 <div align="center">
   <h1>
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-ondark.svg">
-      <img alt="ZenPie" src="assets/brand/svg/logo/zenpie-logo-horizontal-graphite-onlight.svg" width="252">
+      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/png/banner/zenpie-readme-banner-dark.png">
+      <img alt="ZenPie" src="assets/brand/png/banner/zenpie-readme-banner-light.png" width="1440">
     </picture>
   </h1>
   <p><strong>面向多 Agent 的轻量桌面工作台</strong></p>

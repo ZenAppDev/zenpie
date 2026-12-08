@@ -7,6 +7,7 @@
 符号几何、色阶、字标与 App 图标都在本文件里用代码定义，`svg/`、`png/`、`icons/`、`web/` 全部由它生成。
 用法：
   uv run assets/brand/build.py                       # 默认：5 套标准配色 SVG + 默认配色（graphite）全套栅格/图标
+  uv run assets/brand/build.py --readme-banner       # 只生成深浅两版 README 横幅
   uv run assets/brand/build.py --all-rasters         # 为所有选中配色生成 PNG / ICO
   uv run assets/brand/build.py --extra signature     # 追加混色扩展配色（如 signature）
   uv run assets/brand/build.py --all                 # 含扩展配色 + 全量栅格
@@ -457,6 +458,57 @@ def app_icon(name, mode="dark", shape="tile", small=False):
     return doc((ICON, ICON), body, defs)
 
 
+# ================================================================ README 横幅
+README_BANNER_SIZE = (1440, 360)
+README_BANNER_THEMES = {
+    "light": {
+        "base": ("#E9EDF4", "#FBFCFE", "#E9EFF8"),
+        "folds": ("#E3EBF8", "#D5DFF1", "#C7D5EA", "#D4E0F3", "#B5C6DF"),
+        "line": "#8193AD",
+        "logo": GRAPHITE_LIGHT,
+        "ink": INK,
+    },
+    "dark": {
+        "base": ("#1A2230", "#14171D", "#1A2334"),
+        "folds": ("#32405A", "#28364E", "#202D44", "#1E2A40", "#172034"),
+        "line": "#647999",
+        "logo": GRAPHITE_DARK,
+        "ink": PAPER,
+    },
+}
+
+
+def readme_banner(theme):
+    width, height = README_BANNER_SIZE
+    left, center, right = theme["base"]
+    base = _grad("base", (0, 0), (width, height), [(0, left, 1), (0.52, center, 1), (1, right, 1)])
+    fold_defs, folds = symbol(theme["folds"], "banner-fold")
+    line = theme["line"]
+    contour = (f'<path d="{UP_D} {LOW_D}" fill="none" stroke="{line}" stroke-opacity=".4" '
+               'stroke-width="1.4" vector-effect="non-scaling-stroke"/>')
+    frame = f'width="{width}" height="{height}" rx="24"'
+    clip = f'<clipPath id="frame"><rect {frame}/></clipPath>'
+
+    # 两端借用标志的折面，中央留给完整的官方横版组合。
+    body = (f'<g clip-path="url(#frame)"><rect {frame} fill="url(#base)"/>'
+            + place(contour, -116, -221, 592) + place(folds, -155, -182, 592)
+            + place(contour, 1056, -25, 568) + place(folds, 1136, -68, 568)
+            + '</g>')
+    (logo_width, logo_height), logo = horizontal(flat(theme["logo"]), theme["ink"], h=192)
+    x = fmt((width - logo_width) / 2)
+    y = fmt((height - logo_height) / 2)
+    body += f'<g transform="translate({x} {y})">{logo}</g>'
+    body += (f'<rect x="1" y="1" width="{width - 2}" height="{height - 2}" rx="23" fill="none" '
+             f'stroke="{line}" stroke-opacity=".32" stroke-width="2"/>')
+    return doc(README_BANNER_SIZE, body, base + fold_defs + clip)
+
+
+def render_readme_banners():
+    for mode, theme in README_BANNER_THEMES.items():
+        out = ROOT / f"png/banner/zenpie-readme-banner-{mode}.png"
+        render(readme_banner(theme), out, *README_BANNER_SIZE)
+
+
 # ================================================================ 输出
 def doc(size, body, defs="", title="ZenPie"):
     w, h = size
@@ -526,7 +578,12 @@ def main():
     ap.add_argument("--all-rasters", action="store_true", help="为所有选中配色生成 PNG / ICO（默认只生成默认配色）")
     ap.add_argument("--extra", action="append", choices=EXTRA_PALETTES, default=[], help="追加扩展配色（可重复指定）")
     ap.add_argument("--all", action="store_true", help="生成全部扩展配色与全量栅格")
+    ap.add_argument("--readme-banner", action="store_true", help="只生成深浅两版 README 横幅")
     args = ap.parse_args()
+
+    if args.readme_banner:
+        render_readme_banners()
+        return
 
     extras = list(EXTRA_PALETTES) if args.all else list(dict.fromkeys(args.extra))
     selected = list(STANDARD_PALETTES) + extras
@@ -607,6 +664,7 @@ def main():
             render(icons[(DEFAULT, DEFAULT_MODE, "small")] if s <= SMALL_MAX_PX else icons[(DEFAULT, DEFAULT_MODE)], p, s, s)
         ico(sizes, ROOT / "web/favicon.ico")
     render(app_icon(DEFAULT, DEFAULT_MODE, "full"), ROOT / "web/apple-touch-icon.png", 180, 180)
+    render_readme_banners()
     print(f"done → {ROOT.relative_to(ROOT.parent.parent)}  "
           f"(svg: {', '.join(selected)}; rasters: {', '.join(raster_palettes)}; icon symbol h = body/φ = {SYMBOL_H:.0f}px)")
 
