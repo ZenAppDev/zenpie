@@ -4,6 +4,7 @@
 
 ```bash
 uv run assets/brand/build.py                       # 默认：5 套标准配色 SVG + 默认配色（graphite）全套栅格与图标
+uv run assets/brand/build.py --readme-banner       # 只生成深浅两版 README 横幅
 uv run assets/brand/build.py --all-rasters         # 为全部 5 套标准配色生成 PNG 与 ICO
 uv run assets/brand/build.py --extra signature     # 追加混色扩展配色（石墨 + 一抹钴蓝）
 uv run assets/brand/build.py --all                 # 生成全部扩展配色与全量栅格
@@ -76,6 +77,7 @@ Geist SemiBold 600，字距 −0.025em，已转为轮廓。授权为 SIL Open Fo
 | `svg/avatar/` | 头像：配色 × dark / light × 圆形 / 方形 |
 | `png/icon/graphite/` | 默认配色的 App 图标 PNG，16 到 1024 共 7 个尺寸（其余配色用 `--all-rasters` 按需生成） |
 | `png/avatar/`、`png/logo/` | 默认配色的头像 512px 与横版组合 1200 宽 |
+| `png/banner/` | 中英文 README 共用的深浅主题横幅（1440 × 360） |
 | `icons/` | 默认配色的 dark / light `.ico` 与 `.icns`（其余配色可用 `--all-rasters` 生成 `.ico`） |
 | `web/` | `favicon.svg`、`favicon.ico`、`apple-touch-icon.png`（默认配色的 light 图标） |
 
