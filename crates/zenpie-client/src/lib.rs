@@ -19,10 +19,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
-    ADMIN_HEADER, AddPeerRequest, AddPoolKeyRequest, ApiError, ApplyUpdateResult, ConfirmRequest,
-    DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest, NewKeyResponse, PeerInfo,
-    PluginInfo, PluginUpdateDiff, PluginUpdateStatus, PoolStatus, RequestTrace, RollbackResult,
-    SourceInfo, SourcesList, Status, UpdatePeerRequest, ZoneProfile, paths,
+    ADMIN_HEADER, AddPeerRequest, AddPoolKeyRequest, ApiError, ApplyUpdateResult, CacheMode,
+    ClearCacheResult, ConfirmRequest, DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest,
+    NewKeyResponse, PeerInfo, PluginCatalogResponse, PluginInfo, PluginSyncRequest,
+    PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus, PoolStatus, RequestTrace,
+    RollbackResult, SourceInfo, SourcesList, Status, StorageStats, UpdatePeerRequest, ZoneProfile,
+    paths,
 };
 
 /// 客户端错误。
@@ -376,6 +378,40 @@ impl AdminClient {
         self.delete(&format!("{}/{id}", paths::SOURCES)).await
     }
 
+    /// 纯本地只读索引目录（零外网请求，11 规范 §4.3）。
+    pub async fn plugin_catalog(
+        &self,
+        source: Option<&str>,
+        mark_seen: bool,
+    ) -> Result<PluginCatalogResponse, ClientError> {
+        let mut qs = Vec::new();
+        if let Some(src) = source {
+            qs.push(format!("source={}", encode_query(src)));
+        }
+        if mark_seen {
+            qs.push("mark_seen=true".into());
+        }
+        let path = if qs.is_empty() {
+            paths::PLUGIN_CATALOG.to_string()
+        } else {
+            format!("{}?{}", paths::PLUGIN_CATALOG, qs.join("&"))
+        };
+        self.get(&path).await
+    }
+
+    /// 纯本地只读更新比对（基于本地缓存索引，零外网请求，11 规范 §4.3）。
+    pub async fn plugin_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
+        self.get(paths::PLUGIN_UPDATES).await
+    }
+
+    /// 显式异步同步插件索引（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
+    pub async fn sync_plugins(
+        &self,
+        req: &PluginSyncRequest,
+    ) -> Result<PluginSyncResponse, ClientError> {
+        self.post(paths::PLUGIN_SYNC, req).await
+    }
+
     /// 刷新索引自发现目录（绝不自动安装）。
     pub async fn discover(
         &self,
@@ -389,9 +425,42 @@ impl AdminClient {
         .await
     }
 
+    /// 按指定缓存模式读取或刷新索引自发现目录（11 规范 §4.3）。
+    pub async fn discover_with_mode(
+        &self,
+        source: Option<&str>,
+        mark_seen: bool,
+        cache_mode: CacheMode,
+    ) -> Result<DiscoverResponse, ClientError> {
+        self.post(
+            paths::DISCOVER,
+            &json!({"source": source, "mark_seen": mark_seen, "cache_mode": cache_mode}),
+        )
+        .await
+    }
+
     /// 检查已安装插件更新。
     pub async fn check_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
         self.post(paths::CHECK_UPDATES, &json!({})).await
+    }
+
+    /// 按指定缓存模式检查已安装插件更新（11 规范 §4.3）。
+    pub async fn check_updates_with_mode(
+        &self,
+        cache_mode: CacheMode,
+    ) -> Result<Vec<PluginUpdateStatus>, ClientError> {
+        self.post(paths::CHECK_UPDATES, &json!({"cache_mode": cache_mode}))
+            .await
+    }
+
+    /// 查询存储目录与缓存占用统计（11 规范 §5.3）。
+    pub async fn storage_stats(&self) -> Result<StorageStats, ClientError> {
+        self.get(paths::STORAGE).await
+    }
+
+    /// 清理可重建缓存（仅清空 `cache/`，11 规范 §5.3）。
+    pub async fn clear_cache(&self) -> Result<ClearCacheResult, ClientError> {
+        self.post(paths::STORAGE_CLEAR_CACHE, &json!({})).await
     }
 
     /// 从索引暂存安装并返回 Stage 0 权限 Diff。

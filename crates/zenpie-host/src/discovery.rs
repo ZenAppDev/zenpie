@@ -456,18 +456,27 @@ impl IndexSyncCoordinator {
             });
         }
 
-        // Single-Flight：检查是否已有同源在途请求
-        let follower = {
+        // Single-Flight：同步代码块内决定角色并释放锁，确保 async future 满足 Send
+        enum Flight {
+            Follower(watch::Receiver<Option<Result<FetchedIndex, String>>>),
+            Leader(watch::Sender<Option<Result<FetchedIndex, String>>>),
+        }
+        let flight = {
             let mut map = self
                 .in_flight
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(rx) = map.get(&source.id) {
-                Some(rx.clone())
+                Flight::Follower(rx.clone())
             } else {
                 let (tx, rx) = watch::channel(None);
                 map.insert(source.id.clone(), rx);
-                drop(map);
+                Flight::Leader(tx)
+            }
+        };
+
+        match flight {
+            Flight::Leader(tx) => {
                 let mut guard = InFlightGuard {
                     map: &self.in_flight,
                     source_id: source.id.clone(),
@@ -482,17 +491,16 @@ impl IndexSyncCoordinator {
                     let _ = tx.send(Some(wire));
                 }
                 drop(guard);
-                return res;
+                res
             }
-        };
-
-        if let Some(mut rx) = follower {
-            let _ = rx.wait_for(Option::is_some).await;
-            if let Some(result) = rx.borrow().clone() {
-                return result.map_err(DiscoveryError::Http);
+            Flight::Follower(mut rx) => {
+                let _ = rx.wait_for(Option::is_some).await;
+                if let Some(result) = rx.borrow().clone() {
+                    return result.map_err(DiscoveryError::Http);
+                }
+                fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT).await
             }
         }
-        fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT).await
     }
 }
 

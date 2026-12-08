@@ -9,13 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zenpie_api::{
+    CacheMode, DiscoveredPlugin, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse,
+    RegistryEntryInfo, RegistrySlot, SourceSyncInfo,
+};
 use zenpie_host::discovery::{
-    self, Discovered, InstallState, RegistryIndex, Source, Sources, UpdateDiff, UpdateStatus,
+    self, DEFAULT_FRESH_TTL_SECS, Discovered, FetchOutcome, InstallState, RegistryIndex, Source,
+    Sources, UpdateDiff, UpdateStatus, UpdateSummaryCache,
 };
 use zenpie_host::{Manifest, TrustRecord};
 use zenpie_x::dirs::Dirs;
@@ -33,8 +38,67 @@ fn de(e: impl std::fmt::Display) -> GatewayError {
     GatewayError::Invalid(e.to_string())
 }
 
-fn sources_path(s: &Shared) -> std::path::PathBuf {
-    s.dirs.data.join("plugin-sources.toml")
+fn sources_read_path(s: &Shared) -> std::path::PathBuf {
+    s.dirs.plugin_sources_read_path()
+}
+
+fn sources_write_path(s: &Shared) -> std::path::PathBuf {
+    s.dirs.plugin_sources_path()
+}
+
+fn fresh_ttl_secs() -> u64 {
+    std::env::var("ZENPIE_INDEX_FRESH_TTL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_FRESH_TTL_SECS)
+}
+
+fn to_api_discovered(d: Discovered) -> DiscoveredPlugin {
+    DiscoveredPlugin {
+        source_id: d.source_id,
+        entry: RegistryEntryInfo {
+            id: d.entry.id,
+            name: d.entry.name,
+            description: d.entry.description,
+            license: d.entry.license,
+            path: d.entry.path,
+            version: d.entry.version,
+            tag: d.entry.tag,
+            abi_version: d.entry.abi_version,
+            decl_version: d.entry.decl_version,
+            min_host_version: d.entry.min_host_version,
+            kind: format!("{:?}", d.entry.kind).to_lowercase(),
+            targets: d.entry.targets,
+            slots: d
+                .entry
+                .slots
+                .into_iter()
+                .map(|s| RegistrySlot {
+                    slot: s.slot,
+                    cardinality: s.cardinality,
+                })
+                .collect(),
+            download_url: d.entry.download_url,
+            sha256: d.entry.sha256,
+            published_at: d.entry.published_at,
+            summary: d.entry.summary,
+            changelog_url: d.entry.changelog_url,
+            deprecated: d.entry.deprecated,
+        },
+        installed: d.installed,
+        new_in_registry: d.new_in_registry,
+        incompatible: d.incompatible,
+    }
+}
+
+fn outcome_label(o: FetchOutcome) -> &'static str {
+    match o {
+        FetchOutcome::Fetched => "fetched",
+        FetchOutcome::NotModified => "not_modified",
+        FetchOutcome::Cached => "cached",
+        FetchOutcome::Offline => "offline",
+        _ => "fetched",
+    }
 }
 
 fn read_manifest(dir: &Path) -> Option<Manifest> {
@@ -42,9 +106,9 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 }
 
 impl Shared {
-    /// 订阅源清单。
+    /// 订阅源清单（优先读 `config/plugin-sources.toml`，兼容旧 `data/plugin-sources.toml`）。
     pub fn sources(&self) -> Result<Sources, GatewayError> {
-        Sources::load(&sources_path(self)).map_err(de)
+        Sources::load(&sources_read_path(self)).map_err(de)
     }
 
     /// 添加订阅源。`repository` 必须是 https（开发模式除外）；`index_url` 缺省按 GitHub 约定推导。
@@ -89,12 +153,12 @@ impl Shared {
             enabled: true,
         };
         all.sources.push(src.clone());
-        all.save(&sources_path(self)).map_err(de)?;
+        all.save(&sources_write_path(self)).map_err(de)?;
         self.emit("plugin.sources_changed", json!({"added": id}));
         Ok(src)
     }
 
-    /// 删除订阅源（已安装插件不受影响，但不再能检查更新）。
+    /// 删除订阅源（已安装插件不受影响，同时删除对应索引缓存，§4.2）。
     pub fn remove_source(&self, id: &str) -> Result<(), GatewayError> {
         let mut all = self.sources()?;
         let before = all.sources.len();
@@ -102,31 +166,91 @@ impl Shared {
         if all.sources.len() == before {
             return Err(GatewayError::NotFound(format!("订阅源 {id}")));
         }
-        all.save(&sources_path(self)).map_err(de)?;
+        all.save(&sources_write_path(self)).map_err(de)?;
+        discovery::remove_source_cache(&self.dirs.cache, id);
         self.emit("plugin.sources_changed", json!({"removed": id}));
         Ok(())
     }
 
-    /// 拉取全部启用源的索引（失败的源记入 `errors`，不影响其他源）。
-    async fn indexes(
+    /// 按缓存模式获取启用源的索引：
+    /// - `CacheMode::CacheOnly`：严格零外网请求，只读本地 `cache/discovery/<src>.json`；
+    /// - `CacheMode::Swr`：Fresh TTL（30 分钟）内零网络，过期走 Single-Flight + ETag；
+    /// - `CacheMode::ForceRefresh`：绕过 Fresh TTL，仍走 Single-Flight + ETag。
+    async fn indexes_with_mode(
         &self,
         only: Option<&str>,
-    ) -> Result<(BTreeMap<String, RegistryIndex>, Vec<Value>), GatewayError> {
+        mode: CacheMode,
+    ) -> Result<(BTreeMap<String, RegistryIndex>, Vec<SourceSyncInfo>), GatewayError> {
+        let now = zenpie_x::now_unix_secs();
+        let ttl = fresh_ttl_secs();
         let mut out = BTreeMap::new();
-        let mut errors = Vec::new();
+        let mut infos = Vec::new();
         for src in self.sources()?.sources.into_iter().filter(|s| s.enabled) {
             if only.is_some_and(|o| o != src.id) {
                 continue;
             }
-            match discovery::fetch_index(&self.http, &src, &self.dirs.cache).await {
+            if mode == CacheMode::CacheOnly {
+                match discovery::read_cached_index(&src, &self.dirs.cache, now, ttl) {
+                    Some(c) => {
+                        infos.push(SourceSyncInfo {
+                            source: src.id.clone(),
+                            outcome: "cached".into(),
+                            fetched_at: Some(c.fetched_at),
+                            revision: Some(c.index.revision),
+                            stale: c.stale,
+                            rate_limit_until: c.rate_limit_until,
+                            error: None,
+                        });
+                        out.insert(src.id.clone(), c.index);
+                    }
+                    None => {
+                        infos.push(SourceSyncInfo {
+                            source: src.id.clone(),
+                            outcome: "empty".into(),
+                            fetched_at: None,
+                            revision: None,
+                            stale: true,
+                            rate_limit_until: None,
+                            error: None,
+                        });
+                    }
+                }
+                continue;
+            }
+            let force = mode == CacheMode::ForceRefresh;
+            match self
+                .sync_coord
+                .sync_source(&self.http, &src, &self.dirs.cache, now, ttl, force)
+                .await
+            {
                 Ok(f) => {
-                    errors.push(json!({"source": src.id, "outcome": f.outcome, "fetched_at": f.fetched_at, "revision": f.index.revision}));
+                    let stale = matches!(f.outcome, FetchOutcome::Offline)
+                        && now.saturating_sub(f.fetched_at) >= ttl;
+                    infos.push(SourceSyncInfo {
+                        source: src.id.clone(),
+                        outcome: outcome_label(f.outcome).into(),
+                        fetched_at: Some(f.fetched_at),
+                        revision: Some(f.index.revision),
+                        stale,
+                        rate_limit_until: f.rate_limit_until,
+                        error: None,
+                    });
                     out.insert(src.id.clone(), f.index);
                 }
-                Err(e) => errors.push(json!({"source": src.id, "error": e.to_string()})),
+                Err(e) => {
+                    infos.push(SourceSyncInfo {
+                        source: src.id.clone(),
+                        outcome: "error".into(),
+                        fetched_at: None,
+                        revision: None,
+                        stale: true,
+                        rate_limit_until: None,
+                        error: Some(e.to_string()),
+                    });
+                }
             }
         }
-        Ok((out, errors))
+        Ok((out, infos))
     }
 
     fn installed_ids(&self) -> BTreeSet<String> {
@@ -139,17 +263,206 @@ impl Shared {
             .collect()
     }
 
-    /// 自发现（只展示，绝不自动安装）。`mark_seen` 为真时把本次看到的插件记为已读。
-    pub async fn discover(
+    /// 纯本地只读索引目录（`GET /api/v1/plugins/catalog`，严禁发起任何外网请求，11 规范 §4.3）。
+    pub fn catalog_local(
         &self,
         source: Option<&str>,
         mark_seen: bool,
+    ) -> Result<PluginCatalogResponse, GatewayError> {
+        let now = zenpie_x::now_unix_secs();
+        let ttl = fresh_ttl_secs();
+        let installed = self.installed_ids();
+        let mut list: Vec<DiscoveredPlugin> = Vec::new();
+        let mut sources = Vec::new();
+        let mut last_synced_at: Option<u64> = None;
+        let mut any_stale = false;
+
+        for src in self.sources()?.sources.into_iter().filter(|s| s.enabled) {
+            if source.is_some_and(|o| o != src.id) {
+                continue;
+            }
+            match discovery::read_cached_index(&src, &self.dirs.cache, now, ttl) {
+                Some(cached) => {
+                    if cached.stale {
+                        any_stale = true;
+                    }
+                    last_synced_at = Some(
+                        last_synced_at.map_or(cached.fetched_at, |prev| prev.max(cached.fetched_at)),
+                    );
+                    let seen =
+                        discovery::last_seen_state(&self.dirs.state, &self.dirs.cache, &src.id);
+                    let items = discovery::discover(
+                        &src.id,
+                        &cached.index,
+                        &installed,
+                        &seen,
+                        host_version(),
+                        &self.host_policy,
+                    );
+                    if mark_seen {
+                        let ids: Vec<String> =
+                            cached.index.plugins.iter().map(|p| p.id.clone()).collect();
+                        discovery::mark_seen_state(&self.dirs.state, &src.id, &ids).map_err(de)?;
+                    }
+                    list.extend(items.into_iter().map(to_api_discovered));
+                    sources.push(SourceSyncInfo {
+                        source: src.id.clone(),
+                        outcome: "cached".into(),
+                        fetched_at: Some(cached.fetched_at),
+                        revision: Some(cached.index.revision),
+                        stale: cached.stale,
+                        rate_limit_until: cached.rate_limit_until,
+                        error: None,
+                    });
+                }
+                None => {
+                    any_stale = true;
+                    sources.push(SourceSyncInfo {
+                        source: src.id.clone(),
+                        outcome: "empty".into(),
+                        fetched_at: None,
+                        revision: None,
+                        stale: true,
+                        rate_limit_until: None,
+                        error: None,
+                    });
+                }
+            }
+        }
+        let new = list.iter().filter(|d| d.new_in_registry).count();
+        Ok(PluginCatalogResponse {
+            plugins: list,
+            new,
+            last_synced_at,
+            stale: any_stale,
+            sources,
+        })
+    }
+
+    /// 纯本地更新比对（`GET /api/v1/plugins/updates`，仅基于本地缓存索引，严禁发外网请求，11 规范 §4.3）。
+    pub fn updates_local(&self) -> Result<Vec<UpdateStatus>, GatewayError> {
+        let now = zenpie_x::now_unix_secs();
+        let ttl = fresh_ttl_secs();
+        let mut indexes = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
+        for src in self.sources()?.sources.into_iter().filter(|s| s.enabled) {
+            if let Some(c) = discovery::read_cached_index(&src, &self.dirs.cache, now, ttl) {
+                revisions.insert(src.id.clone(), c.index.revision);
+                indexes.insert(src.id.clone(), c.index);
+            }
+        }
+        self.compute_updates_from_indexes(&indexes, &revisions)
+    }
+
+    fn compute_updates_from_indexes(
+        &self,
+        indexes: &BTreeMap<String, RegistryIndex>,
+        revisions: &BTreeMap<String, u64>,
+    ) -> Result<Vec<UpdateStatus>, GatewayError> {
+        let mut manifests = Vec::new();
+        let mut installed_versions = BTreeMap::new();
+        for id in self.installed_ids() {
+            let Some(m) = read_manifest(&self.dirs.plugins().join(&id)) else {
+                continue;
+            };
+            installed_versions.insert(m.id.clone(), m.version.clone());
+            manifests.push(m);
+        }
+        let fp = UpdateSummaryCache::fingerprint(&installed_versions, revisions);
+        if let Some(cached) = UpdateSummaryCache::load_matching(&self.dirs.cache, &fp) {
+            return Ok(cached.updates);
+        }
+        let mut out = Vec::new();
+        for m in manifests {
+            let state = InstallState::load(&self.dirs.data, &m.id);
+            out.push(discovery::check_update(
+                &m,
+                state.as_ref(),
+                indexes,
+                host_version(),
+                &self.host_policy,
+            ));
+        }
+        let summary = UpdateSummaryCache {
+            schema_version: 1,
+            fingerprint: fp,
+            computed_at: zenpie_x::now_unix_secs(),
+            updates: out.clone(),
+        };
+        let _ = summary.save(&self.dirs.cache);
+        Ok(out)
+    }
+
+    /// 显式异步同步订阅源索引（`POST /api/v1/plugins/sync`）：
+    /// Fresh TTL 内直接跳过（0 网络），过期或 `force = true` 时按 `source_id` 走 Single-Flight + `ETag`。
+    pub async fn sync_indexes(&self, req: &PluginSyncRequest) -> Result<PluginSyncResponse, GatewayError> {
+        let mode = if req.force {
+            CacheMode::ForceRefresh
+        } else {
+            CacheMode::Swr
+        };
+        let (indexes, sources) = self
+            .indexes_with_mode(req.source.as_deref(), mode)
+            .await?;
+        let installed = self.installed_ids();
+        let mut new = 0usize;
+        for (sid, index) in &indexes {
+            let seen = discovery::last_seen_state(&self.dirs.state, &self.dirs.cache, sid);
+            new += discovery::discover(
+                sid,
+                index,
+                &installed,
+                &seen,
+                host_version(),
+                &self.host_policy,
+            )
+            .into_iter()
+            .filter(|d| d.new_in_registry)
+            .count();
+            if req.mark_seen {
+                let ids: Vec<String> = index.plugins.iter().map(|p| p.id.clone()).collect();
+                discovery::mark_seen_state(&self.dirs.state, sid, &ids).map_err(de)?;
+            }
+        }
+        let skipped_fresh = sources.iter().filter(|s| s.outcome == "cached").count();
+        let synced = sources
+            .iter()
+            .filter(|s| matches!(s.outcome.as_str(), "fetched" | "not_modified"))
+            .count();
+        let last_synced_at = sources.iter().filter_map(|s| s.fetched_at).max();
+        let any_changed = sources.iter().any(|s| s.outcome == "fetched");
+
+        // 仅在真正有更新正文落盘时广播目录更新，304 与 Fresh 命中不惊动界面重绘（11 规范 §4.1）
+        if any_changed {
+            let revisions: BTreeMap<String, u64> =
+                indexes.iter().map(|(k, v)| (k.clone(), v.revision)).collect();
+            let _ = self.compute_updates_from_indexes(&indexes, &revisions);
+            self.emit(
+                "plugin.catalog_updated",
+                json!({"new": new, "last_synced_at": last_synced_at, "sources": &sources}),
+            );
+        }
+        Ok(PluginSyncResponse {
+            synced,
+            skipped_fresh,
+            new,
+            last_synced_at,
+            sources,
+        })
+    }
+
+    /// 自发现（只展示，绝不自动安装）。兼容旧端点并支持 `cache_mode`（缺省 `ForceRefresh` 保 CLI/既有测试语义）。
+    pub async fn discover_with_mode(
+        &self,
+        source: Option<&str>,
+        mark_seen: bool,
+        mode: CacheMode,
     ) -> Result<Value, GatewayError> {
-        let (indexes, sync) = self.indexes(source).await?;
+        let (indexes, sync) = self.indexes_with_mode(source, mode).await?;
         let installed = self.installed_ids();
         let mut list: Vec<Discovered> = Vec::new();
         for (sid, index) in &indexes {
-            let seen = discovery::last_seen(&self.dirs.cache, sid);
+            let seen = discovery::last_seen_state(&self.dirs.state, &self.dirs.cache, sid);
             list.extend(discovery::discover(
                 sid,
                 index,
@@ -160,40 +473,51 @@ impl Shared {
             ));
             if mark_seen {
                 let ids: Vec<String> = index.plugins.iter().map(|p| p.id.clone()).collect();
-                discovery::mark_seen(&self.dirs.cache, sid, &ids).map_err(de)?;
+                discovery::mark_seen_state(&self.dirs.state, sid, &ids).map_err(de)?;
             }
         }
         let new = list.iter().filter(|d| d.new_in_registry).count();
-        self.emit(
-            "plugin.index_refreshed",
-            json!({"new": new, "sources": sync}),
-        );
+        if mode != CacheMode::CacheOnly {
+            self.emit(
+                "plugin.index_refreshed",
+                json!({"new": new, "sources": &sync}),
+            );
+        }
         Ok(json!({"plugins": list, "new": new, "sources": sync}))
     }
 
-    /// 已安装插件的更新检查（只认最初安装来源）。
-    pub async fn check_updates(&self) -> Result<Vec<UpdateStatus>, GatewayError> {
-        let (indexes, _) = self.indexes(None).await?;
-        let mut out = Vec::new();
-        for id in self.installed_ids() {
-            let Some(m) = read_manifest(&self.dirs.plugins().join(&id)) else {
-                continue;
-            };
-            let state = InstallState::load(&self.dirs.data, &id);
-            out.push(discovery::check_update(
-                &m,
-                state.as_ref(),
-                &indexes,
-                host_version(),
-                &self.host_policy,
-            ));
+    /// 自发现（兼容既有调用方签名）。
+    pub async fn discover(
+        &self,
+        source: Option<&str>,
+        mark_seen: bool,
+    ) -> Result<Value, GatewayError> {
+        self.discover_with_mode(source, mark_seen, CacheMode::ForceRefresh)
+            .await
+    }
+
+    /// 已安装插件的更新检查（支持 `cache_mode`；只认最初安装来源）。
+    pub async fn check_updates_with_mode(
+        &self,
+        mode: CacheMode,
+    ) -> Result<Vec<UpdateStatus>, GatewayError> {
+        let (indexes, _) = self.indexes_with_mode(None, mode).await?;
+        let revisions: BTreeMap<String, u64> =
+            indexes.iter().map(|(k, v)| (k.clone(), v.revision)).collect();
+        let out = self.compute_updates_from_indexes(&indexes, &revisions)?;
+        if mode != CacheMode::CacheOnly {
+            let available = out
+                .iter()
+                .filter(|u| matches!(u, UpdateStatus::UpdateAvailable { .. }))
+                .count();
+            self.emit("plugin.updates_checked", json!({"available": available}));
         }
-        let available = out
-            .iter()
-            .filter(|u| matches!(u, UpdateStatus::UpdateAvailable { .. }))
-            .count();
-        self.emit("plugin.updates_checked", json!({"available": available}));
         Ok(out)
+    }
+
+    /// 已安装插件的更新检查（兼容既有调用方签名）。
+    pub async fn check_updates(&self) -> Result<Vec<UpdateStatus>, GatewayError> {
+        self.check_updates_with_mode(CacheMode::ForceRefresh).await
     }
 
     /// 暂存一个索引条目并返回 Diff：`id` 已安装时按其绑定来源更新，否则从 `source`（缺省官方源）首次安装。
@@ -225,14 +549,39 @@ impl Shared {
             .get(&source_id)
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("订阅源 {source_id}")))?;
-        let fetched = discovery::fetch_index(&self.http, &src, &self.dirs.cache)
+        let fetched = self
+            .sync_coord
+            .sync_source(
+                &self.http,
+                &src,
+                &self.dirs.cache,
+                zenpie_x::now_unix_secs(),
+                fresh_ttl_secs(),
+                false,
+            )
             .await
             .map_err(de)?;
-        let entry = fetched
-            .index
-            .get(id)
-            .cloned()
-            .ok_or_else(|| GatewayError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
+        let entry = match fetched.index.get(id).cloned() {
+            Some(e) => e,
+            None => {
+                // 缓存未命中目标条目时强制条件刷新一次再查
+                let fresh = self
+                    .sync_coord
+                    .sync_source(
+                        &self.http,
+                        &src,
+                        &self.dirs.cache,
+                        zenpie_x::now_unix_secs(),
+                        fresh_ttl_secs(),
+                        true,
+                    )
+                    .await
+                    .map_err(de)?;
+                fresh.index.get(id).cloned().ok_or_else(|| {
+                    GatewayError::NotFound(format!("索引 {source_id} 中的插件 {id}"))
+                })?
+            }
+        };
         discovery::compatibility(&entry, host_version(), &self.host_policy)
             .map_err(GatewayError::Invalid)?;
         if entry
@@ -246,9 +595,14 @@ impl Shared {
         }
         discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
             .map_err(de)?;
-        let archive = discovery::download(&self.http, &entry.download_url)
-            .await
-            .map_err(de)?;
+        let (archive, _) = discovery::download_cached(
+            &self.http,
+            &entry.download_url,
+            &entry.sha256,
+            &self.dirs.cache,
+        )
+        .await
+        .map_err(de)?;
         let current_sha = state
             .as_ref()
             .map(|s| s.combined_sha256.clone())
@@ -262,6 +616,7 @@ impl Shared {
             &self.host_policy,
         )
         .map_err(de)?;
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let diff = staged.diff.clone();
         lock(&self.staged).insert(id.to_string(), staged);
         Ok(diff)
@@ -303,6 +658,7 @@ impl Shared {
             &self.host_policy,
         )
         .map_err(de)?;
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let diff = staged.diff.clone();
         lock(&self.staged).insert(id, staged);
         Ok(diff)
@@ -325,9 +681,10 @@ impl Shared {
             discovery::resolve_standalone_release(&self.http, repo, release_api_url)
                 .await
                 .map_err(de)?;
-        let archive = discovery::download(&self.http, &download_url)
-            .await
-            .map_err(de)?;
+        let (archive, _) =
+            discovery::download_cached(&self.http, &download_url, &expected_sha, &self.dirs.cache)
+                .await
+                .map_err(de)?;
         let staged = discovery::stage_standalone_archive(
             &archive,
             repo,
@@ -349,6 +706,7 @@ impl Shared {
                 staged.manifest.id
             )));
         }
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let id = staged.manifest.id.clone();
         let diff = staged.diff.clone();
         lock(&self.staged).insert(id, staged);
@@ -431,6 +789,7 @@ impl Shared {
         }
         self.loader.deactivate(id).await;
         lock(&self.staged).remove(id);
+        discovery::remove_staged_meta(&self.dirs.state, id);
         lock(&self.ledger).revoke(id);
         self.save_ledger()?;
         if dir.exists() {
@@ -454,6 +813,7 @@ impl Shared {
         let staged = lock(&self.staged)
             .remove(id)
             .ok_or_else(|| GatewayError::Invalid(format!("没有 {id} 的暂存预览，请先查看更新")))?;
+        discovery::remove_staged_meta(&self.dirs.state, id);
         let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
         let rollback_root = self.dirs.plugins().join(".rollback").join(id);
         let was_installed = self.dirs.plugins().join(id).join("plugin.toml").is_file();
@@ -562,6 +922,9 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
             "/api/v1/plugins/sources/{id}",
             axum::routing::delete(remove_source),
         )
+        .route(zenpie_api::paths::PLUGIN_CATALOG, get(catalog_route))
+        .route(zenpie_api::paths::PLUGIN_UPDATES, get(updates_route))
+        .route(zenpie_api::paths::PLUGIN_SYNC, post(sync_route))
         .route(zenpie_api::paths::DISCOVER, post(discover_route))
         .route(zenpie_api::paths::CHECK_UPDATES, post(check_updates_route))
         .route(zenpie_api::paths::INSTALL, post(install_preview))
@@ -603,20 +966,65 @@ async fn remove_source(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String
 }
 
 #[derive(Deserialize, Default)]
-struct DiscoverReq {
+struct CatalogQuery {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
     mark_seen: bool,
 }
 
-async fn discover_route(State(s): State<Arc<Shared>>, body: Option<Json<DiscoverReq>>) -> R<Value> {
-    let r = body.map(|b| b.0).unwrap_or_default();
-    Ok(Json(s.discover(r.source.as_deref(), r.mark_seen).await?))
+async fn catalog_route(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<CatalogQuery>,
+) -> R<PluginCatalogResponse> {
+    Ok(Json(s.catalog_local(q.source.as_deref(), q.mark_seen)?))
 }
 
-async fn check_updates_route(State(s): State<Arc<Shared>>) -> R<Vec<UpdateStatus>> {
-    Ok(Json(s.check_updates().await?))
+async fn updates_route(State(s): State<Arc<Shared>>) -> R<Vec<UpdateStatus>> {
+    Ok(Json(s.updates_local()?))
+}
+
+async fn sync_route(
+    State(s): State<Arc<Shared>>,
+    body: Option<Json<PluginSyncRequest>>,
+) -> R<PluginSyncResponse> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    Ok(Json(s.sync_indexes(&req).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct DiscoverReq {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    mark_seen: bool,
+    #[serde(default)]
+    cache_mode: Option<CacheMode>,
+}
+
+async fn discover_route(State(s): State<Arc<Shared>>, body: Option<Json<DiscoverReq>>) -> R<Value> {
+    let r = body.map(|b| b.0).unwrap_or_default();
+    let mode = r.cache_mode.unwrap_or(CacheMode::ForceRefresh);
+    Ok(Json(
+        s.discover_with_mode(r.source.as_deref(), r.mark_seen, mode)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct CheckUpdatesReq {
+    #[serde(default)]
+    cache_mode: Option<CacheMode>,
+}
+
+async fn check_updates_route(
+    State(s): State<Arc<Shared>>,
+    body: Option<Json<CheckUpdatesReq>>,
+) -> R<Vec<UpdateStatus>> {
+    let mode = body
+        .and_then(|b| b.0.cache_mode)
+        .unwrap_or(CacheMode::ForceRefresh);
+    Ok(Json(s.check_updates_with_mode(mode).await?))
 }
 
 #[derive(Deserialize)]
