@@ -16,6 +16,8 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - **MCP Hub 规范**：[docs/architecture/09-mcp-hub.md](docs/architecture/09-mcp-hub.md)（自由接入远程 HTTP / 本机 stdio MCP、Official MCP Registry 与社区黄页一键发现、三维矩阵与全 GUI 掌控）
 - **Skills Hub 规范**：[docs/architecture/10-skills-hub.md](docs/architecture/10-skills-hub.md)（开放 `SKILL.md` 规范、纯 Rust 对接 `skills.sh` / GitHub / 本地目录一键发现、安全审计、L1/L2/L3 渐进加载与安全落盘）
 - **本地优先持久化与多层缓存规范**：[docs/architecture/11-persistence-and-caching.md](docs/architecture/11-persistence-and-caching.md)（`~/.zenpie/` 统一布局与单写者边界、UI/运行态/日志持久化、SWR 索引与归档缓存、插件中心零阻塞首帧与损坏分级自愈）
+- **中间件与观察者执行管线规范**：[docs/architecture/12-middleware-and-observer.md](docs/architecture/12-middleware-and-observer.md)（`zenpied` 多例 `middleware.*` 洋葱拦截链、流式 `BodyHandle` 零拷贝/改写、`fail_open`/`fail_closed` 隔离与异步只读 `observer.*` 扇出总线）
+- **跨设备配置与四维 Profile 同步规范**：[docs/architecture/13-cross-device-sync.md](docs/architecture/13-cross-device-sync.md)（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 同步、单写者规范快照、可选 `enc:sync:v1:` E2EE 凭据、跨 OS 路径解耦与三方哈希漂移冲突裁决）
 - **Core Wasm ABI 规范**：[docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md)（Core Wasm 线性内存 JSON 载荷、`BodyHandle` 零拷贝流式直通与 `wasmi` 宿主桥接协议）
 - **文档与决策索引**：[docs/INDEX.md](docs/INDEX.md)（全仓文档与 `docs/adr/` 索引）
 - **团队协作与提交流程**：[CONTRIBUTING.md](CONTRIBUTING.md)（0→1 探索期共识规则、PR/Commit 规范、AI 协作底线）
@@ -55,7 +57,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（4 条）
+### ADR 清单（6 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -63,5 +65,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - ADR-0003 Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/specs/core-wasm-abi.md` +4
 - ADR-0004 Gateway stays zero C while desktop C sources are audited per platform · `crates/**` +2
 - ADR-0005 Keep node admin keys in the OS keyring with a 0600 file fallback · `crates/desktop/src/federation.rs` +1
+- ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +4
+- ADR-0007 Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3
 
 <!-- docstrata:end -->

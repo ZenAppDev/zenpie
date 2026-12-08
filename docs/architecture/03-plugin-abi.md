@@ -1,6 +1,6 @@
 # zenpie 插件 ABI 契约与运行时加载器规范
 
-> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 状态：草案 v4（2026-12-08，Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的二进制契约、打包分发格式、能力隔离边界与加载器生命周期。
 
 ---
@@ -21,7 +21,7 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 | --- | --- | --- | --- | --- |
 | **`declarative`** | 静态模板 / Skills / 规则文件（无代码） | 宿主静态解析 | 天然跨平台，零代码执行风险 | 纯技能包、指令片段、预设供应商模板；即时热换与完全卸载 |
 | **`wasm`**（默认主力） | 单文件 `plugin.wasm`（Core Wasm `wasm32-unknown-unknown`） | **`wasmi`** 纯 Rust 解释器 + `wit/zenpie-plugin.wit` 接口真源（ADR-0002） | 一份产物通吃 macOS / Windows / Linux；100% 零 C 编译与无 JIT；线性内存上限 + Fuel 指令计费 + 零隐式 IO | 绝大多数社区与官方插件首选；支持零重启热重载与 100% 内存卸载 |
-| **`rust-dylib`** | 原生 `cdylib`（`.dylib` / `.dll` / `.so`） | `abi_stable` + `async_ffi` + `libloading` | 按 target triple 分发；加载期自动递归核验 Rust 布局；与宿主同进程共享地址空间 | 需原生系统调用或极限吞吐的高级插件；热重载走排空退役，远端无头模式默认关闭 |
+| **`rust-dylib`**（Post-1.0 可选扩展，见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)） | 原生 `cdylib`（`.dylib` / `.dll` / `.so`） | `abi_stable` + `async_ffi` + `libloading`（不在 `1.0` 基线内） | 按 target triple 分发；加载期自动递归核验 Rust 布局；与宿主同进程共享地址空间 | 仅在未来真实插件突破 `wasmi` 吞吐上限或需原生系统调用时以独立扩展包增量引入；远端无头模式默认关闭 |
 
 ---
 
@@ -279,9 +279,11 @@ world agent-plugin      { include local-base;   export agent; }
 
 ---
 
-## 4. Track B：纯 Rust 稳定 ABI 动态库契约（`rust-dylib`）
+## 4. Track B：纯 Rust 稳定 ABI 动态库契约（`rust-dylib`，Post-1.0 可选扩展）
 
-面向需要原生性能或深度平台调用的插件，zenpie 提供基于 **`abi_stable` + `async_ffi` + `libloading`** 的纯 Rust 稳定 ABI 动态库后端，与 Track A 保持 1:1 语义同构：
+> **范围说明（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）**：本节为 Track B 远期设计蓝图，**不纳入 `zenpie-abi 1.0` 契约冻结范围**。`1.0` 稳定基线仅覆盖 Track A（Core Wasm JSON ABI）与 `declarative`；`zenpie-abi 1.0` 保持 `#![forbid(unsafe_code)]` 且不强绑 `abi_stable` / `async-ffi`。`plugin.toml` 继续保留 `kind = "rust-dylib"` 与 Stage 2 无头拦截守门，未来触发重查条件时再以独立增量扩展 crate（如 `zenpie-abi-sabi`）落地，不破坏 `1.0` 兼容性。
+
+面向需要原生性能或深度平台调用的插件，zenpie 预留基于 **`abi_stable` + `async_ffi` + `libloading`** 的纯 Rust 稳定 ABI 动态库后端，与 Track A 保持 1:1 语义同构：
 
 1. **加载期自动递归布局校验**：所有跨边界类型派生 `#[derive(StableAbi)]`。加载瞬间 `abi_stable` 递归核对宿主与插件两侧每个结构体字段偏移、对齐、枚举判别式、虚表签名与泛型参数，发现任何不匹配立刻返回结构化错误，绝不产生未定义行为（UB）。
 2. **`RootModule` + `PrefixRef` 可演进入口**：动态库只导出一个 `ZenpieRootModule` 前缀结构；次版本新增函数指针追加在 `#[sabi(last_prefix_field)]` 之后，旧插件依然可被新宿主无损加载。
@@ -792,13 +794,20 @@ idle_reclaim_secs = 300
 
 ## 8. ABI 版本演进与一致性测试（`zenpie-plugin-test`）
 
-### 8.1 三维独立版本演进
+### 8.1 三维独立版本演进与 `1.0` 冻结清单
 
 | 版本维度 | 控制范围 | 兼容演进策略 |
 | --- | --- | --- |
 | **`schema_version`** | `plugin.toml` 与 `registry.json` 格式 | 整数递增；未知可选字段忽略并告警，不破坏旧清单 |
-| **`abi_version`** | `wit/zenpie-plugin.wit` 与 `zenpie-abi::sabi` | `0.x` 允许次版本调整；`1.0` 定版后采用 SemVer：次版本仅允许 WIT 新增可选接口/方法与 `abi_stable` `PrefixRef` 尾部追加字段，主版本变更方可删改已有签名 |
+| **`abi_version`** | `wit/zenpie-plugin.wit` 与 Core Wasm JSON ABI（[core-wasm-abi.md](../specs/core-wasm-abi.md)） | `0.x` 允许次版本调整；`1.0` 定版范围限定为 Track A Core Wasm + `declarative`（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），此后采用 SemVer：次版本仅允许 WIT 新增可选接口/方法与 record 尾部可选字段，主版本变更方可删改已有签名 |
 | **`decl_version`** | `zenpie-decl` 声明式 UI 节点与 `SyncPlan` JSON | 经 JSON 过边界，全部枚举带 `#[non_exhaustive]`，桌面端对未知节点自动降级为 `Node::Unknown`，新插件可安全跑在旧版桌面端上 |
+
+**`api` / `abi` / `decl` 定版 `1.0` 代码冻结清单（遵循 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）**：
+- `wit/zenpie-plugin.wit` 升级至 `package zenpie:plugin@1.0.0;`；
+- `zenpie-abi::core` 冻结 `ABI_VERSION = "1.0"`、`WIT_PACKAGE = "zenpie:plugin@1.0.0"`、`ABI_MODULE = "zenpie:abi@1.0"`，保持 `#![forbid(unsafe_code)]` 且不引入 `abi_stable` / `async-ffi`；
+- `zenpie-decl` 冻结 `DECL_VERSION = "1.0"`，全部枚举保留 `#[non_exhaustive]` + `Unknown` 降级路径；
+- `zenpie-api` 冻结 `1.0` 管理面数据契约与宽容反序列化约定；
+- `zenpie-abi`、`zenpie-decl`、`zenpie-plugin`、`zenpie-plugin-test`（及 `zenpie-api`）同步完成 `1.0.0` 契约发布校验（`cargo package` 全绿），不再被 Track B 阻塞。
 
 ### 8.2 插件一致性测试套件（`zenpie-plugin-test`）
 
@@ -807,7 +816,7 @@ idle_reclaim_secs = 300
 1. **清单与导出一致性校验**：验证 `plugin.toml` 的 `[[modules]]`、`slot`、`cardinality`、`[ui].nav_slot` 与插件实际注册模块完全一致。
 2. **越权能力拦截测试**：在 `FakeHost` 中关闭某项能力（如移除 `http_allow_hosts` 目标域名或 `use_slots` 槽位），断言插件正确处理 `CapabilityDenied` 而不 panic 或死循环。
 3. **独占槽位互斥测试**：校验双独占插件并存激活时精确返回 `exclusive_slot_conflict`，且原子切换不丢在途请求。
-4. **错误与 Panic 边界围栏测试**：向插件注入畸形 JSON / 上游超时 / 主动触发 panic，断言 Wasm Trap 与 `abi_stable` panic 均被安全捕获并转为 `PluginError`，绝不击穿宿主进程。
+4. **错误与 Panic 边界围栏测试**：向插件注入畸形 JSON / 上游超时 / 主动触发 panic，断言 Wasm Trap 与异常均被安全捕获并转为 `PluginError`，绝不击穿宿主进程。
 5. **流式 `BodyHandle` 泄漏与取消测试**：在流式中途取消或返回错误，断言所有申请的 `BodyHandle` / `BodyWriterHandle` 在调用结束后计数归零。
 6. **声明式 UI 与图标规范快照测试（`dump_decl`）**：调用 `describe` / `render_view` 生成 `insta` 快照，自动校检单页节点数 `<= 300`、树深度 `<= 6`、`icon.svg <= 32 KB` 且无脚本标签，可配合 `tools/zenpie-preview` 离线预览布局。
-7. **双后端同构回归测试**：同一套用例分别驱动 `plugin.wasm` 与原生 `rust-dylib` 产物运行，确保两种编译目标行为 100% 一致。
+7. **双宿主同构回归测试（`1.0` 基线）**：同一份 `plugin.wasm` / `declarative` 夹具在 `FakeHost` 与真实 `zenpie-host` Core Wasm 运行时上执行，确保权限拦截、错误码、槽位互斥与降级语义 100% 一致（`plugin.wasm` 与 `rust-dylib` 双产物回归仅适用于未来显式开启 Post-1.0 Track B 扩展的插件与宿主，见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）。
