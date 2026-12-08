@@ -1,6 +1,6 @@
 # zenpie 插件 ABI 契约与运行时加载器规范
 
-> 状态：草案 v4（2026-12-08，Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
+> 状态：草案 v5（2026-12-08，`api` / `abi` / `decl` 已定版 `1.0`，见 §8.1；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，CI/CD 与 OTA 规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的二进制契约、打包分发格式、能力隔离边界与加载器生命周期。
 
 ---
@@ -81,7 +81,7 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 ### 3.1 完整 WIT 契约（`wit/zenpie-plugin.wit`）
 
 ```wit
-package zenpie:plugin@0.1.0;
+package zenpie:plugin@1.0.0;
 
 interface types {
     type json-bytes = list<u8>;
@@ -630,7 +630,7 @@ ZenAppDev/zenpie-plugins/
       "name": "MCP Hub",
       "path": "core/mcp-hub",
       "version": "0.1.0",
-      "abi_version": "0.1",
+      "abi_version": "1.0",
       "kind": "wasm",
       "slots": [{ "slot": "mcp", "cardinality": "exclusive" }],
       "repository": "https://github.com/ZenAppDev/zenpie-plugins",
@@ -642,7 +642,7 @@ ZenAppDev/zenpie-plugins/
       "name": "Standard Providers",
       "path": "providers/std",
       "version": "0.1.0",
-      "abi_version": "0.1",
+      "abi_version": "1.0",
       "kind": "wasm",
       "slots": [{ "slot": "provider", "cardinality": "multi" }],
       "repository": "https://github.com/ZenAppDev/zenpie-plugins",
@@ -654,7 +654,7 @@ ZenAppDev/zenpie-plugins/
       "name": "Codex Agent",
       "path": "agents/codex",
       "version": "0.1.0",
-      "abi_version": "0.1",
+      "abi_version": "1.0",
       "kind": "wasm",
       "slots": [{ "slot": "agent", "cardinality": "multi" }],
       "repository": "https://github.com/ZenAppDev/zenpie-plugins",
@@ -673,8 +673,8 @@ ZenAppDev/zenpie-plugins/
 | `id` | `string` | 是 | 全局唯一插件标识，正则 `^[a-z0-9][a-z0-9-]{1,62}$` |
 | `name` | `string` | 是 | 展示名称（1–64 字符） |
 | `version` | `string` | 是 | 语义化版本号（SemVer，如 `"0.1.0"`） |
-| `abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（如 `"0.1"`） |
-| `decl_version` | `string` | 否 | 声明式 UI 协议版本（无 UI 插件可省略） |
+| `abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（当前 `"1.0"`；`"0.1"` 为 1.0 前的预发布代，宿主继续兼容，见 [core-wasm-abi.md §11](../specs/core-wasm-abi.md)） |
+| `decl_version` | `string` | 否 | 声明式 UI 协议版本（当前 `"1.0"`，宿主同时接受 `"0.1"`；无 UI 插件可省略） |
 | `kind` | `string` | 是 | `"declarative"` \| `"wasm"` \| `"rust-dylib"` |
 | `activation` | `string` | 是 | `"eager"`（随宿主即刻实例化）\| `"lazy"`（首次命中才实例化；可被用户在界面按静/动态策略覆盖） |
 | `repository` | `string` | 是 | 来源 GitHub 仓库 HTTPS URL |
@@ -693,8 +693,8 @@ schema_version = 1
 id = "mcp-hub"
 name = "MCP Hub"
 version = "0.1.0"
-abi_version = "0.1"
-decl_version = "0.1"
+abi_version = "1.0"
+decl_version = "1.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -802,12 +802,19 @@ idle_reclaim_secs = 300
 | **`abi_version`** | `wit/zenpie-plugin.wit` 与 Core Wasm JSON ABI（[core-wasm-abi.md](../specs/core-wasm-abi.md)） | `0.x` 允许次版本调整；`1.0` 定版范围限定为 Track A Core Wasm + `declarative`（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），此后采用 SemVer：次版本仅允许 WIT 新增可选接口/方法与 record 尾部可选字段，主版本变更方可删改已有签名 |
 | **`decl_version`** | `zenpie-decl` 声明式 UI 节点与 `SyncPlan` JSON | 经 JSON 过边界，全部枚举带 `#[non_exhaustive]`，桌面端对未知节点自动降级为 `Node::Unknown`，新插件可安全跑在旧版桌面端上 |
 
-**`api` / `abi` / `decl` 定版 `1.0` 代码冻结清单（遵循 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)）**：
+**`api` / `abi` / `decl` 定版 `1.0` 代码冻结清单（遵循 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)，已于宿主 v0.3.0 落地）**：
 - `wit/zenpie-plugin.wit` 升级至 `package zenpie:plugin@1.0.0;`；
 - `zenpie-abi::core` 冻结 `ABI_VERSION = "1.0"`、`WIT_PACKAGE = "zenpie:plugin@1.0.0"`、`ABI_MODULE = "zenpie:abi@1.0"`，保持 `#![forbid(unsafe_code)]` 且不引入 `abi_stable` / `async-ffi`；
 - `zenpie-decl` 冻结 `DECL_VERSION = "1.0"`，全部枚举保留 `#[non_exhaustive]` + `Unknown` 降级路径；
 - `zenpie-api` 冻结 `1.0` 管理面数据契约与宽容反序列化约定；
-- `zenpie-abi`、`zenpie-decl`、`zenpie-plugin`、`zenpie-plugin-test`（及 `zenpie-api`）同步完成 `1.0.0` 契约发布校验（`cargo package` 全绿），不再被 Track B 阻塞。
+- `zenpie-abi`、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` 的 crate 版本独立为 `1.0.0`，不再跟随宿主工作区版本（发版脚本只改写与工作区同版本的内部 crate）；CI `publishable` 对五者执行 `cargo package`，不再被 Track B 阻塞。
+
+**旧插件兼容**（[ADR-0009](../adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md)）：宿主同时登记 `1.0` 与 `0.1` 两代 ABI（[core-wasm-abi.md §11](../specs/core-wasm-abi.md)），`abi_version = "0.1"` 的已发布插件无需重编即可在 `1.0` 宿主上加载；`0.1` 兼容代保留到 `2.0`。
+
+**Rust 侧结构体演进约定（`1.x` 内不破坏下游编译）**：
+- 契约 crate 的公开结构体全部实现 `Default`；`1.x` 只追加带 `#[serde(default)]` 的字段，不删除、不改名、不改类型；
+- 下游（插件、桌面端、社区工具）构造这些结构体时写 `..Default::default()`，追加字段不会导致编译失败；
+- 公开枚举全部 `#[non_exhaustive]`，`1.x` 只追加变体；下游 `match` 必须保留通配分支。
 
 ### 8.2 插件一致性测试套件（`zenpie-plugin-test`）
 

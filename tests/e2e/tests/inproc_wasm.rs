@@ -58,7 +58,12 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     // Given：清单声明 observer，模块实现了 observer-plugin world
     let spec = observer("fixture-observer");
     let module = rt.compile(wasm, &spec.to_manifest()).expect("compile");
-    assert_eq!(module.abi().abi, "0.1");
+    assert_eq!(
+        module.abi().abi,
+        zenpie_host::ABI_VERSION,
+        "新 SDK 产出当前代插件"
+    );
+    assert_eq!(module.abi().abi, "1.0");
     assert!(module.abi().worlds.iter().any(|w| w == "observer-plugin"));
     let plugin = rt.plugin(module, &spec.to_manifest(), HostServices::default());
 

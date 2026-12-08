@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gpui-kit",
  "keyring",
@@ -9561,14 +9561,14 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zenpie-abi"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "wit-parser",
 ]
 
 [[package]]
 name = "zenpie-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9584,7 +9584,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-api"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9593,7 +9593,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "reqwest",
  "rustls",
@@ -9607,7 +9607,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -9629,7 +9629,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9638,7 +9638,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-deps-guard"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cargo_metadata",
  "serde_json",
@@ -9646,7 +9646,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-e2e"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "bytes",
@@ -9678,7 +9678,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-edit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jsonc-parser",
  "serde_json",
@@ -9689,7 +9689,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -9716,7 +9716,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -9724,7 +9724,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin-test"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9736,7 +9736,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-preview"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -9748,7 +9748,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "dunce",
@@ -9770,7 +9770,7 @@ dependencies = [
 
 [[package]]
 name = "zenpied"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.23.1",

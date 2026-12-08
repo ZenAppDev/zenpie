@@ -1,4 +1,4 @@
-package zenpie:plugin@0.1.0;
+package zenpie:plugin@1.0.0;
 
 interface types {
     type json-bytes = list<u8>;

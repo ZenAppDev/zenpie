@@ -486,7 +486,11 @@ impl WasmPlugin {
         inputs: Vec<Body>,
         build_args: impl FnOnce(&[u32]) -> Vec<u8>,
     ) -> Result<CallOutput, CallError> {
-        let export = core::export_name(interface, function);
+        // 0.1 插件的导出名带 @0.1.0：按模块自己的代拼名字（Stage 4 已保证代一定存在）
+        let export = self.module.abi().generation().map_or_else(
+            || core::export_name(interface, function),
+            |g| g.export_name(interface, function),
+        );
         let timeout_deadline = Instant::now() + self.call_timeout;
         let deadline = ctx
             .deadline()

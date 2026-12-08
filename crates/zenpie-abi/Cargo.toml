@@ -1,7 +1,8 @@
 [package]
 name = "zenpie-abi"
-description = "WIT 绑定与 abi_stable 纯 Rust 稳定 ABI 契约"
-version.workspace = true
+description = "ZenPie 插件 Core Wasm JSON ABI 契约（WIT 常量表）"
+# 契约 crate 按自己的 SemVer 独立发版（03-plugin-abi.md §8.1），不跟随宿主版本
+version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

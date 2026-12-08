@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+- 插件接口定版 1.0：插件 ABI、声明式界面协议和管理 API 从这一版起按语义化版本演进，1.x 内只新增、不删改，插件作者不必再为宿主小版本升级重新编译。新的插件 SDK 产出的插件声明 `abi_version = "1.0"`，需要本版或更新的宿主。
+- 已发布的插件继续可用：`abi_version = "0.1"` 的插件不需要重新编译，本版宿主照常加载，这种兼容会保留到 2.0。插件仓的官方插件会随后以 1.0 重新发版，旧宿主上它们会显示为「需要升级宿主」，不会被推送更新。
+- 面向插件和工具作者：`zenpie-abi`、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` 的版本号独立为 1.0.0，不再跟随宿主版本变化。这些 crate 里的结构体都可以用 `..Default::default()` 构造，以后新增字段不会让你的代码编译失败。
+
 ## [0.2.0] - 2026-12-08
 
 - 新增多实例对等联邦：在「节点与联邦」里关联其他机器上的 `zenpied`，本机即可调用对端的模型和 MCP 工具。只汇聚一跳，不会经过对端再转给第三个节点；节点之间按本机、内网、远端划分安全域，默认不允许请求回退到更外层的节点。桌面端顶栏可以切换到任意受管节点，直接查看和编辑它的 Provider、KeyPool 与插件。命令行对应 `zenpied peers list|add|remove|probe`。
@@ -29,7 +35,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0

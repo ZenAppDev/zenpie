@@ -1,7 +1,8 @@
 [package]
 name = "zenpie-plugin"
-description = "插件作者统一 SDK（一套源码双端编译）"
-version.workspace = true
+description = "插件作者 SDK：用纯 Rust 编写 ZenPie Core Wasm 插件"
+# 契约 crate 按自己的 SemVer 独立发版（03-plugin-abi.md §8.1），不跟随宿主版本
+version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

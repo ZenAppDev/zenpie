@@ -58,7 +58,7 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（7 条）
+### ADR 清单（8 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -69,5 +69,6 @@ ZenPie 是 100% 纯 Rust 实现的**微内核插件加载器与通用 Agent 接�
 - ADR-0006 Defer Track B rust-dylib out of 1.0 ABI scope · `crates/zenpie-abi/**` +4
 - ADR-0007 Use a private Git repo via system git CLI for device sync · `docs/architecture/13-cross-device-sync.md` +3
 - ADR-0008 Generate brand assets from code with graphite-light default · `assets/brand/**` +2
+- ADR-0009 Version contract crates at 1.0 and keep ABI 0.1 side by side · `crates/zenpie-abi/**` +5
 
 <!-- docstrata:end -->

@@ -4,6 +4,10 @@ use zenpie_host::Manifest;
 use zenpie_host::wasm::{LoadError, WasmRuntime};
 
 fn manifest(slot: &str) -> Manifest {
+    manifest_with_abi(slot, "1.0")
+}
+
+fn manifest_with_abi(slot: &str, abi: &str) -> Manifest {
     let cardinality = match slot {
         "router" | "mcp" | "skills" => "exclusive",
         _ => "multi",
@@ -14,7 +18,7 @@ schema_version = 1
 id = "wat-fixture"
 name = "wat"
 version = "0.1.0"
-abi_version = "0.1"
+abi_version = "{abi}"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/example/wat"
@@ -30,7 +34,7 @@ cardinality = "{cardinality}"
 }
 
 const ABI_OBSERVER: &str =
-    r#"{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":["observer-plugin"],"sdk":"wat"}"#;
+    r#"{"abi":"1.0","wit":"zenpie:plugin@1.0.0","worlds":["observer-plugin"],"sdk":"wat"}"#;
 
 /// 一个合法的 observer 插件骨架；`extra` 插进模块体，`section` 覆盖自定义段。
 fn module(extra: &str, section: Option<&str>) -> Vec<u8> {
@@ -50,8 +54,8 @@ fn module(extra: &str, section: Option<&str>) -> Vec<u8> {
   (memory (export "memory") 1)
   (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
   (func (export "zenpie_free") (param i32 i32 i32))
-  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
-  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@1.0.0#on-event") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@1.0.0#flush") (param i32 i32) (result i64) i64.const 0)
 )"#
     );
     wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT 不合法：{e}\n{wat}"))
@@ -103,7 +107,7 @@ fn rejects_wasi_and_wasm_bindgen_imports() {
         r#"(import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32)))"#,
         r#"(import "env" "abort" (func))"#,
         r#"(import "__wbindgen_placeholder__" "__wbindgen_describe" (func (param i32)))"#,
-        r#"(import "zenpie:plugin/host@0.1.0" "no-such-function" (func (param i32 i32) (result i64)))"#,
+        r#"(import "zenpie:plugin/host@1.0.0" "no-such-function" (func (param i32 i32) (result i64)))"#,
     ] {
         let err = check(&module(import, None), "observer").expect_err(import);
         assert_eq!(err.code(), "abi_import_unknown", "{import}");
@@ -117,21 +121,21 @@ fn rejects_wasi_and_wasm_bindgen_imports() {
 #[test]
 fn rejects_import_signature_mismatch_and_non_function_imports() {
     let bad_sig =
-        r#"(import "zenpie:plugin/host@0.1.0" "http-send" (func (param i32) (result i64)))"#;
+        r#"(import "zenpie:plugin/host@1.0.0" "http-send" (func (param i32) (result i64)))"#;
     assert_eq!(
         check(&module(bad_sig, None), "observer")
             .expect_err("必须被拒")
             .code(),
         "abi_import_signature"
     );
-    let raw_wrong = r#"(import "zenpie:plugin/host@0.1.0" "body-read-chunk" (func (param i32 i32) (result i64)))"#;
+    let raw_wrong = r#"(import "zenpie:plugin/host@1.0.0" "body-read-chunk" (func (param i32 i32) (result i64)))"#;
     assert_eq!(
         check(&module(raw_wrong, None), "observer")
             .expect_err("必须被拒")
             .code(),
         "abi_import_signature"
     );
-    let global = r#"(import "zenpie:plugin/host@0.1.0" "log" (global i32))"#;
+    let global = r#"(import "zenpie:plugin/host@1.0.0" "log" (global i32))"#;
     assert_eq!(
         check(&module(global, None), "observer")
             .expect_err("必须被拒")
@@ -142,7 +146,7 @@ fn rejects_import_signature_mismatch_and_non_function_imports() {
 
 #[test]
 fn gateway_plugin_cannot_import_local_probe() {
-    let probe = r#"(import "zenpie:plugin/host-local-probe@0.1.0" "read-text-file" (func (param i32 i32) (result i64)))"#;
+    let probe = r#"(import "zenpie:plugin/host-local-probe@1.0.0" "read-text-file" (func (param i32 i32) (result i64)))"#;
     assert_eq!(
         check(&module(probe, None), "observer")
             .expect_err("必须被拒")
@@ -165,11 +169,11 @@ fn rejects_start_section() {
 #[test]
 fn rejects_missing_or_mistyped_exports() {
     let no_flush = r#"(module
-  (@custom "zenpie:abi" "{\"abi\":\"0.1\",\"wit\":\"zenpie:plugin@0.1.0\",\"worlds\":[\"observer-plugin\"]}")
+  (@custom "zenpie:abi" "{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@1.0.0\",\"worlds\":[\"observer-plugin\"]}")
   (memory (export "memory") 1)
   (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 0)
   (func (export "zenpie_free") (param i32 i32 i32))
-  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@1.0.0#on-event") (param i32 i32) (result i64) i64.const 0)
 )"#;
     let err = check(&wat::parse_str(no_flush).expect("wat"), "observer").expect_err("必须被拒");
     assert_eq!(err.code(), "abi_export_missing");
@@ -202,8 +206,8 @@ fn rejects_world_not_covering_manifest_slots_and_oversized_memory() {
   (memory (export "memory") 2000)
   (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 0)
   (func (export "zenpie_free") (param i32 i32 i32))
-  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
-  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@1.0.0#on-event") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@1.0.0#flush") (param i32 i32) (result i64) i64.const 0)
 )"#,
         ABI_OBSERVER.replace('"', "\\\"")
     );
@@ -236,7 +240,7 @@ async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
   (func $big
     {nops}
   )
-  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64)
+  (func (export "zenpie:plugin/observer@1.0.0#on-event") (param i32 i32) (result i64)
     (local $i i32)
     (loop $l
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
@@ -245,7 +249,7 @@ async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
     (call $big)
     (i64.const 0)
   )
-  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@1.0.0#flush") (param i32 i32) (result i64) i64.const 0)
 )"#,
         abi = ABI_OBSERVER.replace('"', "\\\"")
     );
@@ -266,5 +270,92 @@ async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
         )
         .await
         .expect("lazy translation must not trap");
+    assert!(out.value.is_none());
+}
+
+// ---------- 0.1 兼容代（core-wasm-abi.md §8 第 4 条） ----------
+
+/// 0.1 SDK 产出的 observer：段、导入模块与导出名全部带 0.1 版本号。
+fn legacy_module(extra: &str) -> Vec<u8> {
+    let wat = format!(
+        r#"(module
+  (@custom "zenpie:abi" "{{\"abi\":\"0.1\",\"wit\":\"zenpie:plugin@0.1.0\",\"worlds\":[\"observer-plugin\"]}}")
+  {extra}
+  (memory (export "memory") 1)
+  (func (export "zenpie_alloc") (param i32 i32) (result i32) i32.const 1024)
+  (func (export "zenpie_free") (param i32 i32 i32))
+  (func (export "zenpie:plugin/observer@0.1.0#on-event") (param i32 i32) (result i64) i64.const 0)
+  (func (export "zenpie:plugin/observer@0.1.0#flush") (param i32 i32) (result i64) i64.const 0)
+)"#
+    );
+    wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT 不合法：{e}\n{wat}"))
+}
+
+fn check_legacy(bytes: &[u8]) -> Result<(), LoadError> {
+    WasmRuntime::default()
+        .compile(bytes, &manifest_with_abi("observer", "0.1"))
+        .map(|_| ())
+}
+
+#[test]
+fn legacy_0_1_plugins_still_load() {
+    let imports = r#"(import "zenpie:plugin/host@0.1.0" "log" (func (param i32 i32) (result i64)))
+  (import "zenpie:abi@0.1" "take" (func (param i32 i32)))"#;
+    check_legacy(&legacy_module(imports)).expect("0.1 插件必须继续可加载");
+}
+
+#[test]
+fn generations_cannot_be_mixed() {
+    // 0.1 段 + 1.0 导入：按 0.1 代核对，1.0 模块名不在白名单内
+    let new_import =
+        r#"(import "zenpie:plugin/host@1.0.0" "log" (func (param i32 i32) (result i64)))"#;
+    assert_eq!(
+        check_legacy(&legacy_module(new_import))
+            .expect_err("必须被拒")
+            .code(),
+        "abi_import_unknown"
+    );
+    // 1.0 段 + 0.1 导入
+    let old_import =
+        r#"(import "zenpie:plugin/host@0.1.0" "log" (func (param i32 i32) (result i64)))"#;
+    assert_eq!(
+        check(&module(old_import, None), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_import_unknown"
+    );
+    // 段说 0.1、清单说 1.0
+    assert_eq!(
+        WasmRuntime::default()
+            .compile(&legacy_module(""), &manifest("observer"))
+            .expect_err("必须被拒")
+            .code(),
+        "abi_incompatible"
+    );
+    // 段的 abi 与 wit 不是同一代
+    let skewed = r#"(@custom "zenpie:abi" "{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@0.1.0\",\"worlds\":[\"observer-plugin\"]}")"#;
+    assert_eq!(
+        check(&module("", Some(skewed)), "observer")
+            .expect_err("必须被拒")
+            .code(),
+        "abi_incompatible"
+    );
+}
+
+#[tokio::test]
+async fn legacy_0_1_exports_are_called_by_their_own_name() {
+    let m = manifest_with_abi("observer", "0.1");
+    let rt = WasmRuntime::default();
+    let compiled = rt.compile(&legacy_module(""), &m).expect("compile");
+    let plugin = rt.plugin(compiled, &m, zenpie_host::wasm::HostServices::default());
+    let out = plugin
+        .call(
+            &zenpie_host::bus::CallContext::host(),
+            "observer",
+            "on-event",
+            b"{}".to_vec(),
+        )
+        .await
+        .expect("宿主必须按 @0.1.0 导出名调用旧插件");
     assert!(out.value.is_none());
 }
