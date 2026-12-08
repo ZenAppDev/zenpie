@@ -12,9 +12,9 @@
 
 ## 总体架构
 
-![ZenPie 微内核双宿主架构总览](docs/architecture/assets/zenpie-architecture.png)
+[![ZenPie 微内核双宿主架构总览](docs/architecture/assets/zenpie-architecture.png)](https://zenappdev.github.io/zenpie/zenpie-architecture.html)
 
-> 可交互原稿见 [docs/architecture/assets/zenpie-architecture.html](docs/architecture/assets/zenpie-architecture.html)；详细分层与边界见 [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)。
+> 在线交互版（GitHub Pages）：[打开完整架构图网页](https://zenappdev.github.io/zenpie/zenpie-architecture.html) · HTML 源码见 [zenpie-architecture.html](docs/architecture/assets/zenpie-architecture.html) · 详细分层与边界见 [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md)。
 
 ## 核心特点
 
