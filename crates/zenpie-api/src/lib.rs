@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod mcp_registry;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +68,12 @@ pub mod paths {
     pub const PLUGIN_UPDATES: &str = "/api/v1/plugins/updates";
     /// 显式异步索引同步（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
     pub const PLUGIN_SYNC: &str = "/api/v1/plugins/sync";
+    /// Official MCP Registry 搜索（含纯本地模式）。
+    pub const MCP_REGISTRY_SEARCH: &str = "/api/v1/mcp/registries/search";
+    /// 固定版本的原生审阅数据。
+    pub const MCP_REGISTRY_PREVIEW: &str = "/api/v1/mcp/registries/preview";
+    /// 确认后原子添加服务与授权。
+    pub const MCP_REGISTRY_CONFIRM: &str = "/api/v1/mcp/registries/confirm";
     /// 自发现。
     pub const DISCOVER: &str = "/api/v1/plugins/discover";
     /// 更新检查。

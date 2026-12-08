@@ -101,6 +101,7 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     tokens.accent_foreground = c(p.accent).into();
 }
 
+mod hub_drawer;
 mod live;
 use live::LiveMatrix;
 

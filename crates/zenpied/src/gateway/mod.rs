@@ -15,6 +15,7 @@ pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
 pub(crate) mod logs;
+mod mcp_registry;
 pub(crate) mod pipeline;
 mod state;
 pub(crate) mod sync;

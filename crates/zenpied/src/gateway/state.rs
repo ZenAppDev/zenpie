@@ -13,6 +13,7 @@ use zenpie_core::config::GatewayConfig;
 use zenpie_core::crypto::MasterKey;
 use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
 use zenpie_host::bus::{PluginError, SlotBus};
+use zenpie_host::catalog_cache::CatalogCache;
 use zenpie_host::discovery::IndexSyncCoordinator;
 use zenpie_host::loader::Loader;
 use zenpie_host::probe::CrashGuard;
@@ -112,6 +113,7 @@ pub struct Shared {
     pub(crate) http: reqwest::Client,
     /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
+    pub(crate) mcp_catalog: CatalogCache,
     /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
     pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
     /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
@@ -186,8 +188,9 @@ impl Shared {
         };
         let discovery_http = zenpie_core::net::http_client(&discovery_net)
             .map_err(|e| GatewayError::Config(e.to_string()))?;
-        let transport =
-            ReqwestTransport::from_config(&net).map_err(|e| GatewayError::Config(e.to_string()))?;
+        let transport = zenpie_core::net::plugin_http_client(&net, !http_policy.allow_private_ip)
+            .map(ReqwestTransport::new)
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
         let services = HostServices {
             http: Some(Arc::new(transport)),
             http_policy,
@@ -210,6 +213,7 @@ impl Shared {
         let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
         let (events, _) = broadcast::channel(256);
         let shared = Arc::new(Self {
+            mcp_catalog: CatalogCache::new(dirs.cache.join("mcp-registries")),
             dirs,
             instance_id,
             key,
@@ -328,34 +332,49 @@ impl Shared {
     pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
         let cfg = self.config();
         for (plugin, pools) in &cfg.keypools {
-            for (pool, spec) in pools {
-                let keys = cfg
-                    .pool_keys(&self.key, plugin, pool)
-                    .map_err(|e| GatewayError::Config(e.to_string()))?;
-                let slots = keys
-                    .into_iter()
-                    .map(|k| {
-                        (
-                            KeySlot::new(KeyId(k.id))
-                                .with_weight(k.weight)
-                                .with_priority(k.priority),
-                            k.secret,
-                        )
-                    })
-                    .collect();
-                self.keypools.insert(
-                    plugin,
-                    pool,
-                    PoolConfig {
-                        strategy: spec.strategy,
-                        ..PoolConfig::default()
-                    },
-                    slots,
-                    Arc::new(SystemClock),
-                );
+            for pool in pools.keys() {
+                self.replace_keypool(&cfg, plugin, pool)?;
             }
         }
         self.restore_keypool_health();
+        Ok(())
+    }
+
+    pub(crate) fn replace_keypool(
+        &self,
+        cfg: &GatewayConfig,
+        plugin: &str,
+        pool: &str,
+    ) -> Result<(), GatewayError> {
+        let spec = cfg
+            .keypools
+            .get(plugin)
+            .and_then(|pools| pools.get(pool))
+            .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?;
+        let keys = cfg
+            .pool_keys(&self.key, plugin, pool)
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
+        let slots = keys
+            .into_iter()
+            .map(|k| {
+                (
+                    KeySlot::new(KeyId(k.id))
+                        .with_weight(k.weight)
+                        .with_priority(k.priority),
+                    k.secret,
+                )
+            })
+            .collect();
+        self.keypools.insert(
+            plugin,
+            pool,
+            PoolConfig {
+                strategy: spec.strategy,
+                ..PoolConfig::default()
+            },
+            slots,
+            Arc::new(SystemClock),
+        );
         Ok(())
     }
 

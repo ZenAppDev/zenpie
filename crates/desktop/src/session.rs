@@ -53,6 +53,10 @@ pub(crate) struct OtaSnapshot {
 
 #[derive(Debug)]
 pub(crate) enum Command {
+    Hub {
+        request: Box<crate::hub::Request>,
+        reply: crate::hub::Reply,
+    },
     SaveMatrix(MatrixRow),
     RefreshAll,
     /// 后台异步同步远端索引（`force = false` 走 30 分钟 Fresh TTL SWR；`force = true` 为用户手动刷新）。
@@ -520,6 +524,23 @@ async fn run(
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
                 match cmd {
+                    Command::Hub { request, reply } => {
+                        if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
+                            if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
+                                if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                                    let _ = tx.send(update);
+                                }
+                                let _ = tx.send(Update::Notice(message));
+                            }
+                        } else {
+                            let (admin, host, tx) = (admin.clone(), host.clone(), tx.clone());
+                            tokio::spawn(async move {
+                                if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
+                                    let _ = tx.send(Update::Notice(message));
+                                }
+                            });
+                        }
+                    }
                     Command::SaveMatrix(row) => match matrix.set(row.capability, row.assignment.clone()).await {
                         Ok(_) => { let _ = tx.send(Update::Saved(row)); }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -697,10 +718,23 @@ async fn run(
                             .strip_prefix("agent-")
                             .unwrap_or(&plugin_id)
                             .to_string();
-                        let input = serde_json::json!({
+                        let mut input = serde_json::json!({
                             "gateway_url": inference_url,
                             "mcp_url": format!("{inference_url}/mcp"),
                         });
+                        if host.skills_hub().is_some() {
+                            match host.call_skills("list-index", serde_json::json!({"scope": {"agent": agent_id}})).await {
+                                Ok(index) => {
+                                    input["skills"] = serde_json::Value::Array(index["skills"].as_array().into_iter().flatten()
+                                        .filter(|skill| skill["load_mode"] == "static" && skill["files"].as_object().is_some_and(|files| !files.is_empty()))
+                                        .cloned().collect());
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(Update::Error(error.to_string()));
+                                    continue;
+                                }
+                            }
+                        }
                         match host.plan_sync(&plugin_id, &agent_id, input).await {
                             Ok(preview) => {
                                 let _ = tx.send(Update::AgentPreview { plugin_id, preview });

@@ -13,6 +13,7 @@
 
 pub mod daemonctl;
 pub mod federation;
+mod hub;
 pub mod matrix;
 pub mod pages;
 pub mod plugins;

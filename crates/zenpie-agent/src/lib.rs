@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod host;
+pub mod skills_discovery;
+mod skills_library;
 mod sync;
 
 pub use host::{AgentSyncRecord, HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};
