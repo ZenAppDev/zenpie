@@ -24,6 +24,7 @@
 | [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md) | 架构 | M4 中间件与观察者执行管线规范（多例 `middleware.*` 洋葱拦截链、`BodyHandle` 零拷贝/流式改写、`fail_open`/`fail_closed` 与异步只读 `observer.*` 扇出总线） |
 | [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md) | 架构 | M4 跨设备配置安全同步规范（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 传输、单写者快照、可选 `enc:sync:v1:` E2EE、跨 OS 路径解耦与三方冲突裁决） |
 | [specs/core-wasm-abi.md](specs/core-wasm-abi.md) | 规范 | Core Wasm ABI 字段命名 JSON 协议与 `wasmi` 宿主桥接细节 |
+| [specs/decision-routing-scope.md](specs/decision-routing-scope.md) | 规范 | 路由组按需接入单决策后端动态选模、会话亲和保缓存与 `p50/p90` 动态超时熔断的首期范围及 E2E 验收规范 |
 | [guides/dev-environment.md](guides/dev-environment.md) | 指南 | 三平台本地开发环境搭建与常用校验命令 |
 | [assets/brand/README.md](../assets/brand/README.md) | 品牌 | 折纸 Z 符号、5 套标准色阶、2D/2.5D/≤32px 图标规范、命名规则 `ZenPie` 与 `build.py` 生成脚本 |
 | [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md) | 知识 | M0 桌面端原型实跑记录与界面截图 |
@@ -77,6 +78,7 @@
 ## 其他文档
 
 - [specs/core-wasm-abi.md](specs/core-wasm-abi.md)
+- [specs/decision-routing-scope.md](specs/decision-routing-scope.md)
 - [guides/dev-environment.md](guides/dev-environment.md)
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
