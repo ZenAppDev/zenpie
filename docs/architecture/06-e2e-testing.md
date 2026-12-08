@@ -1,6 +1,6 @@
 # zenpie 端到端测试框架与可扩展验收规范
 
-> 状态：草案 v1（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)。
+> 状态：草案 v2（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的端到端（E2E）测试五层模型、M0–M4 里程碑验收场景目录（Scenario Catalog）、无外网确定性（Hermetic）工程约定、BDD 选型立场与零 C 依赖实测结论、新场景/夹具/Fake/新层扩展步骤清单、CI 集成排期及 PR 真实验证证据规范。
 
 ---
@@ -95,7 +95,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-GATEWAY-001` | `zenpied` 双平面端口隔离鉴权与 `enc:v1:` 加密存储 | Layer B (`daemon`) | 随机双端口启动 `zenpied`：推理面 API Key 与管理面 `X-Zenpie-Admin-Key` 常量时间鉴权隔离；凭据以 `enc:v1:` 落盘，主密钥缺失或密文损坏时 fail-closed 拒绝启动 | `zenpied serve` 双平面 HTTP/IPC 与纯 Rust `aes-gcm` 存储 | `runnable`（`daemon_gateway.rs`） |
 | `E2E-GATEWAY-002` | 装入插件后模型流式推理全通 | Layer B (`daemon`) | 装入 `router-core` + `provider-std`（及订阅插件），对接本地 Fake LLM SSE 服务完成 `/v1/*` 流式推理与中途断连取消清理 | `zenpied` 数据面、`BodyHandle` 直通与 `zenpie-plugins` 首批模型插件 | `runnable`（`daemon_plugins.rs`） |
 | `E2E-GATEWAY-003` | 多 Key 冷却回退与跨源容灾全通 | Layer B (`daemon`) | 本地 Fake 上游注入 `429 Retry-After`、`5xx` 与 `401`，验证网关按 `KeyPool` 自动冷却切 Key、跨源回退、半开探活恢复与失效 Key 立即摘除 | `zenpied` 将 `zenpie-core::KeyPool` 接入请求调度链 | `runnable`（`daemon_plugins.rs`） |
-| `E2E-GATEWAY-004` | 独占 `websearch-hub` 联网搜索与按 Agent 可见性过滤 | Layer B (`daemon`) | 装入 `websearch-hub` 对接本地 Fake Search API 完成多源搜索与 Key 池轮换；未勾选开放搜索的 Agent API Key 完全不可见搜索工具 | `zenpied` Agent 作用域过滤与 `websearch-hub` 插件 | `runnable`（`daemon_plugins.rs`） |
+| `E2E-GATEWAY-004` | `mcp-hub` 联网搜索工具（`web_search` / `fetch`）与按 Agent 可见性过滤（细化锚点见 [07-websearch.md §8](07-websearch.md)） | Layer B (`daemon`) | 经 `mcp-hub` 对接本地 Fake Search API 完成多源搜索与 Key 池轮换；未勾选开放搜索工具的 Agent API Key 完全不可见且不可调用 | `zenpied` Agent 作用域过滤与 `mcp-hub` 搜索工具 | `runnable`（`daemon_plugins.rs`） |
 | `E2E-GATEWAY-005` | 独占 `mcp-hub` 静态与动态渐进 MCP 全通 | Layer B (`daemon`) | `static` 模式直出完整工具 Schema；`dynamic` 模式仅暴露检索入口，检索命中后展开目标工具 Schema、懒启动本地 Fake stdio/HTTP MCP 服务并在闲置后回收 | `zenpied /mcp` 桥接与 `mcp-hub` 插件 | `runnable`（`daemon_plugins.rs`） |
 | `E2E-DISCOVERY-001` | `registry.json` 索引自发现、权限 Diff 更新与原子回滚 | Layer B (`daemon`) | 对接本地 Fake Registry Server：验证 `ETag` `304` 缓存、`NewInRegistry` 新插件差集发现（零自动安装）、跨源防劫持、Stage 0 `UpdateDiff` 权限扩张拦截、保留 `data/` 热更新及失败回退 `.rollback/` | `zenpie-host::discovery` / `updater` 与 `zenpied plugins` CLI/API | `runnable`（`daemon_discovery.rs`） |
 | `E2E-OTA-001` | `[release]` 发版流水线自测与三平台归档打包冒烟 | Layer E (`ota-release`) | `release-plan` / `advance-main` 在临时裸 Git 仓通过快进、三文件重放与空 `CHANGELOG` 拦截回归；打包脚本产出合规三平台归档、macOS ad-hoc `.dmg` 与 `.sha256` sidecar | `scripts/` 发版仲裁、主干推进与三平台打包脚本 | `runnable`（`tests/e2e/release_pipeline.py`） |
@@ -104,7 +104,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 
 | 场景 ID | 对应 M2 验收项 | 所属层 | 场景验收断言摘要 | 依赖的未落地能力 | 当前状态 |
 | --- | --- | --- | --- | --- | --- |
-| `E2E-DESKTOP-002` | 三维分配矩阵界面勾选与双宿主即时同步 | Layer C (`desktop`) | 在桌面端勾选 MCP / Skills / WebSearch 条目、目标 Agent 绑定与 `static`/`dynamic` 模式，`daemonctl` 托管的本机 `zenpied` 与内嵌 `zenpie-agent` 同步反映最新可见集 | `desktop` 能力中心交互、`daemonctl` 与管理 API SSE | `runnable`（`tests/e2e/tests/desktop_matrix.rs`） |
+| `E2E-DESKTOP-002` | 三维分配矩阵界面勾选与双宿主即时同步（含 MCP 内 WebSearch 工具，见 [07-websearch.md §8](07-websearch.md)） | Layer C (`desktop`) | 在桌面端勾选 MCP（含 WebSearch 工具）与 Skills 条目、目标 Agent 绑定与 `static`/`dynamic` 模式，`daemonctl` 托管的本机 `zenpied` 与内嵌 `zenpie-agent` 同步反映最新可见集 | `desktop` 能力中心交互、`daemonctl` 与管理 API SSE | `runnable`（`tests/e2e/tests/desktop_matrix.rs`） |
 | `E2E-AGENT-001` | 首批 6 家 Agent `Plan-Only` Diff 预览落盘与一键回滚 | Layer C (`desktop` / `inproc`) | `skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}` 在虚拟 `$HOME` 只读探测输出 `SyncPlan`；经宿主白名单复核、备份快照、`zenpie-edit`（保注释/缩进/CRLF）、受管 Markdown 区块（防漂移）与跨平台目录映射原子落盘，一键回滚后字节级还原 | `zenpie-agent`、`zenpie-edit` 完整引擎及 6 家 `agent.*` / `skills-hub` 插件 | `runnable`（`tests/e2e/tests/inproc_agent.rs`、`crates/zenpie-agent/tests/sync_executor.rs`） |
 | `E2E-OTA-002` | 三平台双进程纯 Rust OTA 原子替换与崩溃熔断对账 | Layer E (`ota-release`) | 本地 Fake Releases 驱动 `v0.1.x -> v0.1.y`：拦截非法 URL/路径穿越/压缩炸弹；通过四重 SHA-256 暂存、排空本地 `zenpied`、Unix 新 inode `mv` / Windows 自拷贝脱离 helper + 持久化排他锁双二进制替换；验证 `MAX_PENDING_ATTEMPTS = 3` 熔断及本地 Agent 配置零触碰 | 无 | `runnable`（`tests/e2e/tests/ota_updater.rs`） |
 | `E2E-DISCOVERY-002` | 桌面端插件中心索引更新弹窗与双宿主热更新 | Layer C (`desktop`) | 插件中心素净展示 `新上架` 与更新计数；原生模态框展示双 SHA-256 与逐项权限 Diff（权限扩张/`rust-dylib` 升格琥珀色独立弹窗）；确认后 `zenpied` 与 `zenpie-agent` 不断流热更新并支持一键回退 | 无 | `runnable`（`tests/e2e/tests/desktop_discovery.rs`） |

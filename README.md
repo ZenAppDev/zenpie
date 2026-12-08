@@ -2,20 +2,20 @@
 
 **zenpie** 是一个 **100% 纯 Rust 微内核插件加载器与通用 Agent 接入中心**（零 C/C++ 编译依赖，macOS · Windows · Linux 三平台对等）。
 
-内核本身不写死任何具体模型供应商、Agent 适配逻辑、MCP 服务、Skills 或搜索引擎，而是通过统一 ABI 动态加载插件，将模型路由、MCP、Skills、联网搜索与多 Agent 配置管理收束到一套克制、统一且完全可控的工作台中。
+内核本身不写死任何具体模型供应商、Agent 适配逻辑、MCP 服务或 Skills，而是通过统一 ABI 动态加载插件，将模型路由、MCP（含联网搜索工具）、Skills 与多 Agent 配置管理收束到一套克制、统一且完全可控的工作台中。
 
-> 当前状态：**M0 收尾**。加载器 Stage 0–7 已基于纯 Rust `wasmi` 落地（静态校验、实例池、`ResumableCall` 异步桥接、
-> fuel 分片 + 墙钟超时、运行期能力守门、懒加载、热重载排空、崩溃隔离与安全模式），插件 SDK 提供最小 Wasm 端，
-> 纯 Rust `reqwest` + `rustls-graviola` 出站客户端、`gpui-kit` 桌面主骨架与 4 套页面模板可三平台运行；
-> `rust-dylib`（Track B）后端与网关双平面按架构文档的 M1–M3 推进。
+> 当前状态：**M2 核心能力已落地**。已交付基于纯 Rust `wasmi` 的加载器 Stage 0–7、`zenpied` 双平面网关与 `enc:v1:` 加密存储、
+> 插件索引自发现/热更新/回滚、`gpui-kit` 桌面端主骨架与插件中心、首批 6 家 Agent `Plan-Only` 安全落盘、双进程纯 Rust OTA 原子替换，
+> 以及五层 E2E 测试框架（当前 28/35 场景可执行，见 [docs/architecture/06-e2e-testing.md](docs/architecture/06-e2e-testing.md)）。
+> `rust-dylib`（Track B）与 M3–M4 按架构文档推进。
 > 开发环境见 [docs/guides/dev-environment.md](docs/guides/dev-environment.md)。
 
 ## 核心特点
 
-- **纯加载器微内核与插槽基数约束**：独占槽位（`router`、`mcp`、`skills`、`websearch`）全局严格互斥并支持原子切换；多例槽位（`provider`、`agent`、`middleware`、`observer`）可自由并存。
-- **全界面可控的三维分配**：针对 `MCP`、`Skills`、`WebSearch`，用户在桌面端按条目自由勾选「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」。
+- **纯加载器微内核与插槽基数约束**：独占槽位（`router`、`mcp`、`skills`）全局严格互斥并支持原子切换；WebSearch 不再单设独立槽位，而是反射为标准 MCP 工具由 `mcp` 统一承载（[07-websearch.md](docs/architecture/07-websearch.md)）；多例槽位（`provider`、`agent`、`middleware`、`observer`）可自由并存。
+- **全界面可控的三维分配**：针对 `MCP`（含 `web_search` / `fetch` 搜索工具）与 `Skills`，用户在桌面端按条目自由勾选「加载什么、分配给哪几个 Agent、静态常驻（`static`）还是动态渐进（`dynamic`）」。
 - **纯 Rust `wasmi` + 稳定 ABI 动态库双运行时（无 C ABI）**：默认主力为跨平台 Core WebAssembly 模块（`wasm32-unknown-unknown` + 纯 Rust `wasmi` 解释器，零 C 编译与无 JIT），同时支持纯 Rust 稳定 ABI 动态库（`abi_stable` + `async_ffi`）；插件作者通过 `zenpie-plugin` 一套源码双端编译。
-- **宿主通用 `KeyPool` 调度**：模型供应商与联网搜索共用跨源回退 + 单源多 Key 池（支持 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却）。
+- **宿主通用 `KeyPool` 调度**：模型供应商与 MCP 联网搜索工具共用跨源回退 + 单源多 Key 池（支持 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却）。
 - **首批 6 家独立 Agent 插件 + `Plan-Only` 安全落盘**：首批覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件），插件仅具白名单只读探测权，所有配置文件改写均经 Diff 预览、自动备份与保格式编辑器（`zenpie-edit`）安全落盘并支持一键回滚。
 - **100% 纯 Rust 零 C 编译依赖**：基于 `tokio`、`axum`、纯 Rust `reqwest`（`rustls-tls-no-provider`）、RustCrypto、`tar` + `flate2` 与 `gpui` / `gpui-component`，由 `cargo-deny` 与依赖测试强制守门。
 
@@ -23,16 +23,21 @@
 
 | 文档 | 内容说明 |
 | --- | --- |
+| [PRODUCT.md](PRODUCT.md) | 产品定位、Core/Plugin 边界、目标用户、设计原则、明确不做的事与评审自查 |
 | [docs/architecture/01-architecture.md](docs/architecture/01-architecture.md) | 总体架构、核心决策、槽位模型、三平台对等集成、技术栈、双仓库布局与里程碑 |
 | [docs/architecture/02-layout.md](docs/architecture/02-layout.md) | 桌面端视觉 Token、App Shell 主骨架、4 套标准页面模板、核心工作流与声明式组件映射 |
 | [docs/architecture/03-plugin-abi.md](docs/architecture/03-plugin-abi.md) | 纯 Rust + Wasm 双后端 ABI 契约（完整 WIT 与 `abi_stable` 骨架）、`zenpie-plugin` SDK、`plugin.toml` Schema、7 阶段加载器生命周期与一致性测试规范 |
 | [docs/architecture/04-cicd-ota.md](docs/architecture/04-cicd-ota.md) | 三平台 CI 质量门禁、`[release]` 受控发版流水线、产物矩阵与分阶段签名策略、双进程纯 Rust OTA 自更新与多仓发版协同 |
 | [docs/architecture/05-plugin-discovery-update.md](docs/architecture/05-plugin-discovery-update.md) | 插件仓库 `registry.json` 索引自动维护、官方与社区新插件自发现、已安装插件版本比对、权限 Diff 审批与无感热更新回滚 |
-| [docs/INDEX.md](docs/INDEX.md) | 全仓文档与架构决策记录（ADR）索引 |
+| [docs/architecture/06-e2e-testing.md](docs/architecture/06-e2e-testing.md) | 五层端到端（E2E）测试框架、M0–M4 场景目录、无外网确定性工程约定、BDD 选型评估、扩展清单与 PR 证据规范 |
+| [docs/architecture/07-websearch.md](docs/architecture/07-websearch.md) | WebSearch 反射为 MCP 工具架构设计（`web_search`/`fetch` 契约、Profile 归位、搜索源与 `KeyPool`、权限与安全边界） |
+| [docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md) | Core Wasm ABI（字段命名 JSON 载荷、`BodyHandle` 零拷贝直通与 `wasmi` 宿主桥接协议） |
+| [docs/guides/dev-environment.md](docs/guides/dev-environment.md) | macOS / Windows / Linux 本地开发环境搭建与常用验证命令 |
+| [docs/INDEX.md](docs/INDEX.md) | 全仓文档、知识归档与架构决策记录（ADR）总索引 |
 
 ## 插件生态仓库
 
-官方首批插件（`router-core`、`mcp-hub`、`skills-hub`、`websearch-hub`、`provider-std` 及 6 家独立 Agent 插件）与插件目录索引 `registry.json` 维护在独立仓库：
+官方首批插件（`router-core`、`mcp-hub`、`skills-hub`、`provider-std` 及 6 家独立 Agent 插件）与插件目录索引 `registry.json` 维护在独立仓库：
 
 - [https://github.com/ZenAppDev/zenpie-plugins](https://github.com/ZenAppDev/zenpie-plugins)
 
