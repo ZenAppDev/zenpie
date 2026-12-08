@@ -31,7 +31,7 @@
 | [docs/architecture/05-plugin-discovery-update.md](docs/architecture/05-plugin-discovery-update.md) | 插件仓库 `registry.json` 索引自动维护、官方与社区新插件自发现、已安装插件版本比对、权限 Diff 审批与无感热更新回滚 |
 | [docs/architecture/06-e2e-testing.md](docs/architecture/06-e2e-testing.md) | 五层端到端（E2E）测试框架、M0–M4 场景目录、无外网确定性工程约定、BDD 选型评估、扩展清单与 PR 证据规范 |
 | [docs/architecture/07-websearch.md](docs/architecture/07-websearch.md) | WebSearch 反射为 MCP 工具架构设计（`web_search`/`fetch` 契约、Profile 归位、搜索源与 `KeyPool`、权限与安全边界） |
-| [docs/architecture/08-multi-instance-federation.md](docs/architecture/08-multi-instance-federation.md) | 多实例联邦与菊花链集成管理规范（控制面零黑盒透明直管/中继、数据面并发汇聚与防环、安全域防外泄与跨实例路由） |
+| [docs/architecture/08-multi-instance-federation.md](docs/architecture/08-multi-instance-federation.md) | 多实例对等联邦与集成管理规范（多机对等无序互联、默认单跳非传递汇聚、桌面端零黑盒直管与安全域防外泄） |
 | [docs/specs/core-wasm-abi.md](docs/specs/core-wasm-abi.md) | Core Wasm ABI（字段命名 JSON 载荷、`BodyHandle` 零拷贝直通与 `wasmi` 宿主桥接协议） |
 | [docs/guides/dev-environment.md](docs/guides/dev-environment.md) | macOS / Windows / Linux 本地开发环境搭建与常用验证命令 |
 | [docs/INDEX.md](docs/INDEX.md) | 全仓文档、知识归档与架构决策记录（ADR）总索引 |

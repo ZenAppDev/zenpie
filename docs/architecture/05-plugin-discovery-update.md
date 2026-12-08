@@ -1,6 +1,6 @@
 # zenpie 插件索引自发现与更新规范
 
-> 状态：草案 v2（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，主仓 CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例联邦与菊花链规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
+> 状态：草案 v2（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，主仓 CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
 > 适用范围：定义插件仓库索引（`registry.json`）的自动化生成与校验契约，以及 ZenPie 双宿主（`zenpied` + `zenpie-agent`）基于该索引完成**官方/订阅源新插件自发现**与**已安装插件版本更新、权限 Diff 审批、无感热重载及回滚**的完整机制。
 
 ---

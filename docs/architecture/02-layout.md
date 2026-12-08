@@ -1,6 +1,6 @@
 # zenpie 桌面端界面与布局设计
 
-> 状态：草案 v2（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，插件 ABI 见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例联邦与菊花链规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
+> 状态：草案 v2（2026-12-08），配套总体架构见 [01-architecture.md](01-architecture.md)，插件 ABI 见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)。
 > 实现载体：`gpui` + `gpui-component`（经 `desktop::ui` 统一封装），跨 macOS（Metal）、Windows（DirectX）、Linux（Vulkan）三平台原生渲染。
 
 ## 1. 视觉方向与设计纪律
@@ -260,4 +260,4 @@ zenpie 是开发者每天高频使用的本地插件加载器与 Agent 配置工
 | **独占槽位未激活** | 左侧「能力中心」不出现空壳菜单；对应位置仅在「插件中心 → 独占槽位」显示“未激活”与一键启用入口 |
 | **全局安全模式 / 单插件崩溃隔离** | 顶栏正下方出现 `36px` 琥珀/绯红细条横幅，直接写明“插件 `xxx` 初始化崩溃已被自动隔离”（或安全模式原因），右端单一按钮 `查看并处理` |
 | **插件响应超时（视图/动作）** | 仅在对应插件插槽内显示素净错误行与 `重试` 链接，整个桌面端其余页面与侧栏操作完全不受阻塞 |
-| **远端实例断线** | 顶栏实例状态点变红/离线并后台退避重连；已有缓存视图置灰只读，不阻断本机与其他在线实例路由（详见 [08-multi-instance-federation.md §4.4](08-multi-instance-federation.md)），恢复连接后按全局修订号自动无感刷新 |
+| **远端实例断线** | 顶栏实例状态点变红/离线并后台退避重连；已有缓存视图置灰只读，不阻断本机与其他在线实例路由（详见 [08-multi-instance-federation.md §4.5](08-multi-instance-federation.md)），恢复连接后按全局修订号自动无感刷新 |
