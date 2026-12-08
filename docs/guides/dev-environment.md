@@ -1,82 +1,107 @@
 # 开发环境搭建
 
-> 目的：让第一次拉仓库的人能在三平台各跑通一次 `cargo test --workspace`，不必踩同样的坑。
-> 工具链版本由仓库根的 `rust-toolchain.toml` 决定，不用手动 `rustup override`。
+## 工具链与平台依赖
 
-## 通用
+安装 Git 和 `rustup`。进入仓库后，`rustup` 会按根目录的 [`rust-toolchain.toml`](../../rust-toolchain.toml) 安装固定版本的 Rust、`rustfmt`、`clippy`，以及端到端测试用于编译夹具的 `wasm32-unknown-unknown` 目标。运行文档检查还需要 Node.js 18 或更高版本。[项目工具配置](../../package.json)
+
+网关的依赖树可以在没有 C/C++ 编译器的环境里构建。桌面端使用 `gpui-kit`，需要对应平台的图形开发环境。[构建依赖审计](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)
+
+### macOS
+
+安装 Apple Command Line Tools 以提供 macOS SDK 和链接工具。可用 `xcode-select --install` 安装，使用 `xcrun --show-sdk-path` 检查 SDK 路径。当前桌面依赖启用了 `gpui-pre` 的 `runtime_shaders`，着色器由应用在运行时编译。
+
+### Linux
+
+桌面端使用 Wayland 或 X11，部分依赖需要 C 编译器。在 Debian 或 Ubuntu 上安装构建和图形开发包。
 
 ```bash
-git clone git@github.com:ZenAppDev/zenpie.git
-cd zenpie
-rustup target add wasm32-unknown-unknown   # e2e 会把夹具插件现场编译成 Core Wasm
-cargo test --workspace        # 第一次会自动安装 1.100.1 工具链
-npm install                   # 项目级 docstrata，用于 docs 校验
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+  libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+```
+
+要在无显示器的 Linux 环境运行 CI 同款窗口冒烟测试，再安装 `mesa-vulkan-drivers`、`xvfb`、`imagemagick` 和 `fonts-noto-cjk`。[Rust CI](../../.github/workflows/rust.yml)
+
+### Windows
+
+使用 Rust 的 `*-pc-windows-msvc` 主机工具链。安装 Visual Studio 或 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载，包含 MSVC 工具集和 Windows SDK，以便链接程序并编译桌面资源。
+
+## 本地运行
+
+在仓库根目录构建配套网关，再启动桌面端。桌面端会在自己的可执行文件旁查找 `zenpied`。
+
+```bash
+cargo build --locked -p zenpied
+cargo run --locked -p desktop --bin zenpie-desktop
+```
+
+只调试界面时，可用演示数据打开指定页面。`--demo` 模式无需启动网关或安装插件。
+
+```bash
+cargo run --locked -p desktop --bin zenpie-desktop -- --demo --page capability:mcp-hub
+```
+
+单独调试网关时，可以指定开发数据目录。以下命令会在终端前台运行。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已就绪。按 `Ctrl+C` 可退出。
+
+```bash
+cargo run --locked -p zenpied -- --home target/dev-gateway serve
+```
+
+若已有实例占用 `3625` 或 `3626`，可停止该实例，或用 `serve --inference-addr 127.0.0.1:3635 --admin-addr 127.0.0.1:3636` 为独立网关换一组端口，并访问 `http://127.0.0.1:3635/healthz`。桌面端联调使用默认端口。要隔离桌面联调的 ZenPie 数据，启动前将 `ZENPIE_HOME` 设为单独的开发目录。
+
+## 验证改动
+
+在仓库根目录运行与 CI 对应的格式、Lint 和工作区测试。只改一个 crate 时，可先用 `cargo test --locked -p zenpie-abi` 这类命令做定向验证。
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets
+cargo test --locked --workspace --exclude zenpie-e2e
+```
+
+### 端到端测试
+
+部分场景会现场编译官方插件。在 ZenPie 仓库根目录准备一份与 CI 布局一致的插件检出。
+
+```bash
+git clone https://github.com/ZenAppDev/zenpie-plugins.git .zenpie-plugins
+```
+
+macOS 和 Linux 使用 POSIX shell 设置插件目录。
+
+```bash
+ZENPIE_PLUGINS_REPO="$PWD/.zenpie-plugins" cargo test --locked -p zenpie-e2e
+```
+
+Windows 使用 PowerShell 设置插件目录。
+
+```powershell
+$env:ZENPIE_PLUGINS_REPO = Join-Path $PWD '.zenpie-plugins'
+cargo test --locked -p zenpie-e2e
+```
+
+已有插件仓检出时，可以将 `ZENPIE_PLUGINS_REPO` 改为其绝对路径。未设置变量时，测试会在 ZenPie 的同级目录查找 `../zenpie-plugins`。设置 `ZENPIE_E2E_ARTIFACT_DIR` 可在失败时保留诊断文件。要对照某次 CI 结果，请使用同一个插件仓提交。[端到端测试规范](../architecture/06-e2e-testing.md) · [Rust CI](../../.github/workflows/rust.yml)
+
+### 文档检查
+
+首次协作时初始化项目级 docstrata，之后用 `context:check` 校验文档和 ADR 索引。分支、PR 和评审流程见[协作指南](../../CONTRIBUTING.md)。
+
+```bash
+npm install
+npm run context:setup
 npm run context:check
 ```
 
-常用入口：
+## 常用开发命令
+
+以下命令在仓库根目录运行。将 `path/to/...` 替换为实际目录。
 
 | 目的 | 命令 |
 | --- | --- |
-| 运行桌面端原型 | `cargo run -p desktop -- --page capability:mcp-hub`（页面：`overview` / `models` / `agents` / `capability:<id>` / `plugins` / `usage` / `settings`，可加 `--theme dark`、`--drawer`、`--size 1440x860`） |
-| 插件目录 Stage 0–2 体检 | `cargo run -p zenpied -- plugins list --plugins-dir <dir>` |
-| 安全模式修复入口 | `cargo run -p zenpied -- safe-mode --state-dir <dir> status` |
-| M0 性能基准 | `cargo bench -p zenpie-e2e --bench m0_perf`（CI 用 `-- --quick` 冒烟） |
-| 零 C 守门 | `cargo test -p zenpie-deps-guard` 与 `cargo deny check bans licenses sources` |
+| 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpied -- plugins list --plugins-dir path/to/plugins` |
+| 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
+| 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpied -- safe-mode --state-dir path/to/state status` |
+| 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
+| 运行 M0 性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench m0_perf -- --quick` |
 
-`spikes/` 里是可复现的探针，已被根 `Cargo.toml` 的 `exclude` 挡在工作区外。
-它们有自己的 `Cargo.lock`，跑起来不影响主工作区的依赖树。
-
-## 桌面端依赖：gpui-kit
-
-桌面端用 `gpui-kit` 0.13（`gpui-pre` + `gpui-component` 的官方门面，版本在根 `Cargo.toml` 锁定为 `=0.13.0`）。
-它会把少数 C 来源带进**桌面树**，按平台审计见 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)；网关树不受影响。
-
-## macOS
-
-**图形开发需要完整 Xcode，只有 CommandLineTools 不够。**
-
-`gpui` 的 `build.rs` 会执行 `xcrun metal` 把 `src/platform/mac/shaders.metal` 离线编译成
-`shaders.metallib`。只有 CommandLineTools 时表现为：
-
-```text
-metal shader compilation failed:
-xcrun: error: unable to find utility "metal", not a developer tool or in PATH
-```
-
-两种解法，二选一：
-
-| 方案 | 做法 | 代价 |
-| --- | --- | --- |
-| 装完整 Xcode | `xcode-select --install` 后从 App Store 装 Xcode，再 `sudo xcode-select -s /Applications/Xcode.app` | 体积大 |
-| 开运行时编译 | `gpui = { version = "0.2", features = ["runtime_shaders"] }` | 首次启动多一次 WGSL 编译 |
-
-接入 `desktop` crate 时必须先定下选哪个，否则 `cargo build -p desktop` 在新机器上会直接失败。
-实测详见 [零 C 依赖实测报告](../knowledge/zero-c-dependency-audit.md)。
-
-## Linux
-
-`gpui` 走 Wayland / X11，系统需要典型图形开发包；`zed-font-kit` 会编译 FreeType C 源码、
-`wayland-backend` 会编译日志转发 shim，因此**必须装 C 编译器**（这是 `desktop` 特有，`zenpied` 不需要，见 ADR-0004）。
-
-Debian / Ubuntu（与 CI 一致）：
-
-```bash
-sudo apt-get install -y pkg-config libfontconfig-dev libwayland-dev libx11-xcb-dev \
-  libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
-# 无显卡环境跑窗口（CI desktop-smoke 同款）：mesa-vulkan-drivers xvfb，中文字体 fonts-noto-cjk
-```
-
-## Windows
-
-`gpui` 与 `gpui-pre` 用 `embed-resource` 编译 `.rc` 资源，需要 MSVC 工具链（`rustup` 默认的 `*-msvc` 目标即可）。
-
-## 不需要 C 编译器的部分
-
-`zenpied` / `zenpie-host` / `zenpie-core` 的依赖树是纯 Rust 的。可以这样自证：
-
-```bash
-CC=/bin/false CXX=/bin/false cargo build -p zenpied
-```
-
-CI 的 `Gateway Build (no C compiler)` 就是这条断言。
+`spikes/` 存放独立的技术探针，已从默认工作区排除，运行各探针时使用各自的 `Cargo.lock`。[探针索引](../../spikes/README.md)
