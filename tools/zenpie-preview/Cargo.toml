@@ -1,0 +1,20 @@
+[package]
+name = "zenpie-preview"
+description = "插件声明式界面离线预览与校验 CLI（03-plugin-abi.md §9）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+zenpie-decl = { workspace = true }
+zenpie-host = { workspace = true }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,320 @@
+//! `zenpie-preview`：插件声明式界面离线预览与 Stage 0 清单校验库（03-plugin-abi.md §9，`E2E-PLUGIN-002`）。
+//!
+//! 让插件作者无需启动完整桌面端或网关，就能：
+//! - 校验 `plugin.toml` 是否通过 Stage 0 静态检查；
+//! - 解析并验证插件导出的声明式界面 JSON（含 `decl_version = "1.x"` 未知节点向 `DeclNode::Unknown` 的前向兼容降级）；
+//! - 校验 `MAX_DEPTH` / `MAX_NODES` 边界并输出稳定的树形预览或 JSON 诊断报告。
+
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use zenpie_decl::{DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, validate_layout, validate_tree};
+use zenpie_host::{HostPolicy, Manifest};
+
+/// 声明式界面文档（插件 `dump_decl` 或开发者离线编写的 `ui.json`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeclDocument {
+    /// `zenpie-decl` 协议版本（支持 `"0.1"` / `"1.0"` / `"1.x"` 前向兼容）。
+    #[serde(default = "default_decl_version")]
+    pub decl_version: String,
+    /// 页面标准模板。
+    pub layout: PageLayout,
+    /// 顶层声明式节点树。
+    #[serde(default)]
+    pub nodes: Vec<DeclNode>,
+}
+
+fn default_decl_version() -> String {
+    zenpie_decl::DECL_VERSION.to_string()
+}
+
+/// 预览校验结果报告。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewReport {
+    /// 插件 ID。
+    pub plugin_id: String,
+    /// 插件版本。
+    pub plugin_version: String,
+    /// `plugin.toml` 声明的槽位列表。
+    pub slots: Vec<String>,
+    /// 声明式文档版本号。
+    pub decl_version: String,
+    /// 页面模板。
+    pub layout: String,
+    /// 节点总数（递归统计）。
+    pub total_nodes: usize,
+    /// 最大嵌套深度。
+    pub max_depth: usize,
+    /// 安全降级为 `UnsupportedNodeBox`（`DeclNode::Unknown`）的未知节点数。
+    pub unknown_nodes: usize,
+    /// 人类可读的树形预览文本。
+    pub rendered_tree: String,
+}
+
+/// 离线校验插件目录与声明式界面文档并产出预览报告。
+pub fn preview_plugin_dir(plugin_dir: &Path, decl_path: Option<&Path>) -> Result<PreviewReport> {
+    let manifest_path = plugin_dir.join("plugin.toml");
+    let manifest_text = std::fs::read_to_string(&manifest_path)
+        .with_context(|| format!("读取插件清单失败：{}", manifest_path.display()))?;
+    let manifest = Manifest::parse(&manifest_text)
+        .with_context(|| format!("解析 plugin.toml 失败：{}", manifest_path.display()))?;
+    manifest
+        .validate(&HostPolicy::default())
+        .with_context(|| format!("Stage 0 清单校验失败：{}", manifest_path.display()))?;
+
+    let doc = if let Some(path) = decl_path {
+        load_decl_document(path)?
+    } else {
+        let default_ui = plugin_dir.join("ui.json");
+        if default_ui.exists() {
+            load_decl_document(&default_ui)?
+        } else {
+            default_preview_doc(&manifest)
+        }
+    };
+
+    validate_decl_version(&doc.decl_version)?;
+    validate_layout(&doc.layout).context("页面模板校验失败")?;
+    let total_nodes: usize = doc.nodes.iter().map(DeclNode::node_count).sum();
+    if total_nodes > MAX_NODES {
+        bail!("声明式节点总数超出上限：{total_nodes} > {MAX_NODES}");
+    }
+    for node in &doc.nodes {
+        validate_tree(node).context("声明式节点树超限或结构非法")?;
+    }
+    let max_depth = doc.nodes.iter().map(DeclNode::depth).max().unwrap_or(0);
+    let unknown_nodes = count_unknown(&doc.nodes);
+    let layout_name = serde_json::to_value(&doc.layout)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{:?}", doc.layout));
+
+    let mut lines = vec![format!(
+        "Plugin: {} v{}  (decl_version={}  layout={layout_name}  nodes={total_nodes}/{MAX_NODES}  depth={max_depth}/{MAX_DEPTH})",
+        manifest.id, manifest.version, doc.decl_version
+    )];
+    for node in &doc.nodes {
+        render_node(node, 1, &mut lines);
+    }
+    if unknown_nodes > 0 {
+        lines.push(format!(
+            "  [Notice] {unknown_nodes} unknown future node(s) safely degraded to UnsupportedNodeBox"
+        ));
+    }
+
+    Ok(PreviewReport {
+        plugin_id: manifest.id.clone(),
+        plugin_version: manifest.version.clone(),
+        slots: manifest
+            .modules
+            .iter()
+            .map(|m| m.slot.as_str().to_string())
+            .collect(),
+        decl_version: doc.decl_version,
+        layout: layout_name,
+        total_nodes,
+        max_depth,
+        unknown_nodes,
+        rendered_tree: lines.join("\n"),
+    })
+}
+
+/// 从 JSON 文件读取声明式界面文档。
+pub fn load_decl_document(path: &Path) -> Result<DeclDocument> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("读取声明式界面文件失败：{}", path.display()))?;
+    serde_json::from_str(&raw)
+        .with_context(|| format!("解析声明式界面 JSON 失败：{}", path.display()))
+}
+
+fn validate_decl_version(version: &str) -> Result<()> {
+    let mut parts = version.trim().split('.');
+    let major: u32 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .with_context(|| format!("非法 decl_version：`{version}`"))?;
+    let _minor: u32 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .with_context(|| format!("非法 decl_version：`{version}`"))?;
+    if major > 1 {
+        bail!("不支持的主版本 decl_version `{version}`（当前预览器支持 0.x 与 1.x 前向降级）");
+    }
+    Ok(())
+}
+
+fn default_preview_doc(manifest: &Manifest) -> DeclDocument {
+    let layout = manifest
+        .ui
+        .as_ref()
+        .and_then(|u| u.layout.as_deref())
+        .and_then(|s| {
+            serde_json::from_value::<PageLayout>(serde_json::Value::String(s.into())).ok()
+        })
+        .unwrap_or(PageLayout::FormSettings);
+    DeclDocument {
+        decl_version: manifest
+            .decl_version
+            .clone()
+            .unwrap_or_else(default_decl_version),
+        layout,
+        nodes: vec![DeclNode::Section {
+            title: manifest.name.clone(),
+            children: vec![
+                DeclNode::KeyValue {
+                    label: "插件 ID".into(),
+                    value: manifest.id.clone(),
+                },
+                DeclNode::KeyValue {
+                    label: "版本".into(),
+                    value: manifest.version.clone(),
+                },
+            ],
+        }],
+    }
+}
+
+fn count_unknown(nodes: &[DeclNode]) -> usize {
+    nodes
+        .iter()
+        .map(|n| {
+            let self_unknown = usize::from(matches!(n, DeclNode::Unknown));
+            self_unknown + count_unknown(n.children())
+        })
+        .sum()
+}
+
+fn render_node(node: &DeclNode, indent: usize, out: &mut Vec<String>) {
+    let pad = "  ".repeat(indent);
+    match node {
+        DeclNode::Section { title, children } => {
+            out.push(format!("{pad}[Section] {title}"));
+            for child in children {
+                render_node(child, indent + 1, out);
+            }
+        }
+        DeclNode::KeyValue { label, value } => {
+            out.push(format!("{pad}[KeyValue] {label}: {value}"));
+        }
+        DeclNode::Table { columns, rows } => {
+            out.push(format!(
+                "{pad}[Table] columns=[{}] rows={}",
+                columns.join(", "),
+                rows.len()
+            ));
+        }
+        DeclNode::Meter { label, value } => {
+            out.push(format!("{pad}[Meter] {label} = {:.0}%", value * 100.0));
+        }
+        DeclNode::Chart { title, points } => {
+            out.push(format!("{pad}[Chart] {title} ({} points)", points.len()));
+        }
+        DeclNode::Form { children } => {
+            out.push(format!("{pad}[Form]"));
+            for child in children {
+                render_node(child, indent + 1, out);
+            }
+        }
+        DeclNode::Link { label, url } => {
+            out.push(format!("{pad}[Link] {label} -> {url}"));
+        }
+        DeclNode::Unknown | _ => {
+            out.push(format!(
+                "{pad}[UnsupportedNodeBox] 此区域需更新桌面端后显示"
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_manifest() -> &'static str {
+        r#"
+schema_version = 1
+id = "demo-preview"
+name = "Demo Preview"
+version = "1.0.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/example/demo-preview"
+description = "Offline preview demo plugin"
+
+[[modules]]
+slot = "provider"
+name = "demo"
+cardinality = "multi"
+"#
+    }
+
+    #[test]
+    fn degrades_1x_unknown_node_cleanly_while_rendering_known_siblings() {
+        let tmp = std::env::temp_dir().join(format!("zenpie-preview-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        std::fs::write(tmp.join("plugin.toml"), sample_manifest()).expect("write manifest");
+        let decl_path = tmp.join("ui.json");
+        std::fs::write(
+            &decl_path,
+            r#"{
+  "decl_version": "1.2",
+  "layout": "form_settings",
+  "nodes": [
+    { "type": "key_value", "label": "Endpoint", "value": "https://api.example.com" },
+    { "type": "future_gauge_v2", "value": 99 }
+  ]
+}"#,
+        )
+        .expect("write ui");
+
+        let report = preview_plugin_dir(&tmp, Some(&decl_path)).expect("preview ok");
+        assert_eq!(report.plugin_id, "demo-preview");
+        assert_eq!(report.decl_version, "1.2");
+        assert_eq!(report.total_nodes, 2);
+        assert_eq!(report.unknown_nodes, 1);
+        assert!(
+            report
+                .rendered_tree
+                .contains("Endpoint: https://api.example.com")
+        );
+        assert!(report.rendered_tree.contains("[UnsupportedNodeBox]"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_tree_exceeding_max_depth() {
+        let tmp =
+            std::env::temp_dir().join(format!("zenpie-preview-deep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        std::fs::write(tmp.join("plugin.toml"), sample_manifest()).expect("write manifest");
+        let mut node = serde_json::json!({ "type": "key_value", "label": "k", "value": "v" });
+        for i in 0..=MAX_DEPTH {
+            node = serde_json::json!({
+                "type": "section",
+                "title": format!("d{i}"),
+                "children": [node]
+            });
+        }
+        let decl_path = tmp.join("deep.json");
+        std::fs::write(
+            &decl_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "decl_version": "1.0",
+                "layout": "form_settings",
+                "nodes": [node]
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+
+        assert!(preview_plugin_dir(&tmp, Some(&decl_path)).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

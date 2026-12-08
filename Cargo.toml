@@ -14,6 +14,7 @@ members = [
   "crates/zenpied",
   "crates/zenpie-agent",
   "crates/desktop",
+  "tools/zenpie-preview",
   "tests/deps",
   "tests/e2e",
 ]
