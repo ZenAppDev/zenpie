@@ -1,0 +1,255 @@
+//! 能力中心三维矩阵控制器（02-layout.md §4.1，E2E-DESKTOP-002）。
+//!
+//! 每个条目三个维度：加载什么（`enabled`）× 给谁（`targets`）× 静态还是动态（`load_mode`），
+//! 统一存成独占总控插件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
+//!
+//! - MCP / WebSearch 在网关跑：经管理 API 写 `zenpied` 的插件设置，网关随即广播 `plugin.settings_changed`；
+//! - Skills 在本机跑：写内嵌 `zenpie-agent` 的插件设置（落盘持久化），下次 `list-index` 即生效。
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use thiserror::Error;
+use zenpie_agent::LocalHost;
+use zenpie_client::AdminClient;
+use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
+
+/// 设置模块名。
+pub const MODULE: &str = "default";
+
+/// 矩阵的一类能力。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Capability {
+    /// MCP 服务（网关 `mcp` 槽位）。
+    Mcp,
+    /// 联网搜索（网关 `websearch` 槽位）。
+    WebSearch,
+    /// Skills（本机 `skills` 槽位）。
+    Skills,
+}
+
+impl Capability {
+    /// 槽位名。
+    pub fn slot(self) -> &'static str {
+        match self {
+            Capability::Mcp => "mcp",
+            Capability::WebSearch => "websearch",
+            Capability::Skills => "skills",
+        }
+    }
+}
+
+/// 矩阵的一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatrixRow {
+    /// 能力。
+    pub capability: Capability,
+    /// 承载它的独占插件 id。
+    pub plugin_id: String,
+    /// 当前分配（未配置时为「全局默认、静态常驻」）。
+    pub assignment: Assignment,
+}
+
+/// 矩阵操作失败。
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum MatrixError {
+    /// 该能力没有上线的总控插件。
+    #[error("没有上线的 {0} 总控插件")]
+    NoHub(&'static str),
+    /// 条目不存在。
+    #[error("条目 {0} 不存在")]
+    UnknownEntry(String),
+    /// 管理 API。
+    #[error("管理 API 失败：{0}")]
+    Api(String),
+    /// 本机宿主。
+    #[error("本机宿主失败：{0}")]
+    Local(String),
+}
+
+fn default_assignment(id: &str, label: &str) -> Assignment {
+    Assignment {
+        id: id.to_string(),
+        label: label.to_string(),
+        enabled: true,
+        targets: Targets::Global,
+        load_mode: LoadMode::Static,
+    }
+}
+
+/// 从插件设置里列出条目（纯函数）：MCP 取 `servers`，Skills 取 `skills`，WebSearch 固定一条 `web_search`。
+pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
+    let entries: Vec<(String, String)> = match capability {
+        Capability::WebSearch => vec![("web_search".into(), "Web Search".into())],
+        Capability::Mcp | Capability::Skills => {
+            let (list, label_key) = if capability == Capability::Mcp {
+                ("servers", "label")
+            } else {
+                ("skills", "name")
+            };
+            settings
+                .get(list)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    let id = e.get("id")?.as_str()?.to_string();
+                    let label = e
+                        .get(label_key)
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    Some((id, label))
+                })
+                .collect()
+        }
+    };
+    let assigned = assignments_of(settings);
+    entries
+        .into_iter()
+        .map(|(id, label)| MatrixRow {
+            capability,
+            plugin_id: plugin_id.to_string(),
+            assignment: assigned
+                .iter()
+                .find(|a| a.id == id)
+                .cloned()
+                .unwrap_or_else(|| default_assignment(&id, &label)),
+        })
+        .collect()
+}
+
+/// 写入（覆盖同 id）一条分配，其余设置字段原样保留（纯函数）。
+pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
+    let mut out = if settings.is_object() {
+        settings.clone()
+    } else {
+        json!({})
+    };
+    let mut list = assignments_of(settings);
+    match list.iter_mut().find(|a| a.id == assignment.id) {
+        Some(a) => *a = assignment.clone(),
+        None => list.push(assignment.clone()),
+    }
+    out["assignments"] = serde_json::to_value(list).unwrap_or(Value::Null);
+    out
+}
+
+/// 矩阵控制器：管理 API（网关侧）+ 内嵌 `zenpie-agent`（本机侧）。
+#[derive(Debug, Clone)]
+pub struct Matrix {
+    admin: AdminClient,
+    agent: Option<Arc<LocalHost>>,
+}
+
+impl Matrix {
+    /// `agent` 为 `None` 时只管理网关侧（远端无头实例没有本机插件）。
+    pub fn new(admin: AdminClient, agent: Option<Arc<LocalHost>>) -> Self {
+        Self { admin, agent }
+    }
+
+    async fn gateway_hub(&self, slot: &str) -> Result<Option<String>, MatrixError> {
+        let plugins = self
+            .admin
+            .plugins()
+            .await
+            .map_err(|e| MatrixError::Api(e.to_string()))?;
+        Ok(plugins
+            .into_iter()
+            .find(|p| {
+                p.enabled
+                    && matches!(p.state, zenpie_api::PluginState::Active { .. })
+                    && p.slots.iter().any(|s| s.slot == slot)
+            })
+            .map(|p| p.id))
+    }
+
+    async fn hub(&self, c: Capability) -> Result<Option<String>, MatrixError> {
+        match c {
+            Capability::Skills => Ok(self.agent.as_ref().and_then(|a| a.skills_hub())),
+            other => self.gateway_hub(other.slot()).await,
+        }
+    }
+
+    async fn settings(&self, c: Capability, plugin: &str) -> Result<Value, MatrixError> {
+        match (c, &self.agent) {
+            (Capability::Skills, Some(a)) => Ok(a.settings(plugin, MODULE)),
+            (Capability::Skills, None) => Err(MatrixError::NoHub("skills")),
+            _ => self
+                .admin
+                .settings(plugin, MODULE)
+                .await
+                .map_err(|e| MatrixError::Api(e.to_string())),
+        }
+    }
+
+    /// 全部能力的当前矩阵（没有总控插件的能力跳过）。
+    pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
+        let mut out = Vec::new();
+        for c in [Capability::Mcp, Capability::WebSearch, Capability::Skills] {
+            if let Some(plugin) = self.hub(c).await? {
+                let settings = self.settings(c, &plugin).await?;
+                out.extend(rows_of(c, &plugin, &settings));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 修改一个条目的三维分配，同步到承载它的宿主。返回写入后的设置。
+    pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
+        let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
+        let current = self.settings(c, &plugin).await?;
+        if !rows_of(c, &plugin, &current)
+            .iter()
+            .any(|r| r.assignment.id == assignment.id)
+        {
+            return Err(MatrixError::UnknownEntry(assignment.id));
+        }
+        let next = upsert(&current, &assignment);
+        match (c, &self.agent) {
+            (Capability::Skills, Some(a)) => a
+                .set_settings(&plugin, MODULE, next.clone())
+                .map_err(|e| MatrixError::Local(e.to_string()))?,
+            _ => {
+                self.admin
+                    .put_settings(&plugin, MODULE, &next)
+                    .await
+                    .map_err(|e| MatrixError::Api(e.to_string()))?;
+            }
+        }
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_default_to_global_static_and_upsert_preserves_fields() {
+        let s = json!({
+            "servers": [{"id": "docs"}, {"id": "lab", "label": "Lab"}],
+            "assignments": [{"id": "lab", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}]
+        });
+        let rows = rows_of(Capability::Mcp, "mcp-hub", &s);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].assignment, default_assignment("docs", "docs"));
+        assert_eq!(rows[1].assignment.load_mode, LoadMode::Dynamic);
+
+        let mut a = rows[0].assignment.clone();
+        a.enabled = false;
+        let next = upsert(&s, &a);
+        assert_eq!(next["servers"], s["servers"], "其余字段原样保留");
+        let after = rows_of(Capability::Mcp, "mcp-hub", &next);
+        assert!(!after[0].assignment.enabled);
+        assert_eq!(after[1].assignment.load_mode, LoadMode::Dynamic);
+        assert_eq!(rows_of(Capability::WebSearch, "w", &json!({})).len(), 1);
+        let skills = rows_of(
+            Capability::Skills,
+            "s",
+            &json!({"skills": [{"id": "pdf", "name": "PDF"}]}),
+        );
+        assert_eq!(skills[0].assignment.label, "PDF");
+    }
+}

@@ -254,7 +254,8 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
             ],
             "assignments": [{"id": "web", "load_mode": "dynamic"}]
         }),
-    );
+    )
+    .expect("settings");
 
     let mut snapshots = Vec::new();
     for (_, id) in AGENTS_OFFICIAL {

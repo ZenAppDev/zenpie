@@ -32,6 +32,7 @@ use crate::sync::{Preview, SyncError, SyncExecutor};
 const LEDGER_FILE: &str = "agent-trust-ledger.toml";
 const ACTIVE_FILE: &str = "agent-active.json";
 const SNAPSHOT_DIR: &str = "agent-snapshots";
+const SETTINGS_FILE: &str = "agent-settings.json";
 
 /// 本机宿主错误。
 #[derive(Debug, Error)]
@@ -138,6 +139,7 @@ pub struct LocalHost {
     records: Mutex<BTreeMap<String, Record>>,
     refresh_lock: tokio::sync::Mutex<()>,
     settings: Arc<MemorySettings>,
+    saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
 }
 
 impl fmt::Debug for LocalHost {
@@ -164,6 +166,17 @@ impl LocalHost {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings = Arc::new(MemorySettings::default());
+        // 能力中心同步过来的本机插件设置：`plugin_id → module_id → JSON`，重启后仍生效
+        let saved: BTreeMap<String, BTreeMap<String, Value>> =
+            std::fs::read(data_dir.join(SETTINGS_FILE))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+        for (plugin, modules) in &saved {
+            for (module, value) in modules {
+                settings.set(plugin, module, value.clone());
+            }
+        }
         let services = HostServices {
             local_probe: Some(Arc::new(probe.clone())),
             settings: Some(Arc::clone(&settings) as Arc<dyn zenpie_host::wasm::SettingsProvider>),
@@ -180,12 +193,39 @@ impl LocalHost {
             records: Mutex::new(BTreeMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
+            saved_settings: Mutex::new(saved),
         })
     }
 
     /// 写入插件某个模块的设置（桌面端能力中心同步过来的配置，插件经 `settings` 导入读取）。
-    pub fn set_settings(&self, plugin_id: &str, module_id: &str, value: Value) {
+    /// 持久化到 `<data>/agent-settings.json` 后立即对插件生效。
+    pub fn set_settings(
+        &self,
+        plugin_id: &str,
+        module_id: &str,
+        value: Value,
+    ) -> Result<(), HostError> {
+        zenpie_host::discovery::check_plugin_id(plugin_id)
+            .map_err(|e| HostError::NotFound(e.to_string()))?;
+        let bytes = {
+            let mut saved = lock(&self.saved_settings);
+            saved
+                .entry(plugin_id.to_string())
+                .or_default()
+                .insert(module_id.to_string(), value.clone());
+            serde_json::to_vec_pretty(&*saved).map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.data_dir.join(SETTINGS_FILE), &bytes).map_err(io)?;
         self.settings.set(plugin_id, module_id, value);
+        Ok(())
+    }
+
+    /// 读插件某个模块的设置（未设置时为空对象）。
+    pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
+        use zenpie_host::wasm::SettingsProvider;
+        self.settings
+            .settings(plugin_id, module_id, None)
+            .unwrap_or_else(|_| Value::Object(Default::default()))
     }
 
     /// 当前上线的 `skills` 独占插件 id。

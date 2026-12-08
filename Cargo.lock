@@ -1478,9 +1478,15 @@ name = "desktop"
 version = "0.0.0"
 dependencies = [
  "gpui-kit",
+ "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "zenpie-agent",
+ "zenpie-api",
+ "zenpie-client",
  "zenpie-decl",
+ "zenpie-x",
 ]
 
 [[package]]
@@ -9452,6 +9458,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "bytes",
+ "desktop",
  "dunce",
  "futures-util",
  "reqwest",

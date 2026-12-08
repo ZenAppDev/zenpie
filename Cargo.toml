@@ -42,6 +42,8 @@ zenpie-x = { version = "0.0.0", path = "crates/zenpie-x" }
 zenpie-host = { version = "0.0.0", path = "crates/zenpie-host" }
 zenpie-core = { version = "0.0.0", path = "crates/zenpie-core" }
 zenpie-agent = { version = "0.0.0", path = "crates/zenpie-agent" }
+# 仅供 tests/e2e 的 Layer C 无头驱动 daemonctl / 能力中心矩阵
+desktop = { version = "0.0.0", path = "crates/desktop" }
 
 # 异步与 HTTP（§7：全部纯 Rust）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "process", "sync", "time"] }
