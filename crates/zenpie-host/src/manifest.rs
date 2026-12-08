@@ -222,18 +222,18 @@ impl Manifest {
                 expected: crate::SCHEMA_VERSION,
             });
         }
-        if !abi_compatible(&self.abi_version, crate::ABI_VERSION) {
+        if !version_supported(&self.abi_version, crate::SUPPORTED_ABI_VERSIONS) {
             return Err(ManifestError::IncompatibleAbiVersion {
                 actual: self.abi_version.clone(),
-                expected: crate::ABI_VERSION.to_string(),
+                expected: crate::SUPPORTED_ABI_VERSIONS.join(" / "),
             });
         }
         if let Some(decl) = &self.decl_version
-            && !abi_compatible(decl, crate::DECL_VERSION)
+            && !version_supported(decl, crate::SUPPORTED_DECL_VERSIONS)
         {
             return Err(ManifestError::IncompatibleDeclVersion {
                 actual: decl.clone(),
-                expected: crate::DECL_VERSION.to_string(),
+                expected: crate::SUPPORTED_DECL_VERSIONS.join(" / "),
             });
         }
         if !valid_id(&self.id) {
@@ -452,24 +452,25 @@ impl HostPolicy {
     }
 }
 
-/// `0.x` 允许次版本调整；`1.0` 之后要求主版本一致。
+/// 插件声明的 `major.minor` 是否在宿主支持列表内（03-plugin-abi.md §8.1）。
 ///
-/// 这里只做 Stage 2 的粗筛，详细签名兼容由 Stage 4 的布局核验负责。
-fn abi_compatible(actual: &str, expected: &str) -> bool {
-    let major = |v: &str| v.split('.').next().unwrap_or("").to_string();
-    if major(actual) != major(expected) {
+/// - `1.x` 起按 SemVer：插件要求的次版本不高于宿主同主版本里最高的那一个即可；
+/// - `0.x` 是预发布，只接受列表里逐个登记的版本。
+///
+/// 这里只做 Stage 0/1 的粗筛；导入模块名与导出名的逐项核对在 Stage 4（`wasm::validate`）。
+pub fn version_supported(actual: &str, supported: &[&str]) -> bool {
+    let Some((major, minor)) = major_minor(actual) else {
         return false;
-    }
-    let actual_major: u32 = major(actual).parse().unwrap_or(u32::MAX);
-    if actual_major >= 1 {
-        // 1.0 之后：次版本只允许「插件要求 <= 宿主提供」。
-        let minor = |v: &str| -> u32 {
-            v.split('.')
-                .nth(1)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0)
-        };
-        return minor(actual) <= minor(expected);
-    }
-    true
+    };
+    supported
+        .iter()
+        .filter_map(|s| major_minor(s))
+        .any(|(m, n)| m == major && if major >= 1 { minor <= n } else { minor == n })
+}
+
+fn major_minor(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next().map_or(Some(0), |s| s.parse().ok())?;
+    it.next().is_none().then_some((major, minor))
 }

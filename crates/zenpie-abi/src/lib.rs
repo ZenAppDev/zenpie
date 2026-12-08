@@ -1,8 +1,10 @@
-//! 插件 ABI 契约：WIT 绑定与 `abi_stable` 纯 Rust 稳定 ABI。
+//! 插件 ABI 契约（`1.0`）：Track A Core Wasm JSON ABI 的常量表。
 //!
-//! - [`core`]：Track A（`wasmi` + Core Wasm）的调用约定常量表，宿主与 SDK 共用
+//! - [`core`]：`wasmi` + Core Wasm 的调用约定常量表，宿主与 SDK 共用
 //!   （[`docs/specs/core-wasm-abi.md`](../../../docs/specs/core-wasm-abi.md) §8）。
-//! - Track B（`rust-dylib` / `abi_stable`）的 `sabi` 契约尚未落地，见 03-plugin-abi.md §4。
+//! - Track B（`rust-dylib` / `abi_stable`）不在 `1.0` 契约范围内（ADR-0006），将来以独立扩展 crate 增量提供。
+//!
+//! 版本策略见 03-plugin-abi.md §8.1：`1.x` 次版本只做加法（新增常量、函数、代），不改已有常量的值。
 
 #![forbid(unsafe_code)]
 

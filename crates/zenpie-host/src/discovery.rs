@@ -497,11 +497,11 @@ pub fn compatibility(
     host_version: Version,
     policy: &HostPolicy,
 ) -> Result<(), String> {
-    if entry.abi_version.split('.').next() != crate::ABI_VERSION.split('.').next() {
+    if !crate::version_supported(&entry.abi_version, crate::SUPPORTED_ABI_VERSIONS) {
         return Err(format!(
-            "需要 ABI {}，宿主为 {}",
+            "需要 ABI {}，宿主支持 {}",
             entry.abi_version,
-            crate::ABI_VERSION
+            crate::SUPPORTED_ABI_VERSIONS.join(" / ")
         ));
     }
     if let Some(min) = &entry.min_host_version {

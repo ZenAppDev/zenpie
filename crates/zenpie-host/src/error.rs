@@ -18,11 +18,11 @@ pub enum ManifestError {
     UnsupportedSchemaVersion { actual: u32, expected: u32 },
 
     /// ABI 版本不兼容。
-    #[error("abi_version `{actual}` 与宿主的 `{expected}` 不兼容")]
+    #[error("abi_version `{actual}` 不兼容，宿主支持 {expected}")]
     IncompatibleAbiVersion { actual: String, expected: String },
 
     /// 声明式 UI 版本不兼容（只在声明了 UI 时检查）。
-    #[error("decl_version `{actual}` 与宿主的 `{expected}` 不兼容")]
+    #[error("decl_version `{actual}` 不兼容，宿主支持 {expected}")]
     IncompatibleDeclVersion { actual: String, expected: String },
 
     /// 插件 id 不合法。

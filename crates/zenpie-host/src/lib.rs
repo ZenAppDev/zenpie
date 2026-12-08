@@ -37,7 +37,7 @@ pub use gate::{
 };
 pub use manifest::{
     Activation, Capabilities, HostPolicy, Limits, Manifest, ModuleDecl, NavSlot, PluginKind, Ui,
-    valid_allow_host,
+    valid_allow_host, version_supported,
 };
 pub use scan::{PluginDir, ScanReport, combine_sha256, digest_dir, scan_dir, scan_root};
 pub use slot::{Cardinality, Slot};
@@ -45,8 +45,14 @@ pub use slot::{Cardinality, Slot};
 /// 当前支持的清单格式版本（§6.3：固定为 `1`）。
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// 当前宿主兼容的 ABI 主次版本。
-pub const ABI_VERSION: &str = "0.1";
+/// 当前宿主实现的 ABI 主次版本（新 SDK 产出的插件声明这个值）。
+pub const ABI_VERSION: &str = zenpie_abi::core::ABI_VERSION;
+
+/// 宿主同时接受的全部 `abi_version`：当前代在前，其后是仍兼容的旧代（core-wasm-abi.md §8 第 4 条）。
+pub const SUPPORTED_ABI_VERSIONS: &[&str] = &["1.0", "0.1"];
 
 /// 当前宿主支持的声明式 UI 协议版本。
-pub const DECL_VERSION: &str = "0.1";
+pub const DECL_VERSION: &str = "1.0";
+
+/// 宿主同时接受的全部 `decl_version`。`0.1` 与 `1.0` 的线上形态完全一致，只是 `1.0` 起按 SemVer 冻结。
+pub const SUPPORTED_DECL_VERSIONS: &[&str] = &["1.0", "0.1"];

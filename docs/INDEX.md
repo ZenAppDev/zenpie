@@ -32,7 +32,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（7 条）
+## ADR（8 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -41,6 +41,7 @@
 - [ADR-0006](adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) Defer Track B rust-dylib out of 1.0 ABI scope · 重查：a real plugin hits a wasmi throughput ceiling or requires native OS syscalls
 - [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 - [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
+- [ADR-0009](adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md) Version contract crates at 1.0 and keep ABI 0.1 side by side · 重查：wasmi gains native Component Model support, the host ships 2.0 and retires LEGACY_0_1, or a contract crate must release in lockstep with the host
 
 ## 按代码位置
 
@@ -48,14 +49,16 @@
 
 - `assets/brand/**`：ADR-0008
 - ``
-  - `Cargo.toml`：ADR-0002
+  - `Cargo.toml`：ADR-0002、ADR-0009
   - `deny.toml`：ADR-0004
 - `crates/**`：ADR-0004
 - `crates/desktop/Cargo.toml`：ADR-0005
 - `crates/desktop/src/federation.rs`：ADR-0005
-- `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006
+- `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0009
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
+- `crates/zenpie-host/src/manifest.rs`：ADR-0009
+- `crates/zenpie-host/src/wasm/**`：ADR-0009
 - `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
@@ -63,10 +66,11 @@
   - `03-plugin-abi.md`：ADR-0002、ADR-0006
   - `11-persistence-and-caching.md`：ADR-0007
   - `13-cross-device-sync.md`：ADR-0007
-- `docs/specs/core-wasm-abi.md`：ADR-0003
+- `docs/specs/core-wasm-abi.md`：ADR-0003、ADR-0009
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008
   - `package.py`：ADR-0008
+  - `releaselib.py`：ADR-0009
 - `tests/deps/**`：ADR-0004
 - `wit/**`：ADR-0003
 

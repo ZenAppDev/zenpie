@@ -158,7 +158,7 @@ def plan(
     # 先在内存里完成三份改写与校验，全部通过才落盘（§3.2.3）
     new_changelog = promote_changelog(changelog, version, date, prev or None)
     new_toml = rewrite_cargo_toml(cargo_toml, version)
-    new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version)
+    new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version, fmt_version(ws))
 
     git(["checkout", "--quiet", "--detach", head], cwd=cwd)
     for name, text in (("Cargo.toml", new_toml), ("Cargo.lock", new_lock), ("CHANGELOG.md", new_changelog)):
@@ -196,13 +196,14 @@ CHANGELOG_TMPL = """# Changelog
 """
 
 CARGO_TOML_TMPL = """[workspace]
-members = ["a"]
+members = ["a", "contract"]
 
 [workspace.package]
 version = "{v}"
 
 [workspace.dependencies]
 a = {{ version = "{v}", path = "a" }}
+contract = {{ version = "1.0.0", path = "contract" }}
 serde = {{ version = "1.0.200" }}
 
 [profile.release]
@@ -214,6 +215,10 @@ CARGO_LOCK_TMPL = """version = 4
 [[package]]
 name = "a"
 version = "{v}"
+
+[[package]]
+name = "contract"
+version = "1.0.0"
 
 [[package]]
 name = "serde"
@@ -271,6 +276,9 @@ def self_test() -> None:
         assert git(["rev-parse", "refs/heads/main"], cwd=bare) == head, "main 绝不能被改动"
         lock = git(["show", f"{r['sha']}:Cargo.lock"], cwd=work)
         assert 'name = "serde"\nversion = "1.0.200"' in lock, "第三方依赖版本不得改动"
+        assert 'name = "contract"\nversion = "1.0.0"' in lock, "独立发版的契约 crate 不跟随宿主版本"
+        toml = git(["show", f"{r['sha']}:Cargo.toml"], cwd=work)
+        assert 'contract = { version = "1.0.0", path = "contract" }' in toml, toml
         changelog = git(["show", f"{r['sha']}:CHANGELOG.md"], cwd=work)
         assert "## [Unreleased]\n\n## [0.1.0] - 2026-01-02" in changelog, changelog
         assert "[0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0" in changelog, changelog

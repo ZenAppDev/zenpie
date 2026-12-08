@@ -38,7 +38,7 @@
 | `fmt-lint` | `ubuntu-latest`、`windows-latest` | `cargo fmt --all -- --check`；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`；`cargo clippy --workspace --all-targets --locked -- -D warnings`；未用代码检查 | 拦住格式漂移、文档断链、编译警告与死代码 |
 | `deps-guard` | `ubuntu-latest` | `cargo-deny check bans licenses sources`；`cargo test -p zenpie-deps-guard`（`tests/deps` 架构分层与 C 依赖审计）；`cargo auditable` 构建元数据 | 拦住违规许可证、越层依赖与未登记的 C 源码依赖 |
 | `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行网关侧构建断言 | 验证无头网关全树（含 `wasmi`）真·零 C 编译（ADR-0004、ADR-0002） |
-| `contract-package` | `ubuntu-latest` | `cargo package --locked` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
+| `contract-package` | `ubuntu-latest` | `cargo package` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
 | `check-platforms` | `windows-latest`（x64）、`windows-11-arm`（ARM64）、`macos-latest`（Apple Silicon）、`ubuntu-24.04`（x64） | 原生执行 `cargo test --workspace --locked`（可接入 `cargo-nextest` 与 `insta` 快照校验）；Linux / Windows 增跑桌面端无头布局测试 | 验证三平台原生编译、平台封装与桌面布局一致 |
 | `check-release` | `ubuntu-latest` | 执行发版与打包脚本的 `--self-test` 回归测试（版本仲裁、Changelog 校验、Release Notes 组装、无强推主干推进、crates.io 网络重试识别与打包路径校验） | 拦住改坏发版脚本，避免等到真正发版时才暴露 |
 
@@ -335,7 +335,7 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 | 发布对象 | 维护仓库 | 版本与标签规则 | 分发渠道与校验 | 升级方式 |
 | --- | --- | --- | --- | --- |
 | **微内核运行时**<br>（`zenpie-desktop` + `zenpied`） | `ZenAppDev/zenpie` | 工作区统一 SemVer，Tag `vX.Y.Z` | GitHub Releases（归档 + `.dmg` + `.sha256`）+ GHCR 镜像 | 内建纯 Rust OTA / `zenpied update` / Docker tag |
-| **4 个公开契约 Crate**<br>（`zenpie-decl`、`zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test`） | `ZenAppDev/zenpie` | 遵循 [03-plugin-abi.md §8.1](03-plugin-abi.md) 三维版本演进，独立于桌面端 UI 补丁发版（如 `sdk-vX.Y.Z`） | crates.io（PR 期由 `contract-package` 强制守护独立打包） | 插件作者按 SemVer 升级依赖；微内核补丁发布不迫使插件重编 |
+| **5 个公开契约 Crate**<br>（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`） | `ZenAppDev/zenpie` | 遵循 [03-plugin-abi.md §8.1](03-plugin-abi.md) 三维版本演进，自 `1.0.0` 起 crate 版本独立于宿主工作区版本（宿主 `[release]` 只改写与工作区同版本的内部 crate），独立于桌面端 UI 补丁发版（如 `sdk-vX.Y.Z`） | crates.io（PR 期由 `contract-package` 强制守护独立打包） | 插件作者按 SemVer 升级依赖；微内核补丁发布不迫使插件重编 |
 | **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `revision`、`sha256`、`abi_version`、`min_host_version`） | 基于 `registry.json` 索引自发现与权限 Diff 热更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） |
 
 > **插件仓 CI 流水线要点**：每个插件变更时自动编译 Core Wasm（`wasm32-unknown-unknown`，及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并自动重建校验 `registry.json`（详见 [05-plugin-discovery-update.md §2](05-plugin-discovery-update.md)）。
@@ -350,7 +350,7 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 | --- | --- | --- | --- |
 | **M0–M1 早期内部打磨** | 落地全平台检查矩阵、`deps-guard` / `gateway-zero-c`（含 `wasmi` 全通过）、`contract-package`、`check-release` 与 `[release]` 四段流水线 | 跑通三平台归档 + macOS ad-hoc `.dmg` + 纯 Rust OTA 下载/四重校验/替换器单元测试与内部冒烟 | PR 全平台零警告；`[release]` 干跑与真发版全通；脚本 `--self-test` 全绿；不对外推广 |
 | **M2 / `v0.1` 首个公开版本** | 正式对外发布三平台桌面套件、`zenpied` 二进制与多架构 Docker 镜像；`ZenAppDev/zenpie-plugins` 同步发布首批核心与 6 家 Agent 插件 | 双进程协调排空替换、启动崩溃对账（3 次熔断）、设置页更新控制全通；具备证书后切入 Developer ID 公证与 Authenticode 签名 | 三平台实机完成 `v0.1.x -> v0.1.y` 在线 OTA 升级，本地 Agent 配置与凭据零损坏 |
-| **M3 稳定生态** | `zenpie-decl` / `zenpie-abi` / `zenpie-plugin` / `zenpie-plugin-test` 定版 `1.0` 发布 crates.io | 按需增补 Linux `.AppImage`/`.deb` 及包管理器配方（Homebrew / Scoop / AUR，编译期关闭内建 OTA） | 社区插件独立发版与宿主 OTA 跨版本兼容全绿 |
+| **M3 稳定生态** | `zenpie-decl` / `zenpie-abi` / `zenpie-api` / `zenpie-plugin` / `zenpie-plugin-test` 定版 `1.0`（宿主 v0.3.0 已完成契约冻结与 `cargo package` 校验；发布 crates.io 待配置发布凭据） | 按需增补 Linux `.AppImage`/`.deb` 及包管理器配方（Homebrew / Scoop / AUR，编译期关闭内建 OTA） | 社区插件独立发版与宿主 OTA 跨版本兼容全绿 |
 
 ---
 

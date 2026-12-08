@@ -18,7 +18,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use wasmi::errors::HostError;
 use wasmi::{Caller, Engine, Error, Linker, Memory, StoreLimits};
 use zenpie_abi::core::{
-    ABI_MODULE, HOST_MODULE, LOCAL_PROBE_MODULE, MAX_MESSAGE_BYTES, STATUS_NONE,
+    ABI_MODULE, CURRENT, GENERATIONS, HOST_MODULE, LOCAL_PROBE_MODULE, MAX_MESSAGE_BYTES,
+    STATUS_NONE,
 };
 
 use super::body::{Body, BodyTable};
@@ -679,6 +680,18 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             Err(Error::host(Suspend))
         },
     )?;
+
+    // ------------------------------------------------ 兼容旧代（core-wasm-abi.md §8 第 4 条）
+    // 各代的函数集合、签名与 JSON 编码相同，只是模块名带的版本号不同：把同一套实现挂到旧模块名下。
+    for g in GENERATIONS.iter().filter(|g| **g != CURRENT) {
+        for (from, to) in [
+            (HOST_MODULE, g.host_module),
+            (LOCAL_PROBE_MODULE, g.local_probe_module),
+            (ABI_MODULE, g.abi_module),
+        ] {
+            l.alias_module(from, to)?;
+        }
+    }
 
     Ok(l)
 }

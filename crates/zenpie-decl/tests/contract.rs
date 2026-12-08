@@ -175,8 +175,16 @@ fn sync_plan_operation_kinds_are_stable_strings() {
 }
 
 #[test]
+fn assignment_default_matches_wire_default() {
+    let parsed: zenpie_decl::Assignment =
+        serde_json::from_value(serde_json::json!({"id": ""})).expect("json");
+    assert_eq!(parsed, zenpie_decl::Assignment::default());
+    assert!(parsed.enabled, "缺省启用（与 serde 默认一致）");
+}
+
+#[test]
 fn decl_version_is_declared() {
-    assert_eq!(zenpie_decl::DECL_VERSION, "0.1");
+    assert_eq!(zenpie_decl::DECL_VERSION, "1.0");
 }
 
 #[test]

@@ -33,7 +33,7 @@ pub struct PluginCapabilitiesSpec {
 }
 
 /// `FakeHost` 记录到的出站 HTTP 请求。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordedHttpRequest {
     /// HTTP 方法（大写）。
     pub method: String,
@@ -46,7 +46,7 @@ pub struct RecordedHttpRequest {
 }
 
 /// `FakeHost` 对出站 HTTP 请求的桩响应。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeHttpResponse {
     /// HTTP 状态码。
     pub status: u16,
@@ -78,7 +78,7 @@ struct FakeBodyState {
 }
 
 /// 模拟的 `KeyPool` 条目状态。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeKeyEntry {
     /// 凭据 ID。
     pub id: u64,
@@ -378,15 +378,15 @@ impl FakeHost {
 }
 
 /// 一致性套件对插件清单与 UI 声明的输入描述。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ManifestCheckInput {
     /// 插件 ID。
     pub id: String,
     /// 插件 SemVer 版本号。
     pub version: String,
-    /// 声明的 ABI 版本（如 `"0.1"`）。
+    /// 声明的 ABI 版本（如 `"1.0"`）。
     pub abi_version: String,
-    /// 声明的 `zenpie-decl` 版本（如 `"0.1"` 或 `"1.0"`）。
+    /// 声明的 `zenpie-decl` 版本（如 `"1.0"`）。
     pub decl_version: String,
     /// 插件声明的槽位列表（如 `["provider"]` 或 `["router"]`）。
     pub slots: Vec<String>,
@@ -401,7 +401,7 @@ pub struct ManifestCheckInput {
 }
 
 /// 单项一致性检查结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
     /// 检查名称（固定英文标识）。
     pub name: String,
@@ -412,7 +412,7 @@ pub struct CheckResult {
 }
 
 /// 一致性套件完整报告。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConformanceReport {
     /// 全部检查项结果。
     pub checks: Vec<CheckResult>,
@@ -474,11 +474,12 @@ impl ConformanceSuite {
         if input.id.trim().is_empty() {
             issues.push("empty plugin id".to_string());
         }
-        if input.abi_version != abi::ABI_VERSION {
+        // 与宿主一致：当前代与仍兼容的旧代都通过（core-wasm-abi.md §8 第 4 条）
+        if !abi::GENERATIONS.iter().any(|g| g.abi == input.abi_version) {
             issues.push(format!(
-                "abi_version `{}` != expected `{}`",
+                "abi_version `{}` is not supported (expected one of {:?})",
                 input.abi_version,
-                abi::ABI_VERSION
+                abi::GENERATIONS.iter().map(|g| g.abi).collect::<Vec<_>>()
             ));
         }
         if input.slots.is_empty() {

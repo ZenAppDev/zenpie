@@ -1,6 +1,7 @@
-# Core Wasm ABI 规范（`zenpie:plugin@0.1.0` on `wasmi`）
+# Core Wasm ABI 规范（`zenpie:plugin@1.0.0` on `wasmi`）
 
-> 状态：草案 v0.2（2026-12-07，已由 spike 验证），变更档位 **L2（公共 ABI）**。
+> 状态：**v1.0 定版**（2026-12-08，[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 范围：Track A Core Wasm + `declarative`），变更档位 **L2（公共 ABI）**。
+> 自 v1.0 起按 SemVer 演进（[03-plugin-abi.md §8.1](../architecture/03-plugin-abi.md)）；`0.1` 预发布插件按 §8 第 4 条继续兼容，见 §11。
 > 上位约束：[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[03-plugin-abi.md §3 / §7](../architecture/03-plugin-abi.md)。
 > 实测依据：[wasmi spike 实测报告](../knowledge/wasmi-spike-results.md)（`spikes/wasmi/`）。
 
@@ -43,7 +44,7 @@ ADR-0002 定案用 `wasmi` 执行 Core Wasm（`wasm32-unknown-unknown`），并�
 模块必须且只能包含一个名为 `zenpie:abi` 的自定义段，载荷为 UTF-8 JSON：
 
 ```json
-{"abi":"0.1","wit":"zenpie:plugin@0.1.0","worlds":["mcp-hub-plugin"],"sdk":"zenpie-plugin/0.1.0"}
+{"abi":"1.0","wit":"zenpie:plugin@1.0.0","worlds":["mcp-hub-plugin"],"sdk":"zenpie-plugin/1.0.0"}
 ```
 
 | 字段 | 含义 | 宿主校验 |
@@ -61,9 +62,9 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 
 | 方向 | 模块名 / 导出名 | 示例 |
 | --- | --- | --- |
-| 宿主导入（WIT `import` 接口） | 模块 `zenpie:plugin/<interface>@<version>`，字段为 WIT 函数名（kebab-case） | `("zenpie:plugin/host@0.1.0", "http-send")` |
-| 插件导出（WIT `export` 接口） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/mcp-hub@0.1.0#call-tool` |
-| ABI 运行时导入（不在 WIT 内） | 模块 `zenpie:abi@0.1`：`take`（§5.2）、`return`（§5.6） | `("zenpie:abi@0.1", "take")` |
+| 宿主导入（WIT `import` 接口） | 模块 `zenpie:plugin/<interface>@<version>`，字段为 WIT 函数名（kebab-case） | `("zenpie:plugin/host@1.0.0", "http-send")` |
+| 插件导出（WIT `export` 接口） | `zenpie:plugin/<interface>@<version>#<function>` | `zenpie:plugin/mcp-hub@1.0.0#call-tool` |
+| ABI 运行时导入（不在 WIT 内） | 模块 `zenpie:abi@1.0`：`take`（§5.2）、`return`（§5.6） | `("zenpie:abi@1.0", "take")` |
 
 **只允许上述三类导入模块**。出现 `env`、`wasi_snapshot_preview1`、`__wbindgen_placeholder__` 等任何其他模块，Stage 4 以 `abi_import_unknown` 拒绝，并在诊断中提示「插件依赖了 WASI / wasm-bindgen，请改用 `zenpie-plugin` 提供的宿主能力」。
 
@@ -113,7 +114,7 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 
 1. 插件把参数对象写入自己的内存，传入 `(ptr, len)`。宿主只读、不保留指针；调用返回后插件自行释放。
 2. 宿主完成调用（可能先挂起、异步完成后再恢复），把**完整的 WIT 返回值 JSON**（含 `result` 信封）放入该实例唯一的**收件箱**，返回其字节长度 `n`；无返回值的函数返回 `0`。
-3. `n > 0` 时，插件分配 `n` 字节并调用 `("zenpie:abi@0.1", "take")(ptr: i32, len: i32)` 取回；`len` 必须等于 `n`，取回后收件箱清空。
+3. `n > 0` 时，插件分配 `n` 字节并调用 `("zenpie:abi@1.0", "take")(ptr: i32, len: i32)` 取回；`len` 必须等于 `n`，取回后收件箱清空。
 4. 插件在取回前又发起下一次导入调用时，宿主丢弃未取回的内容；导出调用结束时收件箱一并清空。
 
 **为什么用收件箱而不让宿主直接写插件内存**：宿主要写插件内存，就得先调用插件的 `zenpie_alloc`，而此时插件正挂起在导入调用里。实测 `wasmi` 允许这种重入（[实测报告 M10](../knowledge/wasmi-spike-results.md)），但两种方案都要多一次边界穿越与一次拷贝，开销相同。收件箱换来「插件挂起期间宿主不执行任何插件代码」这条不变量：fuel 计量与陷阱归属都只对应一次导出调用，也不要求非 Rust 语言的插件运行时保证分配器在挂起点可重入。
@@ -161,7 +162,7 @@ SDK 通过 `#[unsafe(link_section = "zenpie:abi")]` 静态数组写入该段。�
 
 WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-response`，而流式改写需要在**返回响应头之后继续写响应体**。如果插件只能在导出函数结束时返回，响应头就要等整条流处理完才能发出，流式输出退化成整体返回。
 
-为此提供 ABI 运行时导入 **`("zenpie:abi@0.1", "return")(ptr: i32, len: i32)`**，语义与 Component Model 的 `task.return` 一致：
+为此提供 ABI 运行时导入 **`("zenpie:abi@1.0", "return")(ptr: i32, len: i32)`**，语义与 Component Model 的 `task.return` 一致：
 
 1. 插件在导出执行中途调用 `return`，把该函数完整的 WIT 返回值 JSON（与 §5.1 的返回载荷格式相同）交给宿主。宿主复制后即可把结果交给调用方（例如立刻向客户端发出响应头），插件继续执行。
 2. 调用过 `return` 的导出，函数本身必须返回 `0`；同一次导出调用内第二次调用 `return`，或调用过 `return` 后又返回非 `0`，都属于 ABI 违规。
@@ -204,7 +205,7 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 1. **类型白名单**：`zenpie-abi` 用 `wit-parser` 遍历全部接口，出现 §4 未覆盖的类型即失败。
 2. **签名推导**：由 WIT 机械推导每个函数的 Core 名称与签名（§5.3 的数据面函数查表），生成 `zenpie-abi` 内的常量表，宿主链接器与 SDK 宏都只读这张表。
 3. **宿主完备性**：`zenpie-host` 测试断言每个 WIT 导入函数都已注册实现，签名与常量表一致。
-4. **版本联动**：WIT 包版本变化时 Core 模块名随之变化（§3），旧插件导入校验自然失败；需要兼容旧版本时，宿主并行链接多个版本的导入模块。
+4. **版本联动**：WIT 包版本变化时 Core 模块名随之变化（§3），旧插件导入校验自然失败；需要兼容旧版本时，宿主并行链接多个版本的导入模块（`zenpie_abi::core::GENERATIONS`，§11）。
 
 ## 9. 本规范之外的待决项
 
@@ -220,3 +221,19 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 - **宿主自实现 Canonical ABI、插件用 `wit-bindgen`**：宿主要实现展平规则、返回区与 post-return，且 `cabi_realloc` 写回路径同样需要重入挂起中的实例（§5.2）。
 - **宿主直接调用插件分配器写回结果**：重入挂起实例，见 §5.2。
 - **允许 WASI P1 或 wasm-bindgen 导入**：引入隐式 IO 与 JS 胶水，违反 [03-plugin-abi.md §3](../architecture/03-plugin-abi.md) 的「零隐式 IO」。
+
+## 11. 版本代与旧插件兼容（v1.0）
+
+> 决策与否决方案见 [ADR-0009](../adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md)。
+
+宿主按 `zenpie:abi` 段的 `abi` + `wit` **精确**选出插件所属的「代」（`zenpie_abi::core::GENERATIONS`），其后的导入白名单、导出名核对与运行期导出调用全部使用这一代的命名。当前登记两代：
+
+| 代 | `abi` / `wit` | 导入模块 | 导出名 | 适用插件 |
+| --- | --- | --- | --- | --- |
+| 当前（`CURRENT`） | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `zenpie-plugin` 1.x SDK 产出的插件 |
+| 兼容（`LEGACY_0_1`） | `0.1` / `zenpie:plugin@0.1.0` | `zenpie:plugin/host@0.1.0`、`zenpie:plugin/host-local-probe@0.1.0`、`zenpie:abi@0.1` | `zenpie:plugin/<iface>@0.1.0#<fn>` | v0.1.x / v0.2.x 宿主时期发布的插件 |
+
+- 两代的函数集合、签名、JSON 编码与调用约定**完全相同**，差别只在模块名与导出名里的版本号。宿主把同一套导入实现经 `wasmi::Linker::alias_module` 挂到旧模块名下，没有第二份实现。
+- **禁止混用**：段声明哪一代，导入与导出就必须全部是那一代的命名；`abi` 与 `wit` 不属同一代、或段与 `plugin.toml` 的 `abi_version` 不一致，都以 `abi_incompatible` 拒绝。
+- **次版本演进**：将来的 `1.1` 只做加法（新增可选接口/方法、record 尾部可选字段）。由于 WIT 包版本拼在模块名里，`1.1` 宿主会把 `1.0` 也登记为一代，`abi = "1.0"` 的插件照常加载；Stage 0/1 粗筛按 SemVer 放行 `1.x`（插件次版本不高于宿主）。
+- **退役**：`0.1` 兼容代保留到 `2.0`，届时在宿主 CHANGELOG 中提前一个版本公告。

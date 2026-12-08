@@ -95,6 +95,19 @@ fn yes() -> bool {
     true
 }
 
+/// 与反序列化一个只有 `id` 的条目等价：默认启用、全局、静态。
+impl Default for Assignment {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            enabled: yes(),
+            targets: Targets::default(),
+            load_mode: LoadMode::default(),
+        }
+    }
+}
+
 impl Assignment {
     /// 该条目对某个 Agent 是否可见（已启用且命中目标）。
     pub fn visible_to(&self, agent: Option<&str>) -> bool {

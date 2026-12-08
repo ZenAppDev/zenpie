@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 use wasmi::{ExternType, Module, ValType};
 use zenpie_abi::core::{
-    self, CUSTOM_SECTION, CoreSig, CoreType, EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY,
-    LOCAL_PROBE_MODULE, SIG_ALLOC, SIG_FREE, SIG_JSON, World,
+    self, AbiGeneration, CUSTOM_SECTION, CoreSig, CoreType, EXPORT_ALLOC, EXPORT_FREE,
+    EXPORT_MEMORY, SIG_ALLOC, SIG_FREE, SIG_JSON, World,
 };
 
 use crate::{Manifest, Slot};
@@ -148,6 +148,13 @@ pub struct AbiSection {
     pub sdk: String,
 }
 
+impl AbiSection {
+    /// 本模块所属的 ABI 代（静态校验通过的模块一定有）。宿主按它拼导出名调用插件。
+    pub fn generation(&self) -> Option<&'static AbiGeneration> {
+        core::generation(&self.abi, &self.wit)
+    }
+}
+
 fn core_types(sig: CoreSig) -> (Vec<ValType>, Vec<ValType>) {
     let map = |t: &CoreType| match t {
         CoreType::I32 => ValType::I32,
@@ -199,21 +206,17 @@ pub fn validate_module(
     };
     let section: AbiSection =
         serde_json::from_slice(data).map_err(|e| LoadError::AbiSectionInvalid(e.to_string()))?;
-    let same_minor = |v: &str| {
-        v.split('.')
-            .take(2)
-            .eq(core::ABI_VERSION.split('.').take(2))
+    // 按段里的 abi / wit 选出对应的代（1.0 或兼容的 0.1），之后的导入导出都按这一代的命名核对
+    let generation = match core::generation(&section.abi, &section.wit) {
+        Some(g) if section.abi == manifest.abi_version => g,
+        _ => {
+            return Err(LoadError::AbiIncompatible {
+                abi: section.abi,
+                wit: section.wit,
+                manifest: manifest.abi_version.clone(),
+            });
+        }
     };
-    if !same_minor(&section.abi)
-        || section.wit != core::WIT_PACKAGE
-        || section.abi != manifest.abi_version
-    {
-        return Err(LoadError::AbiIncompatible {
-            abi: section.abi,
-            wit: section.wit,
-            manifest: manifest.abi_version.clone(),
-        });
-    }
     let declared: BTreeSet<&str> = section.worlds.iter().map(String::as_str).collect();
     let required = required_worlds(manifest);
     for (slot, world) in &required {
@@ -232,10 +235,10 @@ pub fn validate_module(
             module: m.to_string(),
             name: n.to_string(),
         };
-        if m == LOCAL_PROBE_MODULE && !local_allowed {
+        if generation.is_local_probe(m) && !local_allowed {
             return Err(unknown());
         }
-        let entry = core::import(m, n).ok_or_else(unknown)?;
+        let entry = generation.import(m, n).ok_or_else(unknown)?;
         if !func_matches(import.ty(), entry.sig) {
             return Err(LoadError::AbiImportSignature {
                 module: m.to_string(),
@@ -276,7 +279,7 @@ pub fn validate_module(
                 continue;
             }
             for f in iface.functions {
-                let name = core::export_name(iface.name, f);
+                let name = generation.export_name(iface.name, f);
                 let ty =
                     export_ty(&name).ok_or_else(|| LoadError::AbiExportMissing(name.clone()))?;
                 if !func_matches(&ty, SIG_JSON) {

@@ -160,11 +160,11 @@ zenpie/
 ├── deny.toml                       # 许可证 + 封禁 cc/cmake/ring/aws-lc-sys/openssl-sys/zstd-sys/libz-sys/libsqlite3-sys
 ├── wit/zenpie-plugin.wit           # WebAssembly 组件契约真源
 ├── crates/
-│   ├── zenpie-decl/                # 独立发版：布局模板、KeyPool/AgentTargets/LoadMode 与 SyncPlan
-│   ├── zenpie-abi/                 # 独立发版：WIT 绑定与 abi_stable 纯 Rust 契约
-│   ├── zenpie-plugin/              # 独立发版：插件作者统一纯 Rust SDK（双端编译）
-│   ├── zenpie-plugin-test/         # 独立发版：FakeHost、越权/基数冲突检测与 dump_decl 一致性套件
-│   ├── zenpie-api/  zenpie-client/ # 管理 API 契约与纯 Rust reqwest 客户端
+│   ├── zenpie-decl/                # 独立发版 1.x：布局模板、KeyPool/AgentTargets/LoadMode 与 SyncPlan
+│   ├── zenpie-abi/                 # 独立发版 1.x：Core Wasm JSON ABI 常量表（WIT 真源映射）
+│   ├── zenpie-plugin/              # 独立发版 1.x：插件作者纯 Rust SDK（Core Wasm）
+│   ├── zenpie-plugin-test/         # 独立发版 1.x：FakeHost、越权/基数冲突检测与 dump_decl 一致性套件
+│   ├── zenpie-api/  zenpie-client/ # 管理 API 契约（独立发版 1.x）与纯 Rust reqwest 客户端
 │   ├── zenpie-edit/ zenpie-x/      # 保格式编辑器与三平台系统原语
 │   ├── zenpie-host/ zenpie-core/   # 核心加载器/能力总线 + 网关双平面/KeyPool/加密存储
 │   └── zenpied/  zenpie-agent/  desktop/  # 守护进程、本地加载器与 gpui 桌面端

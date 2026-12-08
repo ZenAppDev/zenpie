@@ -25,7 +25,7 @@ pub enum StructuredFormat {
 }
 
 /// 对一个键的设置或删除。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyEdit {
     /// 键路径：每一段是字面键名（如 `["mcp_servers", "zenpie", "url"]`）。
     pub keys: Vec<String>,
@@ -94,7 +94,7 @@ impl SyncOp {
 }
 
 /// 一次同步的完整计划。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncPlan {
     /// 计划所属的 Agent 插件 id（如 `agent-codex`）；也是受管区块的所有者。
     pub agent: String,

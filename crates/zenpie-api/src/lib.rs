@@ -2,6 +2,10 @@
 //!
 //! `zenpied` 的 axum 路由与 `zenpie-client` 的请求方法共用这里的路径与类型；桌面端只认这层契约，
 //! 不依赖网关实现（tests/deps 分层红线）。所有结构体对未知字段宽容，便于双端独立演进。
+//!
+//! `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1）：`1.x` 只追加路径常量、带 `#[serde(default)]` 的字段
+//! 与 `#[non_exhaustive]` 枚举的新变体。所有结构体都实现了 `Default`，下游构造时请写
+//! `..Default::default()`，追加字段就不会让你的代码编译失败。
 
 #![forbid(unsafe_code)]
 
@@ -120,7 +124,7 @@ pub mod paths {
 }
 
 /// 错误响应体。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ApiError {
     /// 稳定错误码（`unauthorized`、`not_found`、`invalid_input` …）。
     pub code: String,
@@ -228,7 +232,7 @@ impl NetworkZone {
 }
 
 /// `GET /api/v1/status`。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Status {
     /// 版本。
     pub version: String,
@@ -254,7 +258,7 @@ pub struct Status {
 }
 
 /// 插件在网关里的状态。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PluginState {
@@ -264,6 +268,7 @@ pub enum PluginState {
         instantiated: bool,
     },
     /// 通过守门但未启用。
+    #[default]
     Inactive,
     /// 等待用户确认（首次安装、哈希或权限变化）。
     PendingConfirmation {
@@ -285,7 +290,7 @@ pub enum PluginState {
 }
 
 /// 插件声明的界面入口。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PluginUi {
     /// `capability` 或 `none`。
     pub nav_slot: String,
@@ -296,7 +301,7 @@ pub struct PluginUi {
 }
 
 /// 一个插件槽位声明。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SlotInfo {
     /// 槽位。
     pub slot: String,
@@ -305,7 +310,7 @@ pub struct SlotInfo {
 }
 
 /// `GET /api/v1/plugins` 的一项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PluginInfo {
     /// id。
     pub id: String,
@@ -333,7 +338,7 @@ pub struct PluginInfo {
 }
 
 /// `POST /api/v1/plugins/{id}/confirm`：确认当前摘要（防止确认的不是用户看到的那一版）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ConfirmRequest {
     /// 用户在对话框里看到的联合 SHA-256。
     pub expected_sha256: String,
@@ -363,7 +368,7 @@ pub struct NewKeyRequest {
 }
 
 /// 新建凭据响应：明文只在这里出现一次。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NewKeyResponse {
     /// id。
     pub id: String,
@@ -372,7 +377,7 @@ pub struct NewKeyResponse {
 }
 
 /// 凭据概览（不含明文与哈希）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct KeySummary {
     /// id。
     pub id: String,
@@ -414,7 +419,7 @@ pub struct ZoneProfile {
 }
 
 /// 一次请求在本节点上尝试过的一跳（本机 provider、单跳对等节点或 MCP 工具）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TraceHop {
     /// `provider`（本机 provider 插件）/ `peer`（单跳对等节点）/ `mcp`（本机 MCP 总控）。
     pub target: String,
@@ -447,7 +452,7 @@ pub struct TraceHop {
 ///
 /// 跨节点时两端用同一个 `request_id`；对端记录的 `via` 含入口节点的 `instance_id`，
 /// 桌面端据此把多台节点的记录串成完整调用链（08 规范 §6.2）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RequestTrace {
     /// 跨节点共享追踪 ID（`X-Zenpie-Request-Id`）。
     pub request_id: String,
@@ -485,7 +490,7 @@ pub struct RequestTrace {
 }
 
 /// 向 KeyPool 添加一把 Key。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddPoolKeyRequest {
     /// 备注。
     pub label: String,
@@ -504,7 +509,7 @@ fn one() -> u32 {
 }
 
 /// KeyPool 里一把 Key 的实时状态（02-layout.md §4.1 `KeyPoolEditor`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PoolKeyStatus {
     /// id。
     pub id: u64,
@@ -523,7 +528,7 @@ pub struct PoolKeyStatus {
 }
 
 /// 一个 KeyPool 的概览。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PoolStatus {
     /// 插件。
     pub plugin: String,
@@ -536,7 +541,7 @@ pub struct PoolStatus {
 }
 
 /// `GET /api/v1/logs` 的一条已打码日志。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LogEntry {
     /// 插件 id。
     pub plugin: String,
@@ -550,7 +555,7 @@ pub struct LogEntry {
 }
 
 /// 管理面事件（`/api/v1/events` SSE 的 `event:` 名与 JSON 载荷）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Event {
     /// 事件名：`config.changed`、`plugin.state_changed`、`plugin.index_refreshed`、`plugin.updates_checked`、
     /// `plugin.updated`、`plugin.rolled_back`、`keypool.changed`。
@@ -576,7 +581,7 @@ pub fn mask_secret(secret: &str) -> String {
 // ------------------------------------------------------------------ 插件自发现与更新契约（05 规范 §6.2）
 
 /// 一个索引订阅源（`GET /api/v1/plugins/sources`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SourceInfo {
     /// 源 id。
     pub id: String,
@@ -597,7 +602,7 @@ fn default_true() -> bool {
 }
 
 /// 订阅源清单响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SourcesList {
     /// 格式版本。
     pub schema_version: u32,
@@ -607,7 +612,7 @@ pub struct SourcesList {
 }
 
 /// 索引条目的槽位声明。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RegistrySlot {
     /// 槽位名。
     pub slot: String,
@@ -616,7 +621,7 @@ pub struct RegistrySlot {
 }
 
 /// `registry.json` 条目视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RegistryEntryInfo {
     /// 插件 id。
     pub id: String,
@@ -669,7 +674,7 @@ pub struct RegistryEntryInfo {
 }
 
 /// 自发现目录中的一项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DiscoveredPlugin {
     /// 订阅源 id。
     pub source_id: String,
@@ -685,7 +690,7 @@ pub struct DiscoveredPlugin {
 }
 
 /// `POST /api/v1/plugins/discover` 响应。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DiscoverResponse {
     /// 发现列表。
     #[serde(default)]
@@ -811,7 +816,7 @@ impl CapabilityDiff {
 }
 
 /// Stage 0 版本与权限 Diff（原生更新确认对话框真源，05 规范 §5.1 / §6.3）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PluginUpdateDiff {
     /// 插件 id。
     pub id: String,
@@ -846,7 +851,7 @@ pub struct PluginUpdateDiff {
 }
 
 /// 应用暂存更新的结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ApplyUpdateResult {
     /// 是否成功落盘激活（失败自动回滚时为 `false`）。
     pub applied: bool,
@@ -865,7 +870,7 @@ pub struct ApplyUpdateResult {
 }
 
 /// 回滚结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RollbackResult {
     /// 已还原到的旧版本号。
     pub version: String,
@@ -888,7 +893,7 @@ pub enum PeerHealth {
 }
 
 /// 联邦自有模型条目（`GET /v1/federation/catalog`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FederationModel {
     /// 模型 ID（本节点自有，不带节点前缀）。
     pub id: String,
@@ -904,7 +909,7 @@ pub struct FederationModel {
 }
 
 /// 联邦自有 MCP 工具条目（`GET /v1/federation/catalog`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FederationMcpTool {
     /// 工具 ID。
     pub id: String,
@@ -922,7 +927,7 @@ pub struct FederationMcpTool {
 }
 
 /// `GET /v1/federation/catalog`：只导出本节点**自有能力**（`origin = local`），绝不转售其他 Peer。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FederationCatalog {
     /// 联邦协议版本。
     pub protocol_version: u32,
@@ -949,7 +954,7 @@ pub struct FederationCatalog {
 }
 
 /// `GET /api/v1/peers` 的一项对等节点视图。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PeerInfo {
     /// 本地别名 ID（用于 `<id>/<model>` 坐标）。
     pub id: String,
@@ -996,7 +1001,7 @@ pub struct PeerInfo {
 }
 
 /// `POST /api/v1/peers` 注册对等节点请求。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddPeerRequest {
     /// 本地别名 ID（仅限小写字母、数字与 `-` / `_`）。
     pub id: String,
