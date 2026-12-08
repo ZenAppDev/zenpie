@@ -122,7 +122,7 @@ pub fn sanitize_path(raw: &str, ctx: &PathContext) -> Result<String, SyncError> 
     if !hm.is_empty() {
         candidates.push(("$HOME", hm));
     }
-    candidates.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.1.len()));
 
     for (var, prefix) in candidates {
         if let Some(rest) = strip_prefix_dir(&clean, &prefix, ignore_case) {

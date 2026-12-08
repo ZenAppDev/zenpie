@@ -3240,8 +3240,14 @@ impl ShellView {
                                     p.text_secondary,
                                     format!(
                                         "Local: {} | Remote: {}",
-                                        citem.local_hash.as_deref().map_or("—", |h| &h[..h.len().min(8)]),
-                                        citem.remote_hash.as_deref().map_or("—", |h| &h[..h.len().min(8)]),
+                                        citem
+                                            .local_hash
+                                            .as_deref()
+                                            .map_or("—", |h| &h[..h.len().min(8)]),
+                                        citem
+                                            .remote_hash
+                                            .as_deref()
+                                            .map_or("—", |h| &h[..h.len().min(8)]),
                                     ),
                                 )),
                         )

@@ -204,12 +204,13 @@ impl SyncKey {
 
     /// 解密单条凭据；校验前缀、长度、认证标签及 AAD 条目路径绑定。
     pub fn open_entry(&self, item_path: &str, sealed: &str) -> Result<Vec<u8>, SyncCryptoError> {
-        let rest = sealed.strip_prefix(SYNC_ENVELOPE_PREFIX).ok_or_else(|| {
-            SyncCryptoError::Decrypt {
-                path: item_path.to_string(),
-                reason: format!("缺少前缀 `{SYNC_ENVELOPE_PREFIX}`"),
-            }
-        })?;
+        let rest =
+            sealed
+                .strip_prefix(SYNC_ENVELOPE_PREFIX)
+                .ok_or_else(|| SyncCryptoError::Decrypt {
+                    path: item_path.to_string(),
+                    reason: format!("缺少前缀 `{SYNC_ENVELOPE_PREFIX}`"),
+                })?;
         let blob = base64::engine::general_purpose::STANDARD
             .decode(rest)
             .map_err(|e| SyncCryptoError::Decrypt {
@@ -296,7 +297,9 @@ impl SecretsEnvelope {
     ) -> Result<Self, SyncCryptoError> {
         let mut entries = BTreeMap::new();
         for (path, secret) in plains {
-            let prev = existing.and_then(|e| e.entries.get(path)).map(String::as_str);
+            let prev = existing
+                .and_then(|e| e.entries.get(path))
+                .map(String::as_str);
             let sealed = key.seal_entry_idempotent(path, secret.as_bytes(), prev)?;
             entries.insert(path.clone(), sealed);
         }
@@ -394,7 +397,10 @@ mod tests {
         ));
 
         let mut plains = BTreeMap::new();
-        plains.insert("keypools/provider-std/openai/key-1".into(), "sk-live-abc".into());
+        plains.insert(
+            "keypools/provider-std/openai/key-1".into(),
+            "sk-live-abc".into(),
+        );
         plains.insert("peers/cloud-hk/api_key".into(), "zpk_peer_999".into());
 
         let env1 = SecretsEnvelope::seal_map(&k1, &plains, None).expect("seal1");
@@ -431,6 +437,9 @@ mod tests {
             .entries
             .insert("keypools/provider-std/openai/key-1".into(), b);
         swapped.entries.insert("peers/cloud-hk/api_key".into(), a);
-        assert!(swapped.open_map(&k1).is_err(), "置换条目路径必须被 AAD 拦截");
+        assert!(
+            swapped.open_map(&k1).is_err(),
+            "置换条目路径必须被 AAD 拦截"
+        );
     }
 }

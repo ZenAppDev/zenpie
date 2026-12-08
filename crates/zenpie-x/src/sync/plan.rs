@@ -123,9 +123,7 @@ impl SyncConfig {
                 self.schema_version
             )));
         }
-        if self.branch.trim().is_empty()
-            || self.branch.contains("..")
-            || self.branch.contains(' ')
+        if self.branch.trim().is_empty() || self.branch.contains("..") || self.branch.contains(' ')
         {
             return Err(SyncError::Invalid(format!(
                 "非法的同步分支名 `{}`",

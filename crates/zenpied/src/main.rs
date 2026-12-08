@@ -1274,11 +1274,14 @@ fn main() -> ExitCode {
                     serde_json::json!({"cmd": "sync.config", "config": cfg}),
                 )
             }
-            SyncCommand::Status { .. } => ipc_print(home, serde_json::json!({"cmd": "sync.status"})),
-            SyncCommand::Fetch => ipc_print(home, serde_json::json!({"cmd": "sync.fetch"})),
-            SyncCommand::Pull { apply } => {
-                ipc_print(home, serde_json::json!({"cmd": "sync.pull", "apply": apply}))
+            SyncCommand::Status { .. } => {
+                ipc_print(home, serde_json::json!({"cmd": "sync.status"}))
             }
+            SyncCommand::Fetch => ipc_print(home, serde_json::json!({"cmd": "sync.fetch"})),
+            SyncCommand::Pull { apply } => ipc_print(
+                home,
+                serde_json::json!({"cmd": "sync.pull", "apply": apply}),
+            ),
             SyncCommand::Push { message } => ipc_print(
                 home,
                 serde_json::json!({"cmd": "sync.push", "message": message}),

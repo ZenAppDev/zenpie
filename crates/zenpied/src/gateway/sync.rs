@@ -22,8 +22,8 @@ use zenpie_api::{
     SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult,
     SyncResolutionChoice, SyncResolveRequest, SyncStatus, paths,
 };
-use zenpie_core::config::{GatewayConfig, PeerRecord, PoolSpec, StoredKey, ZoneProfileRecord};
 use zenpie_core::Strategy;
+use zenpie_core::config::{GatewayConfig, PeerRecord, PoolSpec, StoredKey, ZoneProfileRecord};
 use zenpie_host::Slot;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, GitRunner, PathContext, SecretsEnvelope, SyncConfig,
@@ -50,9 +50,11 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
 
 fn sync_err_to_admin(err: SyncError) -> AdminError {
     match err {
-        SyncError::GitNotFound => {
-            AdminError::new(StatusCode::SERVICE_UNAVAILABLE, "git_not_found", err.to_string())
-        }
+        SyncError::GitNotFound => AdminError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "git_not_found",
+            err.to_string(),
+        ),
         SyncError::Busy => AdminError::new(StatusCode::CONFLICT, "sync_busy", err.to_string()),
         SyncError::NotConfigured => AdminError::new(
             StatusCode::BAD_REQUEST,
@@ -75,11 +77,9 @@ fn sync_err_to_admin(err: SyncError) -> AdminError {
         SyncError::ExcludedPath(_) | SyncError::Invalid(_) => {
             AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", err.to_string())
         }
-        SyncError::NonFastForward => AdminError::new(
-            StatusCode::CONFLICT,
-            "non_fast_forward",
-            err.to_string(),
-        ),
+        SyncError::NonFastForward => {
+            AdminError::new(StatusCode::CONFLICT, "non_fast_forward", err.to_string())
+        }
         SyncError::GitCommand { .. } | SyncError::Io(_) => AdminError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "sync_failed",
@@ -128,10 +128,7 @@ fn load_sync_key(s: &Shared) -> Result<Option<SyncKey>, SyncError> {
 
 fn build_git_runner(s: &Shared, cfg: &SyncConfig) -> Result<GitRunner, SyncError> {
     let token = std::env::var("ZENPIE_SYNC_GIT_TOKEN").ok();
-    Ok(
-        GitRunner::new(s.dirs.sync_empty_hooks_dir(), cfg.proxy.clone())?
-            .with_askpass_token(token),
-    )
+    Ok(GitRunner::new(s.dirs.sync_empty_hooks_dir(), cfg.proxy.clone())?.with_askpass_token(token))
 }
 
 // ------------------------------------------------------------------ 规范快照导出 / 导入（单写者边界）
@@ -184,10 +181,8 @@ pub(crate) fn export_gateway_snapshot(
             .unwrap_or_default()
             .cmp(b["id"].as_str().unwrap_or_default())
     });
-    let desired_val = sanitize_value_paths(
-        &json!({"schema_version": 1, "plugins": desired}),
-        &path_ctx,
-    )?;
+    let desired_val =
+        sanitize_value_paths(&json!({"schema_version": 1, "plugins": desired}), &path_ctx)?;
     files.insert(
         "gateway/plugins-desired.json".into(),
         String::from_utf8_lossy(&canonical_json_bytes(&desired_val)).into_owned(),
@@ -210,8 +205,8 @@ pub(crate) fn export_gateway_snapshot(
         let slots = slot_by_plugin.get(pid);
         let is_router = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Router.as_str()))
             || pid.contains("router");
-        let is_mcp = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Mcp.as_str()))
-            || pid.contains("mcp");
+        let is_mcp =
+            slots.is_some_and(|v| v.iter().any(|x| x == Slot::Mcp.as_str())) || pid.contains("mcp");
         let is_pipeline = slots.is_some_and(|v| {
             v.iter()
                 .any(|x| x == Slot::Middleware.as_str() || x == Slot::Observer.as_str())
@@ -331,10 +326,8 @@ pub(crate) fn export_gateway_snapshot(
                 })
             })
             .collect();
-        let peers_val = sanitize_value_paths(
-            &json!({"schema_version": 1, "peers": peers_tpl}),
-            &path_ctx,
-        )?;
+        let peers_val =
+            sanitize_value_paths(&json!({"schema_version": 1, "peers": peers_tpl}), &path_ctx)?;
         files.insert(
             "gateway/peers-template.json".into(),
             String::from_utf8_lossy(&canonical_json_bytes(&peers_val)).into_owned(),
@@ -408,11 +401,7 @@ pub(crate) async fn import_gateway_snapshot(
     let pipeline_val = parse_resolved("gateway/pipeline.json")?;
     let peers_val = parse_resolved("gateway/peers-template.json")?;
 
-    let installed_ids: BTreeSet<String> = s
-        .plugin_infos()
-        .into_iter()
-        .map(|p| p.id)
-        .collect();
+    let installed_ids: BTreeSet<String> = s.plugin_infos().into_iter().map(|p| p.id).collect();
 
     s.mutate_config("sync.imported", |cfg| {
         // 2. router.json
@@ -472,11 +461,8 @@ pub(crate) async fn import_gateway_snapshot(
                             .or_insert_with(PoolSpec::default);
                         entry.strategy = strategy;
 
-                        let existing_by_id: BTreeMap<u64, StoredKey> = entry
-                            .keys
-                            .iter()
-                            .map(|k| (k.id, k.clone()))
-                            .collect();
+                        let existing_by_id: BTreeMap<u64, StoredKey> =
+                            entry.keys.iter().map(|k| (k.id, k.clone())).collect();
                         let mut next_keys = Vec::new();
                         for k_val in spec_val
                             .get("keys")
@@ -498,10 +484,8 @@ pub(crate) async fn import_gateway_snapshot(
                                 .and_then(Value::as_u64)
                                 .unwrap_or(1)
                                 .max(1) as u32;
-                            let priority = k_val
-                                .get("priority")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0) as u32;
+                            let priority =
+                                k_val.get("priority").and_then(Value::as_u64).unwrap_or(0) as u32;
                             let secret_path = format!("keypools/{plugin_id}/{pool_id}/key-{id}");
                             if let Some(plain_secret) = snapshot.secrets.get(&secret_path) {
                                 let ctx = zenpie_core::config::key_context(plugin_id, pool_id, id);
@@ -685,7 +669,10 @@ fn export_local_files(
             let val: Value = serde_json::from_str(&raw)
                 .map_err(|e| SyncError::Invalid(format!("global.json 格式错误：{e}")))?;
             let clean = sanitize_value_paths(&val, path_ctx)?;
-            files.insert("local/profiles/global.json".into(), canonical_json_bytes(&clean));
+            files.insert(
+                "local/profiles/global.json".into(),
+                canonical_json_bytes(&clean),
+            );
         }
         let projects_dir = profiles_dir.join("projects");
         if projects_dir.is_dir() {
@@ -789,8 +776,11 @@ fn import_local_files(
                     }
                 }
             }
-            atomic_write(&desktop_path, &canonical_json_bytes(&Value::Object(current)))
-                .map_err(|e| SyncError::Io(e.to_string()))?;
+            atomic_write(
+                &desktop_path,
+                &canonical_json_bytes(&Value::Object(current)),
+            )
+            .map_err(|e| SyncError::Io(e.to_string()))?;
             applied.push(rel.clone());
         }
     }
@@ -840,17 +830,24 @@ fn build_local_tree(
 
     if sync_cfg.sync_secrets {
         let key = sync_key.ok_or_else(|| {
-            SyncError::DecryptFailed("已开启凭据同步（sync_secrets = true），但本机未配置 SyncKey".into())
+            SyncError::DecryptFailed(
+                "已开启凭据同步（sync_secrets = true），但本机未配置 SyncKey".into(),
+            )
         })?;
         let envelope = SecretsEnvelope::seal_map(key, &gw.secrets, existing_remote_secrets)?;
         let val = serde_json::to_value(&envelope).map_err(|e| SyncError::Invalid(e.to_string()))?;
-        tree.insert("secrets/secrets.enc.json".into(), canonical_json_bytes(&val));
+        tree.insert(
+            "secrets/secrets.enc.json".into(),
+            canonical_json_bytes(&val),
+        );
     }
 
     Ok(tree)
 }
 
-fn parse_remote_secrets(remote: &BTreeMap<String, Vec<u8>>) -> Result<Option<SecretsEnvelope>, SyncError> {
+fn parse_remote_secrets(
+    remote: &BTreeMap<String, Vec<u8>>,
+) -> Result<Option<SecretsEnvelope>, SyncError> {
     let Some(raw) = remote.get("secrets/secrets.enc.json") else {
         return Ok(None);
     };
@@ -885,6 +882,58 @@ fn verify_and_open_remote_secrets(
 fn has_local_domain_data(s: &Shared, sync_cfg: &SyncConfig) -> bool {
     s.dirs.profiles_dir().is_dir()
         || (sync_cfg.sync_desktop_prefs && s.dirs.desktop_config_path().is_file())
+}
+
+fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let empty_obj = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_object)
+            .is_none_or(|m| m.is_empty())
+    };
+    let empty_arr = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_array)
+            .is_none_or(|a| a.is_empty())
+    };
+    match rel {
+        "gateway/router.json" => empty_obj("settings") && empty_arr("zone_profiles"),
+        "gateway/mcp.json" => empty_obj("settings"),
+        "gateway/pipeline.json" => empty_obj("settings"),
+        "gateway/providers.json" => {
+            empty_obj("settings") && empty_obj("keypools") && empty_obj("granted_hosts")
+        }
+        "gateway/plugins-desired.json" => {
+            v.get("plugins")
+                .and_then(Value::as_array)
+                .is_none_or(|arr| {
+                    arr.iter()
+                        .all(|p| !p.get("active").and_then(Value::as_bool).unwrap_or(false))
+                })
+        }
+        "gateway/peers-template.json" => empty_arr("peers"),
+        "secrets/secrets.enc.json" => empty_obj("entries"),
+        _ => false,
+    }
+}
+
+/// 首次接入已有仓库（`last_synced_commit.is_none()`）时，将本机仍处于“空白默认态”的文件视作与基线一致，
+/// 避免新设备首次拉取把空配置误报为三方并发冲突；但若本机确有用户改动，仍严格保留冲突保护。
+fn effective_base_hashes(
+    state: &SyncState,
+    local_files: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, String> {
+    let mut base = state.base_hashes.clone();
+    if state.last_synced_commit.is_none() {
+        for (rel, bytes) in local_files {
+            if !base.contains_key(rel) && is_empty_default_local_file(rel, bytes) {
+                base.insert(rel.clone(), sha256_hex(bytes));
+            }
+        }
+    }
+    base
 }
 
 fn filter_remote_for_scope(
@@ -938,14 +987,15 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
         )
         .unwrap_or_default();
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
-        let plan = compute_three_way(
-            &state.base_hashes,
-            &local_files,
-            &remote_scoped,
-            &state.resolutions,
-        );
+        let eff_base = effective_base_hashes(&state, &local_files);
+        let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
         let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
-        (plan.local_ahead, plan.remote_ahead, plan.converged, conflicts)
+        (
+            plan.local_ahead,
+            plan.remote_ahead,
+            plan.converged,
+            conflicts,
+        )
     } else {
         (
             Vec::new(),
@@ -1001,7 +1051,11 @@ pub(crate) fn update_sync_config(
 
     let mut generated_sync_key = None;
     let mut active_key = load_sync_key(s)?;
-    if let Some(phrase) = req.sync_key_phrase.as_deref().filter(|p| !p.trim().is_empty()) {
+    if let Some(phrase) = req
+        .sync_key_phrase
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
         let parsed = SyncKey::from_recovery_phrase(phrase)?;
         parsed.save_to_file(&s.dirs.sync_key_path())?;
         active_key = Some(parsed);
@@ -1051,12 +1105,8 @@ pub(crate) fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
         include_local,
     )?;
     let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
-    let plan = compute_three_way(
-        &state.base_hashes,
-        &local_files,
-        &remote_scoped,
-        &state.resolutions,
-    );
+    let eff_base = effective_base_hashes(&state, &local_files);
+    let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
     state.pending_conflicts = plan.conflicts;
     state.save(&s.dirs.sync_state_path())?;
 
@@ -1097,12 +1147,15 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     let mut state = SyncState::load(&s.dirs.sync_state_path());
     state.last_remote_commit = remote_commit.clone();
 
-    let plan = compute_three_way(
-        &state.base_hashes,
-        &local_files,
-        &remote_scoped,
-        &state.resolutions,
-    );
+    // 在应用任何变更前优先校验 SyncKey 指纹与密文完整性（严格 fail-closed，13 规范 §4.2）
+    let decrypted_secrets = if apply {
+        verify_and_open_remote_secrets(&remote_full, &cfg, key.as_ref())?
+    } else {
+        BTreeMap::new()
+    };
+
+    let eff_base = effective_base_hashes(&state, &local_files);
+    let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
     if !plan.conflicts.is_empty() {
         state.pending_conflicts = plan.conflicts.clone();
         state.save(&s.dirs.sync_state_path())?;
@@ -1130,9 +1183,6 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
             pending_sync_agents: state.pending_sync_agents,
         });
     }
-
-    // 在写入任何本机文件前，先严格验证并解密远端密文（fail-closed，13 规范 §4.2）
-    let decrypted_secrets = verify_and_open_remote_secrets(&remote_full, &cfg, key.as_ref())?;
 
     let mut gw_files = BTreeMap::new();
     let mut local_updates = BTreeMap::new();
@@ -1162,11 +1212,13 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
     }
 
     let path_ctx = PathContext::current(&s.dirs, None);
-    let (local_applied, pending_sync_agents) =
-        import_local_files(s, &local_updates, &path_ctx)?;
+    let (local_applied, pending_sync_agents) = import_local_files(s, &local_updates, &path_ctx)?;
     applied_files.extend(local_applied);
     if remote_scoped.contains_key("secrets/secrets.enc.json")
-        && plan.remote_ahead.iter().any(|p| p == "secrets/secrets.enc.json")
+        && plan
+            .remote_ahead
+            .iter()
+            .any(|p| p == "secrets/secrets.enc.json")
     {
         applied_files.push("secrets/secrets.enc.json".into());
     }
@@ -1238,12 +1290,8 @@ pub(crate) async fn sync_push(
             include_local,
         )?;
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
-        let plan = compute_three_way(
-            &state.base_hashes,
-            &local_files,
-            &remote_scoped,
-            &state.resolutions,
-        );
+        let eff_base = effective_base_hashes(&state, &local_files);
+        let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
 
         if !plan.conflicts.is_empty() {
             state.pending_conflicts = plan.conflicts.clone();
@@ -1367,7 +1415,10 @@ pub(crate) async fn sync_push(
                 state.last_remote_commit = Some(new_commit.clone());
                 state.last_synced_at = Some(now_unix_secs());
                 state.save(&s.dirs.sync_state_path())?;
-                s.emit("sync.status_changed", json!({"what": "pushed", "commit": new_commit}));
+                s.emit(
+                    "sync.status_changed",
+                    json!({"what": "pushed", "commit": new_commit}),
+                );
                 return Ok(SyncPushResult {
                     pushed: true,
                     commit: Some(new_commit),

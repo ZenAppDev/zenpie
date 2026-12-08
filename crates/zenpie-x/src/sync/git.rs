@@ -256,7 +256,11 @@ impl GitRunner {
     }
 
     /// 解析某个 ref 的完整 commit hash（不存在时返回 `None`）。
-    pub fn resolve_ref(&self, repo_dir: &Path, reference: &str) -> Result<Option<String>, SyncError> {
+    pub fn resolve_ref(
+        &self,
+        repo_dir: &Path,
+        reference: &str,
+    ) -> Result<Option<String>, SyncError> {
         match self.run_raw(Some(repo_dir), &["rev-parse", "--verify", reference]) {
             Ok(out) => {
                 let s = String::from_utf8_lossy(&out).trim().to_string();
@@ -380,7 +384,11 @@ impl GitRunner {
     }
 
     /// 获取最近两次提交中某个文件的差异行数（用于测试验证未变凭据 0 行 Git Diff）。
-    pub fn last_commit_diff_for(&self, repo_dir: &Path, rel_path: &str) -> Result<String, SyncError> {
+    pub fn last_commit_diff_for(
+        &self,
+        repo_dir: &Path,
+        rel_path: &str,
+    ) -> Result<String, SyncError> {
         let out = self.run_raw(
             Some(repo_dir),
             &["diff", "--unified=0", "HEAD~1", "HEAD", "--", rel_path],

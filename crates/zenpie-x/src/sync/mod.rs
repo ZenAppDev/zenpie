@@ -57,7 +57,9 @@ pub enum SyncError {
     #[error("凭据加解密失败：{0}")]
     DecryptFailed(String),
     /// 检测到无法归约为逻辑前缀的 OS 裸绝对路径（fail-closed）。
-    #[error("路径 `{0}` 为未映射的本机绝对路径，请改用 $HOME / $ZENPIE_HOME / $REPO_ROOT 或标为仅本机保留")]
+    #[error(
+        "路径 `{0}` 为未映射的本机绝对路径，请改用 $HOME / $ZENPIE_HOME / $REPO_ROOT 或标为仅本机保留"
+    )]
     UnmappedAbsolutePath(String),
     /// 触碰硬排除清单或非法相对路径。
     #[error("禁止同步受排除或非法路径：{0}")]
