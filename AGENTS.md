@@ -14,7 +14,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 | --- | --- |
 | 改动只能通过 PR 合入 `main`，只允许 Squash merge | GitHub ruleset `protect-main` 和仓库合并设置 |
 | PR 标题使用 Conventional Commits 英文前缀 | `.github/workflows/harness.yml` |
-| `zenpie-host` 和 `zenpie-core` 不依赖 C 编译器 | `.github/workflows/rust.yml` 中的 `gateway-zero-c`、`tests/deps/tests/workspace.rs`、`deny.toml` |
+| `zenpie-host` 和 `zenpie-core` 不依赖 C 编译器 | `.github/workflows/ci.yml` 中的 `gateway-zero-c`、`tests/deps/tests/workspace.rs`、`deny.toml` |
 | crate 分层和依赖方向 | `tests/deps/tests/workspace.rs` |
 | `docs/` 目录、英文文件名、ADR 格式和失效链接 | `npm run context:check` 中的 `docstrata check` |
 | 常驻上下文大小、失效的路径引用、文档抄写源码、skill 按需加载 | `npm run context:check` 中的 `scripts/context-lint.mjs` |

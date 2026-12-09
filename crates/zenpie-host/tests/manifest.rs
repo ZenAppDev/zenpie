@@ -383,6 +383,33 @@ fn non_local_slot_cannot_claim_agent_paths() {
 }
 
 #[test]
+fn private_network_capability_is_provider_only() {
+    let provider = AGENT_CODEX
+        .replace("slot = \"agent\"", "slot = \"provider\"")
+        .replace(
+            "agent_paths = [\"$HOME/.codex/**\"]",
+            "agent_paths = []\nallow_private_network = true",
+        )
+        .replace("probe_binaries = [\"codex\"]", "probe_binaries = []");
+    let m = parse_ok(&provider);
+    assert!(m.capabilities.allow_private_network);
+
+    let observer = MCP_HUB.replace(
+        "storage = true",
+        "storage = true\nallow_private_network = true",
+    );
+    let m = Manifest::parse(&observer).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("非 provider 不得声明内网能力");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. }
+            if capability == "allow_private_network"
+    ));
+}
+
+#[test]
 fn rejects_allow_hosts_with_scheme_or_port() {
     for bad in [
         "https://api.tavily.com",

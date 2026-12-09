@@ -22,7 +22,7 @@ exclude = ["spikes"]
 default-members = ["crates/zenpied", "crates/zenpie-agent", "crates/desktop"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.3"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -34,18 +34,18 @@ publish = false
 # 工作区内部 crate。契约 crate（abi / decl / api / plugin / plugin-test）独立发版、固定 1.x；
 # 其余跟随 [workspace.package].version，由发版流水线统一改写（scripts/release/releaselib.py）
 zenpie-decl = { version = "1.0.0", path = "crates/zenpie-decl" }
-zenpie-abi = { version = "1.0.0", path = "crates/zenpie-abi" }
-zenpie-plugin = { version = "1.0.0", path = "crates/zenpie-plugin" }
-zenpie-plugin-test = { version = "1.0.0", path = "crates/zenpie-plugin-test" }
-zenpie-api = { version = "1.0.0", path = "crates/zenpie-api" }
-zenpie-client = { version = "0.4.0", path = "crates/zenpie-client" }
-zenpie-edit = { version = "0.4.0", path = "crates/zenpie-edit" }
-zenpie-x = { version = "0.4.0", path = "crates/zenpie-x" }
-zenpie-host = { version = "0.4.0", path = "crates/zenpie-host" }
-zenpie-core = { version = "0.4.0", path = "crates/zenpie-core" }
-zenpie-agent = { version = "0.4.0", path = "crates/zenpie-agent" }
+zenpie-abi = { version = "1.1.0", path = "crates/zenpie-abi" }
+zenpie-plugin = { version = "1.1.0", path = "crates/zenpie-plugin" }
+zenpie-plugin-test = { version = "1.1.0", path = "crates/zenpie-plugin-test" }
+zenpie-api = { version = "1.1.0", path = "crates/zenpie-api" }
+zenpie-client = { version = "0.4.3", path = "crates/zenpie-client" }
+zenpie-edit = { version = "0.4.3", path = "crates/zenpie-edit" }
+zenpie-x = { version = "0.4.3", path = "crates/zenpie-x" }
+zenpie-host = { version = "0.4.3", path = "crates/zenpie-host" }
+zenpie-core = { version = "0.4.3", path = "crates/zenpie-core" }
+zenpie-agent = { version = "0.4.3", path = "crates/zenpie-agent" }
 # 仅供 tests/e2e 的 Layer C 无头驱动 daemonctl / 能力中心矩阵
-desktop = { version = "0.4.0", path = "crates/desktop" }
+desktop = { version = "0.4.3", path = "crates/desktop" }
 
 # 异步与 HTTP（§7：全部纯 Rust）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "process", "sync", "time"] }

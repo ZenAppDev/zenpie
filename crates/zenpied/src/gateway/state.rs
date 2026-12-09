@@ -124,6 +124,8 @@ pub struct Shared {
     pub(crate) mcp_http: ArcSwap<reqwest::Client>,
     /// Plugin Wasm `http-send` transport handle for live proxy hot-reloading.
     pub(crate) plugin_transport: Arc<ReqwestTransport>,
+    /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA) for live proxy hot-reloading.
+    pub(crate) plugin_private_transport: Arc<ReqwestTransport>,
     /// Outbound HTTP policy (retained for rebuilding clients during live proxy hot-reload).
     pub(crate) http_policy: HttpPolicy,
     /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache (Magpie Tier 4 pattern).
@@ -177,10 +179,17 @@ fn build_net_config(
     Ok(net)
 }
 
+struct OutboundClients {
+    discovery_http: reqwest::Client,
+    plugin_http: reqwest::Client,
+    plugin_private_http: reqwest::Client,
+    mcp_http: reqwest::Client,
+}
+
 fn build_outbound_clients_from_net(
     net: &zenpie_core::net::NetConfig,
-    public_only: bool,
-) -> Result<(reqwest::Client, reqwest::Client, reqwest::Client), GatewayError> {
+    allow_private_ip: bool,
+) -> Result<OutboundClients, GatewayError> {
     // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
     // 插件出站 `transport` 仍严格保持 `max_redirects = 0`（防 302 绕过 `http_allow_hosts`）。
     let discovery_net = zenpie_core::net::NetConfig {
@@ -189,11 +198,22 @@ fn build_outbound_clients_from_net(
     };
     let discovery_http = zenpie_core::net::http_client(&discovery_net)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    let plugin_http = zenpie_core::net::plugin_http_client(net, public_only)
+    let plugin_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    let mcp_http = zenpie_core::net::plugin_http_client(net, public_only)
+    let plugin_private_http = if allow_private_ip {
+        plugin_http.clone()
+    } else {
+        zenpie_core::net::plugin_private_network_http_client(net)
+            .map_err(|e| GatewayError::Config(e.to_string()))?
+    };
+    let mcp_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    Ok((discovery_http, plugin_http, mcp_http))
+    Ok(OutboundClients {
+        discovery_http,
+        plugin_http,
+        plugin_private_http,
+        mcp_http,
+    })
 }
 
 impl Shared {
@@ -229,11 +249,16 @@ impl Shared {
             let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
             build_net_config(&cfg.net, net_override)?
         };
-        let (discovery_http, plugin_http, mcp_http) =
-            build_outbound_clients_from_net(&net, !http_policy.allow_private_ip)?;
-        let plugin_transport = Arc::new(ReqwestTransport::new(plugin_http));
+        let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
+        let plugin_transport = Arc::new(ReqwestTransport::new(clients.plugin_http));
+        let plugin_private_transport = Arc::new(ReqwestTransport::new(clients.plugin_private_http));
+        let discovery_http = clients.discovery_http;
+        let mcp_http = clients.mcp_http;
         let services = HostServices {
             http: Some(Arc::clone(&plugin_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>),
+            http_private: Some(
+                Arc::clone(&plugin_private_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>
+            ),
             http_policy,
             host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
             settings: Some(Arc::new(ConfigSettings(Arc::clone(&config)))),
@@ -297,6 +322,7 @@ impl Shared {
             http: ArcSwap::from_pointee(discovery_http),
             mcp_http: ArcSwap::from_pointee(mcp_http),
             plugin_transport,
+            plugin_private_transport,
             dev_network: http_policy.allow_plain_http,
             http_policy,
             effort_clamp: Mutex::new(BTreeMap::new()),
@@ -464,13 +490,15 @@ impl Shared {
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
         let gw_net = self.config().net;
         let core_net = build_net_config(&gw_net, Some(normalized.clone()))?;
-        let (discovery_http, plugin_http, mcp_http) =
-            build_outbound_clients_from_net(&core_net, !self.http_policy.allow_private_ip)?;
+        let clients =
+            build_outbound_clients_from_net(&core_net, self.http_policy.allow_private_ip)?;
         zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
             .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
-        self.http.store(Arc::new(discovery_http));
-        self.mcp_http.store(Arc::new(mcp_http));
-        self.plugin_transport.swap_client(plugin_http);
+        self.http.store(Arc::new(clients.discovery_http));
+        self.mcp_http.store(Arc::new(clients.mcp_http));
+        self.plugin_transport.swap_client(clients.plugin_http);
+        self.plugin_private_transport
+            .swap_client(clients.plugin_private_http);
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit(
             "network.updated",

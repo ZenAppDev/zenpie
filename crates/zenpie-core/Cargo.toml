@@ -9,6 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 
+[features]
+test-dns = []
+
 [dependencies]
 aes-gcm.workspace = true
 base64.workspace = true

@@ -19,13 +19,13 @@ use zenpie_api::{
 };
 use zenpie_client::AdminClient;
 
-/// 三个独占能力槽位（01-architecture.md §1.1；WebSearch 作为 MCP 工具归入 `mcp`）。
-pub const EXCLUSIVE_SLOTS: [&str; 3] = ["router", "mcp", "skills"];
+/// 四个独占能力槽位（01-architecture.md §1.1、14-protocol-translation.md；WebSearch 作为 MCP 工具归入 `mcp`）。
+pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
 
 /// 插件所属运行宿主（D5）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PluginHost {
-    /// 网关宿主（`zenpied`：`router` / `mcp` / `provider` / `middleware` / `observer`）。
+    /// 网关宿主（`zenpied`：`router` / `protocol` / `mcp` / `provider` / `middleware` / `observer`）。
     Gateway,
     /// 本机宿主（`zenpie-agent`：`skills` / `agent`）。
     Local,
@@ -202,7 +202,7 @@ pub enum PluginDrawerResponse {
 /// 独占能力槽位视图的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExclusiveSlotRow {
-    /// 槽位名（`router` / `mcp` / `skills`）。
+    /// 槽位名（`router` / `protocol` / `mcp` / `skills`）。
     pub slot: String,
     /// 所属宿主。
     pub host: PluginHost,
@@ -234,7 +234,7 @@ pub struct CatalogPluginRow {
 pub struct LocalPluginsSnapshot {
     /// 双宿主已安装插件合并列表。
     pub installed: Vec<InstalledPluginRow>,
-    /// 3 个独占能力槽位状态。
+    /// 4 个独占能力槽位状态。
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
     /// 可升级插件数（基于本地共享缓存比对；为 0 时完全安静）。
     pub update_count: usize,
@@ -262,7 +262,7 @@ pub struct PluginCenterSnapshot {
     pub installed: Vec<InstalledPluginRow>,
     /// 订阅源索引目录。
     pub catalog: Vec<CatalogPluginRow>,
-    /// 3 个独占能力槽位状态。
+    /// 4 个独占能力槽位状态。
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
     /// 可升级插件数（侧栏「插件中心」素净计数；为 0 时完全安静）。
     pub update_count: usize,
@@ -273,7 +273,7 @@ pub struct PluginCenterSnapshot {
 /// 权限确认框内的一条逐项权限 Diff。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
-    /// 权限类别（`HTTPS 域名` / `总线槽位` / `持久化存储` / `本地只读路径` / `探测二进制`）。
+    /// 权限类别（`HTTP(S) 域名` / `内网访问` / `总线槽位` / `持久化存储` / `本地只读路径` / `探测二进制`）。
     pub category: &'static str,
     /// 新增的权限值。
     pub value: String,
@@ -318,8 +318,15 @@ impl ApprovalDialogModel {
         let mut permission_diffs = Vec::new();
         for h in &diff.added.http_allow_hosts {
             permission_diffs.push(PermissionDiffLine {
-                category: "HTTPS 域名",
+                category: "HTTP(S) 域名",
                 value: h.clone(),
+            });
+        }
+        if diff.added.allow_private_network {
+            permission_diffs.push(PermissionDiffLine {
+                category: "内网访问",
+                value: "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝"
+                    .into(),
             });
         }
         for s in &diff.added.use_slots {
@@ -800,7 +807,7 @@ impl PluginCenter {
         }
     }
 
-    /// 原子切换独占能力槽位激活项（网关 `router`/`mcp` 与本机 `skills` 双宿主通用）。
+    /// 原子切换独占能力槽位激活项（网关 `router`/`protocol`/`mcp` 与本机 `skills` 双宿主通用）。
     pub async fn switch_exclusive(
         &self,
         id: &str,

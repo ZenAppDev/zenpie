@@ -2056,9 +2056,12 @@ impl PluginUpdateStatus {
 /// 权限增量（05 规范 §5.1）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDiff {
-    /// 新增允许访问的 HTTPS 域名。
+    /// 新增允许访问的 HTTP(S) 域名；普通插件仅 HTTPS，provider 可访问 HTTP。
     #[serde(default)]
     pub http_allow_hosts: Vec<String>,
+    /// 新允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
+    #[serde(default)]
+    pub allow_private_network: bool,
     /// 新增总线调用槽位。
     #[serde(default)]
     pub use_slots: Vec<String>,
@@ -2077,6 +2080,7 @@ impl CapabilityDiff {
     /// 是否没有任何新增权限。
     pub fn is_empty(&self) -> bool {
         self.http_allow_hosts.is_empty()
+            && !self.allow_private_network
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()

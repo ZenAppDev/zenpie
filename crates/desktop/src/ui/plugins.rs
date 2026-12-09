@@ -33,8 +33,8 @@ use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_synced_ago};
 use super::*;
 use crate::plugins::{
-    ApprovalDialogModel, InstalledPluginRow, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
-    RemoveConfirmModel,
+    ApprovalDialogModel, EXCLUSIVE_SLOTS, InstalledPluginRow, PluginDrawerRequest,
+    PluginDrawerResponse, PluginHost, RemoveConfirmModel,
 };
 use crate::session::Command;
 
@@ -46,7 +46,7 @@ thread_local! {
 fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
     slots
         .iter()
-        .find(|s| matches!(s.as_str(), "router" | "mcp" | "skills"))
+        .find(|s| EXCLUSIVE_SLOTS.contains(&s.as_str()))
         .map(String::as_str)
 }
 
@@ -141,7 +141,17 @@ fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     };
     let hosts = list("http_allow_hosts");
     if !hosts.is_empty() {
-        rows.push(("声明访问域名", hosts.join(", ")));
+        rows.push(("声明出站域名", hosts.join(", ")));
+    }
+    if caps.get("allow_private_network").and_then(Value::as_bool) == Some(true) {
+        rows.push((
+            "内网访问",
+            "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝".into(),
+        ));
+    }
+    let use_slots = list("use_slots");
+    if !use_slots.is_empty() {
+        rows.push(("总线槽位", use_slots.join(", ")));
     }
     if caps.get("storage").and_then(Value::as_bool) == Some(true) {
         rows.push(("独立存储", "已开启（仅访问插件自有目录）".into()));
@@ -3890,6 +3900,7 @@ mod tests {
         assert_eq!(exclusive_slot_of(&["mcp".into()]), Some("mcp"));
         assert_eq!(exclusive_slot_of(&["skills".into()]), Some("skills"));
         assert_eq!(exclusive_slot_of(&["router".into()]), Some("router"));
+        assert_eq!(exclusive_slot_of(&["protocol".into()]), Some("protocol"));
         assert_eq!(exclusive_slot_of(&["provider".into()]), None);
         assert_eq!(exclusive_slot_of(&["agent".into()]), None);
     }

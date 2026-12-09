@@ -356,6 +356,7 @@ fn e2e_loader_005_trust_ledger_persistence_and_multi_reason_reconfirmation() {
     assert!(
         reasons.contains(&PendingReason::CapabilitiesExpanded(CapabilityDelta {
             http_allow_hosts: vec!["evil-new.example.com".to_string()],
+            allow_private_network: false,
             use_slots: vec![Slot::Router],
             storage: true,
             agent_paths: Vec::new(),

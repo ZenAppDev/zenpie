@@ -85,7 +85,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-LOADER-009` | Stage 5 运行期越权能力拦截与 `lazy` 闲置自动回收 | Layer A (`inproc`) | 插件运行期访问未授权域名/私有 IP、未开启 `storage` 或符号链接逃逸 `agent_paths` 均被宿主拒绝；超过 `idle_reclaim_secs` 无调用自动释放 `StorePool` 实例并保留 `Arc<wasmi::Module>` | 无（`inproc_wasm.rs`） | `runnable` |
 | `E2E-LOADER-010` | Stage 6 Wasm 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存，连续多代重载无悬空崩溃（`rust-dylib` 保留句柄部分按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 随 §2.7 `E2E-LOADER-008` 跟踪） | 无（`inproc_lifecycle.rs`） | `runnable` |
 | `E2E-LOADER-011` | Stage 7 单插件初始化崩溃探针隔离与 3 次/60s 全局 Safe Mode | Layer B (`daemon`) | 初始化崩溃残留 `loading-probe.json` 时下次启动自动将该 `(id, sha256)` 标为 `Quarantined` 跳过；60s 内连续 3 次异常退出后自动进入全局 Safe Mode 并支持 `safe-mode clear` 恢复 | 无（`inproc_lifecycle.rs` + `crates/zenpied/tests/cli.rs`；常驻进程启动恢复随 M1 `zenpied serve`） | `runnable` |
-| `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/m0_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
+| `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/wasm_proxy_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
 | `E2E-DESKTOP-001` | `gpui-component` 主骨架与 4 套标准模板三平台实跑与截图 | Layer C (`desktop`) | 桌面端渲染三段式固定主骨架（仅独占进能力中心、多例聚合工作区）及 `MasterDetail`/`GridCards`/`FormSettings`/`Dashboard` 4 套模板，三平台无头/窗口冒烟产出截图 | 无（无头：`crates/desktop/tests/layout.rs`；窗口：CI `desktop-smoke` 三平台截图） | `runnable` |
 
 ### 2.3 M1 网关与首批网关插件
@@ -283,7 +283,7 @@ tests/e2e/
 1. **校验架构依赖边**：核对 [`tests/deps/src/layers.rs`](../../tests/deps/src/layers.rs) 中 `zenpie-e2e` 的 `allows` 列表；若通过子进程驱动 `zenpied` 二进制，优先经构建产物路径拉起而非直接 `lib` 链接守护进程私有内部模块，确保 `cargo test -p zenpie-deps-guard` 全绿。
 2. **封装层专属 World**：在 `tests/e2e/src/<layer>.rs` 实现该层的环境容器（如 `DaemonWorld`），统一处理随机端口就绪探活、环境变量隔离、超时强杀与失败时 stdout/stderr 转储至 `artifact.rs`。
 3. **新增场景文件与解锁目录**：在 `tests/e2e/tests/<layer>_<topic>.rs` 落地真实可跑场景，同步将本文 §2 中对应场景从 `blocked` 更新为 `runnable`。
-4. **更新 CI 拓扑**：按 §6 评估该层在三平台的运行耗时与系统依赖（如 Linux `xvfb`），接入 `.github/workflows/rust.yml` 并验证失败时 Artifact 上传生效。
+4. **更新 CI 拓扑**：按 §6 评估该层在三平台的运行耗时与系统依赖（如 Linux `xvfb`），接入 `.github/workflows/ci.yml` 并验证失败时 Artifact 上传生效。
 
 ---
 
@@ -291,7 +291,7 @@ tests/e2e/
 
 ### 6.1 本 PR 已落地部分（M0 现阶段）
 
-当前可运行的 Layer A（`inproc`）整层执行耗时 `< 1s`。若单独拆分新 GitHub Actions Job，三平台需额外冷启动 3 台 Runner 并重复编译整个依赖树（增加数分钟等待，零实际收益）。因此本 PR 在 [`.github/workflows/rust.yml`](../../.github/workflows/rust.yml) 采取**“复用三平台 `test` 矩阵缓存 + 独立具名 E2E 步骤 + 失败诊断 Artifact 自动归档”**：
+当前可运行的 Layer A（`inproc`）整层执行耗时 `< 1s`。若单独拆分新 GitHub Actions Job，三平台需额外冷启动 3 台 Runner 并重复编译整个依赖树（增加数分钟等待，零实际收益）。因此本 PR 在 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 采取**“复用三平台 `test` 矩阵缓存 + 独立具名 E2E 步骤 + 失败诊断 Artifact 自动归档”**：
 
 1. **三平台全覆盖**：在 `ubuntu-latest`、`macos-latest`、`windows-latest` 原生矩阵上常驻执行（全局 `RUSTFLAGS: -D warnings`）。
 2. **单测与 E2E 步骤物理分离（零重复编译）**：

@@ -20,7 +20,7 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
   libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
 ```
 
-要在无显示器的 Linux 环境运行 CI 同款窗口冒烟测试，再安装 `mesa-vulkan-drivers`、`xvfb`、`imagemagick` 和 `fonts-noto-cjk`。[Rust CI](../../.github/workflows/rust.yml)
+要在无显示器的 Linux 环境运行 CI 同款窗口冒烟测试，再安装 `mesa-vulkan-drivers`、`xvfb`、`imagemagick` 和 `fonts-noto-cjk`。[CI](../../.github/workflows/ci.yml)
 
 ### Windows
 
@@ -82,7 +82,7 @@ $env:ZENPIE_PLUGINS_REPO = Join-Path $PWD '.zenpie-plugins'
 cargo test --locked -p zenpie-e2e
 ```
 
-已有插件仓检出时，可以将 `ZENPIE_PLUGINS_REPO` 改为其绝对路径。未设置变量时，测试会在 ZenPie 的同级目录查找 `../zenpie-plugins`。设置 `ZENPIE_E2E_ARTIFACT_DIR` 可在失败时保留诊断文件。要对照某次 CI 结果，请使用同一个插件仓提交。[端到端测试规范](../architecture/06-e2e-testing.md) · [Rust CI](../../.github/workflows/rust.yml)
+已有插件仓检出时，可以将 `ZENPIE_PLUGINS_REPO` 改为其绝对路径。未设置变量时，测试会在 ZenPie 的同级目录查找 `../zenpie-plugins`。设置 `ZENPIE_E2E_ARTIFACT_DIR` 可在失败时保留诊断文件。要对照某次 CI 结果，请使用同一个插件仓提交。[端到端测试规范](../architecture/06-e2e-testing.md) · [CI](../../.github/workflows/ci.yml)
 
 ### 文档检查
 
@@ -104,6 +104,6 @@ npm run context:check
 | 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
 | 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpied -- safe-mode --state-dir path/to/state status` |
 | 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
-| 运行 M0 性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench m0_perf -- --quick` |
+| 运行 Wasm 代理性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench wasm_proxy_perf -- --quick` |
 
 `spikes/` 存放独立的技术探针，已从默认工作区排除，运行各探针时使用各自的 `Cargo.lock`。[探针索引](../../spikes/README.md)
