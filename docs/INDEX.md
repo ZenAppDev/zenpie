@@ -57,6 +57,8 @@
 
 - [specs/core-wasm-abi.md](specs/core-wasm-abi.md)
 - [specs/decision-routing-scope.md](specs/decision-routing-scope.md)
+- [specs/orrery.md](specs/orrery.md)
+- [guides/desktop-ui-workflow.md](guides/desktop-ui-workflow.md)
 - [guides/dev-environment.md](guides/dev-environment.md)
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
