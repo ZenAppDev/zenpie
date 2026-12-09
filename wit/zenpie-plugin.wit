@@ -1,4 +1,4 @@
-package zenpie:plugin@1.0.0;
+package zenpie:plugin@1.1.0;
 
 interface types {
     type json-bytes = list<u8>;
@@ -165,6 +165,25 @@ interface observer {
     flush:    func() -> result<_, plugin-error>;
 }
 
+interface protocol {
+    use types.{json-bytes, http-request, http-response, plugin-error};
+
+    record translate-request-outcome {
+        req: http-request,
+        meta: option<json-bytes>,
+        warnings: list<string>,
+    }
+
+    record translate-response-outcome {
+        resp: http-response,
+        warnings: list<string>,
+    }
+
+    capabilities:       func() -> result<json-bytes, plugin-error>;
+    translate-request:  func(ctx: json-bytes, req: http-request) -> result<translate-request-outcome, plugin-error>;
+    translate-response: func(ctx: json-bytes, resp: http-response) -> result<translate-response-outcome, plugin-error>;
+}
+
 // ---------- Worlds 声明 ----------
 
 world gateway-base {
@@ -183,5 +202,6 @@ world router-plugin     { include gateway-base; export router; }
 world mcp-hub-plugin    { include gateway-base; export mcp-hub; }
 world middleware-plugin { include gateway-base; export middleware; }
 world observer-plugin   { include gateway-base; export observer; }
+world protocol-plugin   { include gateway-base; export protocol; }
 world skills-hub-plugin { include local-base;   export skills-hub; }
 world agent-plugin      { include local-base;   export agent; }

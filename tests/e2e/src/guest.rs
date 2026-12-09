@@ -10,10 +10,12 @@ use std::sync::OnceLock;
 /// 夹具插件的编译变体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestVariant {
-    /// 网关变体：provider / router / mcp-hub / observer。
+    /// 网关变体：provider / router / mcp-hub / middleware / observer（ABI 1.0）。
     Gateway,
-    /// 本地变体：agent（导入 `host-local-probe`）。
+    /// 本地变体：agent（导入 `host-local-probe`，ABI 1.0）。
     Local,
+    /// 协议转换变体：protocol-plugin（ABI 1.1）。
+    Protocol,
 }
 
 impl GuestVariant {
@@ -21,6 +23,7 @@ impl GuestVariant {
         match self {
             GuestVariant::Gateway => "gateway",
             GuestVariant::Local => "local",
+            GuestVariant::Protocol => "protocol",
         }
     }
 }
@@ -53,8 +56,14 @@ fn build(variant: GuestVariant) -> Vec<u8> {
     .env("RUSTFLAGS", "-C link-arg=-zstack-size=262144")
     .env_remove("CARGO_ENCODED_RUSTFLAGS")
     .env_remove("CARGO_BUILD_TARGET");
-    if variant == GuestVariant::Local {
-        cmd.args(["--features", "local"]);
+    match variant {
+        GuestVariant::Gateway => {}
+        GuestVariant::Local => {
+            cmd.args(["--features", "local"]);
+        }
+        GuestVariant::Protocol => {
+            cmd.args(["--features", "protocol"]);
+        }
     }
     let out = cmd.output().expect("无法启动 cargo 编译夹具插件");
     assert!(
@@ -70,9 +79,11 @@ fn build(variant: GuestVariant) -> Vec<u8> {
 pub fn guest_wasm(variant: GuestVariant) -> &'static [u8] {
     static GATEWAY: OnceLock<Vec<u8>> = OnceLock::new();
     static LOCAL: OnceLock<Vec<u8>> = OnceLock::new();
+    static PROTOCOL: OnceLock<Vec<u8>> = OnceLock::new();
     let cell = match variant {
         GuestVariant::Gateway => &GATEWAY,
         GuestVariant::Local => &LOCAL,
+        GuestVariant::Protocol => &PROTOCOL,
     };
     cell.get_or_init(|| build(variant))
 }

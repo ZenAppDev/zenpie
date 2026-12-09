@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     KeySummary, LogEntry, McpServerInfo, McpServerTestResult, MiddlewareBinding, ObserverBinding,
-    PeerInfo, PipelineConfig, PipelineStatus, PoolStatus, ProviderDescriptorInfo,
+    PeerInfo, PipelineConfig, PipelineStatus, PoolStatus, ProtocolStatus, ProviderDescriptorInfo,
     ProviderModelsResponse, ProviderQuotaResponse, StorageStats, SyncStatus, ZoneProfile,
 };
 
@@ -242,6 +242,7 @@ pub(super) struct LiveMatrix {
     /// 最近一次收到后端 SSE 监控推送的时间戳（Unix 秒）。
     pub(super) usage_last_refreshed: Option<u64>,
     pub(super) pipeline: PipelineStatus,
+    pub(super) protocol: ProtocolStatus,
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
     pub(super) ota: Option<OtaSnapshot>,
@@ -418,6 +419,7 @@ impl ShellView {
             sse_connected: false,
             usage_last_refreshed: None,
             pipeline: PipelineStatus::default(),
+            protocol: ProtocolStatus::default(),
             log_filter: 0,
             autostart: false,
             ota: None,
@@ -523,6 +525,9 @@ impl ShellView {
                             }
                             Update::Pipeline(pipeline) => {
                                 live.pipeline = pipeline;
+                            }
+                            Update::Protocol(protocol) => {
+                                live.protocol = protocol;
                             }
                             Update::Autostart(enabled) => {
                                 live.autostart = enabled;

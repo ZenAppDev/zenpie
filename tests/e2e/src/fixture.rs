@@ -99,7 +99,11 @@ impl PluginSpec {
             name: id.clone(),
             id,
             version,
-            abi_version: ABI_VERSION.to_string(),
+            abi_version: if slot == Slot::Protocol {
+                ABI_VERSION.to_string()
+            } else {
+                "1.0".to_string()
+            },
             decl_version: None,
             kind: PluginKind::Wasm,
             activation: Activation::Lazy,

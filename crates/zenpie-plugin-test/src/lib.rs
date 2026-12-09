@@ -758,7 +758,9 @@ fn expected_world_for_slot(slot: &str) -> Option<&'static str> {
         "mcp" => Some("mcp-hub-plugin"),
         "skills" => Some("skills-hub-plugin"),
         "agent" => Some("agent-plugin"),
+        "middleware" => Some("middleware-plugin"),
         "observer" => Some("observer-plugin"),
+        "protocol" => Some("protocol-plugin"),
         _ => None,
     }
 }

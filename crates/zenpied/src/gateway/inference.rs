@@ -47,6 +47,7 @@ use super::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
     scope_violation_response,
 };
+use super::protocol::{TranslationError, attach_warning_header, normalize_protocol, same_protocol};
 use super::trace::{TraceBuilder, TraceTelemetry, hop};
 
 /// 单次模型请求的宿主侧总预算。
@@ -54,18 +55,31 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(600);
 /// 控制面（路由、目录、工具调用）预算。
 const CONTROL_BUDGET: Duration = Duration::from_secs(60);
 
-/// 推理面支持的原生模型协议（同协议零拷贝直通）。
+/// 推理面支持的原生模型协议（同协议零拷贝直通；异协议经独占 `protocol` 槽位按需转换，14 规范）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InferenceProtocol {
-    OpenAi,
+    OpenAiChat,
+    OpenAiResponses,
     Anthropic,
     Gemini,
 }
 
 impl InferenceProtocol {
+    /// 规范协议标识（14 规范 §2.1）。
     fn as_str(self) -> &'static str {
         match self {
-            Self::OpenAi => "openai",
+            Self::OpenAiChat => "openai_chat",
+            Self::OpenAiResponses => "openai_responses",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    /// 兼容旧版 `router-core v0.1.x` 的 `route_ctx.protocol` 标识（新版同时读取 `canonical_protocol`）。
+    fn router_compat_str(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "openai",
+            Self::OpenAiResponses => "openai_responses",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
         }
@@ -249,6 +263,7 @@ async fn inference_root() -> Json<Value> {
             "/v1/models",
             "/v1beta/models",
             "/v1/chat/completions",
+            "/v1/responses",
             "/v1/messages",
             "/v1beta/models/{model}:generateContent",
             "/v1beta/models/{model}:streamGenerateContent",
@@ -265,6 +280,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1beta/models", get(gemini_models))
         .route(paths::FEDERATION_CATALOG, get(federation_catalog))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/responses", post(responses))
         .route("/v1/messages", post(messages))
         .route("/v1beta/models/{*rest}", post(gemini_models_action))
         .route("/v1/models/{*rest}", post(gemini_models_action))
@@ -411,7 +427,7 @@ fn check_federation_headers(
     s: &Shared,
     headers: &HeaderMap,
 ) -> Result<FederationContext, Response> {
-    check_federation_headers_for(s, headers, InferenceProtocol::OpenAi)
+    check_federation_headers_for(s, headers, InferenceProtocol::OpenAiChat)
 }
 
 fn attach_request_id(mut resp: Response, request_id: &str) -> Response {
@@ -452,7 +468,9 @@ fn error_payload(
                 "message": message,
             }
         }),
-        InferenceProtocol::OpenAi | InferenceProtocol::Anthropic => {
+        InferenceProtocol::OpenAiChat
+        | InferenceProtocol::OpenAiResponses
+        | InferenceProtocol::Anthropic => {
             json!({"error": {"type": code, "code": code, "message": message}})
         }
     }
@@ -472,7 +490,7 @@ fn error_for(
 }
 
 fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    error_for(InferenceProtocol::OpenAi, status, code, message)
+    error_for(InferenceProtocol::OpenAiChat, status, code, message)
 }
 
 fn pipeline_error_for(
@@ -560,11 +578,15 @@ fn authenticate_for(
 }
 
 pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Response> {
-    authenticate_for(s, headers, None, InferenceProtocol::OpenAi)
+    authenticate_for(s, headers, None, InferenceProtocol::OpenAiChat)
 }
 
 fn default_target() -> String {
     "provider".into()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn deserialize_null_string<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -574,7 +596,7 @@ where
     Ok(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，08 规范 §4.2）。
+/// router 返回的一个候选（支持本机 `provider` 与单跳 `peer`，08 规范 §4.2、14 规范 §5.1）。
 ///
 /// 同时兼容新版 `target = "peer"` 字段以及 `router-core v0.1.x` 的
 /// `plugin = "peer", provider = "<peer_id>"` 紧凑透传写法。
@@ -592,6 +614,12 @@ struct RouteCandidate {
     model: Option<String>,
     #[serde(default)]
     pool: Option<String>,
+    /// 目标上游协议（缺省表示与入站协议一致；与入站不同时触发独占 `protocol` 槽位转换，14 规范 §5.1）。
+    #[serde(default)]
+    protocol: Option<String>,
+    /// 是否允许跨协议转换（缺省 `true`，设为 `false` 时宿主二次防御拦截异协议转换）。
+    #[serde(default = "default_true")]
+    allow_protocol_translation: bool,
     /// 默认 `false`：严禁从本机/内网静默回退到外部公网节点（08 规范 §4.3）。
     #[serde(default)]
     allow_cross_zone_fallback: bool,
@@ -635,10 +663,16 @@ async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
 struct LocalModelEntry {
     id: String,
     protocols: Vec<String>,
+    allow_protocol_translation: bool,
 }
 
 fn default_protocols() -> Vec<String> {
-    vec!["openai".into(), "anthropic".into(), "gemini".into()]
+    vec![
+        "openai_chat".into(),
+        "openai_responses".into(),
+        "anthropic".into(),
+        "gemini".into(),
+    ]
 }
 
 /// 收集本节点自有模型与支持协议（不含任何 Peer 模型，用于 `/v1/models`、`/v1beta/models` 与 `/v1/federation/catalog`）。
@@ -657,20 +691,43 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     .map(|arr| {
                         arr.iter()
                             .filter_map(Value::as_str)
-                            .map(|p| p.to_ascii_lowercase())
+                            .map(normalize_protocol)
                             .filter(|p| !p.is_empty())
                             .collect()
                     })
                     .filter(|v: &Vec<String>| !v.is_empty())
                     .unwrap_or_else(default_protocols);
+                let allow_protocol_translation = m
+                    .get("allow_protocol_translation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 Some(LocalModelEntry {
                     id: id.to_string(),
                     protocols,
+                    allow_protocol_translation,
                 })
             })
             .collect(),
         _ => Vec::new(),
     }
+}
+
+fn supports_any(declared: &[String], targets: &[&str]) -> bool {
+    declared
+        .iter()
+        .any(|p| targets.iter().any(|t| same_protocol(p, t)))
+}
+
+fn reachable_via_translation(
+    declared: &[String],
+    allow_translation: bool,
+    translatable: &[String],
+) -> bool {
+    allow_translation
+        && !translatable.is_empty()
+        && declared
+            .iter()
+            .any(|p| translatable.iter().any(|t| same_protocol(p, t)))
 }
 
 /// `GET /v1/federation/catalog`：只导出本节点自有模型与自有 MCP 工具（`origin = local`），绝不二次转售其他 Peer。
@@ -740,10 +797,36 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let mut openai_targets = s.protocol.translatable_targets(&s, "openai_chat").await;
+    for t in s
+        .protocol
+        .translatable_targets(&s, "openai_responses")
+        .await
+    {
+        if !openai_targets.contains(&t) {
+            openai_targets.push(t);
+        }
+    }
     let mut data: Vec<Value> = Vec::new();
     if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
         for m in local_models(&s, &caller, effective_agent).await {
-            data.push(json!({"id": m.id, "object": "model", "owned_by": "zenpie", "zone": local_zone.as_str()}));
+            let native = supports_any(&m.protocols, &["openai_chat", "openai_responses"]);
+            let translated = !native
+                && reachable_via_translation(
+                    &m.protocols,
+                    m.allow_protocol_translation,
+                    &openai_targets,
+                );
+            let mut item = json!({
+                "id": m.id,
+                "object": "model",
+                "owned_by": "zenpie",
+                "zone": local_zone.as_str(),
+            });
+            if translated {
+                item["translated"] = Value::Bool(true);
+            }
+            data.push(item);
         }
     }
     if !fed.no_peer_forward {
@@ -760,6 +843,10 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                 continue;
             }
             for m in &cat.models {
+                let native = m.protocols.is_empty()
+                    || supports_any(&m.protocols, &["openai_chat", "openai_responses"]);
+                let translated =
+                    !native && reachable_via_translation(&m.protocols, true, &openai_targets);
                 let qualified = format!("{}/{}", peer.id, m.id);
                 if !caller.models.is_empty()
                     && !caller
@@ -769,13 +856,17 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                 {
                     continue;
                 }
-                data.push(json!({
+                let mut item = json!({
                     "id": qualified,
                     "object": "model",
                     "owned_by": format!("peer:{}", peer.id),
                     "zone": pzone.as_str(),
                     "env": peer.env,
-                }));
+                });
+                if translated {
+                    item["translated"] = Value::Bool(true);
+                }
+                data.push(item);
             }
         }
     }
@@ -817,10 +908,18 @@ async fn gemini_models(
     let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let gemini_targets = s.protocol.translatable_targets(&s, "gemini").await;
     let mut items: Vec<Value> = Vec::new();
     if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
         for m in local_models(&s, &caller, effective_agent).await {
-            if m.protocols.iter().any(|p| p.eq_ignore_ascii_case("gemini")) {
+            let native = supports_any(&m.protocols, &["gemini"]);
+            let translated = !native
+                && reachable_via_translation(
+                    &m.protocols,
+                    m.allow_protocol_translation,
+                    &gemini_targets,
+                );
+            if native || translated {
                 items.push(gemini_model_entry(&m.id));
             }
         }
@@ -839,9 +938,10 @@ async fn gemini_models(
                 continue;
             }
             for m in &cat.models {
-                if !m.protocols.is_empty()
-                    && !m.protocols.iter().any(|p| p.eq_ignore_ascii_case("gemini"))
-                {
+                let native = m.protocols.is_empty() || supports_any(&m.protocols, &["gemini"]);
+                let translated =
+                    !native && reachable_via_translation(&m.protocols, true, &gemini_targets);
+                if !native && !translated {
                     continue;
                 }
                 let qualified = format!("{}/{}", peer.id, m.id);
@@ -909,8 +1009,20 @@ async fn chat_completions(
         s,
         headers,
         body,
-        InferenceProtocol::OpenAi,
+        InferenceProtocol::OpenAiChat,
         "/v1/chat/completions",
+        None,
+    )
+    .await
+}
+
+async fn responses(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::OpenAiResponses,
+        "/v1/responses",
         None,
     )
     .await
@@ -1262,7 +1374,9 @@ impl StreamTelemetryTracker {
 
     fn inspect_json_value(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
         match self.protocol {
-            InferenceProtocol::OpenAi => self.inspect_openai(val, now_ms, detect_ttft),
+            InferenceProtocol::OpenAiChat | InferenceProtocol::OpenAiResponses => {
+                self.inspect_openai(val, now_ms, detect_ttft)
+            }
             InferenceProtocol::Anthropic => self.inspect_anthropic(val, now_ms, detect_ttft),
             InferenceProtocol::Gemini => self.inspect_gemini(val, now_ms, detect_ttft),
         }
@@ -1374,7 +1488,9 @@ impl StreamTelemetryTracker {
                     None
                 }
             }
-            InferenceProtocol::OpenAi | InferenceProtocol::Gemini => self.input_tokens,
+            InferenceProtocol::OpenAiChat
+            | InferenceProtocol::OpenAiResponses
+            | InferenceProtocol::Gemini => self.input_tokens,
         }
     }
 
@@ -1596,6 +1712,8 @@ struct DispatchMeta {
     target_id: Option<String>,
     zone: String,
     cross_zone_fallback: bool,
+    upstream_protocol: Option<String>,
+    translated: bool,
     stream: bool,
 }
 
@@ -1789,6 +1907,9 @@ async fn proxy_inner(
                 "surface": "inference",
                 "agent_id": effective_agent,
                 "model": tb.trace.model,
+                "inbound_protocol": protocol.as_str(),
+                "upstream_protocol": dmeta.upstream_protocol.as_deref().unwrap_or(protocol.as_str()),
+                "translated": dmeta.translated,
                 "target_type": dmeta.target_type,
                 "target_id": dmeta.target_id,
                 "zone": dmeta.zone,
@@ -1809,6 +1930,9 @@ async fn proxy_inner(
                 "surface": "inference",
                 "agent_id": effective_agent,
                 "model": tb.trace.model,
+                "inbound_protocol": protocol.as_str(),
+                "upstream_protocol": dmeta.upstream_protocol.as_deref().unwrap_or(protocol.as_str()),
+                "translated": dmeta.translated,
                 "error_code": format!("http_{status}"),
                 "stage": dmeta.target_type,
                 "latency_ms": elapsed,
@@ -1845,6 +1969,46 @@ async fn proxy_inner(
     final_resp.into_axum()
 }
 
+fn headers_map_to_wire(headers: &HeaderMap) -> Vec<Value> {
+    headers
+        .iter()
+        .map(|(k, v)| json!({"name": k.as_str(), "value": b64(v.as_bytes())}))
+        .collect()
+}
+
+/// 解析 Peer 候选的目标上游协议（14 规范 §5.2 / D5）：
+/// - 路由候选显式指定 `protocol` 时直接采用；
+/// - 否则查 Peer 目录中该模型原生支持的协议：若包含入站协议 `inbound` 则同协议直通；
+///   若仅支持其他协议 `N` 且入口节点激活了可转换 `inbound -> N` 的 `protocol` 插件，则选用 `N` 做入口兜底转换。
+fn resolve_peer_target_protocol(
+    s: &Shared,
+    peer_id: &str,
+    remote_model: &str,
+    candidate_protocol: Option<&str>,
+    inbound: &str,
+    translatable_targets: &[String],
+) -> String {
+    if let Some(p) = candidate_protocol.filter(|p| !p.trim().is_empty()) {
+        return normalize_protocol(p);
+    }
+    let catalogs = s.peers.catalogs();
+    let Some((_, cat)) = catalogs.get(peer_id) else {
+        return inbound.to_string();
+    };
+    let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
+        return inbound.to_string();
+    };
+    if entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound]) {
+        return inbound.to_string();
+    }
+    for target in translatable_targets {
+        if entry.protocols.iter().any(|p| same_protocol(p, target)) {
+            return target.clone();
+        }
+    }
+    inbound.to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn proxy_dispatch(
     s: Arc<Shared>,
@@ -1862,11 +2026,14 @@ async fn proxy_dispatch(
 ) -> (PipelineResponse, DispatchMeta) {
     let cfg_snapshot = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg_snapshot.zone);
+    let proto_cfg = cfg_snapshot.protocol.clone();
     let default_meta = DispatchMeta {
         target_type: "provider",
         target_id: None,
         zone: local_zone.as_str().to_string(),
         cross_zone_fallback: false,
+        upstream_protocol: None,
+        translated: false,
         stream: false,
     };
 
@@ -1937,10 +2104,20 @@ async fn proxy_dispatch(
             .unwrap_or(false),
     };
     let protocol_str = protocol.as_str();
+    let translatable_protocols = s.protocol.translatable_targets(&s, protocol_str).await;
     tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
     // 优先查本机 router；若未命中（或未装 router）且 model 形如 `<peer_id>/<remote_model>`，直通该对等节点
-    let route_ctx = json!({"op": "route", "model": model, "protocol": protocol_str, "agent": effective_agent, "stream": stream});
+    // 兼容旧版 router-core v0.1.x：`protocol` 对 OpenAI Chat 传 `"openai"`，同时附带 `canonical_protocol` 与 `translatable_protocols`
+    let route_ctx = json!({
+        "op": "route",
+        "model": model,
+        "protocol": protocol.router_compat_str(),
+        "canonical_protocol": protocol_str,
+        "translatable_protocols": translatable_protocols,
+        "agent": effective_agent,
+        "stream": stream,
+    });
     let mut candidates: Vec<RouteCandidate> = match ask_router(&s, route_ctx).await {
         Ok(v) => serde_json::from_value(v).unwrap_or_default(),
         Err(_) => Vec::new(),
@@ -1956,6 +2133,8 @@ async fn proxy_dispatch(
             peer_id: Some(peer_id.to_string()),
             model: Some(remote_model.to_string()),
             pool: None,
+            protocol: None,
+            allow_protocol_translation: true,
             allow_cross_zone_fallback: false,
         });
     }
@@ -2076,6 +2255,8 @@ async fn proxy_dispatch(
                         target_id: Some(peer_id.to_string()),
                         zone: peer_zone.as_str().to_string(),
                         cross_zone_fallback: false,
+                        upstream_protocol: None,
+                        translated: false,
                         stream,
                     },
                 );
@@ -2109,43 +2290,176 @@ async fn proxy_dispatch(
                 ));
                 continue;
             }
-            let (target_url, peer_body) = match gemini {
-                Some(g) => {
-                    let eff_model = candidate.model.as_deref().unwrap_or(&model);
-                    if let Err(reason) = validate_gemini_model(eff_model) {
+            let eff_model = candidate.model.as_deref().unwrap_or(&model);
+            let peer_target_protocol = resolve_peer_target_protocol(
+                &s,
+                peer_id,
+                eff_model,
+                candidate.protocol.as_deref(),
+                protocol_str,
+                &translatable_protocols,
+            );
+            let needs_peer_translation = !same_protocol(protocol_str, &peer_target_protocol);
+            if needs_peer_translation && !candidate.allow_protocol_translation {
+                if is_private_peer {
+                    attempted_private_zone = true;
+                }
+                tb.hop(peer_hop(
+                    peer_id,
+                    cand_model,
+                    "blocked",
+                    Some("该路由候选已禁用跨协议转换".into()),
+                ));
+                last = Some(pipeline_error_for(
+                    protocol,
+                    StatusCode::BAD_REQUEST,
+                    "protocol_translation_disabled",
+                    "该路由候选已禁用跨协议转换",
+                ));
+                continue;
+            }
+            let (target_url, peer_body, peer_translated) = if needs_peer_translation {
+                let req_ctx = json!({
+                    "schema_version": 1,
+                    "request_id": fed.request_id,
+                    "from_protocol": protocol_str,
+                    "to_protocol": peer_target_protocol,
+                    "inbound_model": model,
+                    "upstream_model": eff_model,
+                    "stream": stream,
+                    "lossy_mode": proto_cfg.lossy_mode,
+                    "agent_id": effective_agent,
+                });
+                let translated = match s
+                    .protocol
+                    .translate_request(
+                        &s,
+                        &ctx,
+                        req_ctx,
+                        "POST",
+                        path,
+                        forward.clone(),
+                        body.clone(),
+                        fed.budget.as_millis() as u64,
+                    )
+                    .await
+                {
+                    Ok(t) => t,
+                    Err(TranslationError::Rejected(msg)) => {
                         if is_private_peer {
                             attempted_private_zone = true;
                         }
-                        tb.hop(peer_hop(
-                            peer_id,
-                            cand_model,
-                            "failed",
-                            Some(reason.to_string()),
-                        ));
+                        tb.hop(TraceHop {
+                            upstream_protocol: Some(peer_target_protocol.clone()),
+                            translated: true,
+                            ..peer_hop(peer_id, cand_model, "failed", Some(msg.clone()))
+                        });
                         last = Some(pipeline_error_for(
                             protocol,
-                            StatusCode::BAD_GATEWAY,
-                            "invalid_candidate_model",
-                            format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                            StatusCode::BAD_REQUEST,
+                            "unsupported_feature",
+                            msg,
                         ));
                         continue;
                     }
-                    let peer_path = g.canonical_path(eff_model);
-                    (
-                        format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
-                        body.to_vec(),
-                    )
-                }
-                None => {
-                    let mut peer_req = request.clone();
-                    if let Some(m) = &candidate.model {
-                        peer_req["model"] = Value::String(m.clone());
+                    Err(TranslationError::Failed(msg)) => {
+                        if is_private_peer {
+                            attempted_private_zone = true;
+                        }
+                        tb.hop(TraceHop {
+                            upstream_protocol: Some(peer_target_protocol.clone()),
+                            translated: true,
+                            ..peer_hop(
+                                peer_id,
+                                cand_model,
+                                "failed",
+                                Some(format!("protocol_translation_failed: {msg}")),
+                            )
+                        });
+                        last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "translation_failed",
+                            msg,
+                        ));
+                        continue;
                     }
-                    (
-                        format!("{}{path}", rec.inference_url.trim_end_matches('/')),
-                        serde_json::to_vec(&peer_req).unwrap_or_default(),
-                    )
-                }
+                };
+                let super::protocol::TranslatedRequest {
+                    lease,
+                    url: translated_path,
+                    body: translated_body,
+                    meta: req_meta,
+                    warnings: req_warnings,
+                    ..
+                } = translated;
+                let body_bytes = match translated_body.collect().await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        if is_private_peer {
+                            attempted_private_zone = true;
+                        }
+                        tb.hop(TraceHop {
+                            upstream_protocol: Some(peer_target_protocol.clone()),
+                            translated: true,
+                            ..peer_hop(peer_id, cand_model, "failed", Some(e.message.clone()))
+                        });
+                        last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "translation_failed",
+                            e.message,
+                        ));
+                        continue;
+                    }
+                };
+                (
+                    format!(
+                        "{}{translated_path}",
+                        rec.inference_url.trim_end_matches('/')
+                    ),
+                    body_bytes,
+                    Some((lease, req_meta, req_warnings)),
+                )
+            } else {
+                let (u, b) = match gemini {
+                    Some(g) => {
+                        if let Err(reason) = validate_gemini_model(eff_model) {
+                            if is_private_peer {
+                                attempted_private_zone = true;
+                            }
+                            tb.hop(peer_hop(
+                                peer_id,
+                                cand_model,
+                                "failed",
+                                Some(reason.to_string()),
+                            ));
+                            last = Some(pipeline_error_for(
+                                protocol,
+                                StatusCode::BAD_GATEWAY,
+                                "invalid_candidate_model",
+                                format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                            ));
+                            continue;
+                        }
+                        let peer_path = g.canonical_path(eff_model);
+                        (
+                            format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
+                            body.to_vec(),
+                        )
+                    }
+                    None => {
+                        let mut peer_req = request.clone();
+                        if let Some(m) = &candidate.model {
+                            peer_req["model"] = Value::String(m.clone());
+                        }
+                        (
+                            format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                            serde_json::to_vec(&peer_req).unwrap_or_default(),
+                        )
+                    }
+                };
+                (u, b, None)
             };
             let client = match build_peer_http(&cfg_snapshot.net, &rec) {
                 Ok(c) => c,
@@ -2226,6 +2540,9 @@ async fn proxy_dispatch(
                         tb.hop(TraceHop {
                             status: Some(status.as_u16()),
                             latency_ms: latency,
+                            upstream_protocol: needs_peer_translation
+                                .then(|| peer_target_protocol.clone()),
+                            translated: needs_peer_translation,
                             ..peer_hop(peer_id, cand_model, "failed", None)
                         });
                         report_outcome(
@@ -2237,16 +2554,6 @@ async fn proxy_dispatch(
                         .await;
                         continue;
                     }
-                    tb.hop(TraceHop {
-                        status: Some(status.as_u16()),
-                        latency_ms: latency,
-                        ..peer_hop(
-                            peer_id,
-                            cand_model,
-                            if status.is_success() { "ok" } else { "failed" },
-                            exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
-                        )
-                    });
                     if status.is_success() {
                         s.peers
                             .record_outcome(peer_id, PeerHealth::Online, Some(latency), None);
@@ -2294,18 +2601,127 @@ async fn proxy_dispatch(
                             }
                         }
                     });
+                    if let Some((lease, req_meta, mut warnings)) = peer_translated {
+                        let resp_ctx = json!({
+                            "schema_version": 1,
+                            "request_id": fed.request_id,
+                            "from_protocol": peer_target_protocol,
+                            "to_protocol": protocol_str,
+                            "inbound_model": model,
+                            "upstream_model": eff_model,
+                            "stream": stream && status.is_success(),
+                            "lossy_mode": proto_cfg.lossy_mode,
+                            "is_error": !status.is_success(),
+                            "request_meta": req_meta,
+                        });
+                        match s
+                            .protocol
+                            .translate_response(
+                                lease,
+                                &ctx,
+                                resp_ctx,
+                                status.as_u16(),
+                                headers_map_to_wire(&out_headers),
+                                body_stream,
+                                DROP_RESPONSE_HEADERS,
+                            )
+                            .await
+                        {
+                            Ok(mut tr) => {
+                                for w in tr.warnings {
+                                    if !warnings.contains(&w) {
+                                        warnings.push(w);
+                                    }
+                                }
+                                attach_warning_header(
+                                    &mut tr.headers,
+                                    &warnings,
+                                    proto_cfg.expose_warning_header,
+                                );
+                                tb.hop(TraceHop {
+                                    status: Some(tr.status),
+                                    latency_ms: latency,
+                                    upstream_protocol: Some(peer_target_protocol.clone()),
+                                    translated: true,
+                                    translation_warnings: warnings,
+                                    ..peer_hop(
+                                        peer_id,
+                                        cand_model,
+                                        if tr.status < 400 { "ok" } else { "failed" },
+                                        exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                                    )
+                                });
+                                return (
+                                    PipelineResponse {
+                                        status: StatusCode::from_u16(tr.status)
+                                            .unwrap_or(StatusCode::BAD_GATEWAY),
+                                        headers: tr.headers,
+                                        body: tr.body,
+                                        hold: vec![tr.hold_output],
+                                        leases: vec![tr.hold_lease],
+                                    },
+                                    DispatchMeta {
+                                        target_type: "peer",
+                                        target_id: Some(peer_id.to_string()),
+                                        zone: peer_zone.as_str().to_string(),
+                                        cross_zone_fallback: crossing_zone,
+                                        upstream_protocol: Some(peer_target_protocol),
+                                        translated: true,
+                                        stream,
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                tb.hop(TraceHop {
+                                    status: Some(status.as_u16()),
+                                    latency_ms: latency,
+                                    upstream_protocol: Some(peer_target_protocol.clone()),
+                                    translated: true,
+                                    ..peer_hop(
+                                        peer_id,
+                                        cand_model,
+                                        "failed",
+                                        Some(format!(
+                                            "protocol_translation_failed: {}",
+                                            e.message()
+                                        )),
+                                    )
+                                });
+                                last = Some(pipeline_error_for(
+                                    protocol,
+                                    StatusCode::BAD_GATEWAY,
+                                    "translation_failed",
+                                    e.message(),
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    tb.hop(TraceHop {
+                        status: Some(status.as_u16()),
+                        latency_ms: latency,
+                        ..peer_hop(
+                            peer_id,
+                            cand_model,
+                            if status.is_success() { "ok" } else { "failed" },
+                            exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                        )
+                    });
                     return (
                         PipelineResponse {
                             status,
                             headers: out_headers,
                             body: body_stream,
                             hold: Vec::new(),
+                            leases: Vec::new(),
                         },
                         DispatchMeta {
                             target_type: "peer",
                             target_id: Some(peer_id.to_string()),
                             zone: peer_zone.as_str().to_string(),
                             cross_zone_fallback: crossing_zone,
+                            upstream_protocol: Some(protocol_str.to_string()),
+                            translated: false,
                             stream,
                         },
                     );
@@ -2357,34 +2773,132 @@ async fn proxy_dispatch(
             continue;
         }
         let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
-        let (upstream_path, req_body) = match gemini {
-            Some(g) => {
-                let eff_model = candidate.model.as_deref().unwrap_or(&model);
-                if let Err(reason) = validate_gemini_model(eff_model) {
+        let eff_model = candidate.model.as_deref().unwrap_or(&model);
+        let target_protocol = candidate
+            .protocol
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(normalize_protocol)
+            .unwrap_or_else(|| protocol_str.to_string());
+        let needs_translation = !same_protocol(protocol_str, &target_protocol);
+        if needs_translation && !candidate.allow_protocol_translation {
+            if is_private_local {
+                attempted_private_zone = true;
+            }
+            tb.hop(provider_hop(
+                candidate,
+                "blocked",
+                Some("该路由候选已禁用跨协议转换".into()),
+            ));
+            last = Some(pipeline_error_for(
+                protocol,
+                StatusCode::BAD_REQUEST,
+                "protocol_translation_disabled",
+                "该路由候选已禁用跨协议转换",
+            ));
+            continue;
+        }
+        let (upstream_path, req_headers, req_body, translated_ctx) = if needs_translation {
+            let req_ctx = json!({
+                "schema_version": 1,
+                "request_id": fed.request_id,
+                "from_protocol": protocol_str,
+                "to_protocol": target_protocol,
+                "inbound_model": model,
+                "upstream_model": eff_model,
+                "stream": stream,
+                "lossy_mode": proto_cfg.lossy_mode,
+                "agent_id": effective_agent,
+            });
+            match s
+                .protocol
+                .translate_request(
+                    &s,
+                    &ctx,
+                    req_ctx,
+                    "POST",
+                    path,
+                    forward.clone(),
+                    body.clone(),
+                    600_000,
+                )
+                .await
+            {
+                Ok(t) => (
+                    t.url,
+                    t.headers,
+                    t.body,
+                    Some((t.lease, t.meta, t.warnings, t._hold)),
+                ),
+                Err(TranslationError::Rejected(msg)) => {
                     if is_private_local {
                         attempted_private_zone = true;
                     }
-                    tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(target_protocol.clone()),
+                        translated: true,
+                        ..provider_hop(candidate, "failed", Some(msg.clone()))
+                    });
                     last = Some(pipeline_error_for(
                         protocol,
-                        StatusCode::BAD_GATEWAY,
-                        "invalid_candidate_model",
-                        format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                        StatusCode::BAD_REQUEST,
+                        "unsupported_feature",
+                        msg,
                     ));
                     continue;
                 }
-                (g.canonical_path(eff_model), Body::from_bytes(body.clone()))
-            }
-            None => {
-                let mut candidate_req = request.clone();
-                if let Some(upstream_model) = &candidate.model {
-                    candidate_req["model"] = Value::String(upstream_model.clone());
+                Err(TranslationError::Failed(msg)) => {
+                    if is_private_local {
+                        attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(target_protocol.clone()),
+                        translated: true,
+                        ..provider_hop(
+                            candidate,
+                            "failed",
+                            Some(format!("protocol_translation_failed: {msg}")),
+                        )
+                    });
+                    last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "translation_failed",
+                        msg,
+                    ));
+                    continue;
                 }
-                (
-                    path.to_string(),
-                    Body::from_bytes(serde_json::to_vec(&candidate_req).unwrap_or_default()),
-                )
             }
+        } else {
+            let (p, b) = match gemini {
+                Some(g) => {
+                    if let Err(reason) = validate_gemini_model(eff_model) {
+                        if is_private_local {
+                            attempted_private_zone = true;
+                        }
+                        tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
+                        last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "invalid_candidate_model",
+                            format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                        ));
+                        continue;
+                    }
+                    (g.canonical_path(eff_model), Body::from_bytes(body.clone()))
+                }
+                None => {
+                    let mut candidate_req = request.clone();
+                    if let Some(upstream_model) = &candidate.model {
+                        candidate_req["model"] = Value::String(upstream_model.clone());
+                    }
+                    (
+                        path.to_string(),
+                        Body::from_bytes(serde_json::to_vec(&candidate_req).unwrap_or_default()),
+                    )
+                }
+            };
+            (p, forward.clone(), b, None)
         };
         let plugin = match s.loader.plugin(&candidate.plugin).await {
             Ok(p) => p,
@@ -2406,7 +2920,7 @@ async fn proxy_dispatch(
             .pool
             .clone()
             .unwrap_or_else(|| candidate.provider.clone());
-        let headers_json = forward.clone();
+        let headers_json = req_headers;
         let provider = candidate.provider.clone();
         let t0 = Instant::now();
         let call = plugin
@@ -2427,6 +2941,8 @@ async fn proxy_dispatch(
                 }
                 tb.hop(TraceHop {
                     latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
                     ..provider_hop(candidate, "failed", Some(e.to_string()))
                 });
                 report_outcome(&s, candidate, false, &e.to_string()).await;
@@ -2442,6 +2958,8 @@ async fn proxy_dispatch(
                 }
                 tb.hop(TraceHop {
                     latency_ms: ms_since(t0),
+                    upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                    translated: needs_translation,
                     ..provider_hop(candidate, "failed", Some(e.code.as_wit().to_string()))
                 });
                 report_outcome(&s, candidate, false, e.code.as_wit()).await;
@@ -2463,43 +2981,145 @@ async fn proxy_dispatch(
             tb.hop(TraceHop {
                 status: Some(status),
                 latency_ms: ms_since(t0),
+                upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                translated: needs_translation,
                 ..provider_hop(candidate, "failed", None)
             });
             report_outcome(&s, candidate, false, &format!("status {status}")).await;
             continue;
+        }
+        report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
+        let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
+        let upstream_headers_wire = resp
+            .get("headers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some((lease, req_meta, mut warnings, _req_hold)) = translated_ctx {
+            let resp_ctx = json!({
+                "schema_version": 1,
+                "request_id": fed.request_id,
+                "from_protocol": target_protocol,
+                "to_protocol": protocol_str,
+                "inbound_model": model,
+                "upstream_model": eff_model,
+                "stream": stream && status < 400,
+                "lossy_mode": proto_cfg.lossy_mode,
+                "is_error": status >= 400,
+                "request_meta": req_meta,
+            });
+            match s
+                .protocol
+                .translate_response(
+                    lease,
+                    &ctx,
+                    resp_ctx,
+                    status,
+                    upstream_headers_wire,
+                    upstream,
+                    DROP_RESPONSE_HEADERS,
+                )
+                .await
+            {
+                Ok(mut tr) => {
+                    for w in tr.warnings {
+                        if !warnings.contains(&w) {
+                            warnings.push(w);
+                        }
+                    }
+                    if status == 429 || status >= 500 {
+                        tr.headers.insert(
+                            HeaderName::from_static(federation_headers::EXHAUSTED),
+                            HeaderValue::from_static("true"),
+                        );
+                    }
+                    attach_warning_header(
+                        &mut tr.headers,
+                        &warnings,
+                        proto_cfg.expose_warning_header,
+                    );
+                    tb.hop(TraceHop {
+                        status: Some(tr.status),
+                        latency_ms: ms_since(t0),
+                        upstream_protocol: Some(target_protocol.clone()),
+                        translated: true,
+                        translation_warnings: warnings,
+                        ..provider_hop(
+                            candidate,
+                            if tr.status < 400 { "ok" } else { "failed" },
+                            None,
+                        )
+                    });
+                    return (
+                        PipelineResponse {
+                            status: StatusCode::from_u16(tr.status)
+                                .unwrap_or(StatusCode::BAD_GATEWAY),
+                            headers: tr.headers,
+                            body: tr.body,
+                            hold: vec![out, tr.hold_output],
+                            leases: vec![tr.hold_lease],
+                        },
+                        DispatchMeta {
+                            target_type: "provider",
+                            target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                            zone: local_zone.as_str().to_string(),
+                            cross_zone_fallback: false,
+                            upstream_protocol: Some(target_protocol),
+                            translated: true,
+                            stream,
+                        },
+                    );
+                }
+                Err(e) => {
+                    tb.hop(TraceHop {
+                        status: Some(status),
+                        latency_ms: ms_since(t0),
+                        upstream_protocol: Some(target_protocol.clone()),
+                        translated: true,
+                        ..provider_hop(
+                            candidate,
+                            "failed",
+                            Some(format!("protocol_translation_failed: {}", e.message())),
+                        )
+                    });
+                    last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "translation_failed",
+                        e.message(),
+                    ));
+                    continue;
+                }
+            }
         }
         tb.hop(TraceHop {
             status: Some(status),
             latency_ms: ms_since(t0),
             ..provider_hop(candidate, if status < 400 { "ok" } else { "failed" }, None)
         });
-        report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
-        let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
         let mut resp_headers = HeaderMap::new();
-        if let Some(list) = resp.get("headers").and_then(Value::as_array) {
-            for h in list {
-                let (Some(name), Some(value)) = (
-                    h.get("name").and_then(Value::as_str),
-                    h.get("value").and_then(Value::as_str),
-                ) else {
-                    continue;
-                };
-                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value) else {
-                    continue;
-                };
-                if DROP_RESPONSE_HEADERS
-                    .iter()
-                    .any(|d| d.eq_ignore_ascii_case(name))
-                {
-                    continue;
-                }
-                if let (Ok(n), Ok(v)) = (
-                    HeaderName::from_bytes(name.as_bytes()),
-                    HeaderValue::from_bytes(&bytes),
-                ) {
-                    resp_headers.append(n, v);
-                }
+        for h in &upstream_headers_wire {
+            let (Some(name), Some(value)) = (
+                h.get("name").and_then(Value::as_str),
+                h.get("value").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value) else {
+                continue;
+            };
+            if DROP_RESPONSE_HEADERS
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            if let (Ok(n), Ok(v)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_bytes(&bytes),
+            ) {
+                resp_headers.append(n, v);
             }
         }
         if status == 429 || status >= 500 {
@@ -2514,12 +3134,15 @@ async fn proxy_dispatch(
                 headers: resp_headers,
                 body: upstream,
                 hold: vec![out],
+                leases: Vec::new(),
             },
             DispatchMeta {
                 target_type: "provider",
                 target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
                 zone: local_zone.as_str().to_string(),
                 cross_zone_fallback: false,
+                upstream_protocol: Some(protocol_str.to_string()),
+                translated: false,
                 stream,
             },
         );
@@ -3355,7 +3978,7 @@ mod tests {
         assert_eq!(err["error"]["message"], "missing");
 
         let oa = error_payload(
-            InferenceProtocol::OpenAi,
+            InferenceProtocol::OpenAiChat,
             StatusCode::NOT_FOUND,
             "model_not_found",
             "missing".into(),
@@ -3476,7 +4099,7 @@ mod tests {
     #[test]
     fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache() {
         let mut tracker =
-            StreamTelemetryTracker::new(InferenceProtocol::OpenAi, true, Instant::now());
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
         // 首包仅含 role 预热，不应误判为首字 TTFT
         assert!(!tracker.feed_at(
             b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
@@ -3504,7 +4127,7 @@ mod tests {
 
         // OpenAI Responses API 流式事件
         let mut resp_api =
-            StreamTelemetryTracker::new(InferenceProtocol::OpenAi, true, Instant::now());
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
         assert!(!resp_api.feed_at(b"data: {\"type\":\"response.created\"}\n\n", 80));
         assert!(resp_api.feed_at(
             b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
@@ -3522,7 +4145,7 @@ mod tests {
 
         // 非流式 JSON（含 DeepSeek prompt_cache_hit_tokens 变体）
         let mut non_stream =
-            StreamTelemetryTracker::new(InferenceProtocol::OpenAi, false, Instant::now());
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, false, Instant::now());
         non_stream.feed_at(
             br#"{"id":"cmpl_1","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":800,"completion_tokens":64,"prompt_cache_hit_tokens":640}}"#,
             720,

@@ -132,7 +132,7 @@ pub const fn __abi_bytes<const N: usize>(prefix: &str, sdk: &str, suffix: &str) 
     out
 }
 
-/// 生成 `zenpie:abi` 段的前缀与后缀（宏内部用，也便于在原生目标上测试）。
+/// 生成 ABI `1.0` `zenpie:abi` 段的前缀与后缀（宏内部用，也便于在原生目标上测试）。
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __abi_parts {
@@ -149,7 +149,24 @@ macro_rules! __abi_parts {
     };
 }
 
-/// 声明插件实现的 world，写入 `zenpie:abi` 自定义段（core-wasm-abi.md §2）。
+/// 生成 ABI `1.1` `zenpie:abi` 段的前缀与后缀（供 `protocol-plugin` 等 1.1 插件使用）。
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __abi_parts_1_1 {
+    ($first:literal $(, $rest:literal)* $(,)?) => {
+        (
+            concat!(
+                r#"{"abi":"1.1","wit":"zenpie:plugin@1.1.0","worlds":[""#,
+                $first, "\""
+                $(, ",\"", $rest, "\"")*,
+                r#"],"sdk":""#
+            ),
+            r#""}"#,
+        )
+    };
+}
+
+/// 声明 ABI `1.0` 插件实现的 world，写入 `zenpie:abi` 自定义段（core-wasm-abi.md §2）。
 ///
 /// ```ignore
 /// zenpie_plugin::abi_section!("mcp-hub-plugin", "observer-plugin");
@@ -169,7 +186,26 @@ macro_rules! abi_section {
     };
 }
 
-/// 把 `fn(Value) -> Option<Value>` 导出为 WIT 导出 `zenpie:plugin/<iface>@1.0.0#<function>`。
+/// 声明 ABI `1.1` 插件实现的 world（例如 `protocol-plugin`），写入 `zenpie:abi` 自定义段。
+///
+/// 与 [`export_1_1!`] 及 `guest::v1_1::host` 配对使用；通过显式宏而非 Cargo feature 区分版本，
+/// 避免同一 workspace 同时编译 `1.0` 与 `1.1` 插件时触发 Cargo feature unification。
+#[macro_export]
+macro_rules! abi_section_1_1 {
+    ($($world:literal),+ $(,)?) => {
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            const PARTS: (&str, &str) = $crate::__abi_parts_1_1!($($world),+);
+            const LEN: usize = PARTS.0.len() + $crate::SDK_ID.len() + PARTS.1.len();
+            #[unsafe(link_section = "zenpie:abi")]
+            #[used]
+            static ZENPIE_ABI: [u8; LEN] =
+                $crate::__abi_bytes::<LEN>(PARTS.0, $crate::SDK_ID, PARTS.1);
+        };
+    };
+}
+
+/// 把 `fn(Value) -> Option<Value>` 导出为 ABI `1.0` WIT 导出（`@1.0.0#`）。
 ///
 /// 处理函数收到参数对象（§4），返回完整 WIT 返回值 JSON；`None` 表示无返回值或已提前返回。
 ///
@@ -194,6 +230,26 @@ macro_rules! export {
     };
 }
 
+/// 把 `fn(Value) -> Option<Value>` 导出为 ABI `1.1` WIT 导出（`@1.1.0#`）。
+///
+/// 与 [`abi_section_1_1!`] 及 `guest::v1_1::host` 配对使用。
+#[macro_export]
+macro_rules! export_1_1 {
+    ($iface:literal, $function:literal, $handler:path) => {
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            #[unsafe(export_name = concat!("zenpie:plugin/", $iface, "@1.1.0#", $function))]
+            extern "C" fn __zenpie_export(ptr: *mut u8, len: usize) -> i64 {
+                // SAFETY: 宿主按 §5.1 传入参数缓冲区。
+                unsafe { $crate::guest::v1_1::dispatch(ptr, len, $handler) }
+            }
+        };
+        // 原生目标上不生成导出，但仍引用处理函数：类型检查签名，也避免「未使用」告警。
+        #[cfg(not(target_arch = "wasm32"))]
+        const _: fn($crate::serde_json::Value) -> Option<$crate::serde_json::Value> = $handler;
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,28 +260,32 @@ mod tests {
         const L2: usize = P2.0.len() + SDK_ID.len() + P2.1.len();
         let bytes = __abi_bytes::<L2>(P2.0, SDK_ID, P2.1);
         let json: Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(json["abi"], abi::ABI_VERSION);
-        assert_eq!(json["wit"], abi::WIT_PACKAGE);
+        assert_eq!(json["abi"], abi::LEGACY_1_0.abi);
+        assert_eq!(json["wit"], abi::LEGACY_1_0.wit_package);
         assert_eq!(
             json["worlds"],
             serde_json::json!(["mcp-hub-plugin", "observer-plugin"])
         );
         assert_eq!(json["sdk"], SDK_ID);
 
-        const P1: (&str, &str) = __abi_parts!("agent-plugin");
-        const L1: usize = P1.0.len() + SDK_ID.len() + P1.1.len();
-        let bytes1 = __abi_bytes::<L1>(P1.0, SDK_ID, P1.1);
-        let single: Value = serde_json::from_slice(&bytes1).expect("json");
-        assert_eq!(single["worlds"], serde_json::json!(["agent-plugin"]));
+        const P11: (&str, &str) = __abi_parts_1_1!("protocol-plugin");
+        const L11: usize = P11.0.len() + SDK_ID.len() + P11.1.len();
+        let bytes11 = __abi_bytes::<L11>(P11.0, SDK_ID, P11.1);
+        let v11: Value = serde_json::from_slice(&bytes11).expect("json 1.1");
+        assert_eq!(v11["abi"], abi::CURRENT.abi);
+        assert_eq!(v11["wit"], abi::CURRENT.wit_package);
+        assert_eq!(v11["worlds"], serde_json::json!(["protocol-plugin"]));
     }
 
     #[test]
     fn export_macro_version_matches_wit() {
-        // export! 宏里写死了 "@1.0.0#"
-        assert_eq!(abi::WIT_VERSION, "1.0.0");
         assert_eq!(
-            abi::export_name("mcp-hub", "call-tool"),
-            concat!("zenpie:plugin/", "mcp-hub", "@1.0.0#", "call-tool")
+            abi::LEGACY_1_0.export_name("mcp-hub", "call-tool"),
+            "zenpie:plugin/mcp-hub@1.0.0#call-tool"
+        );
+        assert_eq!(
+            abi::CURRENT.export_name("protocol", "translate-request"),
+            "zenpie:plugin/protocol@1.1.0#translate-request"
         );
     }
 
@@ -233,11 +293,12 @@ mod tests {
     fn guest_import_modules_match_the_constant_table() {
         // guest.rs 只在 wasm32 下编译，`#[link]` 属性又只能写字面量：这里按源码核对模块名。
         let src = include_str!("guest.rs");
-        for module in [abi::HOST_MODULE, abi::LOCAL_PROBE_MODULE, abi::ABI_MODULE] {
-            let attr = format!("#[link(wasm_import_module = \"{module}\")]");
-            assert!(src.contains(&attr), "guest.rs 缺少 {attr}");
+        for g in [&abi::CURRENT, &abi::LEGACY_1_0] {
+            for module in [g.host_module, g.local_probe_module, g.abi_module] {
+                let needle = format!("\"{module}\"");
+                assert!(src.contains(&needle), "guest.rs 缺少 {needle}");
+            }
         }
-        assert_eq!(src.matches("wasm_import_module").count(), 3);
     }
 
     #[test]

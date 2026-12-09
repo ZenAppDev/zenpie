@@ -8,10 +8,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
     AddPeerRequest, KeySummary, LogEntry, McpServerInfo, McpServerTestResult, NewKeyRequest,
-    PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest,
-    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncGatewaySnapshot,
-    SyncResolutionChoice, SyncStatus, UpdatePeerRequest, ZoneProfile,
+    PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus, ProtocolConfig,
+    ProtocolStatus, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
+    RefreshProviderModelsRequest, Status as GatewayStatus, StorageStats, SyncConfigDto,
+    SyncGatewaySnapshot, SyncResolutionChoice, SyncStatus, UpdatePeerRequest, ZoneProfile,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
@@ -221,6 +221,7 @@ pub(crate) enum Command {
     /// 保存 `router-core` 路由表、默认路由与逻辑别名。
     SaveRouterSettings(serde_json::Value),
     SavePipeline(PipelineConfig),
+    SaveProtocol(ProtocolConfig),
     FlushObserver {
         id: String,
     },
@@ -296,6 +297,7 @@ pub(crate) enum Update {
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
     Pipeline(PipelineStatus),
+    Protocol(ProtocolStatus),
     Autostart(bool),
     Ota(OtaSnapshot),
     QuitApp,
@@ -564,6 +566,9 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     if let Ok(pipeline) = admin.pipeline().await {
         let _ = tx.send(Update::Pipeline(pipeline));
     }
+    if let Ok(protocol) = admin.protocol().await {
+        let _ = tx.send(Update::Protocol(protocol));
+    }
     if let Ok(stats) = admin.storage_stats().await {
         let _ = tx.send(Update::Storage(stats));
     }
@@ -712,6 +717,7 @@ fn classify_sse_event(event: &str) -> SseAction {
         | "peer.state_changed"
         | "peer.catalog_changed"
         | "pipeline.updated"
+        | "protocol.updated"
         | "sync.status_changed" => SseAction::Full {
             refresh_traces: false,
         },
@@ -1480,6 +1486,15 @@ async fn run(
                             Ok(status) => {
                                 let _ = tx.send(Update::Pipeline(status));
                                 let _ = tx.send(Update::Notice("请求管线配置已更新".into()));
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::SaveProtocol(cfg) => {
+                        match admin.put_protocol(&cfg).await {
+                            Ok(status) => {
+                                let _ = tx.send(Update::Protocol(status));
+                                let _ = tx.send(Update::Notice("协议转换配置已更新".into()));
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }

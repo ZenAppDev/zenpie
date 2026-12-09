@@ -225,6 +225,13 @@ pub fn validate_module(
                 slot: slot.as_str().to_string(),
             });
         }
+        if !core::world_supported_in_generation(world.name, generation) {
+            return Err(LoadError::AbiIncompatible {
+                abi: section.abi,
+                wit: section.wit,
+                manifest: manifest.abi_version.clone(),
+            });
+        }
     }
     let local_allowed = !required.is_empty() && required.iter().all(|(_, w)| w.local);
 

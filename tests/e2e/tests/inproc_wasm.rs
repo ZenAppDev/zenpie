@@ -60,11 +60,22 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     let module = rt.compile(wasm, &spec.to_manifest()).expect("compile");
     assert_eq!(
         module.abi().abi,
-        zenpie_host::ABI_VERSION,
-        "新 SDK 产出当前代插件"
+        "1.0",
+        "默认 SDK 宏保持产出 ABI 1.0 兼容存量插件"
     );
-    assert_eq!(module.abi().abi, "1.0");
     assert!(module.abi().worlds.iter().any(|w| w == "observer-plugin"));
+    let proto_spec = PluginSpec::new("fixture-protocol", Slot::Protocol);
+    let proto_mod = rt
+        .compile(
+            guest_wasm(GuestVariant::Protocol),
+            &proto_spec.to_manifest(),
+        )
+        .expect("compile protocol 1.1");
+    assert_eq!(
+        proto_mod.abi().abi,
+        zenpie_host::ABI_VERSION,
+        "1.1 显式 SDK 宏产出当前代 ABI 1.1 插件"
+    );
     let plugin = rt.plugin(module, &spec.to_manifest(), HostServices::default());
 
     // When / Then：导出往返
@@ -93,7 +104,7 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
             Err(LoadError::AbiIncompatible { .. })
         ));
     }
-    assert_eq!(rt.compiles(), 5, "每次 compile 都只调用一次 Module::new");
+    assert_eq!(rt.compiles(), 6, "每次 compile 都只调用一次 Module::new");
 }
 
 /// E2E-LOADER-007: 死循环被 fuel 分片 + 墙钟超时安全中止；内存暴涨被 ResourceLimiter 拦截；
