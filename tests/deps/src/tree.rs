@@ -71,7 +71,7 @@ impl TreeGraph {
 pub enum TreeScope {
     /// 核心与宿主库（`zenpie-host` / `zenpie-core`）：零豁免，严禁任何 C 源码与构建工具使用者。
     CoreZeroC,
-    /// 网关可执行入口（`zenpied`）：严禁 `BANNED_FFI_CRATES`，仅放行 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`）。
+    /// 网关可执行入口（`zenpied`）：严禁 `BANNED_FFI_CRATES`，仅放行 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`、`embed-resource`、`vswhom-sys`）。
     GatewayBin,
     /// 全工作区（含桌面端）：按 `os` 套用桌面豁免与 [`AUDITED_CC_CONSUMERS`]。
     Workspace,
@@ -185,28 +185,33 @@ mod tests {
     }
 
     #[test]
-    fn core_zero_c_has_no_whitelist_and_gateway_bin_only_allows_mimalloc() {
+    fn core_zero_c_has_no_whitelist_and_gateway_bin_only_allows_audited() {
         let g = parse(SAMPLE);
         let v = check_zero_c(&g, "linux", true);
         assert!(v.iter().all(|v| v.rule == "gateway-zero-c"));
         assert_eq!(v.len(), 3, "{v:?}"); // freetype-sys 本身 + 两个构建工具使用者
 
-        let mimalloc_tree = parse(
+        let audited_gateway_tree = parse(
             "\
 0zenpied v0.4.0 (/w/crates/zenpied)
 1mimalloc v0.1.52
 2libmimalloc-sys v0.1.49
 3cc v1.13.0
+1embed-resource v3.0.12
+2cc v1.13.0 (*)
+2vswhom v0.1.0
+3vswhom-sys v0.1.3
+4cc v1.13.0 (*)
 ",
         );
         assert!(
-            check_zero_c_scope(&mimalloc_tree, "linux", TreeScope::GatewayBin).is_empty(),
-            "zenpied 入口允许经审计的 libmimalloc-sys"
+            check_zero_c_scope(&audited_gateway_tree, "windows", TreeScope::GatewayBin).is_empty(),
+            "zenpied 入口允许经审计的 libmimalloc-sys / embed-resource / vswhom-sys"
         );
         assert_eq!(
-            check_zero_c_scope(&mimalloc_tree, "linux", TreeScope::CoreZeroC).len(),
-            1,
-            "zenpie-host / zenpie-core 严禁 libmimalloc-sys"
+            check_zero_c_scope(&audited_gateway_tree, "windows", TreeScope::CoreZeroC).len(),
+            3,
+            "zenpie-host / zenpie-core 严禁任何 cc 使用者"
         );
     }
 }

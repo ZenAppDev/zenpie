@@ -9859,6 +9859,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
+ "embed-resource",
  "futures-util",
  "mimalloc",
  "reqwest",

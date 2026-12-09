@@ -38,6 +38,9 @@ zenpie-x.workspace = true
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 vc-ltl.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 tempfile.workspace = true
 
