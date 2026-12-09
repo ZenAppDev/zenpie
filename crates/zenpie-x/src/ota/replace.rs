@@ -831,6 +831,7 @@ fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
 
 /// 解析 Windows `tasklist /FI "PID eq <pid>" /NH /FO CSV` 输出，精确校验第 2 列（PID 列），
 /// 避免仅做子串匹配误命中镜像名、会话号或本地化提示文案。
+#[cfg(any(windows, test))]
 pub(crate) fn parse_tasklist_csv_has_pid(stdout: &str, pid: u32) -> bool {
     let want = pid.to_string();
     for line in stdout.lines() {

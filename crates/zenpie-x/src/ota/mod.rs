@@ -371,14 +371,12 @@ pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpC
         .with_root_certificates(roots)
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
         .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
     #[cfg(windows)]
-    {
-        builder = apply_windows_system_proxy_if_needed(builder);
-    }
+    let builder = apply_windows_system_proxy_if_needed(builder);
     builder
         .build()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))
