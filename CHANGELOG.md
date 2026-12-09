@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-09
+
 - **模型供应商两级主从视图与可选配额凭据**：将「模型供应商」重构为品牌家族 + 区域/计费方案两级主从布局，统一主次操作按钮层级，支持通用可选配额/附加凭据池管理与模型开关抽屉即时同步。
 - **端到端模型过滤、去重与 AI 工具页分栏对齐**：在网关目录（`/v1/models`、`/v1beta/models`、`/v1/federation/catalog`、`/api/v1/providers/models`）与桌面端选型器过滤已停用模型与未配置供应商，删除 KeyPool 最后一把 Key 时即时淘汰缓存模型与自动路由，消除单配置供应商的重复条目，并固定 AI 工具行分栏宽度。
 - **请求日志实时流向画布与列表滚动修复**：在「用量与请求日志」新增实时 `Agent -> ZenPie -> Provider` 轨道流向画布，同时修复画布下方请求日志列表与「插件中心」页面/抽屉在 Flex 布局下的滚动折叠问题。
@@ -82,7 +84,7 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.5...HEAD
 [0.4.4]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...v0.4.4
 [0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
@@ -92,3 +94,4 @@
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0
 [0.4.3]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...v0.4.3
+[0.4.5]: https://github.com/ZenAppDev/zenpie/compare/v0.4.4...v0.4.5
