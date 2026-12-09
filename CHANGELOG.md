@@ -9,6 +9,7 @@
 - **托盘空闲内存回收与 Windows 弹窗圆角修复**：最小化或关闭到托盘时销毁主窗口并延后脱离 D3D11/VSync、`--minimized` 直接无头进入托盘、空闲期节流 SSE 并触发 `mimalloc` 与工作集回收；Windows 托盘浮层与右键菜单改用透明无边框 `WS_POPUP` 并清除根底色，消除圆角外方角与 8px DWM 残影。
 - **OTA 升级后自动对齐本机 `zenpied` 版本**：在桌面端启动、`DaemonCtl::start()`、Windows 自安装与全部 OTA 退出路径自动检测旧版运行中 `zenpied`，完整等待 IPC、回环端口与 Windows 镜像句柄释放后拉起新版二进制，无需手动重启网关服务。
 - **MCP / Skills 顶栏总开关与联网搜索源弹窗修复**：关闭 MCP / Skills 总开关时同步停用外部独占插件并支持编辑内置回退行；联网搜索添加/编辑弹窗自动隐藏已添加的单实例内置引擎、为多实例 SearXNG 生成唯一 ID、校验 ID 与 URL、自动绑定初始 Key 并保留匿名 `pool: null` 与删除清空状态。
+- **发布流水线稳定性**：在 Windows 发布 runner 缺少 `unzip` 时自动提供基于 Python 标准库 `zipfile` 的回退垫片，确保 `cargo-auditable` 安装与全平台产物构建稳定。
 
 ## [0.4.4] - 2026-12-09
 
