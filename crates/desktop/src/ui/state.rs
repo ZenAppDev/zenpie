@@ -1,0 +1,5229 @@
+//! ZenPie 桌面端统一状态仓库（`DesktopStore`）与纯 Rust 状态核心（`DesktopModel`）。
+//!
+//! 职责边界：
+//! - **双源绑定**：
+//!   - 实时模式（[`StoreMode::Live`]）：经 `session::connect()` 连接本机双宿主（`zenpied` + `zenpie-agent`），
+//!     在 GPUI 前台异步任务中批量消费 `Update` 更新 [`DesktopModel`] 并触发 `cx.notify()`，所有用户写操作转译为 `Command`；
+//!   - 离线演示模式（[`StoreMode::Demo`]）：直接加载 [`DemoDataset::for_mode`]（支持 `Normal` 与 `WorstCase`），
+//!     零网关连接，全部交互（工具分配、批量分配、路由策略、停用/删除密钥、刷新配额、启停模型、编辑策略、
+//!     Plan/Diff/Apply/Rollback、启停 MCP/Skills Hub）均在内存立即生效并产生真实 Diff、提示条与 1.4s 事件亮起时间戳。
+//! - **跨页上下文与单一真源**：
+//!   - 维护导航状态、Agent 选中、模型详情抽屉、能力多选与批量模式、同步 Diff 确认模态、系统抽屉与二次确认；
+//!   - 工作台勾选网格与能力页 Agent 条共用同一份 `matrix_rows` + `synced_assignments` + [`CapabilityEligibility`]，
+//!     双向修改自动保持 `pending_assignments`、页头计数与导航提示点严格一致；
+//!   - 严格按 `DESIGN.md` `The Topmost First Rule` 逐层响应 `Esc`。
+//! - **天体仪实时投影**：直接由业务状态投影 [`OrrerySceneInput`]、[`RouteRequest`] 与真实滑动窗口 TPS。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_kit::{AsyncApp, Context, EventEmitter, Task};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use zenpie_agent::{FileChange, Preview};
+use zenpie_api::{
+    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto,
+    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto,
+    NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderModelsResponse, ProviderQuotaResponse, RequestTrace, RouterConfigDto, SearchConfigDto,
+    Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto, SyncResolutionChoice,
+    SyncStatus, Targets, TraceHop, UpdatePeerRequest, UpdateProviderModelsSelectionRequest,
+    ZoneProfile,
+};
+use zenpie_x::ota::ReleaseOffer;
+
+use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy, GlobalRulesSnapshot};
+use crate::demo::{
+    AssignmentSyncState, BatchAgentEligibility, CapabilityEligibility, DEFAULT_TPS_WINDOW_MS,
+    DemoAgent, DemoDataset, DemoKeyMeta, DemoMode, DemoSkillMeta, EligibilityResult,
+    PendingAssignmentChange, PendingChangeKind, SkippedAssignment, compute_agent_rolling_tps,
+    compute_rolling_tps, normalize_agent_id,
+};
+use crate::diff_util::{PreviewDiff, diff_preview};
+use crate::federation::TraceRow;
+use crate::matrix::{Capability, MatrixRow, SEARCH_TOOLS};
+use crate::orrery::math::{
+    AgentTakeoverMode, NodeStatus, OrreryAgentInput, OrreryKeyInput, OrreryPoolInput,
+    OrrerySceneInput, OrreryToolInput, RouteRequest, ToolKind,
+};
+use crate::plugins::{
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
+};
+use crate::prefs::DesktopPrefs;
+use crate::session::{
+    self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, Update,
+    ZedCredentialUpdate,
+};
+use crate::shell::CapabilityPlugin;
+use crate::ui::components::{AgentChip, AgentChipState, KeySegmentState, StatusTone};
+use crate::ui::shell::{NavBadges, NavTab};
+use crate::updater::UpdatePreferences;
+use crate::win_install::InstallInfo;
+
+/// 真实事件触发后数字或控件以 `live` 色亮起并褪回中性色的标准时长（`DESIGN.md`：1.4 秒）。
+pub const EVENT_LIT_DURATION_MS: u64 = 1_400;
+
+/// 供应商剩余配额低于此阈值（百分比）时触发 `warn` 状态线索（`DESIGN.md` Vernier Scale：45%）。
+pub const QUOTA_WARN_REMAINING_PCT: f64 = 45.0;
+
+// ============================================================================
+// 公共领域模型与枚举
+// ============================================================================
+
+/// 桌面端状态仓库的数据源模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreMode {
+    /// 实时连接本机 `zenpied` 与内嵌 `zenpie-agent` 双宿主。
+    Live,
+    /// 纯内存离线演示 / 极限压测模式（零网关连接）。
+    Demo(DemoMode),
+}
+
+impl StoreMode {
+    /// 是否处于离线演示模式。
+    pub const fn is_demo(self) -> bool {
+        matches!(self, Self::Demo(_))
+    }
+
+    /// 若为演示模式，返回对应 [`DemoMode`]。
+    pub const fn demo_mode(self) -> Option<DemoMode> {
+        match self {
+            Self::Live => None,
+            Self::Demo(m) => Some(m),
+        }
+    }
+}
+
+/// 通过 `⌘K` 命令面板或顶栏系统入口打开的次级系统抽屉分区（不增加第 4 个顶层导航页签）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemSection {
+    /// 插件中心（已安装插件、独占槽位与索引目录）。
+    Plugins,
+    /// 本机网络与代理探测。
+    Network,
+    /// 网关与桌面端诊断日志。
+    Logs,
+    /// 跨设备 Git 配置同步。
+    Sync,
+    /// 多实例联邦与节点凭据。
+    Federation,
+    /// 客户端更新与开机自启。
+    Updates,
+}
+
+impl SystemSection {
+    /// 全部分区（固定展示顺序）。
+    pub const ALL: [Self; 6] = [
+        Self::Plugins,
+        Self::Network,
+        Self::Logs,
+        Self::Sync,
+        Self::Federation,
+        Self::Updates,
+    ];
+
+    /// 稳定业务标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Plugins => "plugins",
+            Self::Network => "network",
+            Self::Logs => "logs",
+            Self::Sync => "sync",
+            Self::Federation => "federation",
+            Self::Updates => "updates",
+        }
+    }
+
+    /// 正式中文界面标题。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Plugins => "插件管理",
+            Self::Network => "网络代理",
+            Self::Logs => "诊断日志",
+            Self::Sync => "跨设备同步",
+            Self::Federation => "联邦节点",
+            Self::Updates => "应用更新",
+        }
+    }
+}
+
+/// 需要两次点击确认的不可逆操作（`DESIGN.md` Buttons / Interaction Convention #4）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DangerAction {
+    /// 从密钥池永久移除一把 API Key。
+    RemovePoolKey {
+        plugin: String,
+        pool: String,
+        key_id: u64,
+    },
+    /// 删除远程 MCP 服务及其独占凭据池。
+    DeleteMcpServer { id: String },
+    /// 卸载已安装插件。
+    RemovePlugin { id: String, host: PluginHost },
+    /// 移除已关联的联邦对等节点。
+    RemovePeer { id: String },
+    /// 吊销推理 API Key。
+    RemoveApiKey { id: String },
+    /// 吊销管理面 Admin Key。
+    RemoveAdminKey { id: String },
+    /// 移除安全域策略配置。
+    RemoveZoneProfile { id: String },
+    /// 停止本机网关进程。
+    ShutdownDaemon,
+}
+
+impl DangerAction {
+    /// 首次点击后的二次确认按钮文案（动词 + 对象，不出现口语或感叹号）。
+    pub fn confirm_label(&self) -> &'static str {
+        match self {
+            Self::RemovePoolKey { .. } => "再次点击移除密钥",
+            Self::DeleteMcpServer { .. } => "再次点击删除服务",
+            Self::RemovePlugin { .. } => "再次点击卸载插件",
+            Self::RemovePeer { .. } => "再次点击移除节点",
+            Self::RemoveApiKey { .. } => "再次点击吊销密钥",
+            Self::RemoveAdminKey { .. } => "再次点击吊销管理密钥",
+            Self::RemoveZoneProfile { .. } => "再次点击移除策略",
+            Self::ShutdownDaemon => "再次点击停止网关",
+        }
+    }
+}
+
+/// 点击危险按钮的结果：首次进入待确认态，再次点击同一动作才真正执行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DangerClickOutcome {
+    /// 首次点击：已武装二次确认态，尚未执行。
+    Armed(DangerAction),
+    /// 第二次点击同一动作：已确认，可立即执行不可逆操作。
+    Confirmed(DangerAction),
+}
+
+/// 底部居中提示条数据（`DESIGN.md` Toast 规范）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ToastMessage {
+    /// 单调递增标识（便于 UI 区分连续同文案提示）。
+    pub id: u64,
+    /// 正式事实文案。
+    pub message: String,
+    /// 语义状态色调。
+    pub tone: StatusTone,
+    /// 创建时间戳（Unix 毫秒）。
+    pub created_at_ms: u64,
+}
+
+impl ToastMessage {
+    /// 构造提示条消息。
+    pub fn new(id: u64, message: impl Into<String>, tone: StatusTone, created_at_ms: u64) -> Self {
+        Self {
+            id,
+            message: message.into(),
+            tone,
+            created_at_ms,
+        }
+    }
+}
+
+/// 同步确认模态（Plan -> Preview Diff -> Apply）的完整会话状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SyncDiffSession {
+    /// 规范化 Agent 短标识（如 `"claude"`）。
+    pub agent_id: String,
+    /// 对应 Agent 插件 id（如 `"agent-claude"`）。
+    pub plugin_id: String,
+    /// Agent 展示名。
+    pub agent_name: String,
+    /// 后端或离线夹具生成的原始预览（确认落盘时原样回传）。
+    pub preview: Option<Preview>,
+    /// 由 `diff_util::diff_preview` 计算的结构化行级 Diff。
+    pub diff: Option<PreviewDiff>,
+    /// `true` 表示解绑预览（`plan-unsync`），`false` 表示同步写入预览（`plan-sync`）。
+    pub is_unsync: bool,
+    /// 是否正在等待后端返回 `AgentPreview`。
+    pub loading: bool,
+    /// 是否正在执行写入落盘。
+    pub applying: bool,
+    /// 预览或写入失败时的事实错误说明。
+    pub error: Option<String>,
+}
+
+impl SyncDiffSession {
+    /// 创建加载中的同步 Diff 会话。
+    pub fn loading(
+        agent_id: impl Into<String>,
+        plugin_id: impl Into<String>,
+        agent_name: impl Into<String>,
+        is_unsync: bool,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            plugin_id: plugin_id.into(),
+            agent_name: agent_name.into(),
+            preview: None,
+            diff: None,
+            is_unsync,
+            loading: true,
+            applying: false,
+            error: None,
+        }
+    }
+
+    /// 创建已就绪的同步 Diff 会话并自动计算 [`PreviewDiff`]。
+    pub fn ready(
+        agent_id: impl Into<String>,
+        plugin_id: impl Into<String>,
+        agent_name: impl Into<String>,
+        preview: Preview,
+        is_unsync: bool,
+    ) -> Self {
+        let diff = diff_preview(&preview);
+        Self {
+            agent_id: agent_id.into(),
+            plugin_id: plugin_id.into(),
+            agent_name: agent_name.into(),
+            preview: Some(preview),
+            diff: Some(diff),
+            is_unsync,
+            loading: false,
+            applying: false,
+            error: None,
+        }
+    }
+
+    /// 预览是否已就绪且允许确认写入。
+    pub fn is_ready_to_apply(&self) -> bool {
+        !self.loading && !self.applying && self.preview.is_some()
+    }
+}
+
+/// 单个第三方声明式插件 UI 的加载缓存。
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct PluginUiEntry {
+    /// 是否正在拉取 describe / status view。
+    pub loading: bool,
+    /// 插件 UI 声明。
+    pub describe: Option<PluginUiDescribe>,
+    /// 插件运行态只读视图。
+    pub status_view: Option<StatusView>,
+    /// 拉取失败时的事实说明。
+    pub error: Option<String>,
+}
+
+/// 单次切换 `(agent, capability, tool)` 分配的执行结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignmentToggleOutcome {
+    /// 切换成功，附更新后的矩阵行、最新分配态与同步态。
+    Toggled {
+        row: MatrixRow,
+        assigned: bool,
+        sync_state: AssignmentSyncState,
+    },
+    /// 机制不支持该组合，拒绝静默修改并附正式原因。
+    Unsupported { reason: String },
+    /// 未找到目标工具或 Agent。
+    NotFound,
+}
+
+/// 能力页批量分配抽屉中单个 Agent 的“已有 / 可分配 / 跳过原因”汇总条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BatchAgentRowSummary {
+    /// 规范化 Agent id。
+    pub agent_id: String,
+    /// Agent 展示名。
+    pub agent_name: String,
+    /// 1–2 字符短代号（与 AgentStrip 共用）。
+    pub short_label: String,
+    /// 统一资格引擎给出的汇总结果。
+    pub eligibility: BatchAgentEligibility,
+}
+
+/// 批量分配执行报告（显式列出被跳过的组合及原因，绝不静默跳过）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BatchApplyReport {
+    /// 目标规范化 Agent id。
+    pub agent_id: String,
+    /// `true` 为批量分配，`false` 为批量移除。
+    pub assign: bool,
+    /// 实际发生状态变更的工具数。
+    pub applied_count: usize,
+    /// 已处于目标态无需变更的工具数。
+    pub unchanged_count: usize,
+    /// 因机制不支持而被跳过的工具及明确原因。
+    pub skipped: Vec<SkippedAssignment>,
+    /// 需要持久化到后端的矩阵行列表。
+    pub updated_rows: Vec<MatrixRow>,
+}
+
+/// [`DesktopStore`] 发出的语义事件（供视图层通过 `cx.subscribe` 响应）。
+#[derive(Debug, Clone)]
+pub enum StoreEvent {
+    /// 观测到新的真实请求路由，可供天体仪发射路由光点。
+    RoutesObserved(Vec<RouteRequest>),
+    /// 提示条更新。
+    ToastShown(ToastMessage),
+    /// 后台会话回报错误。
+    ErrorOccurred(String),
+    /// 后端请求关闭应用窗口（如 OTA 重启更新）。
+    QuitRequested,
+}
+
+#[derive(Debug, Clone)]
+struct DemoRollbackSnapshot {
+    previous_snapshot: Option<String>,
+    previous_policy: AgentSyncPolicy,
+    previous_synced: BTreeMap<(Capability, String), bool>,
+    previous_desired: BTreeMap<(Capability, String), bool>,
+}
+
+// ============================================================================
+// DesktopModel：纯 Rust 可测核心状态机
+// ============================================================================
+
+/// ZenPie 桌面端纯 Rust 领域状态核心。
+///
+/// 与 GPUI 运行时完全解耦，可在普通 `#[test]` 中全覆盖验证全部状态转换、
+/// 跨页跳转、Esc 层级关闭、双向分配一致性、Sync Diff 生命周期与天体仪投影。
+#[derive(Debug, Clone)]
+pub struct DesktopModel {
+    mode: StoreMode,
+    demo_now_ms: u64,
+    sse_connected: bool,
+    quit_requested: bool,
+    last_error: Option<String>,
+
+    // ---- 导航与跨页上下文 ----
+    /// 当前激活顶层页签（`工作台 | 模型 | 能力`）。
+    pub active_tab: NavTab,
+    /// 当前选中的 Agent 规范化短标识（如 `"claude"`）。
+    pub selected_agent_id: Option<String>,
+    /// 模型页当前打开的详情抽屉对应的密钥池名称。
+    pub models_drawer_pool: Option<String>,
+    /// 能力页当前选中的工具 ID 列表（支持单选与多选批量模式）。
+    pub capabilities_selected_ids: Vec<String>,
+    capabilities_selection_anchor: Option<String>,
+    /// 能力页右侧详情 / 批量分配抽屉是否打开。
+    pub capabilities_drawer_open: bool,
+    /// 同步确认 Diff 模态会话（高于抽屉层级，带遮罩）。
+    pub sync_diff_modal: Option<SyncDiffSession>,
+    /// 次级系统抽屉（通过 `⌘K` 或顶栏入口打开，不增加第 4 个导航页签）。
+    pub system_drawer: Option<SystemSection>,
+    /// `⌘K` 命令面板是否打开。
+    pub command_palette_open: bool,
+    /// 当前待二次点击确认的不可逆危险动作。
+    pub pending_danger_confirm: Option<DangerAction>,
+    /// 底部居中确认提示条。
+    pub toast: Option<ToastMessage>,
+    next_toast_id: u64,
+    /// 真实事件亮起时间戳表（键为业务对象，值为 Unix 毫秒，1.4s 内以 `live` 色高亮）。
+    event_lit: BTreeMap<String, u64>,
+    prefs: DesktopPrefs,
+
+    // ---- 核心领域数据 ----
+    gateway_status: Option<GatewayStatus>,
+    overview: Option<LiveOverview>,
+    agents: Vec<DemoAgent>,
+    local_agent_ids: Vec<String>,
+    capability_plugins: Vec<CapabilityPlugin>,
+    provider_descriptors: Vec<ProviderDescriptorInfo>,
+    provider_capabilities: Vec<ProviderCapabilityInfo>,
+    provider_models: ProviderModelsResponse,
+    provider_models_refreshing: bool,
+    detailed_models: Vec<InferenceModelItem>,
+    keypools: Vec<PoolStatus>,
+    key_meta: BTreeMap<(String, String, u64), DemoKeyMeta>,
+    provider_quotas: ProviderQuotaResponse,
+    provider_quotas_loading: bool,
+    mcp_servers: Vec<McpServerInfo>,
+    mcp_config: McpConfigDto,
+    mcp_search: SearchConfigDto,
+    mcp_settings: serde_json::Value,
+    mcp_test_results: BTreeMap<String, McpServerTestResult>,
+    skills: Vec<DemoSkillMeta>,
+    matrix_rows: Vec<MatrixRow>,
+    /// 已写入各 Agent 原生配置文件的基线分配真值：`(norm_agent_id, capability, tool_id) -> bool`。
+    synced_assignments: BTreeMap<(String, Capability, String), bool>,
+    /// 尚未写入 Agent 原生配置的待同步变更清单（严格由 `matrix_rows` 与 `synced_assignments` 派生）。
+    pending_assignments: Vec<PendingAssignmentChange>,
+    eligibility: CapabilityEligibility,
+    protocol_status: ProtocolStatus,
+    pipeline_status: Option<PipelineStatus>,
+    model_policy: ModelPolicyDto,
+    router_config: RouterConfigDto,
+    router_settings: serde_json::Value,
+    provider_std_settings: serde_json::Value,
+    global_rules: GlobalRulesSnapshot,
+    raw_traces: Vec<RequestTrace>,
+    trace_rows: Vec<TraceRow>,
+    seen_trace_ids: BTreeSet<String>,
+    pending_orrery_routes: Vec<RouteRequest>,
+    next_route_seq: u64,
+
+    // ---- 次级系统抽屉数据 ----
+    local_plugins: LocalPluginsSnapshot,
+    remote_catalog: RemoteCatalogSnapshot,
+    catalog_syncing: bool,
+    pending_approval: Option<ApprovalDialogModel>,
+    plugin_ui_cache: BTreeMap<String, PluginUiEntry>,
+    network_config: NetworkConfigDto,
+    network_testing: bool,
+    network_test_result: Option<Result<NetworkTestResultDto, String>>,
+    log_files: Vec<LogFileInfo>,
+    log_tail_loading: bool,
+    log_tail: Option<(String, String)>,
+    logs: Vec<LogEntry>,
+    storage: Option<StorageStats>,
+    sync_status: SyncStatus,
+    generated_sync_key: Option<String>,
+    peers: Vec<PeerInfo>,
+    api_keys: Vec<KeySummary>,
+    admin_keys: Vec<KeySummary>,
+    zone_profiles: Vec<ZoneProfile>,
+    issued_key_banner: Option<IssuedKeyBanner>,
+    autostart: bool,
+    ota: Option<OtaSnapshot>,
+    install_info: Option<InstallInfo>,
+    last_zed_credentials: Option<ZedCredentialUpdate>,
+
+    // ---- 离线演示专用 Diff 预设与回滚快照 ----
+    demo_previews: BTreeMap<String, Preview>,
+    demo_rollback_snapshots: BTreeMap<(String, String), DemoRollbackSnapshot>,
+    demo_snapshot_seq: u64,
+}
+
+impl DesktopModel {
+    /// 创建空白实时模式状态模型（待后台 `session` 推送首帧快照填充）。
+    pub fn new_live(initial_tab: NavTab) -> Self {
+        Self {
+            mode: StoreMode::Live,
+            demo_now_ms: current_unix_ms(),
+            sse_connected: false,
+            quit_requested: false,
+            last_error: None,
+            active_tab: initial_tab,
+            selected_agent_id: None,
+            models_drawer_pool: None,
+            capabilities_selected_ids: Vec::new(),
+            capabilities_selection_anchor: None,
+            capabilities_drawer_open: false,
+            sync_diff_modal: None,
+            system_drawer: None,
+            command_palette_open: false,
+            pending_danger_confirm: None,
+            toast: None,
+            next_toast_id: 1,
+            event_lit: BTreeMap::new(),
+            prefs: DesktopPrefs::default(),
+            gateway_status: None,
+            overview: None,
+            agents: Vec::new(),
+            local_agent_ids: Vec::new(),
+            capability_plugins: Vec::new(),
+            provider_descriptors: Vec::new(),
+            provider_capabilities: Vec::new(),
+            provider_models: ProviderModelsResponse::default(),
+            provider_models_refreshing: false,
+            detailed_models: Vec::new(),
+            keypools: Vec::new(),
+            key_meta: BTreeMap::new(),
+            provider_quotas: ProviderQuotaResponse::default(),
+            provider_quotas_loading: false,
+            mcp_servers: Vec::new(),
+            mcp_config: McpConfigDto::default(),
+            mcp_search: SearchConfigDto::default(),
+            mcp_settings: serde_json::Value::Null,
+            mcp_test_results: BTreeMap::new(),
+            skills: Vec::new(),
+            matrix_rows: Vec::new(),
+            synced_assignments: BTreeMap::new(),
+            pending_assignments: Vec::new(),
+            eligibility: CapabilityEligibility::default(),
+            protocol_status: ProtocolStatus::default(),
+            pipeline_status: None,
+            model_policy: ModelPolicyDto::default(),
+            router_config: RouterConfigDto::default(),
+            router_settings: serde_json::Value::Null,
+            provider_std_settings: serde_json::Value::Null,
+            global_rules: GlobalRulesSnapshot::default(),
+            raw_traces: Vec::new(),
+            trace_rows: Vec::new(),
+            seen_trace_ids: BTreeSet::new(),
+            pending_orrery_routes: Vec::new(),
+            next_route_seq: 1,
+            local_plugins: LocalPluginsSnapshot::default(),
+            remote_catalog: RemoteCatalogSnapshot::default(),
+            catalog_syncing: false,
+            pending_approval: None,
+            plugin_ui_cache: BTreeMap::new(),
+            network_config: NetworkConfigDto::default(),
+            network_testing: false,
+            network_test_result: None,
+            log_files: Vec::new(),
+            log_tail_loading: false,
+            log_tail: None,
+            logs: Vec::new(),
+            storage: None,
+            sync_status: SyncStatus::default(),
+            generated_sync_key: None,
+            peers: Vec::new(),
+            api_keys: Vec::new(),
+            admin_keys: Vec::new(),
+            zone_profiles: Vec::new(),
+            issued_key_banner: None,
+            autostart: false,
+            ota: None,
+            install_info: None,
+            last_zed_credentials: None,
+            demo_previews: BTreeMap::new(),
+            demo_rollback_snapshots: BTreeMap::new(),
+            demo_snapshot_seq: 1,
+        }
+    }
+
+    /// 按 [`DemoMode`] 构建完整离线演示状态模型（零网关连接）。
+    pub fn from_demo(mode: DemoMode, initial_tab: NavTab) -> Self {
+        Self::from_demo_dataset(DemoDataset::for_mode(mode), initial_tab)
+    }
+
+    /// 从任意 [`DemoDataset`]（如 `normal` / `worst_case` / `empty` / `single_item`）初始化离线演示模型。
+    pub fn from_demo_dataset(dataset: DemoDataset, initial_tab: NavTab) -> Self {
+        let overview = dataset.to_live_overview();
+        let trace_rows = dataset.to_trace_rows();
+        let seen_trace_ids: BTreeSet<String> = dataset
+            .traces
+            .iter()
+            .map(|t| t.request_id.clone())
+            .collect();
+        let local_agent_ids: Vec<String> =
+            dataset.agents.iter().map(|a| a.agent_id.clone()).collect();
+        let selected_agent_id = dataset
+            .agents
+            .iter()
+            .find(|a| a.is_managed())
+            .or_else(|| dataset.agents.first())
+            .map(|a| a.agent_id.clone());
+
+        // 从 DemoDataset 初始 matrix_rows 与 pending_assignments 反推各 Agent 已落盘基线
+        let mut synced_assignments = BTreeMap::new();
+        for agent in &dataset.agents {
+            let norm_agent = normalize_agent_id(&agent.agent_id);
+            for row in &dataset.matrix_rows {
+                if !dataset
+                    .eligibility
+                    .check(&norm_agent, row.capability, &row.assignment.id)
+                    .is_eligible()
+                {
+                    continue;
+                }
+                let desired = row.assignment.visible_to(Some(&norm_agent));
+                let pending = dataset.pending_assignments.iter().find(|p| {
+                    normalize_agent_id(&p.agent_id) == norm_agent
+                        && p.capability == row.capability
+                        && p.tool_id == row.assignment.id
+                });
+                let synced = match pending.map(|p| p.kind) {
+                    Some(PendingChangeKind::Write) => false,
+                    Some(PendingChangeKind::Remove) => true,
+                    None => desired,
+                };
+                synced_assignments.insert(
+                    (
+                        norm_agent.clone(),
+                        row.capability,
+                        row.assignment.id.clone(),
+                    ),
+                    synced,
+                );
+            }
+        }
+
+        let mut model = Self::new_live(initial_tab);
+        model.mode = StoreMode::Demo(dataset.mode);
+        model.demo_now_ms = dataset.now_ms;
+        model.sse_connected = true;
+        model.selected_agent_id = selected_agent_id;
+        model.gateway_status = Some(dataset.gateway_status);
+        model.overview = Some(overview);
+        model.agents = dataset.agents;
+        model.local_agent_ids = local_agent_ids;
+        model.provider_capabilities = dataset.providers;
+        model.provider_models = dataset.provider_models;
+        model.keypools = dataset.keypools;
+        model.key_meta = dataset.key_meta;
+        model.provider_quotas = dataset.provider_quotas;
+        model.mcp_servers = dataset.mcp_servers;
+        model.mcp_search = dataset.mcp_config.search.clone();
+        model.mcp_config = dataset.mcp_config;
+        model.skills = dataset.skills;
+        model.matrix_rows = dataset.matrix_rows;
+        model.synced_assignments = synced_assignments;
+        model.eligibility = dataset.eligibility;
+        model.protocol_status = dataset.protocol_status;
+        model.model_policy = dataset.model_policy;
+        model.router_config = dataset.router_config;
+        model.raw_traces = dataset.traces;
+        model.trace_rows = trace_rows;
+        model.seen_trace_ids = seen_trace_ids;
+        model.demo_previews = dataset.previews;
+        model.recompute_pending_assignments();
+        model
+    }
+
+    // ---------------------------------------------------------------- 基础只读查询
+
+    /// 当前数据源模式。
+    pub const fn mode(&self) -> StoreMode {
+        self.mode
+    }
+
+    /// 是否处于离线演示模式。
+    pub const fn is_demo(&self) -> bool {
+        self.mode.is_demo()
+    }
+
+    /// 后端实时事件流是否已连接（演示模式恒为 `true`）。
+    pub const fn is_sse_connected(&self) -> bool {
+        self.sse_connected
+    }
+
+    /// 后端是否已请求退出窗口。
+    pub const fn is_quit_requested(&self) -> bool {
+        self.quit_requested
+    }
+
+    /// 最近一次后端或操作错误说明。
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// 当前模型逻辑时间戳（实时模式取系统 Unix 毫秒，演示模式取可推进的确定性基准时间）。
+    pub fn now_ms(&self) -> u64 {
+        match self.mode {
+            StoreMode::Live => current_unix_ms(),
+            StoreMode::Demo(_) => self.demo_now_ms,
+        }
+    }
+
+    /// 在演示模式或单测中推进确定性时钟（用于验证 1.4s 事件亮起衰减等时间行为）。
+    pub fn advance_demo_clock_ms(&mut self, delta_ms: u64) {
+        self.demo_now_ms = self.demo_now_ms.saturating_add(delta_ms);
+    }
+
+    /// 桌面端持久化偏好快照。
+    pub fn prefs(&self) -> &DesktopPrefs {
+        &self.prefs
+    }
+
+    /// 网关运行状态。
+    pub fn gateway_status(&self) -> Option<&GatewayStatus> {
+        self.gateway_status.as_ref()
+    }
+
+    /// 网关总览统计（crate 内部可见）。
+    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
+    pub(crate) fn overview(&self) -> Option<&LiveOverview> {
+        self.overview.as_ref()
+    }
+
+    /// 全部已安装本机 Agent 列表（顺序稳定，状态变化绝不重排）。
+    pub fn agents(&self) -> &[DemoAgent] {
+        &self.agents
+    }
+
+    /// 参与分配的已接管 Agent 列表（`DESIGN.md` Interaction Convention #7）。
+    pub fn managed_agents(&self) -> Vec<&DemoAgent> {
+        self.agents.iter().filter(|a| a.is_managed()).collect()
+    }
+
+    /// 返回 `(已接管 Agent 数, 总 Agent 数)`。
+    pub fn managed_agent_count(&self) -> (usize, usize) {
+        let managed = self.agents.iter().filter(|a| a.is_managed()).count();
+        (managed, self.agents.len())
+    }
+
+    /// 当前选中的 Agent。
+    pub fn selected_agent(&self) -> Option<&DemoAgent> {
+        let id = self.selected_agent_id.as_deref()?;
+        self.find_agent(id)
+    }
+
+    /// 按短 id 或插件 id 查找 Agent。
+    pub fn find_agent(&self, agent_or_plugin_id: &str) -> Option<&DemoAgent> {
+        let norm = normalize_agent_id(agent_or_plugin_id);
+        self.agents
+            .iter()
+            .find(|a| a.agent_id == norm || a.plugin_id == agent_or_plugin_id)
+    }
+
+    /// 全部模型与工具密钥池列表。
+    pub fn keypools(&self) -> &[PoolStatus] {
+        &self.keypools
+    }
+
+    /// 查找指定密钥池。
+    pub fn find_pool(&self, pool_name: &str) -> Option<&PoolStatus> {
+        self.keypools.iter().find(|p| p.pool == pool_name)
+    }
+
+    /// 读取单把 API Key 的补充指标（停用态、请求数、测活延迟、最近报错）。
+    pub fn key_meta(&self, plugin: &str, pool: &str, key_id: u64) -> Option<&DemoKeyMeta> {
+        self.key_meta
+            .get(&(plugin.to_string(), pool.to_string(), key_id))
+    }
+
+    /// 供应商能力声明清单。
+    pub fn provider_capabilities(&self) -> &[ProviderCapabilityInfo] {
+        &self.provider_capabilities
+    }
+
+    /// 供应商描述符列表。
+    pub fn provider_descriptors(&self) -> &[ProviderDescriptorInfo] {
+        &self.provider_descriptors
+    }
+
+    /// 供应商模型目录快照。
+    pub fn provider_models(&self) -> &ProviderModelsResponse {
+        &self.provider_models
+    }
+
+    /// 模型目录是否正在刷新。
+    pub const fn is_provider_models_refreshing(&self) -> bool {
+        self.provider_models_refreshing
+    }
+
+    /// `/v1/models` 详细推理模型清单。
+    pub fn detailed_models(&self) -> &[InferenceModelItem] {
+        &self.detailed_models
+    }
+
+    /// 供应商配额快照。
+    pub fn provider_quotas(&self) -> &ProviderQuotaResponse {
+        &self.provider_quotas
+    }
+
+    /// 配额是否正在刷新。
+    pub const fn is_provider_quotas_loading(&self) -> bool {
+        self.provider_quotas_loading
+    }
+
+    /// 远程 MCP 服务清单。
+    pub fn mcp_servers(&self) -> &[McpServerInfo] {
+        &self.mcp_servers
+    }
+
+    /// 内置 MCP Hub 配置快照。
+    pub fn mcp_config(&self) -> &McpConfigDto {
+        &self.mcp_config
+    }
+
+    /// 内置 MCP 联网搜索配置。
+    pub fn mcp_search(&self) -> &SearchConfigDto {
+        &self.mcp_search
+    }
+
+    /// 指定远程 MCP 服务的最近一次连通性测试结果。
+    pub fn mcp_test_result(&self, server_id: &str) -> Option<&McpServerTestResult> {
+        self.mcp_test_results.get(server_id)
+    }
+
+    /// 内置 MCP Hub 是否启用。
+    pub fn is_mcp_enabled(&self) -> bool {
+        self.gateway_status
+            .as_ref()
+            .map_or(self.mcp_config.enabled, |s| s.mcp_enabled)
+    }
+
+    /// 内置 Skills Hub 是否启用。
+    pub fn is_skills_enabled(&self) -> bool {
+        self.gateway_status
+            .as_ref()
+            .is_none_or(|s| s.skills_enabled)
+    }
+
+    /// 本机 Skills 展示元数据列表。
+    pub fn skills(&self) -> &[DemoSkillMeta] {
+        &self.skills
+    }
+
+    /// 统一能力分配矩阵（MCP + WebSearch + Skills，工作台与能力页共用真源）。
+    pub fn matrix_rows(&self) -> &[MatrixRow] {
+        &self.matrix_rows
+    }
+
+    /// 按工具 ID 查找矩阵行。
+    pub fn find_matrix_row_by_id(&self, tool_id: &str) -> Option<&MatrixRow> {
+        self.matrix_rows.iter().find(|r| r.assignment.id == tool_id)
+    }
+
+    /// 当前尚未写入 Agent 原生配置的全部待同步变更。
+    pub fn pending_assignments(&self) -> &[PendingAssignmentChange] {
+        &self.pending_assignments
+    }
+
+    /// 待写入原生配置的变更总条数（用于页头计数与导航 `warn` 提示点）。
+    pub fn pending_write_count(&self) -> usize {
+        self.pending_assignments.len()
+    }
+
+    /// 指定 Agent 的待同步变更条数。
+    pub fn agent_pending_count(&self, agent_id: &str) -> usize {
+        let norm = normalize_agent_id(agent_id);
+        self.pending_assignments
+            .iter()
+            .filter(|p| normalize_agent_id(&p.agent_id) == norm)
+            .count()
+    }
+
+    /// 唯一能力资格判定引擎引用（`DESIGN.md` Interaction Convention #1）。
+    pub fn eligibility(&self) -> &CapabilityEligibility {
+        &self.eligibility
+    }
+
+    /// 协议转换槽位运行状态。
+    pub fn protocol_status(&self) -> &ProtocolStatus {
+        &self.protocol_status
+    }
+
+    /// 中间件管线状态。
+    pub fn pipeline_status(&self) -> Option<&PipelineStatus> {
+        self.pipeline_status.as_ref()
+    }
+
+    /// 全局及按 Agent 模型策略。
+    pub fn model_policy(&self) -> &ModelPolicyDto {
+        &self.model_policy
+    }
+
+    /// 内置路由器配置。
+    pub fn router_config(&self) -> &RouterConfigDto {
+        &self.router_config
+    }
+
+    /// 全局受管规则快照（`~/.zenpie/config/AGENTS.md`）。
+    pub fn global_rules(&self) -> &GlobalRulesSnapshot {
+        &self.global_rules
+    }
+
+    /// 追踪记录展示行。
+    pub fn trace_rows(&self) -> &[TraceRow] {
+        &self.trace_rows
+    }
+
+    /// 已安装插件快照（系统抽屉 · 插件管理）。
+    pub fn local_plugins(&self) -> &LocalPluginsSnapshot {
+        &self.local_plugins
+    }
+
+    /// 远端插件目录快照（系统抽屉 · 插件管理）。
+    pub fn remote_catalog(&self) -> &RemoteCatalogSnapshot {
+        &self.remote_catalog
+    }
+
+    /// 插件目录是否正在同步。
+    pub const fn is_catalog_syncing(&self) -> bool {
+        self.catalog_syncing
+    }
+
+    /// 待审批的插件权限升级对话框模型。
+    pub fn pending_approval(&self) -> Option<&ApprovalDialogModel> {
+        self.pending_approval.as_ref()
+    }
+
+    /// 指定插件的声明式 UI 缓存。
+    pub fn plugin_ui(&self, plugin_id: &str) -> Option<&PluginUiEntry> {
+        self.plugin_ui_cache.get(plugin_id)
+    }
+
+    /// 网络与代理配置快照。
+    pub fn network_config(&self) -> &NetworkConfigDto {
+        &self.network_config
+    }
+
+    /// 网络连通性探测是否正在进行。
+    pub const fn is_network_testing(&self) -> bool {
+        self.network_testing
+    }
+
+    /// 最近一次网络连通性探测结果。
+    pub fn network_test_result(&self) -> Option<&Result<NetworkTestResultDto, String>> {
+        self.network_test_result.as_ref()
+    }
+
+    /// 诊断日志文件列表。
+    pub fn log_files(&self) -> &[LogFileInfo] {
+        &self.log_files
+    }
+
+    /// 是否正在加载日志尾部内容。
+    pub const fn is_log_tail_loading(&self) -> bool {
+        self.log_tail_loading
+    }
+
+    /// 当前打开的日志文件尾部内容 `(文件名, 文本)`。
+    pub fn log_tail(&self) -> Option<(&str, &str)> {
+        self.log_tail
+            .as_ref()
+            .map(|(f, c)| (f.as_str(), c.as_str()))
+    }
+
+    /// 实时网关日志条目。
+    pub fn logs(&self) -> &[LogEntry] {
+        &self.logs
+    }
+
+    /// 存储占用统计。
+    pub fn storage(&self) -> Option<&StorageStats> {
+        self.storage.as_ref()
+    }
+
+    /// 跨设备 Git 同步状态。
+    pub fn sync_status(&self) -> &SyncStatus {
+        &self.sync_status
+    }
+
+    /// 新生成的跨设备同步公钥。
+    pub fn generated_sync_key(&self) -> Option<&str> {
+        self.generated_sync_key.as_deref()
+    }
+
+    /// 已关联联邦对等节点清单。
+    pub fn peers(&self) -> &[PeerInfo] {
+        &self.peers
+    }
+
+    /// 推理 API Key 列表。
+    pub fn api_keys(&self) -> &[KeySummary] {
+        &self.api_keys
+    }
+
+    /// 管理面 Admin Key 列表。
+    pub fn admin_keys(&self) -> &[KeySummary] {
+        &self.admin_keys
+    }
+
+    /// 安全域策略列表。
+    pub fn zone_profiles(&self) -> &[ZoneProfile] {
+        &self.zone_profiles
+    }
+
+    /// 最近签发的一次性密钥横幅（crate 内部可见）。
+    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
+    pub(crate) fn issued_key_banner(&self) -> Option<&IssuedKeyBanner> {
+        self.issued_key_banner.as_ref()
+    }
+
+    /// 是否开启开机自启。
+    pub const fn is_autostart_enabled(&self) -> bool {
+        self.autostart
+    }
+
+    /// OTA 更新状态快照（crate 内部可见）。
+    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
+    pub(crate) fn ota(&self) -> Option<&OtaSnapshot> {
+        self.ota.as_ref()
+    }
+
+    /// 安装信息（Windows 自安装路径等）。
+    pub fn install_info(&self) -> Option<&InstallInfo> {
+        self.install_info.as_ref()
+    }
+
+    /// 最近一次同步到 Zed 钥匙串的凭据载荷（crate 内部可见）。
+    #[allow(dead_code, reason = "供 M2 桌面端视图层与系统抽屉消费后台快照")]
+    pub(crate) fn last_zed_credentials(&self) -> Option<&ZedCredentialUpdate> {
+        self.last_zed_credentials.as_ref()
+    }
+
+    // ---------------------------------------------------------------- 领域投影与派生视图
+
+    /// 统一查询某个 `(agent_id, row)` 的归一化分配状态与不支持原因。
+    ///
+    /// 工作台勾选网格与能力页 Agent 条共享此方法，保证同一组合的结论和文案严格一致。
+    pub fn assignment_state(
+        &self,
+        agent_id: &str,
+        row: &MatrixRow,
+    ) -> (AssignmentSyncState, Option<String>) {
+        let norm_agent = normalize_agent_id(agent_id);
+        if let EligibilityResult::Unsupported { reason } =
+            self.eligibility
+                .check(&norm_agent, row.capability, &row.assignment.id)
+        {
+            return (AssignmentSyncState::Unsupported, Some(reason));
+        }
+
+        if let Some(pending) = self.pending_assignments.iter().find(|p| {
+            normalize_agent_id(&p.agent_id) == norm_agent
+                && p.capability == row.capability
+                && p.tool_id == row.assignment.id
+        }) {
+            let state = match pending.kind {
+                PendingChangeKind::Write => AssignmentSyncState::PendingWrite,
+                PendingChangeKind::Remove => AssignmentSyncState::PendingRemove,
+            };
+            return (state, None);
+        }
+
+        if row.assignment.visible_to(Some(&norm_agent)) {
+            (AssignmentSyncState::Synced, None)
+        } else {
+            (AssignmentSyncState::Unassigned, None)
+        }
+    }
+
+    /// 为能力页某一行投影 `AgentStrip` 所需的芯片序列（仅包含已接管 Agent，按侧栏顺序）。
+    pub fn capability_agent_chips(&self, row: &MatrixRow) -> Vec<AgentChip> {
+        self.managed_agents()
+            .into_iter()
+            .map(|agent| {
+                let (sync_state, reason) = self.assignment_state(&agent.agent_id, row);
+                let chip_state = match sync_state {
+                    AssignmentSyncState::Synced => AgentChipState::Assigned,
+                    AssignmentSyncState::Unassigned => AgentChipState::Unassigned,
+                    AssignmentSyncState::PendingWrite => AgentChipState::PendingWrite,
+                    AssignmentSyncState::PendingRemove => AgentChipState::PendingRemove,
+                    AssignmentSyncState::Unsupported => AgentChipState::Unsupported(
+                        reason
+                            .unwrap_or_else(|| "当前 Agent 不支持该能力".to_string())
+                            .into(),
+                    ),
+                };
+                AgentChip::new(
+                    agent.agent_id.clone(),
+                    agent_short_label(&agent.agent_id, &agent.name),
+                    agent.name.clone(),
+                    chip_state,
+                )
+            })
+            .collect()
+    }
+
+    /// 计算能力页批量分配抽屉中每个已接管 Agent 的“已有 / 可分配 / 跳过原因”汇总。
+    ///
+    /// 遵循 `DESIGN.md` Interaction Convention #2：不预选，显式展示全部跳过原因。
+    pub fn capabilities_batch_summary(&self) -> Vec<BatchAgentRowSummary> {
+        let selected_rows: Vec<MatrixRow> = self
+            .capabilities_selected_ids
+            .iter()
+            .filter_map(|id| self.find_matrix_row_by_id(id).cloned())
+            .collect();
+
+        self.managed_agents()
+            .into_iter()
+            .map(|agent| {
+                let eligibility = self
+                    .eligibility
+                    .summarize_batch(&agent.agent_id, &selected_rows);
+                BatchAgentRowSummary {
+                    agent_id: agent.agent_id.clone(),
+                    agent_name: agent.name.clone(),
+                    short_label: agent_short_label(&agent.agent_id, &agent.name),
+                    eligibility,
+                }
+            })
+            .collect()
+    }
+
+    /// 解析模型名称（经 `router_config.aliases`）并列出承接该模型的候选密钥池名称。
+    pub fn pools_for_model(&self, model_name: &str) -> Vec<String> {
+        let resolved = self
+            .router_config
+            .aliases
+            .get(model_name)
+            .map_or(model_name, String::as_str);
+
+        let mut pools = Vec::new();
+        for route in &self.router_config.routes {
+            if route.name != resolved && route.name != model_name {
+                continue;
+            }
+            for cand in &route.candidates {
+                if let Some(pool) = cand.pool.as_deref().or(cand.provider.as_deref()) {
+                    push_unique(&mut pools, pool);
+                }
+            }
+        }
+        pools
+    }
+
+    /// 判断某个模型密钥池是否至少被一个已接管 Agent 路由使用。
+    pub fn is_pool_used(&self, pool_name: &str) -> bool {
+        for agent in self.managed_agents() {
+            if self.pools_for_agent(agent).iter().any(|p| p == pool_name) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 返回当前至少被一个已接管 Agent 使用的激活密钥池列表。
+    pub fn active_pools(&self) -> Vec<&PoolStatus> {
+        self.keypools
+            .iter()
+            .filter(|kp| self.is_pool_used(&kp.pool))
+            .collect()
+    }
+
+    /// 查询密钥池的人类可读名称（优先取供应商能力或模型目录标签，回退池名）。
+    pub fn pool_label(&self, pool_name: &str) -> String {
+        if let Some(cap) = self
+            .provider_capabilities
+            .iter()
+            .find(|p| p.provider_id == pool_name)
+            && !cap.name.trim().is_empty()
+        {
+            return cap.name.clone();
+        }
+        if let Some(entry) = self
+            .provider_models
+            .providers
+            .iter()
+            .find(|p| p.pool == pool_name || p.provider_id == pool_name)
+            && !entry.label.trim().is_empty()
+        {
+            return entry.label.clone();
+        }
+        pool_name.to_string()
+    }
+
+    /// 计算单个密钥池的计量竖条段状态（工作台小号与模型页大号共用同一算法）。
+    ///
+    /// 遵循 `DESIGN.md` Meter Segments 规则：
+    /// - 故障转移（`failover`）：仅当前承接请求的 1 把健康密钥实心，其余健康备用密钥变淡；
+    /// - 均衡轮询（`round_robin` 等）：全部可用健康密钥均为实心；
+    /// - 停用为空心，限流为 `warn`，错误为 `err`。
+    pub fn pool_meter_segments(&self, pool: &PoolStatus) -> Vec<KeySegmentState> {
+        let is_failover = pool.strategy.eq_ignore_ascii_case("failover");
+
+        // 确定故障转移模式下主承接密钥（优先 is_primary_active 且健康，否则取优先级最高的健康密钥）
+        let primary_key_id: Option<u64> = if is_failover {
+            pool.keys
+                .iter()
+                .filter(|k| {
+                    let disabled = self
+                        .key_meta(&pool.plugin, &pool.pool, k.id)
+                        .is_some_and(|m| m.disabled);
+                    !disabled && key_health_status(k) == NodeStatus::Neutral
+                })
+                .min_by_key(|k| {
+                    let marked_primary = self
+                        .key_meta(&pool.plugin, &pool.pool, k.id)
+                        .is_some_and(|m| m.is_primary_active);
+                    (u8::from(!marked_primary), k.priority, k.id)
+                })
+                .map(|k| k.id)
+        } else {
+            None
+        };
+
+        pool.keys
+            .iter()
+            .map(|k| {
+                let disabled = self
+                    .key_meta(&pool.plugin, &pool.pool, k.id)
+                    .is_some_and(|m| m.disabled);
+                if disabled {
+                    return KeySegmentState::Disabled;
+                }
+                match key_health_status(k) {
+                    NodeStatus::Err => KeySegmentState::Error,
+                    NodeStatus::Warn => KeySegmentState::RateLimited,
+                    NodeStatus::Neutral | NodeStatus::Live => {
+                        if is_failover && primary_key_id != Some(k.id) {
+                            KeySegmentState::Standby
+                        } else {
+                            KeySegmentState::Active
+                        }
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// 统计单个密钥池的 `(可用健康密钥数, 总密钥数)`。
+    pub fn pool_available_key_counts(&self, pool: &PoolStatus) -> (usize, usize) {
+        let available = pool
+            .keys
+            .iter()
+            .filter(|k| {
+                let disabled = self
+                    .key_meta(&pool.plugin, &pool.pool, k.id)
+                    .is_some_and(|m| m.disabled);
+                !disabled && key_health_status(k) == NodeStatus::Neutral
+            })
+            .count();
+        (available, pool.keys.len())
+    }
+
+    /// 计算单个密钥池的对象级状态色（Object-Scoped Status Rule）。
+    pub fn pool_status_tone(&self, pool: &PoolStatus) -> NodeStatus {
+        let mut has_warn = false;
+        let mut enabled_count = 0usize;
+        let mut healthy_count = 0usize;
+
+        for k in &pool.keys {
+            let disabled = self
+                .key_meta(&pool.plugin, &pool.pool, k.id)
+                .is_some_and(|m| m.disabled);
+            if disabled {
+                continue;
+            }
+            enabled_count += 1;
+            match key_health_status(k) {
+                NodeStatus::Err => return NodeStatus::Err,
+                NodeStatus::Warn => has_warn = true,
+                NodeStatus::Neutral | NodeStatus::Live => healthy_count += 1,
+            }
+        }
+
+        if !pool.keys.is_empty() && enabled_count > 0 && healthy_count == 0 && !has_warn {
+            return NodeStatus::Err;
+        }
+        if has_warn || self.is_provider_quota_low(&pool.pool) {
+            return NodeStatus::Warn;
+        }
+        NodeStatus::Neutral
+    }
+
+    /// 判断指定供应商配额是否低于 45% 警示线。
+    pub fn is_provider_quota_low(&self, provider_or_pool: &str) -> bool {
+        let Some(entry) = self
+            .provider_quotas
+            .entries
+            .iter()
+            .find(|e| e.provider_id == provider_or_pool)
+        else {
+            return false;
+        };
+        let Some(quota) = &entry.quota else {
+            return false;
+        };
+        quota.windows.iter().any(|w| {
+            w.usage_percent
+                .is_some_and(|used_pct| (100.0 - used_pct) < QUOTA_WARN_REMAINING_PCT)
+        })
+    }
+
+    /// 计算顶部三个导航页签的待处理提示点（`NavBadges`）。
+    pub fn nav_badges(&self) -> NavBadges {
+        let has_pending_writes =
+            self.pending_write_count() > 0 || self.managed_agents().iter().any(|a| a.pending_sync);
+
+        let mut models_tone: Option<StatusTone> = None;
+        for kp in &self.keypools {
+            match self.pool_status_tone(kp) {
+                NodeStatus::Err => {
+                    models_tone = Some(StatusTone::Err);
+                    break;
+                }
+                NodeStatus::Warn => {
+                    models_tone = Some(StatusTone::Warn);
+                }
+                NodeStatus::Neutral | NodeStatus::Live => {}
+            }
+        }
+
+        let mut badges = NavBadges::default();
+        if has_pending_writes {
+            badges.workbench = Some(StatusTone::Warn);
+            badges.capabilities = Some(StatusTone::Warn);
+        }
+        badges.models = models_tone;
+        badges
+    }
+
+    // ---------------------------------------------------------------- 天体仪与 TPS 投影
+
+    /// 直接由当前业务状态投影天体仪场景输入（[`OrrerySceneInput`]）。
+    ///
+    /// 保留完整 Agent / 密钥池 / 工具元数据，由 `orrery::math::project_active_scene` 按规格过滤未激活对象。
+    pub fn orrery_scene_input(&self) -> OrrerySceneInput {
+        let agents = self
+            .agents
+            .iter()
+            .map(|agent| {
+                let takeover = if agent.is_managed() {
+                    AgentTakeoverMode::Managed
+                } else {
+                    AgentTakeoverMode::Unmanaged
+                };
+                let selected = self.selected_agent_id.as_deref() == Some(agent.agent_id.as_str());
+                let pool_ids = self.pools_for_agent(agent);
+                let enabled_tool_ids = self.enabled_tool_ids_for_agent(agent);
+
+                OrreryAgentInput {
+                    id: agent.agent_id.clone(),
+                    label: agent.name.clone(),
+                    takeover,
+                    selected,
+                    pool_ids,
+                    enabled_tool_ids,
+                }
+            })
+            .collect();
+
+        let pools = self
+            .keypools
+            .iter()
+            .map(|kp| {
+                let status = self.pool_status_tone(kp);
+                let keys = kp
+                    .keys
+                    .iter()
+                    .map(|k| {
+                        let disabled = self
+                            .key_meta(&kp.plugin, &kp.pool, k.id)
+                            .is_some_and(|m| m.disabled);
+                        OrreryKeyInput {
+                            id: format!("{}:{}", kp.pool, k.id),
+                            enabled: !disabled,
+                            status: key_health_status(k),
+                        }
+                    })
+                    .collect();
+
+                OrreryPoolInput {
+                    id: kp.pool.clone(),
+                    label: self.pool_label(&kp.pool),
+                    status,
+                    keys,
+                }
+            })
+            .collect();
+
+        let tools = self
+            .matrix_rows
+            .iter()
+            .map(|row| {
+                let kind = match row.capability {
+                    Capability::Mcp => {
+                        if SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id) {
+                            ToolKind::WebSearch
+                        } else {
+                            ToolKind::Mcp
+                        }
+                    }
+                    Capability::Skills => ToolKind::Skill,
+                };
+                let label = if row.assignment.label.trim().is_empty() {
+                    row.assignment.id.clone()
+                } else {
+                    row.assignment.label.clone()
+                };
+                OrreryToolInput {
+                    id: row.assignment.id.clone(),
+                    label,
+                    kind,
+                }
+            })
+            .collect();
+
+        OrrerySceneInput {
+            agents,
+            pools,
+            tools,
+        }
+    }
+
+    /// 全局 60 秒滑动窗口真实 TPS（遵循 Real Event Rule：无真实推理事件时严格返回 `0.0`）。
+    pub fn current_tps(&self) -> f64 {
+        compute_rolling_tps(&self.raw_traces, self.now_ms(), DEFAULT_TPS_WINDOW_MS)
+    }
+
+    /// 单个 Agent 在 60 秒滑动窗口内的真实 TPS。
+    pub fn agent_tps(&self, agent_id: &str) -> f64 {
+        compute_agent_rolling_tps(
+            &self.raw_traces,
+            agent_id,
+            self.now_ms(),
+            DEFAULT_TPS_WINDOW_MS,
+        )
+    }
+
+    /// 将当前追踪窗口内最近的真实请求映射为天体仪 [`RouteRequest`] 列表（按时间由旧到新）。
+    pub fn recent_orrery_routes(&self) -> Vec<RouteRequest> {
+        self.raw_traces
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, trace)| self.trace_to_route_request((ix as u64) + 1, trace))
+            .collect()
+    }
+
+    /// 取出并清空自上次调用后新到达的真实路由事件（供天体仪按事件驱动发射光点）。
+    pub fn drain_new_orrery_routes(&mut self) -> Vec<RouteRequest> {
+        std::mem::take(&mut self.pending_orrery_routes)
+    }
+
+    // ---------------------------------------------------------------- 导航与跨页上下文跳转
+
+    /// 切换顶层页签（保留各页上下文，不清空另一页选中态）。
+    pub fn set_active_tab(&mut self, tab: NavTab) {
+        self.active_tab = tab;
+        self.pending_danger_confirm = None;
+    }
+
+    /// 在工作台选中指定 Agent（支持短 id 或插件 id）。
+    pub fn select_agent(&mut self, agent_or_plugin_id: &str) -> bool {
+        let Some(agent) = self.find_agent(agent_or_plugin_id) else {
+            return false;
+        };
+        self.selected_agent_id = Some(agent.agent_id.clone());
+        true
+    }
+
+    /// 跨页跳转（Interaction Convention #8）：点击工作台计量竖条或天体仪密钥池行星后，
+    /// 切换到 `NavTab::Models` 并直接打开该供应商密钥池的详情抽屉。
+    pub fn open_pool_in_models(&mut self, pool_id: &str) {
+        self.active_tab = NavTab::Models;
+        self.models_drawer_pool = Some(pool_id.to_string());
+        self.system_drawer = None;
+        self.pending_danger_confirm = None;
+    }
+
+    /// 关闭模型页详情抽屉。
+    pub fn close_models_drawer(&mut self) {
+        self.models_drawer_pool = None;
+        self.pending_danger_confirm = None;
+    }
+
+    /// 跨页跳转（Interaction Convention #8）：在能力页点击「预览 Diff」时，
+    /// 选中对应 Agent、跳转至工作台并打开同步确认 Diff 模态。
+    ///
+    /// 返回 Live 模式需要发给后端的 `(plugin_id, policy)`；演示模式已同步就绪 `sync_diff_modal`。
+    pub fn open_agent_diff(
+        &mut self,
+        agent_or_plugin_id: &str,
+    ) -> Option<(String, AgentSyncPolicy)> {
+        let norm = normalize_agent_id(agent_or_plugin_id);
+        self.active_tab = NavTab::Workbench;
+        self.system_drawer = None;
+        self.command_palette_open = false;
+        self.pending_danger_confirm = None;
+        let _ = self.select_agent(&norm);
+        self.begin_plan_agent_sync(&norm, false)
+    }
+
+    /// 打开指定次级系统抽屉（不新增顶层页签）。
+    pub fn open_system_drawer(&mut self, section: SystemSection) {
+        self.system_drawer = Some(section);
+        self.command_palette_open = false;
+        self.pending_danger_confirm = None;
+    }
+
+    /// 关闭次级系统抽屉。
+    pub fn close_system_drawer(&mut self) {
+        self.system_drawer = None;
+        self.pending_danger_confirm = None;
+    }
+
+    /// 设置命令面板开关状态。
+    pub fn set_command_palette_open(&mut self, open: bool) {
+        self.command_palette_open = open;
+    }
+
+    /// 切换命令面板开关状态。
+    pub fn toggle_command_palette(&mut self) {
+        self.command_palette_open = !self.command_palette_open;
+    }
+
+    /// 严格按 `DESIGN.md` `The Topmost First Rule` 响应 `Esc`：
+    /// 1. 命令面板 → 2. 危险二次确认 → 3. 同步 Diff 确认模态（或权限审批框）→ 4. 系统抽屉 → 5. 当前页详情抽屉。
+    ///
+    /// 返回 `true` 表示本层已消费 `Esc`，返回 `false` 表示当前无浮层可关。
+    pub fn handle_escape(&mut self) -> bool {
+        if self.command_palette_open {
+            self.command_palette_open = false;
+            return true;
+        }
+        if self.pending_danger_confirm.is_some() {
+            self.pending_danger_confirm = None;
+            return true;
+        }
+        if self.sync_diff_modal.is_some() {
+            self.sync_diff_modal = None;
+            return true;
+        }
+        if self.pending_approval.is_some() {
+            self.pending_approval = None;
+            return true;
+        }
+        if self.system_drawer.is_some() {
+            self.system_drawer = None;
+            return true;
+        }
+        // 关闭当前页可见详情抽屉；若当前页无抽屉但另一页有遗留抽屉时不误关隐藏上下文，
+        // 仅针对当前激活页签关闭对应抽屉。
+        match self.active_tab {
+            NavTab::Models => {
+                if self.models_drawer_pool.is_some() {
+                    self.models_drawer_pool = None;
+                    return true;
+                }
+            }
+            NavTab::Capabilities => {
+                if self.capabilities_drawer_open {
+                    self.capabilities_drawer_open = false;
+                    return true;
+                }
+            }
+            NavTab::Workbench => {}
+        }
+        false
+    }
+
+    // ---------------------------------------------------------------- 能力页多选与键盘导航
+
+    /// 判断指定工具是否在能力页处于选中态。
+    pub fn is_capability_selected(&self, id: &str) -> bool {
+        self.capabilities_selected_ids.iter().any(|x| x == id)
+    }
+
+    /// 能力页当前是否处于多选批量模式（选中 ≥ 2 项）。
+    pub fn is_capabilities_batch_mode(&self) -> bool {
+        self.capabilities_selected_ids.len() > 1
+    }
+
+    /// 单选一项并更新 Shift 范围锚点（不主动改变抽屉开关状态）。
+    pub fn select_single(&mut self, id: &str) {
+        self.capabilities_selected_ids.clear();
+        self.capabilities_selected_ids.push(id.to_string());
+        self.capabilities_selection_anchor = Some(id.to_string());
+        self.pending_danger_confirm = None;
+    }
+
+    /// 单击能力列表行（原生桌面语义）：
+    /// - 点击未选中行或处于多选态：切换为单选该行并打开详情抽屉；
+    /// - 再次点击当前唯一选中行：切换详情抽屉开合（符合 `DESIGN.md` Detail Drawer 关闭方式）。
+    pub fn click_capability_row(&mut self, id: &str) {
+        let same_sole =
+            self.capabilities_selected_ids.len() == 1 && self.capabilities_selected_ids[0] == id;
+        if same_sole && self.capabilities_drawer_open {
+            self.capabilities_drawer_open = false;
+        } else {
+            self.select_single(id);
+            self.capabilities_drawer_open = true;
+        }
+    }
+
+    /// `⌘ + 单击` 增减一项选择（Interaction Convention #3）。
+    pub fn toggle_select(&mut self, id: &str) {
+        if let Some(pos) = self
+            .capabilities_selected_ids
+            .iter()
+            .position(|existing| existing == id)
+        {
+            self.capabilities_selected_ids.remove(pos);
+            if self.capabilities_selected_ids.is_empty() {
+                self.capabilities_drawer_open = false;
+                self.capabilities_selection_anchor = None;
+            }
+        } else {
+            self.capabilities_selected_ids.push(id.to_string());
+            self.capabilities_selection_anchor = Some(id.to_string());
+            if self.capabilities_selected_ids.len() > 1 {
+                self.capabilities_drawer_open = true;
+            }
+        }
+        self.pending_danger_confirm = None;
+    }
+
+    /// `Shift + 单击` 按当前列表显示顺序选中连续区间（Interaction Convention #3）。
+    pub fn select_range(&mut self, target_id: &str, visible_order: &[String]) {
+        let Some(target_ix) = visible_order.iter().position(|id| id == target_id) else {
+            self.select_single(target_id);
+            return;
+        };
+
+        let anchor_ix = self
+            .capabilities_selection_anchor
+            .as_deref()
+            .and_then(|a| visible_order.iter().position(|id| id == a))
+            .or_else(|| {
+                self.capabilities_selected_ids
+                    .first()
+                    .and_then(|first| visible_order.iter().position(|id| id == first))
+            });
+
+        let Some(anchor_ix) = anchor_ix else {
+            self.select_single(target_id);
+            return;
+        };
+
+        let (lo, hi) = if anchor_ix <= target_ix {
+            (anchor_ix, target_ix)
+        } else {
+            (target_ix, anchor_ix)
+        };
+        self.capabilities_selected_ids = visible_order[lo..=hi].to_vec();
+        if self.capabilities_selected_ids.len() > 1 {
+            self.capabilities_drawer_open = true;
+        }
+        self.pending_danger_confirm = None;
+    }
+
+    /// 方向键 `↑` / `↓` 移动选择（Interaction Convention #3）：
+    /// 仅移动选择，不主动打开抽屉；若抽屉已打开则保持打开并随新选中项原地切换内容。
+    pub fn move_selection(&mut self, delta: isize, visible_order: &[String]) -> Option<String> {
+        if visible_order.is_empty() {
+            return None;
+        }
+        let current_ix = self
+            .capabilities_selected_ids
+            .last()
+            .and_then(|id| visible_order.iter().position(|x| x == id));
+
+        let next_ix = match current_ix {
+            Some(ix) => {
+                let raw = ix as isize + delta;
+                raw.clamp(0, (visible_order.len() - 1) as isize) as usize
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    visible_order.len() - 1
+                }
+            }
+        };
+
+        let next_id = visible_order[next_ix].clone();
+        self.capabilities_selected_ids.clear();
+        self.capabilities_selected_ids.push(next_id.clone());
+        self.capabilities_selection_anchor = Some(next_id.clone());
+        Some(next_id)
+    }
+
+    /// 回车键打开能力抽屉（仅在已有选中项时生效）。
+    pub fn open_capabilities_drawer(&mut self) {
+        if !self.capabilities_selected_ids.is_empty() {
+            self.capabilities_drawer_open = true;
+        }
+    }
+
+    /// 关闭能力详情 / 批量抽屉（保留列表选中项便于焦点回归）。
+    pub fn close_capabilities_drawer(&mut self) {
+        self.capabilities_drawer_open = false;
+        self.pending_danger_confirm = None;
+    }
+
+    /// 清空能力页选中集合并关闭抽屉。
+    pub fn clear_capabilities_selection(&mut self) {
+        self.capabilities_selected_ids.clear();
+        self.capabilities_selection_anchor = None;
+        self.capabilities_drawer_open = false;
+    }
+
+    // ---------------------------------------------------------------- 双向工具分配与批量操作
+
+    /// 切换单个 `(agent_id, capability, tool_id)` 的分配状态（工作台与能力页共用同一写入口）。
+    pub fn toggle_tool_assignment(
+        &mut self,
+        agent_id: &str,
+        capability: Capability,
+        tool_id: &str,
+    ) -> AssignmentToggleOutcome {
+        let norm_agent = normalize_agent_id(agent_id);
+        let current = match self
+            .matrix_rows
+            .iter()
+            .find(|r| r.capability == capability && r.assignment.id == tool_id)
+        {
+            Some(row) => row.assignment.visible_to(Some(&norm_agent)),
+            None => return AssignmentToggleOutcome::NotFound,
+        };
+        self.set_tool_assignment(&norm_agent, capability, tool_id, !current)
+    }
+
+    /// 显式设置单个 `(agent_id, capability, tool_id)` 的分配状态。
+    pub fn set_tool_assignment(
+        &mut self,
+        agent_id: &str,
+        capability: Capability,
+        tool_id: &str,
+        assign: bool,
+    ) -> AssignmentToggleOutcome {
+        let norm_agent = normalize_agent_id(agent_id);
+        if let EligibilityResult::Unsupported { reason } =
+            self.eligibility.check(&norm_agent, capability, tool_id)
+        {
+            self.show_toast(reason.clone(), StatusTone::Warn);
+            return AssignmentToggleOutcome::Unsupported { reason };
+        }
+
+        let eligible_managed: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|a| {
+                a.is_managed()
+                    && self
+                        .eligibility
+                        .check(&a.agent_id, capability, tool_id)
+                        .is_eligible()
+            })
+            .map(|a| a.agent_id.clone())
+            .collect();
+
+        let Some(row_ix) = self
+            .matrix_rows
+            .iter()
+            .position(|r| r.capability == capability && r.assignment.id == tool_id)
+        else {
+            return AssignmentToggleOutcome::NotFound;
+        };
+
+        let updated_row = {
+            let row = &mut self.matrix_rows[row_ix];
+            apply_agent_visibility(&mut row.assignment, &norm_agent, assign, &eligible_managed);
+            row.clone()
+        };
+
+        // 同步更新 mcp_config.assignments 镜像（避免双份副本漂移）
+        if capability == Capability::Mcp {
+            sync_mcp_config_assignment(&mut self.mcp_config, &updated_row.assignment);
+        }
+
+        self.recompute_pending_assignments();
+        self.mark_event_lit(format!("assign:{norm_agent}:{tool_id}"));
+
+        let (sync_state, _) = self.assignment_state(&norm_agent, &updated_row);
+        let agent_name = self
+            .find_agent(&norm_agent)
+            .map_or_else(|| norm_agent.clone(), |a| a.name.clone());
+        let tool_label = if updated_row.assignment.label.is_empty() {
+            updated_row.assignment.id.clone()
+        } else {
+            updated_row.assignment.label.clone()
+        };
+        let action_text = if assign {
+            "已分配"
+        } else {
+            "已取消分配"
+        };
+        self.show_toast(
+            format!("{action_text} {tool_label}（{agent_name}）"),
+            StatusTone::Neutral,
+        );
+
+        AssignmentToggleOutcome::Toggled {
+            row: updated_row,
+            assigned: assign,
+            sync_state,
+        }
+    }
+
+    /// 对能力页当前多选的工具执行一次批量分配或批量移除（Interaction Convention #2）。
+    pub fn batch_assign_selected_to_agent(
+        &mut self,
+        agent_id: &str,
+        assign: bool,
+    ) -> BatchApplyReport {
+        let norm_agent = normalize_agent_id(agent_id);
+        let selected_ids = self.capabilities_selected_ids.clone();
+
+        let mut applied_count = 0usize;
+        let mut unchanged_count = 0usize;
+        let mut skipped = Vec::new();
+        let mut updated_rows = Vec::new();
+
+        for tool_id in selected_ids {
+            let Some(row_ix) = self
+                .matrix_rows
+                .iter()
+                .position(|r| r.assignment.id == tool_id)
+            else {
+                continue;
+            };
+            let capability = self.matrix_rows[row_ix].capability;
+            let label = if self.matrix_rows[row_ix].assignment.label.is_empty() {
+                tool_id.clone()
+            } else {
+                self.matrix_rows[row_ix].assignment.label.clone()
+            };
+
+            if let EligibilityResult::Unsupported { reason } =
+                self.eligibility.check(&norm_agent, capability, &tool_id)
+            {
+                skipped.push(SkippedAssignment {
+                    tool_id,
+                    label,
+                    capability,
+                    reason,
+                });
+                continue;
+            }
+
+            let already = self.matrix_rows[row_ix]
+                .assignment
+                .visible_to(Some(&norm_agent));
+            if already == assign {
+                unchanged_count += 1;
+                continue;
+            }
+
+            let eligible_managed: Vec<String> = self
+                .agents
+                .iter()
+                .filter(|a| {
+                    a.is_managed()
+                        && self
+                            .eligibility
+                            .check(&a.agent_id, capability, &tool_id)
+                            .is_eligible()
+                })
+                .map(|a| a.agent_id.clone())
+                .collect();
+
+            let updated_row = {
+                let row = &mut self.matrix_rows[row_ix];
+                apply_agent_visibility(&mut row.assignment, &norm_agent, assign, &eligible_managed);
+                row.clone()
+            };
+            if capability == Capability::Mcp {
+                sync_mcp_config_assignment(&mut self.mcp_config, &updated_row.assignment);
+            }
+            updated_rows.push(updated_row);
+            applied_count += 1;
+        }
+
+        if applied_count > 0 {
+            self.recompute_pending_assignments();
+            self.mark_event_lit(format!("batch:{norm_agent}"));
+        }
+
+        let agent_name = self
+            .find_agent(&norm_agent)
+            .map_or_else(|| norm_agent.clone(), |a| a.name.clone());
+        let verb = if assign {
+            "批量分配"
+        } else {
+            "批量移除"
+        };
+        let msg = if skipped.is_empty() {
+            format!("已为 {agent_name} {verb} {applied_count} 项能力")
+        } else {
+            format!(
+                "已为 {agent_name} {verb} {applied_count} 项能力，跳过 {} 项不支持组合",
+                skipped.len()
+            )
+        };
+        let tone = if skipped.is_empty() {
+            StatusTone::Neutral
+        } else {
+            StatusTone::Warn
+        };
+        self.show_toast(msg, tone);
+
+        BatchApplyReport {
+            agent_id: norm_agent,
+            assign,
+            applied_count,
+            unchanged_count,
+            skipped,
+            updated_rows,
+        }
+    }
+
+    // ---------------------------------------------------------------- 密钥池、模型、策略与 Hub 变更
+
+    /// 修改密钥池路由策略（如 `"failover"` / `"round_robin"`），工作台与模型页计量竖条同步变化。
+    pub fn set_pool_strategy(&mut self, plugin: &str, pool: &str, strategy: &str) -> bool {
+        let Some(kp) = self
+            .keypools
+            .iter_mut()
+            .find(|p| p.plugin == plugin && p.pool == pool)
+        else {
+            return false;
+        };
+        kp.strategy = strategy.to_string();
+
+        // 同步更新 key_meta 中的主承接标记
+        let is_failover = strategy.eq_ignore_ascii_case("failover");
+        let first_healthy = kp
+            .keys
+            .iter()
+            .filter(|k| {
+                let disabled = self
+                    .key_meta
+                    .get(&(kp.plugin.clone(), kp.pool.clone(), k.id))
+                    .is_some_and(|m| m.disabled);
+                !disabled && key_health_status(k) == NodeStatus::Neutral
+            })
+            .min_by_key(|k| (k.priority, k.id))
+            .map(|k| k.id);
+
+        for k in &kp.keys {
+            let entry = self
+                .key_meta
+                .entry((kp.plugin.clone(), kp.pool.clone(), k.id))
+                .or_default();
+            entry.is_primary_active = if is_failover {
+                first_healthy == Some(k.id)
+            } else {
+                !entry.disabled && key_health_status(k) == NodeStatus::Neutral
+            };
+        }
+
+        self.mark_event_lit(format!("pool:{pool}"));
+        let strategy_label = match strategy {
+            "failover" => "故障转移",
+            "round_robin" => "均衡轮询",
+            other => other,
+        };
+        self.show_toast(
+            format!("已将 {} 切换为{strategy_label}", self.pool_label(pool)),
+            StatusTone::Neutral,
+        );
+        true
+    }
+
+    /// 停用或重新启用单把 API Key（停用后计量竖条为空心，天体仪不再渲染其卫星）。
+    pub fn set_pool_key_disabled(
+        &mut self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+        disabled: bool,
+    ) -> bool {
+        let exists = self
+            .keypools
+            .iter()
+            .any(|p| p.plugin == plugin && p.pool == pool && p.keys.iter().any(|k| k.id == key_id));
+        if !exists {
+            return false;
+        }
+        let meta = self
+            .key_meta
+            .entry((plugin.to_string(), pool.to_string(), key_id))
+            .or_default();
+        meta.disabled = disabled;
+        if disabled {
+            meta.is_primary_active = false;
+        }
+        self.mark_event_lit(format!("pool:{pool}:key:{key_id}"));
+        let action = if disabled {
+            "已停用密钥"
+        } else {
+            "已启用密钥"
+        };
+        self.show_toast(
+            format!("{action}（{} #{key_id}）", self.pool_label(pool)),
+            StatusTone::Neutral,
+        );
+        true
+    }
+
+    /// 从密钥池移除单把 API Key（由二次点击确认后调用）。
+    pub fn remove_pool_key(&mut self, plugin: &str, pool: &str, key_id: u64) -> bool {
+        let Some(kp) = self
+            .keypools
+            .iter_mut()
+            .find(|p| p.plugin == plugin && p.pool == pool)
+        else {
+            return false;
+        };
+        let before = kp.keys.len();
+        kp.keys.retain(|k| k.id != key_id);
+        if kp.keys.len() == before {
+            return false;
+        }
+        self.key_meta
+            .remove(&(plugin.to_string(), pool.to_string(), key_id));
+        self.mark_event_lit(format!("pool:{pool}"));
+        self.show_toast(
+            format!("已移除密钥（{} #{key_id}）", self.pool_label(pool)),
+            StatusTone::Neutral,
+        );
+        true
+    }
+
+    /// 演示模式立即刷新供应商配额并点亮 `live` 事件时间戳。
+    pub fn refresh_quotas_demo(&mut self) {
+        self.provider_quotas_loading = false;
+        let now_secs = self.now_ms() / 1000;
+        self.provider_quotas.fetched_at = now_secs;
+        let ids: Vec<String> = self
+            .provider_quotas
+            .entries
+            .iter_mut()
+            .map(|entry| {
+                if entry.latency_ms > 0 {
+                    // 确定性微调探测延迟，体现真实刷新结果
+                    entry.latency_ms = entry.latency_ms.saturating_sub(6).max(48);
+                }
+                entry.provider_id.clone()
+            })
+            .collect();
+        self.mark_event_lit("quotas");
+        for id in ids {
+            self.mark_event_lit(format!("quota:{id}"));
+        }
+        self.show_toast("已刷新供应商配额", StatusTone::Live);
+    }
+
+    /// 演示模式立即刷新供应商模型目录并点亮 `live` 事件时间戳。
+    pub fn refresh_models_demo(&mut self) {
+        self.provider_models_refreshing = false;
+        let now_secs = self.now_ms() / 1000;
+        self.provider_models.updated_at = now_secs;
+        for entry in &mut self.provider_models.providers {
+            entry.fetched_at = now_secs;
+        }
+        self.mark_event_lit("models");
+        self.show_toast("已刷新供应商模型目录", StatusTone::Live);
+    }
+
+    /// 切换指定供应商下某个模型的启用状态，并返回同步到后端所需的 [`UpdateProviderModelsSelectionRequest`]。
+    pub fn set_provider_model_enabled(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        enabled: bool,
+    ) -> Option<UpdateProviderModelsSelectionRequest> {
+        let entry = self
+            .provider_models
+            .providers
+            .iter_mut()
+            .find(|p| p.plugin_id == plugin_id && p.provider_id == provider_id)?;
+        let item = entry.models.iter_mut().find(|m| m.id == model_id)?;
+        item.enabled = enabled;
+        entry.enabled_count = entry.models.iter().filter(|m| m.enabled).count();
+
+        let disabled: Vec<String> = entry
+            .models
+            .iter()
+            .filter(|m| !m.enabled)
+            .map(|m| m.id.clone())
+            .collect();
+        let req = UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "all".to_string(),
+            enabled: Vec::new(),
+            disabled,
+        };
+
+        self.mark_event_lit(format!("provider:{provider_id}"));
+        let verb = if enabled {
+            "已启用模型"
+        } else {
+            "已停用模型"
+        };
+        self.show_toast(format!("{verb} {model_id}"), StatusTone::Neutral);
+        Some(req)
+    }
+
+    /// 更新单个 Agent 的接管模式或分维度同步策略。
+    pub fn save_agent_sync_policy(
+        &mut self,
+        plugin_or_agent_id: &str,
+        policy: AgentSyncPolicy,
+    ) -> bool {
+        let norm = normalize_agent_id(plugin_or_agent_id);
+        let Some(agent) = self
+            .agents
+            .iter_mut()
+            .find(|a| a.agent_id == norm || a.plugin_id == plugin_or_agent_id)
+        else {
+            return false;
+        };
+        let agent_name = agent.name.clone();
+        let agent_id = agent.agent_id.clone();
+        agent.policy = policy;
+        agent.pending_sync = true;
+        self.recompute_pending_assignments();
+        self.mark_event_lit(format!("agent:{agent_id}"));
+        self.show_toast(format!("已更新 {agent_name} 同步策略"), StatusTone::Neutral);
+        true
+    }
+
+    /// 更新全局及按 Agent 模型策略。
+    pub fn save_model_policy(&mut self, policy: ModelPolicyDto) {
+        self.model_policy = policy;
+        self.mark_event_lit("model_policy");
+        self.show_toast("已保存模型上下文与推理策略", StatusTone::Neutral);
+    }
+
+    /// 更新协议转换配置。
+    pub fn save_protocol(&mut self, config: ProtocolConfig) {
+        self.protocol_status.config = config;
+        self.mark_event_lit("protocol");
+        self.show_toast("已保存协议转换配置", StatusTone::Neutral);
+    }
+
+    /// 更新内置路由器配置。
+    pub fn save_router_config(&mut self, config: RouterConfigDto) {
+        self.router_config = config;
+        self.mark_event_lit("router");
+        self.show_toast("已保存模型路由配置", StatusTone::Neutral);
+    }
+
+    /// 启停内置 MCP Hub。
+    pub fn set_mcp_enabled(&mut self, enabled: bool) {
+        self.mcp_config.enabled = enabled;
+        if let Some(status) = self.gateway_status.as_mut() {
+            status.mcp_enabled = enabled;
+        }
+        self.mark_event_lit("hub:mcp");
+        let label = if enabled {
+            "已启用内置 MCP Hub"
+        } else {
+            "已停用内置 MCP Hub"
+        };
+        self.show_toast(label, StatusTone::Neutral);
+    }
+
+    /// 启停内置 Skills Hub。
+    pub fn set_skills_enabled(&mut self, enabled: bool) {
+        if let Some(status) = self.gateway_status.as_mut() {
+            status.skills_enabled = enabled;
+        }
+        self.mark_event_lit("hub:skills");
+        let label = if enabled {
+            "已启用内置 Skills Hub"
+        } else {
+            "已停用内置 Skills Hub"
+        };
+        self.show_toast(label, StatusTone::Neutral);
+    }
+
+    /// 演示模式测活指定远程 MCP 服务，并点亮 1.4s `live` 延迟读数。
+    pub fn test_mcp_server_demo(&mut self, server_id: &str) -> Option<McpServerTestResult> {
+        let server = self.mcp_servers.iter().find(|s| s.id == server_id)?;
+        let label = server.label.clone();
+        let latency_ms = 92 + ((server_id.len() as u64) * 11) % 140;
+        let result = McpServerTestResult {
+            id: server_id.to_string(),
+            ok: true,
+            tool_count: Some(6 + (server_id.len() % 5)),
+            latency_ms,
+            message: Some(format!("{label} 连通正常，耗时 {latency_ms}ms")),
+        };
+        self.mcp_test_results
+            .insert(server_id.to_string(), result.clone());
+        self.mark_event_lit(format!("mcp:{server_id}"));
+        self.show_toast(
+            format!("{label} 测活成功（{latency_ms}ms）"),
+            StatusTone::Live,
+        );
+        Some(result)
+    }
+
+    /// 删除指定远程 MCP 服务（由二次点击确认后调用）。
+    pub fn delete_mcp_server(&mut self, server_id: &str) -> bool {
+        let before = self.mcp_servers.len();
+        self.mcp_servers.retain(|s| s.id != server_id);
+        self.mcp_config.servers.retain(|s| s.id != server_id);
+        self.mcp_config.assignments.retain(|a| a.id != server_id);
+        self.matrix_rows
+            .retain(|r| !(r.capability == Capability::Mcp && r.assignment.id == server_id));
+        self.mcp_test_results.remove(server_id);
+        self.capabilities_selected_ids.retain(|id| id != server_id);
+        if self.capabilities_selected_ids.is_empty() {
+            self.capabilities_drawer_open = false;
+        }
+        self.synced_assignments
+            .retain(|(_, cap, tid), _| !(*cap == Capability::Mcp && tid == server_id));
+        self.recompute_pending_assignments();
+
+        if self.mcp_servers.len() < before {
+            self.show_toast(format!("已删除 MCP 服务 {server_id}"), StatusTone::Neutral);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 保存联网搜索源配置。
+    pub fn save_search_config(&mut self, search: SearchConfigDto) {
+        self.mcp_search = search.clone();
+        self.mcp_config.search = search;
+        self.mark_event_lit("mcp:search");
+        self.show_toast("已保存联网搜索源配置", StatusTone::Neutral);
+    }
+
+    /// 保存全局受管规则文本。
+    pub fn save_global_rules_local(&mut self, content: String) {
+        self.global_rules.bytes = content.len();
+        self.global_rules.exists = true;
+        self.global_rules.content = content;
+        self.mark_event_lit("rules");
+        self.show_toast("已保存全局受管规则", StatusTone::Neutral);
+    }
+
+    /// 保存桌面端本地偏好配置。
+    pub fn save_prefs(&mut self, prefs: DesktopPrefs) {
+        self.prefs = prefs;
+    }
+
+    // ---------------------------------------------------------------- Sync Diff 生命周期（Plan -> Preview -> Apply -> Rollback）
+
+    /// 启动单个 Agent 的配置同步预览（`is_unsync = false`）或解绑预览（`is_unsync = true`）。
+    ///
+    /// - 演示模式：立即生成包含最新变更的 [`Preview`] 与 [`PreviewDiff`] 并打开 `sync_diff_modal`；
+    /// - 实时模式：将 `sync_diff_modal` 置为 `loading = true`，返回 `(plugin_id, policy)` 由 `DesktopStore` 发送后端命令。
+    pub fn begin_plan_agent_sync(
+        &mut self,
+        agent_or_plugin_id: &str,
+        is_unsync: bool,
+    ) -> Option<(String, AgentSyncPolicy)> {
+        let agent = self.find_agent(agent_or_plugin_id)?.clone();
+        self.pending_danger_confirm = None;
+
+        if self.is_demo() {
+            let preview = self.build_demo_preview(&agent, is_unsync);
+            self.sync_diff_modal = Some(SyncDiffSession::ready(
+                agent.agent_id.clone(),
+                agent.plugin_id.clone(),
+                agent.name.clone(),
+                preview,
+                is_unsync,
+            ));
+        } else {
+            self.sync_diff_modal = Some(SyncDiffSession::loading(
+                agent.agent_id.clone(),
+                agent.plugin_id.clone(),
+                agent.name.clone(),
+                is_unsync,
+            ));
+        }
+
+        Some((agent.plugin_id, agent.policy))
+    }
+
+    /// 接收后端推送的 `Update::AgentPreview`，填充或打开同步 Diff 模态。
+    pub fn receive_agent_preview(&mut self, plugin_id: &str, preview: Preview) {
+        let (agent_id, agent_name, is_unsync) = match self.find_agent(plugin_id) {
+            Some(a) => (
+                a.agent_id.clone(),
+                a.name.clone(),
+                self.sync_diff_modal
+                    .as_ref()
+                    .is_some_and(|m| m.plugin_id == plugin_id && m.is_unsync),
+            ),
+            None => (
+                normalize_agent_id(plugin_id),
+                plugin_id.to_string(),
+                self.sync_diff_modal
+                    .as_ref()
+                    .is_some_and(|m| m.plugin_id == plugin_id && m.is_unsync),
+            ),
+        };
+        self.sync_diff_modal = Some(SyncDiffSession::ready(
+            agent_id,
+            plugin_id.to_string(),
+            agent_name,
+            preview,
+            is_unsync,
+        ));
+    }
+
+    /// 演示模式确认写入当前 `sync_diff_modal`：保存回滚快照、更新已落盘基线、清空待写入数并关闭模态。
+    pub fn apply_current_sync_diff_demo(&mut self) -> Option<String> {
+        let session = self.sync_diff_modal.clone()?;
+        if !session.is_ready_to_apply() {
+            return None;
+        }
+        let norm_agent = normalize_agent_id(&session.agent_id);
+        let agent = self.find_agent(&norm_agent)?.clone();
+
+        // 捕获当前落盘基线与策略用于一键回滚
+        let mut previous_synced = BTreeMap::new();
+        let mut previous_desired = BTreeMap::new();
+        for row in &self.matrix_rows {
+            if !self
+                .eligibility
+                .check(&norm_agent, row.capability, &row.assignment.id)
+                .is_eligible()
+            {
+                continue;
+            }
+            let key = (
+                norm_agent.clone(),
+                row.capability,
+                row.assignment.id.clone(),
+            );
+            let desired = row.assignment.visible_to(Some(&norm_agent));
+            let synced = self
+                .synced_assignments
+                .get(&key)
+                .copied()
+                .unwrap_or(desired);
+            previous_synced.insert((row.capability, row.assignment.id.clone()), synced);
+            previous_desired.insert((row.capability, row.assignment.id.clone()), desired);
+        }
+
+        let snapshot_id = format!("snap-{}-{:03}", norm_agent, self.demo_snapshot_seq);
+        self.demo_snapshot_seq += 1;
+
+        self.demo_rollback_snapshots.insert(
+            (norm_agent.clone(), snapshot_id.clone()),
+            DemoRollbackSnapshot {
+                previous_snapshot: agent.last_snapshot.clone(),
+                previous_policy: agent.policy.clone(),
+                previous_synced,
+                previous_desired,
+            },
+        );
+
+        if session.is_unsync {
+            if let Some(target) = self.agents.iter_mut().find(|a| a.agent_id == norm_agent) {
+                target.policy.mode = AgentOwnershipMode::Private;
+                target.last_snapshot = Some(snapshot_id.clone());
+                target.pending_sync = false;
+            }
+            // 解绑后将该 Agent 的已落盘标记清零
+            for row in &self.matrix_rows {
+                let key = (
+                    norm_agent.clone(),
+                    row.capability,
+                    row.assignment.id.clone(),
+                );
+                self.synced_assignments.insert(key, false);
+            }
+        } else {
+            self.mark_agent_synced_baseline(&norm_agent, Some(snapshot_id.clone()));
+        }
+
+        self.demo_previews.remove(&session.plugin_id);
+        self.sync_diff_modal = None;
+        self.recompute_pending_assignments();
+        self.mark_event_lit(format!("agent:{norm_agent}"));
+
+        let action = if session.is_unsync {
+            "已解除接管"
+        } else {
+            "已写入配置"
+        };
+        self.show_toast(
+            format!("{action}：{}（快照 {snapshot_id}）", session.agent_name),
+            StatusTone::Live,
+        );
+        Some(snapshot_id)
+    }
+
+    /// 演示模式一键回滚指定 Agent 至目标快照（`snapshot_id` 为 `None` 时取该 Agent 最近一次快照）。
+    pub fn rollback_agent_sync_demo(
+        &mut self,
+        agent_or_plugin_id: &str,
+        snapshot_id: Option<&str>,
+    ) -> bool {
+        let norm_agent = normalize_agent_id(agent_or_plugin_id);
+        let target_snapshot = snapshot_id.map(ToString::to_string).or_else(|| {
+            self.find_agent(&norm_agent)
+                .and_then(|a| a.last_snapshot.clone())
+        });
+        let Some(target_snapshot) = target_snapshot else {
+            return false;
+        };
+
+        let Some(record) = self
+            .demo_rollback_snapshots
+            .remove(&(norm_agent.clone(), target_snapshot.clone()))
+        else {
+            return false;
+        };
+
+        let eligible_managed_all: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|a| a.is_managed())
+            .map(|a| a.agent_id.clone())
+            .collect();
+
+        // 恢复该 Agent 的矩阵分配与已落盘基线
+        for row in &mut self.matrix_rows {
+            let key = (row.capability, row.assignment.id.clone());
+            if let Some(&prev_desired) = record.previous_desired.get(&key) {
+                let eligible_for_row: Vec<String> = eligible_managed_all
+                    .iter()
+                    .filter(|aid| {
+                        self.eligibility
+                            .check(aid, row.capability, &row.assignment.id)
+                            .is_eligible()
+                    })
+                    .cloned()
+                    .collect();
+                apply_agent_visibility(
+                    &mut row.assignment,
+                    &norm_agent,
+                    prev_desired,
+                    &eligible_for_row,
+                );
+                if row.capability == Capability::Mcp {
+                    sync_mcp_config_assignment(&mut self.mcp_config, &row.assignment);
+                }
+            }
+            if let Some(&prev_synced) = record.previous_synced.get(&key) {
+                self.synced_assignments.insert(
+                    (
+                        norm_agent.clone(),
+                        row.capability,
+                        row.assignment.id.clone(),
+                    ),
+                    prev_synced,
+                );
+            }
+        }
+
+        let agent_name =
+            if let Some(agent) = self.agents.iter_mut().find(|a| a.agent_id == norm_agent) {
+                agent.policy = record.previous_policy;
+                agent.last_snapshot = record.previous_snapshot;
+                agent.name.clone()
+            } else {
+                norm_agent.clone()
+            };
+
+        self.recompute_pending_assignments();
+        self.mark_event_lit(format!("agent:{norm_agent}"));
+        self.show_toast(
+            format!("已回滚 {agent_name} 配置（快照 {target_snapshot}）"),
+            StatusTone::Neutral,
+        );
+        true
+    }
+
+    /// 关闭同步 Diff 确认模态。
+    pub fn close_sync_diff_modal(&mut self) {
+        self.sync_diff_modal = None;
+    }
+
+    // ---------------------------------------------------------------- 二次确认危险操作
+
+    /// 触发不可逆操作的两段点击确认：
+    /// - 若当前未武装或武装的是其他动作：记录本次动作并返回 [`DangerClickOutcome::Armed`]；
+    /// - 若再次点击同一个已武装动作：清空待确认态并返回 [`DangerClickOutcome::Confirmed`]。
+    pub fn trigger_danger_action(&mut self, action: DangerAction) -> DangerClickOutcome {
+        if self.pending_danger_confirm.as_ref() == Some(&action) {
+            self.pending_danger_confirm = None;
+            DangerClickOutcome::Confirmed(action)
+        } else {
+            self.pending_danger_confirm = Some(action.clone());
+            DangerClickOutcome::Armed(action)
+        }
+    }
+
+    /// 检查指定危险动作是否正处于二次点击待命态。
+    pub fn is_danger_armed(&self, action: &DangerAction) -> bool {
+        self.pending_danger_confirm.as_ref() == Some(action)
+    }
+
+    /// 清除当前待确认的危险动作。
+    pub fn clear_danger_confirm(&mut self) {
+        self.pending_danger_confirm = None;
+    }
+
+    // ---------------------------------------------------------------- 事件亮起（1.4s）与提示条
+
+    /// 记录指定业务键发生了一次真实事件（此后 1.4 秒内以 `live` 色高亮并褪回中性色）。
+    pub fn mark_event_lit(&mut self, key: impl Into<String>) {
+        let now = self.now_ms();
+        self.event_lit.insert(key.into(), now);
+    }
+
+    /// 检查指定业务键在 `now_ms` 时刻是否仍处于 1.4 秒事件亮起窗口内。
+    pub fn is_event_lit(&self, key: &str, now_ms: u64) -> bool {
+        self.event_lit
+            .get(key)
+            .is_some_and(|&ts| now_ms >= ts && now_ms.saturating_sub(ts) < EVENT_LIT_DURATION_MS)
+    }
+
+    /// 返回指定业务键在 `now_ms` 时刻的 `live` 亮起强度（`1.0` 刚触发 → `0.0` 满 1.4s 褪回中性色）。
+    pub fn event_lit_intensity(&self, key: &str, now_ms: u64) -> f32 {
+        let Some(&ts) = self.event_lit.get(key) else {
+            return 0.0;
+        };
+        if now_ms < ts {
+            return 0.0;
+        }
+        let elapsed = now_ms.saturating_sub(ts);
+        if elapsed >= EVENT_LIT_DURATION_MS {
+            return 0.0;
+        }
+        1.0 - (elapsed as f32 / EVENT_LIT_DURATION_MS as f32)
+    }
+
+    /// 清理已超过 1.4 秒的事件亮起记录。
+    pub fn prune_expired_event_lit(&mut self, now_ms: u64) {
+        self.event_lit
+            .retain(|_, ts| now_ms >= *ts && now_ms.saturating_sub(*ts) < EVENT_LIT_DURATION_MS);
+    }
+
+    /// 显示底部确认提示条并返回其快照。
+    pub fn show_toast(&mut self, message: impl Into<String>, tone: StatusTone) -> ToastMessage {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        let toast = ToastMessage::new(id, message, tone, self.now_ms());
+        self.toast = Some(toast.clone());
+        toast
+    }
+
+    /// 手动关闭底部提示条。
+    pub fn dismiss_toast(&mut self) {
+        self.toast = None;
+    }
+
+    // ---------------------------------------------------------------- Live 模式 `Update` 归约
+
+    /// 将后台 `session` 推送的一条 [`Update`] 归约进 [`DesktopModel`]，并返回需派发的语义事件。
+    pub(crate) fn apply_update(&mut self, update: Update) -> Vec<StoreEvent> {
+        let mut events = Vec::new();
+        match update {
+            Update::Snapshot(caps, rows, local_agents) => {
+                self.capability_plugins = caps;
+                self.local_agent_ids = local_agents;
+                self.matrix_rows = rows;
+                self.seed_missing_synced_baselines();
+                self.recompute_pending_assignments();
+            }
+            Update::Overview(overview) => {
+                self.gateway_status = Some(overview.status.clone());
+                self.overview = Some(overview);
+            }
+            Update::KeyPools(pools) => {
+                self.keypools = pools;
+            }
+            Update::Providers(descriptors) => {
+                self.provider_descriptors = descriptors;
+            }
+            Update::ProviderCapabilities(caps) => {
+                self.provider_capabilities = caps;
+            }
+            Update::ProviderModels(models) => {
+                self.provider_models = models;
+                self.provider_models_refreshing = false;
+                self.mark_event_lit("models");
+            }
+            Update::ProviderModelsRefreshing(refreshing) => {
+                self.provider_models_refreshing = refreshing;
+            }
+            Update::McpServers(servers) => {
+                self.mcp_servers = servers;
+            }
+            Update::McpSettings(val) => {
+                self.mcp_settings = val;
+            }
+            Update::McpConfig(cfg) => {
+                self.mcp_search = cfg.search.clone();
+                self.mcp_config = cfg;
+            }
+            Update::McpSearch(search) => {
+                self.mcp_search = search.clone();
+                self.mcp_config.search = search;
+            }
+            Update::McpServerTested(result) => {
+                let id = result.id.clone();
+                let toast_msg = if result.ok {
+                    format!("{} 测活成功（{}ms）", id, result.latency_ms)
+                } else {
+                    result
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| format!("{id} 测活失败"))
+                };
+                let tone = if result.ok {
+                    StatusTone::Live
+                } else {
+                    StatusTone::Err
+                };
+                self.mcp_test_results.insert(id.clone(), result);
+                self.mark_event_lit(format!("mcp:{id}"));
+                let toast = self.show_toast(toast_msg, tone);
+                events.push(StoreEvent::ToastShown(toast));
+            }
+            Update::RouterSettings(val) => {
+                self.router_settings = val;
+            }
+            Update::RouterConfig(cfg) => {
+                self.router_config = cfg;
+            }
+            Update::ProviderStdSettings(val) => {
+                self.provider_std_settings = val;
+            }
+            Update::ModelPolicy(policy) => {
+                self.model_policy = policy;
+            }
+            Update::DetailedModels(models) => {
+                self.detailed_models = models;
+            }
+            Update::NetworkConfig(cfg) => {
+                self.network_config = cfg;
+            }
+            Update::NetworkTesting(testing) => {
+                self.network_testing = testing;
+            }
+            Update::NetworkTestResult(result) => {
+                self.network_testing = false;
+                let (msg, tone) = match &result {
+                    Ok(ok) => (
+                        format!("代理探测成功（HTTP {} · {}ms）", ok.status, ok.latency_ms),
+                        StatusTone::Live,
+                    ),
+                    Err(err) => (format!("代理探测失败：{err}"), StatusTone::Err),
+                };
+                self.network_test_result = Some(result);
+                self.mark_event_lit("network:proxy");
+                let toast = self.show_toast(msg, tone);
+                events.push(StoreEvent::ToastShown(toast));
+            }
+            Update::LogFiles(files) => {
+                self.log_files = files;
+            }
+            Update::LogTailLoading(loading) => {
+                self.log_tail_loading = loading;
+            }
+            Update::LogTail { file, content } => {
+                self.log_tail_loading = false;
+                self.log_tail = Some((file, content));
+            }
+            Update::PluginUiLoading { plugin_id, loading } => {
+                let entry = self.plugin_ui_cache.entry(plugin_id).or_default();
+                entry.loading = loading;
+            }
+            Update::PluginUiLoaded {
+                plugin_id,
+                describe,
+                status_view,
+                error,
+            } => {
+                let entry = self.plugin_ui_cache.entry(plugin_id).or_default();
+                entry.loading = false;
+                entry.describe = describe;
+                entry.status_view = status_view;
+                entry.error = error;
+            }
+            Update::InstallInfo(info) => {
+                self.install_info = Some(info);
+            }
+            Update::Peers(peers) => {
+                self.peers = peers;
+            }
+            Update::ApiKeys(keys) => {
+                self.api_keys = keys;
+            }
+            Update::AdminKeys(keys) => {
+                self.admin_keys = keys;
+            }
+            Update::ZoneProfiles(profiles) => {
+                self.zone_profiles = profiles;
+            }
+            Update::IssuedKey(banner) => {
+                self.issued_key_banner = Some(banner);
+            }
+            Update::Logs(logs) => {
+                self.logs = logs;
+            }
+            Update::Traces(rows) => {
+                let new_routes = self.ingest_live_trace_rows(rows);
+                if !new_routes.is_empty() {
+                    self.pending_orrery_routes.extend(new_routes.clone());
+                    events.push(StoreEvent::RoutesObserved(new_routes));
+                }
+            }
+            Update::ProviderQuotas(quotas) => {
+                self.provider_quotas_loading = false;
+                let ids: Vec<String> = quotas
+                    .entries
+                    .iter()
+                    .map(|e| e.provider_id.clone())
+                    .collect();
+                self.provider_quotas = quotas;
+                self.mark_event_lit("quotas");
+                for id in ids {
+                    self.mark_event_lit(format!("quota:{id}"));
+                }
+            }
+            Update::ProviderQuotasLoading(loading) => {
+                self.provider_quotas_loading = loading;
+            }
+            Update::Pipeline(status) => {
+                self.pipeline_status = Some(status);
+            }
+            Update::Protocol(status) => {
+                self.protocol_status = status;
+            }
+            Update::Autostart(enabled) => {
+                self.autostart = enabled;
+            }
+            Update::Ota(snapshot) => {
+                self.ota = Some(snapshot);
+            }
+            Update::QuitApp => {
+                self.quit_requested = true;
+                events.push(StoreEvent::QuitRequested);
+            }
+            Update::Saved(row) => {
+                self.upsert_matrix_row(row);
+                self.recompute_pending_assignments();
+            }
+            Update::SavedBatch(rows) => {
+                for row in rows {
+                    self.upsert_matrix_row(row);
+                }
+                self.recompute_pending_assignments();
+            }
+            Update::LocalPlugins(snapshot) => {
+                self.local_plugins = snapshot;
+            }
+            Update::RemoteCatalog(catalog) => {
+                self.remote_catalog = catalog;
+                self.catalog_syncing = false;
+            }
+            Update::CatalogSyncing(syncing) => {
+                self.catalog_syncing = syncing;
+            }
+            Update::Storage(stats) => {
+                self.storage = Some(stats);
+            }
+            Update::Sync(status) => {
+                self.sync_status = status;
+            }
+            Update::GeneratedSyncKey(key) => {
+                self.generated_sync_key = Some(key);
+            }
+            Update::DesktopPrefs(prefs) => {
+                self.prefs = prefs;
+            }
+            Update::Approval(model) => {
+                self.pending_approval = Some(model);
+            }
+            Update::Agents(rows) => {
+                self.ingest_live_agents(rows);
+            }
+            Update::GlobalRules(rules) => {
+                self.global_rules = rules;
+            }
+            Update::AgentPreview { plugin_id, preview } => {
+                self.receive_agent_preview(&plugin_id, preview);
+            }
+            Update::AgentSynced {
+                plugin_id,
+                snapshot,
+            } => {
+                let norm = normalize_agent_id(&plugin_id);
+                let agent_name = self
+                    .find_agent(&norm)
+                    .map_or_else(|| plugin_id.clone(), |a| a.name.clone());
+                self.mark_agent_synced_baseline(&norm, Some(snapshot.clone()));
+                if self
+                    .sync_diff_modal
+                    .as_ref()
+                    .is_some_and(|m| m.plugin_id == plugin_id || m.agent_id == norm)
+                {
+                    self.sync_diff_modal = None;
+                }
+                self.recompute_pending_assignments();
+                self.mark_event_lit(format!("agent:{norm}"));
+                let toast = self.show_toast(
+                    format!("已写入 {agent_name} 配置（快照 {snapshot}）"),
+                    StatusTone::Live,
+                );
+                events.push(StoreEvent::ToastShown(toast));
+            }
+            Update::ZedCredentials(creds) => {
+                self.last_zed_credentials = Some(creds);
+            }
+            Update::SseConnected(connected) => {
+                self.sse_connected = connected;
+            }
+            Update::Notice(message) => {
+                let toast = self.show_toast(message, StatusTone::Neutral);
+                events.push(StoreEvent::ToastShown(toast));
+            }
+            Update::Error(message) => {
+                self.last_error = Some(message.clone());
+                if let Some(modal) = self.sync_diff_modal.as_mut()
+                    && (modal.loading || modal.applying)
+                {
+                    modal.loading = false;
+                    modal.applying = false;
+                    modal.error = Some(message.clone());
+                }
+                let toast = self.show_toast(message.clone(), StatusTone::Err);
+                events.push(StoreEvent::ErrorOccurred(message));
+                events.push(StoreEvent::ToastShown(toast));
+            }
+        }
+        events
+    }
+
+    // ---------------------------------------------------------------- 内部辅助方法
+
+    fn ingest_live_agents(&mut self, rows: Vec<LiveAgentRow>) {
+        let existing_meta: BTreeMap<String, (Option<String>, bool)> = self
+            .agents
+            .iter()
+            .map(|a| (a.plugin_id.clone(), (a.config_path.clone(), a.pending_sync)))
+            .collect();
+
+        self.agents = rows
+            .into_iter()
+            .map(|row| {
+                let agent_id = normalize_agent_id(&row.plugin_id);
+                let (config_path, pending_sync) = existing_meta
+                    .get(&row.plugin_id)
+                    .cloned()
+                    .unwrap_or((None, false));
+                DemoAgent {
+                    agent_id,
+                    plugin_id: row.plugin_id,
+                    name: row.name,
+                    version: row.version,
+                    active: row.active,
+                    last_snapshot: row.last_snapshot,
+                    rules_support: row.rules_support,
+                    private_state: row.private_state,
+                    policy: row.policy,
+                    config_path,
+                    pending_sync,
+                }
+            })
+            .collect();
+
+        // 若当前选中项已失效或未选中，自动落到首个已接管 Agent（或首个 Agent）
+        let valid_selection = self
+            .selected_agent_id
+            .as_deref()
+            .is_some_and(|id| self.agents.iter().any(|a| a.agent_id == id));
+        if !valid_selection {
+            self.selected_agent_id = self
+                .agents
+                .iter()
+                .find(|a| a.is_managed())
+                .or_else(|| self.agents.first())
+                .map(|a| a.agent_id.clone());
+        }
+
+        self.seed_missing_synced_baselines();
+        self.recompute_pending_assignments();
+    }
+
+    fn ingest_live_trace_rows(&mut self, rows: Vec<TraceRow>) -> Vec<RouteRequest> {
+        let raw_traces: Vec<RequestTrace> = rows.iter().map(trace_row_to_request_trace).collect();
+        let mut new_routes = Vec::new();
+        for trace in &raw_traces {
+            if self.seen_trace_ids.insert(trace.request_id.clone()) {
+                let seq = self.next_route_seq;
+                self.next_route_seq += 1;
+                if let Some(req) = self.trace_to_route_request(seq, trace) {
+                    new_routes.push(req);
+                }
+            }
+        }
+        self.trace_rows = rows;
+        self.raw_traces = raw_traces;
+        new_routes
+    }
+
+    fn upsert_matrix_row(&mut self, row: MatrixRow) {
+        if let Some(existing) = self
+            .matrix_rows
+            .iter_mut()
+            .find(|r| r.capability == row.capability && r.assignment.id == row.assignment.id)
+        {
+            *existing = row;
+        } else {
+            self.matrix_rows.push(row);
+        }
+    }
+
+    fn seed_missing_synced_baselines(&mut self) {
+        for agent in &self.agents {
+            let norm = normalize_agent_id(&agent.agent_id);
+            for row in &self.matrix_rows {
+                if !self
+                    .eligibility
+                    .check(&norm, row.capability, &row.assignment.id)
+                    .is_eligible()
+                {
+                    continue;
+                }
+                let key = (norm.clone(), row.capability, row.assignment.id.clone());
+                self.synced_assignments
+                    .entry(key)
+                    .or_insert_with(|| row.assignment.visible_to(Some(&norm)));
+            }
+        }
+    }
+
+    fn mark_agent_synced_baseline(&mut self, norm_agent: &str, snapshot: Option<String>) {
+        for row in &self.matrix_rows {
+            if !self
+                .eligibility
+                .check(norm_agent, row.capability, &row.assignment.id)
+                .is_eligible()
+            {
+                continue;
+            }
+            let desired = row.assignment.visible_to(Some(norm_agent));
+            self.synced_assignments.insert(
+                (
+                    norm_agent.to_string(),
+                    row.capability,
+                    row.assignment.id.clone(),
+                ),
+                desired,
+            );
+        }
+        if let Some(agent) = self.agents.iter_mut().find(|a| a.agent_id == norm_agent) {
+            if let Some(snap) = snapshot {
+                agent.last_snapshot = Some(snap);
+            }
+            agent.pending_sync = false;
+        }
+    }
+
+    fn recompute_pending_assignments(&mut self) {
+        let mut pending = Vec::new();
+        for agent in &self.agents {
+            if !agent.is_managed() {
+                continue;
+            }
+            let norm = normalize_agent_id(&agent.agent_id);
+            for row in &self.matrix_rows {
+                if !self
+                    .eligibility
+                    .check(&norm, row.capability, &row.assignment.id)
+                    .is_eligible()
+                {
+                    continue;
+                }
+                let desired = row.assignment.visible_to(Some(&norm));
+                let key = (norm.clone(), row.capability, row.assignment.id.clone());
+                let synced = self
+                    .synced_assignments
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(desired);
+                if desired != synced {
+                    pending.push(PendingAssignmentChange {
+                        agent_id: norm.clone(),
+                        capability: row.capability,
+                        tool_id: row.assignment.id.clone(),
+                        kind: if desired {
+                            PendingChangeKind::Write
+                        } else {
+                            PendingChangeKind::Remove
+                        },
+                    });
+                }
+            }
+        }
+        self.pending_assignments = pending;
+
+        for agent in &mut self.agents {
+            if !agent.is_managed() {
+                agent.pending_sync = false;
+                continue;
+            }
+            let has_assignment_diff = self
+                .pending_assignments
+                .iter()
+                .any(|p| p.agent_id == agent.agent_id);
+            if has_assignment_diff {
+                agent.pending_sync = true;
+            }
+        }
+    }
+
+    fn pools_for_agent(&self, agent: &DemoAgent) -> Vec<String> {
+        if !agent.is_managed() {
+            return Vec::new();
+        }
+        let mut pools = Vec::new();
+        if let Some(model) = agent
+            .policy
+            .default_model
+            .as_deref()
+            .or(self.router_config.default_route.as_deref())
+        {
+            for pool in self.pools_for_model(model) {
+                push_unique(&mut pools, &pool);
+            }
+        }
+        // 补充来自近期真实追踪的路由池，确保实时路由切换立刻反映在天体仪上
+        for trace in &self.raw_traces {
+            if trace
+                .agent
+                .as_deref()
+                .is_some_and(|a| normalize_agent_id(a) == agent.agent_id)
+            {
+                for hop in &trace.hops {
+                    if hop.target == "provider"
+                        && let Some(prov) = hop.provider.as_deref()
+                        && self.keypools.iter().any(|kp| kp.pool == prov)
+                    {
+                        push_unique(&mut pools, prov);
+                    }
+                }
+            }
+        }
+        pools
+    }
+
+    fn enabled_tool_ids_for_agent(&self, agent: &DemoAgent) -> Vec<String> {
+        if !agent.is_managed() {
+            return Vec::new();
+        }
+        let mcp_on = self.is_mcp_enabled() && agent.policy.sync_mcp;
+        let skills_on = self.is_skills_enabled() && agent.policy.sync_skills;
+
+        self.matrix_rows
+            .iter()
+            .filter(|row| {
+                let cap_on = match row.capability {
+                    Capability::Mcp => mcp_on,
+                    Capability::Skills => skills_on,
+                };
+                cap_on
+                    && self
+                        .eligibility
+                        .check(&agent.agent_id, row.capability, &row.assignment.id)
+                        .is_eligible()
+                    && row.assignment.visible_to(Some(&agent.agent_id))
+            })
+            .map(|row| row.assignment.id.clone())
+            .collect()
+    }
+
+    fn trace_to_route_request(&self, id: u64, trace: &RequestTrace) -> Option<RouteRequest> {
+        let agent_id = normalize_agent_id(trace.agent.as_deref()?);
+        if agent_id.is_empty() {
+            return None;
+        }
+        let mut pool_id: Option<String> = None;
+        let mut tool_id: Option<String> = None;
+        let mut status = NodeStatus::Neutral;
+
+        for hop in &trace.hops {
+            if hop.status == Some(429) {
+                status = NodeStatus::Warn;
+            } else if hop.status.is_some_and(|s| s >= 500 || s == 401 || s == 403)
+                && status != NodeStatus::Warn
+            {
+                status = NodeStatus::Err;
+            }
+            if hop.target == "provider"
+                && let Some(prov) = hop.provider.as_deref()
+                && !prov.is_empty()
+            {
+                pool_id = Some(prov.to_string());
+            } else if hop.target == "mcp"
+                && let Some(raw_tool) = hop.model.as_deref()
+            {
+                let base_tool = raw_tool.split('/').next().unwrap_or(raw_tool);
+                if !base_tool.is_empty() {
+                    tool_id = Some(base_tool.to_string());
+                }
+            }
+        }
+
+        if trace.kind == "mcp" && tool_id.is_none() {
+            tool_id = trace.model.clone();
+        }
+        let resolved_pool = pool_id.or_else(|| {
+            self.find_agent(&agent_id)
+                .and_then(|a| self.pools_for_agent(a).into_iter().next())
+        })?;
+
+        Some(RouteRequest {
+            id,
+            agent_id,
+            pool_id: resolved_pool,
+            tool_id,
+            status,
+        })
+    }
+
+    fn build_demo_preview(&self, agent: &DemoAgent, is_unsync: bool) -> Preview {
+        let pending_for_agent: Vec<&PendingAssignmentChange> = self
+            .pending_assignments
+            .iter()
+            .filter(|p| p.agent_id == agent.agent_id)
+            .collect();
+
+        // 若为同步预览、有预置夹具且没有新增超出夹具的分配差异，优先复用高保真夹具并附动态变更
+        if !is_unsync
+            && pending_for_agent.is_empty()
+            && let Some(preset) = self.demo_previews.get(&agent.plugin_id)
+        {
+            return preset.clone();
+        }
+
+        let config_path = agent
+            .config_path
+            .clone()
+            .unwrap_or_else(|| format!("~/.config/{}/settings.json", agent.agent_id));
+        let real_path = PathBuf::from(config_path.replace('~', "/Users/demo"));
+
+        let mut changes = Vec::new();
+
+        if is_unsync {
+            let before = format!(
+                "{{\n  \"mode\": \"{}\",\n  \"mcpServers\": {{\n    \"zenpie\": {{\n      \"url\": \"http://127.0.0.1:3625/mcp\"\n    }}\n  }}\n}}\n",
+                agent.policy.mode.as_plan_str()
+            );
+            let after = "{\n  \"mcpServers\": {}\n}\n".to_string();
+            changes.push(FileChange {
+                path: config_path,
+                real: real_path,
+                before: Some(before),
+                after: Some(after),
+            });
+        } else {
+            let mut before_tools = Vec::new();
+            let mut after_tools = Vec::new();
+            for row in &self.matrix_rows {
+                if !self
+                    .eligibility
+                    .check(&agent.agent_id, row.capability, &row.assignment.id)
+                    .is_eligible()
+                {
+                    continue;
+                }
+                let key = (
+                    agent.agent_id.clone(),
+                    row.capability,
+                    row.assignment.id.clone(),
+                );
+                let desired = row.assignment.visible_to(Some(&agent.agent_id));
+                let synced = self
+                    .synced_assignments
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(desired);
+                if synced {
+                    before_tools.push(row.assignment.id.clone());
+                }
+                if desired {
+                    after_tools.push(row.assignment.id.clone());
+                }
+            }
+
+            let model_name = agent
+                .policy
+                .default_model
+                .as_deref()
+                .unwrap_or("claude-sonnet-4-6");
+            let before_json = format!(
+                "{{\n  \"mode\": \"{}\",\n  \"defaultModel\": \"{model_name}\",\n  \"zenpieTools\": {:?}\n}}\n",
+                agent.policy.mode.as_plan_str(),
+                before_tools
+            );
+            let after_json = format!(
+                "{{\n  \"mode\": \"{}\",\n  \"defaultModel\": \"{model_name}\",\n  \"zenpieTools\": {:?}\n}}\n",
+                agent.policy.mode.as_plan_str(),
+                after_tools
+            );
+            changes.push(FileChange {
+                path: config_path,
+                real: real_path,
+                before: Some(before_json),
+                after: Some(after_json),
+            });
+
+            // 针对待写入或待移除的 Skills 补充独立文件 Diff
+            let skills_root = agent
+                .private_state
+                .skills_dir
+                .clone()
+                .unwrap_or_else(|| format!("~/.{}/skills", agent.agent_id));
+            for change in &pending_for_agent {
+                if change.capability != Capability::Skills {
+                    continue;
+                }
+                let skill_path = format!("{skills_root}/{}/SKILL.md", change.tool_id);
+                let skill_real = PathBuf::from(skill_path.replace('~', "/Users/demo"));
+                match change.kind {
+                    PendingChangeKind::Write => changes.push(FileChange {
+                        path: skill_path,
+                        real: skill_real,
+                        before: None,
+                        after: Some(format!(
+                            "---\nname: {}\n---\n\nManaged by ZenPie.\n",
+                            change.tool_id
+                        )),
+                    }),
+                    PendingChangeKind::Remove => changes.push(FileChange {
+                        path: skill_path,
+                        real: skill_real,
+                        before: Some(format!(
+                            "---\nname: {}\n---\n\nManaged by ZenPie.\n",
+                            change.tool_id
+                        )),
+                        after: None,
+                    }),
+                }
+            }
+        }
+
+        Preview {
+            agent: agent.plugin_id.clone(),
+            digest: format!(
+                "demo-preview-{}-{}-{}",
+                agent.agent_id,
+                if is_unsync { "unsync" } else { "sync" },
+                self.demo_snapshot_seq
+            ),
+            changes,
+        }
+    }
+}
+
+// ============================================================================
+// DesktopStore：GPUI Entity 封装与双源命令桥接
+// ============================================================================
+
+/// ZenPie 桌面端 GPUI 响应式状态仓库（`Entity<DesktopStore>`）。
+///
+/// 视图层通过 `store.read(cx).model()` 读取只读领域快照，
+/// 通过 `store.update(cx, |s, cx| s.<action>(..., cx))` 触发领域操作，
+/// 并在 `cx.observe(&store, ...)` 或 `cx.subscribe(&store, ...)` 中响应状态与事件更新。
+pub struct DesktopStore {
+    model: DesktopModel,
+    command_tx: Option<UnboundedSender<Command>>,
+    _drain_task: Option<Task<()>>,
+}
+
+impl std::fmt::Debug for DesktopStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopStore")
+            .field("mode", &self.model.mode())
+            .field("active_tab", &self.model.active_tab)
+            .field("selected_agent_id", &self.model.selected_agent_id)
+            .field("has_command_channel", &self.command_tx.is_some())
+            .finish()
+    }
+}
+
+impl EventEmitter<StoreEvent> for DesktopStore {}
+
+impl DesktopStore {
+    /// 启动实时模式状态仓库：连接本机双宿主 `session::connect()` 并在 GPUI 异步任务中消费 `Update`。
+    pub fn connect_live(initial_tab: NavTab, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = session::connect();
+        Self::from_live_channel(initial_tab, tx, rx, cx)
+    }
+
+    /// 启动离线演示模式状态仓库（零网关连接）。
+    pub fn new_demo(mode: DemoMode, initial_tab: NavTab, _cx: &mut Context<Self>) -> Self {
+        Self {
+            model: DesktopModel::from_demo(mode, initial_tab),
+            command_tx: None,
+            _drain_task: None,
+        }
+    }
+
+    /// 由指定 [`DemoDataset`] 构造离线演示状态仓库（用于单测或 `empty` / `single_item` 场景）。
+    pub fn from_demo_dataset(
+        dataset: DemoDataset,
+        initial_tab: NavTab,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            model: DesktopModel::from_demo_dataset(dataset, initial_tab),
+            command_tx: None,
+            _drain_task: None,
+        }
+    }
+
+    /// 使用注入的 `Command` / `Update` 通道构造实时模式仓库（供实时连接与无头单测共用）。
+    pub(crate) fn from_live_channel(
+        initial_tab: NavTab,
+        command_tx: UnboundedSender<Command>,
+        mut update_rx: UnboundedReceiver<Update>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let drain_task = cx.spawn(async move |this, cx: &mut AsyncApp| {
+            while let Some(first) = update_rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(more) = update_rx.try_recv() {
+                    batch.push(more);
+                }
+
+                let keep_running = this
+                    .update(cx, |store, cx| {
+                        let mut emitted = Vec::new();
+                        for update in batch {
+                            emitted.extend(store.model.apply_update(update));
+                        }
+                        for ev in emitted {
+                            cx.emit(ev);
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+
+                if !keep_running {
+                    break;
+                }
+            }
+        });
+
+        Self {
+            model: DesktopModel::new_live(initial_tab),
+            command_tx: Some(command_tx),
+            _drain_task: Some(drain_task),
+        }
+    }
+
+    /// 只读访问底层领域状态核心。
+    pub fn model(&self) -> &DesktopModel {
+        &self.model
+    }
+
+    /// 当前数据源模式。
+    pub const fn mode(&self) -> StoreMode {
+        self.model.mode()
+    }
+
+    fn send_command(&self, cmd: Command) {
+        if let Some(tx) = &self.command_tx {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    // ---------------------------------------------------------------- 导航与浮层
+
+    /// 切换顶层导航页签。
+    pub fn set_active_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        if self.model.active_tab != tab {
+            self.model.set_active_tab(tab);
+            cx.notify();
+        }
+    }
+
+    /// 选中指定 Agent。
+    pub fn select_agent(&mut self, agent_or_plugin_id: &str, cx: &mut Context<Self>) -> bool {
+        let ok = self.model.select_agent(agent_or_plugin_id);
+        if ok {
+            cx.notify();
+        }
+        ok
+    }
+
+    /// 跨页跳转：切到模型页并打开目标密钥池抽屉（支持从工作台计量竖条或天体仪行星触发）。
+    pub fn open_pool_in_models(&mut self, pool_id: &str, cx: &mut Context<Self>) {
+        self.model.open_pool_in_models(pool_id);
+        cx.notify();
+    }
+
+    /// 关闭模型页详情抽屉。
+    pub fn close_models_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.model.models_drawer_pool.is_some() {
+            self.model.close_models_drawer();
+            cx.notify();
+        }
+    }
+
+    /// 跨页跳转：从能力页点击「预览 Diff」选中对应 Agent、跳转工作台并开启同步 Diff 预览。
+    pub fn open_agent_diff(&mut self, agent_or_plugin_id: &str, cx: &mut Context<Self>) {
+        if let Some((plugin_id, policy)) = self.model.open_agent_diff(agent_or_plugin_id)
+            && !self.model.is_demo()
+        {
+            self.send_command(Command::PlanAgentSync { plugin_id, policy });
+        }
+        cx.notify();
+    }
+
+    /// 打开次级系统抽屉并在实时模式下按需触发对应后端加载命令。
+    pub fn open_system_drawer(&mut self, section: SystemSection, cx: &mut Context<Self>) {
+        self.model.open_system_drawer(section);
+        if !self.model.is_demo() {
+            match section {
+                SystemSection::Plugins => self.send_command(Command::SyncPlugins {
+                    force: false,
+                    mark_seen: true,
+                }),
+                SystemSection::Network => self.send_command(Command::LoadNetworkConfig),
+                SystemSection::Logs => self.send_command(Command::LoadLogFiles),
+                SystemSection::Sync => self.send_command(Command::SyncFetch),
+                SystemSection::Federation | SystemSection::Updates => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// 关闭次级系统抽屉。
+    pub fn close_system_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.model.system_drawer.is_some() {
+            self.model.close_system_drawer();
+            cx.notify();
+        }
+    }
+
+    /// 设置命令面板开关状态。
+    pub fn set_command_palette_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.model.command_palette_open != open {
+            self.model.set_command_palette_open(open);
+            cx.notify();
+        }
+    }
+
+    /// 切换命令面板开关状态。
+    pub fn toggle_command_palette(&mut self, cx: &mut Context<Self>) {
+        self.model.toggle_command_palette();
+        cx.notify();
+    }
+
+    /// 严格按 `Topmost First` 顺序响应 `Esc`。
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let handled = self.model.handle_escape();
+        if handled {
+            cx.notify();
+        }
+        handled
+    }
+
+    /// 关闭底部提示条。
+    pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if self.model.toast.is_some() {
+            self.model.dismiss_toast();
+            cx.notify();
+        }
+    }
+
+    // ---------------------------------------------------------------- 能力页多选
+
+    /// 单选能力行。
+    pub fn select_single(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.model.select_single(id);
+        cx.notify();
+    }
+
+    /// 单击能力列表行（打开或原地关闭抽屉）。
+    pub fn click_capability_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.model.click_capability_row(id);
+        cx.notify();
+    }
+
+    /// `⌘ + 单击` 增减多选。
+    pub fn toggle_select(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.model.toggle_select(id);
+        cx.notify();
+    }
+
+    /// `Shift + 单击` 按显示顺序范围选择。
+    pub fn select_range(
+        &mut self,
+        target_id: &str,
+        visible_order: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        self.model.select_range(target_id, visible_order);
+        cx.notify();
+    }
+
+    /// 方向键 `↑↓` 移动选择。
+    pub fn move_selection(
+        &mut self,
+        delta: isize,
+        visible_order: &[String],
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let moved = self.model.move_selection(delta, visible_order);
+        if moved.is_some() {
+            cx.notify();
+        }
+        moved
+    }
+
+    /// 回车打开能力抽屉。
+    pub fn open_capabilities_drawer(&mut self, cx: &mut Context<Self>) {
+        self.model.open_capabilities_drawer();
+        cx.notify();
+    }
+
+    /// 关闭能力抽屉。
+    pub fn close_capabilities_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.model.capabilities_drawer_open {
+            self.model.close_capabilities_drawer();
+            cx.notify();
+        }
+    }
+
+    /// 清空能力页选中态。
+    pub fn clear_capabilities_selection(&mut self, cx: &mut Context<Self>) {
+        self.model.clear_capabilities_selection();
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- 双向分配与批量分配
+
+    /// 切换单个 `(agent_id, capability, tool_id)` 的分配状态，实时模式下同步发送 `Command::SaveMatrix`。
+    pub fn toggle_tool_assignment(
+        &mut self,
+        agent_id: &str,
+        capability: Capability,
+        tool_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AssignmentToggleOutcome {
+        let outcome = self
+            .model
+            .toggle_tool_assignment(agent_id, capability, tool_id);
+        if let AssignmentToggleOutcome::Toggled { ref row, .. } = outcome
+            && !self.model.is_demo()
+        {
+            self.send_command(Command::SaveMatrix(row.clone()));
+        }
+        if let Some(toast) = self.model.toast.clone() {
+            cx.emit(StoreEvent::ToastShown(toast));
+        }
+        cx.notify();
+        outcome
+    }
+
+    /// 对能力页当前选中的工具执行批量分配或批量移除，实时模式下按能力分组发送 `Command::SaveMatrixBatch`。
+    pub fn batch_assign_selected_to_agent(
+        &mut self,
+        agent_id: &str,
+        assign: bool,
+        cx: &mut Context<Self>,
+    ) -> BatchApplyReport {
+        let report = self.model.batch_assign_selected_to_agent(agent_id, assign);
+        if !self.model.is_demo() && !report.updated_rows.is_empty() {
+            let mcp_rows: Vec<MatrixRow> = report
+                .updated_rows
+                .iter()
+                .filter(|r| r.capability == Capability::Mcp)
+                .cloned()
+                .collect();
+            let skill_rows: Vec<MatrixRow> = report
+                .updated_rows
+                .iter()
+                .filter(|r| r.capability == Capability::Skills)
+                .cloned()
+                .collect();
+            if !mcp_rows.is_empty() {
+                self.send_command(Command::SaveMatrixBatch(mcp_rows));
+            }
+            if !skill_rows.is_empty() {
+                self.send_command(Command::SaveMatrixBatch(skill_rows));
+            }
+        }
+        if let Some(toast) = self.model.toast.clone() {
+            cx.emit(StoreEvent::ToastShown(toast));
+        }
+        cx.notify();
+        report
+    }
+
+    // ---------------------------------------------------------------- Agent Sync Diff（Plan / Apply / Rollback）
+
+    /// 预览写入指定 Agent 原生配置的 Diff（严禁跳过预览直接写盘）。
+    pub fn plan_agent_sync(&mut self, agent_or_plugin_id: &str, cx: &mut Context<Self>) {
+        if let Some((plugin_id, policy)) =
+            self.model.begin_plan_agent_sync(agent_or_plugin_id, false)
+            && !self.model.is_demo()
+        {
+            self.send_command(Command::PlanAgentSync { plugin_id, policy });
+        }
+        cx.notify();
+    }
+
+    /// 预览解绑指定 Agent 的 Diff。
+    pub fn plan_agent_unsync(&mut self, agent_or_plugin_id: &str, cx: &mut Context<Self>) {
+        if let Some((plugin_id, _)) = self.model.begin_plan_agent_sync(agent_or_plugin_id, true)
+            && !self.model.is_demo()
+        {
+            self.send_command(Command::PlanAgentUnsync { plugin_id });
+        }
+        cx.notify();
+    }
+
+    /// 确认应用当前 `sync_diff_modal` 中的预览变更。
+    pub fn apply_sync_diff(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.model.is_demo() {
+            let applied = self.model.apply_current_sync_diff_demo().is_some();
+            if applied {
+                if let Some(toast) = self.model.toast.clone() {
+                    cx.emit(StoreEvent::ToastShown(toast));
+                }
+                cx.notify();
+            }
+            return applied;
+        }
+
+        let Some(modal) = self.model.sync_diff_modal.as_mut() else {
+            return false;
+        };
+        if !modal.is_ready_to_apply() {
+            return false;
+        }
+        let Some(preview) = modal.preview.clone() else {
+            return false;
+        };
+        let plugin_id = modal.plugin_id.clone();
+        modal.applying = true;
+        self.send_command(Command::ApplyAgentSync { plugin_id, preview });
+        cx.notify();
+        true
+    }
+
+    /// 一键回滚指定 Agent 至目标快照。
+    pub fn rollback_agent_sync(
+        &mut self,
+        agent_or_plugin_id: &str,
+        snapshot: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.model.is_demo() {
+            let ok = self
+                .model
+                .rollback_agent_sync_demo(agent_or_plugin_id, snapshot.as_deref());
+            if ok {
+                if let Some(toast) = self.model.toast.clone() {
+                    cx.emit(StoreEvent::ToastShown(toast));
+                }
+                cx.notify();
+            }
+            return ok;
+        }
+
+        let Some(agent) = self.model.find_agent(agent_or_plugin_id) else {
+            return false;
+        };
+        let Some(snap) = snapshot.or_else(|| agent.last_snapshot.clone()) else {
+            return false;
+        };
+        self.send_command(Command::RollbackAgentSync {
+            plugin_id: agent.plugin_id.clone(),
+            snapshot: snap,
+        });
+        cx.notify();
+        true
+    }
+
+    /// 关闭同步 Diff 确认模态。
+    pub fn close_sync_diff_modal(&mut self, cx: &mut Context<Self>) {
+        if self.model.sync_diff_modal.is_some() {
+            self.model.close_sync_diff_modal();
+            cx.notify();
+        }
+    }
+
+    /// 保存单个 Agent 的接管方式与同步策略。
+    pub fn save_agent_sync_policy(
+        &mut self,
+        plugin_or_agent_id: &str,
+        policy: AgentSyncPolicy,
+        cx: &mut Context<Self>,
+    ) {
+        let plugin_id = self
+            .model
+            .find_agent(plugin_or_agent_id)
+            .map_or_else(|| plugin_or_agent_id.to_string(), |a| a.plugin_id.clone());
+        if self
+            .model
+            .save_agent_sync_policy(&plugin_id, policy.clone())
+        {
+            if !self.model.is_demo() {
+                self.send_command(Command::SaveAgentSyncPolicy { plugin_id, policy });
+            }
+            cx.notify();
+        }
+    }
+
+    /// 保存全局受管规则（`AGENTS.md`）。
+    pub fn save_global_rules(&mut self, content: String, cx: &mut Context<Self>) {
+        self.model.save_global_rules_local(content.clone());
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveGlobalRules { content });
+        }
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- 密钥池、模型与策略操作
+
+    /// 切换密钥池路由策略（如 `"failover"` / `"round_robin"`）。
+    pub fn set_pool_strategy(
+        &mut self,
+        plugin: &str,
+        pool: &str,
+        strategy: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.set_pool_strategy(plugin, pool, strategy) {
+            if !self.model.is_demo() {
+                self.send_command(Command::SetPoolStrategy {
+                    plugin: plugin.to_string(),
+                    pool: pool.to_string(),
+                    strategy: strategy.to_string(),
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    /// 停用或重新启用单把密钥。
+    pub fn set_pool_key_disabled(
+        &mut self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .model
+            .set_pool_key_disabled(plugin, pool, key_id, disabled)
+        {
+            cx.notify();
+        }
+    }
+
+    /// 按需刷新所有支持配额查询的供应商余额与滚动窗口。
+    pub fn refresh_provider_quotas(&mut self, cx: &mut Context<Self>) {
+        if self.model.is_demo() {
+            self.model.refresh_quotas_demo();
+        } else {
+            self.model.provider_quotas_loading = true;
+            self.send_command(Command::RefreshProviderQuotas);
+        }
+        cx.notify();
+    }
+
+    /// 手动刷新供应商模型目录。
+    pub fn refresh_provider_models(
+        &mut self,
+        plugin_id: Option<String>,
+        provider_id: Option<String>,
+        sync_routes: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.is_demo() {
+            self.model.refresh_models_demo();
+        } else {
+            self.model.provider_models_refreshing = true;
+            self.send_command(Command::RefreshProviderModels {
+                plugin_id,
+                provider_id,
+                sync_routes,
+            });
+        }
+        cx.notify();
+    }
+
+    /// 启停指定供应商下的单个模型。
+    pub fn set_provider_model_enabled(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(req) =
+            self.model
+                .set_provider_model_enabled(plugin_id, provider_id, model_id, enabled)
+        {
+            if !self.model.is_demo() {
+                self.send_command(Command::UpdateProviderModelsSelection(req));
+            }
+            cx.notify();
+        }
+    }
+
+    /// 保存全局及按 Agent 模型策略。
+    pub fn save_model_policy(&mut self, policy: ModelPolicyDto, cx: &mut Context<Self>) {
+        self.model.save_model_policy(policy.clone());
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveModelPolicy(policy));
+        }
+        cx.notify();
+    }
+
+    /// 保存协议转换配置。
+    pub fn save_protocol(&mut self, config: ProtocolConfig, cx: &mut Context<Self>) {
+        self.model.save_protocol(config.clone());
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveProtocol(config));
+        }
+        cx.notify();
+    }
+
+    /// 保存内置路由器配置。
+    pub fn save_router_config(&mut self, config: RouterConfigDto, cx: &mut Context<Self>) {
+        self.model.save_router_config(config.clone());
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveRouterConfig(config));
+        }
+        cx.notify();
+    }
+
+    /// 保存中间件管线配置。
+    pub fn save_pipeline(&mut self, config: PipelineConfig, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SavePipeline(config));
+        }
+        self.model
+            .show_toast("已保存中间件管线配置", StatusTone::Neutral);
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- MCP / Skills Hub 操作
+
+    /// 启停内置 MCP Hub。
+    pub fn set_mcp_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.model.set_mcp_enabled(enabled);
+        if !self.model.is_demo() {
+            self.send_command(Command::SetMcpEnabled(enabled));
+        }
+        cx.notify();
+    }
+
+    /// 启停内置 Skills Hub。
+    pub fn set_skills_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.model.set_skills_enabled(enabled);
+        if !self.model.is_demo() {
+            self.send_command(Command::SetSkillsEnabled(enabled));
+        }
+        cx.notify();
+    }
+
+    /// 测试远程 MCP 服务连通性。
+    pub fn test_mcp_server(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.model.is_demo() {
+            self.model.test_mcp_server_demo(id);
+        } else {
+            self.send_command(Command::TestMcpServer { id: id.to_string() });
+        }
+        cx.notify();
+    }
+
+    /// 保存内置联网搜索源配置。
+    pub fn save_search_config(&mut self, search: SearchConfigDto, cx: &mut Context<Self>) {
+        self.model.save_search_config(search.clone());
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveMcpSearch(search));
+        }
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------------- 二次确认不可逆危险动作
+
+    /// 处理不可逆危险按钮点击：首次武装二次确认，再次点击同一动作立即执行。
+    pub fn trigger_danger_action(
+        &mut self,
+        action: DangerAction,
+        cx: &mut Context<Self>,
+    ) -> DangerClickOutcome {
+        let outcome = self.model.trigger_danger_action(action);
+        if let DangerClickOutcome::Confirmed(ref confirmed) = outcome {
+            self.execute_confirmed_danger(confirmed);
+        }
+        cx.notify();
+        outcome
+    }
+
+    fn execute_confirmed_danger(&mut self, action: &DangerAction) {
+        match action {
+            DangerAction::RemovePoolKey {
+                plugin,
+                pool,
+                key_id,
+            } => {
+                self.model.remove_pool_key(plugin, pool, *key_id);
+                if !self.model.is_demo() {
+                    self.send_command(Command::RemovePoolKey {
+                        plugin: plugin.clone(),
+                        pool: pool.clone(),
+                        key_id: *key_id,
+                    });
+                }
+            }
+            DangerAction::DeleteMcpServer { id } => {
+                self.model.delete_mcp_server(id);
+                if !self.model.is_demo() {
+                    self.send_command(Command::DeleteMcpServer { id: id.clone() });
+                }
+            }
+            DangerAction::RemovePlugin { id, host } => {
+                self.model
+                    .local_plugins
+                    .installed
+                    .retain(|p| !(p.id == *id && p.host == *host));
+                if !self.model.is_demo() {
+                    self.send_command(Command::RemovePlugin {
+                        id: id.clone(),
+                        host: *host,
+                    });
+                }
+                self.model
+                    .show_toast(format!("已卸载插件 {id}"), StatusTone::Neutral);
+            }
+            DangerAction::RemovePeer { id } => {
+                self.model.peers.retain(|p| p.id != *id);
+                if !self.model.is_demo() {
+                    self.send_command(Command::RemovePeer { id: id.clone() });
+                }
+                self.model
+                    .show_toast(format!("已移除联邦节点 {id}"), StatusTone::Neutral);
+            }
+            DangerAction::RemoveApiKey { id } => {
+                self.model.api_keys.retain(|k| k.id != *id);
+                if !self.model.is_demo() {
+                    self.send_command(Command::RemoveApiKey { id: id.clone() });
+                }
+                self.model
+                    .show_toast(format!("已吊销推理密钥 {id}"), StatusTone::Neutral);
+            }
+            DangerAction::RemoveAdminKey { id } => {
+                self.model.admin_keys.retain(|k| k.id != *id);
+                if !self.model.is_demo() {
+                    self.send_command(Command::RemoveAdminKey { id: id.clone() });
+                }
+                self.model
+                    .show_toast(format!("已吊销管理密钥 {id}"), StatusTone::Neutral);
+            }
+            DangerAction::RemoveZoneProfile { id } => {
+                self.model.zone_profiles.retain(|z| z.id != *id);
+                if !self.model.is_demo() {
+                    self.send_command(Command::RemoveZoneProfile { id: id.clone() });
+                }
+                self.model
+                    .show_toast(format!("已移除安全域策略 {id}"), StatusTone::Neutral);
+            }
+            DangerAction::ShutdownDaemon => {
+                if !self.model.is_demo() {
+                    self.send_command(Command::ShutdownDaemon);
+                }
+                self.model
+                    .show_toast("已发送网关停止指令", StatusTone::Warn);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 系统抽屉操作（Plugins / Network / Logs / Sync / Federation / Updates / Prefs）
+
+    /// 同步插件目录索引。
+    pub fn sync_plugins(&mut self, force: bool, mark_seen: bool, cx: &mut Context<Self>) {
+        if self.model.is_demo() {
+            self.model
+                .show_toast("演示模式下无需同步远端插件索引", StatusTone::Neutral);
+        } else {
+            self.model.catalog_syncing = true;
+            self.send_command(Command::SyncPlugins { force, mark_seen });
+        }
+        cx.notify();
+    }
+
+    /// 启停指定插件。
+    pub fn set_plugin_enabled(
+        &mut self,
+        id: String,
+        host: PluginHost,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(p) = self
+            .model
+            .local_plugins
+            .installed
+            .iter_mut()
+            .find(|p| p.id == id && p.host == host)
+        {
+            p.enabled = enabled;
+        }
+        if !self.model.is_demo() {
+            self.send_command(Command::SetPluginEnabled { id, host, enabled });
+        }
+        cx.notify();
+    }
+
+    /// 切换独占槽位当前激活插件。
+    pub fn switch_exclusive_plugin(
+        &mut self,
+        id: String,
+        slot: String,
+        host: PluginHost,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SwitchExclusive { id, slot, host });
+        }
+        cx.notify();
+    }
+
+    /// 锁定或解除插件版本固定。
+    pub fn set_plugin_pinned(
+        &mut self,
+        id: String,
+        host: PluginHost,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SetPluginPinned { id, host, pinned });
+        }
+        cx.notify();
+    }
+
+    /// 重载插件实例。
+    pub fn reload_plugin(&mut self, id: String, host: PluginHost, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::ReloadPlugin { id, host });
+        }
+        cx.notify();
+    }
+
+    /// 预览安装或更新插件。
+    pub fn preview_plugin_update(&mut self, id: String, host: PluginHost, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::PreviewUpdate { id, host });
+        }
+        cx.notify();
+    }
+
+    /// 预览安装索引目录插件。
+    pub fn preview_plugin_install(
+        &mut self,
+        id: String,
+        source: Option<String>,
+        host: PluginHost,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_demo() {
+            self.send_command(Command::PreviewInstall { id, source, host });
+        }
+        cx.notify();
+    }
+
+    /// 确认应用已展示的插件权限审批模型。
+    pub fn confirm_plugin_approval(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.model.pending_approval.take() {
+            let confirmed_sha256 = dialog.new_combined_sha256.clone();
+            if !self.model.is_demo() {
+                self.send_command(Command::ConfirmApply {
+                    dialog,
+                    confirmed_sha256,
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    /// 回退插件至上一版本快照。
+    pub fn rollback_plugin(&mut self, id: String, host: PluginHost, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::Rollback { id, host });
+        }
+        cx.notify();
+    }
+
+    /// 加载第三方声明式插件 UI。
+    pub fn load_plugin_ui(&mut self, plugin_id: String, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::LoadPluginUi(plugin_id));
+        }
+        cx.notify();
+    }
+
+    /// 调用第三方插件声明式动作。
+    pub fn invoke_plugin_action(
+        &mut self,
+        plugin_id: String,
+        action_id: String,
+        payload: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_demo() {
+            self.send_command(Command::InvokePluginAction {
+                plugin_id,
+                action_id,
+                payload,
+            });
+        }
+        cx.notify();
+    }
+
+    /// 保存网络与代理配置。
+    pub fn save_network_config(&mut self, config: NetworkConfigDto, cx: &mut Context<Self>) {
+        self.model.network_config = config.clone();
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveNetworkConfig(config));
+        }
+        self.model
+            .show_toast("已保存网络代理配置", StatusTone::Neutral);
+        cx.notify();
+    }
+
+    /// 探测网络代理连通性。
+    pub fn test_network_proxy(
+        &mut self,
+        config: Option<NetworkConfigDto>,
+        test_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.is_demo() {
+            let result = NetworkTestResultDto {
+                test_url: test_url.unwrap_or_else(|| "https://api.github.com".into()),
+                status: 200,
+                latency_ms: 128,
+                mode: self.model.network_config.mode.clone(),
+                source: "direct".into(),
+                effective_proxy: self.model.network_config.effective_proxy.clone(),
+            };
+            self.model.network_test_result = Some(Ok(result));
+            self.model.mark_event_lit("network:proxy");
+            self.model
+                .show_toast("代理探测成功（HTTP 200 · 128ms）", StatusTone::Live);
+        } else {
+            self.model.network_testing = true;
+            self.send_command(Command::TestNetworkProxy { config, test_url });
+        }
+        cx.notify();
+    }
+
+    /// 读取持久化日志文件尾部。
+    pub fn load_log_tail(&mut self, file: String, lines: usize, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.model.log_tail_loading = true;
+            self.send_command(Command::LoadLogTail { file, lines });
+        }
+        cx.notify();
+    }
+
+    /// 在系统文件管理器中打开日志目录。
+    pub fn open_logs_dir(&mut self, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::OpenLogsDir);
+        }
+        cx.notify();
+    }
+
+    /// 拉取远端 Git 同步仓库最新状态。
+    pub fn sync_fetch(&mut self, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SyncFetch);
+        }
+        cx.notify();
+    }
+
+    /// 执行 Git 同步拉取。
+    pub fn sync_pull(&mut self, apply: bool, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SyncPull { apply });
+        }
+        cx.notify();
+    }
+
+    /// 执行 Git 同步推送。
+    pub fn sync_push(&mut self, message: Option<String>, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SyncPush { message });
+        }
+        cx.notify();
+    }
+
+    /// 裁决跨设备同步冲突。
+    pub fn sync_resolve(
+        &mut self,
+        path: String,
+        choice: SyncResolutionChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SyncResolve { path, choice });
+        }
+        cx.notify();
+    }
+
+    /// 更新跨设备同步配置。
+    pub fn sync_update_config(&mut self, cfg: SyncConfigDto, cx: &mut Context<Self>) {
+        self.model.sync_status.config = cfg.clone();
+        if !self.model.is_demo() {
+            self.send_command(Command::SyncUpdateConfig(cfg));
+        }
+        cx.notify();
+    }
+
+    /// 探测指定联邦节点连通性。
+    pub fn probe_peer(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::ProbePeer { id });
+        }
+        cx.notify();
+    }
+
+    /// 新增联邦对等节点。
+    pub fn add_peer(&mut self, req: AddPeerRequest, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::AddPeer(req));
+        }
+        cx.notify();
+    }
+
+    /// 更新联邦对等节点配置。
+    pub fn update_peer(&mut self, id: String, req: UpdatePeerRequest, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::UpdatePeer { id, req });
+        }
+        cx.notify();
+    }
+
+    /// 创建推理 API Key。
+    pub fn create_api_key(&mut self, req: NewKeyRequest, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::CreateApiKey(req));
+        }
+        cx.notify();
+    }
+
+    /// 创建管理面 Admin Key。
+    pub fn create_admin_key(&mut self, label: String, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::CreateAdminKey { label });
+        }
+        cx.notify();
+    }
+
+    /// 新增安全域策略。
+    pub fn add_zone_profile(&mut self, profile: ZoneProfile, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::AddZoneProfile(profile));
+        }
+        cx.notify();
+    }
+
+    /// 更新安全域策略。
+    pub fn update_zone_profile(&mut self, profile: ZoneProfile, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::UpdateZoneProfile(profile));
+        }
+        cx.notify();
+    }
+
+    /// 设置开机自启。
+    pub fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.model.autostart = enabled;
+        if !self.model.is_demo() {
+            self.send_command(Command::SetAutostart(enabled));
+        }
+        cx.notify();
+    }
+
+    /// 更新 OTA 偏好。
+    pub fn set_update_prefs(&mut self, prefs: UpdatePreferences, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::SetUpdatePrefs(prefs));
+        }
+        cx.notify();
+    }
+
+    /// 手动检查客户端新版本。
+    pub fn ota_check(&mut self, cx: &mut Context<Self>) {
+        if self.model.is_demo() {
+            self.model
+                .show_toast("当前已是最新演示版本", StatusTone::Neutral);
+        } else {
+            self.send_command(Command::OtaCheck);
+        }
+        cx.notify();
+    }
+
+    /// 下载已发现的 OTA 发布包。
+    pub fn ota_download(&mut self, offer: ReleaseOffer, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::OtaDownload(offer));
+        }
+        cx.notify();
+    }
+
+    /// 重启并应用已下载的 OTA 更新。
+    pub fn ota_restart_and_apply(&mut self, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::OtaRestartAndApply);
+        }
+        cx.notify();
+    }
+
+    /// 持久化保存桌面端偏好配置（主题、窗口几何等）。
+    pub fn save_prefs(&mut self, prefs: DesktopPrefs, cx: &mut Context<Self>) {
+        self.model.save_prefs(prefs.clone());
+        if !self.model.is_demo() {
+            self.send_command(Command::SaveDesktopPrefs(prefs));
+        }
+        cx.notify();
+    }
+
+    /// 清理可重建缓存目录。
+    pub fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::ClearCache);
+        }
+        self.model.show_toast("已清理本地缓存", StatusTone::Neutral);
+        cx.notify();
+    }
+
+    /// 重启本机网关进程。
+    pub fn restart_daemon(&mut self, cx: &mut Context<Self>) {
+        if !self.model.is_demo() {
+            self.send_command(Command::RestartDaemon);
+        }
+        self.model
+            .show_toast("正在重启本机网关", StatusTone::Neutral);
+        cx.notify();
+    }
+
+    /// 关闭窗口至系统托盘时优雅结束主窗口会话工作线程（不关闭本机网关）。
+    pub fn close_for_tray(&mut self) {
+        if !self.model.is_demo() {
+            self.send_command(Command::CloseForTray);
+        }
+    }
+}
+
+// ============================================================================
+// 私有辅助函数
+// ============================================================================
+
+fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn push_unique(list: &mut Vec<String>, item: &str) {
+    if !item.is_empty() && !list.iter().any(|x| x == item) {
+        list.push(item.to_string());
+    }
+}
+
+fn key_health_status(key: &zenpie_api::PoolKeyStatus) -> NodeStatus {
+    let health = key.health.trim().to_ascii_lowercase();
+    if matches!(
+        health.as_str(),
+        "error" | "invalid" | "auth_error" | "unauthorized" | "revoked"
+    ) {
+        return NodeStatus::Err;
+    }
+    if matches!(health.as_str(), "rate_limited" | "cooldown" | "degraded")
+        || key.cooldown_secs.is_some_and(|s| s > 0)
+    {
+        return NodeStatus::Warn;
+    }
+    NodeStatus::Neutral
+}
+
+/// 生成 1–2 字符 Agent 缩写（与 `AgentStrip` 对齐）。
+pub fn agent_short_label(agent_id: &str, name: &str) -> String {
+    match normalize_agent_id(agent_id).as_str() {
+        "opencode" => "OC".to_string(),
+        "claude" => "CC".to_string(),
+        "codex" => "CX".to_string(),
+        "pi" => "PI".to_string(),
+        "zed" => "ZD".to_string(),
+        "dsh" => "DS".to_string(),
+        _ => {
+            let chars: Vec<char> = name
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .take(2)
+                .collect();
+            if chars.is_empty() {
+                "AG".to_string()
+            } else {
+                chars.into_iter().collect::<String>().to_uppercase()
+            }
+        }
+    }
+}
+
+fn apply_agent_visibility(
+    assignment: &mut zenpie_decl::Assignment,
+    norm_agent: &str,
+    assign: bool,
+    eligible_managed: &[String],
+) {
+    if assign {
+        if !assignment.enabled {
+            assignment.enabled = true;
+            assignment.targets = Targets::Specific {
+                agents: vec![norm_agent.to_string()],
+            };
+            return;
+        }
+        match &mut assignment.targets {
+            Targets::Global => {}
+            Targets::Specific { agents } => {
+                if !agents.iter().any(|a| normalize_agent_id(a) == norm_agent) {
+                    agents.push(norm_agent.to_string());
+                }
+            }
+            _ => {
+                assignment.targets = Targets::Specific {
+                    agents: vec![norm_agent.to_string()],
+                };
+            }
+        }
+    } else {
+        if !assignment.enabled {
+            return;
+        }
+        match &mut assignment.targets {
+            Targets::Global => {
+                let remaining: Vec<String> = eligible_managed
+                    .iter()
+                    .filter(|a| a.as_str() != norm_agent)
+                    .cloned()
+                    .collect();
+                assignment.enabled = !remaining.is_empty();
+                assignment.targets = Targets::Specific { agents: remaining };
+            }
+            Targets::Specific { agents } => {
+                agents.retain(|a| normalize_agent_id(a) != norm_agent);
+                if agents.is_empty() {
+                    assignment.enabled = false;
+                }
+            }
+            _ => {
+                let remaining: Vec<String> = eligible_managed
+                    .iter()
+                    .filter(|a| a.as_str() != norm_agent)
+                    .cloned()
+                    .collect();
+                assignment.enabled = !remaining.is_empty();
+                assignment.targets = Targets::Specific { agents: remaining };
+            }
+        }
+    }
+}
+
+fn sync_mcp_config_assignment(mcp_config: &mut McpConfigDto, assignment: &zenpie_decl::Assignment) {
+    if let Some(existing) = mcp_config
+        .assignments
+        .iter_mut()
+        .find(|a| a.id == assignment.id)
+    {
+        *existing = assignment.clone();
+    } else {
+        mcp_config.assignments.push(assignment.clone());
+    }
+}
+
+fn trace_row_to_request_trace(row: &TraceRow) -> RequestTrace {
+    let hops = if row.hops.is_empty() && !row.provider.is_empty() {
+        vec![TraceHop {
+            target: if row.kind == "mcp" {
+                "mcp".into()
+            } else {
+                "provider".into()
+            },
+            provider: Some(row.provider.clone()),
+            model: Some(row.target.clone()),
+            status: Some(row.status),
+            latency_ms: row.total_ms,
+            outcome: if row.status < 400 {
+                "ok".into()
+            } else {
+                "failed".into()
+            },
+            ..TraceHop::default()
+        }]
+    } else {
+        row.hops.clone()
+    };
+
+    RequestTrace {
+        request_id: row.request_id.clone(),
+        started_at_ms: row.started_at_ms,
+        kind: row.kind.clone(),
+        agent: if row.agent.is_empty() || row.agent.starts_with('（') {
+            None
+        } else {
+            Some(row.agent.clone())
+        },
+        key_id: row.key_id.clone(),
+        model: Some(row.target.clone()),
+        protocol: row.protocol.clone(),
+        status: row.status,
+        total_ms: row.total_ms,
+        ttft_ms: row.ttft_ms,
+        input_tokens: row.input_tokens,
+        output_tokens: row.output_tokens,
+        actual_model: row.actual_model.clone(),
+        served_model: row.served_model.clone(),
+        reasoning_effort: row.reasoning_effort.clone(),
+        reasoning_tokens: row.reasoning_tokens,
+        reasoning_observed: row.reasoning_observed,
+        cache_read_tokens: row.cache_read_tokens,
+        cache_write_tokens: row.cache_write_tokens,
+        stop_reason: row.stop_reason.clone(),
+        error_summary: row.error_summary.clone(),
+        hops,
+        cross_zone_fallback: row.cross_zone_fallback,
+        ..RequestTrace::default()
+    }
+}
+
+// ============================================================================
+// 单元测试与 GPUI 集成测试
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AppContext as _;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::*;
+    use crate::orrery::math::project_active_scene;
+
+    #[test]
+    fn demo_normal_and_worst_case_boot_cleanly_with_valid_defaults() {
+        let normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        assert_eq!(normal.mode(), StoreMode::Demo(DemoMode::Normal));
+        assert!(normal.is_demo());
+        assert_eq!(normal.managed_agent_count(), (5, 6));
+        assert_eq!(normal.selected_agent_id.as_deref(), Some("opencode"));
+        assert_eq!(normal.pending_write_count(), 3);
+        assert!(normal.current_tps() > 0.0);
+
+        let badges = normal.nav_badges();
+        assert_eq!(badges.workbench, Some(StatusTone::Warn));
+        assert_eq!(badges.capabilities, Some(StatusTone::Warn));
+        // ZenMux 在 Normal 夹具中含 429 限流与低配额，模型页提示点应为 Warn
+        assert_eq!(badges.models, Some(StatusTone::Warn));
+
+        let worst = DesktopModel::from_demo(DemoMode::WorstCase, NavTab::Capabilities);
+        assert_eq!(worst.mode(), StoreMode::Demo(DemoMode::WorstCase));
+        assert_eq!(worst.active_tab, NavTab::Capabilities);
+        assert!(worst.matrix_rows().len() >= 100);
+        assert!(worst.selected_agent_id.is_some());
+
+        let empty = DesktopModel::from_demo_dataset(DemoDataset::empty(), NavTab::Workbench);
+        assert_eq!(empty.managed_agent_count(), (0, 0));
+        assert_eq!(empty.selected_agent_id, None);
+        assert_eq!(empty.pending_write_count(), 0);
+        assert_eq!(empty.current_tps(), 0.0);
+        assert_eq!(empty.nav_badges(), NavBadges::default());
+    }
+
+    #[test]
+    fn bidirectional_workbench_and_capabilities_toggle_stays_synchronized() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let initial_pending = model.pending_write_count();
+        assert_eq!(initial_pending, 3);
+
+        // 1. 工作台为 pi 开启未分配的 github（MCP）-> 立即变为 PendingWrite，待写入数 +1
+        let outcome = model.toggle_tool_assignment("pi", Capability::Mcp, "github");
+        match outcome {
+            AssignmentToggleOutcome::Toggled {
+                assigned,
+                sync_state,
+                ..
+            } => {
+                assert!(assigned);
+                assert_eq!(sync_state, AssignmentSyncState::PendingWrite);
+            }
+            other => panic!("期望切换成功，实际得到：{other:?}"),
+        }
+        assert_eq!(model.pending_write_count(), initial_pending + 1);
+
+        // 能力页 AgentStrip 同步反映 pi 为 PendingWrite
+        let github_row = model
+            .find_matrix_row_by_id("github")
+            .expect("normal 数据集应包含 github")
+            .clone();
+        let chips = model.capability_agent_chips(&github_row);
+        let pi_chip = chips
+            .iter()
+            .find(|c| c.id.as_ref() == "pi")
+            .expect("已接管 Agent 条应包含 pi");
+        assert_eq!(pi_chip.state, AgentChipState::PendingWrite);
+        // 未接管的 dsh 不应出现在能力页 AgentStrip 中（Interaction Convention #7）
+        assert!(!chips.iter().any(|c| c.id.as_ref() == "dsh"));
+
+        // 2. 从能力页再次关闭 pi 的 github -> 恢复与已落盘基线一致，待写入数回到初始值
+        let revert = model.toggle_tool_assignment("pi", Capability::Mcp, "github");
+        match revert {
+            AssignmentToggleOutcome::Toggled {
+                assigned,
+                sync_state,
+                ..
+            } => {
+                assert!(!assigned);
+                assert_eq!(sync_state, AssignmentSyncState::Unassigned);
+            }
+            other => panic!("期望取消分配成功，实际得到：{other:?}"),
+        }
+        assert_eq!(model.pending_write_count(), initial_pending);
+
+        // 3. 尝试为 zed 分配 Skills（不支持组合）-> 必须显式返回原因，绝不静默修改
+        let blocked = model.toggle_tool_assignment("zed", Capability::Skills, "rust-review");
+        match blocked {
+            AssignmentToggleOutcome::Unsupported { reason } => {
+                assert!(reason.contains("Zed"));
+            }
+            other => panic!("期望拒绝不支持组合，实际得到：{other:?}"),
+        }
+        assert_eq!(model.pending_write_count(), initial_pending);
+    }
+
+    #[test]
+    fn capabilities_single_cmd_shift_arrow_selection_and_batch_eligibility_summary() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Capabilities);
+        let visible_order: Vec<String> = model
+            .matrix_rows()
+            .iter()
+            .map(|r| r.assignment.id.clone())
+            .collect();
+        assert!(visible_order.len() >= 8);
+
+        // 单击选中第一项并打开抽屉，再点同一项关闭抽屉
+        model.click_capability_row(&visible_order[0]);
+        assert_eq!(
+            model.capabilities_selected_ids,
+            vec![visible_order[0].clone()]
+        );
+        assert!(model.capabilities_drawer_open);
+        model.click_capability_row(&visible_order[0]);
+        assert!(!model.capabilities_drawer_open);
+
+        // 方向键只移动选择，不主动打开抽屉
+        let moved = model.move_selection(1, &visible_order);
+        assert_eq!(moved, Some(visible_order[1].clone()));
+        assert!(!model.capabilities_drawer_open);
+
+        // 回车打开抽屉后，方向键移动选择且抽屉保持打开
+        model.open_capabilities_drawer();
+        assert!(model.capabilities_drawer_open);
+        let moved2 = model.move_selection(1, &visible_order);
+        assert_eq!(moved2, Some(visible_order[2].clone()));
+        assert!(model.capabilities_drawer_open);
+
+        // ⌘ 单击增选一项，进入批量模式
+        model.toggle_select(&visible_order[0]);
+        assert!(model.is_capabilities_batch_mode());
+        assert_eq!(model.capabilities_selected_ids.len(), 2);
+
+        // Shift 范围选择：从 context7 到 rust-review（跨 MCP 与 Skills）
+        model.select_single("context7");
+        model.select_range("rust-review", &visible_order);
+        assert!(model.is_capabilities_batch_mode());
+        assert!(model.is_capability_selected("context7"));
+        assert!(model.is_capability_selected("rust-review"));
+
+        // 检查批量资格汇总：Zed 应把 Skills 计入 skipped 并给出明确原因
+        let summaries = model.capabilities_batch_summary();
+        let zed_summary = summaries
+            .iter()
+            .find(|s| s.agent_id == "zed")
+            .expect("批量汇总应包含已接管的 zed");
+        assert!(
+            !zed_summary.eligibility.skipped.is_empty(),
+            "选中含 Skills 时 Zed 必须明确列出跳过的组合与原因"
+        );
+        assert!(
+            zed_summary
+                .eligibility
+                .skipped
+                .iter()
+                .all(|s| s.reason.contains("Zed"))
+        );
+
+        // 执行批量分配给 Zed：MCP 生效、Skills 显式报告跳过
+        let report = model.batch_assign_selected_to_agent("zed", true);
+        assert_eq!(report.agent_id, "zed");
+        assert!(!report.skipped.is_empty());
+        assert!(report.applied_count > 0);
+    }
+
+    #[test]
+    fn sync_diff_plan_preview_apply_and_rollback_cycle_works_end_to_end() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Capabilities);
+
+        // 从能力页点击「预览 Diff」：跳转工作台、选中 claude 并打开 SyncDiffSession
+        let planned = model.open_agent_diff("claude");
+        assert!(planned.is_some());
+        assert_eq!(model.active_tab, NavTab::Workbench);
+        assert_eq!(model.selected_agent_id.as_deref(), Some("claude"));
+
+        let session = model
+            .sync_diff_modal
+            .as_ref()
+            .expect("演示模式应立即产出 Sync Diff 预览");
+        assert_eq!(session.agent_id, "claude");
+        assert!(session.is_ready_to_apply());
+        let diff = session.diff.as_ref().expect("应已计算 PreviewDiff");
+        assert!(diff.summary.files_changed >= 1);
+
+        let before_claude_pending = model.agent_pending_count("claude");
+        assert!(before_claude_pending >= 1);
+        let prev_snapshot = model
+            .find_agent("claude")
+            .and_then(|a| a.last_snapshot.clone());
+
+        // 确认落盘：清空 claude 待写入计数、关闭模态、记录新快照并点亮 1.4s live 事件
+        let new_snapshot = model
+            .apply_current_sync_diff_demo()
+            .expect("应成功写入并生成新快照");
+        assert!(model.sync_diff_modal.is_none());
+        assert_eq!(model.agent_pending_count("claude"), 0);
+        assert_eq!(
+            model
+                .find_agent("claude")
+                .and_then(|a| a.last_snapshot.as_deref()),
+            Some(new_snapshot.as_str())
+        );
+        assert!(model.is_event_lit("agent:claude", model.now_ms()));
+
+        // 验证 1.4s 事件亮起衰减曲线
+        assert!(model.event_lit_intensity("agent:claude", model.now_ms()) > 0.99);
+        model.advance_demo_clock_ms(700);
+        assert!(model.is_event_lit("agent:claude", model.now_ms()));
+        let mid = model.event_lit_intensity("agent:claude", model.now_ms());
+        assert!((mid - 0.5).abs() < 0.05);
+        model.advance_demo_clock_ms(700);
+        assert!(!model.is_event_lit("agent:claude", model.now_ms()));
+        assert_eq!(
+            model.event_lit_intensity("agent:claude", model.now_ms()),
+            0.0
+        );
+
+        // 一键回滚：恢复 claude 的待写入状态与旧快照
+        let rolled_back = model.rollback_agent_sync_demo("claude", Some(&new_snapshot));
+        assert!(rolled_back);
+        assert_eq!(model.agent_pending_count("claude"), before_claude_pending);
+        assert_eq!(
+            model
+                .find_agent("claude")
+                .and_then(|a| a.last_snapshot.clone()),
+            prev_snapshot
+        );
+    }
+
+    #[test]
+    fn cross_page_jump_and_topmost_first_escape_order() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+
+        // 从工作台或天体仪点击密钥池 -> 跳转模型页并打开该池抽屉
+        model.open_pool_in_models("zenmux-builder");
+        assert_eq!(model.active_tab, NavTab::Models);
+        assert_eq!(model.models_drawer_pool.as_deref(), Some("zenmux-builder"));
+
+        // 依次叠加：系统抽屉 -> 同步 Diff 模态 -> 危险二次确认 -> 命令面板
+        model.open_system_drawer(SystemSection::Network);
+        assert_eq!(model.system_drawer, Some(SystemSection::Network));
+
+        model.begin_plan_agent_sync("claude", false);
+        assert!(model.sync_diff_modal.is_some());
+
+        let danger = DangerAction::RemovePoolKey {
+            plugin: "provider-zenmux".into(),
+            pool: "zenmux-builder".into(),
+            key_id: 1,
+        };
+        assert_eq!(
+            model.trigger_danger_action(danger.clone()),
+            DangerClickOutcome::Armed(danger.clone())
+        );
+        assert!(model.is_danger_armed(&danger));
+
+        model.set_command_palette_open(true);
+        assert!(model.command_palette_open);
+
+        // Esc 1：先关命令面板
+        assert!(model.handle_escape());
+        assert!(!model.command_palette_open);
+        assert!(model.pending_danger_confirm.is_some());
+
+        // Esc 2：再关危险二次确认
+        assert!(model.handle_escape());
+        assert!(model.pending_danger_confirm.is_none());
+        assert!(model.sync_diff_modal.is_some());
+
+        // Esc 3：再关同步 Diff 模态
+        assert!(model.handle_escape());
+        assert!(model.sync_diff_modal.is_none());
+        assert!(model.system_drawer.is_some());
+
+        // Esc 4：再关系统抽屉
+        assert!(model.handle_escape());
+        assert!(model.system_drawer.is_none());
+        assert!(model.models_drawer_pool.is_some());
+
+        // Esc 5：最后关当前页详情抽屉
+        assert!(model.handle_escape());
+        assert!(model.models_drawer_pool.is_none());
+
+        // Esc 6：无浮层可关，返回 false
+        assert!(!model.handle_escape());
+    }
+
+    #[test]
+    fn pool_strategy_switch_and_key_mutations_update_meter_segments_and_orrery() {
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Models);
+
+        // Anthropic 在 Normal 夹具中为 failover，2 把健康密钥 -> [Active, Standby]
+        let anthropic = model
+            .find_pool("anthropic")
+            .expect("normal 数据集应包含 anthropic 池")
+            .clone();
+        let before_segs = model.pool_meter_segments(&anthropic);
+        assert_eq!(before_segs[0], KeySegmentState::Active);
+        assert!(before_segs.contains(&KeySegmentState::Standby));
+
+        // 切换为 round_robin -> 所有健康启用密钥均变为 Active
+        assert!(model.set_pool_strategy("provider-std", "anthropic", "round_robin"));
+        let after_pool = model
+            .find_pool("anthropic")
+            .expect("anthropic 池应存在")
+            .clone();
+        let after_segs = model.pool_meter_segments(&after_pool);
+        assert!(!after_segs.contains(&KeySegmentState::Standby));
+        assert!(
+            after_segs
+                .iter()
+                .filter(|s| **s == KeySegmentState::Active)
+                .count()
+                >= 2
+        );
+
+        // 停用第 2 把密钥 -> 计量竖条变 Disabled，天体仪中该 Key 不生成卫星但仍计入总数
+        let before_scene = project_active_scene(&model.orrery_scene_input());
+        let before_anthropic = before_scene
+            .pools
+            .iter()
+            .find(|p| p.id == "anthropic")
+            .expect("anthropic 池应出现在天体仪上");
+        assert_eq!(before_anthropic.total_keys, 3);
+        assert_eq!(before_anthropic.available_keys, 2);
+
+        let key2_id = after_pool.keys[1].id;
+        assert!(model.set_pool_key_disabled("provider-std", "anthropic", key2_id, true));
+        let disabled_pool = model
+            .find_pool("anthropic")
+            .expect("anthropic 池应存在")
+            .clone();
+        let disabled_segs = model.pool_meter_segments(&disabled_pool);
+        assert_eq!(disabled_segs[1], KeySegmentState::Disabled);
+
+        let scene_input = model.orrery_scene_input();
+        let active = project_active_scene(&scene_input);
+        let projected_anthropic = active
+            .pools
+            .iter()
+            .find(|p| p.id == "anthropic")
+            .expect("被接管 Agent 使用的 anthropic 池应出现在天体仪上");
+        assert_eq!(projected_anthropic.total_keys, 3);
+        assert_eq!(projected_anthropic.available_keys, 1);
+
+        // 永久移除已停用的第 3 把密钥 -> 总密钥数减至 2
+        let key3_id = disabled_pool.keys[2].id;
+        assert!(model.remove_pool_key("provider-std", "anthropic", key3_id));
+        let after_remove = project_active_scene(&model.orrery_scene_input());
+        let projected_after_remove = after_remove
+            .pools
+            .iter()
+            .find(|p| p.id == "anthropic")
+            .expect("anthropic 池仍应存在");
+        assert_eq!(projected_after_remove.total_keys, 2);
+        assert_eq!(projected_after_remove.available_keys, 1);
+    }
+
+    #[test]
+    fn orrery_scene_projection_filters_unmanaged_agents_and_unused_resources() {
+        let model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let input = model.orrery_scene_input();
+        let active = project_active_scene(&input);
+
+        // 6 个 Agent 中仅 5 个已接管，dsh 为 Private 不应出现在天体仪上
+        assert_eq!(active.agents.len(), 5);
+        assert!(!active.agents.iter().any(|a| a.id == "dsh"));
+
+        // MiniMax CN 未被任何已接管 Agent 路由使用，不应出现在天体仪上
+        assert!(!active.pools.iter().any(|p| p.id == "minimax-cn"));
+        assert!(active.pools.iter().any(|p| p.id == "anthropic"));
+        assert!(active.pools.iter().any(|p| p.id == "zenmux-builder"));
+
+        // ZenMux 存在 429 限流 Key，对象级状态色应为 Warn；OpenAI 保持 Neutral
+        let zenmux = active
+            .pools
+            .iter()
+            .find(|p| p.id == "zenmux-builder")
+            .expect("zenmux-builder 应在激活池中");
+        assert_eq!(zenmux.status, NodeStatus::Warn);
+        let openai = active
+            .pools
+            .iter()
+            .find(|p| p.id == "openai")
+            .expect("openai 应在激活池中");
+        assert_eq!(openai.status, NodeStatus::Neutral);
+
+        // 未分配的 linear-docs / sql-tuning 不应出现在天体仪工具星点中
+        assert!(!active.tools.iter().any(|t| t.id == "linear-docs"));
+        assert!(!active.tools.iter().any(|t| t.id == "sql-tuning"));
+        assert!(
+            active
+                .tools
+                .iter()
+                .any(|t| t.id == "context7" && t.kind == ToolKind::Mcp)
+        );
+        assert!(
+            active
+                .tools
+                .iter()
+                .any(|t| t.id == "web_search" && t.kind == ToolKind::WebSearch)
+        );
+        assert!(
+            active
+                .tools
+                .iter()
+                .any(|t| t.id == "rust-review" && t.kind == ToolKind::Skill)
+        );
+
+        // 近期真实追踪可映射为天体仪路由光点
+        let routes = model.recent_orrery_routes();
+        assert!(!routes.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn desktop_store_entity_bridges_live_channel_updates_and_commands(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
+        let (upd_tx, upd_rx) = unbounded_channel::<Update>();
+
+        let store =
+            cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
+
+        let demo = DemoDataset::normal();
+        upd_tx
+            .send(Update::SseConnected(true))
+            .expect("send sse connected");
+        upd_tx
+            .send(Update::Overview(demo.to_live_overview()))
+            .expect("send overview");
+        upd_tx
+            .send(Update::Agents(demo.to_live_agents()))
+            .expect("send agents");
+        upd_tx
+            .send(Update::KeyPools(demo.keypools.clone()))
+            .expect("send keypools");
+        upd_tx
+            .send(Update::Snapshot(
+                Vec::new(),
+                demo.matrix_rows.clone(),
+                demo.agents.iter().map(|a| a.agent_id.clone()).collect(),
+            ))
+            .expect("send snapshot");
+
+        cx.run_until_parked();
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.mode(), StoreMode::Live);
+            assert!(s.model().is_sse_connected());
+            assert_eq!(s.model().managed_agent_count(), (5, 6));
+            assert_eq!(s.model().keypools().len(), demo.keypools.len());
+        });
+
+        // 在 Live 模式下触发切换工具分配、刷新配额、切换路由策略与二次确认删除
+        store.update(cx, |s, cx| {
+            let outcome = s.toggle_tool_assignment("pi", Capability::Mcp, "github", cx);
+            assert!(matches!(outcome, AssignmentToggleOutcome::Toggled { .. }));
+            s.refresh_provider_quotas(cx);
+            s.set_pool_strategy("provider-std", "anthropic", "round_robin", cx);
+
+            let del = DangerAction::DeleteMcpServer {
+                id: "linear-docs".into(),
+            };
+            assert!(matches!(
+                s.trigger_danger_action(del.clone(), cx),
+                DangerClickOutcome::Armed(_)
+            ));
+            assert!(matches!(
+                s.trigger_danger_action(del, cx),
+                DangerClickOutcome::Confirmed(_)
+            ));
+        });
+
+        let mut received = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            received.push(cmd);
+        }
+        assert!(received.iter().any(|c| matches!(c, Command::SaveMatrix(_))));
+        assert!(
+            received
+                .iter()
+                .any(|c| matches!(c, Command::RefreshProviderQuotas))
+        );
+        assert!(
+            received
+                .iter()
+                .any(|c| matches!(c, Command::SetPoolStrategy { .. }))
+        );
+        assert!(
+            received
+                .iter()
+                .any(|c| matches!(c, Command::DeleteMcpServer { id } if id == "linear-docs"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn desktop_store_demo_mode_mutates_without_daemon(cx: &mut gpui_kit::TestAppContext) {
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+
+        store.update(cx, |s, cx| {
+            assert!(s.model().is_demo());
+            s.refresh_provider_quotas(cx);
+            assert!(s.model().is_event_lit("quotas", s.model().now_ms()));
+
+            s.set_provider_model_enabled("provider-std", "openai", "gpt-5.4", false, cx);
+            let openai_entry = s
+                .model()
+                .provider_models()
+                .providers
+                .iter()
+                .find(|p| p.provider_id == "openai")
+                .expect("openai 目录应存在");
+            assert_eq!(openai_entry.enabled_count, 0);
+
+            s.set_mcp_enabled(false, cx);
+            assert!(!s.model().is_mcp_enabled());
+            s.set_skills_enabled(false, cx);
+            assert!(!s.model().is_skills_enabled());
+
+            s.test_mcp_server("context7", cx);
+            let test_res = s
+                .model()
+                .mcp_test_result("context7")
+                .expect("演示模式测活应立即返回结果");
+            assert!(test_res.ok);
+            assert!(s.model().is_event_lit("mcp:context7", s.model().now_ms()));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn desktop_store_live_sync_diff_and_trace_routes_work_end_to_end(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
+        let (upd_tx, upd_rx) = unbounded_channel::<Update>();
+
+        let store =
+            cx.new(|cx| DesktopStore::from_live_channel(NavTab::Capabilities, cmd_tx, upd_rx, cx));
+
+        let demo = DemoDataset::normal();
+        upd_tx
+            .send(Update::Agents(demo.to_live_agents()))
+            .expect("send agents");
+        upd_tx
+            .send(Update::KeyPools(demo.keypools.clone()))
+            .expect("send keypools");
+        upd_tx
+            .send(Update::Snapshot(
+                Vec::new(),
+                demo.matrix_rows.clone(),
+                demo.agents.iter().map(|a| a.agent_id.clone()).collect(),
+            ))
+            .expect("send snapshot");
+        cx.run_until_parked();
+
+        // 1. 能力页触发 open_agent_diff -> 切换至工作台并发送 PlanAgentSync
+        store.update(cx, |s, cx| {
+            s.open_agent_diff("claude", cx);
+            assert_eq!(s.model().active_tab, NavTab::Workbench);
+            assert_eq!(s.model().selected_agent_id.as_deref(), Some("claude"));
+            let modal = s
+                .model()
+                .sync_diff_modal
+                .as_ref()
+                .expect("实时模式应先打开加载中的 Diff 模态");
+            assert!(modal.loading);
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().expect("PlanAgentSync command"),
+            Command::PlanAgentSync { ref plugin_id, .. } if plugin_id == "agent-claude"
+        ));
+
+        // 2. 后端返回 AgentPreview -> 自动计算 PreviewDiff 并进入可应用态
+        let preview = demo
+            .previews
+            .get("agent-claude")
+            .expect("normal 夹具应包含 agent-claude 预览")
+            .clone();
+        upd_tx
+            .send(Update::AgentPreview {
+                plugin_id: "agent-claude".into(),
+                preview,
+            })
+            .expect("send agent preview");
+        cx.run_until_parked();
+
+        store.update(cx, |s, cx| {
+            let modal = s
+                .model()
+                .sync_diff_modal
+                .as_ref()
+                .expect("模态应已填充预览");
+            assert!(modal.is_ready_to_apply());
+            assert!(modal.diff.is_some());
+            assert!(s.apply_sync_diff(cx));
+            assert!(
+                s.model()
+                    .sync_diff_modal
+                    .as_ref()
+                    .is_some_and(|m| m.applying)
+            );
+        });
+        assert!(matches!(
+            cmd_rx.try_recv().expect("ApplyAgentSync command"),
+            Command::ApplyAgentSync { ref plugin_id, .. } if plugin_id == "agent-claude"
+        ));
+
+        // 3. 后端返回 AgentSynced -> 关闭模态、写入新快照并点亮 live 事件
+        upd_tx
+            .send(Update::AgentSynced {
+                plugin_id: "agent-claude".into(),
+                snapshot: "snap-live-99".into(),
+            })
+            .expect("send agent synced");
+        cx.run_until_parked();
+
+        store.read_with(cx, |s, _| {
+            assert!(s.model().sync_diff_modal.is_none());
+            assert_eq!(
+                s.model()
+                    .find_agent("claude")
+                    .and_then(|a| a.last_snapshot.as_deref()),
+                Some("snap-live-99")
+            );
+            assert!(s.model().is_event_lit("agent:claude", s.model().now_ms()));
+        });
+
+        // 4. 后端推送近期真实 TraceRow -> 产出天体仪 RouteRequest 与真实 TPS
+        let now_ms = current_unix_ms();
+        let live_row = TraceRow {
+            request_id: "req_live_001".into(),
+            started_at_ms: now_ms.saturating_sub(4_000),
+            kind: "inference".into(),
+            agent: "claude".into(),
+            target: "claude-opus-4-6".into(),
+            provider: "anthropic".into(),
+            status: 200,
+            total_ms: 2_250,
+            ttft_ms: Some(250),
+            output_tokens: Some(240),
+            ..TraceRow::default()
+        };
+        upd_tx
+            .send(Update::Traces(vec![live_row]))
+            .expect("send live traces");
+        cx.run_until_parked();
+
+        store.update(cx, |s, _| {
+            // 240 tokens / (2250 - 250 = 2000ms) = 120.0 TPS
+            let tps = s.model().current_tps();
+            assert!((tps - 120.0).abs() < 1e-6, "期望 120.0 TPS，实际 {tps}");
+            let routes = s.model.drain_new_orrery_routes();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].agent_id, "claude");
+            assert_eq!(routes[0].pool_id, "anthropic");
+        });
+    }
+}

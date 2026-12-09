@@ -3,6 +3,7 @@
 pub mod components;
 pub mod gallery;
 pub mod shell;
+pub mod state;
 
 pub use components::{
     AgentChip, AgentChipState, AgentStrip, CheckboxGridCell, CommandPalette, CommandPaletteItem,
