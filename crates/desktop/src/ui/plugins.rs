@@ -4351,8 +4351,6 @@ mod visual_tests {
     use super::*;
     use crate::plugins::PluginDetailSnapshot;
     use gpui_kit::component::input::TextareaState;
-    use gpui_kit::component::scroll::ScrollableElement as _;
-    use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 
     fn draw(cx: &mut VisualTestContext) {
@@ -4384,23 +4382,23 @@ mod visual_tests {
     }
 
     impl Render for ScrollProbe {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let mut column = plugins_scroll_column(plugin_inspector_scroll_id("probe"))
                 .px(px(20.))
                 .gap(px(10.));
             for ix in 0..30 {
                 column = column.child(sel_row(ix, 60.));
             }
-            if self.kind == "with-textarea" {
-                if let Some(state) = &self.textarea {
-                    column = column.child(
-                        div()
-                            .h(px(180.))
-                            .flex_shrink_0()
-                            .debug_selector(|| "probe-textarea".to_string())
-                            .child(Textarea::new(state).h(px(180.))),
-                    );
-                }
+            if self.kind == "with-textarea"
+                && let Some(state) = &self.textarea
+            {
+                column = column.child(
+                    div()
+                        .h(px(180.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "probe-textarea".to_string())
+                        .child(Textarea::new(state).h(px(180.))),
+                );
             }
             let mut inspector = plugin_inspector_root()
                 .child(
