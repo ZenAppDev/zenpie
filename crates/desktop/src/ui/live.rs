@@ -11,7 +11,7 @@ use zenpie_x::ota::UpdateState;
 
 use super::*;
 use crate::federation::TraceRow;
-use crate::matrix::MatrixRow;
+use crate::matrix::{Capability, MatrixRow};
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
 };
@@ -261,7 +261,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn format_synced_ago(ts: Option<u64>) -> String {
+pub(super) fn format_synced_ago(ts: Option<u64>) -> String {
     let Some(ts) = ts else {
         return "尚未同步".into();
     };
@@ -459,10 +459,42 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
+        let capability = self
+            .capabilities
+            .iter()
+            .find(|entry| entry.plugin_id == plugin)
+            .and_then(|entry| match entry.slot.as_str() {
+                "mcp" => Some(Capability::Mcp),
+                "skills" => Some(Capability::Skills),
+                _ => None,
+            });
+        let add = capability.map(|capability| {
+            let pid = plugin.to_owned();
+            let tx = live.tx.clone();
+            let agents = live.agents.clone();
+            Button::new("add-hub-entry")
+                .label(match capability {
+                    Capability::Mcp => "从黄页添加 MCP",
+                    Capability::Skills => "添加技能",
+                })
+                .primary()
+                .on_click(move |_, window, cx| {
+                    super::hub_drawer::open(
+                        window,
+                        cx,
+                        capability,
+                        pid.clone(),
+                        tx.clone(),
+                        agents.clone(),
+                    );
+                })
+        });
         let Some(saved) = live.current(plugin) else {
             return self
                 .padded()
+                .gap(px(12.))
                 .child(text(type_scale::BODY, p.text_secondary, "暂无可分配条目"))
+                .children(add)
                 .into_any_element();
         };
         let current = live.drafts.get(&key(saved)).unwrap_or(saved);
@@ -474,9 +506,15 @@ impl ShellView {
             .border_r_1()
             .border_color(c(p.hairline))
             .p(px(8.))
-            .gap(px(2.))
+            .gap(px(6.))
             .flex()
-            .flex_col();
+            .flex_col()
+            .children(add);
+        let mut entries = div()
+            .id("hub-matrix-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
         for row in live.rows.iter().filter(|r| r.plugin_id == plugin) {
             let (pid, id) = key(row);
             let label = if row.assignment.label.is_empty() {
@@ -484,7 +522,7 @@ impl ShellView {
             } else {
                 row.assignment.label.clone()
             };
-            list = list.child(
+            entries = entries.child(
                 Button::new(SharedString::from(format!("entry-{id}")))
                     .label(label)
                     .ghost()
@@ -499,6 +537,7 @@ impl ShellView {
                     })),
             );
         }
+        list = list.child(entries);
         let pid = plugin.to_owned();
         let mut body = self
             .padded()

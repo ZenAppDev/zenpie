@@ -9571,7 +9571,10 @@ dependencies = [
 name = "zenpie-agent"
 version = "0.3.0"
 dependencies = [
+ "futures-util",
+ "reqwest",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -9624,6 +9627,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "webpki-roots",
  "zenpie-x",
 ]

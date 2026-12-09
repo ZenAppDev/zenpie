@@ -5,6 +5,7 @@
 //!
 //! 关键点（零 C 依赖实测报告 §2）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -118,8 +119,66 @@ pub fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> 
     Ok(tls)
 }
 
+/// 判断直连目标地址是否属于公网，包含 IP 字面量与实际连接使用的 DNS 地址。
+pub fn public_destination(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !matches!(
+                (a, b, c),
+                (0 | 10 | 127 | 224..=255, _, _)
+                    | (100, 64..=127, _)
+                    | (169, 254, _)
+                    | (172, 16..=31, _)
+                    | (192, 0, 0 | 2)
+                    | (192, 168, _)
+                    | (198, 18 | 19, _)
+                    | (198, 51, 100)
+                    | (203, 0, 113)
+            )
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            (0x2000..=0x3fff).contains(&a)
+                && !(a == 0x2001 && matches!(b, 0 | 0x0db8))
+                && a != 0x2002
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PublicDns;
+
+impl reqwest::dns::Resolve for PublicDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|address| public_destination(address.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(std::io::Error::other("主机未解析到允许的公网地址").into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// 构建网关插件的出站客户端。直连时由连接器使用复核过的 DNS 地址。代理代解析的目标由代理策略约束。
+pub fn plugin_http_client(
+    config: &NetConfig,
+    public_only: bool,
+) -> Result<reqwest::Client, NetError> {
+    build_http_client(config, public_only)
+}
+
 /// 构建出站 `reqwest` 客户端。
 pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
+    build_http_client(config, false)
+}
+
+fn build_http_client(config: &NetConfig, public_only: bool) -> Result<reqwest::Client, NetError> {
     let mut builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config(config)?)
         .connect_timeout(config.connect_timeout)
@@ -128,6 +187,9 @@ pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
             0 => reqwest::redirect::Policy::none(),
             n => reqwest::redirect::Policy::limited(n),
         });
+    if public_only && config.proxy.is_none() {
+        builder = builder.dns_resolver(Arc::new(PublicDns));
+    }
     if config.no_proxy {
         builder = builder.no_proxy();
     } else if let Some(url) = &config.proxy {

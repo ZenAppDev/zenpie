@@ -20,15 +20,18 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
+use zenpie_host::catalog_cache::CatalogCache;
 use zenpie_host::discovery::{self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, Staged};
 use zenpie_host::loader::Loader;
-use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, MemorySettings, WasmRuntime};
+use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, SettingsProvider, WasmRuntime};
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, TrustLedger,
     TrustRecord, Version, digest_dir, digest_dir_cached, gate, scan_root,
 };
 use zenpie_x::dirs::Dirs;
 
+use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
+use crate::skills_library::LocalSettings;
 use crate::sync::{Preview, SyncError, SyncExecutor};
 
 const LEDGER_FILE: &str = "agent-trust-ledger.toml";
@@ -63,6 +66,9 @@ pub enum HostError {
     /// 落盘。
     #[error(transparent)]
     Sync(#[from] SyncError),
+    /// 技能发现、审阅或入库失败。
+    #[error("技能操作失败：{0}")]
+    Skill(String),
     /// IO。
     #[error("IO 失败：{0}")]
     Io(String),
@@ -217,7 +223,8 @@ pub struct LocalHost {
     active: Mutex<BTreeSet<String>>,
     records: Mutex<BTreeMap<String, Record>>,
     refresh_lock: tokio::sync::Mutex<()>,
-    settings: Arc<MemorySettings>,
+    settings: Arc<LocalSettings>,
+    skill_catalog: CatalogCache,
     saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
     sync_state: Mutex<AgentSyncStateFile>,
     http: zenpie_x::ota::HttpClient,
@@ -282,7 +289,7 @@ impl LocalHost {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let settings = Arc::new(MemorySettings::default());
+        let settings = Arc::new(LocalSettings::new(data_dir.clone()));
         // 能力中心同步过来的本机插件设置：`plugin_id → module_id → JSON`，重启后仍生效
         let saved: BTreeMap<String, BTreeMap<String, Value>> =
             std::fs::read(data_dir.join(SETTINGS_FILE))
@@ -291,7 +298,7 @@ impl LocalHost {
                 .unwrap_or_default();
         for (plugin, modules) in &saved {
             for (module, value) in modules {
-                settings.set(plugin, module, value.clone());
+                settings.memory.set(plugin, module, value.clone());
             }
         }
         // 读取重启连续性同步快照状态（损坏时自动备份 .corrupt.<ts> 并回退默认）
@@ -308,6 +315,7 @@ impl LocalHost {
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
         let http = zenpie_x::ota::http_client().map_err(io)?;
         Ok(Self {
+            skill_catalog: CatalogCache::new(dirs.cache.join("skills-registries")),
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
             dirs,
             data_dir,
@@ -337,30 +345,83 @@ impl LocalHost {
         &self,
         plugin_id: &str,
         module_id: &str,
-        value: Value,
+        mut value: Value,
     ) -> Result<(), HostError> {
         zenpie_host::discovery::check_plugin_id(plugin_id)
             .map_err(|e| HostError::NotFound(e.to_string()))?;
-        let bytes = {
-            let mut saved = lock(&self.saved_settings);
-            saved
-                .entry(plugin_id.to_string())
-                .or_default()
-                .insert(module_id.to_string(), value.clone());
-            serde_json::to_vec_pretty(&*saved).map_err(io)?
-        };
+        if self.skills_hub().as_deref() == Some(plugin_id) {
+            self.settings
+                .strip_view_entries(plugin_id, module_id, &mut value)?;
+        }
+        let mut saved = lock(&self.saved_settings);
+        let mut next = saved.clone();
+        next.entry(plugin_id.to_string())
+            .or_default()
+            .insert(module_id.to_string(), value.clone());
+        let bytes = serde_json::to_vec_pretty(&next).map_err(io)?;
         zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes)
             .map_err(io)?;
-        self.settings.set(plugin_id, module_id, value);
+        *saved = next;
+        self.settings.memory.set(plugin_id, module_id, value);
         Ok(())
     }
 
-    /// 读插件某个模块的设置（未设置时为空对象）。
+    /// 读插件设置。受管技能在界面只显示元数据，运行时再读取并复核文件。
     pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
-        use zenpie_host::wasm::SettingsProvider;
+        if self.skills_hub().as_deref() == Some(plugin_id)
+            && let Ok(value) = self.settings.view(plugin_id, module_id, false)
+        {
+            return value;
+        }
         self.settings
+            .memory
             .settings(plugin_id, module_id, None)
-            .unwrap_or_else(|_| Value::Object(Default::default()))
+            .unwrap_or_else(|_| json!({}))
+    }
+
+    /// 秒读同一查询的 skills.sh 缓存。
+    pub fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
+        skills_discovery::cached_search(&self.skill_catalog, query)
+    }
+
+    /// 后台校验 skills.sh 缓存。
+    pub async fn search_skills(
+        &self,
+        query: &str,
+        force: bool,
+    ) -> Result<Option<SearchPage>, HostError> {
+        skills_discovery::search(&self.skill_catalog, &self.http, query, force).await
+    }
+
+    /// 解析 GitHub 仓库及可选子目录，并列出固定提交中的候选技能。
+    pub async fn discover_skills(
+        &self,
+        repository: &str,
+        skill: Option<&str>,
+    ) -> Result<RepositorySkills, HostError> {
+        skills_discovery::discover(&self.skill_catalog, &self.http, repository, skill).await
+    }
+
+    /// 拉取固定提交的文件，生成只读审阅。
+    pub async fn review_skill(
+        &self,
+        repository: &RepositorySkills,
+        path: &str,
+    ) -> Result<Review, HostError> {
+        skills_discovery::review(&self.http, repository, path).await
+    }
+
+    /// 将用户确认过的同一份字节写入本机技能库。
+    pub fn install_skill(
+        &self,
+        plugin: &str,
+        review: &Review,
+        agents: Vec<String>,
+    ) -> Result<String, HostError> {
+        if self.skills_hub().as_deref() != Some(plugin) {
+            return Err(HostError::Skill("Skills 总控插件已切换，请重新审阅".into()));
+        }
+        self.settings.install(plugin, review, agents)
     }
 
     /// 当前上线的 `skills` 独占插件 id。
@@ -378,6 +439,7 @@ impl LocalHost {
         let id = self
             .skills_hub()
             .ok_or_else(|| HostError::NotFound("skills-hub".into()))?;
+        self.settings.view(&id, "default", true)?;
         let plugin = self
             .loader
             .plugin(&id)
@@ -517,6 +579,7 @@ impl LocalHost {
             }
         }
         *lock(&self.records) = records;
+        self.settings.set_active_skills(self.skills_hub());
         Ok(())
     }
 

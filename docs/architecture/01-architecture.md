@@ -1,6 +1,6 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v11（2026-12-08），待决策事项见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备配置安全同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
+> 状态：草案 v11（2026-12-08），决策状态见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备配置安全同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务或 Skills，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
 
 ## 0. 已确定的核心决策
@@ -219,7 +219,13 @@ zenpie-plugins/
 
 ---
 
-## 11. 待决策事项
+## 11. 决策状态
 
-1. **命名与标识**：暂用 `zenpied`、ZenPie Desktop、`.zenpie-plugin`、环境变量前缀 `ZENPIE_`、管理 header `X-Zenpie-Admin-Key`、默认端口 `3625`/`3626`（dev `3635`/`3636`）。macOS Bundle ID 为 `com.zenappdev.zenpie`，开发版为 `com.zenappdev.zenpie.dev`。
-2. **远端无头实例默认后端策略**：建议官方 Docker 镜像默认只开放 `declarative` 与 `wasm` 插件（`--allow-dylib-plugins=false`），需加载 `rust-dylib` 时显式开启。
+### 已落地
+
+1. **发行命名与接口标识**。守护进程为 `zenpied`，桌面应用为 ZenPie Desktop（程序名 `zenpie-desktop`），插件归档使用 `.zenpie-plugin`，环境变量使用 `ZENPIE_` 前缀，管理面使用 `X-Zenpie-Admin-Key`。推理面与管理面默认端口分别为 `3625` 和 `3626`。macOS 发行包使用 Bundle ID `com.zenappdev.zenpie`。[管理 API 常量](../../crates/zenpie-api/src/lib.rs)、[macOS 打包脚本](../../scripts/release/make_dmg.sh)
+2. **官方容器的无头后端策略**。OCI 镜像入口默认传入 `zenpied serve --headless`。Stage 2 拒绝 `rust-dylib`，当前运行时支持 `declarative` 和 Core Wasm。Track B 的未来启用机制按 ADR-0006 延后。[镜像入口](../../Dockerfile)、[宿主策略](../../crates/zenpie-host/src/manifest.rs)、[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)
+
+### 待决策
+
+- **开发版标识与端口**。`com.zenappdev.zenpie.dev` 和 `3635`／`3636` 是原提案的候选值，仍待开发版打包和启动流程采用。

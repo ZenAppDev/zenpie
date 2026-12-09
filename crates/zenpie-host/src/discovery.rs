@@ -16,15 +16,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::sync::watch;
 
 use crate::package::{self, MAX_ARCHIVE_BYTES, PackageError};
+use crate::single_flight::SingleFlight;
 use crate::{Capabilities, CapabilityDelta, HostPolicy, Manifest, PluginKind, Version, digest_dir};
 
 /// 官方索引源 id。
@@ -404,33 +403,10 @@ pub struct FetchedIndex {
     pub rate_limit_until: Option<u64>,
 }
 
-type FlightResult = Option<Result<FetchedIndex, String>>;
-type FlightMap = Mutex<BTreeMap<String, watch::Receiver<FlightResult>>>;
-
-/// 并发同源 Single-Flight + Fresh TTL + `ETag` 索引同步协调器（11-persistence-and-caching.md §4.1 / §4.3）。
-///
-/// 同一 `source_id` 同时最多只有 1 个在途 HTTP 请求；其他并发调用复用同一结果，杜绝重复打网。
+/// 同源索引同步协调器，复用 Fresh TTL、ETag 与 Single-Flight。
 #[derive(Debug, Default)]
 pub struct IndexSyncCoordinator {
-    in_flight: FlightMap,
-}
-
-struct InFlightGuard<'a> {
-    map: &'a FlightMap,
-    source_id: String,
-    tx: Option<watch::Sender<FlightResult>>,
-}
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        self.map
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.source_id);
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(Some(Err("索引同步任务被取消".into())));
-        }
-    }
+    in_flight: SingleFlight<FetchedIndex>,
 }
 
 impl IndexSyncCoordinator {
@@ -459,51 +435,13 @@ impl IndexSyncCoordinator {
             });
         }
 
-        // Single-Flight：同步代码块内决定角色并释放锁，确保 async future 满足 Send
-        enum Flight {
-            Follower(watch::Receiver<Option<Result<FetchedIndex, String>>>),
-            Leader(watch::Sender<Option<Result<FetchedIndex, String>>>),
-        }
-        let flight = {
-            let mut map = self
-                .in_flight
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(rx) = map.get(&source.id) {
-                Flight::Follower(rx.clone())
-            } else {
-                let (tx, rx) = watch::channel(None);
-                map.insert(source.id.clone(), rx);
-                Flight::Leader(tx)
-            }
-        };
-
-        match flight {
-            Flight::Leader(tx) => {
-                let mut guard = InFlightGuard {
-                    map: &self.in_flight,
-                    source_id: source.id.clone(),
-                    tx: Some(tx),
-                };
-                let res = fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT).await;
-                let wire = match &res {
-                    Ok(v) => Ok(v.clone()),
-                    Err(e) => Err(e.to_string()),
-                };
-                if let Some(tx) = guard.tx.take() {
-                    let _ = tx.send(Some(wire));
-                }
-                drop(guard);
-                res
-            }
-            Flight::Follower(mut rx) => {
-                let _ = rx.wait_for(Option::is_some).await;
-                if let Some(result) = rx.borrow().clone() {
-                    return result.map_err(DiscoveryError::Http);
-                }
-                fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT).await
-            }
-        }
+        self.in_flight
+            .run(
+                &source.id,
+                fetch_index_inner(client, source, cache_dir, now, SWR_SYNC_TIMEOUT),
+                DiscoveryError::Http,
+            )
+            .await
     }
 }
 

@@ -194,6 +194,30 @@ impl AdminClient {
         Ok(resp.status().is_success())
     }
 
+    /// 搜索 Official MCP Registry 或只读取网关缓存。
+    pub async fn mcp_registry_search(
+        &self,
+        request: &zenpie_api::mcp_registry::Search,
+    ) -> Result<zenpie_api::mcp_registry::SearchPage, ClientError> {
+        self.post(paths::MCP_REGISTRY_SEARCH, request).await
+    }
+
+    /// 审阅明确版本的远程 MCP 服务。
+    pub async fn mcp_registry_preview(
+        &self,
+        request: &zenpie_api::mcp_registry::PreviewRequest,
+    ) -> Result<zenpie_api::mcp_registry::Preview, ClientError> {
+        self.post(paths::MCP_REGISTRY_PREVIEW, request).await
+    }
+
+    /// 确认授权与添加，并探活新服务。
+    pub async fn mcp_registry_confirm(
+        &self,
+        request: &zenpie_api::mcp_registry::Confirm,
+    ) -> Result<zenpie_api::mcp_registry::Added, ClientError> {
+        self.post(paths::MCP_REGISTRY_CONFIRM, request).await
+    }
+
     /// 状态。
     pub async fn status(&self) -> Result<Status, ClientError> {
         self.get(paths::STATUS).await

@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bus;
+pub mod catalog_cache;
 pub mod discovery;
 mod error;
 mod gate;
@@ -27,6 +28,7 @@ mod manifest;
 pub mod package;
 pub mod probe;
 mod scan;
+mod single_flight;
 mod slot;
 pub mod wasm;
 

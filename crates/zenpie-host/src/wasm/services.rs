@@ -74,8 +74,7 @@ impl HttpPolicy {
 
     /// 核验 URL：scheme、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
     ///
-    /// **已知边界**：只拦截 IP 字面量形式的私有地址；域名解析到私有地址（DNS 重绑定）
-    /// 需要在传输层按解析结果再判一次，随 M1 的 `zenpied` 出站客户端落地。
+    /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
         &self,
         url: &str,
@@ -126,27 +125,7 @@ impl HttpPolicy {
         if self.allow_private_ip {
             return Ok(());
         }
-        let private = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    // 100.64.0.0/10 运营商级 NAT
-                    || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || (v6.segments()[0] & 0xFE00) == 0xFC00
-                    || (v6.segments()[0] & 0xFFC0) == 0xFE80
-                    || v6
-                        .to_ipv4_mapped()
-                        .is_some_and(|v4| v4.is_private() || v4.is_loopback())
-            }
-        };
-        if private {
+        if !zenpie_core::net::public_destination(ip) {
             Err(PluginError::capability_denied(format!(
                 "不允许访问私有或回环地址 `{ip}`"
             )))
