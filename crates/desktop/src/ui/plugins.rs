@@ -8,7 +8,7 @@
 //!   and read-only `DeclNode`) with encrypted `Secret { pool }` integration, native `AllowHosts`,
 //!   action confirmation flows, and a collapsible `高级 JSON 配置` escape hatch.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -40,9 +40,36 @@ use crate::plugins::{
 };
 use crate::session::Command;
 
-thread_local! {
-    static INSPECTED_PLUGIN_ID: RefCell<Option<String>> = const { RefCell::new(None) };
-    static INSPECTOR_VIEW_CACHE: RefCell<Option<WeakEntity<PluginInspectorView>>> = const { RefCell::new(None) };
+const DETAIL_ACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn await_detail_reply(
+    reply_rx: oneshot::Receiver<Result<PluginDrawerResponse, String>>,
+    timer: impl std::future::Future<Output = ()>,
+) -> Result<PluginDrawerResponse, String> {
+    let mut reply_rx = std::pin::pin!(reply_rx);
+    let mut timer = std::pin::pin!(timer);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(res) = reply_rx.as_mut().poll(cx) {
+            return std::task::Poll::Ready(res.unwrap_or_else(|_| Err("操作响应中断".into())));
+        }
+        if timer.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(Err(
+                "读取或保存插件配置超时，请点击右上角刷新重试".into()
+            ));
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+#[cfg(test)]
+fn with_test_selector(el: Div, selector: impl Fn() -> String + 'static) -> Div {
+    el.debug_selector(selector)
+}
+
+#[cfg(not(test))]
+fn with_test_selector(el: Div, _selector: impl Fn() -> String + 'static) -> Div {
+    el
 }
 
 /// Stable per-tab scroll element ID so each category tab keeps an isolated scroll position.
@@ -463,6 +490,15 @@ fn merge_schema_values(
 }
 
 impl ShellView {
+    pub(super) fn open_plugin_inspector(&self, plugin_id: String) {
+        *self.inspected_plugin_id.borrow_mut() = Some(plugin_id);
+    }
+
+    pub(super) fn clear_plugin_inspector(&self) {
+        *self.inspected_plugin_id.borrow_mut() = None;
+        self.plugin_inspector.borrow_mut().take();
+    }
+
     /// Material 3 Plugins Center (`插件管理`): category sub-tabs + stacked rows + 520px Inspector Sheet.
     pub(super) fn live_plugins(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
@@ -578,11 +614,14 @@ impl ShellView {
             ),
         );
 
-        let inspected_id = INSPECTED_PLUGIN_ID.with(|cell| cell.borrow().clone());
+        let inspected_id = self.inspected_plugin_id.borrow().clone();
         let inspected_row = inspected_id
             .as_deref()
             .and_then(|id| installed.iter().find(|r| r.id == id))
             .cloned();
+        if inspected_row.is_none() {
+            self.plugin_inspector.borrow_mut().take();
+        }
 
         let update_banner = live
             .local_plugins
@@ -1074,9 +1113,7 @@ impl ShellView {
                     .outline()
                     .compact()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        INSPECTED_PLUGIN_ID.with(|cell| {
-                            *cell.borrow_mut() = Some(id_inspect.clone());
-                        });
+                        this.open_plugin_inspector(id_inspect.clone());
                         if !ui_cached
                             && !ui_loading
                             && let Some(live) = &mut this.live
@@ -1327,24 +1364,24 @@ impl ShellView {
         let keypools = live.keypools.clone();
         let shell_entity = cx.entity().downgrade();
 
-        let inspector = INSPECTOR_VIEW_CACHE.with(|slot| {
-            if let Some(weak) = slot.borrow().as_ref()
-                && let Some(entity) = weak.upgrade()
-            {
-                return entity;
+        let inspector = {
+            let mut slot = self.plugin_inspector.borrow_mut();
+            if let Some(existing) = slot.as_ref() {
+                existing.clone()
+            } else {
+                let created = cx.new(|_| {
+                    PluginInspectorView::new(
+                        p,
+                        hide_accounts,
+                        live.tx.clone(),
+                        shell_entity.clone(),
+                        row.clone(),
+                    )
+                });
+                *slot = Some(created.clone());
+                created
             }
-            let created = cx.new(|_| {
-                PluginInspectorView::new(
-                    p,
-                    hide_accounts,
-                    live.tx.clone(),
-                    shell_entity.clone(),
-                    row.clone(),
-                )
-            });
-            *slot.borrow_mut() = Some(created.downgrade());
-            created
-        });
+        };
 
         inspector.update(cx, |v, _cx| {
             v.sync(
@@ -1509,11 +1546,10 @@ impl ShellView {
                                     live.pending_remove = None;
                                     live.message = Some(format!("正在卸载插件 {id}…"));
                                 }
-                                INSPECTED_PLUGIN_ID.with(|cell| {
-                                    if cell.borrow().as_deref() == Some(id.as_str()) {
-                                        *cell.borrow_mut() = None;
-                                    }
-                                });
+                                if this.inspected_plugin_id.borrow().as_deref() == Some(id.as_str())
+                                {
+                                    this.clear_plugin_inspector();
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -1715,7 +1751,7 @@ struct PendingActionState {
     select_inputs: BTreeMap<String, String>,
 }
 
-struct PluginInspectorView {
+pub(super) struct PluginInspectorView {
     palette: Palette,
     hide_accounts: bool,
     tx: UnboundedSender<Command>,
@@ -1750,6 +1786,8 @@ struct PluginInspectorView {
     settings_input: Option<Entity<TextareaState>>,
     needs_detail_load: bool,
     busy: bool,
+    busy_saving: bool,
+    action_seq: u64,
     error: Option<String>,
     notice: Option<String>,
     _task: Option<Task<()>>,
@@ -1793,6 +1831,8 @@ impl PluginInspectorView {
             settings_input: None,
             needs_detail_load: true,
             busy: false,
+            busy_saving: false,
+            action_seq: 0,
             error: None,
             notice: None,
             _task: None,
@@ -1826,6 +1866,8 @@ impl PluginInspectorView {
         self.keypools = keypools;
 
         if switched {
+            self.action_seq = self.action_seq.wrapping_add(1);
+            self._task = None;
             self.loaded_plugin_id = self.row.id.clone();
             self.raw_settings = Value::Object(Map::new());
             self.schema_signature = None;
@@ -1839,7 +1881,12 @@ impl PluginInspectorView {
             self.raw_json_toggled_by_user = false;
             self.pending_action = None;
             self.pending_link = None;
+            self.module_input = None;
+            self.hosts_input = None;
+            self.settings_input = None;
             self.needs_detail_load = true;
+            self.busy = false;
+            self.busy_saving = false;
             self.error = None;
             self.notice = None;
         }
@@ -2036,7 +2083,10 @@ impl PluginInspectorView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.action_seq = self.action_seq.wrapping_add(1);
+        let seq = self.action_seq;
         self.busy = true;
+        self.busy_saving = matches!(request, PluginDrawerRequest::SaveDetail { .. });
         self.error = None;
         self.notice = None;
         let tx = self.tx.clone();
@@ -2050,17 +2100,27 @@ impl PluginInspectorView {
                 .is_err()
             {
                 let _ = this.update_in(cx, |view, _, cx| {
+                    if view.action_seq != seq {
+                        return;
+                    }
                     view.busy = false;
+                    view.busy_saving = false;
                     view.error = Some("本地服务连接已关闭".into());
                     cx.notify();
                 });
                 return;
             }
-            let res = reply_rx
-                .await
-                .unwrap_or_else(|_| Err("操作响应中断".into()));
+            let res = await_detail_reply(
+                reply_rx,
+                cx.background_executor().timer(DETAIL_ACTION_TIMEOUT),
+            )
+            .await;
             let _ = this.update_in(cx, |view, window, cx| {
+                if view.action_seq != seq {
+                    return;
+                }
                 view.busy = false;
+                view.busy_saving = false;
                 match res {
                     Ok(PluginDrawerResponse::Detail(detail)) => {
                         view.raw_settings = detail.settings.clone();
@@ -2095,11 +2155,11 @@ impl PluginInspectorView {
     }
 
     fn close_inspector(&self, cx: &mut Context<Self>) {
-        INSPECTED_PLUGIN_ID.with(|cell| {
-            *cell.borrow_mut() = None;
-        });
         if let Some(shell) = self.shell.upgrade() {
-            shell.update(cx, |_, cx| cx.notify());
+            shell.update(cx, |shell, cx| {
+                shell.clear_plugin_inspector();
+                cx.notify();
+            });
         }
     }
 
@@ -2824,7 +2884,7 @@ impl PluginInspectorView {
                         })),
                 );
                 for (r_idx, row) in rows.iter().take(40).enumerate() {
-                    table = table.child(
+                    let row_el = with_test_selector(
                         div()
                             .flex_shrink_0()
                             .px(px(10.))
@@ -2842,7 +2902,9 @@ impl PluginInspectorView {
                                         .text_ellipsis(),
                                 )
                             })),
+                        move || format!("inspector-table-row-{r_idx}"),
                     );
+                    table = table.child(row_el);
                 }
                 table.into_any_element()
             }
@@ -3052,23 +3114,25 @@ impl Render for PluginInspectorView {
                             })),
                     )
                     .child(
-                        div()
-                            .id("inspector-close")
-                            .size(px(28.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(state_layer_hover(&p, false)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                Icon::new(IconName::Close)
-                                    .size(px(15.))
-                                    .text_color(c(p.text_secondary)),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_inspector(cx);
-                            })),
+                        with_test_selector(div(), || "inspector-close".to_string()).child(
+                            div()
+                                .id("inspector-close")
+                                .size(px(28.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(state_layer_hover(&p, false)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::Close)
+                                        .size(px(15.))
+                                        .text_color(c(p.text_secondary)),
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.close_inspector(cx);
+                                })),
+                        ),
                     ),
             );
 
@@ -3219,8 +3283,10 @@ impl Render for PluginInspectorView {
             form_box = form_box.child(
                 div().pt(px(4.)).flex().justify_end().child(
                     Button::new("inspector-save-schema")
-                        .label(if self.busy {
+                        .label(if self.busy && self.busy_saving {
                             "保存中…"
+                        } else if self.busy {
+                            "读取中…"
                         } else {
                             "保存配置"
                         })
@@ -3467,48 +3533,48 @@ impl Render for PluginInspectorView {
         let mut perm_block = Some(perm_box.into_any_element());
 
         // 6. Collapsible `高级 JSON 配置` disclosure (escape hatch for legacy plugins).
-        let mut raw_disclosure = tonal_section(&p)
-            .flex_shrink_0()
-            .p(px(14.))
-            .gap(px(10.))
-            .child(
-                div()
-                    .id("inspector-toggle-raw-json")
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                Icon::new(if self.show_raw_json {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(px(14.))
-                                .text_color(c(p.text_secondary)),
-                            )
-                            .child(text(type_scale::BODY, p.text_primary, "高级 JSON 配置")),
-                    )
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_tertiary(),
-                        if has_schema_fields {
-                            "仅排查或兼容旧配置时使用"
-                        } else {
-                            "该插件使用通用配置格式"
-                        },
-                    ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.raw_json_toggled_by_user = true;
-                        this.show_raw_json = !this.show_raw_json;
-                        cx.notify();
-                    })),
-            );
+        let mut raw_disclosure = with_test_selector(
+            tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.)),
+            || "inspector-raw-json-section".to_string(),
+        )
+        .child(
+            div()
+                .id("inspector-toggle-raw-json")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(if self.show_raw_json {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(14.))
+                            .text_color(c(p.text_secondary)),
+                        )
+                        .child(text(type_scale::BODY, p.text_primary, "高级 JSON 配置")),
+                )
+                .child(text(
+                    type_scale::SUB,
+                    p.text_tertiary(),
+                    if has_schema_fields {
+                        "仅排查或兼容旧配置时使用"
+                    } else {
+                        "该插件使用通用配置格式"
+                    },
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.raw_json_toggled_by_user = true;
+                    this.show_raw_json = !this.show_raw_json;
+                    cx.notify();
+                })),
+        );
 
         if self.show_raw_json {
             if is_gateway
@@ -3539,7 +3605,11 @@ impl Render for PluginInspectorView {
                             .child(div().flex_1().child(Input::new(mod_in)))
                             .child(
                                 Button::new("inspector-load-mod")
-                                    .label("读取模块")
+                                    .label(if self.busy && !self.busy_saving {
+                                        "读取中…"
+                                    } else {
+                                        "读取模块"
+                                    })
                                     .outline()
                                     .compact()
                                     .disabled(self.busy)
@@ -3557,18 +3627,22 @@ impl Render for PluginInspectorView {
                     .child(Textarea::new(set_in).h(px(180.)))
                     .child(
                         div().flex().justify_end().child(
-                            Button::new("inspector-save-raw")
-                                .label(if self.busy {
-                                    "保存中…"
-                                } else {
-                                    "保存 JSON 配置"
-                                })
-                                .outline()
-                                .compact()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_raw_json(window, cx);
-                                })),
+                            with_test_selector(div(), || "inspector-save-raw".to_string()).child(
+                                Button::new("inspector-save-raw")
+                                    .label(if self.busy && self.busy_saving {
+                                        "保存中…"
+                                    } else if self.busy {
+                                        "读取中…"
+                                    } else {
+                                        "保存 JSON 配置"
+                                    })
+                                    .outline()
+                                    .compact()
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_raw_json(window, cx);
+                                    })),
+                            ),
                         ),
                     );
             }
@@ -4269,5 +4343,783 @@ mod tests {
             .expect("RawJson present with schema");
         assert!(schema_idx < schema_decl_idx);
         assert!(schema_perm_idx < schema_raw_idx);
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+    use crate::plugins::PluginDetailSnapshot;
+    use gpui_kit::component::input::TextareaState;
+    use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn scroll(cx: &mut VisualTestContext, x: f32, y: f32, dy: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    fn sel_row(ix: usize, height: f32) -> Div {
+        div()
+            .h(px(height))
+            .flex_shrink_0()
+            .debug_selector(move || format!("row-{ix}"))
+    }
+
+    struct ScrollProbe {
+        kind: &'static str,
+        textarea: Option<Entity<TextareaState>>,
+    }
+
+    impl Render for ScrollProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut column = plugins_scroll_column(plugin_inspector_scroll_id("probe"))
+                .px(px(20.))
+                .gap(px(10.));
+            for ix in 0..30 {
+                column = column.child(sel_row(ix, 60.));
+            }
+            if self.kind == "with-textarea"
+                && let Some(state) = &self.textarea
+            {
+                column = column.child(
+                    div()
+                        .h(px(180.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "probe-textarea".to_string())
+                        .child(Textarea::new(state).h(px(180.))),
+                );
+            }
+            let mut inspector = plugin_inspector_root()
+                .child(
+                    div()
+                        .h(px(48.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "probe-header".to_string()),
+                )
+                .child(column)
+                .child(
+                    div()
+                        .h(px(48.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "probe-footer".to_string()),
+                );
+            if self.kind != "no-occlude" && self.kind != "bare" {
+                inspector = inspector.occlude();
+            }
+            let panel = div()
+                .w(px(520.))
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(inspector);
+            let left = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .debug_selector(|| "probe-left".to_string());
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .child(left)
+                .child(panel)
+        }
+    }
+
+    /// 手工驱动 `gpui::run_test`（不用 `#[gpui::test]` 宏：desktop crate 里该宏展开会撞递归上限，
+    /// shortcut: 绕开 proc macro，等上游修好后可换回）。
+    /// probe: single-layer scroll column must scroll at all.
+    #[core::prelude::v1::test]
+    fn visual_probe_baseline_single_scroll_column() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+                struct Bare;
+                impl Render for Bare {
+                    fn render(
+                        &mut self,
+                        _window: &mut Window,
+                        _cx: &mut Context<Self>,
+                    ) -> impl IntoElement {
+                        let mut column = div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scrollbar()
+                            .id("probe-bare-scroll");
+                        for ix in 0..30 {
+                            column = column.child(sel_row(ix, 60.));
+                        }
+                        div().size_full().child(column)
+                    }
+                }
+                let (_, cx) = cx.add_window_view(|_, _| Bare);
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+                let Some(first) = cx.debug_bounds("row-0") else {
+                    panic!("row-0 missing");
+                };
+                let y0 = first.origin.y;
+                scroll(cx, 260., 200., -120.);
+                let moved = cx.debug_bounds("row-0").map(|b| b.origin.y).unwrap_or(y0);
+                assert!(
+                    moved < y0,
+                    "baseline must scroll: y0={y0:?} moved={moved:?}"
+                );
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    /// 全嵌套复刻：plugins 页 sheet 面板的真实构造链（relative 根 + occlude 面板 + header +
+    /// plugins_scroll_column + footer + textarea）。kind 变体用于逐层剥离定位：
+    /// `full`（与现网一致）、`no-occlude`（去 occlude）、`no-textarea`（去输入框）。
+    fn run_full_nest_probe(kind: &'static str) {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+                let use_textarea = kind == "full";
+                let use_occlude = kind != "no-occlude";
+                let (_view, cx) = cx.add_window_view(move |window, cx| {
+                    let textarea = if use_textarea {
+                        Some(cx.new(|cx| TextareaState::new(window, cx)))
+                    } else {
+                        None
+                    };
+                    ScrollProbe {
+                        kind: if use_occlude { "full" } else { "no-occlude" },
+                        textarea,
+                    }
+                });
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+                let Some(first) = cx.debug_bounds("row-0") else {
+                    panic!("row-0 missing in kind={kind}");
+                };
+                let y0 = first.origin.y;
+                // 打点在 row-5 中心偏左（避开右缘滚动条 overlay），坐标跟随实际布局而非拍脑袋
+                let Some(row5) = cx.debug_bounds("row-5") else {
+                    panic!("row-5 missing in kind={kind}");
+                };
+                let sx: f32 = (row5.origin.x + row5.size.width / 2.0 - px(40.)).into();
+                let sy: f32 = (row5.origin.y + row5.size.height / 2.0).into();
+                scroll(cx, sx, sy, -120.);
+                let moved = cx.debug_bounds("row-0").map(|b| b.origin.y).unwrap_or(y0);
+                assert!(
+                    moved < y0,
+                    "full-nest inspector must scroll: kind={kind} y0={y0:?} moved={moved:?}"
+                );
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_probe_full_nest_with_textarea_and_occlude() {
+        run_full_nest_probe("full");
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_probe_no_occlude() {
+        run_full_nest_probe("no-occlude");
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_probe_no_textarea() {
+        run_full_nest_probe("no-textarea");
+    }
+
+    fn router_test_row(id: &str) -> InstalledPluginRow {
+        InstalledPluginRow {
+            id: id.into(),
+            name: id.into(),
+            version: "1.2.0".into(),
+            kind: "wasm".into(),
+            slots: vec!["router".into()],
+            host: PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "运行中".into(),
+            sha256: None,
+            update: None,
+            can_rollback: false,
+            pinned: false,
+            pending_reasons: Vec::new(),
+            capabilities: Value::Null,
+        }
+    }
+
+    fn overflowing_router_describe() -> PluginUiDescribe {
+        let rows = (0..30)
+            .map(|idx| vec![format!("route-{idx:02}"), "match".into(), "auto".into()])
+            .collect();
+        PluginUiDescribe {
+            nodes: vec![DeclNode::Table {
+                columns: vec!["路线".into(), "状态".into(), "模式".into()],
+                rows,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn next_plugin_action(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    ) -> (
+        PluginDrawerRequest,
+        oneshot::Sender<Result<PluginDrawerResponse, String>>,
+    ) {
+        while let Ok(cmd) = rx.try_recv() {
+            if let Command::PluginAction { request, reply } = cmd {
+                return (*request, reply);
+            }
+        }
+        panic!("expected Command::PluginAction in channel");
+    }
+
+    fn click_bounds(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing bounds for {selector}"));
+        let center = point(
+            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.y + bounds.size.height / 2.0,
+        );
+        cx.simulate_click(center, gpui_kit::Modifiers::none());
+        draw(cx);
+        cx.run_until_parked();
+    }
+
+    struct InspectorHostHarness {
+        shell: Entity<ShellView>,
+        palette: Palette,
+        tx: UnboundedSender<Command>,
+        row: InstalledPluginRow,
+        describe: Option<PluginUiDescribe>,
+    }
+
+    impl Render for InspectorHostHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = self.palette;
+            let plugin_id = self.row.id.clone();
+            let inspected = self.shell.read(cx).inspected_plugin_id.borrow().clone();
+            let sheet = if inspected.as_deref() == Some(plugin_id.as_str()) {
+                let shell_weak = self.shell.downgrade();
+                let existing = self.shell.read(cx).plugin_inspector.borrow().clone();
+                let inspector = if let Some(existing) = existing {
+                    existing
+                } else {
+                    let created = cx.new(|_| {
+                        PluginInspectorView::new(
+                            p,
+                            false,
+                            self.tx.clone(),
+                            shell_weak.clone(),
+                            self.row.clone(),
+                        )
+                    });
+                    *self.shell.read(cx).plugin_inspector.borrow_mut() = Some(created.clone());
+                    created
+                };
+                inspector.update(cx, |view, _cx| {
+                    view.sync(
+                        p,
+                        false,
+                        self.tx.clone(),
+                        shell_weak,
+                        self.row.clone(),
+                        self.describe.clone(),
+                        None,
+                        false,
+                        None,
+                        Vec::new(),
+                    );
+                });
+                let panel = div()
+                    .occlude()
+                    .w(px(520.))
+                    .flex_none()
+                    .h_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .bg(c(p.elevated).opacity(p.elevated_alpha))
+                    .border_l_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .flex_col()
+                    .child(inspector);
+                Some(animate_sheet_enter(
+                    panel,
+                    SharedString::from(format!("harness-inspector-{plugin_id}")),
+                    true,
+                ))
+            } else {
+                self.shell.read(cx).plugin_inspector.borrow_mut().take();
+                None
+            };
+
+            let left = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .debug_selector(|| "harness-left".to_string());
+
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .child(left)
+                .when_some(sheet, |wrap, panel| wrap.child(panel))
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_survives_rerenders_loads_detail_clicks_and_scrolls() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let palette =
+                    Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+                shell.update(cx, |s, _| s.open_plugin_inspector("router-core".into()));
+
+                let shell_for_host = shell.clone();
+                let (host, cx) = cx.add_window_view(move |_, _| InspectorHostHarness {
+                    shell: shell_for_host,
+                    palette,
+                    tx,
+                    row: router_test_row("router-core"),
+                    describe: Some(overflowing_router_describe()),
+                });
+                let cx: &mut VisualTestContext = cx;
+
+                draw(cx);
+                cx.run_until_parked();
+
+                let inspector = shell.update(cx, |s, _| {
+                    s.plugin_inspector
+                        .borrow()
+                        .clone()
+                        .expect("inspector entity must stay retained on ShellView")
+                });
+                let inspector_weak = inspector.downgrade();
+                let initial_id = inspector.entity_id();
+
+                let (req, load_reply) = next_plugin_action(&mut rx);
+                assert!(matches!(
+                    req,
+                    PluginDrawerRequest::LoadDetail { ref id, ref module, .. }
+                        if id == "router-core" && module == "default"
+                ));
+                assert!(inspector.update(cx, |v, _| v.busy));
+
+                // Parent re-renders must reuse the same entity without dropping the task or re-loading.
+                host.update(cx, |_, cx| cx.notify());
+                draw(cx);
+                cx.run_until_parked();
+                assert!(
+                    inspector_weak.upgrade().is_some(),
+                    "inspector entity must survive parent re-renders"
+                );
+                let current_id = shell.update(cx, |s, _| {
+                    s.plugin_inspector
+                        .borrow()
+                        .as_ref()
+                        .expect("retained inspector entity")
+                        .entity_id()
+                });
+                assert_eq!(current_id, initial_id);
+                assert!(
+                    rx.try_recv().is_err(),
+                    "parent re-render must not trigger duplicate LoadDetail"
+                );
+
+                let seeded_settings = serde_json::json!({
+                    "routes": [
+                        {
+                            "name": "smart",
+                            "decision": { "mode": "auto", "model": "judge-1" },
+                            "candidates": [
+                                {
+                                    "id": "cand-fast",
+                                    "provider": "p-fast",
+                                    "model": "m-fast",
+                                    "description": "low latency"
+                                }
+                            ]
+                        }
+                    ]
+                });
+                let _ = load_reply.send(Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
+                    id: "router-core".into(),
+                    host: PluginHost::Gateway,
+                    module: "default".into(),
+                    granted_hosts: vec!["api.example.com".into()],
+                    settings: seeded_settings.clone(),
+                })));
+                draw(cx);
+
+                let (busy_after_load, error_after_load, loaded_json) =
+                    inspector.update(cx, |v, cx| {
+                        let json_text = v
+                            .settings_input
+                            .as_ref()
+                            .map(|s| s.read(cx).value().to_string())
+                            .unwrap_or_default();
+                        (v.busy, v.error.clone(), json_text)
+                    });
+                assert!(!busy_after_load);
+                assert!(error_after_load.is_none());
+                assert!(loaded_json.contains("judge-1"));
+                assert!(loaded_json.contains("cand-fast"));
+                assert!(loaded_json.contains("low latency"));
+
+                // Clicking save button must invoke cx.listener on the retained entity.
+                click_bounds(cx, "inspector-save-raw");
+                let (save_req, save_reply) = next_plugin_action(&mut rx);
+                match save_req {
+                    PluginDrawerRequest::SaveDetail { id, settings, .. } => {
+                        assert_eq!(id, "router-core");
+                        assert_eq!(settings, seeded_settings);
+                    }
+                    other => panic!("expected SaveDetail, got {other:?}"),
+                }
+                let _ = save_reply.send(Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
+                    id: "router-core".into(),
+                    host: PluginHost::Gateway,
+                    module: "default".into(),
+                    granted_hosts: vec!["api.example.com".into()],
+                    settings: seeded_settings,
+                })));
+                draw(cx);
+                let (busy_after_save, notice_after_save) =
+                    inspector.update(cx, |v, _| (v.busy, v.notice.clone()));
+                assert!(!busy_after_save);
+                assert!(notice_after_save.is_some());
+
+                // Scrolling over the status table below RawJson must move content and persist across re-renders.
+                let y0 = cx
+                    .debug_bounds("inspector-raw-json-section")
+                    .expect("raw json section bounds")
+                    .origin
+                    .y;
+                let row_bounds = cx
+                    .debug_bounds("inspector-table-row-1")
+                    .expect("table row-1 bounds");
+                let sx: f32 = (row_bounds.origin.x + row_bounds.size.width / 2.0 - px(40.)).into();
+                let sy: f32 = (row_bounds.origin.y + row_bounds.size.height / 2.0).into();
+                scroll(cx, sx, sy, -160.);
+                let moved = cx
+                    .debug_bounds("inspector-raw-json-section")
+                    .map(|b| b.origin.y)
+                    .unwrap_or(y0);
+                assert!(
+                    moved < y0,
+                    "inspector body must scroll when table overflows: y0={y0:?} moved={moved:?}"
+                );
+
+                host.update(cx, |_, cx| cx.notify());
+                draw(cx);
+                let y_after_rerender = cx
+                    .debug_bounds("inspector-raw-json-section")
+                    .map(|b| b.origin.y)
+                    .unwrap_or(y0);
+                assert_eq!(
+                    y_after_rerender, moved,
+                    "scroll offset must persist across parent re-renders"
+                );
+
+                // Clicking close button must clear ShellView's inspector slot and drop the entity.
+                drop(inspector);
+                click_bounds(cx, "inspector-close");
+                cx.run_until_parked();
+                let cleared = shell.update(cx, |s, _| {
+                    s.inspected_plugin_id.borrow().is_none()
+                        && s.plugin_inspector.borrow().is_none()
+                });
+                assert!(cleared);
+                assert!(
+                    inspector_weak.upgrade().is_none(),
+                    "closing inspector must drop PluginInspectorView"
+                );
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_detail_timeout_clears_busy_and_reports_error() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let palette =
+                    Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+                shell.update(cx, |s, _| s.open_plugin_inspector("router-core".into()));
+
+                let shell_for_host = shell.clone();
+                let (_host, cx) = cx.add_window_view(move |_, _| InspectorHostHarness {
+                    shell: shell_for_host,
+                    palette,
+                    tx,
+                    row: router_test_row("router-core"),
+                    describe: None,
+                });
+                let cx: &mut VisualTestContext = cx;
+
+                draw(cx);
+                cx.run_until_parked();
+
+                let inspector = shell.update(cx, |s, _| {
+                    s.plugin_inspector
+                        .borrow()
+                        .clone()
+                        .expect("retained inspector entity")
+                });
+                let (_req, _held_reply) = next_plugin_action(&mut rx);
+                assert!(inspector.update(cx, |v, _| v.busy));
+
+                cx.background_executor
+                    .advance_clock(DETAIL_ACTION_TIMEOUT + std::time::Duration::from_secs(1));
+                draw(cx);
+
+                let (busy_after_timeout, err_after_timeout) =
+                    inspector.update(cx, |v, _| (v.busy, v.error.clone()));
+                assert!(!busy_after_timeout, "timeout must clear busy flag");
+                assert!(
+                    err_after_timeout
+                        .as_deref()
+                        .is_some_and(|m| m.contains("超时")),
+                    "timeout must show Chinese timeout error, got {err_after_timeout:?}"
+                );
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_plugin_switch_cancels_inflight_and_ignores_stale_reply() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let palette =
+                    Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+                shell.update(cx, |s, _| s.open_plugin_inspector("router-core".into()));
+
+                let shell_for_host = shell.clone();
+                let (host, cx) = cx.add_window_view(move |_, _| InspectorHostHarness {
+                    shell: shell_for_host,
+                    palette,
+                    tx,
+                    row: router_test_row("router-core"),
+                    describe: None,
+                });
+                let cx: &mut VisualTestContext = cx;
+
+                draw(cx);
+                cx.run_until_parked();
+
+                let inspector = shell.update(cx, |s, _| {
+                    s.plugin_inspector
+                        .borrow()
+                        .clone()
+                        .expect("retained inspector entity")
+                });
+                let (req_a, reply_a) = next_plugin_action(&mut rx);
+                assert!(matches!(
+                    req_a,
+                    PluginDrawerRequest::LoadDetail { ref id, .. } if id == "router-core"
+                ));
+
+                // Switch to another plugin while request A is still in flight.
+                shell.update(cx, |s, _| s.open_plugin_inspector("plugin-b".into()));
+                host.update(cx, |h, cx| {
+                    h.row = router_test_row("plugin-b");
+                    cx.notify();
+                });
+                draw(cx);
+                cx.run_until_parked();
+
+                let (req_b, reply_b) = next_plugin_action(&mut rx);
+                assert!(matches!(
+                    req_b,
+                    PluginDrawerRequest::LoadDetail { ref id, .. } if id == "plugin-b"
+                ));
+
+                // Stale reply for A must be ignored/canceled, and reply for B must populate.
+                let _ = reply_a.send(Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
+                    id: "router-core".into(),
+                    host: PluginHost::Gateway,
+                    module: "default".into(),
+                    granted_hosts: Vec::new(),
+                    settings: serde_json::json!({ "stale": true }),
+                })));
+                let _ = reply_b.send(Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
+                    id: "plugin-b".into(),
+                    host: PluginHost::Gateway,
+                    module: "default".into(),
+                    granted_hosts: Vec::new(),
+                    settings: serde_json::json!({ "plugin": "b" }),
+                })));
+                draw(cx);
+
+                let (loaded_id, busy_now, json_text) = inspector.update(cx, |v, cx| {
+                    let s = v
+                        .settings_input
+                        .as_ref()
+                        .map(|inp| inp.read(cx).value().to_string())
+                        .unwrap_or_default();
+                    (v.loaded_plugin_id.clone(), v.busy, s)
+                });
+                assert_eq!(loaded_id, "plugin-b");
+                assert!(!busy_now);
+                assert!(json_text.contains("\"plugin\": \"b\""));
+                assert!(!json_text.contains("stale"));
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_shell_view_clears_plugin_inspector_on_close_and_navigation() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let palette =
+                    Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+                let shell_weak = shell.downgrade();
+
+                let weak_1 = shell.update(cx, |s, cx| {
+                    s.open_plugin_inspector("router-core".into());
+                    let entity = cx.new(|_| {
+                        PluginInspectorView::new(
+                            palette,
+                            false,
+                            tx.clone(),
+                            shell_weak.clone(),
+                            router_test_row("router-core"),
+                        )
+                    });
+                    let w = entity.downgrade();
+                    *s.plugin_inspector.borrow_mut() = Some(entity);
+                    w
+                });
+                assert!(weak_1.upgrade().is_some());
+
+                if let Some(alive) = weak_1.upgrade() {
+                    alive.update(cx, |v, cx| v.close_inspector(cx));
+                }
+                cx.run_until_parked();
+                assert!(shell.read_with(cx, |s, _| {
+                    s.inspected_plugin_id.borrow().is_none()
+                        && s.plugin_inspector.borrow().is_none()
+                }));
+                assert!(weak_1.upgrade().is_none());
+
+                let weak_2 = shell.update(cx, |s, cx| {
+                    s.open_plugin_inspector("router-core".into());
+                    let entity = cx.new(|_| {
+                        PluginInspectorView::new(
+                            palette,
+                            false,
+                            tx,
+                            shell_weak,
+                            router_test_row("router-core"),
+                        )
+                    });
+                    let w = entity.downgrade();
+                    *s.plugin_inspector.borrow_mut() = Some(entity);
+                    s.goto(PageId::Overview);
+                    w
+                });
+                cx.run_until_parked();
+                assert!(shell.read_with(cx, |s, _| {
+                    s.inspected_plugin_id.borrow().is_none()
+                        && s.plugin_inspector.borrow().is_none()
+                }));
+                assert!(weak_2.upgrade().is_none());
+                drop(exec);
+            },
+            None,
+        );
     }
 }

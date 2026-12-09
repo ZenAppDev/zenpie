@@ -1,3 +1,4 @@
+#![cfg_attr(test, recursion_limit = "1024")]
 //! ZenPie Desktop：gpui-kit 外壳（01-architecture.md §4，02-layout.md）。
 //!
 //! - [`tokens`]：视觉 Token（纯数据）；
