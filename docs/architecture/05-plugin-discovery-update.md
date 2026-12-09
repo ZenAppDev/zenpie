@@ -53,9 +53,9 @@ ZenPie 的微内核与插件物理分仓，插件生态不依赖中心化应用�
 | `plugins[].id` | `string` | 是 | 全局唯一插件 ID（须与包内 `plugin.toml` 的 `id` 严格一致） |
 | `plugins[].name` / `description` / `license` | `string` | `license` 可选 | 展示名称、简介与 SPDX 许可证 |
 | `plugins[].path` | `string` | 是 | 源码在插件仓库内的相对路径（如 `core/mcp-hub`、`agents/codex`） |
-| `plugins[].version` | `string` | 是 | 最新稳定 SemVer 版本号（如 `"0.1.2"`） |
-| `plugins[].tag` | `string` | 是 | 对应 GitHub Release Tag（如 `"mcp-hub-v0.1.2"`） |
-| `plugins[].abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（如 `"0.1"`） |
+| `plugins[].version` | `string` | 是 | 最新稳定 SemVer 版本号（如 `"1.0.0"`） |
+| `plugins[].tag` | `string` | 是 | 对应 GitHub Release Tag（如 `"mcp-hub-v1.0.0"`） |
+| `plugins[].abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（如 `"1.0"`） |
 | `plugins[].decl_version` / `min_host_version` | `string` | 否 | 声明式 UI 版本与最低宿主版本，供下载前兼容性预筛 |
 | `plugins[].kind` | `string` | 是 | `"declarative"` \| `"wasm"` \| `"rust-dylib"` |
 | `plugins[].targets` | `string[]` | `rust-dylib` 必填 | 原生动态库支持的 target triple 列表；`wasm`/`declarative` 可省略或为 `["*"]` |

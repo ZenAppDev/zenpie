@@ -271,17 +271,25 @@ impl Matrix {
 
     /// 修改一个条目的三维分配，同步到承载它的宿主。返回写入后的设置。
     pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
+        self.set_batch(c, &[assignment]).await
+    }
+
+    /// 原子批量更新同能力下的多条三维分配（如 Skills 一键全选应用默认配置），只落盘一次。
+    pub async fn set_batch(
+        &self,
+        c: Capability,
+        assignments: &[Assignment],
+    ) -> Result<Value, MatrixError> {
         let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
         let current = self.settings(c, &plugin).await?;
-        if !self
-            .rows_for(c, &plugin, &current)
-            .await
-            .iter()
-            .any(|r| r.assignment.id == assignment.id)
-        {
-            return Err(MatrixError::UnknownEntry(assignment.id));
+        let known = self.rows_for(c, &plugin, &current).await;
+        let mut next = current;
+        for assignment in assignments {
+            if !known.iter().any(|r| r.assignment.id == assignment.id) {
+                return Err(MatrixError::UnknownEntry(assignment.id.clone()));
+            }
+            next = upsert(&next, assignment);
         }
-        let next = upsert(&current, &assignment);
         match (c, &self.agent) {
             (Capability::Skills, Some(a)) => a
                 .set_settings(&plugin, MODULE, next.clone())

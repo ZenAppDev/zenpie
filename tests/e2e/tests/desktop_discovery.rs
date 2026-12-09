@@ -404,5 +404,156 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
         assert_eq!(content, format!(r#"{{"owner":"{id}"}}"#));
     }
 
+    // 8. 双宿主启停、安装本机 agent 插件与彻底卸载闭环（含磁盘/状态/目录缓存即时同步）
+    center
+        .set_enabled("observer-a", PluginHost::Gateway, false)
+        .await
+        .expect("disable observer-a");
+    let after_disable = center.local_snapshot().await.expect("after disable");
+    assert!(
+        after_disable
+            .installed
+            .iter()
+            .any(|p| p.id == "observer-a" && !p.enabled && !p.active)
+    );
+    center
+        .set_enabled("observer-a", PluginHost::Gateway, true)
+        .await
+        .expect("re-enable observer-a");
+
+    // 校验双宿主 Pin / Unpin、热重载、订阅源查询及权限与模块设置读写
+    let sources = center.sources().await.expect("list sources");
+    assert!(sources.iter().any(|s| s.id == "official"));
+
+    center
+        .set_pinned("observer-a", PluginHost::Gateway, true)
+        .await
+        .expect("pin observer-a");
+    center
+        .set_pinned("skills-hub", PluginHost::Local, true)
+        .await
+        .expect("pin skills-hub");
+    let after_pin = center.local_snapshot().await.expect("after pin");
+    assert!(
+        after_pin
+            .installed
+            .iter()
+            .any(|p| p.id == "observer-a" && p.pinned)
+    );
+    assert!(
+        after_pin
+            .installed
+            .iter()
+            .any(|p| p.id == "skills-hub" && p.pinned)
+    );
+    center
+        .set_pinned("observer-a", PluginHost::Gateway, false)
+        .await
+        .expect("unpin observer-a");
+    center
+        .set_pinned("skills-hub", PluginHost::Local, false)
+        .await
+        .expect("unpin skills-hub");
+
+    center
+        .reload_plugin("observer-a", PluginHost::Gateway)
+        .await
+        .expect("reload gateway observer-a");
+    center
+        .reload_plugin("skills-hub", PluginHost::Local)
+        .await
+        .expect("reload local skills-hub");
+
+    let gw_saved = center
+        .save_plugin_detail(
+            "observer-a",
+            PluginHost::Gateway,
+            "default",
+            Some(&["api.example.com".to_string()]),
+            &json!({"sample_rate": 0.5}),
+        )
+        .await
+        .expect("save gw detail");
+    assert_eq!(gw_saved.granted_hosts, vec!["api.example.com".to_string()]);
+    assert_eq!(gw_saved.settings["sample_rate"], json!(0.5));
+    let gw_loaded = center
+        .load_plugin_detail("observer-a", PluginHost::Gateway, "default")
+        .await
+        .expect("load gw detail");
+    assert_eq!(gw_loaded.granted_hosts, vec!["api.example.com".to_string()]);
+    assert_eq!(gw_loaded.settings["sample_rate"], json!(0.5));
+
+    let local_saved = center
+        .save_plugin_detail(
+            "skills-hub",
+            PluginHost::Local,
+            "default",
+            None,
+            &json!({"skills": [{"id": "pdf", "name": "PDF", "files": {"SKILL.md": "# pdf\n"}}], "tag": "ok"}),
+        )
+        .await
+        .expect("save local detail");
+    assert_eq!(local_saved.settings["tag"], json!("ok"));
+    let local_loaded = center
+        .load_plugin_detail("skills-hub", PluginHost::Local, "default")
+        .await
+        .expect("load local detail");
+    assert_eq!(local_loaded.settings["tag"], json!("ok"));
+
+    let agent_install = center
+        .preview_install("agent-claude", Some("official"), PluginHost::Local)
+        .await
+        .expect("preview agent-claude");
+    center
+        .confirm_and_apply(&agent_install, &agent_install.new_combined_sha256)
+        .await
+        .expect("apply agent-claude");
+    center
+        .set_enabled("agent-claude", PluginHost::Local, true)
+        .await
+        .expect("enable agent-claude");
+    assert!(agent.agent_ids().iter().any(|id| id == "claude"));
+
+    center
+        .remove_plugin("observer-a", PluginHost::Gateway)
+        .await
+        .expect("remove gateway observer-a");
+    center
+        .remove_plugin("skills-hub", PluginHost::Local)
+        .await
+        .expect("remove local skills-hub");
+    center
+        .remove_plugin("agent-claude", PluginHost::Local)
+        .await
+        .expect("remove local agent-claude");
+
+    for id in ["observer-a", "skills-hub", "agent-claude"] {
+        assert!(!home.join("data/plugins").join(id).exists());
+        assert!(!home.join("data/plugins/.rollback").join(id).exists());
+        assert!(
+            !home
+                .join("data/plugin-state")
+                .join(format!("{id}.json"))
+                .exists()
+        );
+    }
+    let after_remove = center.local_snapshot().await.expect("after remove");
+    assert!(after_remove.installed.is_empty());
+    assert!(
+        after_remove
+            .exclusive_slots
+            .iter()
+            .all(|s| s.active_id.is_none())
+    );
+    assert!(agent.agent_ids().is_empty());
+    let catalog_after_remove = center
+        .cached_catalog(false)
+        .await
+        .expect("cached catalog after remove");
+    assert!(
+        catalog_after_remove.catalog.iter().all(|c| !c.installed),
+        "双宿主卸载后仓库目录应立即恢复为未安装态"
+    );
+
     ctl.stop().await.expect("stop");
 }

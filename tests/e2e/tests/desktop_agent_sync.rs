@@ -13,7 +13,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use desktop::agent_sync::{AgentKeyStore, plan_agent_sync_with_store};
+use desktop::agent_sync::{
+    AgentKeyStore, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy,
+    plan_agent_sync_with_store, plan_agent_sync_with_store_options,
+    plan_agent_sync_with_store_policy,
+};
 use desktop::federation::MemorySecrets;
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
@@ -74,6 +78,7 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     install_official(zh, "core/skills-hub");
     install_official(zh, "agents/opencode");
     install_official(zh, "agents/pi");
+    install_official(zh, "agents/zed");
 
     // 写入全局受管规则 ~/.zenpie/config/AGENTS.md
     let config_dir = zh.join("config");
@@ -105,7 +110,9 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
                     }
                 ],
                 "aliases": {
-                    "smart": "MiniMax-M4"
+                    "default": "MiniMax-M4",
+                    "minimax": "MiniMax-M4",
+                    "remote-claude": "cloud-hk/claude-sonnet"
                 }
             }),
         )
@@ -210,12 +217,29 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         oc_cfg["mcp"]["servers"]["zenpie"]["headers"]["Authorization"],
         json!(format!("Bearer {oc_api_key}"))
     );
+    assert_eq!(
+        oc_cfg["model"],
+        json!("zenpie/MiniMax-M4"),
+        "OpenCode 同步后应设置顶层默认 model 指向 ZenPie 默认路由"
+    );
     let oc_models = oc_cfg["providers"]["zenpie"]["models"]
         .as_object()
         .expect("opencode models");
     assert!(oc_models.contains_key("MiniMax-M4"));
     assert!(oc_models.contains_key("MiniMax-M3"));
-    assert!(oc_models.contains_key("smart"));
+    assert!(
+        oc_models.contains_key("remote-claude"),
+        "跨节点 peer 别名应保留在模型列表中"
+    );
+    assert!(
+        !oc_models.contains_key("default") && !oc_models.contains_key("minimax"),
+        "指向已有本地路由的冗余别名（default / minimax）不得污染 OpenCode 模型列表：{oc_models:?}"
+    );
+    assert_eq!(oc_models["MiniMax-M4"]["name"], json!("MiniMax-M4"));
+    assert_eq!(
+        oc_models["MiniMax-M4"]["capabilities"]["tools"],
+        json!(true)
+    );
 
     let oc_rules = read_text(uh, ".config/opencode/AGENTS.md");
     assert!(oc_rules.contains("owner=\"agent-opencode\""));
@@ -239,6 +263,51 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     .await
     .expect("idempotent opencode preview");
     assert!(preview_3.is_empty(), "落盘后再次同步应完全幂等");
+
+    // 4b. 修改 AGENTS.md 后，若关闭 include_rules 则跳过规则文件；开启时精确生成受管块 Diff
+    std::fs::write(
+        config_dir.join("AGENTS.md"),
+        "# ZenPie Global Rules v2\n\n- Updated rule.\n",
+    )
+    .expect("update AGENTS.md");
+    let skip_rules_preview = plan_agent_sync_with_store_options(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-opencode",
+        AgentSyncOptions {
+            include_rules: false,
+        },
+    )
+    .await
+    .expect("preview without rules");
+    assert!(
+        skip_rules_preview.is_empty(),
+        "关闭 include_rules 时不应触碰 AGENTS.md"
+    );
+    let with_rules_preview = plan_agent_sync_with_store_options(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-opencode",
+        AgentSyncOptions {
+            include_rules: true,
+        },
+    )
+    .await
+    .expect("preview with rules");
+    assert_eq!(with_rules_preview.changes.len(), 1);
+    assert_eq!(
+        with_rules_preview.changes[0].path,
+        "~/.config/opencode/AGENTS.md"
+    );
+    host.apply(&with_rules_preview, &with_rules_preview.digest)
+        .expect("apply updated rules");
+    assert!(read_text(uh, ".config/opencode/AGENTS.md").contains("Updated rule."));
 
     // 5. 同步 agent-pi：default_route 应置顶为 defaultModel，同时写入 models.json / mcp.json / AGENTS.md
     let pi_preview = plan_agent_sync_with_store(
@@ -271,7 +340,7 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         pi_mcp["mcpServers"]["zenpie"]["headers"]["Authorization"],
         json!(format!("Bearer {pi_key}"))
     );
-    assert!(read_text(uh, ".pi/agent/AGENTS.md").contains("Always verify with real tests."));
+    assert!(read_text(uh, ".pi/agent/AGENTS.md").contains("Updated rule."));
 
     // 6. 吊销 opencode 的旧 Key 后再次预览：自动检测并补签 1 把新 Key
     let _: Value = admin
@@ -301,4 +370,249 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         .collect();
     assert_eq!(rotated_keys.len(), 1);
     assert_ne!(rotated_keys[0].id, first_key_id);
+
+    // 7. 验证「私有保留 / 合并共管 / 全权接管」三种接管模式与一键回滚还原私有配置
+    let priv_cfg_path = uh.join(".config/opencode/opencode.json");
+    let mut oc_with_private: Value =
+        serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json")).expect("oc json");
+    oc_with_private["mcp"]["servers"]["my-private-mcp"] =
+        json!({"type": "local", "command": ["echo"]});
+    std::fs::write(
+        &priv_cfg_path,
+        serde_json::to_string_pretty(&oc_with_private).expect("ser") + "\n",
+    )
+    .expect("write private mcp");
+    let priv_md_path = uh.join(".config/opencode/AGENTS.md");
+    let orig_md = read_text(uh, ".config/opencode/AGENTS.md");
+    std::fs::write(&priv_md_path, format!("# User Private Rule\n\n{orig_md}"))
+        .expect("write private md");
+    let priv_skill_file = uh.join(".config/opencode/skills/user-private-skill/SKILL.md");
+    std::fs::create_dir_all(priv_skill_file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&priv_skill_file, "# Private Skill\n").expect("write priv skill");
+
+    // 7a. Private 模式拒绝覆盖私有配置
+    let private_err = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-opencode",
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::Private,
+            ..AgentSyncPolicy::default()
+        },
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await;
+    assert!(private_err.is_err(), "私有保留模式绝不应生成覆盖计划");
+
+    // 7b. Merge 模式保留私有 MCP、手写 AGENTS.md 与私有 Skill
+    let merge_preview = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-opencode",
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::Merge,
+            ..AgentSyncPolicy::default()
+        },
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await
+    .expect("merge preview");
+    host.apply(&merge_preview, &merge_preview.digest)
+        .expect("apply merge");
+    let after_merge: Value =
+        serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json")).expect("merge json");
+    assert!(
+        after_merge["mcp"]["servers"]
+            .get("my-private-mcp")
+            .is_some(),
+        "合并共管模式必须保留私有 MCP"
+    );
+    assert!(read_text(uh, ".config/opencode/AGENTS.md").contains("# User Private Rule"));
+    assert!(priv_skill_file.is_file(), "合并共管模式必须保留私有 Skill");
+
+    // 7c. FullTakeover 模式：用 ZenPie 接管 MCP/AGENTS.md 并清理私有 Skill，且支持一键回滚完整恢复
+    let takeover_preview = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-opencode",
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await
+    .expect("takeover preview");
+    let snap_id = host
+        .apply(&takeover_preview, &takeover_preview.digest)
+        .expect("apply takeover");
+    let after_takeover: Value =
+        serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json"))
+            .expect("takeover json");
+    assert!(
+        after_takeover["mcp"]["servers"]
+            .get("my-private-mcp")
+            .is_none(),
+        "全权接管模式应清理非 ZenPie 私有 MCP"
+    );
+    assert!(after_takeover["mcp"]["servers"].get("zenpie").is_some());
+    assert!(!read_text(uh, ".config/opencode/AGENTS.md").contains("# User Private Rule"));
+    assert!(read_text(uh, ".config/opencode/AGENTS.md").contains("Updated rule."));
+    assert!(
+        !priv_skill_file.exists(),
+        "全权接管模式应清理私有 Skill 文件"
+    );
+
+    // 一键回滚应字节级还原被接管前的私有 MCP、AGENTS.md 与私有 Skill
+    host.rollback(&snap_id).expect("rollback takeover");
+    let restored: Value = serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json"))
+        .expect("restored json");
+    assert!(restored["mcp"]["servers"].get("my-private-mcp").is_some());
+    assert!(read_text(uh, ".config/opencode/AGENTS.md").contains("# User Private Rule"));
+    assert_eq!(
+        std::fs::read_to_string(&priv_skill_file).expect("restored skill"),
+        "# Private Skill\n"
+    );
+
+    // 8. 按 Agent 独立配置默认模型：仅修改 agent-opencode 的默认模型为 claude-sonnet-4，
+    //    不改变网关全局 default_route（MiniMax-M4），也不影响 agent-pi 跟随网关默认。
+    let custom_model_preview = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-opencode",
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::Merge,
+            default_model: Some("claude-sonnet-4".into()),
+            ..AgentSyncPolicy::default()
+        },
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await
+    .expect("custom default model preview");
+    host.apply(&custom_model_preview, &custom_model_preview.digest)
+        .expect("apply custom default model");
+    let oc_custom: Value = serde_json::from_str(&read_text(uh, ".config/opencode/opencode.json"))
+        .expect("opencode custom model json");
+    assert_eq!(
+        oc_custom["model"], "zenpie/claude-sonnet-4",
+        "为 OpenCode 单独指定的默认模型必须写入 top-level model 字段"
+    );
+    let router_after = admin
+        .settings("router-core", "default")
+        .await
+        .expect("router settings unchanged");
+    assert_eq!(
+        router_after["default_route"], "MiniMax-M4",
+        "单个 Agent 指定默认模型不得改动网关全局 default_route"
+    );
+    let pi_follow_preview = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-pi",
+        &AgentSyncPolicy::default(),
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await
+    .expect("pi follow gateway default");
+    host.apply(&pi_follow_preview, &pi_follow_preview.digest)
+        .expect("apply pi follow");
+    let pi_after: Value =
+        serde_json::from_str(&read_text(uh, ".pi/agent/settings.json")).expect("pi settings");
+    assert_eq!(
+        pi_after["defaultModel"], "MiniMax-M4",
+        "未指定专属默认模型的 Agent 应继续跟随网关 default_route"
+    );
+
+    // 9. Zed 未启用时返回清晰的中文未就绪提示；启用后全局 $CONFIG_DIR/zed/AGENTS.md 受管规则同步落盘。
+    let zed_inactive_err = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-zed",
+        &AgentSyncPolicy::default(),
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await
+    .expect_err("inactive agent-zed must report friendly error");
+    assert!(
+        zed_inactive_err.contains("尚未启用"),
+        "未启用提示应引导用户启用插件：{zed_inactive_err}"
+    );
+
+    activate_local_plugin(&host, "agent-zed").await;
+    let zed_preview = plan_agent_sync_with_store_policy(
+        &admin,
+        &host,
+        &config_dir,
+        &store,
+        &inference_url,
+        "agent-zed",
+        &AgentSyncPolicy::default(),
+        Some(uh),
+        Some(&uh.join(".config")),
+    )
+    .await
+    .expect("zed plan");
+    assert!(
+        zed_preview
+            .changes
+            .iter()
+            .any(|c| c.path == "$CONFIG_DIR/zed/AGENTS.md"),
+        "agent-zed 必须包含全局 $CONFIG_DIR/zed/AGENTS.md 变更：{:?}",
+        zed_preview.changes
+    );
+    host.apply(&zed_preview, &zed_preview.digest)
+        .expect("apply zed");
+    let zed_rules = read_text(uh, ".config/zed/AGENTS.md");
+    assert!(
+        zed_rules.contains("zenpie:begin") && zed_rules.contains("Updated rule."),
+        "Zed 全局 AGENTS.md 应写入受管规则区块：{zed_rules}"
+    );
+    let zed_settings: Value =
+        serde_json::from_str(&read_text(uh, ".config/zed/settings.json")).expect("zed settings");
+    let zed_first_model =
+        &zed_settings["language_models"]["openai_compatible"]["ZenPie"]["available_models"][0];
+    assert_eq!(zed_first_model["name"], "MiniMax-M4");
+    assert_eq!(zed_first_model["display_name"], "MiniMax-M4");
+    assert_eq!(zed_first_model["capabilities"]["tools"], true);
+    assert_eq!(zed_first_model["capabilities"]["prompt_cache_key"], true);
+    assert_eq!(
+        zed_settings["agent"]["default_model"],
+        json!({"provider": "ZenPie", "model": "MiniMax-M4"}),
+        "agent-zed 必须设置 agent.default_model 指向 ZenPie 默认模型"
+    );
+    assert_eq!(
+        desktop::agent_sync::zed_credential_sync_for_preview(
+            "agent-zed",
+            &zed_preview,
+            &inference_url,
+        ),
+        Some(desktop::agent_sync::ZedCredentialSync::Write {
+            api_url: format!("{inference_url}/v1"),
+        }),
+        "agent-zed 同步落盘后必须触发系统钥匙串凭据写入"
+    );
 }

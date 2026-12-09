@@ -16,11 +16,13 @@ use serde_json::{Value, json};
 use zenpie_api::{
     ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NetworkZone,
     NewKeyRequest, NewKeyResponse, ObserverFlushResult, PipelineConfig, PipelineStatus,
-    PluginState, PoolKeyStatus, PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse,
-    ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, Status, ZoneProfile, mask_secret,
-    paths,
+    PluginState, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, Status,
+    UpdatePoolKeyRequest, ZoneProfile, mask_secret, paths,
 };
-use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey, ZoneProfileRecord};
+use zenpie_core::config::{
+    AdminKeyRecord, ApiKeyRecord, GatewayConfig, NewPoolKey, UpdatePoolKey, ZoneProfileRecord,
+};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::{Health, Strategy};
 use zenpie_host::bus::CallContext;
@@ -64,7 +66,7 @@ impl From<GatewayError> for AdminError {
     }
 }
 
-type AdminResult<T> = Result<Json<T>, AdminError>;
+pub(crate) type AdminResult<T> = Result<Json<T>, AdminError>;
 
 async fn admin_root() -> Json<Value> {
     Json(json!({
@@ -104,12 +106,13 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/keypools/{plugin}/{pool}/keys", post(add_pool_key))
         .route(
             "/api/v1/keypools/{plugin}/{pool}/keys/{key}",
-            delete(remove_pool_key),
+            put(update_pool_key).delete(remove_pool_key),
         )
         .route(
             "/api/v1/keypools/{plugin}/{pool}/strategy",
             put(set_strategy),
         )
+        .route(paths::PROVIDERS, get(list_providers))
         .route(paths::PROVIDERS_QUOTA, get(providers_quota))
         .route(
             "/api/v1/providers/{plugin}/{provider}/authorize",
@@ -135,6 +138,8 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(super::federation::admin_routes())
         .merge(super::sync::admin_routes())
         .merge(super::mcp_registry::routes())
+        .merge(super::mcp_servers::routes())
+        .merge(super::provider_models::admin_routes())
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             require_admin,
@@ -240,6 +245,7 @@ async fn confirm(
 
 async fn enable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
     s.set_enabled(&id, true).await?;
+    super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(id), None);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -250,6 +256,7 @@ async fn disable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminR
 
 async fn reload(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
     s.reload_plugin(&id).await?;
+    super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(id), None);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -506,35 +513,44 @@ fn health_str(h: Health) -> &'static str {
     }
 }
 
+pub(crate) fn pool_key_statuses(
+    s: &Shared,
+    cfg: &GatewayConfig,
+    plugin: &str,
+    pool: &str,
+) -> Result<Vec<PoolKeyStatus>, GatewayError> {
+    let now = Instant::now();
+    let plain = cfg
+        .pool_keys(&s.key, plugin, pool)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let live = s.keypools.snapshot(plugin, pool);
+    Ok(plain
+        .iter()
+        .map(|k| {
+            let slot = live.iter().find(|l| l.id.0 == k.id);
+            PoolKeyStatus {
+                id: k.id,
+                label: k.label.clone(),
+                masked: mask_secret(&k.secret),
+                health: slot
+                    .map_or("healthy", |l| health_str(l.health()))
+                    .to_string(),
+                cooldown_secs: slot
+                    .and_then(|l| l.cooldown_until())
+                    .map(|u| u.saturating_duration_since(now).as_secs()),
+                weight: k.weight,
+                priority: k.priority,
+            }
+        })
+        .collect())
+}
+
 async fn keypools(State(s): State<Arc<Shared>>) -> AdminResult<Vec<PoolStatus>> {
     let cfg = s.config();
-    let now = Instant::now();
     let mut out = Vec::new();
     for (plugin, pools) in &cfg.keypools {
         for (pool, spec) in pools {
-            let plain = cfg
-                .pool_keys(&s.key, plugin, pool)
-                .map_err(|e| GatewayError::Config(e.to_string()))?;
-            let live = s.keypools.snapshot(plugin, pool);
-            let keys = plain
-                .iter()
-                .map(|k| {
-                    let slot = live.iter().find(|l| l.id.0 == k.id);
-                    PoolKeyStatus {
-                        id: k.id,
-                        label: k.label.clone(),
-                        masked: mask_secret(&k.secret),
-                        health: slot
-                            .map_or("healthy", |l| health_str(l.health()))
-                            .to_string(),
-                        cooldown_secs: slot
-                            .and_then(|l| l.cooldown_until())
-                            .map(|u| u.saturating_duration_since(now).as_secs()),
-                        weight: k.weight,
-                        priority: k.priority,
-                    }
-                })
-                .collect();
+            let keys = pool_key_statuses(&s, &cfg, plugin, pool)?;
             out.push(PoolStatus {
                 plugin: plugin.clone(),
                 pool: pool.clone(),
@@ -544,6 +560,50 @@ async fn keypools(State(s): State<Arc<Shared>>) -> AdminResult<Vec<PoolStatus>> 
         }
     }
     Ok(Json(out))
+}
+
+async fn update_pool_key(
+    State(s): State<Arc<Shared>>,
+    Path((plugin, pool, key_id)): Path<(String, String, u64)>,
+    Json(req): Json<UpdatePoolKeyRequest>,
+) -> AdminResult<Value> {
+    if let Some(secret) = req.secret.as_deref()
+        && secret.trim().is_empty()
+    {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "新凭据明文不能为空白；若仅修改备注或权重请省略 secret 字段",
+        ));
+    }
+    let master_key = s.key.clone();
+    let rotated = s.mutate_config("keypool.changed", |cfg| {
+        let updated = cfg
+            .update_pool_key(
+                &master_key,
+                &plugin,
+                &pool,
+                key_id,
+                UpdatePoolKey {
+                    label: req.label.as_deref(),
+                    secret: req.secret.as_deref().map(str::trim),
+                    weight: req.weight,
+                    priority: req.priority,
+                },
+            )
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
+        updated.ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}#{key_id}")))
+    })?;
+    s.rebuild_keypools_resetting(if rotated {
+        Some((&plugin, &pool, key_id))
+    } else {
+        None
+    })?;
+    s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
+    if rotated {
+        super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(plugin), None);
+    }
+    Ok(Json(json!({"ok": true, "rotated": rotated})))
 }
 
 async fn add_pool_key(
@@ -568,6 +628,7 @@ async fn add_pool_key(
     })?;
     s.rebuild_keypools()?;
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
+    super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(plugin), None);
     Ok(Json(json!({"id": id})))
 }
 
@@ -614,6 +675,7 @@ async fn set_strategy(
         Ok(())
     })?;
     s.rebuild_keypools()?;
+    s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
     Ok(Json(json!({"ok": true})))
 }
 
@@ -710,6 +772,11 @@ async fn finish(
         "keypool.changed",
         json!({"plugin": plugin, "pool": provider}),
     );
+    super::provider_models::trigger_background_refresh(
+        Arc::clone(&s),
+        Some(plugin),
+        Some(provider),
+    );
     Ok(Json(json!({"id": id})))
 }
 
@@ -722,6 +789,7 @@ const QUOTA_CALL_BUDGET: Duration = Duration::from_secs(12);
 struct ProviderDescriptor {
     id: String,
     name: String,
+    auth: Vec<String>,
     quota_supported: Option<bool>,
     quota_pool: Option<String>,
 }
@@ -746,6 +814,18 @@ fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&id)
                 .to_string();
+            let auth = item
+                .get("auth")
+                .and_then(Value::as_array)
+                .map(|vals| {
+                    vals.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             let quota_supported = item.get("quota_supported").and_then(Value::as_bool);
             let quota_pool = item
                 .get("quota_pool")
@@ -756,6 +836,7 @@ fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
             Some(ProviderDescriptor {
                 id,
                 name,
+                auth,
                 quota_supported,
                 quota_pool,
             })
@@ -789,7 +870,7 @@ fn classify_quota_error(raw_code: Option<&str>, message: &str) -> ProviderQuotaS
     }
 }
 
-fn redact_quota_message(s: &Shared, raw: &str) -> String {
+pub(crate) fn redact_quota_message(s: &Shared, raw: &str) -> String {
     super::pipeline::redact_observer_text(&s.keypools, &[], raw)
 }
 
@@ -890,10 +971,95 @@ fn interpret_quota_value(
     }
 }
 
+/// `GET /api/v1/providers`：轻量枚举全部已激活 `provider` 插件声明的供应商与认证方式（零上游网络请求）。
+async fn list_providers(State(s): State<Arc<Shared>>) -> Json<Vec<ProviderDescriptorInfo>> {
+    let mut provider_plugins: Vec<(String, String)> = s
+        .plugin_infos()
+        .into_iter()
+        .filter(|info| {
+            matches!(info.state, PluginState::Active { .. })
+                && info.slots.iter().any(|sl| sl.slot == "provider")
+        })
+        .map(|info| (info.id, info.name))
+        .collect();
+    provider_plugins.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let futs = provider_plugins
+        .into_iter()
+        .map(|(plugin_id, plugin_name)| {
+            let s = Arc::clone(&s);
+            async move {
+                let Ok(plugin) = s.loader.plugin(&plugin_id).await else {
+                    return Vec::new();
+                };
+                let Ok(out) = plugin
+                    .call(
+                        &CallContext::host().with_budget(QUOTA_LIST_BUDGET),
+                        "provider",
+                        "list-providers",
+                        b"{}".to_vec(),
+                    )
+                    .await
+                else {
+                    return Vec::new();
+                };
+                let Ok(raw) = unwrap_result(out.value.unwrap_or(Value::Null)) else {
+                    return Vec::new();
+                };
+                parse_provider_descriptors(&raw)
+                    .into_iter()
+                    .map(|desc| ProviderDescriptorInfo {
+                        plugin_id: plugin_id.clone(),
+                        plugin_name: plugin_name.clone(),
+                        provider_id: desc.id,
+                        name: desc.name,
+                        auth: desc.auth,
+                        quota_supported: desc.quota_supported,
+                        quota_pool: desc.quota_pool,
+                    })
+                    .collect::<Vec<_>>()
+            }
+        });
+
+    let mut out: Vec<ProviderDescriptorInfo> = futures_util::future::join_all(futs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    out.sort_by(|a, b| {
+        a.plugin_id
+            .cmp(&b.plugin_id)
+            .then_with(|| a.provider_id.cmp(&b.provider_id))
+    });
+    Json(out)
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ProvidersQuotaQuery {
+    /// 仅返回已配置对应 KeyPool 且支持配额查询的供应商条目（桌面端自适应隐藏未绑定区域/供应商）。
+    #[serde(default)]
+    configured_only: bool,
+}
+
+fn provider_quota_pool_configured(
+    cfg: &GatewayConfig,
+    plugin_id: &str,
+    desc: &ProviderDescriptor,
+) -> bool {
+    let effective_pool = desc.quota_pool.as_deref().unwrap_or(&desc.id);
+    cfg.has_pool_keys(plugin_id, effective_pool)
+}
+
 /// `GET /api/v1/providers/quota`：按需并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
 ///
 /// 单个插件或 provider 的超时、未配置、不支持或报错均局部隔离，绝不拖垮其它条目，且全部提示文本经宿主强制脱敏。
-async fn providers_quota(State(s): State<Arc<Shared>>) -> Json<ProviderQuotaResponse> {
+/// 传入 `?configured_only=true` 时，自动跳过未配置 KeyPool 的供应商与不支持配额的供应商（例如仅绑定 `minimax-cn` 时隐藏 `minimax-global`）。
+async fn providers_quota(
+    State(s): State<Arc<Shared>>,
+    Query(query): Query<ProvidersQuotaQuery>,
+) -> Json<ProviderQuotaResponse> {
+    let cfg = s.config();
+    let configured_only = query.configured_only;
     let mut provider_plugins: Vec<(String, String)> = s
         .plugin_infos()
         .into_iter()
@@ -976,20 +1142,33 @@ async fn providers_quota(State(s): State<Arc<Shared>>) -> Json<ProviderQuotaResp
     let mut quota_tasks = Vec::new();
     for item in futures_util::future::join_all(list_futs).await {
         match item {
-            Err(err_entry) => entries.push(err_entry),
+            Err(err_entry) => {
+                let plugin_has_any_key = cfg
+                    .keypools
+                    .get(&err_entry.plugin_id)
+                    .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()));
+                if !configured_only || plugin_has_any_key {
+                    entries.push(err_entry);
+                }
+            }
             Ok((plugin_id, plugin, descriptors)) => {
                 for desc in descriptors {
                     if desc.quota_supported == Some(false) {
-                        entries.push(ProviderQuotaEntry {
-                            plugin_id: plugin_id.clone(),
-                            provider_id: desc.id,
-                            label: desc.name,
-                            quota_pool: desc.quota_pool,
-                            status: ProviderQuotaStatus::Unsupported,
-                            quota: None,
-                            message: Some("该供应商不支持配额查询".into()),
-                            latency_ms: 0,
-                        });
+                        if !configured_only {
+                            entries.push(ProviderQuotaEntry {
+                                plugin_id: plugin_id.clone(),
+                                provider_id: desc.id,
+                                label: desc.name,
+                                quota_pool: desc.quota_pool,
+                                status: ProviderQuotaStatus::Unsupported,
+                                quota: None,
+                                message: Some("该供应商不支持配额查询".into()),
+                                latency_ms: 0,
+                            });
+                        }
+                        continue;
+                    }
+                    if configured_only && !provider_quota_pool_configured(&cfg, &plugin_id, &desc) {
                         continue;
                     }
                     let s = Arc::clone(&s);
@@ -1038,6 +1217,14 @@ async fn providers_quota(State(s): State<Arc<Shared>>) -> Json<ProviderQuotaResp
 
     // 2. 并发拉取每个 provider 的配额快照（单条目超时与错误隔离）
     entries.extend(futures_util::future::join_all(quota_tasks).await);
+    if configured_only {
+        entries.retain(|e| {
+            !matches!(
+                e.status,
+                ProviderQuotaStatus::Unconfigured | ProviderQuotaStatus::Unsupported
+            )
+        });
+    }
     entries.sort_by(|a, b| {
         a.plugin_id
             .cmp(&b.plugin_id)
@@ -1077,6 +1264,7 @@ async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::Storage
 async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<zenpie_api::ClearCacheResult> {
     let freed_bytes = zenpie_x::clear_cache(&s.dirs)
         .map_err(|e| GatewayError::Config(format!("清理缓存失败：{e}")))?;
+    s.emit("storage.changed", json!({"freed_bytes": freed_bytes}));
     Ok(Json(zenpie_api::ClearCacheResult { freed_bytes }))
 }
 
@@ -1391,6 +1579,7 @@ mod tests {
             {
                 "id": "zenmux-builder",
                 "name": "ZenMux Builder Plan",
+                "auth": ["api_key"],
                 "quota_supported": true,
                 "quota_pool": "zenmux-management"
             },
@@ -1400,14 +1589,21 @@ mod tests {
             },
             {
                 "id": "minimax-cn",
-                "label": "MiniMax (CN)"
+                "label": "MiniMax (CN)",
+                "auth": ["api_key"]
+            },
+            {
+                "id": "copilot",
+                "name": "GitHub Copilot",
+                "auth": ["device_code"]
             },
             {"id": ""}
         ]);
         let list = parse_provider_descriptors(&raw);
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert_eq!(list[0].id, "zenmux-builder");
         assert_eq!(list[0].name, "ZenMux Builder Plan");
+        assert_eq!(list[0].auth, vec!["api_key".to_string()]);
         assert_eq!(list[0].quota_supported, Some(true));
         assert_eq!(list[0].quota_pool.as_deref(), Some("zenmux-management"));
         assert_eq!(list[1].id, "openai");
@@ -1415,6 +1611,63 @@ mod tests {
         assert_eq!(list[1].quota_supported, Some(false));
         assert_eq!(list[2].name, "MiniMax (CN)");
         assert_eq!(list[2].quota_supported, None);
+        assert_eq!(list[3].auth, vec!["device_code".to_string()]);
+    }
+
+    #[test]
+    fn adaptive_quota_pool_check_distinguishes_configured_regions() {
+        let key = zenpie_core::crypto::MasterKey::generate().expect("key");
+        let mut cfg = GatewayConfig::default();
+        cfg.add_pool_key(
+            &key,
+            "provider-minimax",
+            "minimax-cn",
+            NewPoolKey {
+                label: "cn",
+                secret: "sk-cn-1234",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add cn");
+
+        let cn = ProviderDescriptor {
+            id: "minimax-cn".into(),
+            name: "MiniMax CN".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(true),
+            quota_pool: None,
+        };
+        let global = ProviderDescriptor {
+            id: "minimax-global".into(),
+            name: "MiniMax Global".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(true),
+            quota_pool: None,
+        };
+        let zenmux = ProviderDescriptor {
+            id: "zenmux-builder".into(),
+            name: "ZenMux Builder".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(true),
+            quota_pool: Some("zenmux-management".into()),
+        };
+
+        assert!(provider_quota_pool_configured(
+            &cfg,
+            "provider-minimax",
+            &cn
+        ));
+        assert!(!provider_quota_pool_configured(
+            &cfg,
+            "provider-minimax",
+            &global
+        ));
+        assert!(!provider_quota_pool_configured(
+            &cfg,
+            "provider-zenmux",
+            &zenmux
+        ));
     }
 
     #[test]

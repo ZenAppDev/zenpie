@@ -112,6 +112,16 @@ impl Dirs {
         self.config.join("desktop.json")
     }
 
+    /// 全局受管指令规则正文：`<config>/AGENTS.md`（11 规范 §2.1）。
+    pub fn global_agents_md_path(&self) -> PathBuf {
+        self.config.join("AGENTS.md")
+    }
+
+    /// 可选额外 `AGENTS.md` 规则模板目录：`<config>/agents-md`（13 规范 §3.1）。
+    pub fn agents_md_dir(&self) -> PathBuf {
+        self.config.join("agents-md")
+    }
+
     /// OTA 更新偏好：`<config>/update-prefs.json`。
     pub fn update_prefs_path(&self) -> PathBuf {
         self.config.join("update-prefs.json")

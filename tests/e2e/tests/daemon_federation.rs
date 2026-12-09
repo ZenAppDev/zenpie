@@ -750,9 +750,16 @@ async fn e2e_fed_003_network_switch_and_zone_anti_exfiltration() {
     );
     let body = resp_json(denied).await;
     assert_eq!(body["error"]["code"], "peer_unreachable");
+    // 排除 node_cloud 在添加 KeyPool 后自身触发的后台模型目录发现（GET /cloud/v1/models），
+    // 确保绝没有任何推理请求外泄到 cloud-hk。
+    let leaked: Vec<_> = up
+        .hits("/cloud/")
+        .into_iter()
+        .filter(|s| !(s.method == "GET" && s.path == "/cloud/v1/models"))
+        .collect();
     assert!(
-        up.hits("/cloud/").is_empty(),
-        "private corp request must NEVER leak to external cloud-hk"
+        leaked.is_empty(),
+        "private corp request must NEVER leak to external cloud-hk: {leaked:?}"
     );
 
     // 2. 显式开启 allow_cross_zone_fallback = true 后允许回退到 cloud-hk

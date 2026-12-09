@@ -21,7 +21,7 @@ Linux 上访问 Secret Service 有两条路线。一条经 `libdbus`（`dbus` / 
 ## 否决的方案
 
 - **Linux 一律只存 `0600` 文件**：最初的提议，理由是 Linux 会引入 C 依赖。实测纯 Rust 的 `zbus` 路线零 C，而且 `zbus` 已经经 gpui（`ashpd` / `accesskit_unix`）在桌面端 Linux 依赖树里，所以 C 依赖的理由不成立。只存文件会让有 Secret Service 的主流桌面发行版白白失去系统级保护。
-- **用 `keyring` 的 `dbus-secret-service-keyring-store`（libdbus）**：要么链接系统 `libdbus-1`，要么用 `vendored` 特性经 `cc` 编译 libdbus C 源码。两者都违反 [ADR-0004](0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)：桌面端的 C 来源要逐条审计，只允许 gpui 关不掉的那几个。
+- **用 `keyring` 的 `dbus-secret-service-keyring-store`（libdbus）**：要么链接系统 `libdbus-1`，要么用 `vendored` 特性经 `cc` 编译 libdbus C 源码。两者都违反 [ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)（原 ADR-0004）：桌面端的 C 来源要逐条审计，只允许白名单登记的极少数来源。
 - **安全存储不可用时拒绝保存（fail-closed）**：无头 / WSL 用户会完全无法管理远端节点。管理 Key 只授予管理面，`0600` 文件已与 `gateway.json` 物理隔离，降级的风险可以接受，而且降级会在落盘形态里显式标出。
 
 ## 重查条件

@@ -76,14 +76,14 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 | 宿主 | 职责 |
 | --- | --- |
 | **ZenPie Desktop** | 运行本地 Skills 和 Agent 插件，渲染插件声明的设置界面，应用经用户确认的本地 Agent 配置变更。 |
-| **`zenpied`** | 承载模型路由、供应商和 MCP 插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。网关可在没有 C/C++ 编译器的环境中构建，桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) |
+| **`zenpied`** | 承载模型路由、供应商和 MCP 插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。核心与宿主库（`zenpie-core` / `zenpie-host` / `wasmi` / TLS）保持严格零 C 编译；可执行入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
 
 微内核负责执行插件权限约束，官方与社区插件共用同一套接口。`router`、`mcp` 和 `skills` 各自为独占槽位，同一槽位最多启用一个插件。多个供应商和 Agent 插件可以同时运行。
 
 ## 插件生态
 
 - **安装插件。** 官方插件仓库提供 `registry.json` 目录，社区也可以在独立仓库发布 `.zenpie-plugin` 包。ZenPie 会校验包摘要，并展示权限变更供用户确认。[官方插件](https://github.com/ZenAppDev/zenpie-plugins) · [插件发现与更新](docs/architecture/05-plugin-discovery-update.md)
-- **开发插件。** 宿主 `0.3.0` 引入 `1.0` 版插件 ABI、声明式 UI 和管理 API 契约，同时兼容基于 ABI `0.1` 构建的插件。插件 `1.0` 基线覆盖纯声明包与由 `wasmi` 解释执行的 Core WebAssembly。开发时可使用 `zenpie-plugin` Rust SDK、`zenpie-plugin-test` 合规测试套件和离线预览工具 `zenpie-preview`。[插件 ABI 指南](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [变更日志](CHANGELOG.md)
+- **开发插件。** ZenPie 采用 `1.0` 版插件 ABI、声明式 UI 和管理 API 契约（预发布 `0.1` ABI 兼容已退役）。插件 `1.0` 基线覆盖纯声明包与由 `wasmi` 解释执行的 Core WebAssembly。开发时可使用 `zenpie-plugin` Rust SDK、`zenpie-plugin-test` 合规测试套件和离线预览工具 `zenpie-preview`。[插件 ABI 指南](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [变更日志](CHANGELOG.md)
 - **M4 计划。** 中间件与观察者管线、通过私有 Git 仓库跨设备同步均已完成设计，待实现。[中间件与观察者](docs/architecture/12-middleware-and-observer.md) · [跨设备同步](docs/architecture/13-cross-device-sync.md)
 
 ## 开发指引

@@ -245,7 +245,9 @@
 ```
 
 - **空状态铁律**：首次装完 `mcp-hub` 尚无条目时，右区直接呈现「`+ 从 MCP 黄页搜索添加`（主按钮）」「`手动添加服务`」「`粘贴 JSON 导入`」与「启用内置 WebSearch（`web_search`/`fetch`）」的清晰引导，**绝不提示用户去调用管理 API 或 CLI**。
-- **统一输入与密码控件**：桌面端 `desktop::ui` 须补齐原生文本输入、密码掩码输入与多行 JSON 粘贴控件，同时打通「模型与 KeyPool」页的 `+ 添加 Key` 表单（对接已有的 `Command::AddPoolKey`），让供应商凭据与 MCP 凭据享受一致的零 CLI 体验。
+- **信息架构归位与条目合并**：MCP 与联网搜索凭据仅在「能力中心 → MCP」统一管理，不与「模型与路由」中的模型供应商混淆；内置 `web_search` 与 `fetch` 在左栏合并为单一「`Web Search & Fetch`」入口，右栏集中管理两个工具开关、搜索源凭据、分发范围与加载模式，底层保留双 `Assignment` 兼容 `tools/list` 与 `zenpie_find_tools`。
+- **端到端 MCP 去重**：黄页搜索、审阅详情、手动 HTTP 与粘贴 JSON 导入统一按规范 ID、规范化端点 URL（小写协议/主机、去默认端口与末尾 `/`）及 Registry 核心 slug 比对已安装服务；已添加项在黄页标为「已添加」并支持一键「去编辑」，后端 `POST /api/v1/mcp/servers` 与 Registry 确认端点遇重复项返回 `409 Conflict` 拒绝静默创建克隆条目。
+- **统一输入与密码控件**：桌面端 `desktop::ui` 使用原生文本输入、带明暗切换的密码掩码输入（`Input::mask_toggle()`）与多行 JSON 粘贴控件（`Textarea`），统一打通「模型与路由」的自动识别已安装插件点选添加 Key / 路由编辑、原地修改轮换（`PUT /api/v1/keypools/{plugin}/{pool}/keys/{key}`，轮换时自动重置健康态）/ OAuth 与设备码账号登录，以及 `GET /api/v1/providers` 全量供应商发现与 `?configured_only=true` 自适应配额过滤，实现完整零 CLI 体验。
 - **目录源设置克制折叠**：右上角 `[源设置 ▾]` 折叠管理官方 Registry、Glama / Smithery / PulseMCP 开关与自定义私有索引 URL，平时零干扰。
 
 ---

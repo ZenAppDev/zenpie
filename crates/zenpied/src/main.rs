@@ -12,6 +12,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(all(windows, target_env = "msvc"))]
+extern crate vc_ltl as _;
+
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use zenpie_host::probe::CrashGuard;

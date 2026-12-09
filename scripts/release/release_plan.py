@@ -343,6 +343,14 @@ def self_test() -> None:
         # 8. 预发布 / 非 v 前缀标签不参与仲裁
         case("预发布与无关标签不占名")
         assert stable_tag_versions(["v1.0.0-rc.1", "sdk-v2.0.0", "v1.2.3", "refs/tags/v1.2.4^{}"]) == [(1, 2, 3), (1, 2, 4)]
+
+        # 9. PATCH 满 9 进位 MINOR（0.4.9 → 0.5.0；MINOR 不自动越过 1.0.0）
+        case("PATCH 满 9 进位 MINOR 且不自动跨主版本")
+        assert choose_version((0, 4, 0), [(0, 4, 0)]) == (0, 4, 1)
+        assert choose_version((0, 4, 8), [(0, 4, 8)]) == (0, 4, 9)
+        assert choose_version((0, 4, 9), [(0, 4, 9)]) == (0, 5, 0)
+        assert choose_version((0, 4, 0), [(0, 4, 9), (0, 5, 0)]) == (0, 5, 1)
+        assert choose_version((0, 9, 9), [(0, 9, 9)]) == (0, 10, 0)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("release_plan self-test: ok")
