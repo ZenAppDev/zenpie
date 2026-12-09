@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-09
+
 - 新增 M×N 跨协议转换与独占 `protocol` 槽位（Core Wasm ABI `1.1`，ADR-0010）：宿主同时兼容 ABI `1.0` 与 `1.1` 插件；配合官方 `protocol-hub` 插件与新版 `router-core`，支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Gemini 之间全量非流式/流式 SSE 互转、同协议零拷贝直通、异构 Failover、有损降级（`best_effort` / `strict`）及对等联邦兜底转换。
 - 面向插件和工具作者：契约 crate `zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test` 与 `zenpie-api` 独立升级至 `1.1.0`（`zenpie-decl` 保持 `1.0.0`），新增 `abi_section_1_1!`、`export_1_1!`、`protocol` 槽位接口常量与协议转换管理面查询契约；所有现有 ABI `1.0` 插件继续原样兼容。
 - 桌面端与管理面新增协议转换视图：新增 `GET /api/v1/protocol/status` 与 `PUT /api/v1/protocol/config`，在「模型与路由」页面展示当前生效的协议转换插件、支持的协议对矩阵与降级模式开关，并接入跨设备配置同步。
@@ -58,7 +60,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.3.0
