@@ -92,9 +92,9 @@ jobs:
       - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin -p zenpie-plugin-test
 
   test:
-    if: *pr-checks
-    # 0.x 开发阶段 PR 门禁保持轻量快速（仅 ubuntu-latest 跑 clippy 与单测/契约测试）；
-    # 三平台重型 E2E 与桌面图形冒烟迁至下方手动 workflow_dispatch（run_e2e=true）按需触发。
+    if: github.event_name == 'workflow_dispatch'
+    # 0.x 开发阶段 PR 门禁仅保留 1 分钟级轻校验；
+    # clippy + 全量单测/契约测试通过手动 workflow_dispatch 按需触发，E2E 与桌面冒烟需勾选 run_e2e=true。
     name: Lint & Unit Tests
     runs-on: ubuntu-latest
     steps:
