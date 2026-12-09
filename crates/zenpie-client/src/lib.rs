@@ -23,10 +23,11 @@ use zenpie_api::{
     ClearCacheResult, ConfirmRequest, DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest,
     NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
     PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
-    PluginUpdateStatus, PoolStatus, RequestTrace, RollbackResult, SourceInfo, SourcesList, Status,
-    StorageStats, SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, UpdatePeerRequest, ZoneProfile, paths,
+    PluginUpdateStatus, PoolStatus, ProviderQuotaResponse, RequestTrace, RollbackResult,
+    SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
+    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
+    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, UpdatePeerRequest,
+    ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -289,6 +290,11 @@ impl AdminClient {
     /// KeyPool 概览。
     pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
         self.get(paths::KEYPOOLS).await
+    }
+
+    /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。
+    pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
+        self.get(paths::PROVIDERS_QUOTA).await
     }
 
     /// 往 KeyPool 加 Key。

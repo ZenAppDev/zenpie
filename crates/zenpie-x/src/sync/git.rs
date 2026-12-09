@@ -2,7 +2,7 @@
 //!
 //! 严禁引入 `git2` / `libgit2-sys` 等 C 依赖；每次调用统一强制注入防钩子 RCE 与禁符号链接参数：
 //! `-c core.hooksPath=<empty-hooks-dir> -c core.fsmonitor=false -c core.symlinks=false -c protocol.ext.allow=never`
-//! 并强制设置 `GIT_TERMINAL_PROMPT=0` 与 `LC_ALL=C`。
+//! 并强制设置 `GIT_TERMINAL_PROMPT=0` 与 `LC_ALL=C`；Windows 上同时附带 `CREATE_NO_WINDOW` 避免闪烁黑框。
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -125,6 +125,8 @@ impl GitRunner {
         fs::create_dir_all(&self.empty_hooks_dir).map_err(|e| SyncError::Io(e.to_string()))?;
         let hooks_arg = format!("core.hooksPath={}", self.empty_hooks_dir.display());
         let mut cmd = Command::new("git");
+        // Windows 上后台调用 git 必须带 CREATE_NO_WINDOW，防止无控制台宿主弹出黑色命令行窗口
+        crate::process::configure_no_window(&mut cmd);
         // 13 规范 §7：强制防钩子 RCE、禁 fsmonitor、禁 symlinks、禁 ext 协议
         cmd.args([
             "-c",
@@ -416,7 +418,9 @@ mod tests {
         }
         // 建裸仓并在其中写入恶意钩子
         fs::create_dir_all(&bare).expect("mkdir bare");
-        let status = Command::new("git")
+        let mut init_bare = Command::new("git");
+        crate::process::configure_no_window(&mut init_bare);
+        let status = init_bare
             .args(["init", "--bare", bare.to_str().expect("str")])
             .status()
             .expect("init bare");

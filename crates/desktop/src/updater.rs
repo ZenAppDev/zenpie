@@ -4,10 +4,11 @@
 //! 以及点击「立即重启更新」时的 `daemonctl` 优雅排空 + 双二进制替换装弹（`relaunch = true`）。
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use zenpie_x::dirs::Dirs;
-use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer};
+use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable};
 use zenpie_x::ota::{
     AssetFamily, HttpClient, OtaConfig, OtaError, PendingUpdate, PreparedUpdate, ReleaseOffer,
     UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
@@ -155,6 +156,115 @@ impl DesktopUpdater {
         &self.state
     }
 
+    /// 是否已有校验完成的更新等待应用。
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, UpdateState::Ready(_))
+    }
+
+    /// 获取供后台异步检查复用的只读参数（避免构造丢弃态 `DesktopUpdater` 导致主状态机失步）。
+    pub fn background_check_params(&self) -> (HttpClient, OtaConfig, PathBuf) {
+        (
+            self.client.clone(),
+            self.config.clone(),
+            self.cache_dir.join("ota-latest.json"),
+        )
+    }
+
+    /// 合并后台异步检查结果到唯一权威状态机（处于 `Downloading`/`Ready` 时忽略旧检查结果）。
+    pub fn apply_check_result(
+        &mut self,
+        result: Result<Option<ReleaseOffer>, OtaError>,
+    ) -> &UpdateState {
+        if matches!(
+            self.state,
+            UpdateState::Downloading { .. } | UpdateState::Ready(_)
+        ) {
+            return &self.state;
+        }
+        match result {
+            Ok(Some(offer)) => {
+                self.state = UpdateState::Available(offer);
+            }
+            Ok(None) => {
+                self.state = UpdateState::UpToDate;
+            }
+            Err(e) => {
+                self.state = UpdateState::Failed(e.to_string());
+            }
+        }
+        &self.state
+    }
+
+    /// 校验目标安装目录可写并切换至 `Downloading` 状态，返回后台异步下载所需参数。
+    pub fn begin_background_download(
+        &mut self,
+        version: String,
+    ) -> Result<(HttpClient, OtaConfig, PathBuf, PathBuf), OtaError> {
+        let target_dir = self
+            .current_exe
+            .parent()
+            .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?
+            .to_path_buf();
+        if let Err(e) = ensure_target_writable(&target_dir) {
+            self.state = UpdateState::Failed(e.to_string());
+            return Err(e);
+        }
+        self.state = UpdateState::Downloading { version };
+        Ok((
+            self.client.clone(),
+            self.config.clone(),
+            self.data_dir.clone(),
+            target_dir,
+        ))
+    }
+
+    /// 将已校验落盘的暂存包装弹为后台替换器（`relaunch = false`）并切至 `Ready`。
+    ///
+    /// 若此前已有后台替换器，先安全终止并清理旧 helper，避免在 Windows 上提前关闭管道误触发旧替换器。
+    pub fn arm_staged(&mut self, prepared: PreparedUpdate) -> Result<&PreparedUpdate, OtaError> {
+        if let Some(old) = self.armed_background.take() {
+            old.cancel();
+        }
+        let armed = match arm_replacer(
+            &self.data_dir,
+            &prepared.manifest_path,
+            &self.current_exe,
+            false,
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                self.state = UpdateState::Failed(e.to_string());
+                return Err(e);
+            }
+        };
+        self.armed_background = Some(armed);
+        self.state = UpdateState::Ready(prepared);
+        match &self.state {
+            UpdateState::Ready(p) => Ok(p),
+            _ => unreachable!(),
+        }
+    }
+
+    /// 记录异步下载/暂存失败并更新状态机（避免停留在 `Downloading` 死锁重试）。
+    pub fn apply_stage_error(&mut self, err: &OtaError) {
+        self.state = UpdateState::Failed(err.to_string());
+    }
+
+    /// 主动取消当前后台替换器（供测试或放弃待应用更新时释放资源）。
+    pub fn cancel_armed_background(&mut self) {
+        if let Some(old) = self.armed_background.take() {
+            old.cancel();
+        }
+    }
+
+    /// 正常退出前将已装弹的后台替换器交由操作系统在进程真正退出时唤醒，
+    /// 防止后台会话线程提前 `Drop` 控制器在窗口关闭前误触发 Windows 替换。
+    pub fn keep_armed_until_exit(&mut self) {
+        if let Some(armed) = self.armed_background.take() {
+            armed.keep_until_exit();
+        }
+    }
+
     /// 当前偏好设置。
     pub fn prefs(&self) -> &UpdatePreferences {
         &self.prefs
@@ -208,9 +318,13 @@ impl DesktopUpdater {
         }
         cleanup_previous_binaries(data_dir, &targets);
         reconcile_pending_update(data_dir, current_version, |manifest_path, _| {
+            // 若上次异常退出后仍有本机 zenpied 在后台驻留，装弹前先尽最大努力排空释放 Windows 文件锁
+            if let Some(runtime_dir) = data_dir.parent().map(|p| p.join("run")) {
+                best_effort_drain_daemon(&runtime_dir);
+            }
             let armed = arm_replacer(data_dir, manifest_path, current_exe, true)?;
-            // 启动对账返回 Armed 后宿主立刻退出，不让 Drop 关闭任何句柄外，进程退出本身即释放。
-            std::mem::forget(armed);
+            // 启动对账返回 Armed 后宿主立刻退出，交由操作系统进程终止时释放管道唤醒替换器
+            armed.keep_until_exit();
             Ok(())
         })
     }
@@ -261,46 +375,23 @@ impl DesktopUpdater {
         &mut self,
         offer: ReleaseOffer,
     ) -> Result<&PreparedUpdate, OtaError> {
-        let target_dir = self
-            .current_exe
-            .parent()
-            .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?
-            .to_path_buf();
-        self.state = UpdateState::Downloading {
-            version: offer.version.clone(),
-        };
-        let prepared = match download_and_stage(
-            &self.client,
-            &self.config,
-            &offer,
-            &self.data_dir,
-            &target_dir,
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                self.state = UpdateState::Failed(e.to_string());
-                return Err(e);
-            }
-        };
-        let armed = arm_replacer(
-            &self.data_dir,
-            &prepared.manifest_path,
-            &self.current_exe,
-            false,
-        )?;
-        self.armed_background = Some(armed);
-        self.state = UpdateState::Ready(prepared);
-        match &self.state {
-            UpdateState::Ready(p) => Ok(p),
-            _ => unreachable!(),
-        }
+        let (client, config, data_dir, target_dir) =
+            self.begin_background_download(offer.version.clone())?;
+        let prepared =
+            match download_and_stage(&client, &config, &offer, &data_dir, &target_dir).await {
+                Ok(p) => p,
+                Err(e) => {
+                    self.state = UpdateState::Failed(e.to_string());
+                    return Err(e);
+                }
+            };
+        self.arm_staged(prepared)
     }
 
-    /// 点击「立即重启更新」：先经 `daemonctl` 排空停止本机 `zenpied`，再以 `relaunch = true` 装弹替换器。
+    /// 点击「立即重启更新」：先经 `daemonctl` 排空停止本机 `zenpied`，取消冗余后台替换器，
+    /// 再以 `relaunch = true` 装弹替换器。
     ///
-    /// 调用方在返回 `Ok` 后应立即优雅退出进程。
+    /// 调用方在返回 `Ok` 后应调用 [`ArmedReplacer::keep_until_exit`] 并立即优雅退出进程。
     pub async fn restart_to_apply(
         &mut self,
         daemon: Option<DaemonCtl>,
@@ -318,11 +409,110 @@ impl DesktopUpdater {
                 .await
                 .map_err(|e| OtaError::Replace(format!("排空本机 zenpied 失败：{e}")))?;
         }
+        // 先终止并清理此前的 relaunch=false 后台 helper，避免 Windows 上双 helper 竞态
+        // 且避免后续 session 线程退出 Drop `DesktopUpdater` 时提前唤醒旧 helper
+        if let Some(old) = self.armed_background.take() {
+            old.cancel();
+        }
         arm_replacer(&self.data_dir, &manifest_path, &self.current_exe, true)
     }
 
     /// 当前运行是否处于自动豁免环境（开发调试构建或 `ZENPIE_NO_UPDATE=1`）。
     pub fn auto_disabled() -> bool {
         is_update_disabled()
+    }
+}
+
+/// 启动对账即将重新装弹替换前，尽最大努力向同实例 `zenpied` 发送 IPC `stop` 并短暂等待排空，
+/// 防止残留旧 `zenpied.exe` 持续持有 Windows 映像锁。
+fn best_effort_drain_daemon(runtime_dir: &Path) {
+    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    rt.block_on(async move {
+        if zenpie_x::ipc::call(&endpoint, br#"{"cmd":"stop"}"#)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let started = tokio::time::Instant::now();
+        let deadline = Duration::from_secs(5);
+        while started.elapsed() < deadline {
+            if zenpie_x::ipc::call(&endpoint, br#"{"cmd":"status"}"#)
+                .await
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_offer() -> ReleaseOffer {
+        ReleaseOffer {
+            version: "99.0.0".into(),
+            tag: "v99.0.0".into(),
+            asset_name: "zenpie-desktop-v99.0.0-x86_64-pc-windows-msvc.zip".into(),
+            download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v99.0.0/zenpie-desktop-v99.0.0-x86_64-pc-windows-msvc.zip".into(),
+            checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v99.0.0/zenpie-desktop-v99.0.0-x86_64-pc-windows-msvc.zip.sha256".into(),
+            notes_url: None,
+            is_zip: true,
+        }
+    }
+
+    #[test]
+    fn apply_check_result_updates_authoritative_state_without_clobbering_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("bin/zenpie-desktop.exe");
+        let mut updater = DesktopUpdater::new(
+            OtaConfig::official(AssetFamily::Desktop, "0.1.0"),
+            dir.path().join("data"),
+            exe,
+        )
+        .expect("updater");
+        assert!(!updater.is_ready());
+
+        updater.apply_check_result(Ok(Some(sample_offer())));
+        assert!(matches!(updater.state(), UpdateState::Available(_)));
+        assert_eq!(updater.topbar_hint().as_deref(), Some("更新可用 v99.0.0"));
+
+        updater.apply_check_result(Ok(None));
+        assert_eq!(updater.state(), &UpdateState::UpToDate);
+
+        updater.apply_check_result(Err(OtaError::Http("timeout".into())));
+        assert!(matches!(updater.state(), UpdateState::Failed(_)));
+    }
+
+    #[test]
+    fn begin_download_fails_fast_when_target_dir_missing_and_recovers_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_exe = dir.path().join("nonexistent-dir/zenpie-desktop.exe");
+        let mut updater = DesktopUpdater::new(
+            OtaConfig::official(AssetFamily::Desktop, "0.1.0"),
+            dir.path().join("data"),
+            missing_exe,
+        )
+        .expect("updater");
+
+        let err = updater
+            .begin_background_download("99.0.0".into())
+            .expect_err("must fail on non-writable/missing target dir");
+        assert!(matches!(err, OtaError::TargetNotWritable(_)));
+        assert!(
+            matches!(updater.state(), UpdateState::Failed(_)),
+            "失败后不能停留在 Downloading 阻塞后续重试"
+        );
+        assert!(!updater.state().is_busy_or_ready());
     }
 }

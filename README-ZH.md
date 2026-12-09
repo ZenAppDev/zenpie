@@ -53,7 +53,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ### 共享模型连接
 
-通过 `zenpied` 的 OpenAI 和 Anthropic 兼容接口转发模型请求，用 `KeyPool` 管理供应商凭据的轮换和故障回退。
+通过 `zenpied` 的 OpenAI、Anthropic 和 Gemini 兼容接口转发模型请求，用 `KeyPool` 管理供应商凭据的轮换和故障回退。
 
 ### 按 Agent 分配工具与 Skills
 

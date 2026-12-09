@@ -152,6 +152,8 @@ fn copy_limited_with_sha256(
         }
         total = total.saturating_add(n as u64);
         if total > max_bytes {
+            // Windows 上必须先释放文件写入句柄，否则 remove_file 会因共享锁静默失败
+            drop(writer);
             let _ = fs::remove_file(dest);
             return Err(OtaError::SizeLimitExceeded {
                 what: "解压二进制文件".into(),

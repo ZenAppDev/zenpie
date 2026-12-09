@@ -1,17 +1,19 @@
 //! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
     AddPoolKeyRequest, LogEntry, PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus,
-    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus,
+    ProviderQuotaResponse, Status as GatewayStatus, StorageStats, SyncConfigDto,
+    SyncResolutionChoice, SyncStatus,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
 use zenpie_x::autostart::{self, AutostartConfig};
-use zenpie_x::ota::{ReleaseOffer, UpdateState};
+use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
@@ -59,6 +61,8 @@ pub(crate) enum Command {
     },
     SaveMatrix(MatrixRow),
     RefreshAll,
+    /// 按需查询所有支持配额的供应商余额与滚动窗口（绝不在 SSE 周期中自动触发）。
+    RefreshProviderQuotas,
     /// 后台异步同步远端索引（`force = false` 走 30 分钟 Fresh TTL SWR；`force = true` 为用户手动刷新）。
     SyncPlugins {
         force: bool,
@@ -159,6 +163,8 @@ pub(crate) enum Update {
     Peers(Vec<PeerInfo>),
     Logs(Vec<LogEntry>),
     Traces(Vec<TraceRow>),
+    ProviderQuotas(ProviderQuotaResponse),
+    ProviderQuotasLoading(bool),
     Pipeline(PipelineStatus),
     Autostart(bool),
     Ota(OtaSnapshot),
@@ -472,6 +478,12 @@ async fn run(
         let _ = tx.send(Update::Ota(ota_snapshot(u)));
     }
 
+    enum OtaBgEvent {
+        Checked(Result<Option<ReleaseOffer>, OtaError>),
+        Staged(Result<PreparedUpdate, OtaError>),
+    }
+    let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel::<OtaBgEvent>();
+
     // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步与 6h 缓存 OTA 检查，绝不阻塞首帧，§4.3 第 4 条）
     {
         let bg_plugins = plugins.clone();
@@ -485,24 +497,21 @@ async fn run(
         && !DesktopUpdater::auto_disabled()
         && u.prefs().auto_check
     {
-        let bg_dirs = dirs.clone();
-        let bg_tx = tx.clone();
+        // 只把网络请求放到后台任务，状态迁移与后台替换器句柄一律归唯一权威 `updater` 持有，
+        // 避免丢弃临时 `DesktopUpdater` 提前关闭 Windows helper 管道或导致「立即重启更新」失步。
+        let (bg_client, bg_cfg, bg_cache) = u.background_check_params();
+        let bg_ota_tx = ota_bg_tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            if let Ok(mut bg_updater) = DesktopUpdater::for_current_process_dirs(bg_dirs) {
-                let _ = bg_updater.check_cached(false).await;
-                let _ = bg_tx.send(Update::Ota(ota_snapshot(&bg_updater)));
-                if bg_updater.prefs().auto_download
-                    && let UpdateState::Available(offer) = bg_updater.state().clone()
-                {
-                    let _ = bg_updater.download_and_arm(offer).await;
-                    let _ = bg_tx.send(Update::Ota(ota_snapshot(&bg_updater)));
-                }
-            }
+            let res =
+                zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await;
+            let _ = bg_ota_tx.send(OtaBgEvent::Checked(res));
         });
     }
 
     let mut stream = None;
+    let mut restarting_for_update = false;
+    let quota_in_flight = Arc::new(AtomicBool::new(false));
     loop {
         if stream.is_none() {
             match admin.events().await {
@@ -521,6 +530,48 @@ async fn run(
         let Some(sse) = &mut stream else { continue };
         tokio::select! {
             _ = tx.closed() => break,
+            Some(bg) = ota_bg_rx.recv() => {
+                if let Some(u) = &mut updater {
+                    match bg {
+                        OtaBgEvent::Checked(res) => {
+                            let _ = u.apply_check_result(res);
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            if u.prefs().auto_download
+                                && let UpdateState::Available(offer) = u.state().clone()
+                            {
+                                match u.begin_background_download(offer.version.clone()) {
+                                    Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
+                                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        let bg_ota_tx = ota_bg_tx.clone();
+                                        tokio::spawn(async move {
+                                            let res = zenpie_x::ota::download_and_stage(
+                                                &dl_client,
+                                                &dl_cfg,
+                                                &offer,
+                                                &dl_data,
+                                                &dl_target,
+                                            )
+                                            .await;
+                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged(res));
+                                        });
+                                    }
+                                    Err(_) => {
+                                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    }
+                                }
+                            }
+                        }
+                        OtaBgEvent::Staged(Ok(prepared)) => {
+                            let _ = u.arm_staged(prepared);
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        }
+                        OtaBgEvent::Staged(Err(e)) => {
+                            u.apply_stage_error(&e);
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        }
+                    }
+                }
+            }
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
                 match cmd {
@@ -554,6 +605,27 @@ async fn run(
                             let _ = tx.send(s);
                         }
                         push_plugins_local(&plugins, false, tx).await;
+                    }
+                    Command::RefreshProviderQuotas => {
+                        if !quota_in_flight.swap(true, Ordering::AcqRel) {
+                            let _ = tx.send(Update::ProviderQuotasLoading(true));
+                            let q_admin = admin.clone();
+                            let q_tx = tx.clone();
+                            let q_guard = Arc::clone(&quota_in_flight);
+                            tokio::spawn(async move {
+                                match q_admin.provider_quotas().await {
+                                    Ok(resp) => {
+                                        let _ = q_tx.send(Update::ProviderQuotas(resp));
+                                    }
+                                    Err(e) => {
+                                        let _ = q_tx
+                                            .send(Update::Error(format!("查询供应商配额失败：{e}")));
+                                    }
+                                }
+                                let _ = q_tx.send(Update::ProviderQuotasLoading(false));
+                                q_guard.store(false, Ordering::Release);
+                            });
+                        }
                     }
                     Command::SyncPlugins { force, mark_seen } => {
                         spawn_catalog_sync(plugins.clone(), tx.clone(), force, mark_seen);
@@ -809,9 +881,14 @@ async fn run(
                     }
                     Command::OtaRestartAndApply => {
                         if let Some(u) = &mut updater {
+                            if !u.is_ready() {
+                                let _ = tx.send(Update::Error("尚未下载就绪，无法重启更新".into()));
+                                continue;
+                            }
                             match u.restart_to_apply(ctl.take()).await {
                                 Ok(armed) => {
-                                    std::mem::forget(armed);
+                                    armed.keep_until_exit();
+                                    restarting_for_update = true;
                                     let _ = tx.send(Update::QuitApp);
                                     break;
                                 }
@@ -934,6 +1011,18 @@ async fn run(
                 _ => { stream = None; }
             }
         }
+    }
+
+    // 04-cicd-ota.md §5.5.1：用户正常关闭窗口退出时若已有下载就绪的 OTA 更新，
+    // 先排空本机 zenpied 释放 Windows 映像锁，再将后台替换器管道交由 OS 在进程退出时唤醒。
+    if !restarting_for_update
+        && let Some(u) = &mut updater
+        && u.is_ready()
+    {
+        if let Some(c) = ctl.take() {
+            let _ = c.stop().await;
+        }
+        u.keep_armed_until_exit();
     }
     Ok(())
 }

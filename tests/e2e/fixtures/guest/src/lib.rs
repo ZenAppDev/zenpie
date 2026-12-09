@@ -144,7 +144,12 @@ mod gateway {
                 let pool = str_of(&payload, "pool");
                 result(host::keypool_acquire(pool).map(|(key_id, _)| {
                     if let Some(outcome) = payload["report"].as_str() {
-                        host::keypool_report(pool, &key_id, outcome, payload["retry-after-ms"].as_u64());
+                        host::keypool_report(
+                            pool,
+                            &key_id,
+                            outcome,
+                            payload["retry-after-ms"].as_u64(),
+                        );
                     }
                     json!(key_id)
                 }))
@@ -170,14 +175,16 @@ mod gateway {
                 host::early_return(&json!({"ok": 2}));
                 None
             }
-            "large" => result(Ok(json!("x".repeat(payload["n"].as_u64().unwrap_or(0) as usize)))),
-            std_ev @ ("request.started"
-            | "request.completed"
-            | "request.failed"
-            | "keypool.outcome"
-            | "mcp.tool_called"
-            | "plugin.lifecycle") => handle_standard_observer_event(std_ev, &payload),
-            other => result(Err(PluginError::invalid_input(format!("unknown event `{other}`")))),
+            "large" => result(Ok(json!(
+                "x".repeat(payload["n"].as_u64().unwrap_or(0) as usize)
+            ))),
+            std_ev @ ("request.started" | "request.completed" | "request.failed"
+            | "keypool.outcome" | "mcp.tool_called" | "plugin.lifecycle") => {
+                handle_standard_observer_event(std_ev, &payload)
+            }
+            other => result(Err(PluginError::invalid_input(format!(
+                "unknown event `{other}`"
+            )))),
         }
     }
 
@@ -190,11 +197,15 @@ mod gateway {
     fn storage(p: &Value) -> Result<Value, PluginError> {
         let key = str_of(p, "key");
         match str_of(p, "op") {
-            "write" => host::storage_write(key, str_of(p, "value").as_bytes()).map(|()| Value::Null),
+            "write" => {
+                host::storage_write(key, str_of(p, "value").as_bytes()).map(|()| Value::Null)
+            }
             "read" => host::storage_read(key)
                 .map(|v| v.map_or(Value::Null, |b| json!(String::from_utf8_lossy(&b)))),
             "delete" => host::storage_delete(key).map(|()| Value::Null),
-            other => Err(PluginError::invalid_input(format!("unknown storage op `{other}`"))),
+            other => Err(PluginError::invalid_input(format!(
+                "unknown storage op `{other}`"
+            ))),
         }
     }
 
@@ -237,7 +248,10 @@ mod gateway {
                 }
                 429 => {
                     host::keypool_report(pool, &key_id, "rate-limited", Some(30_000));
-                    Err(PluginError::quota_exhausted("upstream rate limited", Some(30_000)))
+                    Err(PluginError::quota_exhausted(
+                        "upstream rate limited",
+                        Some(30_000),
+                    ))
                 }
                 401 | 403 => {
                     host::keypool_report(pool, &key_id, "unauthorized", None);
@@ -339,9 +353,9 @@ mod gateway {
         let ctx = &args["ctx"];
         let req = &args["req"];
         match str_of(&cfg, "mode") {
-            "passthrough" | "sse_redact" => {
-                result(Ok(json!({"req": null, "short-circuit": null, "meta": null})))
-            }
+            "passthrough" | "sse_redact" => result(Ok(
+                json!({"req": null, "short-circuit": null, "meta": null}),
+            )),
             "tag" => {
                 let tag = str_of(&cfg, "tag");
                 let mut headers = req["headers"].as_array().cloned().unwrap_or_default();
@@ -385,14 +399,18 @@ mod gateway {
             "trap" => panic!("middleware fixture intentional trap"),
             "sleep" => {
                 host::sleep_ms(cfg["ms"].as_u64().unwrap_or(500));
-                result(Ok(json!({"req": null, "short-circuit": null, "meta": null})))
+                result(Ok(
+                    json!({"req": null, "short-circuit": null, "meta": null}),
+                ))
             }
             "forge_via" => {
                 let mut headers = req["headers"].as_array().cloned().unwrap_or_default();
                 upsert_header(&mut headers, "x-zenpie-via", "inst_forged_by_mw");
                 let mut new_req = req.clone();
                 new_req["headers"] = Value::Array(headers);
-                result(Ok(json!({"req": new_req, "short-circuit": null, "meta": null})))
+                result(Ok(
+                    json!({"req": new_req, "short-circuit": null, "meta": null}),
+                ))
             }
             "rewrite_model" => {
                 let target_model = str_of(&cfg, "target_model");
@@ -406,9 +424,13 @@ mod gateway {
                 let new_h = host::body_from_bytes(obj.to_string().as_bytes());
                 let mut new_req = req.clone();
                 new_req["body"] = Value::from(new_h);
-                result(Ok(json!({"req": new_req, "short-circuit": null, "meta": null})))
+                result(Ok(
+                    json!({"req": new_req, "short-circuit": null, "meta": null}),
+                ))
             }
-            _ => result(Ok(json!({"req": null, "short-circuit": null, "meta": null}))),
+            _ => result(Ok(
+                json!({"req": null, "short-circuit": null, "meta": null}),
+            )),
         }
     }
 
@@ -506,10 +528,94 @@ mod gateway {
     zenpie_plugin::export!("provider", "refresh", unsupported);
     zenpie_plugin::export!("provider", "models", unsupported);
     zenpie_plugin::export!("provider", "call", provider_call);
-    zenpie_plugin::export!("provider", "quota", unsupported);
+    zenpie_plugin::export!("provider", "quota", provider_quota);
 
+    #[cfg(target_arch = "wasm32")]
+    fn list_providers(_: Value) -> Option<Value> {
+        let cfg = host::settings("default", None).unwrap_or(Value::Null);
+        if let Some(custom) = cfg.get("providers").filter(|v| v.is_array()) {
+            return result(Ok(custom.clone()));
+        }
+        result(Ok(json!([{"id": "passthrough"}, {"id": "rewrite"}])))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn list_providers(_: Value) -> Option<Value> {
         result(Ok(json!([{"id": "passthrough"}, {"id": "rewrite"}])))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn provider_quota(args: Value) -> Option<Value> {
+        let cfg = host::settings("default", None).unwrap_or(Value::Null);
+        let provider_id = str_of(&args, "provider-id");
+        let mode = cfg
+            .get("quota_modes")
+            .and_then(|m| m.get(provider_id))
+            .and_then(Value::as_str)
+            .unwrap_or("unsupported");
+        match mode {
+            "windows_ok" => {
+                let pool = args
+                    .get("cred")
+                    .and_then(|c| c.get("pool"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                result(Ok(json!({
+                    "plan": provider_id,
+                    "label": "Fixture Subscription",
+                    "tier": "Pro",
+                    "account_status": "active",
+                    "healthy": false,
+                    "warning": "接近 5 小时窗口上限（Bearer sk-ok-warn-leak-1122）",
+                    "expires_at": "2027-01-01T00:00:00Z",
+                    "unit": "Flows",
+                    "received_pool": pool,
+                    "debug": {"raw_token": "vela_ctrl_raw_leak_3344"},
+                    "windows": [
+                        {
+                            "name": "5 小时",
+                            "used": 850.0,
+                            "limit": 1000.0,
+                            "usage_percent": 85.0,
+                            "resets_at": "2026-12-09T12:00:00Z",
+                            "remaining_resets": 2
+                        },
+                        {
+                            "name": "月度上限",
+                            "used": null,
+                            "limit": 20000.0,
+                            "resets_at": null
+                        }
+                    ]
+                })))
+            }
+            "balance_ok" => result(Ok(json!({
+                "plan": provider_id,
+                "label": "Fixture PAYG",
+                "currency": "usd",
+                "balance": 12.3456,
+                "display": "$12.3456",
+                "top_up": 10.0,
+                "bonus": 2.3456,
+                "windows": []
+            }))),
+            "unconfigured" => result(Err(PluginError::invalid_input(
+                "需要管理 Key：请先在 KeyPool `zenmux-management` 添加凭据",
+            ))),
+            "not_found" => result(Err(PluginError::new(
+                "not-found",
+                "尚未找到 OAuth 凭据，请先完成登录",
+            ))),
+            "error_with_secret" => result(Err(PluginError::internal(
+                "upstream rejected Bearer sk-secret-leak-99998888",
+            ))),
+            _ => result(Err(PluginError::unsupported("fixture: quota unsupported"))),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn provider_quota(_: Value) -> Option<Value> {
+        unsupported(Value::Null)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -594,7 +700,11 @@ mod gateway {
         if next.is_null() {
             return result(Ok(json!(["default"])));
         }
-        result(host::bus_invoke(str_of(next, "slot"), str_of(next, "method"), &next["payload"]))
+        result(host::bus_invoke(
+            str_of(next, "slot"),
+            str_of(next, "method"),
+            &next["payload"],
+        ))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -629,7 +739,11 @@ mod local {
         let _ = str_of(&args, "agent-id");
         let mut files = serde_json::Map::new();
         // detect 的 WIT 参数只有 agent-id；探测目标用约定路径
-        for path in ["$HOME/.codex/config.toml", "$HOME/.codex/escape/secret.txt", "$HOME/.ssh/id_rsa"] {
+        for path in [
+            "$HOME/.codex/config.toml",
+            "$HOME/.codex/escape/secret.txt",
+            "$HOME/.ssh/id_rsa",
+        ] {
             let v = match host::read_text_file(path, 4096) {
                 Ok(Some(text)) => json!({"ok": text}),
                 Ok(None) => json!({"ok": null}),

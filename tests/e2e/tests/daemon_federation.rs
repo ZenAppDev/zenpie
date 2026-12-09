@@ -1526,3 +1526,138 @@ async fn e2e_fed_008_request_id_links_cross_node_traces() {
         row.chain
     );
 }
+
+/// 联邦单跳 Gemini 原生协议流式转发 + 路径模型改写（不污染 JSON 正文）+ 原生 `User-Agent` 跨节点透传。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_fed_gemini_single_hop_streaming_and_user_agent() {
+    let up = Upstream::start().await;
+    up.always(
+        "POST",
+        "/node_b/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+        Reply::sse(
+            &[r#"{"candidates":[{"content":{"parts":[{"text":"from-peer-gemini"}]}}]}"#],
+            Duration::ZERO,
+        ),
+    );
+
+    let home_a = tempfile::tempdir().expect("home_a");
+    let home_b = tempfile::tempdir().expect("home_b");
+    let node_a = start_node(home_a.path(), "local", "mac", &["core/router-core"]);
+    let node_b = start_node(
+        home_b.path(),
+        "intranet",
+        "corp",
+        &["core/router-core", "providers/std"],
+    );
+
+    let admin_a = node_a.admin_client();
+    let admin_b = node_b.admin_client();
+    activate(&admin_a, "router-core").await;
+    activate(&admin_b, "router-core").await;
+    activate(&admin_b, "provider-std").await;
+    grant_local(&admin_b, "provider-std").await;
+    admin_b
+        .put_settings(
+            "provider-std",
+            "default",
+            &json!({"instances": {
+                "gemini": {"kind": "gemini", "base_url": format!("{}/node_b", up.base_url())}
+            }}),
+        )
+        .await
+        .expect("provider settings");
+    admin_b
+        .put_settings(
+            "router-core",
+            "default",
+            &json!({"routes": [{
+                "name": "gemini-b",
+                "candidates": [{
+                    "plugin": "provider-std",
+                    "provider": "gemini",
+                    "model": "gemini-2.5-pro",
+                    "protocol": "gemini"
+                }]
+            }]}),
+        )
+        .await
+        .expect("router settings");
+    admin_b
+        .add_pool_key(
+            "provider-std",
+            "gemini",
+            &AddPoolKeyRequest {
+                label: "g-key".into(),
+                secret: "AIza-peer-b".into(),
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .await
+        .expect("pool key");
+
+    let key_a = add_api_key(&admin_a, "peer-a", vec![]).await;
+    let key_b = add_api_key(&admin_b, "peer-b", vec![]).await;
+    let peer = admin_a
+        .add_peer(&peer_req(
+            "corp-gpu",
+            "公司机房",
+            NetworkZone::Intranet,
+            Some("corp"),
+            node_b.inference_url(),
+            key_b,
+        ))
+        .await
+        .expect("add peer");
+    assert_eq!(peer.health, PeerHealth::Online);
+
+    // 节点 A 的 /v1beta/models 自动聚合对端的 Gemini 模型
+    let models_a = http_client()
+        .get(format!("{}/v1beta/models", node_a.inference_url()))
+        .header("x-goog-api-key", &key_a)
+        .send()
+        .await
+        .expect("gm models");
+    let models_json = resp_json(models_a).await;
+    assert!(
+        models_json["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .any(|m| m["name"] == "models/corp-gpu/gemini-b"),
+        "{models_json}"
+    );
+
+    // 通过节点 A 流式调用 corp-gpu/gemini-b，验证路径改写与 User-Agent 跨跳保留
+    let resp = http_client()
+        .post(format!(
+            "{}/v1beta/models/corp-gpu/gemini-b:streamGenerateContent?alt=sse",
+            node_a.inference_url()
+        ))
+        .header("x-goog-api-key", &key_a)
+        .header("user-agent", "gemini-federated-agent/1.0")
+        .header("content-type", "application/json")
+        .body(r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#)
+        .send()
+        .await
+        .expect("fed gemini");
+    assert_eq!(resp.status(), 200);
+    let text = resp.text().await.expect("text");
+    assert!(text.contains("from-peer-gemini"), "{text}");
+
+    let hits = up.hits("/node_b/v1beta/models/gemini-2.5-pro:streamGenerateContent");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        hits[0].path,
+        "/node_b/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(
+        hits[0].header("user-agent").as_deref(),
+        Some("gemini-federated-agent/1.0"),
+        "跨对等节点转发后仍须保留原生 Agent User-Agent"
+    );
+    assert!(
+        hits[0].json().get("model").is_none(),
+        "联邦转发 Gemini 请求时也不得向 JSON 正文注入 model 字段"
+    );
+}

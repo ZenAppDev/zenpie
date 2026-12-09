@@ -60,6 +60,8 @@ pub mod paths {
     pub const API_KEYS: &str = "/api/v1/api-keys";
     /// KeyPool 概览。
     pub const KEYPOOLS: &str = "/api/v1/keypools";
+    /// 全部活跃模型供应商的配额与余额聚合快照（按需查询，03-plugin-abi.md §3.3）。
+    pub const PROVIDERS_QUOTA: &str = "/api/v1/providers/quota";
     /// 订阅源。
     pub const SOURCES: &str = "/api/v1/plugins/sources";
     /// 纯本地只读索引目录（仅读本地缓存与已读基线，严禁外网请求，11 规范 §4.3）。
@@ -514,7 +516,7 @@ pub struct RequestTrace {
     /// 请求的模型或工具名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// 协议（`openai` / `anthropic`；MCP 为空）。
+    /// 协议（`openai` / `anthropic` / `gemini`；MCP 为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
     /// 上游转发节点的 `instance_id`（`X-Zenpie-Via`，入口节点为空）。
@@ -581,6 +583,145 @@ pub struct PoolStatus {
     pub strategy: String,
     /// Key 状态。
     pub keys: Vec<PoolKeyStatus>,
+}
+
+// ------------------------------------------------------------------ 供应商配额与余额契约（03-plugin-abi.md §3.3）
+
+/// 单个供应商配额查询状态（`GET /api/v1/providers/quota`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ProviderQuotaStatus {
+    /// 已成功拉取配额或余额快照。
+    Ok,
+    /// 尚未配置查询所需的 API Key、管理 Key 或 OAuth 凭据。
+    Unconfigured,
+    /// 该供应商不支持配额查询。
+    #[default]
+    Unsupported,
+    /// 上游查询失败、凭据无效或超时（单供应商隔离，不影响其它条目）。
+    Error,
+}
+
+/// 订阅 / 滚动配额周期窗口（如 5 小时、7 天、本月）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderQuotaWindow {
+    /// 窗口名称。
+    #[serde(default)]
+    pub name: String,
+    /// 已用量（未知时为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    /// 总额度上限（未知时为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    /// 使用率百分比（`0.0..=100.0`，超限时可高于 100）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_percent: Option<f64>,
+    /// 下次重置时间（ISO-8601）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    /// 周期内剩余可重置次数（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_resets: Option<u64>,
+    /// 单窗口专属单位（可选；缺省时继承外层 `ProviderQuotaSnapshot.unit`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// 是否为附属次要窗口（如视频/图像独立配额，可选）。
+    #[serde(default)]
+    pub aside: bool,
+}
+
+/// 归一化后的供应商配额与余额快照（03-plugin-abi.md §3.3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderQuotaSnapshot {
+    /// 计费方案或 provider 标识（兼容 `plan` 与 `provider_id`）。
+    #[serde(
+        default,
+        alias = "provider_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub plan: Option<String>,
+    /// 展示名（如 `"ZenMux Builder Plan"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 订阅等级 / 套餐名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    /// 额度单位（如 `"Flows"`、`"Prompts"`、`"Tokens"`、`"Credits"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// 上游账户状态原值（如 `"healthy"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_status: Option<String>,
+    /// 账户是否健康（省略时由界面按健康展示）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthy: Option<bool>,
+    /// 账户或额度告警提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// 订阅到期时间（ISO-8601）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// 货币代码（如 `"usd"`、`"CNY"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// 数值余额（允许负值表示透支）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<f64>,
+    /// 格式化余额展示文本（如 `"$12.3456"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    /// 充值余额（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_up: Option<f64>,
+    /// 赠送余额（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonus: Option<f64>,
+    /// 订阅 / 滚动配额窗口列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<ProviderQuotaWindow>,
+    /// 供应商返回的原始 JSON（无损保留额外扩展字段）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Value>,
+}
+
+/// 单个供应商的配额查询条目。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderQuotaEntry {
+    /// 插件 id（如 `"provider-zenmux"`）。
+    pub plugin_id: String,
+    /// provider id（如 `"zenmux-builder"`）。
+    pub provider_id: String,
+    /// 展示名称。
+    #[serde(default)]
+    pub label: String,
+    /// 关联的 KeyPool 提示（使用独立管理池时用于界面引导；省略时默认同 `provider_id`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pool: Option<String>,
+    /// 查询状态。
+    #[serde(default)]
+    pub status: ProviderQuotaStatus,
+    /// `status == Ok` 时的归一化快照。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<ProviderQuotaSnapshot>,
+    /// `Unconfigured` / `Unsupported` / `Error` 时的已脱敏提示或错误说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// 本次查询耗时（毫秒）。
+    #[serde(default)]
+    pub latency_ms: u64,
+}
+
+/// `GET /api/v1/providers/quota` 聚合响应。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderQuotaResponse {
+    /// 快照生成时间（Unix 秒）。
+    #[serde(default)]
+    pub fetched_at: u64,
+    /// 各活跃 provider 的配额条目（按 `(plugin_id, provider_id)` 排序）。
+    #[serde(default)]
+    pub entries: Vec<ProviderQuotaEntry>,
 }
 
 /// `GET /api/v1/logs` 的一条已打码日志。
@@ -1064,7 +1205,7 @@ pub enum PeerHealth {
 pub struct FederationModel {
     /// 模型 ID（本节点自有，不带节点前缀）。
     pub id: String,
-    /// 支持协议（`openai` / `anthropic`）。
+    /// 支持协议（`openai` / `anthropic` / `gemini`）。
     #[serde(default)]
     pub protocols: Vec<String>,
     /// 健康状态（`healthy` / `degraded` / `unavailable`）。
@@ -1898,5 +2039,76 @@ mod tests {
             paths::observer_flush("observer-ledger"),
             "/api/v1/observers/observer-ledger/flush"
         );
+    }
+
+    #[test]
+    fn provider_quota_contract_deserializes_zenmux_and_generic_payloads() {
+        assert_eq!(paths::PROVIDERS_QUOTA, "/api/v1/providers/quota");
+        // ZenMux Builder 订阅窗口（含 warning、remaining_resets、仅上限的月度窗口与额外字段）
+        let builder_raw = serde_json::json!({
+            "plan": "zenmux-builder",
+            "label": "ZenMux Builder Plan",
+            "tier": "pro",
+            "account_status": "suspended",
+            "healthy": false,
+            "warning": "账户状态异常",
+            "expires_at": "2027-01-01T00:00:00Z",
+            "effective_usd_per_flow": 0.01,
+            "unit": "Flows",
+            "windows": [
+                {"name": "5 小时", "used": 12.0, "limit": 100.0, "usage_percent": 12.0, "resets_at": "2026-12-09T12:00:00Z", "remaining_resets": 2},
+                {"name": "本月", "used": null, "limit": 500.0, "resets_at": null}
+            ]
+        });
+        let builder: ProviderQuotaSnapshot =
+            serde_json::from_value(builder_raw).expect("zenmux builder");
+        assert_eq!(builder.plan.as_deref(), Some("zenmux-builder"));
+        assert_eq!(builder.tier.as_deref(), Some("pro"));
+        assert_eq!(builder.healthy, Some(false));
+        assert_eq!(builder.windows.len(), 2);
+        assert_eq!(builder.windows[0].remaining_resets, Some(2));
+        assert_eq!(builder.windows[1].used, None);
+        assert_eq!(builder.windows[1].limit, Some(500.0));
+
+        // PAYG 负余额透支 + provider_id 别名兼容
+        let payg_raw = serde_json::json!({
+            "provider_id": "zenmux-payg",
+            "label": "ZenMux Pay As You Go",
+            "currency": "usd",
+            "balance": -1.25,
+            "display": "-$1.2500",
+            "top_up": 0.0,
+            "bonus": 0.0,
+            "windows": []
+        });
+        let payg: ProviderQuotaSnapshot = serde_json::from_value(payg_raw).expect("payg");
+        assert_eq!(payg.plan.as_deref(), Some("zenmux-payg"));
+        assert_eq!(payg.balance, Some(-1.25));
+        assert_eq!(payg.display.as_deref(), Some("-$1.2500"));
+
+        let resp = ProviderQuotaResponse {
+            fetched_at: 1_700_000_000,
+            entries: vec![
+                ProviderQuotaEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux-builder".into(),
+                    label: "ZenMux Builder Plan".into(),
+                    quota_pool: Some("zenmux-management".into()),
+                    status: ProviderQuotaStatus::Ok,
+                    quota: Some(builder),
+                    ..ProviderQuotaEntry::default()
+                },
+                ProviderQuotaEntry {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "openai".into(),
+                    label: "openai".into(),
+                    status: ProviderQuotaStatus::Unsupported,
+                    ..ProviderQuotaEntry::default()
+                },
+            ],
+        };
+        let wire = serde_json::to_string(&resp).expect("ser");
+        let back: ProviderQuotaResponse = serde_json::from_str(&wire).expect("de");
+        assert_eq!(back, resp);
     }
 }

@@ -8,10 +8,12 @@
 //! - Windows：可执行文件自拷贝脱离 helper（`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
 //!   CREATE_BREAKAWAY_FROM_JOB` 回退）+ 继承管道等待原进程退出（零 PID 复用竞态、零 unsafe）。
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::archive::sha256_file;
@@ -20,6 +22,18 @@ use super::{APPLY_ARG, OtaError, PendingManifest};
 /// Windows 杀软或句柄释放时的重试次数与间隔。
 const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
+const COPY_MAX_RETRIES: u32 = 10;
+const BRIEF_CLEANUP_RETRIES: u32 = 5;
+
+/// 同进程内单调序号，避免 Windows 系统时钟粒度较粗时同纳秒构造出重复临时文件名。
+static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_stamp() -> String {
+    let pid = std::process::id();
+    let ns = now_nanos();
+    let seq = UNIQUE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{pid}-{ns}-{seq}")
+}
 
 /// `--zenpie-apply-update` 辅助模式解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +54,22 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let list: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
-    if !list.iter().any(|a| a == APPLY_ARG) {
+    let owned: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    parse_apply_args_os(owned.iter().map(OsStr::new))
+}
+
+/// [`parse_apply_args`] 的 `OsStr` 版本：直接解析 `std::env::args_os()`，避免在 Windows 上因非 UTF-8 参数 panic 或丢失路径字符。
+pub fn parse_apply_args_os<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let list: Vec<std::ffi::OsString> = args
+        .into_iter()
+        .map(|s| s.as_ref().to_os_string())
+        .collect();
+    let apply_os = OsStr::new(APPLY_ARG);
+    if !list.iter().any(|a| a.as_os_str() == apply_os) {
         return Ok(None);
     }
     let mut manifest: Option<PathBuf> = None;
@@ -49,21 +77,24 @@ where
     let mut relaunch = false;
     let mut it = list.into_iter();
     while let Some(arg) = it.next() {
-        match arg.as_str() {
-            a if a == APPLY_ARG => {}
-            "--manifest" => {
+        if arg.as_os_str() == apply_os {
+            continue;
+        }
+        match arg.to_str() {
+            Some("--manifest") => {
                 let v = it
                     .next()
                     .ok_or_else(|| "--manifest 缺少路径参数".to_string())?;
                 manifest = Some(PathBuf::from(v));
             }
-            "--wait-pid" => {
+            Some("--wait-pid") => {
                 let v = it.next().ok_or_else(|| "--wait-pid 缺少 PID".to_string())?;
-                wait_pid = v
+                let s = v.to_string_lossy();
+                wait_pid = s
                     .parse::<u32>()
-                    .map_err(|_| format!("--wait-pid `{v}` 不是有效整数"))?;
+                    .map_err(|_| format!("--wait-pid `{s}` 不是有效整数"))?;
             }
-            "--relaunch" => relaunch = true,
+            Some("--relaunch") => relaunch = true,
             _ => {}
         }
     }
@@ -78,15 +109,36 @@ where
 /// 进程内执行 `--zenpie-apply-update`（Windows 自拷贝脱离 helper 及跨平台单元测试共用）。
 ///
 /// 若 `wait_stdin_eof` 为 `true`，先阻塞读取 stdin 至 EOF：父进程退出（含崩溃或强杀）时
-/// 内核立即关闭管道写端，实现抗 PID 复用且零 unsafe 的精准等待。
+/// 内核立即关闭管道写端，实现抗 PID 复用且零 unsafe 的精准等待；随后若指定了 `wait_pid`，
+/// 再做一次进程退出确认，确保 Windows 进程收尾阶段已彻底释放 `.exe` 映像锁与单实例命名管道。
 pub fn run_apply_helper(args: &ApplyArgs, wait_stdin_eof: bool) -> Result<(), OtaError> {
     if wait_stdin_eof {
         let mut sink = Vec::new();
         let _ = io::stdin().read_to_end(&mut sink);
-    } else if args.wait_pid != 0 {
+    }
+    if args.wait_pid != 0 {
         wait_for_pid_exit(args.wait_pid);
     }
-    apply_manifest_atomic(&args.manifest, args.relaunch)
+    let res = apply_manifest_atomic(&args.manifest, args.relaunch);
+    record_apply_diagnostic(&args.manifest, &res);
+    res
+}
+
+/// 在 `<data-dir>/update/last-apply-error.txt` 记录最近一次脱离 helper 的失败原因（成功时自动清理），
+/// 避免 Windows `WINDOWS_GUI` 子系统下 stderr 丢弃后无法排障。
+fn record_apply_diagnostic(manifest_path: &Path, res: &Result<(), OtaError>) {
+    let Some(dir) = manifest_path.parent() else {
+        return;
+    };
+    let diag = dir.join("last-apply-error.txt");
+    match res {
+        Ok(()) => {
+            let _ = crate::remove_if_exists(&diag);
+        }
+        Err(e) => {
+            let _ = crate::atomic_write(&diag, format!("{e}\n").as_bytes());
+        }
+    }
 }
 
 /// 持久化更新锁路径（永不 unlink，确保并发兄弟替换器锁住同一内核对象）。
@@ -201,8 +253,22 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
         let mut replace_err: Option<OtaError> = None;
 
         for ((_, target, expected_sha), incoming) in pairs.iter().zip(incoming_paths.iter()) {
-            let previous = suffixed(target, ".zenpie-previous");
-            let _ = remove_file_with_retry(&previous, 3);
+            if target.is_dir() {
+                replace_err = Some(OtaError::Replace(format!(
+                    "目标路径 {} 是目录而非可执行文件",
+                    target.display()
+                )));
+                break;
+            }
+            let default_previous = suffixed(target, ".zenpie-previous");
+            let _ = remove_file_with_retry(&default_previous, 3);
+            // Windows 上若旧进程仍持有上次残留的 `.zenpie-previous` 映像映射，直接覆盖会报
+            // ERROR_ACCESS_DENIED (5)；退化为带唯一后缀的备份名，避免阻塞后续更新。
+            let previous = if cfg!(windows) && default_previous.exists() {
+                suffixed(target, &format!(".zenpie-previous.{}", unique_stamp()))
+            } else {
+                default_previous
+            };
             let had_existing = target.exists();
             if had_existing && let Err(e) = rename_with_retry(target, &previous) {
                 replace_err = Some(OtaError::Replace(format!(
@@ -275,7 +341,8 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             .as_ref()
             .or_else(|| manifest.entries.first().map(|e| &e.target_path));
         if let Some(exe) = relaunch_target {
-            spawn_detached(exe, &[])?;
+            let args: Vec<&str> = manifest.relaunch_args.iter().map(String::as_str).collect();
+            spawn_detached(exe, &args)?;
         }
     }
     Ok(())
@@ -289,6 +356,27 @@ pub struct ArmedReplacer {
     pub artifact: PathBuf,
     _keep_stdin: Option<ChildStdin>,
     _child: Option<Child>,
+}
+
+impl ArmedReplacer {
+    /// 主动取消尚未触发的替换器（例如被新版下载或「立即重启更新」取代）。
+    ///
+    /// 必须先终止子进程并等待其退出，再关闭 `_keep_stdin` 与删除临时 helper 文件，
+    /// 避免在 Windows 上先关管道意外唤醒旧 helper 抢先替换运行中的二进制。
+    pub fn cancel(mut self) {
+        if let Some(mut child) = self._child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        drop(self._keep_stdin.take());
+        let _ = remove_file_with_retry(&self.artifact, BRIEF_CLEANUP_RETRIES);
+    }
+
+    /// 交由操作系统在当前进程真正退出时再关闭 stdin 管道唤醒替换器，
+    /// 避免后台线程或控制结构体提前 `Drop` 在窗口尚未关闭时误触发替换。
+    pub fn keep_until_exit(self) {
+        std::mem::forget(self);
+    }
 }
 
 /// 装弹平台原生替换器（04-cicd-ota.md §5.5.2 / §5.5.3）。
@@ -471,14 +559,19 @@ done
     }
     s.push_str("fi\n");
 
-    s.push_str(
+    let extra_args: String = manifest
+        .relaunch_args
+        .iter()
+        .map(|a| format!(" {}", shell_quote(a)))
+        .collect();
+    s.push_str(&format!(
         r#"
 rmdir "$LOCK_DIR" 2>/dev/null || true
 if [ "$RELAUNCH" -eq 1 ]; then
-  nohup "$RELAUNCH_TARGET" >/dev/null 2>&1 </dev/null &
+  nohup "$RELAUNCH_TARGET"{extra_args} >/dev/null 2>&1 </dev/null &
 fi
-"#,
-    );
+"#
+    ));
     Ok(s)
 }
 
@@ -494,8 +587,7 @@ fn arm_unix_script(
     fs::create_dir_all(&update_dir)
         .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
     let pid = std::process::id();
-    let ns = now_nanos();
-    let script_path = update_dir.join(format!("update-{pid}-{ns}.sh"));
+    let script_path = update_dir.join(format!("update-{}.sh", unique_stamp()));
     let body = render_unix_script(manifest_path, manifest, pid, relaunch)?;
     crate::atomic_write(&script_path, body.as_bytes())
         .map_err(|e| OtaError::Io(format!("{}: {e}", script_path.display())))?;
@@ -525,33 +617,30 @@ fn arm_windows_helper(
     relaunch: bool,
 ) -> Result<ArmedReplacer, OtaError> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let no_window = crate::process::CREATE_NO_WINDOW;
 
     let update_dir = data_dir.join("update");
     fs::create_dir_all(&update_dir)
         .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
     let pid = std::process::id();
-    let ns = now_nanos();
-    let helper_path = update_dir.join(format!("zenpie-update-helper-{pid}-{ns}.exe"));
+    let helper_path = update_dir.join(format!("zenpie-update-helper-{}.exe", unique_stamp()));
     copy_file_synced(current_exe, &helper_path)?;
 
-    let mut args = vec![
-        APPLY_ARG.to_string(),
-        "--manifest".to_string(),
-        manifest_path.to_string_lossy().into_owned(),
-        "--wait-pid".to_string(),
-        pid.to_string(),
-    ];
-    if relaunch {
-        args.push("--relaunch".to_string());
-    }
-
+    let pid_str = pid.to_string();
     let spawn_with = |flags: u32| -> io::Result<Child> {
-        Command::new(&helper_path)
-            .args(&args)
-            .creation_flags(flags)
+        let mut cmd = Command::new(&helper_path);
+        // 直接传递 OsStr 路径，保留任意空格/Unicode 路径字符，不做 lossy UTF-8 转换
+        cmd.arg(APPLY_ARG)
+            .arg("--manifest")
+            .arg(manifest_path)
+            .arg("--wait-pid")
+            .arg(&pid_str);
+        if relaunch {
+            cmd.arg("--relaunch");
+        }
+        cmd.creation_flags(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -559,11 +648,11 @@ fn arm_windows_helper(
     };
 
     let mut child =
-        match spawn_with(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+        match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
             Ok(c) => c,
             // Job 不允许脱离时自动回退去掉 CREATE_BREAKAWAY_FROM_JOB（04-cicd-ota.md §5.5.2）
             Err(e) if e.raw_os_error() == Some(5) => {
-                spawn_with(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+                spawn_with(no_window | CREATE_NEW_PROCESS_GROUP)
                     .map_err(|e| OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")))?
             }
             Err(e) => {
@@ -585,15 +674,32 @@ fn now_nanos() -> u128 {
 }
 
 fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {
-    let mut reader =
-        File::open(src).map_err(|e| OtaError::Io(format!("{}: {e}", src.display())))?;
-    let mut writer =
-        File::create(dst).map_err(|e| OtaError::Io(format!("{}: {e}", dst.display())))?;
-    io::copy(&mut reader, &mut writer)
-        .map_err(|e| OtaError::Io(format!("拷贝 {} -> {}: {e}", src.display(), dst.display())))?;
-    writer
-        .sync_all()
-        .map_err(|e| OtaError::Io(format!("{}: {e}", dst.display())))
+    for attempt in 0..=COPY_MAX_RETRIES {
+        let res = (|| -> io::Result<()> {
+            let mut reader = File::open(src)?;
+            let mut writer = File::create(dst)?;
+            io::copy(&mut reader, &mut writer)?;
+            writer.sync_all()
+        })();
+        match res {
+            Ok(()) => return Ok(()),
+            Err(e) if is_retryable_windows_lock(&e) && attempt < COPY_MAX_RETRIES => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                return Err(OtaError::Io(format!(
+                    "拷贝 {} -> {}: {e}",
+                    src.display(),
+                    dst.display()
+                )));
+            }
+        }
+    }
+    Err(OtaError::Io(format!(
+        "拷贝 {} -> {} 重试耗尽",
+        src.display(),
+        dst.display()
+    )))
 }
 
 fn set_executable_if_unix(path: &Path) -> Result<(), OtaError> {
@@ -613,7 +719,7 @@ fn is_retryable_windows_lock(e: &io::Error) -> bool {
             || matches!(e.raw_os_error(), Some(32) | Some(33) | Some(5)))
 }
 
-fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     let mut last_err = None;
     for attempt in 0..=REPLACE_MAX_RETRIES {
         match fs::rename(src, dst) {
@@ -628,13 +734,33 @@ fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     Err(last_err.unwrap_or_else(|| io::Error::other("重命名重试耗尽")))
 }
 
-fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
+/// Windows 上清除只读文件属性（Unix 上为空操作，绝不放宽 `o+w` 权限位）。
+#[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_windows_readonly(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_windows_readonly(_path: &Path) {}
+
+pub(crate) fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
     let mut last_err = None;
     for attempt in 0..=max_retries {
         match fs::remove_file(path) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) if is_retryable_windows_lock(&e) && attempt < max_retries => {
+                // Windows 上只读属性也会触发 PermissionDenied，首次重试前先清只读标记
+                if attempt == 0 {
+                    clear_windows_readonly(path);
+                }
                 last_err = Some(e);
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -644,25 +770,89 @@ fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
     Err(last_err.unwrap_or_else(|| io::Error::other("删除重试耗尽")))
 }
 
+/// 启动期短促重试删除（最多 250ms），覆盖刚完成重启拉起、正处于最后退出收尾的 Windows helper。
+pub(crate) fn remove_file_brief_retry(path: &Path) {
+    for attempt in 0..=BRIEF_CLEANUP_RETRIES {
+        match fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) if is_retryable_windows_lock(&e) && attempt < BRIEF_CLEANUP_RETRIES => {
+                if attempt == 0 {
+                    clear_windows_readonly(path);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
-    let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let no_window = crate::process::CREATE_NO_WINDOW;
+        let spawn_with = |flags: u32| -> io::Result<Child> {
+            Command::new(exe)
+                .args(args)
+                .creation_flags(flags)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+            Ok(_) => Ok(()),
+            Err(e) if e.raw_os_error() == Some(5) => {
+                spawn_with(no_window | CREATE_NEW_PROCESS_GROUP)
+                    .map(|_| ())
+                    .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
+            }
+            Err(e) => Err(OtaError::Replace(format!(
+                "无法重新拉起 {}: {e}",
+                exe.display()
+            ))),
+        }
     }
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
+    #[cfg(not(windows))]
+    {
+        Command::new(exe)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
+    }
 }
 
-/// 等待指定 PID 退出（用于无管道场景的兜底）。
+/// 解析 Windows `tasklist /FI "PID eq <pid>" /NH /FO CSV` 输出，精确校验第 2 列（PID 列），
+/// 避免仅做子串匹配误命中镜像名、会话号或本地化提示文案。
+pub(crate) fn parse_tasklist_csv_has_pid(stdout: &str, pid: u32) -> bool {
+    let want = pid.to_string();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        // 第 1 列（Image Name）结束于 `","`
+        let Some((_, after_img)) = rest.split_once("\",\"") else {
+            continue;
+        };
+        let Some((pid_col, _)) = after_img.split_once('"') else {
+            continue;
+        };
+        if pid_col == want {
+            return true;
+        }
+    }
+    false
+}
+
+/// 等待指定 PID 退出（用于管道 EOF 后的退出收尾确认及无管道兜底）。
 fn wait_for_pid_exit(pid: u32) {
     if pid == 0 || pid == std::process::id() {
         return;
@@ -696,15 +886,14 @@ pub(crate) fn is_pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .stdin(Stdio::null());
+        crate::process::configure_no_window(&mut cmd);
+        cmd.output()
             .map(|o| {
-                let text = String::from_utf8_lossy(&o.stdout);
-                text.contains(&format!("\"{pid}\""))
+                o.status.success()
+                    && parse_tasklist_csv_has_pid(&String::from_utf8_lossy(&o.stdout), pid)
             })
             .unwrap_or(false)
     }

@@ -16,6 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -25,7 +26,10 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 
 use archive::{extract_verified_binaries, hex_lower, parse_checksum_sidecar, sha256_file};
-use replace::{is_pid_alive, lock_path_for};
+use replace::{is_pid_alive, lock_path_for, remove_file_brief_retry, rename_with_retry};
+
+/// 进程内下载暂存目录单调序号，避免同进程并发测试/下载同名碰撞。
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 默认 GitHub Releases API 基础地址。
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
@@ -276,6 +280,9 @@ pub struct PendingManifest {
     /// `relaunch = true` 时重新拉起的主程序路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
+    /// `relaunch = true` 时传给主程序的命令行参数（如 `zenpied` 的 `["serve"]` / `["--home", ..., "serve"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relaunch_args: Vec<String>,
 }
 
 /// 下载并持久化暂存完成的结果。
@@ -358,17 +365,260 @@ pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpC
                 .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
         }
     }
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    reqwest::Client::builder()
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let mut builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
+    #[cfg(windows)]
+    {
+        builder = apply_windows_system_proxy_if_needed(builder);
+    }
+    builder
         .build()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WindowsProxySettings {
+    http: Option<String>,
+    https: Option<String>,
+    all: Option<String>,
+    no_proxy: Option<String>,
+}
+
+#[cfg(any(windows, test))]
+fn normalize_proxy_url(raw: &str, default_scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("{default_scheme}://{trimmed}"))
+    }
+}
+
+/// 把 Windows `ProxyOverride`（如 `localhost;127.*;*.local;<local>`）转成 `reqwest::NoProxy` 规则串，
+/// 并合并进程 `NO_PROXY`/`no_proxy` 环境变量。
+#[cfg(any(windows, test))]
+fn windows_override_to_no_proxy(
+    override_raw: Option<&str>,
+    env_no_proxy: Option<&str>,
+) -> Option<String> {
+    let mut rules: Vec<String> = Vec::new();
+    let mut push_unique = |s: String| {
+        if !s.is_empty() && !rules.iter().any(|r| r.eq_ignore_ascii_case(&s)) {
+            rules.push(s);
+        }
+    };
+    if let Some(raw) = override_raw {
+        for item in raw.split(';') {
+            let token = item.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if token.eq_ignore_ascii_case("<local>") {
+                push_unique("localhost".into());
+                push_unique("127.0.0.1".into());
+                push_unique("[::1]".into());
+                continue;
+            }
+            if let Some(domain) = token.strip_prefix("*.") {
+                push_unique(format!(".{domain}"));
+                continue;
+            }
+            // 将 Windows 常见的 IPv4 通配前缀（127.* / 192.168.* / 172.16.1.*）转成标准 CIDR
+            if let Some(prefix) = token.strip_suffix(".*") {
+                let octets: Vec<&str> = prefix.split('.').collect();
+                let all_u8 = !octets.is_empty()
+                    && octets.len() <= 3
+                    && octets.iter().all(|o| o.parse::<u8>().is_ok());
+                if all_u8 {
+                    let cidr = match octets.len() {
+                        1 => format!("{}.0.0.0/8", octets[0]),
+                        2 => format!("{}.{}.0.0/16", octets[0], octets[1]),
+                        3 => format!("{}.{}.{}.0/24", octets[0], octets[1], octets[2]),
+                        _ => unreachable!(),
+                    };
+                    push_unique(cidr);
+                    continue;
+                }
+            }
+            push_unique(token.to_string());
+        }
+    }
+    if let Some(env_raw) = env_no_proxy {
+        for item in env_raw.split([',', ';']) {
+            let token = item.trim();
+            if !token.is_empty() {
+                push_unique(token.to_string());
+            }
+        }
+    }
+    (!rules.is_empty()).then(|| rules.join(","))
+}
+
+/// 解析 `reg.exe query "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"` 输出。
+#[cfg(any(windows, test))]
+fn parse_windows_internet_settings(
+    reg_stdout: &str,
+    env_no_proxy: Option<&str>,
+) -> Option<WindowsProxySettings> {
+    let mut enabled = false;
+    let mut server: Option<String> = None;
+    let mut override_raw: Option<String> = None;
+
+    for line in reg_stdout.lines() {
+        let trimmed = line.trim();
+        let mut parts = trimmed.splitn(3, char::is_whitespace);
+        let Some(name) = parts.next() else { continue };
+        let Some(rest) = parts.next().zip(parts.next()) else {
+            continue;
+        };
+        // `reg.exe` 字段间含多个空格，重新按类型段切出真实值
+        let _ = rest;
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.len() < 3 {
+            continue;
+        }
+        let val_type = tokens[1];
+        if !val_type.starts_with("REG_") {
+            continue;
+        }
+        let value = tokens[2..].join(" ");
+        if name.eq_ignore_ascii_case("ProxyEnable") {
+            let parsed = value
+                .strip_prefix("0x")
+                .or_else(|| value.strip_prefix("0X"))
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            enabled = parsed != 0;
+        } else if name.eq_ignore_ascii_case("ProxyServer") {
+            server = Some(value);
+        } else if name.eq_ignore_ascii_case("ProxyOverride") {
+            override_raw = Some(value);
+        }
+    }
+
+    if !enabled {
+        return None;
+    }
+    let server = server?;
+    let server = server.trim();
+    if server.is_empty() {
+        return None;
+    }
+
+    let mut out = WindowsProxySettings {
+        http: None,
+        https: None,
+        all: None,
+        no_proxy: windows_override_to_no_proxy(override_raw.as_deref(), env_no_proxy),
+    };
+    if server.contains('=') {
+        for seg in server.split(';') {
+            let Some((scheme, addr)) = seg.trim().split_once('=') else {
+                continue;
+            };
+            match scheme.trim().to_ascii_lowercase().as_str() {
+                "http" => out.http = normalize_proxy_url(addr, "http"),
+                "https" => out.https = normalize_proxy_url(addr, "http"),
+                "socks" | "socks5" if out.all.is_none() => {
+                    out.all = normalize_proxy_url(addr, "socks5h");
+                }
+                _ => {}
+            }
+        }
+    } else {
+        out.all = normalize_proxy_url(server, "http");
+    }
+    if out.http.is_none() && out.https.is_none() && out.all.is_none() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 当 Windows GUI 进程未设置任何代理环境变量时，读取系统代理设置（WinINET 注册表），
+/// 让双击启动的桌面端在 Clash/企业系统代理环境下也能完成 OTA 检查与下载。
+#[cfg(windows)]
+fn apply_windows_system_proxy_if_needed(
+    mut builder: reqwest::ClientBuilder,
+) -> reqwest::ClientBuilder {
+    let has_env_proxy = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()));
+    if has_env_proxy {
+        return builder;
+    }
+
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.args([
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    ])
+    .stdin(std::process::Stdio::null());
+    crate::process::configure_no_window(&mut cmd);
+    let Ok(out) = cmd.output() else {
+        return builder;
+    };
+    if !out.status.success() {
+        return builder;
+    }
+    let env_no_proxy = std::env::var("NO_PROXY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("no_proxy")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    let Some(settings) = parse_windows_internet_settings(
+        &String::from_utf8_lossy(&out.stdout),
+        env_no_proxy.as_deref(),
+    ) else {
+        return builder;
+    };
+    let make_no_proxy = || {
+        settings
+            .no_proxy
+            .as_deref()
+            .and_then(reqwest::NoProxy::from_string)
+    };
+    if let Some(url) = &settings.http
+        && let Ok(p) = reqwest::Proxy::http(url)
+    {
+        builder = builder.proxy(p.no_proxy(make_no_proxy()));
+    }
+    if let Some(url) = &settings.https
+        && let Ok(p) = reqwest::Proxy::https(url)
+    {
+        builder = builder.proxy(p.no_proxy(make_no_proxy()));
+    }
+    if settings.http.is_none()
+        && settings.https.is_none()
+        && let Some(url) = &settings.all
+        && let Ok(p) = reqwest::Proxy::all(url)
+    {
+        builder = builder.proxy(p.no_proxy(make_no_proxy()));
+    }
+    builder
 }
 
 /// 截断错误到首行最多 160 字符（§5.2 防止撑爆界面提示）。
@@ -645,13 +895,16 @@ pub async fn download_and_stage(
         return Err(OtaError::UntrustedUrl(offer.checksum_url.clone()));
     }
 
+    let target_dir = dunce::simplified(target_dir);
+
     // 1. 拉取 `.sha256` sidecar（≤ 64 KiB）
     let checksum_bytes = fetch_small(client, &offer.checksum_url, MAX_CHECKSUM_BYTES).await?;
     let expected_archive_sha = parse_checksum_sidecar(&checksum_bytes, Some(&offer.asset_name))?;
 
-    // 2. 在系统临时目录创建隔离暂存目录 `zenpie-update-<pid>-<version>/`
+    // 2. 在系统临时目录创建隔离暂存目录 `zenpie-update-<pid>-<version>-<seq>/`
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let stage_dir = std::env::temp_dir().join(format!(
-        "zenpie-update-{}-{}",
+        "zenpie-update-{}-{}-{seq}",
         std::process::id(),
         offer.version
     ));
@@ -722,7 +975,7 @@ pub async fn download_and_stage(
                 actual: verified_sha,
             });
         }
-        fs::rename(&moving, &pending)
+        rename_with_retry(&moving, &pending)
             .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
         entries.push(PendingBinary {
             target_path: target_dir.join(&bin.name),
@@ -742,6 +995,7 @@ pub async fn download_and_stage(
         family: cfg.family,
         entries,
         relaunch_target,
+        relaunch_args: Vec::new(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
@@ -958,6 +1212,13 @@ fn clean_update_dir(update_dir: &Path) {
         let path = entry.path();
         if path.is_dir() {
             let _ = fs::remove_dir_all(&path);
+        } else if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|s| s.starts_with("zenpie-update-helper-"))
+        {
+            // Windows 上刚完成拉起的 helper 可能还剩几毫秒退出收尾，短促重试以免首启残留数十 MB 副本
+            remove_file_brief_retry(&path);
         } else {
             let _ = fs::remove_file(&path);
         }
@@ -1021,9 +1282,30 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
     };
 
     for target in targets {
-        let mut os = target.as_os_str().to_os_string();
-        os.push(".zenpie-previous");
-        let _ = crate::remove_if_exists(&PathBuf::from(os));
+        let mut prev_os = target.as_os_str().to_os_string();
+        prev_os.push(".zenpie-previous");
+        remove_file_brief_retry(&PathBuf::from(prev_os));
+
+        let mut inc_os = target.as_os_str().to_os_string();
+        inc_os.push(".zenpie-incoming");
+        remove_file_brief_retry(&PathBuf::from(inc_os));
+
+        // 同时清扫因旧进程锁定默认 `.zenpie-previous` 而退化生成的唯一后缀备份文件（`.zenpie-previous.<stamp>`）
+        if let (Some(parent), Some(base_name)) =
+            (target.parent(), target.file_name().and_then(|n| n.to_str()))
+            && let Ok(rd) = fs::read_dir(parent)
+        {
+            let prefix = format!("{base_name}.zenpie-previous.");
+            for entry in rd.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|s| s.starts_with(&prefix))
+                {
+                    remove_file_brief_retry(&entry.path());
+                }
+            }
+        }
     }
     // 清理已退出的旧 helper 可执行文件（不删除 manifest/pending）
     let update_dir = data_dir.join("update");
@@ -1032,7 +1314,7 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
             let name = entry.file_name();
             let Some(s) = name.to_str() else { continue };
             if s.starts_with("zenpie-update-helper-") {
-                let _ = fs::remove_file(entry.path());
+                remove_file_brief_retry(&entry.path());
             }
         }
     }
@@ -1269,18 +1551,197 @@ mod tests {
         assert_eq!(bins[1].name, "zenpied.exe");
         assert!(!out_dir.join("extra.exe").exists(), "非白名单文件不得解压");
 
-        // 超过体积上限立即拒绝
+        // 超过体积上限立即拒绝，且 Windows 上句柄必须先释放才能删掉半成品文件
+        let bomb_out = dir.path().join("out2");
         assert!(matches!(
             extract_verified_binaries(
                 &zip_path,
                 true,
                 AssetFamily::Desktop,
                 "windows",
-                &dir.path().join("out2"),
+                &bomb_out,
                 5
             ),
             Err(OtaError::SizeLimitExceeded { .. })
         ));
+        assert!(
+            !bomb_out.join("zenpie-desktop.exe").exists(),
+            "超限解压文件在 Windows 上也必须被删除，不得因句柄未关闭残留"
+        );
+    }
+
+    #[test]
+    fn parse_apply_args_os_preserves_spaces_and_unicode_paths() {
+        let path = PathBuf::from(r"C:\Users\测试 用户\ZenPie App\update\manifest.json");
+        let parsed = replace::parse_apply_args_os([
+            std::ffi::OsStr::new("zenpie-update-helper.exe"),
+            std::ffi::OsStr::new(APPLY_ARG),
+            std::ffi::OsStr::new("--manifest"),
+            path.as_os_str(),
+            std::ffi::OsStr::new("--wait-pid"),
+            std::ffi::OsStr::new("4242"),
+            std::ffi::OsStr::new("--relaunch"),
+        ])
+        .expect("ok")
+        .expect("some");
+        assert_eq!(parsed.manifest, path);
+        assert_eq!(parsed.wait_pid, 4242);
+        assert!(parsed.relaunch);
+    }
+
+    #[test]
+    fn tasklist_csv_matches_exact_pid_column_only() {
+        let running = "\"zenpie-desktop.exe\",\"26344\",\"Console\",\"1\",\"86,916 K\"\r\n";
+        assert!(replace::parse_tasklist_csv_has_pid(running, 26344));
+        // 会话号 "1" 不得误匹配为 PID 1
+        assert!(!replace::parse_tasklist_csv_has_pid(running, 1));
+        assert!(!replace::parse_tasklist_csv_has_pid(running, 2634));
+        assert!(!replace::parse_tasklist_csv_has_pid(
+            "INFO: No tasks are running which match the specified criteria.\r\n",
+            26344
+        ));
+        assert!(!replace::parse_tasklist_csv_has_pid(
+            "信息: 没有运行的任务匹配指定标准。\r\n",
+            26344
+        ));
+    }
+
+    #[test]
+    fn windows_proxy_registry_parsing_handles_single_per_scheme_and_override() {
+        let reg_single = r#"
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    127.0.0.1:7897
+    ProxyOverride    REG_SZ    localhost;127.*;192.168.*;*.local;<local>
+"#;
+        let s = parse_windows_internet_settings(reg_single, None).expect("enabled");
+        assert_eq!(s.all.as_deref(), Some("http://127.0.0.1:7897"));
+        let np = s.no_proxy.as_deref().expect("no_proxy");
+        assert!(np.contains("localhost"));
+        assert!(np.contains("127.0.0.0/8"));
+        assert!(np.contains("192.168.0.0/16"));
+        assert!(np.contains(".local"));
+        assert!(np.contains("127.0.0.1"));
+        assert!(reqwest::NoProxy::from_string(np).is_some());
+
+        let reg_split = r#"
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080
+"#;
+        let s2 =
+            parse_windows_internet_settings(reg_split, Some("example.internal")).expect("split");
+        assert_eq!(s2.http.as_deref(), Some("http://127.0.0.1:8080"));
+        assert_eq!(s2.https.as_deref(), Some("http://127.0.0.1:8443"));
+        assert_eq!(s2.all.as_deref(), Some("socks5h://127.0.0.1:1080"));
+        assert_eq!(s2.no_proxy.as_deref(), Some("example.internal"));
+
+        let reg_off = r#"
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
+    ProxyEnable    REG_DWORD    0x0
+    ProxyServer    REG_SZ    127.0.0.1:7897
+"#;
+        assert!(parse_windows_internet_settings(reg_off, None).is_none());
+    }
+
+    #[test]
+    fn atomic_replace_rolls_back_first_binary_when_second_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("bin");
+        let update_dir = dir.path().join("data/update");
+        fs::create_dir_all(&bin_dir).expect("bin");
+        fs::create_dir_all(&update_dir).expect("upd");
+
+        let desktop = bin_dir.join("zenpie-desktop.exe");
+        let daemon = bin_dir.join("zenpied.exe");
+        fs::write(&desktop, b"desktop-v1").expect("w1");
+        fs::write(&daemon, b"daemon-v1").expect("w2");
+
+        let d_new = b"desktop-v2";
+        let g_new = b"daemon-v2";
+        fs::write(update_dir.join("zenpie-desktop.exe.pending"), d_new).expect("p1");
+        fs::write(update_dir.join("zenpied.exe.pending"), g_new).expect("p2");
+
+        // 让第 2 个目标变成不可用目录占位，触发替换阶段第 2 步失败，验证第 1 个二进制整组回滚
+        fs::remove_file(&daemon).expect("rm daemon");
+        fs::create_dir(&daemon).expect("dir blocker");
+        fs::write(daemon.join("occupied"), b"block").expect("occupied");
+
+        let manifest = PendingManifest {
+            version: "0.2.0".into(),
+            family: AssetFamily::Desktop,
+            entries: vec![
+                PendingBinary {
+                    name: "zenpie-desktop.exe".into(),
+                    pending_file: "zenpie-desktop.exe.pending".into(),
+                    target_path: desktop.clone(),
+                    sha256: sha256_bytes(d_new),
+                },
+                PendingBinary {
+                    name: "zenpied.exe".into(),
+                    pending_file: "zenpied.exe.pending".into(),
+                    target_path: daemon.clone(),
+                    sha256: sha256_bytes(g_new),
+                },
+            ],
+            relaunch_target: Some(desktop.clone()),
+            relaunch_args: Vec::new(),
+        };
+        let mpath = update_dir.join("manifest.json");
+        fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
+
+        assert!(apply_manifest_atomic(&mpath, false).is_err());
+        assert_eq!(
+            fs::read(&desktop).expect("rolled back"),
+            b"desktop-v1",
+            "第 2 个目标替换失败时第 1 个二进制必须回滚到旧版本"
+        );
+        assert!(
+            !bin_dir.join("zenpie-desktop.exe.zenpie-incoming").exists(),
+            "回滚后应清理残留的 .zenpie-incoming"
+        );
+    }
+
+    #[test]
+    fn cleanup_previous_binaries_removes_suffixed_backups_and_respects_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("bin");
+        let data_dir = dir.path().join("data");
+        let update_dir = data_dir.join("update");
+        fs::create_dir_all(&bin_dir).expect("bin");
+        fs::create_dir_all(&update_dir).expect("upd");
+
+        let target = bin_dir.join("zenpie-desktop.exe");
+        fs::write(&target, b"cur").expect("cur");
+        let prev = bin_dir.join("zenpie-desktop.exe.zenpie-previous");
+        let prev_alt = bin_dir.join("zenpie-desktop.exe.zenpie-previous.123-456-0");
+        let inc = bin_dir.join("zenpie-desktop.exe.zenpie-incoming");
+        let helper = update_dir.join("zenpie-update-helper-123-456-0.exe");
+        fs::write(&prev, b"old1").expect("p1");
+        fs::write(&prev_alt, b"old2").expect("p2");
+        fs::write(&inc, b"inc").expect("inc");
+        fs::write(&helper, b"helper").expect("helper");
+
+        // 活跃替换器持锁时，cleanup_previous_binaries 必须非阻塞跳过
+        let lock_path = lock_path_for(&target);
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lock");
+        lock_file.lock().expect("lock");
+        cleanup_previous_binaries(&data_dir, std::slice::from_ref(&target));
+        assert!(prev.exists() && prev_alt.exists() && inc.exists() && helper.exists());
+
+        // 释放锁后应全部清扫
+        drop(lock_file);
+        cleanup_previous_binaries(&data_dir, std::slice::from_ref(&target));
+        assert!(!prev.exists());
+        assert!(!prev_alt.exists());
+        assert!(!inc.exists());
+        assert!(!helper.exists());
     }
 
     #[test]
@@ -1319,6 +1780,7 @@ mod tests {
                 },
             ],
             relaunch_target: Some(desktop.clone()),
+            relaunch_args: vec!["--home".into(), "/tmp/a b".into(), "serve".into()],
         };
         let mpath = update_dir.join("manifest.json");
         fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
@@ -1333,10 +1795,11 @@ mod tests {
         fs::remove_file(update_dir.join("zenpie-desktop.pending")).expect("rm");
         apply_manifest_atomic(&mpath, false).expect("idempotent");
 
-        // Unix 脚本生成校验：包含单引号转义、新 inode mv -f 与回滚
-        let script = render_unix_script(&mpath, &manifest, 999999, false).expect("script");
+        // Unix 脚本生成校验：包含单引号转义、新 inode mv -f、relaunch_args 与回滚
+        let script = render_unix_script(&mpath, &manifest, 999999, true).expect("script");
         assert!(script.contains("mv -f"));
         assert!(script.contains("rollback"));
+        assert!(script.contains("'/tmp/a b' 'serve'"));
     }
 
     #[test]
@@ -1357,6 +1820,7 @@ mod tests {
                 sha256: sha256_bytes(payload),
             }],
             relaunch_target: None,
+            relaunch_args: Vec::new(),
         };
         fs::write(
             update_dir.join("manifest.json"),
@@ -1390,6 +1854,7 @@ mod tests {
             family: AssetFamily::Daemon,
             entries: vec![],
             relaunch_target: None,
+            relaunch_args: Vec::new(),
         };
         fs::write(
             update_dir.join("manifest.json"),

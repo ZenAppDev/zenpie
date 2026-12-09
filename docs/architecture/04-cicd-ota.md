@@ -284,11 +284,11 @@ ZenPie 桌面端通过 `daemonctl` 托管本机 `zenpied`，升级必须保证�
 
 Windows 运行中的 `.exe` 处于文件锁状态，且批处理脚本存在路径转义与锁定竞态隐患，因此采用**可执行文件自拷贝脱离辅助进程**：
 
-- **自拷贝与进程脱离**：将当前运行中的主程序复制到 `<data-dir>/update/zenpie-update-helper-<pid>-<ns>.exe`（每次装弹唯一文件名，防止与兄弟替换器覆写冲突），以 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动（遇 `ERROR_ACCESS_DENIED (5)` 时自动回退去掉 `CREATE_BREAKAWAY_FROM_JOB`），以独立 `argv` 传递 `--zenpie-apply-update --manifest <path> --wait-pid <pid> [--relaunch]`（无 `%`、空格或 shell 注入风险）。
-- **抗 PID 复用的等待机制**：通过 `OpenProcess(PROCESS_SYNCHRONIZE, 0, pid)` 持有真实进程内核句柄，调用 `WaitForSingleObject(handle, INFINITE)` 阻塞等待原进程彻底退出（后台暂存装弹可能等待数小时，绝不用轮询 PID 防止进程号复用误等无关进程）。
-- **跨进程排他锁（`<exe>.zenpie-update-lock`）**：后台暂存装弹（`relaunch = false`）与用户随后点击「立即重启更新」（`relaunch = true`）会产生两个兄弟替换器。两者必须先竞争同一持久化 OS 文件锁（**锁文件永不 unlink**，确保所有进程锁住同一内核对象），获得锁后先检查目标文件 SHA-256 是否已等于目标值：
-  - 若胜出者已完成替换：后到者幂等跳过替换，仅依据自身的 `relaunch` 标志决定是否拉起新进程。
-- **同盘替换、重试与杀软容忍**：先复制到目标同目录 `.zenpie-incoming`（解决跨盘符 `rename` 跨卷失败），遇 `PermissionDenied` / `SHARING_VIOLATION (32)` / `LOCK_VIOLATION (33)` 最多每秒重试 30 次；替换校验通过后，针对杀软瞬时扫描锁定重试删除 `.zenpie-previous`（最多 10 次、间隔 200ms），仍失败则留待下次启动清理。
+- **自拷贝与进程脱离**：将当前运行中的主程序复制到 `<data-dir>/update/zenpie-update-helper-<pid>-<ns>-<seq>.exe`（每次装弹带单调序号唯一文件名，防止 Windows 粗粒度时钟同纳秒碰撞或与兄弟替换器覆写冲突），装弹及重拉起前先经 `SetHandleInformation` 清除自身标准句柄的 `HANDLE_FLAG_INHERIT`（防止脱离 helper 或重拉起的长驻 `zenpied` 继承调用方 `stdout`/`stderr` 管道导致 CLI/脚本挂起），以 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB` 启动（遇 `ERROR_ACCESS_DENIED (5)` 时自动回退去掉 `CREATE_BREAKAWAY_FROM_JOB`），以独立原生 `OsStr` `argv` 传递 `--zenpie-apply-update --manifest <path> --wait-pid <pid> [--relaunch]`（无 `%`、空格、Unicode 或 shell 注入风险）。
+- **抗 PID 复用的等待机制**：通过继承只读 `stdin` 匿名管道阻塞等待至 EOF（父进程退出、崩溃或强杀时内核立即关闭写端，零 CPU、零 `unsafe`、无长时间轮询导致的 PID 复用竞态），EOF 后再以 `tasklist` 精确校验 CSV PID 列确认宿主进程收尾退出，避免 Windows 尚未释放 `.exe` 映像锁或单实例命名管道就抢先替换与重拉起。
+- **跨进程排他锁（`<exe>.zenpie-update-lock`）与替换器取消**：用户点击「立即重启更新」或新版覆盖旧暂存时先终止旧后台 helper 并删除其副本（避免提前关管道误触发与磁盘冗余），并发替换器竞争同一持久化 OS 文件锁（**锁文件永不 unlink**），获得锁后先检查目标文件 SHA-256 是否已等于目标值以实现幂等。
+- **同盘替换、锁定备份退化与杀软容忍**：先带重试复制到目标同目录 `.zenpie-incoming`（解决跨盘符 `rename` 跨卷失败与 Windows Defender 瞬时占用），遇 `PermissionDenied` / `SHARING_VIOLATION (32)` / `LOCK_VIOLATION (33)` 最多重试 30 次；若历史 `.zenpie-previous` 仍被旧进程映像锁定则自动退化为唯一后缀 `.zenpie-previous.<stamp>` 避免阻塞更新；替换校验通过后重试删除备份（首启同步清扫全部 `.zenpie-previous*`、`.zenpie-incoming` 与短促重试清扫刚退出的 `zenpie-update-helper-*`），失败时写 `<data-dir>/update/last-apply-error.txt` 便于 GUI 子系统排障；GUI 进程未设代理环境变量时静默读取 Windows 系统代理注册表（`ProxyEnable`/`ProxyServer`/`ProxyOverride`）。
+- **重拉起参数透传（`relaunch_args`）**：`manifest.json` 记录可选 `relaunch_args`，桌面端为空数组，独立无头 `zenpied` 自动透传 `serve` 及 `--home` / 监听地址等原参数，确保重拉起后恢复服务。
 
 #### 3. macOS 与 Linux（Unix）平台替换器
 

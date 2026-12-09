@@ -45,7 +45,12 @@ pub(crate) const PROTECTED_HEADERS: &[&str] = &[
 ];
 
 /// 不向中间件暴露的调用方敏感鉴权头。
-const SENSITIVE_REQUEST_HEADERS: &[&str] = &["authorization", "x-api-key", "x-zenpie-admin-key"];
+const SENSITIVE_REQUEST_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "x-zenpie-admin-key",
+];
 
 /// 响应回传给客户端时需剥离的逐跳头。
 const DROP_RESPONSE_HEADERS: &[&str] = &[
@@ -181,8 +186,8 @@ fn redact_token_patterns(input: &str) -> String {
     let mut out = String::with_capacity(len);
     let mut i = 0;
     while i < len {
-        // 匹配 "Bearer "（大小写不敏感）
-        if i + 7 < len && input[i..].len() >= 7 && input[i..i + 7].eq_ignore_ascii_case("bearer ") {
+        // 匹配 "Bearer "（大小写不敏感；按字节切片比较，避免多字节 UTF-8 字符边界 panic）
+        if i + 7 < len && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
             let start = i + 7;
             let mut end = start;
             while end < len && is_token_char(bytes[end]) {
@@ -195,11 +200,13 @@ fn redact_token_patterns(input: &str) -> String {
                 continue;
             }
         }
-        // 匹配 zpk_ / zpa_ / sk-
+        // 匹配 zpk_ / zpa_ / sk- / vela_ctrl_
         let matched_prefix = if input[i..].starts_with("zpk_") || input[i..].starts_with("zpa_") {
             Some(4)
         } else if input[i..].starts_with("sk-") {
             Some(3)
+        } else if input[i..].starts_with("vela_ctrl_") {
+            Some(10)
         } else {
             None
         };
@@ -854,6 +861,7 @@ impl PipelineManager {
                             Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
                                 req.body = Bytes::from(bytes);
                                 if ctx.surface == PipelineSurface::Inference
+                                    && !original_url.starts_with("/v1beta/models/")
                                     && let Ok(v) = serde_json::from_slice::<Value>(&req.body)
                                     && let Some(m) = v.get("model").and_then(Value::as_str)
                                 {
@@ -1614,6 +1622,14 @@ mod tests {
         assert!(!out.contains("zpa_admin_abcdef"), "Admin Key 必须打码");
         assert!(!out.contains("sk-openai987654"), "上游 sk- 凭据必须打码");
         assert!(out.contains(r#""ok":true"#));
+
+        // 含中文多字节 UTF-8 与混合凭据文本不得 panic 且必须准确脱敏
+        let zh = "需要管理 Key：上游拒绝了 Bearer tok_zh_12345 与 vela_ctrl_abcdef1234（请检查 KeyPool）";
+        let zh_out = redact_observer_text(&pools, &[], zh);
+        assert!(zh_out.contains("需要管理 Key："));
+        assert!(zh_out.contains("（请检查 KeyPool）"));
+        assert!(!zh_out.contains("tok_zh_12345"));
+        assert!(!zh_out.contains("vela_ctrl_abcdef1234"));
     }
 
     #[test]
