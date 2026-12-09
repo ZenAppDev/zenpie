@@ -889,6 +889,7 @@ async fn run(
                     Command::Hub { request, reply } => {
                         let is_mut = crate::hub::is_mutating(&request);
                         let cred_mut = crate::hub::mutates_credentials(&request);
+                        let refresh_target = crate::hub::model_refresh_target(&request);
                         if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
                             if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
                                 if let Ok(update) = snapshot(&admin, &host, &matrix).await {
@@ -913,6 +914,25 @@ async fn run(
                                                 admin.provider_quotas_configured().await
                                         {
                                             let _ = tx.send(Update::ProviderQuotas(quotas));
+                                        }
+                                        if let Some((plugin_id, provider_id)) = refresh_target {
+                                            let m_admin = admin.clone();
+                                            let m_host = host.clone();
+                                            let m_tx = tx.clone();
+                                            tokio::spawn(async move {
+                                                let req = RefreshProviderModelsRequest {
+                                                    plugin_id,
+                                                    provider_id,
+                                                    sync_routes: true,
+                                                };
+                                                if let Ok(resp) =
+                                                    m_admin.refresh_provider_models(&req).await
+                                                {
+                                                    let _ = m_tx.send(Update::ProviderModels(resp));
+                                                    push_runtime_views(&m_admin, &m_host, &m_tx)
+                                                        .await;
+                                                }
+                                            });
                                         }
                                     }
                                     let _ = tx.send(Update::Notice(message));

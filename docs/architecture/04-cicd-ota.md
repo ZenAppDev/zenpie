@@ -25,8 +25,9 @@
 
 | 触发事件 | 并发策略（`concurrency`） | 执行范围 | 是否允许发版 |
 | --- | --- | --- | --- |
-| `pull_request` | `cancel-in-progress: true`（同 PR 新推送取消旧任务） | 全量检查作业（`context` / `fmt-lint` / `deps-guard` / `gateway-zero-c` / `contract-package` / `check-platforms` / `check-release`） | **绝不发版** |
-| `push` (`main`) | `cancel-in-progress: false`（串行排队） | 全量检查作业；若满足 `[release]` 门禁则进入四段发版流水线 | **受控触发** |
+| `pull_request` | `cancel-in-progress: true`（同 PR 新推送取消旧任务） | 1 分钟级轻量门禁（`context` / `fmt` / `deps` / `gateway-zero-c` / `publishable` / `check-release`） | **绝不发版** |
+| `workflow_dispatch` | `cancel-in-progress: false` | 同上轻门禁 + `ubuntu-latest` `clippy`/单测；勾选 `run_e2e=true` 时额外运行三平台 `zenpie-e2e`、性能冒烟与 `desktop-smoke`（0.x 开发期默认关闭，稳定版阶段按需恢复为 PR 门禁） | **绝不发版** |
+| `push` (`main`) | `cancel-in-progress: false`（串行排队） | 跳过已在 PR 门禁通过的重复检查，直接运行 `release-plan`；命中 `[release]` 即进入四段发版流水线，否则静默退出 | **受控触发** |
 
 > `main` 推送禁止取消在途运行，防止两个并发推送同时规划版本、创建 Tag 或向主干推进版本提交。
 
@@ -39,7 +40,7 @@
 | `deps-guard` | `ubuntu-latest` | `cargo-deny check bans licenses sources`；`cargo test -p zenpie-deps-guard`（`tests/deps` 架构分层与 C 依赖审计）；`cargo auditable` 构建元数据 | 拦住违规许可证、越层依赖与未登记的 C 源码依赖 |
 | `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行核心与宿主库构建断言（`zenpie-host` / `zenpie-core`） | 验证核心与宿主全树（含 `wasmi` 与纯 Rust TLS）真·零 C 编译（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)、ADR-0002） |
 | `contract-package` | `ubuntu-latest` | `cargo package` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
-| `check-platforms` | `windows-latest`（x64）、`windows-11-arm`（ARM64）、`macos-latest`（Apple Silicon）、`ubuntu-24.04`（x64） | 原生执行 `cargo test --workspace --locked`（可接入 `cargo-nextest` 与 `insta` 快照校验）；Linux / Windows 增跑桌面端无头布局测试 | 验证三平台原生编译、平台封装与桌面布局一致 |
+| `test` | `ubuntu-latest`（手动） | `cargo clippy --workspace --all-targets` + `cargo test --workspace --exclude zenpie-e2e`（0.x 开发期通过 `workflow_dispatch` 按需触发；三平台重型 `e2e` 与 `desktop-smoke` 需勾选 `run_e2e=true`，待稳定版阶段再恢复为默认门禁） | 拦住编译警告、单测与契约回归 |
 | `check-release` | `ubuntu-latest` | 执行发版与打包脚本的 `--self-test` 回归测试（版本仲裁、Changelog 校验、Release Notes 组装、无强推主干推进、crates.io 网络重试识别与打包路径校验） | 拦住改坏发版脚本，避免等到真正发版时才暴露 |
 
 **平台构建环境要点**：
@@ -56,30 +57,33 @@
 ## 3. 受控发版流水线（`[release]` 触发与无强推主干推进）
 
 ```text
-  push main（非 bot 提交）
+  PR 阶段（pull_request，合入 main 前必须全绿；约 1 分钟）
+       └──▶ [轻门禁并行] context / fmt / deps / gateway-zero-c / publishable / check-release
+
+  按需手动回归（workflow_dispatch，不阻塞 0.x 日常开发）
+       ├──▶ [默认] test (ubuntu clippy + unit)
+       └──▶ [run_e2e=true] e2e (3 OS + M0 perf) / desktop-smoke (3 OS)
+
+  push main（非 bot 提交，不再重复跑 PR 检查）
        │
-       ├──▶ [检查矩阵并行] context / fmt-lint / deps-guard / gateway-zero-c
-       │                    contract-package / check-platforms / check-release
-       │                                                          │
-       └──▶ [Stage 1: release-plan]（needs: check-release）        │
-              ├─ 扫描 before..HEAD 提交主题，无 [release] 则静默结束 │
-              ├─ 合并远端 Git Tags + GitHub Releases 仲裁空闲版本    │
-              ├─ 校验非空 CHANGELOG.md；需升版则改写三文件推至临时引用 │
-              │    refs/heads/ci/release-<version>-<run_id>       │
-              └─ 组装三段式 Release Notes，输出 sha / tag / notes   │
-                                     │                            │
-                                     ▼                            │
-            [Stage 2: release-build]（多平台原生并行矩阵）          │
-              ├─ 统一 checkout 同一 planned sha 并复核 Cargo.toml   │
-              ├─ 预热 crates.io + 仅网络故障重试的 --release 编译   │
-              ├─ 打包双产物家族（桌面套件 + 无头 zenpied）与 .sha256 │
-              ├─ macOS 额外封装 .dmg + .dmg.sha256                 │
-              └─ release-image：amd64 / arm64 原生构建 zenpied 镜像 │
-                 仅按摘要推送 GHCR，不挂标签                         │
-                                     │                            │
-                                     └─────────────┬──────────────┘
-                                                   ▼
-            [Stage 3: release-publish]（必须全部检查 + 全部构建全绿）
+       └──▶ [Stage 1: release-plan]
+              ├─ 扫描 before..HEAD 提交主题，无 [release] 则静默结束
+              ├─ 合并远端 Git Tags + GitHub Releases 仲裁空闲版本
+              ├─ 校验非空 CHANGELOG.md；需升版则改写三文件推至临时引用
+              │    refs/heads/ci/release-<version>-<run_id>
+              └─ 组装三段式 Release Notes，输出 sha / tag / notes
+                                     │
+                                     ▼
+            [Stage 2: release-build & release-image]（多平台原生并行矩阵）
+              ├─ 统一 checkout 同一 planned sha 并复核 Cargo.toml
+              ├─ 预热 crates.io + 仅网络故障重试的 --release 编译
+              ├─ 打包双产物家族（桌面套件 + 无头 zenpied）与 .sha256
+              ├─ macOS 额外封装 .dmg + .dmg.sha256
+              └─ release-image：amd64 / arm64 原生构建 zenpied 镜像
+                 仅按摘要推送 GHCR，不挂标签
+                                     │
+                                     ▼
+            [Stage 3: release-publish]（全部构建与镜像全绿后执行）
               ├─ 二次核对 tag == v<Cargo.toml> 且 HEAD == planned sha
               ├─ 创建 Git Tag + GitHub Release，上传全部归档与 .sha256
               └─ advance-main：无强推快进或安全重放版本提交回 main
