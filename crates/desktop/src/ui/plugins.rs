@@ -23,8 +23,8 @@ use super::components::{
 use super::state::{LiveMatrix, format_synced_ago};
 use super::*;
 use crate::plugins::{
-    ApprovalDialogModel, InstalledPluginRow, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
-    RemoveConfirmModel,
+    ApprovalDialogModel, EXCLUSIVE_SLOTS, InstalledPluginRow, PluginDrawerRequest,
+    PluginDrawerResponse, PluginHost, RemoveConfirmModel,
 };
 use crate::session::Command;
 
@@ -46,7 +46,7 @@ fn plugin_state_status(state_label: &str, active: bool) -> Status {
 fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
     slots
         .iter()
-        .find(|s| matches!(s.as_str(), "router" | "mcp" | "skills"))
+        .find(|s| EXCLUSIVE_SLOTS.contains(&s.as_str()))
         .map(String::as_str)
 }
 
@@ -358,7 +358,7 @@ impl ShellView {
                         p,
                         IconName::GalleryVerticalEnd,
                         "正在读取本机独占槽位…",
-                        "本地读取完成后将立即显示 router / mcp / skills 激活状态。",
+                        "本地读取完成后将立即显示 router / protocol / mcp / skills 激活状态。",
                         None,
                     ));
                 }
@@ -1853,6 +1853,7 @@ mod tests {
         assert_eq!(exclusive_slot_of(&["mcp".into()]), Some("mcp"));
         assert_eq!(exclusive_slot_of(&["skills".into()]), Some("skills"));
         assert_eq!(exclusive_slot_of(&["router".into()]), Some("router"));
+        assert_eq!(exclusive_slot_of(&["protocol".into()]), Some("protocol"));
         assert_eq!(exclusive_slot_of(&["provider".into()]), None);
         assert_eq!(exclusive_slot_of(&["agent".into()]), None);
     }

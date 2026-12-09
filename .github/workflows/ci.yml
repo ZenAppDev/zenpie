@@ -157,18 +157,18 @@ jobs:
           ZENPIE_E2E_ARTIFACT_DIR: ${{ runner.temp }}/zenpie-e2e-artifacts
           ZENPIE_PLUGINS_REPO: ${{ github.workspace }}/.zenpie-plugins
         run: cargo test -p zenpie-e2e
-      - name: M0 perf smoke (E2E-PERF-001, quick)
+      - name: Wasm proxy perf smoke (E2E-PERF-001, quick)
         # 共享 Runner 抖动大，只做冒烟与归档；验收数据以参考硬件上的完整采样为准（06-e2e-testing.md §3.7）
         if: runner.os == 'Linux'
         env:
-          ZENPIE_BENCH_OUT: ${{ runner.temp }}/m0-perf.json
-        run: cargo bench -p zenpie-e2e --bench m0_perf -- --quick
+          ZENPIE_BENCH_OUT: ${{ runner.temp }}/wasm-proxy-perf.json
+        run: cargo bench -p zenpie-e2e --bench wasm_proxy_perf -- --quick
       - name: Upload perf summary
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
         with:
-          name: m0-perf-${{ matrix.os }}
-          path: ${{ runner.temp }}/m0-perf.json
+          name: wasm-proxy-perf-${{ matrix.os }}
+          path: ${{ runner.temp }}/wasm-proxy-perf.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Upload E2E diagnostics on failure

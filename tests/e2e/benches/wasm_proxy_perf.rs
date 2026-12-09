@@ -1,8 +1,8 @@
-//! E2E-PERF-001：M0 性能验收基准（06-e2e-testing.md §3.7）。
+//! E2E-PERF-001：Wasm 模块加载与流式代理附加开销基准（06-e2e-testing.md §3.7）。
 //!
 //! ```text
-//! cargo bench -p zenpie-e2e --bench m0_perf            # 完整采样
-//! cargo bench -p zenpie-e2e --bench m0_perf -- --quick # CI 冒烟
+//! cargo bench -p zenpie-e2e --bench wasm_proxy_perf            # 完整采样
+//! cargo bench -p zenpie-e2e --bench wasm_proxy_perf -- --quick # CI 冒烟
 //! ```
 //!
 //! 1. **`wasmi::Module` 加载**：对真实夹具插件反复执行 `WasmRuntime::compile`（`Module::new` + Stage 4 校验），

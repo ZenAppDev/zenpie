@@ -43,9 +43,9 @@ zip.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bench]]
-name = "m0_perf"
+name = "wasm_proxy_perf"
 harness = false
 
 [[bench]]
-name = "protocol_sse_spike"
+name = "protocol_sse_perf"
 harness = false
