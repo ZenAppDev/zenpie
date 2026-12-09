@@ -895,6 +895,7 @@ enum SyncCommand {
     RefreshQuotas,
     ToggleGateway,
     CheckUpdates,
+    SetIdle(bool),
     GracefulShutdown {
         scope: QuitScope,
         reply: oneshot::Sender<()>,
@@ -931,6 +932,13 @@ impl TraySyncHandle {
     /// Trigger a manual OTA update check.
     pub fn check_updates(&self) {
         let _ = self.tx.send(SyncCommand::CheckUpdates);
+    }
+
+    /// Notify the sync worker whether the desktop app has entered or exited pure tray-idle mode
+    /// (zero windows open). In idle mode heavy caches (`LocalHost`) are dropped and SSE pulls
+    /// are throttled to minimize background RAM and wakeups.
+    pub fn set_idle(&self, idle: bool) {
+        let _ = self.tx.send(SyncCommand::SetIdle(idle));
     }
 
     /// Gracefully finish the sync worker for app quit according to [`QuitScope`].
@@ -1172,20 +1180,58 @@ async fn pull_live_snapshot(
     host: Option<&LocalHost>,
     store: &TrayStore,
     notify: &dyn Fn(),
+    lightweight_idle: bool,
 ) -> bool {
     let Ok(status): Result<GatewayStatus, _> = admin.status().await else {
+        let mut changed = false;
         store.update(|snap| {
-            snap.summary.gateway_running = false;
-            snap.uptime_secs = 0;
+            if snap.summary.gateway_running || snap.uptime_secs != 0 {
+                snap.summary.gateway_running = false;
+                snap.uptime_secs = 0;
+                changed = true;
+            }
         });
-        notify();
+        if changed {
+            notify();
+        }
         return false;
     };
 
-    let router = admin.router_config().await.ok();
     let traces = admin.requests(None, 400).await.unwrap_or_default();
     let (today_requests, today_tokens, avg_latency_ms) =
         aggregate_today_usage(&traces, zenpie_x::now_unix_ms());
+    drop(traces);
+
+    let gateway_addr = if status.inference_addr.trim().is_empty() {
+        fallback_addr.to_string()
+    } else {
+        status.inference_addr.clone()
+    };
+
+    if lightweight_idle {
+        let mut summary_changed = false;
+        store.update(|snap| {
+            let prev_summary = snap.summary.clone();
+            snap.summary.gateway_running = true;
+            snap.summary.gateway_addr = gateway_addr;
+            snap.summary.today_requests = today_requests;
+            snap.summary.today_tokens = today_tokens;
+            snap.summary.avg_latency_ms = avg_latency_ms;
+            snap.summary.mcp_enabled = status.mcp_enabled;
+            snap.uptime_secs = status.uptime_secs;
+            if !status.version.trim().is_empty() {
+                snap.version = status.version.clone();
+            }
+            snap.last_synced_secs = Some(zenpie_x::now_unix_secs());
+            summary_changed = snap.summary != prev_summary;
+        });
+        if summary_changed {
+            notify();
+        }
+        return true;
+    }
+
+    let router = admin.router_config().await.ok();
     let mcp_servers = if status.mcp_enabled {
         admin
             .mcp_servers()
@@ -1207,11 +1253,6 @@ async fn pull_live_snapshot(
     };
     let agents = build_agent_items(host, &dirs.config, router.as_ref());
     let active_agents = agents.len();
-    let gateway_addr = if status.inference_addr.trim().is_empty() {
-        fallback_addr.to_string()
-    } else {
-        status.inference_addr.clone()
-    };
 
     store.update(|snap| {
         snap.summary.gateway_running = true;
@@ -1273,6 +1314,20 @@ pub fn spawn_tray_sync_worker(
     daemon_preexisting: bool,
     on_changed: Arc<dyn Fn() + Send + Sync>,
 ) -> TraySyncHandle {
+    spawn_tray_sync_worker_with_options(store, dirs, daemon_preexisting, false, false, on_changed)
+}
+
+/// Spawn the background tray sync worker with explicit initial idle mode and optional
+/// headless daemon startup (used when `--minimized` starts directly into tray-idle without
+/// creating the main window or its `session` worker).
+pub fn spawn_tray_sync_worker_with_options(
+    store: TrayStore,
+    dirs: Dirs,
+    daemon_preexisting: bool,
+    start_idle: bool,
+    ensure_daemon_on_start: bool,
+    on_changed: Arc<dyn Fn() + Send + Sync>,
+) -> TraySyncHandle {
     let (tx, rx) = unbounded_channel::<SyncCommand>();
     let _ = std::thread::Builder::new()
         .name("zenpie-tray-sync".into())
@@ -1287,30 +1342,44 @@ pub fn spawn_tray_sync_worker(
                 store,
                 dirs,
                 daemon_preexisting,
+                start_idle,
+                ensure_daemon_on_start,
                 on_changed,
                 rx,
             ));
+            crate::tray_memory::collect_allocator_memory();
         });
     TraySyncHandle { tx }
+}
+
+async fn open_local_host_refreshed(dirs: &Dirs) -> Option<LocalHost> {
+    let host = LocalHost::open_for_current_user_dirs(dirs.clone()).ok()?;
+    let _ = host.refresh().await;
+    Some(host)
 }
 
 async fn run_sync_loop(
     store: TrayStore,
     dirs: Dirs,
     daemon_preexisting: bool,
+    start_idle: bool,
+    ensure_daemon_on_start: bool,
     on_changed: Arc<dyn Fn() + Send + Sync>,
     mut rx: UnboundedReceiver<SyncCommand>,
 ) {
     let mut owned_daemon = !daemon_preexisting;
-    let host = LocalHost::open_for_current_user_dirs(dirs.clone()).ok();
-    if let Some(h) = &host {
-        let _ = h.refresh().await;
-    }
+    let initial_mode = if start_idle {
+        crate::tray_memory::TraySyncMode::Idle
+    } else {
+        crate::tray_memory::TraySyncMode::Active
+    };
+    let mut throttle = crate::tray_memory::TrayRefreshThrottle::new(initial_mode);
+    let mut host = open_local_host_refreshed(&dirs).await;
 
-    // Initial lightweight cached update check so tray menu immediately knows if a release is cached.
-    let mut updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
-    if let Some(u) = updater.as_mut()
-        && !DesktopUpdater::auto_disabled()
+    // Initial lightweight cached update check; drop DesktopUpdater immediately afterward so
+    // an idle reqwest/rustls HTTP client is never pinned in tray RAM.
+    if !DesktopUpdater::auto_disabled()
+        && let Ok(mut u) = DesktopUpdater::for_current_process_dirs(dirs.clone())
         && u.prefs().auto_check
         && let UpdateState::Available(offer) = u.check_cached(false).await
     {
@@ -1324,9 +1393,64 @@ async fn run_sync_loop(
     let mut reconnect_delay = Duration::from_millis(600);
     let mut user_paused = false;
 
+    // When booted directly into headless tray mode (`--minimized`), no main-window `session`
+    // worker is spawned yet, so start local `zenpied` here to preserve autostart semantics.
+    if ensure_daemon_on_start && !daemon_preexisting {
+        if let Some(conn) = probe_local_admin(&dirs).await {
+            admin = Some(conn);
+            owned_daemon = false;
+        } else if let Some(bin) = find_daemon_binary(&dirs)
+            && let Ok(ctl) = DaemonCtl::start(&DaemonOptions::new(bin)).await
+        {
+            owned_daemon = !ctl.attached();
+            let client = ctl.admin().clone();
+            let addr = ctl
+                .inference_url()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .to_string();
+            admin = Some((client, addr));
+        }
+    }
+
+    // Perform one initial snapshot pull while `host` is populated so agent count & summary are
+    // immediately accurate, then drop `LocalHost` if starting in tray-idle mode.
+    if admin.is_none() && !user_paused {
+        admin = probe_local_admin(&dirs).await;
+    }
+    if let Some((client, addr)) = &admin {
+        let ok = pull_live_snapshot(
+            client,
+            addr,
+            &dirs,
+            host.as_ref(),
+            &store,
+            on_changed.as_ref(),
+            false,
+        )
+        .await;
+        throttle.mark_pulled(std::time::Instant::now());
+        if !ok {
+            admin = None;
+        }
+    } else {
+        let agents = build_agent_items(host.as_ref(), &dirs.config, None);
+        store.update(|snap| {
+            snap.summary.gateway_running = false;
+            snap.summary.active_agents = agents.len();
+            snap.agents = agents;
+        });
+        on_changed();
+    }
+    if throttle.mode() == crate::tray_memory::TraySyncMode::Idle {
+        host = None;
+        crate::tray_memory::collect_allocator_memory();
+    }
+
     loop {
         if admin.is_none() && !user_paused {
             if let Some(conn) = probe_local_admin(&dirs).await {
+                let lightweight = throttle.mode() == crate::tray_memory::TraySyncMode::Idle;
                 if pull_live_snapshot(
                     &conn.0,
                     &conn.1,
@@ -1334,13 +1458,15 @@ async fn run_sync_loop(
                     host.as_ref(),
                     &store,
                     on_changed.as_ref(),
+                    lightweight,
                 )
                 .await
                 {
                     admin = Some(conn);
                     reconnect_delay = Duration::from_millis(600);
+                    throttle.mark_pulled(std::time::Instant::now());
                 }
-            } else {
+            } else if host.is_some() {
                 // Still show locally installed agents even before gateway finishes booting.
                 let agents = build_agent_items(host.as_ref(), &dirs.config, None);
                 store.update(|snap| {
@@ -1360,28 +1486,65 @@ async fn run_sync_loop(
         }
 
         if let Some(sse) = stream.as_mut() {
+            let deferred_wait = throttle.next_deferred_delay(std::time::Instant::now());
             tokio::select! {
                 cmd = rx.recv() => {
                     let Some(cmd) = cmd else { break };
                     if handle_sync_command(
                         cmd,
                         &dirs,
-                        host.as_ref(),
+                        &mut host,
                         &store,
                         on_changed.as_ref(),
                         &mut admin,
                         &mut stream,
-                        &mut updater,
                         &mut owned_daemon,
                         &mut user_paused,
+                        &mut throttle,
                     ).await {
                         break;
                     }
                 }
+                () = async {
+                    if let Some(delay) = deferred_wait {
+                        tokio::time::sleep(delay).await;
+                    }
+                }, if deferred_wait.is_some() => {
+                    if let Some((client, addr)) = &admin {
+                        let lightweight = throttle.mode() == crate::tray_memory::TraySyncMode::Idle;
+                        let ok = pull_live_snapshot(
+                            client,
+                            addr,
+                            &dirs,
+                            host.as_ref(),
+                            &store,
+                            on_changed.as_ref(),
+                            lightweight,
+                        ).await;
+                        throttle.mark_pulled(std::time::Instant::now());
+                        if !ok {
+                            admin = None;
+                            stream = None;
+                        } else if lightweight {
+                            crate::tray_memory::collect_allocator_memory();
+                        }
+                    } else {
+                        throttle.mark_pulled(std::time::Instant::now());
+                    }
+                }
                 ev = sse.next() => {
                     match ev {
-                        Some(Ok(_)) => {
+                        Some(Ok(event)) => {
+                            if !crate::tray_memory::should_process_tray_sse_event(&event.event) {
+                                continue;
+                            }
+                            let now = std::time::Instant::now();
+                            if !throttle.should_pull_for_sse(now) {
+                                throttle.mark_deferred();
+                                continue;
+                            }
                             if let Some((client, addr)) = &admin {
+                                let lightweight = throttle.mode() == crate::tray_memory::TraySyncMode::Idle;
                                 let ok = pull_live_snapshot(
                                     client,
                                     addr,
@@ -1389,26 +1552,34 @@ async fn run_sync_loop(
                                     host.as_ref(),
                                     &store,
                                     on_changed.as_ref(),
+                                    lightweight,
                                 ).await;
+                                throttle.mark_pulled(std::time::Instant::now());
                                 if !ok {
                                     admin = None;
                                     stream = None;
+                                } else if lightweight {
+                                    crate::tray_memory::collect_allocator_memory();
                                 }
                             }
                         }
                         _ => {
                             stream = None;
-                            if let Some((client, addr)) = &admin
-                                && !pull_live_snapshot(
+                            if let Some((client, addr)) = &admin {
+                                let lightweight = throttle.mode() == crate::tray_memory::TraySyncMode::Idle;
+                                if !pull_live_snapshot(
                                     client,
                                     addr,
                                     &dirs,
                                     host.as_ref(),
                                     &store,
                                     on_changed.as_ref(),
+                                    lightweight,
                                 ).await
-                            {
-                                admin = None;
+                                {
+                                    admin = None;
+                                }
+                                throttle.mark_pulled(std::time::Instant::now());
                             }
                         }
                     }
@@ -1421,14 +1592,14 @@ async fn run_sync_loop(
                     if handle_sync_command(
                         cmd,
                         &dirs,
-                        host.as_ref(),
+                        &mut host,
                         &store,
                         on_changed.as_ref(),
                         &mut admin,
                         &mut stream,
-                        &mut updater,
                         &mut owned_daemon,
                         &mut user_paused,
+                        &mut throttle,
                     ).await {
                         break;
                     }
@@ -1445,37 +1616,58 @@ async fn run_sync_loop(
 async fn handle_sync_command(
     cmd: SyncCommand,
     dirs: &Dirs,
-    host: Option<&LocalHost>,
+    host: &mut Option<LocalHost>,
     store: &TrayStore,
     on_changed: &dyn Fn(),
     admin: &mut Option<(AdminClient, String)>,
     stream: &mut Option<zenpie_client::EventStream>,
-    updater: &mut Option<DesktopUpdater>,
     owned_daemon: &mut bool,
     user_paused: &mut bool,
+    throttle: &mut crate::tray_memory::TrayRefreshThrottle,
 ) -> bool {
     match cmd {
+        SyncCommand::SetIdle(idle) => {
+            if idle {
+                throttle.set_mode(crate::tray_memory::TraySyncMode::Idle);
+                // Release `LocalHost` (wasmi engine, reqwest HTTP client, scan/catalog caches)
+                // while hidden in tray; cached `TraySnapshot` keeps tooltip counts intact.
+                *host = None;
+                crate::tray_memory::collect_allocator_memory();
+            } else {
+                throttle.set_mode(crate::tray_memory::TraySyncMode::Active);
+            }
+            false
+        }
         SyncCommand::RefreshAll => {
-            if let Some(h) = host {
+            if let Some(h) = host.as_ref() {
                 let _ = h.refresh().await;
+            } else {
+                *host = open_local_host_refreshed(dirs).await;
             }
             if admin.is_none() {
                 *admin = probe_local_admin(dirs).await;
             }
             if let Some((client, addr)) = admin.as_ref() {
-                let ok = pull_live_snapshot(client, addr, dirs, host, store, on_changed).await;
+                let ok =
+                    pull_live_snapshot(client, addr, dirs, host.as_ref(), store, on_changed, false)
+                        .await;
+                throttle.mark_pulled(std::time::Instant::now());
                 if !ok {
                     *admin = None;
                     *stream = None;
                 }
             } else {
-                let agents = build_agent_items(host, &dirs.config, None);
+                let agents = build_agent_items(host.as_ref(), &dirs.config, None);
                 store.update(|s| {
                     s.summary.gateway_running = false;
                     s.summary.active_agents = agents.len();
                     s.agents = agents;
                 });
                 on_changed();
+            }
+            if throttle.mode() == crate::tray_memory::TraySyncMode::Idle {
+                *host = None;
+                crate::tray_memory::collect_allocator_memory();
             }
             false
         }
@@ -1547,9 +1739,19 @@ async fn handle_sync_command(
                                 .trim_start_matches("http://")
                                 .trim_start_matches("https://")
                                 .to_string();
-                            let _ =
-                                pull_live_snapshot(&client, &addr, dirs, host, store, on_changed)
-                                    .await;
+                            let lightweight =
+                                throttle.mode() == crate::tray_memory::TraySyncMode::Idle;
+                            let _ = pull_live_snapshot(
+                                &client,
+                                &addr,
+                                dirs,
+                                host.as_ref(),
+                                store,
+                                on_changed,
+                                lightweight,
+                            )
+                            .await;
+                            throttle.mark_pulled(std::time::Instant::now());
                             *admin = Some((client, addr));
                             store.update(|s| {
                                 s.gateway_busy = false;
@@ -1579,10 +1781,7 @@ async fn handle_sync_command(
                 s.status_notice = Some("正在检查更新…".into());
             });
             on_changed();
-            if updater.is_none() {
-                *updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
-            }
-            if let Some(u) = updater.as_mut() {
+            if let Ok(mut u) = DesktopUpdater::for_current_process_dirs(dirs.clone()) {
                 match u.check_cached(true).await {
                     UpdateState::Available(offer) => {
                         let ver = offer.version.clone();
@@ -1623,11 +1822,15 @@ async fn handle_sync_command(
                     s.status_notice = Some("当前构建未启用自动更新".into());
                 });
             }
+            if throttle.mode() == crate::tray_memory::TraySyncMode::Idle {
+                crate::tray_memory::collect_allocator_memory();
+            }
             on_changed();
             false
         }
         SyncCommand::GracefulShutdown { scope, reply } => {
             *stream = None;
+            *host = None;
             let active_admin = admin.take();
             if scope.should_stop_daemon(*owned_daemon)
                 && stop_local_daemon_ipc(dirs).await.is_err()

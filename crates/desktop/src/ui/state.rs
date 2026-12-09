@@ -940,6 +940,43 @@ impl ShellView {
         .detach();
     }
 
+    /// Return the currently displayed page (used to preserve navigation state across hide-to-tray).
+    pub fn current_page(&self) -> PageId {
+        self.page.clone()
+    }
+
+    /// Flush window bounds + preferences and cleanly stop the main-window background session
+    /// before destroying the main GPUI window to enter low-memory tray-idle mode.
+    pub fn prepare_hide_to_tray(&mut self, window: &Window) -> PageId {
+        let wb = window.window_bounds();
+        let (bounds, maximized) = match wb {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let w = f32::from(bounds.size.width).max(size::MIN_WINDOW.0);
+        let h = f32::from(bounds.size.height).max(size::MIN_WINDOW.1);
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+
+        self.bounds_save_task = None;
+        if let Some(live) = &mut self.live {
+            live.prefs.window.maximized = maximized;
+            if !maximized {
+                live.prefs.window.width = w;
+                live.prefs.window.height = h;
+                live.prefs.window.x = Some(x);
+                live.prefs.window.y = Some(y);
+            }
+        }
+        // Enqueue prefs save BEFORE CloseForTray so FIFO ordering flushes desktop.json cleanly.
+        self.persist_prefs();
+        if let Some(live) = &self.live {
+            let _ = live.tx.send(Command::CloseForTray);
+        }
+        self.page.clone()
+    }
+
     /// 将当前主题、字体、缩放、侧栏、隐私、页面与窗口几何异步写入 `config/desktop.json`（不阻塞渲染帧）。
     pub(super) fn persist_prefs(&mut self) {
         let mode = self.mode;

@@ -329,6 +329,10 @@ pub(crate) enum Command {
     /// Recreate Windows Desktop & Start Menu shortcuts pointing to `~/.zenpie/bin/zenpie-desktop.exe`.
     #[allow(dead_code)]
     RecreateWindowsShortcuts,
+    /// Gracefully tear down the main-window session worker when closing to system tray:
+    /// leaves local `zenpied` running untouched and cancels any armed exit-only OTA helper
+    /// so it does not trigger while the process stays resident in the tray.
+    CloseForTray,
 }
 
 #[derive(Debug)]
@@ -424,6 +428,8 @@ pub(crate) fn connect() -> (UnboundedSender<Command>, UnboundedReceiver<Update>)
         if let Err(message) = result {
             let _ = events.send(Update::Error(message));
         }
+        // Promptly return freed session/LocalHost/Tokio allocations to the OS on thread teardown.
+        crate::tray_memory::collect_allocator_memory();
     });
     (commands, updates)
 }
@@ -1657,6 +1663,7 @@ async fn run(
 
     let mut stream = None;
     let mut restarting_for_update = false;
+    let mut closing_for_tray = false;
     let mut manual_check_in_flight = false;
     let mut pending_manual_download = false;
     let quota_in_flight = Arc::new(AtomicBool::new(false));
@@ -3233,6 +3240,13 @@ async fn run(
                             }
                         }
                     }
+                    Command::CloseForTray => {
+                        closing_for_tray = true;
+                        if let Some(u) = &mut updater {
+                            u.cancel_armed_background();
+                        }
+                        break;
+                    }
                 }
             }
             ev = sse.next() => match ev {
@@ -3275,7 +3289,9 @@ async fn run(
 
     // 04-cicd-ota.md §5.5.1：用户正常关闭窗口退出时若已有下载就绪的 OTA 更新，
     // 先排空本机 zenpied 释放 Windows 映像锁，再将后台替换器管道交由 OS 在进程退出时唤醒。
+    // 隐藏到托盘（`closing_for_tray`）时进程并未退出，严禁提前停止 zenpied 或触发后台替换器。
     if !restarting_for_update
+        && !closing_for_tray
         && let Some(u) = &mut updater
         && u.is_ready()
     {
