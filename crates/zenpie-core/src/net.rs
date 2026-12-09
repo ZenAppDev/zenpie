@@ -187,9 +187,7 @@ fn build_http_client(config: &NetConfig, public_only: bool) -> Result<reqwest::C
             0 => reqwest::redirect::Policy::none(),
             n => reqwest::redirect::Policy::limited(n),
         });
-    if public_only && config.proxy.is_none() {
-        builder = builder.dns_resolver(Arc::new(PublicDns));
-    }
+    let mut has_effective_proxy = false;
     if config.no_proxy {
         builder = builder.no_proxy();
     } else if let Some(url) = &config.proxy {
@@ -198,6 +196,19 @@ fn build_http_client(config: &NetConfig, public_only: bool) -> Result<reqwest::C
             reason: e.to_string(),
         })?;
         builder = builder.proxy(proxy);
+        has_effective_proxy = true;
+    } else if zenpie_x::proxy::has_env_proxy() {
+        // 环境变量代理（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）由 reqwest 原生解析；
+        // 代理主机常为 localhost / 127.0.0.1，不能再用 PublicDns 拦截代理连接本身。
+        has_effective_proxy = true;
+    } else {
+        // Windows GUI 进程无环境变量代理时回退读取 WinINET 系统代理设置。
+        let (next, applied) = zenpie_x::proxy::apply_windows_system_proxy_if_needed(builder);
+        builder = next;
+        has_effective_proxy = applied;
+    }
+    if public_only && !has_effective_proxy {
+        builder = builder.dns_resolver(Arc::new(PublicDns));
     }
     builder.build().map_err(|e| NetError::Build(e.to_string()))
 }

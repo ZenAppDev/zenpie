@@ -221,10 +221,8 @@ const WIN_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(windows)]
 fn reg_command() -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new("reg.exe");
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::process::configure_no_window(&mut cmd);
     cmd
 }
 

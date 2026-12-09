@@ -4,9 +4,17 @@
 //! zenpie-desktop [--page <overview|models|agents|capability:mcp-hub|plugins|usage|settings>]
 //!                [--theme light|dark] [--drawer] [--size 1240x800] [--exit-after-ms N]
 //! zenpie-desktop --version
+//! zenpie-desktop --help
 //! ```
 //!
 //! `--exit-after-ms` 供三平台窗口冒烟与截图脚本使用：渲染若干帧后自动干净退出。
+//!
+//! Windows 上以 `WINDOWS_GUI` 子系统构建（开发期与发布期一致），避免双击、自启或 OTA 重拉起时弹出
+//! 黑色控制台窗口；仅在 `cfg(test)` 下保留控制台子系统以保证 `cargo test` 输出正常。
+//! 从终端调用 `--version` / `--help` / 参数错误或 `cargo run` 时，经 `AttachConsole(ATTACH_PARENT_PROCESS)`
+//! 挂接父终端并保留已重定向的标准句柄（04-cicd-ota.md §5.5.4）。
+
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -17,7 +25,80 @@ use desktop::ui::{ShellView, apply_theme};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-#[derive(Debug)]
+const USAGE: &str = "\
+用法：zenpie-desktop [选项]
+
+选项：
+  --page <PAGE>          初始页面（overview|models|agents|capability:mcp-hub|plugins|usage|settings）
+  --theme <light|dark>   初始主题
+  --drawer               启动时展开侧边抽屉
+  --demo                 以演示数据启动，不连接本机 zenpied
+  --size <WxH>           初始窗口尺寸（如 1240x800）
+  --exit-after-ms <MS>   渲染指定毫秒后自动干净退出
+  -V, --version          打印版本号
+  -h, --help             打印帮助信息";
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows GUI 子系统下需调用 kernel32 AttachConsole/GetStdHandle/SetStdHandle/GetFileType 挂接父终端（04-cicd-ota.md §5.5.4）"
+)]
+mod win_console {
+    use std::ffi::c_void;
+
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const FILE_TYPE_UNKNOWN: u32 = 0x0000;
+    const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
+        fn GetFileType(h_file: *mut c_void) -> u32;
+    }
+
+    fn valid_std_handle(kind: u32) -> Option<*mut c_void> {
+        let handle = unsafe { GetStdHandle(kind) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        if unsafe { GetFileType(handle) } == FILE_TYPE_UNKNOWN {
+            return None;
+        }
+        Some(handle)
+    }
+
+    /// 尝试挂接父进程控制台以便 CLI 参数输出可见，同时完整保留已被管道或文件重定向的标准句柄。
+    /// 双击或无终端拉起时静默返回，绝不创建新的黑色控制台窗口。
+    pub(super) fn attach_parent_console() {
+        let saved_in = valid_std_handle(STD_INPUT_HANDLE);
+        let saved_out = valid_std_handle(STD_OUTPUT_HANDLE);
+        let saved_err = valid_std_handle(STD_ERROR_HANDLE);
+
+        // stdout 与 stderr 均已重定向（例如 Command::output() 或 shell 管道/文件重定向）时无需挂接控制台
+        if saved_out.is_some() && saved_err.is_some() {
+            return;
+        }
+
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
+            if let Some(h) = saved_in {
+                unsafe { SetStdHandle(STD_INPUT_HANDLE, h) };
+            }
+            if let Some(h) = saved_out {
+                unsafe { SetStdHandle(STD_OUTPUT_HANDLE, h) };
+            }
+            if let Some(h) = saved_err {
+                unsafe { SetStdHandle(STD_ERROR_HANDLE, h) };
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct Args {
     page: Option<PageId>,
     theme: Option<ThemeMode>,
@@ -27,7 +108,18 @@ struct Args {
     demo: bool,
 }
 
-fn parse() -> Result<Option<Args>, String> {
+#[derive(Debug, PartialEq)]
+enum CliAction {
+    PrintVersion,
+    PrintHelp,
+    Run(Args),
+}
+
+fn parse_args<I, S>(it: I) -> Result<CliAction, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
     let mut args = Args {
         page: None,
         theme: None,
@@ -36,14 +128,17 @@ fn parse() -> Result<Option<Args>, String> {
         exit_after: None,
         demo: false,
     };
-    let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        let mut value = || it.next().ok_or_else(|| format!("{a} 需要参数"));
-        match a.as_str() {
-            "--version" | "-V" => {
-                println!("zenpie-desktop {}", env!("CARGO_PKG_VERSION"));
-                return Ok(None);
-            }
+    let mut it = it.into_iter();
+    while let Some(raw) = it.next() {
+        let a = raw.as_ref();
+        let mut value = || {
+            it.next()
+                .map(|v| v.as_ref().to_string())
+                .ok_or_else(|| format!("{a} 需要参数"))
+        };
+        match a {
+            "--version" | "-V" => return Ok(CliAction::PrintVersion),
+            "--help" | "-h" => return Ok(CliAction::PrintHelp),
             "--page" => {
                 let v = value()?;
                 args.page = Some(PageId::parse(&v).ok_or_else(|| format!("未知页面 `{v}`"))?);
@@ -76,7 +171,7 @@ fn parse() -> Result<Option<Args>, String> {
             other => return Err(format!("未知参数 `{other}`")),
         }
     }
-    Ok(Some(args))
+    Ok(CliAction::Run(args))
 }
 
 struct DesktopSingleInstance {
@@ -168,19 +263,42 @@ fn main() -> ExitCode {
         }
         Ok(None) => {}
         Err(e) => {
+            #[cfg(windows)]
+            win_console::attach_parent_console();
             eprintln!("zenpie-desktop: {e}");
             return ExitCode::FAILURE;
         }
     }
 
-    let args = match parse() {
-        Ok(Some(a)) => a,
-        Ok(None) => return ExitCode::SUCCESS,
+    // 04-cicd-ota.md §5.5.4 第 2 步：早退查询参数（Windows GUI 子系统自动挂接父终端）
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(CliAction::PrintVersion) => {
+            #[cfg(windows)]
+            win_console::attach_parent_console();
+            println!("zenpie-desktop {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliAction::PrintHelp) => {
+            #[cfg(windows)]
+            win_console::attach_parent_console();
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliAction::Run(a)) => a,
         Err(e) => {
+            #[cfg(windows)]
+            win_console::attach_parent_console();
             eprintln!("zenpie-desktop: {e}");
             return ExitCode::FAILURE;
         }
     };
+
+    // 通过 `cargo run` 启动时挂接开发终端便于观察日志与 panic；直接从终端启动 GUI 应用时保持脱离，
+    // 防止关闭终端或按 Ctrl+C 误杀运行中的桌面窗口。
+    #[cfg(windows)]
+    if std::env::var_os("CARGO").is_some() {
+        win_console::attach_parent_console();
+    }
 
     // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
     let saved_prefs = if !args.demo
@@ -212,6 +330,8 @@ fn main() -> ExitCode {
         match acquire_desktop_instance(&dirs.runtime) {
             Ok(Some(guard)) => _single_instance = Some(guard),
             Ok(None) => {
+                #[cfg(windows)]
+                win_console::attach_parent_console();
                 eprintln!("zenpie-desktop: 已有实例正在运行");
                 return ExitCode::SUCCESS;
             }
@@ -287,4 +407,48 @@ fn main() -> ExitCode {
             }
         });
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use desktop::tokens::ThemeMode;
+
+    use super::{Args, CliAction, parse_args};
+
+    #[test]
+    fn parses_version_and_help_flags() {
+        assert_eq!(parse_args(["--version"]), Ok(CliAction::PrintVersion));
+        assert_eq!(parse_args(["-V"]), Ok(CliAction::PrintVersion));
+        assert_eq!(parse_args(["--help"]), Ok(CliAction::PrintHelp));
+        assert_eq!(parse_args(["-h"]), Ok(CliAction::PrintHelp));
+    }
+
+    #[test]
+    fn parses_run_options_and_rejects_unknown_flags() {
+        let action = parse_args([
+            "--demo",
+            "--drawer",
+            "--theme",
+            "dark",
+            "--size",
+            "1240x800",
+            "--exit-after-ms",
+            "500",
+        ])
+        .expect("valid args");
+        assert_eq!(
+            action,
+            CliAction::Run(Args {
+                page: None,
+                theme: Some(ThemeMode::Dark),
+                drawer: true,
+                size: Some((1240.0, 800.0)),
+                exit_after: Some(Duration::from_millis(500)),
+                demo: true,
+            })
+        );
+        assert!(parse_args(["--unknown"]).is_err());
+    }
 }

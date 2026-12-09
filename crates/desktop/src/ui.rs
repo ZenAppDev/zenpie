@@ -175,6 +175,14 @@ impl ShellView {
             self.agents = md.detail.agents.clone();
         }
         self.page = page;
+        if self.page == PageId::Usage
+            && let Some(live) = &mut self.live
+            && live.provider_quotas.is_none()
+            && !live.provider_quotas_loading
+        {
+            live.provider_quotas_loading = true;
+            let _ = live.tx.send(crate::session::Command::RefreshProviderQuotas);
+        }
         self.persist_prefs();
     }
 

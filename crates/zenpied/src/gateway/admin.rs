@@ -16,13 +16,15 @@ use serde_json::{Value, json};
 use zenpie_api::{
     ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NetworkZone,
     NewKeyRequest, NewKeyResponse, ObserverFlushResult, PipelineConfig, PipelineStatus,
-    PoolKeyStatus, PoolStatus, RequestTrace, Status, ZoneProfile, mask_secret, paths,
+    PluginState, PoolKeyStatus, PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, Status, ZoneProfile, mask_secret,
+    paths,
 };
 use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey, ZoneProfileRecord};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::{Health, Strategy};
 use zenpie_host::bus::CallContext;
-use zenpie_host::wasm::{CallError, unwrap_result};
+use zenpie_host::wasm::{CallError, HostKeyPools, unwrap_result};
 
 use super::{GatewayError, Shared, discovery, now_secs};
 
@@ -64,6 +66,18 @@ impl From<GatewayError> for AdminError {
 
 type AdminResult<T> = Result<Json<T>, AdminError>;
 
+async fn admin_root() -> Json<Value> {
+    Json(json!({
+        "service": "zenpied",
+        "surface": "admin",
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "healthz": paths::HEALTHZ,
+        "api_prefix": "/api/v1",
+        "auth_header": ADMIN_HEADER,
+    }))
+}
+
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
         .route(paths::STATUS, get(status))
@@ -96,6 +110,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             "/api/v1/keypools/{plugin}/{pool}/strategy",
             put(set_strategy),
         )
+        .route(paths::PROVIDERS_QUOTA, get(providers_quota))
         .route(
             "/api/v1/providers/{plugin}/{provider}/authorize",
             post(authorize),
@@ -125,6 +140,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             require_admin,
         ));
     Router::new()
+        .route("/", get(admin_root))
         .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
         .merge(api)
         .with_state(shared)
@@ -697,6 +713,343 @@ async fn finish(
     Ok(Json(json!({"id": id})))
 }
 
+/// 单个供应商 `list-providers` 的超时预算。
+const QUOTA_LIST_BUDGET: Duration = Duration::from_secs(10);
+/// 单个供应商 `provider.quota` 的超时预算（单供应商隔离，避免慢上游拖垮整页）。
+const QUOTA_CALL_BUDGET: Duration = Duration::from_secs(12);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProviderDescriptor {
+    id: String,
+    name: String,
+    quota_supported: Option<bool>,
+    quota_pool: Option<String>,
+}
+
+fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
+    let Some(arr) = raw.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let name = item
+                .get("name")
+                .or_else(|| item.get("label"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            let quota_supported = item.get("quota_supported").and_then(Value::as_bool);
+            let quota_pool = item
+                .get("quota_pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            Some(ProviderDescriptor {
+                id,
+                name,
+                quota_supported,
+                quota_pool,
+            })
+        })
+        .collect()
+}
+
+fn looks_unconfigured_hint(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("未配置")
+        || msg.contains("尚未配置")
+        || msg.contains("未登录")
+        || msg.contains("尚未登录")
+        || msg.contains("缺少")
+        || lower.contains("not configured")
+        || lower.contains("missing")
+        || lower.contains("no key")
+        || lower.contains("empty pool")
+}
+
+fn classify_quota_error(raw_code: Option<&str>, message: &str) -> ProviderQuotaStatus {
+    match raw_code.map(str::trim) {
+        Some("unsupported") => ProviderQuotaStatus::Unsupported,
+        Some("invalid-input" | "needs-reauth" | "auth-expired" | "not-found" | "unconfigured") => {
+            ProviderQuotaStatus::Unconfigured
+        }
+        Some("unauthorized") if looks_unconfigured_hint(message) => {
+            ProviderQuotaStatus::Unconfigured
+        }
+        _ => ProviderQuotaStatus::Error,
+    }
+}
+
+fn redact_quota_message(s: &Shared, raw: &str) -> String {
+    super::pipeline::redact_observer_text(&s.keypools, &[], raw)
+}
+
+fn redact_quota_json(keypools: &HostKeyPools, value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            *text = super::pipeline::redact_observer_text(keypools, &[], text);
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_quota_json(keypools, item);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                redact_quota_json(keypools, v);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn interpret_quota_value(
+    s: &Shared,
+    plugin_id: &str,
+    desc: &ProviderDescriptor,
+    value: Value,
+    latency_ms: u64,
+) -> ProviderQuotaEntry {
+    if let Some(mut ok_val) = value.get("ok").cloned() {
+        redact_quota_json(&s.keypools, &mut ok_val);
+        return match serde_json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
+            Ok(mut snap) => {
+                snap.raw = Some(ok_val);
+                let label = snap
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or(&desc.name)
+                    .to_string();
+                ProviderQuotaEntry {
+                    plugin_id: plugin_id.to_string(),
+                    provider_id: desc.id.clone(),
+                    label,
+                    quota_pool: desc.quota_pool.clone(),
+                    status: ProviderQuotaStatus::Ok,
+                    quota: Some(snap),
+                    message: None,
+                    latency_ms,
+                }
+            }
+            Err(e) => ProviderQuotaEntry {
+                plugin_id: plugin_id.to_string(),
+                provider_id: desc.id.clone(),
+                label: desc.name.clone(),
+                quota_pool: desc.quota_pool.clone(),
+                status: ProviderQuotaStatus::Error,
+                quota: None,
+                message: Some(redact_quota_message(s, &format!("配额响应格式不合法：{e}"))),
+                latency_ms,
+            },
+        };
+    }
+    if let Some(err_val) = value.get("err") {
+        let raw_code = err_val.get("code").and_then(Value::as_str);
+        let raw_msg = err_val
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or("配额查询失败");
+        let redacted = redact_quota_message(s, raw_msg);
+        let status = classify_quota_error(raw_code, &redacted);
+        return ProviderQuotaEntry {
+            plugin_id: plugin_id.to_string(),
+            provider_id: desc.id.clone(),
+            label: desc.name.clone(),
+            quota_pool: desc.quota_pool.clone(),
+            status,
+            quota: None,
+            message: Some(redacted),
+            latency_ms,
+        };
+    }
+    let msg = match unwrap_result(value) {
+        Ok(_) => "配额响应缺少 ok 信封".to_string(),
+        Err(e) => e.message,
+    };
+    ProviderQuotaEntry {
+        plugin_id: plugin_id.to_string(),
+        provider_id: desc.id.clone(),
+        label: desc.name.clone(),
+        quota_pool: desc.quota_pool.clone(),
+        status: ProviderQuotaStatus::Error,
+        quota: None,
+        message: Some(redact_quota_message(s, &msg)),
+        latency_ms,
+    }
+}
+
+/// `GET /api/v1/providers/quota`：按需并发查询全部已激活 `provider` 插件的配额与余额（03-plugin-abi.md §3.3）。
+///
+/// 单个插件或 provider 的超时、未配置、不支持或报错均局部隔离，绝不拖垮其它条目，且全部提示文本经宿主强制脱敏。
+async fn providers_quota(State(s): State<Arc<Shared>>) -> Json<ProviderQuotaResponse> {
+    let mut provider_plugins: Vec<(String, String)> = s
+        .plugin_infos()
+        .into_iter()
+        .filter(|info| {
+            matches!(info.state, PluginState::Active { .. })
+                && info.slots.iter().any(|sl| sl.slot == "provider")
+        })
+        .map(|info| (info.id, info.name))
+        .collect();
+    provider_plugins.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // 1. 并发枚举各活跃 provider 插件导出的 provider 列表
+    let list_futs = provider_plugins
+        .into_iter()
+        .map(|(plugin_id, plugin_name)| {
+            let s = Arc::clone(&s);
+            async move {
+                let t0 = Instant::now();
+                let plugin = match s.loader.plugin(&plugin_id).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return Err(ProviderQuotaEntry {
+                            plugin_id: plugin_id.clone(),
+                            provider_id: plugin_id,
+                            label: plugin_name,
+                            quota_pool: None,
+                            status: ProviderQuotaStatus::Error,
+                            quota: None,
+                            message: Some(redact_quota_message(&s, &format!("加载插件失败：{e}"))),
+                            latency_ms: t0.elapsed().as_millis() as u64,
+                        });
+                    }
+                };
+                let out = match plugin
+                    .call(
+                        &CallContext::host().with_budget(QUOTA_LIST_BUDGET),
+                        "provider",
+                        "list-providers",
+                        b"{}".to_vec(),
+                    )
+                    .await
+                {
+                    Ok(o) => o,
+                    Err(e) => {
+                        return Err(ProviderQuotaEntry {
+                            plugin_id: plugin_id.clone(),
+                            provider_id: plugin_id,
+                            label: plugin_name,
+                            quota_pool: None,
+                            status: ProviderQuotaStatus::Error,
+                            quota: None,
+                            message: Some(redact_quota_message(
+                                &s,
+                                &format!("读取 provider 列表失败：{e}"),
+                            )),
+                            latency_ms: t0.elapsed().as_millis() as u64,
+                        });
+                    }
+                };
+                let raw = match unwrap_result(out.value.unwrap_or(Value::Null)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Err(ProviderQuotaEntry {
+                            plugin_id: plugin_id.clone(),
+                            provider_id: plugin_id,
+                            label: plugin_name,
+                            quota_pool: None,
+                            status: ProviderQuotaStatus::Error,
+                            quota: None,
+                            message: Some(redact_quota_message(&s, &e.message)),
+                            latency_ms: t0.elapsed().as_millis() as u64,
+                        });
+                    }
+                };
+                Ok((plugin_id, plugin, parse_provider_descriptors(&raw)))
+            }
+        });
+
+    let mut entries = Vec::new();
+    let mut quota_tasks = Vec::new();
+    for item in futures_util::future::join_all(list_futs).await {
+        match item {
+            Err(err_entry) => entries.push(err_entry),
+            Ok((plugin_id, plugin, descriptors)) => {
+                for desc in descriptors {
+                    if desc.quota_supported == Some(false) {
+                        entries.push(ProviderQuotaEntry {
+                            plugin_id: plugin_id.clone(),
+                            provider_id: desc.id,
+                            label: desc.name,
+                            quota_pool: desc.quota_pool,
+                            status: ProviderQuotaStatus::Unsupported,
+                            quota: None,
+                            message: Some("该供应商不支持配额查询".into()),
+                            latency_ms: 0,
+                        });
+                        continue;
+                    }
+                    let s = Arc::clone(&s);
+                    let plugin_id = plugin_id.clone();
+                    let plugin = Arc::clone(&plugin);
+                    quota_tasks.push(async move {
+                        let pool = desc.quota_pool.clone().unwrap_or_else(|| desc.id.clone());
+                        let args = serde_json::to_vec(&json!({
+                            "provider-id": desc.id,
+                            "cred": {"pool": pool},
+                        }))
+                        .unwrap_or_default();
+                        let t0 = Instant::now();
+                        match plugin
+                            .call(
+                                &CallContext::host().with_budget(QUOTA_CALL_BUDGET),
+                                "provider",
+                                "quota",
+                                args,
+                            )
+                            .await
+                        {
+                            Ok(out) => interpret_quota_value(
+                                &s,
+                                &plugin_id,
+                                &desc,
+                                out.value.unwrap_or(Value::Null),
+                                t0.elapsed().as_millis() as u64,
+                            ),
+                            Err(e) => ProviderQuotaEntry {
+                                plugin_id,
+                                provider_id: desc.id,
+                                label: desc.name,
+                                quota_pool: desc.quota_pool,
+                                status: ProviderQuotaStatus::Error,
+                                quota: None,
+                                message: Some(redact_quota_message(&s, &e.to_string())),
+                                latency_ms: t0.elapsed().as_millis() as u64,
+                            },
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. 并发拉取每个 provider 的配额快照（单条目超时与错误隔离）
+    entries.extend(futures_util::future::join_all(quota_tasks).await);
+    entries.sort_by(|a, b| {
+        a.plugin_id
+            .cmp(&b.plugin_id)
+            .then_with(|| a.provider_id.cmp(&b.provider_id))
+    });
+
+    Json(ProviderQuotaResponse {
+        fetched_at: now_secs(),
+        entries,
+    })
+}
+
 async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
     s.request_shutdown();
     Json(json!({"ok": true}))
@@ -983,4 +1336,108 @@ async fn flush_observer(
         .await
         .map_err(|msg| AdminError::new(StatusCode::NOT_FOUND, "not_found", msg))?;
     Ok(Json(res))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_error_classification_covers_all_plugin_conventions() {
+        assert_eq!(
+            classify_quota_error(Some("unsupported"), "不支持"),
+            ProviderQuotaStatus::Unsupported
+        );
+        assert_eq!(
+            classify_quota_error(
+                Some("invalid-input"),
+                "查看额度需要 ZenMux 管理 Key（sk-mgmt- 开头）"
+            ),
+            ProviderQuotaStatus::Unconfigured
+        );
+        assert_eq!(
+            classify_quota_error(Some("needs-reauth"), "KeyPool 为空"),
+            ProviderQuotaStatus::Unconfigured
+        );
+        assert_eq!(
+            classify_quota_error(Some("auth-expired"), "OAuth token expired"),
+            ProviderQuotaStatus::Unconfigured
+        );
+        assert_eq!(
+            classify_quota_error(Some("not-found"), "尚未配置凭据"),
+            ProviderQuotaStatus::Unconfigured
+        );
+        assert_eq!(
+            classify_quota_error(Some("unauthorized"), "尚未配置 API Key"),
+            ProviderQuotaStatus::Unconfigured
+        );
+        assert_eq!(
+            classify_quota_error(Some("unauthorized"), "ZenMux 管理 Key 无效或已被吊销"),
+            ProviderQuotaStatus::Error
+        );
+        assert_eq!(
+            classify_quota_error(Some("timeout"), "上游超时"),
+            ProviderQuotaStatus::Error
+        );
+        assert_eq!(
+            classify_quota_error(Some("internal"), "上游返回 500"),
+            ProviderQuotaStatus::Error
+        );
+    }
+
+    #[test]
+    fn provider_descriptor_parser_reads_optional_quota_hints() {
+        let raw = json!([
+            {
+                "id": "zenmux-builder",
+                "name": "ZenMux Builder Plan",
+                "quota_supported": true,
+                "quota_pool": "zenmux-management"
+            },
+            {
+                "id": "openai",
+                "quota_supported": false
+            },
+            {
+                "id": "minimax-cn",
+                "label": "MiniMax (CN)"
+            },
+            {"id": ""}
+        ]);
+        let list = parse_provider_descriptors(&raw);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, "zenmux-builder");
+        assert_eq!(list[0].name, "ZenMux Builder Plan");
+        assert_eq!(list[0].quota_supported, Some(true));
+        assert_eq!(list[0].quota_pool.as_deref(), Some("zenmux-management"));
+        assert_eq!(list[1].id, "openai");
+        assert_eq!(list[1].name, "openai");
+        assert_eq!(list[1].quota_supported, Some(false));
+        assert_eq!(list[2].name, "MiniMax (CN)");
+        assert_eq!(list[2].quota_supported, None);
+    }
+
+    #[test]
+    fn redact_quota_json_scrubs_warning_and_nested_raw_fields() {
+        let pools = HostKeyPools::default();
+        let mut ok_val = json!({
+            "plan": "demo",
+            "warning": "上游提示 Bearer tok_warn_9988 需要检查",
+            "extra": {
+                "auth": "sk-raw-secret-123456",
+                "notes": ["正常说明", "vela_ctrl_nested_7788"]
+            }
+        });
+        redact_quota_json(&pools, &mut ok_val);
+        let snap: ProviderQuotaSnapshot =
+            serde_json::from_value(ok_val.clone()).expect("deserialize snapshot");
+        let warn = snap.warning.as_deref().unwrap_or("");
+        assert!(warn.contains("上游提示"));
+        assert!(!warn.contains("tok_warn_9988"));
+        let raw_str = ok_val.to_string();
+        assert!(!raw_str.contains("tok_warn_9988"));
+        assert!(!raw_str.contains("sk-raw-secret-123456"));
+        assert!(!raw_str.contains("vela_ctrl_nested_7788"));
+        assert!(raw_str.contains("正常说明"));
+    }
 }

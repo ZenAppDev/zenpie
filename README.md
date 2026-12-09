@@ -53,7 +53,7 @@ On Windows, run `.\zenpied.exe serve`. Open `http://127.0.0.1:3625/healthz` to c
 
 ### Share model connections
 
-Route model requests through `zenpied` using OpenAI- and Anthropic-compatible endpoints. Group provider credentials in a `KeyPool` for rotation and failover.
+Route model requests through `zenpied` using OpenAI-, Anthropic-, and Gemini-compatible endpoints. Group provider credentials in a `KeyPool` for rotation and failover.
 
 ### Assign tools and Skills per agent
 

@@ -40,6 +40,7 @@
 ~/.zenpie/
 ├── config/                              # [真源] 用户偏好与外部源清单（纯明文配置，可备份迁移）
 │   ├── desktop.json                     # 桌面端 UI 持久化（主题、窗口尺寸/位置、上次页面/页签、筛选态）
+│   ├── AGENTS.md                        # 全局受管指令规则正文（可选；存在且非空时由桌面端同步注入各 Agent 规则区块）
 │   ├── update-prefs.json                # OTA 自动检查/下载偏好、跳过版本
 │   ├── plugin-sources.toml              # 插件索引订阅源清单（官方 + 社区集合仓）
 │   ├── mcp-registries.toml              # MCP 黄页源开关与私有索引地址（09 规范）
@@ -52,6 +53,7 @@
 │   ├── agent-trust-ledger.toml          # zenpie-agent 本机插件信任账本（与网关账本物理分离）
 │   ├── agent-active.json                # zenpie-agent 本机启用插件集合
 │   ├── agent-settings.json              # zenpie-agent 本机插件设置（skills-hub 三维分配矩阵等）
+│   ├── desktop-agent-keys.json          # 桌面端按 Agent 复用的推理 API Key 索引（明文优先存系统安全存储，不可用时 0600 回退）
 │   ├── plugin-state/<id>.json           # 已装插件来源绑定（source_id / repository / version / tag / pinned）
 │   ├── plugins/<id>/                    # 已安装插件平铺目录（<id>/data/ 为插件隔离存储，升级原样保留）
 │   ├── plugins/.rollback/<id>/<ver>/    # 插件上一稳定版本回退快照（单插件仅保留最近 1 份）
@@ -93,7 +95,8 @@
 
 | 目录 / 文件 | 唯一写者 | 读取者 | 含密文 / 权限 | 清空后影响 |
 | --- | --- | --- | --- | --- |
-| `config/desktop.json`、`config/update-prefs.json` | `desktop` | `desktop` | 否 / 常规 | 重置桌面外观与更新偏好，不影响业务配置 |
+| `config/desktop.json`、`config/update-prefs.json`、`config/AGENTS.md` | `desktop`（`AGENTS.md` 也可由用户直接编辑） | `desktop` | 否 / 常规 | 重置桌面外观与更新偏好，或不再注入全局规则区块 |
+| `data/desktop-agent-keys.json` | `desktop` | `desktop` | 明文优先系统安全存储，回退 `0600` 文件 | 下次同步 Agent 时重新签发绑定该 Agent 的网关 Key |
 | `config/plugin-sources.toml`、`config/peers.toml` | `zenpied` | `zenpied`、`zenpie-agent`、`desktop` | 否 / 常规 | 恢复仅官方源 / 无远端节点 |
 | `data/gateway.json`、`data/trust-ledger.toml` | `zenpied` | `zenpied` | **是（`enc:v1:`） / `0600`** | **用户核心真源，严禁自动清理** |
 | `data/agent-trust-ledger.toml`、`data/agent-active.json`、`data/agent-settings.json`、`data/skills*` | `zenpie-agent` | `zenpie-agent`（`zenpied` 仅经本机 IPC 只读 Skills 索引） | 否 / `0600` | **用户核心真源，严禁自动清理** |

@@ -23,10 +23,11 @@ use zenpie_api::{
     ClearCacheResult, ConfirmRequest, DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest,
     NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
     PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
-    PluginUpdateStatus, PoolStatus, RequestTrace, RollbackResult, SourceInfo, SourcesList, Status,
-    StorageStats, SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, UpdatePeerRequest, ZoneProfile, paths,
+    PluginUpdateStatus, PoolStatus, ProviderQuotaResponse, RequestTrace, RollbackResult,
+    SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
+    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
+    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, UpdatePeerRequest,
+    ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -274,6 +275,57 @@ impl AdminClient {
         self.get(paths::API_KEYS).await
     }
 
+    /// 用推理面 API Key 查询本机网关当前可路由的模型列表（`GET {inference_base}/v1/models`，直连不走代理）。
+    pub async fn inference_models(
+        &self,
+        inference_base: &str,
+        api_key: &str,
+    ) -> Result<Vec<String>, ClientError> {
+        let base = inference_base.trim_end_matches('/');
+        let resp = self
+            .http
+            .get(format!("{base}/v1/models"))
+            .header("authorization", format!("Bearer {api_key}"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| http_err(&e))?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
+        if status >= 400 {
+            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
+                code: "http_error".into(),
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+            return Err(ClientError::Api {
+                status,
+                code: e.code,
+                message: e.message,
+            });
+        }
+        let payload: Value =
+            serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for item in payload
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && seen.insert(id.to_string())
+            {
+                out.push(id.to_string());
+            }
+        }
+        Ok(out)
+    }
+
     /// 签发管理 Key。
     pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
         self.post(
@@ -289,6 +341,11 @@ impl AdminClient {
     /// KeyPool 概览。
     pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
         self.get(paths::KEYPOOLS).await
+    }
+
+    /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。
+    pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
+        self.get(paths::PROVIDERS_QUOTA).await
     }
 
     /// 往 KeyPool 加 Key。

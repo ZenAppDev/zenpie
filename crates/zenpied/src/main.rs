@@ -859,10 +859,19 @@ fn serve(
         match zenpie_x::ota::reconcile_pending_update(
             &d.data,
             env!("CARGO_PKG_VERSION"),
-            |manifest_path, _| {
+            |manifest_path, manifest| {
+                // 保留本次 `zenpied serve` 的全部命令行参数（如 --home / 端口 / --headless），
+                // 确保替换器重拉起时不会因缺少 `serve` 子命令直接退出
+                let mut updated = manifest.clone();
+                updated.relaunch_args = std::env::args().skip(1).collect();
+                if let Ok(bytes) = serde_json::to_vec_pretty(&updated) {
+                    let _ = zenpie_x::atomic_write(manifest_path, &bytes);
+                }
+                #[cfg(windows)]
+                clear_std_handle_inheritance();
                 let armed =
                     zenpie_x::ota::replace::arm_replacer(&d.data, manifest_path, &exe, true)?;
-                std::mem::forget(armed);
+                armed.keep_until_exit();
                 Ok(())
             },
         ) {
@@ -1020,7 +1029,10 @@ fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
-            let prepared = match runtime().block_on(zenpie_x::ota::download_and_stage(
+            if let Err(e) = zenpie_x::ota::replace::ensure_target_writable(&target_dir) {
+                return fail(e);
+            }
+            let mut prepared = match runtime().block_on(zenpie_x::ota::download_and_stage(
                 &client,
                 &cfg,
                 &offer,
@@ -1030,16 +1042,45 @@ fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
                 Ok(p) => p,
                 Err(e) => return fail(e),
             };
-            // 若本机 zenpied 正在运行，先经 IPC 排空停止（04-cicd-ota.md §5.5.1）
-            let _ = ipc(home, serde_json::json!({"cmd": "stop"}));
+            // 若本机 zenpied 正在运行，先记录其监听地址再经 IPC 排空停止并等待退出完成
+            // （释放 Windows 映像锁与端口，04-cicd-ota.md §5.5.1）
+            let prev_daemon =
+                stop_running_daemon_and_wait(home, std::time::Duration::from_secs(15));
+            let should_relaunch = !no_relaunch && prev_daemon.is_some();
+            if let Some(prev) = prev_daemon
+                && should_relaunch
+            {
+                let mut relaunch_args = Vec::new();
+                if let Some(h) = home {
+                    relaunch_args.push("--home".to_string());
+                    relaunch_args.push(h.to_string_lossy().into_owned());
+                }
+                relaunch_args.push("serve".to_string());
+                if let Some(addr) = prev.inference_addr {
+                    relaunch_args.push("--inference-addr".to_string());
+                    relaunch_args.push(addr);
+                }
+                if let Some(addr) = prev.admin_addr {
+                    relaunch_args.push("--admin-addr".to_string());
+                    relaunch_args.push(addr);
+                }
+                prepared.manifest.relaunch_args = relaunch_args;
+                if let Ok(bytes) = serde_json::to_vec_pretty(&prepared.manifest)
+                    && let Err(e) = zenpie_x::atomic_write(&prepared.manifest_path, &bytes)
+                {
+                    return fail(format!("更新 manifest 重启参数失败：{e}"));
+                }
+            }
+            #[cfg(windows)]
+            clear_std_handle_inheritance();
             match zenpie_x::ota::replace::arm_replacer(
                 &d.data,
                 &prepared.manifest_path,
                 &exe,
-                !no_relaunch,
+                should_relaunch,
             ) {
                 Ok(armed) => {
-                    std::mem::forget(armed);
+                    armed.keep_until_exit();
                     println!("已就绪更新至 v{}，正在完成原子替换…", prepared.version);
                     ExitCode::SUCCESS
                 }
@@ -1049,10 +1090,80 @@ fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
     }
 }
 
+struct RunningDaemonAddresses {
+    inference_addr: Option<String>,
+    admin_addr: Option<String>,
+}
+
+/// 经本机 IPC 读取运行中 `zenpied` 的监听地址、下发 `stop` 排空并轮询等待进程退出收尾。
+/// 返回 `Some` 表示此前确有运行中的守护进程并已下发停机。
+fn stop_running_daemon_and_wait(
+    home: Option<&PathBuf>,
+    deadline: std::time::Duration,
+) -> Option<RunningDaemonAddresses> {
+    let status = ipc(home, serde_json::json!({"cmd": "status"})).ok()?;
+    let addrs = RunningDaemonAddresses {
+        inference_addr: status
+            .get("inference_addr")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        admin_addr: status
+            .get("admin_addr")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+    let _ = ipc(home, serde_json::json!({"cmd": "stop"}));
+    let started = std::time::Instant::now();
+    while started.elapsed() < deadline {
+        if ipc(home, serde_json::json!({"cmd": "status"})).is_err() {
+            // 等待 RunningGateway::wait() 完成观察者刷盘与 OS 进程句柄回收
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            return Some(addrs);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Some(addrs)
+}
+
+/// Windows 装弹脱离 OTA helper 或在 helper 内重拉起新版本前，清除自身标准句柄的 `HANDLE_FLAG_INHERIT`：
+/// 当前进程仍可正常向 stdout/stderr 输出，但脱离的 helper 与重拉起的长驻 `zenpied serve` 不会继承
+/// 调用方（如 `Command::output()` 或脚本管道）的写端句柄，杜绝 `zenpied update apply --yes` 退出后调用方永久挂起。
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows 下需调用 kernel32 GetStdHandle/SetHandleInformation 清除标准句柄继承位，避免脱离 OTA 子进程继承调用方管道"
+)]
+fn clear_std_handle_inheritance() {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let handle = unsafe { GetStdHandle(kind) };
+        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // 04-cicd-ota.md §5.5.4 第 1 步：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
-    match zenpie_x::ota::replace::parse_apply_args(std::env::args()) {
+    match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
+            #[cfg(windows)]
+            clear_std_handle_inheritance();
             return match zenpie_x::ota::replace::run_apply_helper(&apply, cfg!(windows)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => fail(e),

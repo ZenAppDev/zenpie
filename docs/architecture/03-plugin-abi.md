@@ -277,6 +277,54 @@ world agent-plugin      { include local-base;   export agent; }
 - **改写路径（流式管道）**：需转换 SSE 协议方言时，插件调用 `body-new-pipe` 拿到 `(read-handle, write-handle)`，逐块 `body-read-chunk` / `body-write-chunk` 流式变换，最后调用 `body-finish`。
 - **防泄漏兜底**：请求作用域结束或 Wasm 实例超时打断时，宿主自动回收该次调用创建的全部未释放句柄。
 
+### 3.3 `provider.quota` 归一化配额契约与双凭据模型
+
+WIT `1.0` 已在 `interface provider` 中声明 `quota: func(provider-id: string, cred: json-bytes) -> result<json-bytes, plugin-error>`（零 ABI 破坏）。宿主管理面通过 `GET /api/v1/providers/quota` 按需并发查询全部已激活的 `provider` 插件，并兼容两种凭据模型：
+
+1. **同凭据 / OAuth 直查（默认）**：如 MiniMax、GLM、OpenDesign 等，直接复用该 `provider-id` 对应的推理 KeyPool（宿主默认传入 `cred = {"pool": "<provider-id>"}`）或插件隔离存储中的 OAuth Token 查询额度，无需用户额外配置管理 Key。
+2. **独立管理 Key 池**：如 ZenMux，推理 KeyPool（`zenmux-builder` / `zenmux-payg`）与管理 KeyPool（`zenmux-management`）物理隔离；插件可在 `list-providers` 中可选声明 `quota_pool: "<pool-name>"`（以及可选的 `quota_supported: false` 跳过不支持的供应商）。未配置管理 Key 时返回清晰提示，宿主归类为 `unconfigured` 且完全不影响推理。
+
+#### 归一化返回 JSON 契约
+
+`provider.quota` 成功时返回 UTF-8 JSON 对象，所有字段均为可选、接收方忽略未知字段（与 `providers/zenmux` 及后续官方/社区插件一致）：
+
+```json
+{
+  "plan": "zenmux-builder",
+  "label": "ZenMux Builder Plan",
+  "tier": "pro",
+  "unit": "Flows",
+  "account_status": "healthy",
+  "healthy": true,
+  "warning": null,
+  "expires_at": "2027-01-01T00:00:00Z",
+  "currency": "usd",
+  "balance": 12.3456,
+  "display": "$12.3456",
+  "top_up": 10.0,
+  "bonus": 2.3456,
+  "windows": [
+    {
+      "name": "5 小时",
+      "used": 18,
+      "limit": 100,
+      "usage_percent": 18.0,
+      "resets_at": "2026-12-09T12:00:00Z",
+      "remaining_resets": 2
+    }
+  ]
+}
+```
+
+- 订阅 / 滚动周期模型填充 `windows`（`usage_percent` 为百分比数值 `0.0..=100.0`；仅已知上限时 `used` / `usage_percent` 可为空；每个窗口可选覆盖外层 `unit` 或设置 `aside: true` 标识视频/图像等附属额度）；按量余额模型填充 `currency` / `balance`（允许负值表示透支）/ `display`（可选 `top_up` / `bonus`）；二者也可并存。
+- `plan` 与 `provider_id` 等价兼容；额外字段会保存在宿主响应的 `raw` 中以备诊断。
+
+#### 宿主错误分类与单供应商隔离
+
+- `unsupported` → `status = "unsupported"`（桌面端默认隐藏，避免噪音）。
+- `invalid-input` / `needs-reauth` / `auth-expired`（或插件自定义的 `not-found` / `unconfigured` 语义，以及明确提示「未配置/缺少 Key」的鉴权错）→ `status = "unconfigured"`，原样展示已脱敏的配置提示。
+- 其余上游失败、超时、无效凭据或插件陷阱 → `status = "error"`，经宿主 `KeyPool` + 凭据词法双层脱敏后单条目隔离上报，绝不拖垮其它供应商的配额查询。
+
 ---
 
 ## 4. Track B：纯 Rust 稳定 ABI 动态库契约（`rust-dylib`，Post-1.0 可选扩展）

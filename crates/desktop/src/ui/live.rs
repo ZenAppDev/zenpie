@@ -4,7 +4,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     LogEntry, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
     ObserverCircuitState, PeerHealth, PeerInfo, PipelineConfig, PipelineStatus, PipelineSurface,
-    PluginUpdateStatus, PoolStatus, StorageStats, SyncResolutionChoice, SyncStatus,
+    PluginUpdateStatus, PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow, StorageStats,
+    SyncResolutionChoice, SyncStatus,
 };
 use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
@@ -201,6 +203,10 @@ pub(super) struct LiveMatrix {
     pub(super) peers: Vec<PeerInfo>,
     pub(super) logs: Vec<LogEntry>,
     pub(super) traces: Vec<TraceRow>,
+    /// 供应商配额与余额快照（仅按需查询，绝不随 SSE 周期自动轮询）。
+    pub(super) provider_quotas: Option<ProviderQuotaResponse>,
+    /// 是否正在拉取供应商配额（刷新期间保留旧快照不闪空）。
+    pub(super) provider_quotas_loading: bool,
     pub(super) pipeline: PipelineStatus,
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
@@ -277,10 +283,162 @@ pub(super) fn format_synced_ago(ts: Option<u64>) -> String {
     }
 }
 
+fn visible_quota_entries(resp: &ProviderQuotaResponse) -> Vec<&ProviderQuotaEntry> {
+    resp.entries
+        .iter()
+        .filter(|e| e.status != ProviderQuotaStatus::Unsupported)
+        .collect()
+}
+
+fn quota_window_ratio(win: &ProviderQuotaWindow) -> Option<f32> {
+    if let Some(pct) = win.usage_percent
+        && pct.is_finite()
+    {
+        return Some((pct / 100.0).clamp(0.0, 1.0) as f32);
+    }
+    if let (Some(used), Some(limit)) = (win.used, win.limit)
+        && used.is_finite()
+        && limit.is_finite()
+        && limit > 0.0
+    {
+        return Some((used / limit).clamp(0.0, 1.0) as f32);
+    }
+    None
+}
+
+fn primary_quota_max_ratio(snap: &ProviderQuotaSnapshot) -> f32 {
+    snap.windows
+        .iter()
+        .filter(|w| !w.aside)
+        .filter_map(quota_window_ratio)
+        .fold(0.0_f32, f32::max)
+}
+
+fn format_quota_number(v: f64) -> String {
+    if !v.is_finite() {
+        return "-".into();
+    }
+    if (v - v.round()).abs() < 1e-6 {
+        return format!("{}", v.round() as i64);
+    }
+    let abs = v.abs();
+    let s = if abs >= 100.0 {
+        format!("{v:.1}")
+    } else if abs >= 1.0 {
+        format!("{v:.2}")
+    } else {
+        format!("{v:.4}")
+    };
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn format_quota_money(amount: f64, currency: Option<&str>) -> String {
+    let cur = currency.unwrap_or("").trim();
+    if cur.eq_ignore_ascii_case("usd") || cur == "$" {
+        let sign = if amount < 0.0 { "-" } else { "" };
+        format!("{sign}${:.4}", amount.abs())
+    } else if cur.eq_ignore_ascii_case("cny") || cur.eq_ignore_ascii_case("rmb") || cur == "¥" {
+        let sign = if amount < 0.0 { "-" } else { "" };
+        format!("{sign}¥{:.2}", amount.abs())
+    } else if !cur.is_empty() {
+        format!("{} {}", format_quota_number(amount), cur.to_uppercase())
+    } else {
+        format_quota_number(amount)
+    }
+}
+
+fn format_quota_balance(snap: &ProviderQuotaSnapshot) -> Option<String> {
+    if let Some(display) = snap
+        .display
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(display.to_string());
+    }
+    snap.balance
+        .map(|b| format_quota_money(b, snap.currency.as_deref().or(snap.unit.as_deref())))
+}
+
+fn format_quota_window_detail(win: &ProviderQuotaWindow, unit: Option<&str>) -> String {
+    let unit_suffix = win
+        .unit
+        .as_deref()
+        .or(unit)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| format!(" {u}"))
+        .unwrap_or_default();
+    let pct_str = win
+        .usage_percent
+        .filter(|p| p.is_finite())
+        .or_else(|| {
+            let (Some(u), Some(l)) = (win.used, win.limit) else {
+                return None;
+            };
+            (u.is_finite() && l.is_finite() && l > 0.0).then_some(u / l * 100.0)
+        })
+        .map(|p| format!("{}%", format_quota_number(p)));
+
+    match (win.used, win.limit) {
+        (Some(u), Some(l)) => {
+            let base = format!(
+                "{} / {}{}",
+                format_quota_number(u),
+                format_quota_number(l),
+                unit_suffix
+            );
+            match pct_str {
+                Some(p) => format!("{base} · {p}"),
+                None => base,
+            }
+        }
+        (None, Some(l)) => {
+            let base = format!("上限 {}{}", format_quota_number(l), unit_suffix);
+            match pct_str {
+                Some(p) => format!("{base} · {p}"),
+                None => base,
+            }
+        }
+        (Some(u), None) => {
+            let base = format!("已用 {}{}", format_quota_number(u), unit_suffix);
+            match pct_str {
+                Some(p) => format!("{base} · {p}"),
+                None => base,
+            }
+        }
+        (None, None) => pct_str.unwrap_or_else(|| "—".into()),
+    }
+}
+
+fn format_quota_reset(win: &ProviderQuotaWindow) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(ts) = win
+        .resets_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let compact = ts
+            .strip_suffix('Z')
+            .map(|s| format!("{} UTC", s.replace('T', " ")))
+            .unwrap_or_else(|| ts.replace('T', " "));
+        parts.push(format!("重置 {compact}"));
+    }
+    if let Some(rem) = win.remaining_resets {
+        parts.push(format!("剩余 {rem} 次重置"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 impl ShellView {
     /// 连接本机网关，订阅能力分配、插件中心与插件状态变更。
     pub fn connect_local(&mut self, cx: &mut Context<Self>) {
         let (tx, mut updates) = session::connect();
+        let start_on_usage = self.page == PageId::Usage;
+        if start_on_usage {
+            let _ = tx.send(Command::RefreshProviderQuotas);
+        }
         self.capabilities.clear();
         self.nav = NavModel::build(&[]);
         self.live = Some(LiveMatrix {
@@ -294,6 +452,8 @@ impl ShellView {
             peers: vec![],
             logs: vec![],
             traces: vec![],
+            provider_quotas: None,
+            provider_quotas_loading: start_on_usage,
             pipeline: PipelineStatus::default(),
             log_filter: 0,
             autostart: false,
@@ -342,6 +502,12 @@ impl ShellView {
                             }
                             Update::Traces(traces) => {
                                 live.traces = traces;
+                            }
+                            Update::ProviderQuotas(quotas) => {
+                                live.provider_quotas = Some(quotas);
+                            }
+                            Update::ProviderQuotasLoading(loading) => {
+                                live.provider_quotas_loading = loading;
                             }
                             Update::Pipeline(pipeline) => {
                                 live.pipeline = pipeline;
@@ -1463,37 +1629,57 @@ impl ShellView {
                     })),
             );
 
-        let (gw_val, gw_note, gw_status, inf_addr, adm_addr, plugins_val, agents_val, keys_val) =
-            match &live.overview {
-                Some(ov) => (
-                    if ov.status.safe_mode {
-                        "安全模式".to_string()
-                    } else {
-                        "运行中".to_string()
-                    },
-                    format!("v{} · 已运行 {}s", ov.status.version, ov.status.uptime_secs),
-                    if ov.status.safe_mode {
-                        Status::Warn
-                    } else {
-                        Status::Ok
-                    },
-                    ov.status.inference_addr.clone(),
-                    ov.status.admin_addr.clone(),
-                    format!("{} / {}", ov.active_plugins, ov.total_plugins),
-                    format!("{} 个", ov.agent_count),
-                    format!("{} / {}", ov.healthy_keys, ov.key_count),
-                ),
-                None => (
-                    "连接中".to_string(),
-                    "等待本机 zenpied 响应".to_string(),
-                    Status::Idle,
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                ),
-            };
+        let (
+            gw_val,
+            gw_note,
+            gw_status,
+            inf_endpoint,
+            adm_endpoint,
+            plugins_val,
+            agents_val,
+            keys_val,
+        ) = match &live.overview {
+            Some(ov) => (
+                if ov.status.safe_mode {
+                    "安全模式".to_string()
+                } else {
+                    "运行中".to_string()
+                },
+                format!("v{} · 已运行 {}s", ov.status.version, ov.status.uptime_secs),
+                if ov.status.safe_mode {
+                    Status::Warn
+                } else {
+                    Status::Ok
+                },
+                format!("http://{}", ov.status.inference_addr),
+                format!("http://{}", ov.status.admin_addr),
+                format!("{} / {}", ov.active_plugins, ov.total_plugins),
+                format!("{} 个", ov.agent_count),
+                format!("{} / {}", ov.healthy_keys, ov.key_count),
+            ),
+            None if live.status == Status::Error => (
+                "连接失败".to_string(),
+                live.message
+                    .clone()
+                    .unwrap_or_else(|| "无法连接本机 zenpied".to_string()),
+                Status::Error,
+                "未连接".to_string(),
+                "未连接".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+            ),
+            None => (
+                "连接中".to_string(),
+                "等待本机 zenpied 响应".to_string(),
+                Status::Idle,
+                "连接中…".to_string(),
+                "连接中…".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+            ),
+        };
 
         let pool_count = live
             .overview
@@ -1570,9 +1756,9 @@ impl ShellView {
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        "推理面（OpenAI / Anthropic / MCP）",
+                        "推理面（OpenAI / Anthropic / Gemini / MCP）",
                     ))
-                    .child(mono(p.text_primary, format!("http://{inf_addr}"))),
+                    .child(mono(p.text_primary, inf_endpoint)),
             )
             .child(
                 div()
@@ -1583,7 +1769,7 @@ impl ShellView {
                         p.text_secondary,
                         "管理面（Admin API / SSE）",
                     ))
-                    .child(mono(p.text_primary, format!("http://{adm_addr}"))),
+                    .child(mono(p.text_primary, adm_endpoint)),
             );
 
         let quick = div()
@@ -2067,16 +2253,39 @@ impl ShellView {
             .items_center()
             .child(self.page_header("用量与日志"))
             .child(
-                Button::new("usage-refresh")
-                    .label("刷新日志")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::RefreshAll);
-                        }
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("usage-quota-refresh")
+                            .label(if live.provider_quotas_loading {
+                                "刷新配额中…"
+                            } else {
+                                "刷新配额"
+                            })
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    live.provider_quotas_loading = true;
+                                    let _ = live.tx.send(Command::RefreshProviderQuotas);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("usage-refresh")
+                            .label("刷新日志")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::RefreshAll);
+                                }
+                                cx.notify();
+                            })),
+                    ),
             );
 
         let filters = self.segmented(
@@ -2228,7 +2437,8 @@ impl ShellView {
             .overflow_y_scroll()
             .gap(px(14.))
             .child(header)
-            .child(summary);
+            .child(summary)
+            .when_some(self.provider_quota_card(live), |d, card| d.child(card));
         // 12 规范 §5.3：零插件极简态下静默；存在观察者插件时在「用量与日志」内展示观测器健康度与刷盘面板
         if !live.pipeline.observers.is_empty() {
             page = page.child(self.pipeline_observer_card(live, cx));
@@ -2255,6 +2465,288 @@ impl ShellView {
                 .into_any_element()
             })
             .into_any_element()
+    }
+
+    /// 供应商配额与余额卡片（02-layout.md §4.6）：过滤掉 `unsupported` 条目，零可见供应商时自动隐藏。
+    fn provider_quota_card(&self, live: &LiveMatrix) -> Option<AnyElement> {
+        let p = self.palette();
+        let Some(resp) = &live.provider_quotas else {
+            if !live.provider_quotas_loading {
+                return None;
+            }
+            return Some(
+                div()
+                    .p(px(14.))
+                    .rounded(px(size::CARD_RADIUS))
+                    .bg(c(p.elevated))
+                    .border_1()
+                    .border_color(c(p.hairline))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(type_scale::GROUP, p.text_primary, "供应商配额与余额"))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "正在查询供应商配额与余额…",
+                    ))
+                    .into_any_element(),
+            );
+        };
+
+        let visible = visible_quota_entries(resp);
+        if visible.is_empty() {
+            return None;
+        }
+
+        let sync_note = if live.provider_quotas_loading {
+            format!("{} · 刷新中…", format_synced_ago(Some(resp.fetched_at)))
+        } else {
+            format_synced_ago(Some(resp.fetched_at))
+        };
+
+        let mut card = div()
+            .p(px(14.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(type_scale::GROUP, p.text_primary, "供应商配额与余额"))
+                    .child(text(type_scale::SUB, p.text_secondary, sync_note)),
+            );
+
+        for entry in visible {
+            let title = if entry.label.trim().is_empty() {
+                entry.provider_id.clone()
+            } else {
+                entry.label.clone()
+            };
+            let id_tag = format!("{}/{}", entry.plugin_id, entry.provider_id);
+
+            let (status_dot, tier_badge, right_badge) = match entry.status {
+                ProviderQuotaStatus::Ok => {
+                    let snap = entry.quota.as_ref();
+                    let max_ratio = snap.map_or(0.0_f32, primary_quota_max_ratio);
+                    let warn = snap.is_some_and(|s| {
+                        s.healthy == Some(false)
+                            || s.warning.as_deref().is_some_and(|w| !w.trim().is_empty())
+                            || s.balance.is_some_and(|b| b < 0.0)
+                            || max_ratio >= 0.85
+                    });
+                    let st = if warn { Status::Warn } else { Status::Ok };
+                    let tier = snap.and_then(|s| {
+                        s.tier
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(ToOwned::to_owned)
+                    });
+                    let right = snap.and_then(|s| {
+                        if let Some(bal) = format_quota_balance(s) {
+                            let color = if s.balance.is_some_and(|b| b < 0.0) {
+                                p.error
+                            } else {
+                                p.text_primary
+                            };
+                            Some(mono(color, bal))
+                        } else {
+                            s.account_status
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(|v| text(type_scale::SUB, p.text_secondary, v.to_string()))
+                        }
+                    });
+                    (st, tier, right)
+                }
+                ProviderQuotaStatus::Unconfigured => (
+                    Status::Idle,
+                    None,
+                    Some(text(type_scale::SUB, p.text_secondary, "未配置")),
+                ),
+                ProviderQuotaStatus::Error => (
+                    Status::Error,
+                    None,
+                    Some(text(type_scale::SUB, p.error, "查询失败")),
+                ),
+                ProviderQuotaStatus::Unsupported | _ => continue,
+            };
+
+            let mut header_left = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(dot(p, status_dot))
+                .child(text(type_scale::BODY, p.text_primary, title));
+            if let Some(tier) = tier_badge {
+                header_left = header_left.child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(c(p.canvas))
+                        .border_1()
+                        .border_color(c(p.hairline))
+                        .child(text(type_scale::SUB, p.text_secondary, tier)),
+                );
+            }
+            header_left = header_left.child(mono(p.text_secondary, id_tag));
+
+            let mut item = div()
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(c(p.hairline))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(header_left)
+                        .when_some(right_badge, |d, badge| d.child(badge)),
+                );
+
+            match entry.status {
+                ProviderQuotaStatus::Ok => {
+                    if let Some(snap) = &entry.quota {
+                        if let Some(warn) = snap
+                            .warning
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            item = item.child(text(type_scale::SUB, p.warn, format!("⚠ {warn}")));
+                        }
+
+                        let mut meta_parts: Vec<String> = Vec::new();
+                        if let Some(top_up) = snap.top_up {
+                            meta_parts.push(format!(
+                                "充值余额 {}",
+                                format_quota_money(top_up, snap.currency.as_deref())
+                            ));
+                        }
+                        if let Some(bonus) = snap.bonus {
+                            meta_parts.push(format!(
+                                "赠金 {}",
+                                format_quota_money(bonus, snap.currency.as_deref())
+                            ));
+                        }
+                        if let Some(status) = snap
+                            .account_status
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            && format_quota_balance(snap).is_some()
+                        {
+                            meta_parts.push(format!("状态 {status}"));
+                        }
+                        if let Some(exp) = snap
+                            .expires_at
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            meta_parts.push(format!("到期 {}", exp.replace('T', " ")));
+                        }
+                        if !meta_parts.is_empty() {
+                            item = item.child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                meta_parts.join(" · "),
+                            ));
+                        }
+
+                        for win in &snap.windows {
+                            let ratio = quota_window_ratio(win);
+                            let detail = format_quota_window_detail(win, snap.unit.as_deref());
+                            let reset = format_quota_reset(win);
+                            let mut row =
+                                div().flex().items_center().justify_between().gap(px(12.));
+                            let mut left = div().flex().items_center().gap(px(10.)).child(
+                                div().w(px(124.)).child(text(
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    win.name.clone(),
+                                )),
+                            );
+                            if let Some(r) = ratio {
+                                let bar_color = if r >= 0.95 {
+                                    p.error
+                                } else if r >= 0.80 {
+                                    p.warn
+                                } else {
+                                    p.accent
+                                };
+                                let fill_w = (160.0_f32 * r).round().clamp(0.0, 160.0);
+                                left = left.child(
+                                    div()
+                                        .w(px(160.))
+                                        .h(px(6.))
+                                        .rounded(px(3.))
+                                        .bg(c(p.hairline))
+                                        .child(
+                                            div()
+                                                .w(px(fill_w))
+                                                .h(px(6.))
+                                                .rounded(px(3.))
+                                                .bg(c(bar_color)),
+                                        ),
+                                );
+                            }
+                            left = left.child(mono(p.text_primary, detail));
+                            row = row.child(left).when_some(reset, |d, r| {
+                                d.child(text(type_scale::SUB, p.text_secondary, r))
+                            });
+                            item = item.child(row);
+                        }
+                    }
+                }
+                ProviderQuotaStatus::Unconfigured => {
+                    let mut hint = entry
+                        .message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("尚未配置配额查询凭据，请在「模型与 KeyPool」补充对应凭据池。")
+                        .to_string();
+                    if let Some(pool) = entry
+                        .quota_pool
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && !hint.contains(pool)
+                    {
+                        hint.push_str(&format!("（凭据池：{}/{pool}）", entry.plugin_id));
+                    }
+                    item = item.child(text(type_scale::SUB, p.text_secondary, hint));
+                }
+                ProviderQuotaStatus::Error => {
+                    let err = entry
+                        .message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("查询供应商配额失败，请稍后重试。");
+                    item = item.child(text(type_scale::SUB, p.error, err.to_string()));
+                }
+                ProviderQuotaStatus::Unsupported | _ => {}
+            }
+
+            card = card.child(item);
+        }
+
+        Some(card.into_any_element())
     }
 
     fn pipeline_middleware_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
@@ -2571,11 +3063,11 @@ impl ShellView {
             ThemeMode::Light => 0,
             ThemeMode::Dark => 1,
         };
-        let (inf_addr, adm_addr) = live
-            .overview
-            .as_ref()
-            .map(|o| (o.status.inference_addr.clone(), o.status.admin_addr.clone()))
-            .unwrap_or_else(|| ("127.0.0.1:3625".into(), "127.0.0.1:3626".into()));
+        let gateway_addrs = match &live.overview {
+            Some(o) => format!("{} · {}", o.status.inference_addr, o.status.admin_addr),
+            None if live.status == Status::Error => "未连接（本机 zenpied 未就绪）".to_string(),
+            None => "连接中…".to_string(),
+        };
 
         let general = div()
             .p(px(16.))
@@ -2645,7 +3137,7 @@ impl ShellView {
                         p.text_secondary,
                         "推理面 / 管理面地址",
                     ))
-                    .child(mono(p.text_primary, format!("{inf_addr} · {adm_addr}"))),
+                    .child(mono(p.text_primary, gateway_addrs)),
             );
 
         let prefs = live
@@ -3840,5 +4332,89 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].action, PaletteAction::CheckUpdates);
         assert!(filter_palette_items("nonexistent", &items).is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn quota_helpers_filter_unsupported_and_format_windows() {
+        let resp = ProviderQuotaResponse {
+            fetched_at: 1_700_000_000,
+            entries: vec![
+                ProviderQuotaEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux".into(),
+                    label: "ZenMux".into(),
+                    status: ProviderQuotaStatus::Ok,
+                    quota: Some(ProviderQuotaSnapshot {
+                        display: Some("$12.3456".into()),
+                        unit: Some("Flows".into()),
+                        windows: vec![
+                            ProviderQuotaWindow {
+                                name: "5 小时".into(),
+                                used: Some(300.0),
+                                limit: Some(1000.0),
+                                usage_percent: Some(30.0),
+                                resets_at: Some("2026-12-09T12:00:00Z".into()),
+                                remaining_resets: Some(2),
+                                ..Default::default()
+                            },
+                            ProviderQuotaWindow {
+                                name: "月度上限".into(),
+                                used: None,
+                                limit: Some(20000.0),
+                                usage_percent: None,
+                                resets_at: None,
+                                remaining_resets: None,
+                                ..Default::default()
+                            },
+                            ProviderQuotaWindow {
+                                name: "Video · 24 hours".into(),
+                                used: Some(10.0),
+                                limit: Some(10.0),
+                                usage_percent: Some(100.0),
+                                unit: Some("videos".into()),
+                                aside: true,
+                                ..Default::default()
+                            },
+                        ],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ProviderQuotaEntry {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "openai".into(),
+                    label: "OpenAI".into(),
+                    status: ProviderQuotaStatus::Unsupported,
+                    ..Default::default()
+                },
+            ],
+        };
+        let visible = visible_quota_entries(&resp);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].plugin_id, "provider-zenmux");
+
+        let snap = visible[0].quota.as_ref().expect("snapshot");
+        assert_eq!(format_quota_balance(snap).as_deref(), Some("$12.3456"));
+        assert_eq!(quota_window_ratio(&snap.windows[0]), Some(0.3));
+        assert_eq!(quota_window_ratio(&snap.windows[1]), None);
+        assert_eq!(
+            format_quota_window_detail(&snap.windows[0], snap.unit.as_deref()),
+            "300 / 1000 Flows · 30%"
+        );
+        assert_eq!(
+            format_quota_window_detail(&snap.windows[1], snap.unit.as_deref()),
+            "上限 20000 Flows"
+        );
+        assert_eq!(
+            format_quota_window_detail(&snap.windows[2], snap.unit.as_deref()),
+            "10 / 10 videos · 100%"
+        );
+        // aside=true 的附属窗口达到 100% 不应拉高主状态点使用率
+        assert_eq!(primary_quota_max_ratio(snap), 0.3);
+        assert_eq!(
+            format_quota_reset(&snap.windows[0]).as_deref(),
+            Some("重置 2026-12-09 12:00:00 UTC · 剩余 2 次重置")
+        );
+        assert_eq!(format_quota_reset(&snap.windows[1]), None);
     }
 }

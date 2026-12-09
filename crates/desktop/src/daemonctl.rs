@@ -138,6 +138,9 @@ async fn spawn(opts: &DaemonOptions, dirs: &Dirs) -> Result<Child, DaemonError> 
         .open(&log_path)
         .map_err(io)?;
     let mut cmd = Command::new(&opts.bin);
+    // Windows 上桌面端为 GUI 子系统，拉起控制台形态的 zenpied 必须带 CREATE_NO_WINDOW，
+    // 否则系统会弹出常驻黑色控制台窗口（01-architecture.md §2.2）。
+    zenpie_x::process::configure_tokio_no_window(&mut cmd);
     if let Some(h) = &opts.home {
         cmd.arg("--home").arg(h).env_remove("ZENPIE_HOME");
     }

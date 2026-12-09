@@ -16,6 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -25,7 +26,10 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 
 use archive::{extract_verified_binaries, hex_lower, parse_checksum_sidecar, sha256_file};
-use replace::{is_pid_alive, lock_path_for};
+use replace::{is_pid_alive, lock_path_for, remove_file_brief_retry, rename_with_retry};
+
+/// 进程内下载暂存目录单调序号，避免同进程并发测试/下载同名碰撞。
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 默认 GitHub Releases API 基础地址。
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
@@ -276,6 +280,9 @@ pub struct PendingManifest {
     /// `relaunch = true` 时重新拉起的主程序路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
+    /// `relaunch = true` 时传给主程序的命令行参数（如 `zenpied` 的 `["serve"]` / `["--home", ..., "serve"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relaunch_args: Vec<String>,
 }
 
 /// 下载并持久化暂存完成的结果。
@@ -358,15 +365,18 @@ pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpC
                 .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
         }
     }
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    reqwest::Client::builder()
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
+    let (builder, _) = crate::proxy::apply_windows_system_proxy_if_needed(builder);
+    builder
         .build()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))
 }
@@ -645,13 +655,16 @@ pub async fn download_and_stage(
         return Err(OtaError::UntrustedUrl(offer.checksum_url.clone()));
     }
 
+    let target_dir = dunce::simplified(target_dir);
+
     // 1. 拉取 `.sha256` sidecar（≤ 64 KiB）
     let checksum_bytes = fetch_small(client, &offer.checksum_url, MAX_CHECKSUM_BYTES).await?;
     let expected_archive_sha = parse_checksum_sidecar(&checksum_bytes, Some(&offer.asset_name))?;
 
-    // 2. 在系统临时目录创建隔离暂存目录 `zenpie-update-<pid>-<version>/`
+    // 2. 在系统临时目录创建隔离暂存目录 `zenpie-update-<pid>-<version>-<seq>/`
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let stage_dir = std::env::temp_dir().join(format!(
-        "zenpie-update-{}-{}",
+        "zenpie-update-{}-{}-{seq}",
         std::process::id(),
         offer.version
     ));
@@ -722,7 +735,7 @@ pub async fn download_and_stage(
                 actual: verified_sha,
             });
         }
-        fs::rename(&moving, &pending)
+        rename_with_retry(&moving, &pending)
             .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
         entries.push(PendingBinary {
             target_path: target_dir.join(&bin.name),
@@ -742,6 +755,7 @@ pub async fn download_and_stage(
         family: cfg.family,
         entries,
         relaunch_target,
+        relaunch_args: Vec::new(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
@@ -958,6 +972,13 @@ fn clean_update_dir(update_dir: &Path) {
         let path = entry.path();
         if path.is_dir() {
             let _ = fs::remove_dir_all(&path);
+        } else if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|s| s.starts_with("zenpie-update-helper-"))
+        {
+            // Windows 上刚完成拉起的 helper 可能还剩几毫秒退出收尾，短促重试以免首启残留数十 MB 副本
+            remove_file_brief_retry(&path);
         } else {
             let _ = fs::remove_file(&path);
         }
@@ -1021,9 +1042,30 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
     };
 
     for target in targets {
-        let mut os = target.as_os_str().to_os_string();
-        os.push(".zenpie-previous");
-        let _ = crate::remove_if_exists(&PathBuf::from(os));
+        let mut prev_os = target.as_os_str().to_os_string();
+        prev_os.push(".zenpie-previous");
+        remove_file_brief_retry(&PathBuf::from(prev_os));
+
+        let mut inc_os = target.as_os_str().to_os_string();
+        inc_os.push(".zenpie-incoming");
+        remove_file_brief_retry(&PathBuf::from(inc_os));
+
+        // 同时清扫因旧进程锁定默认 `.zenpie-previous` 而退化生成的唯一后缀备份文件（`.zenpie-previous.<stamp>`）
+        if let (Some(parent), Some(base_name)) =
+            (target.parent(), target.file_name().and_then(|n| n.to_str()))
+            && let Ok(rd) = fs::read_dir(parent)
+        {
+            let prefix = format!("{base_name}.zenpie-previous.");
+            for entry in rd.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|s| s.starts_with(&prefix))
+                {
+                    remove_file_brief_retry(&entry.path());
+                }
+            }
+        }
     }
     // 清理已退出的旧 helper 可执行文件（不删除 manifest/pending）
     let update_dir = data_dir.join("update");
@@ -1032,7 +1074,7 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
             let name = entry.file_name();
             let Some(s) = name.to_str() else { continue };
             if s.starts_with("zenpie-update-helper-") {
-                let _ = fs::remove_file(entry.path());
+                remove_file_brief_retry(&entry.path());
             }
         }
     }
@@ -1269,18 +1311,159 @@ mod tests {
         assert_eq!(bins[1].name, "zenpied.exe");
         assert!(!out_dir.join("extra.exe").exists(), "非白名单文件不得解压");
 
-        // 超过体积上限立即拒绝
+        // 超过体积上限立即拒绝，且 Windows 上句柄必须先释放才能删掉半成品文件
+        let bomb_out = dir.path().join("out2");
         assert!(matches!(
             extract_verified_binaries(
                 &zip_path,
                 true,
                 AssetFamily::Desktop,
                 "windows",
-                &dir.path().join("out2"),
+                &bomb_out,
                 5
             ),
             Err(OtaError::SizeLimitExceeded { .. })
         ));
+        assert!(
+            !bomb_out.join("zenpie-desktop.exe").exists(),
+            "超限解压文件在 Windows 上也必须被删除，不得因句柄未关闭残留"
+        );
+    }
+
+    #[test]
+    fn parse_apply_args_os_preserves_spaces_and_unicode_paths() {
+        let path = PathBuf::from(r"C:\Users\测试 用户\ZenPie App\update\manifest.json");
+        let parsed = replace::parse_apply_args_os([
+            std::ffi::OsStr::new("zenpie-update-helper.exe"),
+            std::ffi::OsStr::new(APPLY_ARG),
+            std::ffi::OsStr::new("--manifest"),
+            path.as_os_str(),
+            std::ffi::OsStr::new("--wait-pid"),
+            std::ffi::OsStr::new("4242"),
+            std::ffi::OsStr::new("--relaunch"),
+        ])
+        .expect("ok")
+        .expect("some");
+        assert_eq!(parsed.manifest, path);
+        assert_eq!(parsed.wait_pid, 4242);
+        assert!(parsed.relaunch);
+    }
+
+    #[test]
+    fn tasklist_csv_matches_exact_pid_column_only() {
+        let running = "\"zenpie-desktop.exe\",\"26344\",\"Console\",\"1\",\"86,916 K\"\r\n";
+        assert!(replace::parse_tasklist_csv_has_pid(running, 26344));
+        // 会话号 "1" 不得误匹配为 PID 1
+        assert!(!replace::parse_tasklist_csv_has_pid(running, 1));
+        assert!(!replace::parse_tasklist_csv_has_pid(running, 2634));
+        assert!(!replace::parse_tasklist_csv_has_pid(
+            "INFO: No tasks are running which match the specified criteria.\r\n",
+            26344
+        ));
+        assert!(!replace::parse_tasklist_csv_has_pid(
+            "信息: 没有运行的任务匹配指定标准。\r\n",
+            26344
+        ));
+    }
+
+    #[test]
+    fn atomic_replace_rolls_back_first_binary_when_second_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("bin");
+        let update_dir = dir.path().join("data/update");
+        fs::create_dir_all(&bin_dir).expect("bin");
+        fs::create_dir_all(&update_dir).expect("upd");
+
+        let desktop = bin_dir.join("zenpie-desktop.exe");
+        let daemon = bin_dir.join("zenpied.exe");
+        fs::write(&desktop, b"desktop-v1").expect("w1");
+        fs::write(&daemon, b"daemon-v1").expect("w2");
+
+        let d_new = b"desktop-v2";
+        let g_new = b"daemon-v2";
+        fs::write(update_dir.join("zenpie-desktop.exe.pending"), d_new).expect("p1");
+        fs::write(update_dir.join("zenpied.exe.pending"), g_new).expect("p2");
+
+        // 让第 2 个目标变成不可用目录占位，触发替换阶段第 2 步失败，验证第 1 个二进制整组回滚
+        fs::remove_file(&daemon).expect("rm daemon");
+        fs::create_dir(&daemon).expect("dir blocker");
+        fs::write(daemon.join("occupied"), b"block").expect("occupied");
+
+        let manifest = PendingManifest {
+            version: "0.2.0".into(),
+            family: AssetFamily::Desktop,
+            entries: vec![
+                PendingBinary {
+                    name: "zenpie-desktop.exe".into(),
+                    pending_file: "zenpie-desktop.exe.pending".into(),
+                    target_path: desktop.clone(),
+                    sha256: sha256_bytes(d_new),
+                },
+                PendingBinary {
+                    name: "zenpied.exe".into(),
+                    pending_file: "zenpied.exe.pending".into(),
+                    target_path: daemon.clone(),
+                    sha256: sha256_bytes(g_new),
+                },
+            ],
+            relaunch_target: Some(desktop.clone()),
+            relaunch_args: Vec::new(),
+        };
+        let mpath = update_dir.join("manifest.json");
+        fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
+
+        assert!(apply_manifest_atomic(&mpath, false).is_err());
+        assert_eq!(
+            fs::read(&desktop).expect("rolled back"),
+            b"desktop-v1",
+            "第 2 个目标替换失败时第 1 个二进制必须回滚到旧版本"
+        );
+        assert!(
+            !bin_dir.join("zenpie-desktop.exe.zenpie-incoming").exists(),
+            "回滚后应清理残留的 .zenpie-incoming"
+        );
+    }
+
+    #[test]
+    fn cleanup_previous_binaries_removes_suffixed_backups_and_respects_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("bin");
+        let data_dir = dir.path().join("data");
+        let update_dir = data_dir.join("update");
+        fs::create_dir_all(&bin_dir).expect("bin");
+        fs::create_dir_all(&update_dir).expect("upd");
+
+        let target = bin_dir.join("zenpie-desktop.exe");
+        fs::write(&target, b"cur").expect("cur");
+        let prev = bin_dir.join("zenpie-desktop.exe.zenpie-previous");
+        let prev_alt = bin_dir.join("zenpie-desktop.exe.zenpie-previous.123-456-0");
+        let inc = bin_dir.join("zenpie-desktop.exe.zenpie-incoming");
+        let helper = update_dir.join("zenpie-update-helper-123-456-0.exe");
+        fs::write(&prev, b"old1").expect("p1");
+        fs::write(&prev_alt, b"old2").expect("p2");
+        fs::write(&inc, b"inc").expect("inc");
+        fs::write(&helper, b"helper").expect("helper");
+
+        // 活跃替换器持锁时，cleanup_previous_binaries 必须非阻塞跳过
+        let lock_path = lock_path_for(&target);
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lock");
+        lock_file.lock().expect("lock");
+        cleanup_previous_binaries(&data_dir, std::slice::from_ref(&target));
+        assert!(prev.exists() && prev_alt.exists() && inc.exists() && helper.exists());
+
+        // 释放锁后应全部清扫
+        drop(lock_file);
+        cleanup_previous_binaries(&data_dir, std::slice::from_ref(&target));
+        assert!(!prev.exists());
+        assert!(!prev_alt.exists());
+        assert!(!inc.exists());
+        assert!(!helper.exists());
     }
 
     #[test]
@@ -1319,6 +1502,7 @@ mod tests {
                 },
             ],
             relaunch_target: Some(desktop.clone()),
+            relaunch_args: vec!["--home".into(), "/tmp/a b".into(), "serve".into()],
         };
         let mpath = update_dir.join("manifest.json");
         fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
@@ -1333,10 +1517,11 @@ mod tests {
         fs::remove_file(update_dir.join("zenpie-desktop.pending")).expect("rm");
         apply_manifest_atomic(&mpath, false).expect("idempotent");
 
-        // Unix 脚本生成校验：包含单引号转义、新 inode mv -f 与回滚
-        let script = render_unix_script(&mpath, &manifest, 999999, false).expect("script");
+        // Unix 脚本生成校验：包含单引号转义、新 inode mv -f、relaunch_args 与回滚
+        let script = render_unix_script(&mpath, &manifest, 999999, true).expect("script");
         assert!(script.contains("mv -f"));
         assert!(script.contains("rollback"));
+        assert!(script.contains("'/tmp/a b' 'serve'"));
     }
 
     #[test]
@@ -1357,6 +1542,7 @@ mod tests {
                 sha256: sha256_bytes(payload),
             }],
             relaunch_target: None,
+            relaunch_args: Vec::new(),
         };
         fs::write(
             update_dir.join("manifest.json"),
@@ -1390,6 +1576,7 @@ mod tests {
             family: AssetFamily::Daemon,
             entries: vec![],
             relaunch_target: None,
+            relaunch_args: Vec::new(),
         };
         fs::write(
             update_dir.join("manifest.json"),

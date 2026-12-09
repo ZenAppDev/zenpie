@@ -26,6 +26,8 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 
 使用 Rust 的 `*-pc-windows-msvc` 主机工具链。安装 Visual Studio 或 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载，包含 MSVC 工具集和 Windows SDK，以便链接程序并编译桌面资源。
 
+`zenpie-desktop` 在 Windows 上默认以 `WINDOWS_GUI` 子系统构建（开发期与发布期一致），并在后台拉起 `zenpied`、`git` 与 `reg.exe` 等子进程时统一附带 `CREATE_NO_WINDOW`，避免出现黑色控制台窗口。在终端中使用 `--version`、`--help` 或 `cargo run` 运行时会自动挂接父终端并保留已重定向的标准输出/错误句柄。
+
 ## 本地运行
 
 在仓库根目录构建配套网关，再启动桌面端。桌面端会在自己的可执行文件旁查找 `zenpied`。

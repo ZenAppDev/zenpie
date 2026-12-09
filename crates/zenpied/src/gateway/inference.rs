@@ -1,9 +1,12 @@
-//! 推理面（`127.0.0.1:3625`）：`/v1/*` 模型代理与 `/mcp` 聚合（§6、§1.2）。
+//! 推理面（`127.0.0.1:3625`）：`/v1/*`、`/v1beta/*` 模型代理与 `/mcp` 聚合（§6、§1.2）。
 //!
-//! **模型代理**：API Key 鉴权（可绑定 Agent 与模型白名单）→ `router.select-candidates` 给出候选
+//! **模型代理**：API Key 鉴权（支持 `Authorization: Bearer`、`x-api-key`、`x-goog-api-key` 及 Gemini `?key=`，
+//! 可绑定 Agent 与模型白名单）→ `router.select-candidates` 给出候选
 //! → 依次调用 `provider.call`，`429` / `5xx` / 超时 / 额度耗尽时跨源回退到下一个候选（单源多 Key
 //! 冷却由 provider 插件经宿主 KeyPool 回报完成）→ 上游响应体以 `BodyHandle` 直通流式转发。
-//! 同协议直通：`/v1/chat/completions`（OpenAI 兼容）与 `/v1/messages`（Anthropic）各自路由到声明了该协议的候选。
+//! 同协议直通：`/v1/chat/completions`（OpenAI 兼容）、`/v1/messages`（Anthropic）与
+//! `/v1beta/models/{model}:generateContent` / `:streamGenerateContent`（含 `/v1/models/...`、
+//! `/v1{,beta}/publishers/{publisher}/models/...` 别名，Gemini 原生协议）各自路由到声明了该协议的候选。
 //!
 //! **`/mcp`**（MCP Streamable HTTP 的 JSON 响应子集）：目录与调用唯一来自独占 `mcp` 插件
 //! （`discover-catalog` / `load-tool-schema` / `call-tool`）；联网搜索 `web_search` / `fetch` 也是其中的
@@ -18,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -51,13 +54,228 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(600);
 /// 控制面（路由、目录、工具调用）预算。
 const CONTROL_BUDGET: Duration = Duration::from_secs(60);
 
+/// 推理面支持的原生模型协议（同协议零拷贝直通）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InferenceProtocol {
+    OpenAi,
+    Anthropic,
+    Gemini,
+}
+
+impl InferenceProtocol {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+        }
+    }
+}
+
+/// 解析后的 Gemini 推理目标（模型名与动作来自 URL 路径而非 JSON 请求体）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GeminiTarget {
+    /// 逻辑模型名（可含 `/`，如 `google/gemini-2.5-pro` 或联邦 `<peer_id>/<model>`）。
+    model: String,
+    /// 动作名：`generateContent` 或 `streamGenerateContent`。
+    action: &'static str,
+    /// 剥离 `key` 鉴权参数后的查询串（如 `alt=sse`）。
+    query: Option<String>,
+    /// 从 `?key=...` 提取的网关 API Key（仅用于入站鉴权，绝不转发或落日志）。
+    query_api_key: Option<String>,
+}
+
+impl GeminiTarget {
+    fn is_stream(&self) -> bool {
+        self.action == "streamGenerateContent"
+    }
+
+    /// 构造发往 provider 插件、中间件或对等节点的规范路径（不含 `key` 参数）。
+    fn canonical_path(&self, model: &str) -> String {
+        gemini_canonical_path(model, self.action, self.query.as_deref())
+    }
+}
+
+fn gemini_canonical_path(model: &str, action: &str, query: Option<&str>) -> String {
+    match query {
+        Some(q) if !q.is_empty() => format!("/v1beta/models/{model}:{action}?{q}"),
+        _ => format!("/v1beta/models/{model}:{action}"),
+    }
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String, &'static str> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("URL 百分号编码不完整");
+            }
+            let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) else {
+                return Err("URL 百分号编码含非法十六进制字符");
+            };
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "URL 解码结果不是合法 UTF-8")
+}
+
+fn validate_gemini_segment(seg: &str) -> Result<(), &'static str> {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return Err("模型路径段不能为空或包含 . / ..");
+    }
+    if seg.bytes().any(|b| {
+        b < 0x20
+            || b == 0x7f
+            || b.is_ascii_whitespace()
+            || matches!(b, b'/' | b'\\' | b'?' | b'#' | b':')
+    }) {
+        return Err("模型路径段包含非法字符");
+    }
+    Ok(())
+}
+
+/// 校验 Gemini 模型标识（允许用 `/` 分隔多段，如 `google/gemini-2.5-pro` 或 `<peer_id>/<model>`）。
+fn validate_gemini_model(model: &str) -> Result<(), &'static str> {
+    if model.is_empty() || model.starts_with('/') || model.ends_with('/') {
+        return Err("模型名不能为空或以 / 开头结尾");
+    }
+    for seg in model.split('/') {
+        validate_gemini_segment(seg)?;
+    }
+    Ok(())
+}
+
+/// 剥离查询串中的 `key` 鉴权参数，同时保留 `alt=sse` 等其余查询参数。
+fn sanitize_gemini_query(raw_query: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(raw) = raw_query.filter(|q| !q.is_empty()) else {
+        return (None, None);
+    };
+    let mut kept = Vec::new();
+    let mut api_key: Option<String> = None;
+    for part in raw.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (k, v_opt) = match part.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (part, None),
+        };
+        if k.eq_ignore_ascii_case("key") {
+            if api_key.is_none()
+                && let Some(v) = v_opt
+                && let Ok(decoded) = percent_decode_utf8(v)
+            {
+                let trimmed = decoded.trim();
+                if !trimmed.is_empty() {
+                    api_key = Some(trimmed.to_string());
+                }
+            }
+            continue;
+        }
+        kept.push(part);
+    }
+    let sanitized = (!kept.is_empty()).then(|| kept.join("&"));
+    (sanitized, api_key)
+}
+
+fn parse_gemini_target(
+    publisher: Option<&str>,
+    rest: &str,
+    sanitized_query: Option<String>,
+    query_api_key: Option<String>,
+) -> Result<GeminiTarget, String> {
+    let Some((raw_model, raw_action)) = rest.rsplit_once(':') else {
+        return Err(
+            "Gemini 路径缺少动作后缀（需为 :generateContent 或 :streamGenerateContent）".into(),
+        );
+    };
+    let action = match raw_action {
+        "generateContent" => "generateContent",
+        "streamGenerateContent" => "streamGenerateContent",
+        other => {
+            return Err(format!(
+                "不支持的 Gemini 动作 `{other}`，仅支持 generateContent 与 streamGenerateContent"
+            ));
+        }
+    };
+    let decoded_model = percent_decode_utf8(raw_model).map_err(str::to_string)?;
+    let model = match publisher {
+        Some(raw_pub) => {
+            let decoded_pub = percent_decode_utf8(raw_pub).map_err(str::to_string)?;
+            validate_gemini_segment(&decoded_pub).map_err(str::to_string)?;
+            validate_gemini_segment(&decoded_model).map_err(str::to_string)?;
+            format!("{decoded_pub}/{decoded_model}")
+        }
+        None => {
+            let normalized = decoded_model
+                .strip_prefix("models/")
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&decoded_model);
+            validate_gemini_model(normalized).map_err(str::to_string)?;
+            normalized.to_string()
+        }
+    };
+    Ok(GeminiTarget {
+        model,
+        action,
+        query: sanitized_query,
+        query_api_key,
+    })
+}
+
+async fn inference_root() -> Json<Value> {
+    Json(json!({
+        "service": "zenpied",
+        "surface": "inference",
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "endpoints": [
+            "/healthz",
+            "/v1/models",
+            "/v1beta/models",
+            "/v1/chat/completions",
+            "/v1/messages",
+            "/v1beta/models/{model}:generateContent",
+            "/v1beta/models/{model}:streamGenerateContent",
+            "/mcp"
+        ],
+    }))
+}
+
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
     Router::new()
+        .route("/", get(inference_root))
         .route("/healthz", get(|| async { Json(json!({"ok": true})) }))
         .route("/v1/models", get(models))
+        .route("/v1beta/models", get(gemini_models))
         .route(paths::FEDERATION_CATALOG, get(federation_catalog))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages))
+        .route("/v1beta/models/{*rest}", post(gemini_models_action))
+        .route("/v1/models/{*rest}", post(gemini_models_action))
+        .route(
+            "/v1beta/publishers/{publisher}/models/{*rest}",
+            post(gemini_publisher_action),
+        )
+        .route(
+            "/v1/publishers/{publisher}/models/{*rest}",
+            post(gemini_publisher_action),
+        )
         .route("/mcp", post(mcp))
         .layer(DefaultBodyLimit::max(16 << 20))
         .with_state(shared)
@@ -128,9 +346,10 @@ struct FederationContext {
     agent_hint: Option<String>,
 }
 
-fn check_federation_headers(
+fn check_federation_headers_for(
     s: &Shared,
     headers: &HeaderMap,
+    protocol: InferenceProtocol,
 ) -> Result<FederationContext, Response> {
     let via: Vec<String> = headers
         .get(federation_headers::VIA)
@@ -144,7 +363,8 @@ fn check_federation_headers(
         })
         .unwrap_or_default();
     if via.iter().any(|id| id == s.instance_id()) {
-        return Err(error(
+        return Err(error_for(
+            protocol,
             StatusCode::LOOP_DETECTED,
             "federation_loop_detected",
             "检测到跨节点环路请求（X-Zenpie-Via 包含本节点 instance_id）",
@@ -187,6 +407,13 @@ fn check_federation_headers(
     })
 }
 
+fn check_federation_headers(
+    s: &Shared,
+    headers: &HeaderMap,
+) -> Result<FederationContext, Response> {
+    check_federation_headers_for(s, headers, InferenceProtocol::OpenAi)
+}
+
 fn attach_request_id(mut resp: Response, request_id: &str) -> Response {
     if let Ok(v) = HeaderValue::from_str(request_id) {
         resp.headers_mut()
@@ -195,42 +422,100 @@ fn attach_request_id(mut resp: Response, request_id: &str) -> Response {
     resp
 }
 
-fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+fn google_error_status(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::BAD_REQUEST => "INVALID_ARGUMENT",
+        StatusCode::UNAUTHORIZED => "UNAUTHENTICATED",
+        StatusCode::FORBIDDEN => "PERMISSION_DENIED",
+        StatusCode::NOT_FOUND => "NOT_FOUND",
+        StatusCode::TOO_MANY_REQUESTS => "RESOURCE_EXHAUSTED",
+        StatusCode::INTERNAL_SERVER_ERROR => "INTERNAL",
+        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE => "UNAVAILABLE",
+        StatusCode::GATEWAY_TIMEOUT => "DEADLINE_EXCEEDED",
+        StatusCode::LOOP_DETECTED => "ABORTED",
+        _ => "UNKNOWN",
+    }
+}
+
+fn error_payload(
+    protocol: InferenceProtocol,
+    status: StatusCode,
+    code: &str,
+    message: String,
+) -> Value {
+    match protocol {
+        InferenceProtocol::Gemini => json!({
+            "error": {
+                "code": status.as_u16(),
+                "status": google_error_status(status),
+                "type": code,
+                "message": message,
+            }
+        }),
+        InferenceProtocol::OpenAi | InferenceProtocol::Anthropic => {
+            json!({"error": {"type": code, "code": code, "message": message}})
+        }
+    }
+}
+
+fn error_for(
+    protocol: InferenceProtocol,
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> Response {
     (
         status,
-        Json(json!({"error": {"type": code, "code": code, "message": message.into()}})),
+        Json(error_payload(protocol, status, code, message.into())),
     )
         .into_response()
 }
 
-fn pipeline_error(status: StatusCode, code: &str, message: impl Into<String>) -> PipelineResponse {
-    let body = serde_json::to_vec(
-        &json!({"error": {"type": code, "code": code, "message": message.into()}}),
-    )
-    .unwrap_or_default();
+fn error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    error_for(InferenceProtocol::OpenAi, status, code, message)
+}
+
+fn pipeline_error_for(
+    protocol: InferenceProtocol,
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> PipelineResponse {
+    let body = serde_json::to_vec(&error_payload(protocol, status, code, message.into()))
+        .unwrap_or_default();
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     PipelineResponse::from_bytes(status, headers, Bytes::from(body))
 }
 
-fn presented_api_key(headers: &HeaderMap) -> Option<&str> {
+fn presented_api_key_with_query<'a>(
+    headers: &'a HeaderMap,
+    query_key: Option<&'a str>,
+) -> Option<&'a str> {
     headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
+        .or_else(|| headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()))
+        .or(query_key)
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Response> {
-    let bearer = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()));
-    let Some(presented) = bearer else {
-        return Err(error(
+fn presented_api_key(headers: &HeaderMap) -> Option<&str> {
+    presented_api_key_with_query(headers, None)
+}
+
+fn authenticate_for(
+    s: &Shared,
+    headers: &HeaderMap,
+    query_key: Option<&str>,
+    protocol: InferenceProtocol,
+) -> Result<Caller, Response> {
+    let Some(presented) = presented_api_key_with_query(headers, query_key) else {
+        return Err(error_for(
+            protocol,
             StatusCode::UNAUTHORIZED,
             "unauthorized",
             "缺少 API Key",
@@ -242,7 +527,7 @@ pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Re
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cfg.api_keys
         .iter()
-        .find(|k| verify_secret(presented.trim(), &k.sha256))
+        .find(|k| verify_secret(presented, &k.sha256))
         .map(|k| Caller {
             key_id: k.id.clone(),
             agent: k.agent.clone(),
@@ -264,7 +549,18 @@ pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Re
                 }
             }),
         })
-        .ok_or_else(|| error(StatusCode::UNAUTHORIZED, "unauthorized", "API Key 无效"))
+        .ok_or_else(|| {
+            error_for(
+                protocol,
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "API Key 无效",
+            )
+        })
+}
+
+pub(crate) fn authenticate(s: &Shared, headers: &HeaderMap) -> Result<Caller, Response> {
+    authenticate_for(s, headers, None, InferenceProtocol::OpenAi)
 }
 
 fn default_target() -> String {
@@ -334,14 +630,44 @@ async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
         .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
 }
 
-/// 收集本节点自有模型 ID（不含任何 Peer 模型，用于 `/v1/models` 与 `/v1/federation/catalog`）。
-async fn local_model_ids(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<String> {
+/// 路由返回的一条本节点自有模型及其支持的协议列表。
+#[derive(Debug, Clone)]
+struct LocalModelEntry {
+    id: String,
+    protocols: Vec<String>,
+}
+
+fn default_protocols() -> Vec<String> {
+    vec!["openai".into(), "anthropic".into(), "gemini".into()]
+}
+
+/// 收集本节点自有模型与支持协议（不含任何 Peer 模型，用于 `/v1/models`、`/v1beta/models` 与 `/v1/federation/catalog`）。
+async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
     match ask_router(s, json!({"op": "list-models", "agent": agent})).await {
         Ok(Value::Array(items)) => items
             .iter()
-            .filter_map(|m| m.get("id").and_then(Value::as_str).or_else(|| m.as_str()))
-            .filter(|id| caller.models.is_empty() || caller.models.iter().any(|m| m == id))
-            .map(str::to_string)
+            .filter_map(|m| {
+                let id = m.get("id").and_then(Value::as_str).or_else(|| m.as_str())?;
+                if !caller.models.is_empty() && !caller.models.iter().any(|allowed| allowed == id) {
+                    return None;
+                }
+                let protocols: Vec<String> = m
+                    .get("protocols")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(|p| p.to_ascii_lowercase())
+                            .filter(|p| !p.is_empty())
+                            .collect()
+                    })
+                    .filter(|v: &Vec<String>| !v.is_empty())
+                    .unwrap_or_else(default_protocols);
+                Some(LocalModelEntry {
+                    id: id.to_string(),
+                    protocols,
+                })
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -361,12 +687,12 @@ async fn federation_catalog(State(s): State<Arc<Shared>>, headers: HeaderMap) ->
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
 
-    let local_models = local_model_ids(&s, &caller, effective_agent)
+    let local_models = local_models(&s, &caller, effective_agent)
         .await
         .into_iter()
-        .map(|id| FederationModel {
-            id,
-            protocols: vec!["openai".into(), "anthropic".into()],
+        .map(|m| FederationModel {
+            id: m.id,
+            protocols: m.protocols,
             health: "healthy".into(),
             upstream_summary: None,
         })
@@ -416,8 +742,8 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
     let mut data: Vec<Value> = Vec::new();
     if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
-        for id in local_model_ids(&s, &caller, effective_agent).await {
-            data.push(json!({"id": id, "object": "model", "owned_by": "zenpie", "zone": local_zone.as_str()}));
+        for m in local_models(&s, &caller, effective_agent).await {
+            data.push(json!({"id": m.id, "object": "model", "owned_by": "zenpie", "zone": local_zone.as_str()}));
         }
     }
     if !fed.no_peer_forward {
@@ -459,7 +785,85 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
     )
 }
 
-fn plugin_error_pipeline(e: &PluginError) -> PipelineResponse {
+fn gemini_model_entry(id: &str) -> Value {
+    json!({
+        "name": format!("models/{id}"),
+        "baseModelId": id,
+        "displayName": id,
+        "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+    })
+}
+
+/// `GET /v1beta/models`：Gemini 原生模型列表（支持 `x-goog-api-key`、`Bearer` 与 `?key=` 鉴权）。
+async fn gemini_models(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+) -> Response {
+    let (_, query_key) = sanitize_gemini_query(raw_query.as_deref());
+    let caller = match authenticate_for(
+        &s,
+        &headers,
+        query_key.as_deref(),
+        InferenceProtocol::Gemini,
+    ) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let fed = match check_federation_headers_for(&s, &headers, InferenceProtocol::Gemini) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let mut items: Vec<Value> = Vec::new();
+    if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
+        for m in local_models(&s, &caller, effective_agent).await {
+            if m.protocols.iter().any(|p| p.eq_ignore_ascii_case("gemini")) {
+                items.push(gemini_model_entry(&m.id));
+            }
+        }
+    }
+    if !fed.no_peer_forward {
+        let catalogs = s.peers.catalogs();
+        for peer in cfg.peers.iter().filter(|p| p.enabled) {
+            let pzone = NetworkZone::parse_lossy(&peer.zone);
+            if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+                continue;
+            }
+            let Some((health, cat)) = catalogs.get(&peer.id) else {
+                continue;
+            };
+            if *health == PeerHealth::Unreachable {
+                continue;
+            }
+            for m in &cat.models {
+                if !m.protocols.is_empty()
+                    && !m.protocols.iter().any(|p| p.eq_ignore_ascii_case("gemini"))
+                {
+                    continue;
+                }
+                let qualified = format!("{}/{}", peer.id, m.id);
+                if !caller.models.is_empty()
+                    && !caller
+                        .models
+                        .iter()
+                        .any(|allowed| allowed == &qualified || allowed == &m.id)
+                {
+                    continue;
+                }
+                items.push(gemini_model_entry(&qualified));
+            }
+        }
+    }
+    attach_request_id(
+        Json(json!({"models": items})).into_response(),
+        &fed.request_id,
+    )
+}
+
+fn plugin_error_pipeline(protocol: InferenceProtocol, e: &PluginError) -> PipelineResponse {
     let status = match e.code {
         ErrorCode::QuotaExhausted => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::Unauthorized | ErrorCode::NeedsReauth | ErrorCode::AuthExpired => {
@@ -471,7 +875,7 @@ fn plugin_error_pipeline(e: &PluginError) -> PipelineResponse {
         ErrorCode::CapabilityDenied => StatusCode::FORBIDDEN,
         _ => StatusCode::BAD_GATEWAY,
     };
-    let mut resp = pipeline_error(status, e.code.as_wit(), e.message.clone());
+    let mut resp = pipeline_error_for(protocol, status, e.code.as_wit(), e.message.clone());
     if let Some(ms) = e.retry_after_ms
         && let Ok(v) = HeaderValue::from_str(&ms.div_ceil(1000).to_string())
     {
@@ -501,21 +905,140 @@ async fn chat_completions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    proxy(s, headers, body, "openai", "/v1/chat/completions").await
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::OpenAi,
+        "/v1/chat/completions",
+        None,
+    )
+    .await
 }
 
 async fn messages(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
-    proxy(s, headers, body, "anthropic", "/v1/messages").await
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::Anthropic,
+        "/v1/messages",
+        None,
+    )
+    .await
 }
 
-/// 透传给 provider 的客户端请求头（其余如 Authorization 由插件按 KeyPool 自行设置）。
-const FORWARD_HEADERS: &[&str] = &[
-    "content-type",
-    "accept",
-    "anthropic-version",
-    "anthropic-beta",
-    "openai-beta",
+async fn gemini_models_action(
+    State(s): State<Arc<Shared>>,
+    UrlPath(rest): UrlPath<String>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    gemini_proxy(s, None, &rest, raw_query.as_deref(), headers, body).await
+}
+
+async fn gemini_publisher_action(
+    State(s): State<Arc<Shared>>,
+    UrlPath((publisher, rest)): UrlPath<(String, String)>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    gemini_proxy(
+        s,
+        Some(&publisher),
+        &rest,
+        raw_query.as_deref(),
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn gemini_proxy(
+    s: Arc<Shared>,
+    publisher: Option<&str>,
+    rest: &str,
+    raw_query: Option<&str>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (sanitized_query, query_api_key) = sanitize_gemini_query(raw_query);
+    if let Err(resp) = authenticate_for(
+        &s,
+        &headers,
+        query_api_key.as_deref(),
+        InferenceProtocol::Gemini,
+    ) {
+        return resp;
+    }
+    let target = match parse_gemini_target(publisher, rest, sanitized_query, query_api_key) {
+        Ok(t) => t,
+        Err(msg) => {
+            let fed = match check_federation_headers_for(&s, &headers, InferenceProtocol::Gemini) {
+                Ok(f) => f,
+                Err(r) => return r,
+            };
+            return attach_request_id(
+                error_for(
+                    InferenceProtocol::Gemini,
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    msg,
+                ),
+                &fed.request_id,
+            );
+        }
+    };
+    let canonical = target.canonical_path(&target.model);
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::Gemini,
+        &canonical,
+        Some(target),
+    )
+    .await
+}
+
+/// 转发给 provider / 对等节点时必须剥离的客户端请求头（其余如 `User-Agent`、协议头与原生 Agent 自定义头一律原样透传）。
+///
+/// 包含客户端凭据、`x-zenpie-*` 联邦内部头、宿主保留的逐跳/传输头（与 `zenpie-host` 的 `RESERVED_HEADERS` 对齐），
+/// 以及 `accept-encoding`（避免上游返回压缩字节导致中间件或 403 错误体解析失效）。
+const STRIP_FORWARD_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "x-zenpie-admin-key",
+    "cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "upgrade",
+    "te",
+    "trailer",
+    "proxy-connection",
+    "expect",
+    "accept-encoding",
 ];
+
+fn should_forward_client_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !lower.starts_with("x-zenpie-") && !STRIP_FORWARD_HEADERS.contains(&lower.as_str())
+}
+
+fn collect_forward_headers(headers: &HeaderMap) -> Vec<Value> {
+    headers
+        .iter()
+        .filter(|(k, _)| should_forward_client_header(k.as_str()))
+        .map(|(k, v)| json!({"name": k.as_str(), "value": b64(v.as_bytes())}))
+        .collect()
+}
 
 /// 不回传给客户端的上游响应头（逐跳与长度类由 axum 重新计算）。
 const DROP_RESPONSE_HEADERS: &[&str] = &[
@@ -595,12 +1118,22 @@ async fn proxy(
     s: Arc<Shared>,
     headers: HeaderMap,
     body: Bytes,
-    protocol: &str,
+    protocol: InferenceProtocol,
     path: &str,
+    gemini: Option<GeminiTarget>,
 ) -> Response {
     let mut tb = TraceBuilder::new(s.instance_id(), "inference");
-    tb.trace.protocol = Some(protocol.to_string());
-    let resp = proxy_inner(Arc::clone(&s), headers, body, protocol, path, &mut tb).await;
+    tb.trace.protocol = Some(protocol.as_str().to_string());
+    let resp = proxy_inner(
+        Arc::clone(&s),
+        headers,
+        body,
+        protocol,
+        path,
+        gemini.as_ref(),
+        &mut tb,
+    )
+    .await;
     // 未通过鉴权的请求不记录，避免匿名请求冲刷环形缓冲
     if tb.trace.key_id.is_some() {
         let rid = resp
@@ -625,19 +1158,21 @@ async fn proxy_inner(
     s: Arc<Shared>,
     mut headers: HeaderMap,
     mut body: Bytes,
-    protocol: &str,
+    protocol: InferenceProtocol,
     path: &str,
+    gemini: Option<&GeminiTarget>,
     tb: &mut TraceBuilder,
 ) -> Response {
-    let caller = match authenticate(&s, &headers) {
+    let query_key = gemini.and_then(|g| g.query_api_key.as_deref());
+    let caller = match authenticate_for(&s, &headers, query_key, protocol) {
         Ok(c) => c,
         Err(r) => return r,
     };
     let req_t0 = Instant::now();
-    let presented_key = presented_api_key(&headers).map(str::to_string);
+    let presented_key = presented_api_key_with_query(&headers, query_key).map(str::to_string);
     let extra_secrets: Vec<&str> = presented_key.iter().map(String::as_str).collect();
     tb.trace.key_id = Some(caller.key_id.clone());
-    let fed = match check_federation_headers(&s, &headers) {
+    let fed = match check_federation_headers_for(&s, &headers, protocol) {
         Ok(f) => f,
         Err(r) => return r,
     };
@@ -646,9 +1181,12 @@ async fn proxy_inner(
     tb.trace.via = fed.via.clone();
     tb.trace.agent = effective_agent.clone();
 
-    let orig_model = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string));
+    let orig_model = match gemini {
+        Some(g) => Some(g.model.clone()),
+        None => serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string)),
+    };
 
     s.pipeline.emit_event(
         &s,
@@ -777,6 +1315,7 @@ async fn proxy_inner(
         &body,
         protocol,
         path,
+        gemini,
         mw_rewrote_request,
         orig_model.as_deref(),
         tb,
@@ -841,8 +1380,9 @@ async fn proxy_dispatch(
     effective_agent: Option<&str>,
     headers: &HeaderMap,
     body: &Bytes,
-    protocol: &str,
+    protocol: InferenceProtocol,
     path: &str,
+    gemini: Option<&GeminiTarget>,
     mw_rewrote_request: bool,
     orig_model: Option<&str>,
     tb: &mut TraceBuilder,
@@ -856,11 +1396,12 @@ async fn proxy_dispatch(
         cross_zone_fallback: false,
     };
 
-    let mut request: Value = match serde_json::from_slice(body) {
+    let request: Value = match serde_json::from_slice(body) {
         Ok(v @ Value::Object(_)) => v,
         _ => {
             return (
-                pipeline_error(
+                pipeline_error_for(
+                    protocol,
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
                     "请求体必须是 JSON 对象",
@@ -869,11 +1410,14 @@ async fn proxy_dispatch(
             );
         }
     };
-    let model = request
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let model = match gemini {
+        Some(g) => g.model.clone(),
+        None => request
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    };
     tb.trace.model = Some(model.clone()).filter(|m| !m.is_empty());
     if !caller.models.is_empty() && !caller.models.iter().any(|m| m == &model) {
         let code = if mw_rewrote_request && orig_model != Some(model.as_str()) {
@@ -882,7 +1426,8 @@ async fn proxy_dispatch(
             "model_not_allowed"
         };
         return (
-            pipeline_error(
+            pipeline_error_for(
+                protocol,
                 StatusCode::FORBIDDEN,
                 code,
                 format!("该 API Key 不允许使用模型 {model}"),
@@ -910,14 +1455,18 @@ async fn proxy_dispatch(
             );
         }
     }
-    let stream = request
-        .get("stream")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, %protocol, req_id = %fed.request_id, "模型请求");
+    let stream = match gemini {
+        Some(g) => g.is_stream(),
+        None => request
+            .get("stream")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let protocol_str = protocol.as_str();
+    tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
     // 优先查本机 router；若未命中（或未装 router）且 model 形如 `<peer_id>/<remote_model>`，直通该对等节点
-    let route_ctx = json!({"op": "route", "model": model, "protocol": protocol, "agent": effective_agent, "stream": stream});
+    let route_ctx = json!({"op": "route", "model": model, "protocol": protocol_str, "agent": effective_agent, "stream": stream});
     let mut candidates: Vec<RouteCandidate> = match ask_router(&s, route_ctx).await {
         Ok(v) => serde_json::from_value(v).unwrap_or_default(),
         Err(_) => Vec::new(),
@@ -938,7 +1487,8 @@ async fn proxy_dispatch(
     }
     if candidates.is_empty() {
         return (
-            pipeline_error(
+            pipeline_error_for(
+                protocol,
                 StatusCode::NOT_FOUND,
                 "model_not_found",
                 format!("没有可用路由：{model}"),
@@ -946,25 +1496,8 @@ async fn proxy_dispatch(
             default_meta,
         );
     }
-    // 透传白名单头 + 中间件注入的非敏感非联邦自定义业务头（如 x-mw-*）
-    let mut forward: Vec<Value> = FORWARD_HEADERS
-        .iter()
-        .filter_map(|name| {
-            headers
-                .get(*name)
-                .map(|v| json!({"name": name, "value": b64(v.as_bytes())}))
-        })
-        .collect();
-    for (k, v) in headers {
-        let ks = k.as_str();
-        if ks.starts_with("x-")
-            && !ks.starts_with("x-zenpie-")
-            && !ks.eq_ignore_ascii_case("x-api-key")
-            && !FORWARD_HEADERS.iter().any(|f| f.eq_ignore_ascii_case(ks))
-        {
-            forward.push(json!({"name": ks, "value": b64(v.as_bytes())}));
-        }
-    }
+    // 原样透传原生 Agent 的 User-Agent、协议头及自定义业务头，仅剥离凭据、逐跳与 x-zenpie-* 内部头
+    let forward = collect_forward_headers(headers);
 
     let ctx = CallContext::host().with_budget(fed.budget);
     let mut last: Option<PipelineResponse> = None;
@@ -978,7 +1511,8 @@ async fn proxy_dispatch(
             // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
             if fed.no_peer_forward {
                 return (
-                    pipeline_error(
+                    pipeline_error_for(
+                        protocol,
                         StatusCode::LOOP_DETECTED,
                         "federation_hop_limit",
                         "联邦单跳非传递限制：禁止二次转发至其他对等节点",
@@ -994,7 +1528,8 @@ async fn proxy_dispatch(
                     detail: Some("路由候选缺少 peer_id".into()),
                     ..hop("peer", "failed")
                 });
-                last = Some(pipeline_error(
+                last = Some(pipeline_error_for(
+                    protocol,
                     StatusCode::BAD_GATEWAY,
                     "invalid_peer_candidate",
                     "路由候选缺少 peer_id",
@@ -1018,7 +1553,8 @@ async fn proxy_dispatch(
                     "failed",
                     Some("对等节点不存在".into()),
                 ));
-                last = Some(pipeline_error(
+                last = Some(pipeline_error_for(
+                    protocol,
                     StatusCode::SERVICE_UNAVAILABLE,
                     "peer_unreachable",
                     format!("对等节点 {peer_id} 不存在"),
@@ -1033,7 +1569,8 @@ async fn proxy_dispatch(
                     "blocked",
                     Some(format!("API Key 不允许安全域 {}", peer_zone.as_str())),
                 ));
-                last = Some(pipeline_error(
+                last = Some(pipeline_error_for(
+                    protocol,
                     StatusCode::FORBIDDEN,
                     "zone_not_allowed",
                     format!("当前 API Key 不允许访问安全域 {}", peer_zone.as_str()),
@@ -1052,7 +1589,8 @@ async fn proxy_dispatch(
                     Some("未开启跨安全域回退，拦截从本机/内网回退到远端".into()),
                 ));
                 return (
-                    pipeline_error(
+                    pipeline_error_for(
+                        protocol,
                         StatusCode::SERVICE_UNAVAILABLE,
                         "peer_unreachable",
                         format!(
@@ -1085,7 +1623,8 @@ async fn proxy_dispatch(
                         "节点已停用".into()
                     }),
                 ));
-                last = Some(pipeline_error(
+                last = Some(pipeline_error_for(
+                    protocol,
                     StatusCode::SERVICE_UNAVAILABLE,
                     "peer_unreachable",
                     format!(
@@ -1095,10 +1634,44 @@ async fn proxy_dispatch(
                 ));
                 continue;
             }
-            let mut peer_req = request.clone();
-            if let Some(m) = &candidate.model {
-                peer_req["model"] = Value::String(m.clone());
-            }
+            let (target_url, peer_body) = match gemini {
+                Some(g) => {
+                    let eff_model = candidate.model.as_deref().unwrap_or(&model);
+                    if let Err(reason) = validate_gemini_model(eff_model) {
+                        if is_private_peer {
+                            attempted_private_zone = true;
+                        }
+                        tb.hop(peer_hop(
+                            peer_id,
+                            cand_model,
+                            "failed",
+                            Some(reason.to_string()),
+                        ));
+                        last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "invalid_candidate_model",
+                            format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                        ));
+                        continue;
+                    }
+                    let peer_path = g.canonical_path(eff_model);
+                    (
+                        format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
+                        body.to_vec(),
+                    )
+                }
+                None => {
+                    let mut peer_req = request.clone();
+                    if let Some(m) = &candidate.model {
+                        peer_req["model"] = Value::String(m.clone());
+                    }
+                    (
+                        format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                        serde_json::to_vec(&peer_req).unwrap_or_default(),
+                    )
+                }
+            };
             let client = match build_peer_http(&cfg_snapshot.net, &rec) {
                 Ok(c) => c,
                 Err(e) => {
@@ -1106,7 +1679,8 @@ async fn proxy_dispatch(
                         attempted_private_zone = true;
                     }
                     tb.hop(peer_hop(peer_id, cand_model, "failed", Some(e.to_string())));
-                    last = Some(pipeline_error(
+                    last = Some(pipeline_error_for(
+                        protocol,
                         StatusCode::BAD_GATEWAY,
                         "peer_client_error",
                         e.to_string(),
@@ -1119,7 +1693,6 @@ async fn proxy_dispatch(
             } else {
                 format!("{},{}", fed.via.join(","), s.instance_id())
             };
-            let target_url = format!("{}{path}", rec.inference_url.trim_end_matches('/'));
             let mut builder = client
                 .post(&target_url)
                 .header("authorization", format!("Bearer {secret}"))
@@ -1135,12 +1708,11 @@ async fn proxy_dispatch(
             if let Some(ag) = effective_agent {
                 builder = builder.header(federation_headers::AGENT, ag);
             }
-            for name in FORWARD_HEADERS {
-                if *name != "content-type"
-                    && let Some(val) = headers.get(*name)
-                    && let Ok(vs) = val.to_str()
+            for (k, val) in headers {
+                let name = k.as_str();
+                if !name.eq_ignore_ascii_case("content-type") && should_forward_client_header(name)
                 {
-                    builder = builder.header(*name, vs);
+                    builder = builder.header(name, val.as_bytes());
                 }
             }
             if crossing_zone {
@@ -1149,11 +1721,7 @@ async fn proxy_dispatch(
                 tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
             }
             let t0 = Instant::now();
-            match builder
-                .body(serde_json::to_vec(&peer_req).unwrap_or_default())
-                .send()
-                .await
-            {
+            match builder.body(peer_body).send().await {
                 Ok(resp) => {
                     let latency = t0.elapsed().as_millis() as u64;
                     let status = resp.status();
@@ -1286,7 +1854,8 @@ async fn proxy_dispatch(
                         Some(format!("转发失败：{e}")),
                     );
                     report_outcome(&s, candidate, false, "peer_unreachable").await;
-                    last = Some(pipeline_error(
+                    last = Some(pipeline_error_for(
+                        protocol,
                         StatusCode::SERVICE_UNAVAILABLE,
                         "peer_unreachable",
                         format!("对等节点 `{peer_id}` 不可达：{e}"),
@@ -1303,7 +1872,8 @@ async fn proxy_dispatch(
                 "blocked",
                 Some(format!("API Key 不允许安全域 {}", local_zone.as_str())),
             ));
-            last = Some(pipeline_error(
+            last = Some(pipeline_error_for(
+                protocol,
                 StatusCode::FORBIDDEN,
                 "zone_not_allowed",
                 format!("当前 API Key 不允许访问安全域 {}", local_zone.as_str()),
@@ -1311,9 +1881,35 @@ async fn proxy_dispatch(
             continue;
         }
         let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
-        if let Some(upstream_model) = &candidate.model {
-            request["model"] = Value::String(upstream_model.clone());
-        }
+        let (upstream_path, req_body) = match gemini {
+            Some(g) => {
+                let eff_model = candidate.model.as_deref().unwrap_or(&model);
+                if let Err(reason) = validate_gemini_model(eff_model) {
+                    if is_private_local {
+                        attempted_private_zone = true;
+                    }
+                    tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
+                    last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "invalid_candidate_model",
+                        format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                    ));
+                    continue;
+                }
+                (g.canonical_path(eff_model), Body::from_bytes(body.clone()))
+            }
+            None => {
+                let mut candidate_req = request.clone();
+                if let Some(upstream_model) = &candidate.model {
+                    candidate_req["model"] = Value::String(upstream_model.clone());
+                }
+                (
+                    path.to_string(),
+                    Body::from_bytes(serde_json::to_vec(&candidate_req).unwrap_or_default()),
+                )
+            }
+        };
         let plugin = match s.loader.plugin(&candidate.plugin).await {
             Ok(p) => p,
             Err(e) => {
@@ -1321,7 +1917,8 @@ async fn proxy_dispatch(
                     attempted_private_zone = true;
                 }
                 tb.hop(provider_hop(candidate, "failed", Some(e.to_string())));
-                last = Some(pipeline_error(
+                last = Some(pipeline_error_for(
+                    protocol,
                     StatusCode::BAD_GATEWAY,
                     "provider_unavailable",
                     e.to_string(),
@@ -1329,7 +1926,6 @@ async fn proxy_dispatch(
                 continue;
             }
         };
-        let req_body = Body::from_bytes(serde_json::to_vec(&request).unwrap_or_default());
         let pool = candidate
             .pool
             .clone()
@@ -1342,7 +1938,7 @@ async fn proxy_dispatch(
                 serde_json::to_vec(&json!({
                     "provider-id": provider,
                     "cred": {"pool": pool},
-                    "req": {"method": "POST", "url": path, "headers": headers_json, "body": h[0], "timeout-ms": 600_000},
+                    "req": {"method": "POST", "url": upstream_path, "headers": headers_json, "body": h[0], "timeout-ms": 600_000},
                 }))
                 .unwrap_or_default()
             })
@@ -1358,7 +1954,7 @@ async fn proxy_dispatch(
                     ..provider_hop(candidate, "failed", Some(e.to_string()))
                 });
                 report_outcome(&s, candidate, false, &e.to_string()).await;
-                last = Some(plugin_error_pipeline(&e.into_plugin_error()));
+                last = Some(plugin_error_pipeline(protocol, &e.into_plugin_error()));
                 continue;
             }
         };
@@ -1374,7 +1970,7 @@ async fn proxy_dispatch(
                 });
                 report_outcome(&s, candidate, false, e.code.as_wit()).await;
                 let retry = retryable(e.code);
-                last = Some(plugin_error_pipeline(&e));
+                last = Some(plugin_error_pipeline(protocol, &e));
                 if retry {
                     continue;
                 }
@@ -1452,7 +2048,8 @@ async fn proxy_dispatch(
         );
     }
     let failed = last.unwrap_or_else(|| {
-        pipeline_error(
+        pipeline_error_for(
+            protocol,
             StatusCode::BAD_GATEWAY,
             "all_candidates_failed",
             "全部候选均失败",
@@ -2141,4 +2738,217 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, mut body: Bytes) 
         );
     }
     final_resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_target_parses_standard_slashed_encoded_and_publisher_paths() {
+        let (q, k) = sanitize_gemini_query(Some("alt=sse&key=zpk_secret_123&foo=bar"));
+        assert_eq!(q.as_deref(), Some("alt=sse&foo=bar"));
+        assert_eq!(k.as_deref(), Some("zpk_secret_123"));
+
+        let t = parse_gemini_target(None, "gemini-2.5-pro:streamGenerateContent", q, k)
+            .expect("standard gemini path");
+        assert_eq!(t.model, "gemini-2.5-pro");
+        assert_eq!(t.action, "streamGenerateContent");
+        assert!(t.is_stream());
+        assert_eq!(
+            t.canonical_path("google/gemini-2.5-pro"),
+            "/v1beta/models/google/gemini-2.5-pro:streamGenerateContent?alt=sse&foo=bar"
+        );
+
+        let t2 = parse_gemini_target(None, "google/gemini-2.5-pro:generateContent", None, None)
+            .expect("slashed model id");
+        assert_eq!(t2.model, "google/gemini-2.5-pro");
+        assert!(!t2.is_stream());
+        assert_eq!(
+            t2.canonical_path(&t2.model),
+            "/v1beta/models/google/gemini-2.5-pro:generateContent"
+        );
+
+        let t3 = parse_gemini_target(
+            None,
+            "google%2Fgemini-2.5-flash:streamGenerateContent",
+            Some("alt=sse".into()),
+            None,
+        )
+        .expect("percent-encoded slash");
+        assert_eq!(t3.model, "google/gemini-2.5-flash");
+
+        let t4 = parse_gemini_target(Some("google"), "gemini-2.5-pro:generateContent", None, None)
+            .expect("vertex publisher path");
+        assert_eq!(t4.model, "google/gemini-2.5-pro");
+
+        let t5 = parse_gemini_target(None, "models/gemini-2.5-pro:generateContent", None, None)
+            .expect("duplicate models prefix normalized");
+        assert_eq!(t5.model, "gemini-2.5-pro");
+    }
+
+    #[test]
+    fn gemini_target_rejects_traversal_unknown_actions_and_malformed_inputs() {
+        for bad in [
+            "gemini-2.5-pro",
+            "gemini-2.5-pro:countTokens",
+            "gemini-2.5-pro:embedContent",
+            ":generateContent",
+            "../secret:generateContent",
+            "google/../secret:generateContent",
+            "google//gemini:generateContent",
+            "/gemini-2.5-pro:generateContent",
+            "google/gemini%2F..:generateContent",
+            "google/gemini%00:generateContent",
+            "bad:model:generateContent",
+            "bad%ZZ:generateContent",
+        ] {
+            assert!(
+                parse_gemini_target(None, bad, None, None).is_err(),
+                "should reject `{bad}`"
+            );
+        }
+        assert!(
+            parse_gemini_target(Some("../bad"), "gemini-2.5-pro:generateContent", None, None)
+                .is_err()
+        );
+        assert!(
+            parse_gemini_target(
+                Some("google"),
+                "nested/gemini-2.5-pro:generateContent",
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sanitize_query_strips_all_key_params_case_insensitively() {
+        let (q, k) = sanitize_gemini_query(Some("key=zpk_first&alt=sse&KEY=zpk_second"));
+        assert_eq!(q.as_deref(), Some("alt=sse"));
+        assert_eq!(k.as_deref(), Some("zpk_first"));
+
+        let (q2, k2) = sanitize_gemini_query(Some("key=zpk_only"));
+        assert_eq!(q2, None);
+        assert_eq!(k2.as_deref(), Some("zpk_only"));
+    }
+
+    #[test]
+    fn api_key_extraction_supports_bearer_x_api_key_x_goog_api_key_and_query() {
+        let mut h = HeaderMap::new();
+        h.insert("x-goog-api-key", HeaderValue::from_static("zpk_goog"));
+        assert_eq!(presented_api_key(&h), Some("zpk_goog"));
+        assert_eq!(
+            presented_api_key_with_query(&h, Some("zpk_query")),
+            Some("zpk_goog"),
+            "header takes precedence over query param"
+        );
+
+        let empty = HeaderMap::new();
+        assert_eq!(
+            presented_api_key_with_query(&empty, Some("zpk_query")),
+            Some("zpk_query")
+        );
+    }
+
+    #[test]
+    fn gemini_error_payload_uses_google_status_and_numeric_code() {
+        let err = error_payload(
+            InferenceProtocol::Gemini,
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            "missing".into(),
+        );
+        assert_eq!(err["error"]["code"], 404);
+        assert_eq!(err["error"]["status"], "NOT_FOUND");
+        assert_eq!(err["error"]["type"], "model_not_found");
+        assert_eq!(err["error"]["message"], "missing");
+
+        let oa = error_payload(
+            InferenceProtocol::OpenAi,
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            "missing".into(),
+        );
+        assert_eq!(oa["error"]["code"], "model_not_found");
+        assert_eq!(oa["error"]["type"], "model_not_found");
+    }
+
+    #[test]
+    fn forward_headers_preserve_native_user_agent_and_strip_credentials_and_hop_headers() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "user-agent",
+            HeaderValue::from_static("claude-cli/2.1.0 (external, cli)"),
+        );
+        h.insert("content-type", HeaderValue::from_static("application/json"));
+        h.insert("accept", HeaderValue::from_static("text/event-stream"));
+        h.insert(
+            "anthropic-beta",
+            HeaderValue::from_static("prompt-caching-2024-07-31"),
+        );
+        h.insert(
+            "x-goog-api-client",
+            HeaderValue::from_static("genai-js/0.24.0"),
+        );
+        h.insert("x-stainless-os", HeaderValue::from_static("Windows"));
+        h.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+        // 凭据、逐跳、压缩与内部联邦头不得透传
+        h.insert("authorization", HeaderValue::from_static("Bearer zpk_gw"));
+        h.insert("x-api-key", HeaderValue::from_static("zpk_gw"));
+        h.insert("x-goog-api-key", HeaderValue::from_static("zpk_gw"));
+        h.insert("cookie", HeaderValue::from_static("sid=1"));
+        h.insert("host", HeaderValue::from_static("127.0.0.1:3625"));
+        h.insert("content-length", HeaderValue::from_static("42"));
+        h.insert("accept-encoding", HeaderValue::from_static("gzip, br"));
+        h.insert("x-zenpie-via", HeaderValue::from_static("inst_a"));
+
+        let forwarded = collect_forward_headers(&h);
+        let names: Vec<&str> = forwarded
+            .iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str))
+            .collect();
+        for kept in [
+            "user-agent",
+            "content-type",
+            "accept",
+            "anthropic-beta",
+            "x-goog-api-client",
+            "x-stainless-os",
+            "originator",
+        ] {
+            assert!(
+                names.contains(&kept),
+                "should preserve `{kept}`, got {names:?}"
+            );
+        }
+        for dropped in [
+            "authorization",
+            "x-api-key",
+            "x-goog-api-key",
+            "cookie",
+            "host",
+            "content-length",
+            "accept-encoding",
+            "x-zenpie-via",
+        ] {
+            assert!(
+                !names.contains(&dropped),
+                "should strip `{dropped}`, got {names:?}"
+            );
+        }
+        let ua_b64 = forwarded
+            .iter()
+            .find(|v| v.get("name").and_then(Value::as_str) == Some("user-agent"))
+            .and_then(|v| v.get("value").and_then(Value::as_str))
+            .expect("ua");
+        let ua_decoded = base64::engine::general_purpose::STANDARD
+            .decode(ua_b64)
+            .expect("b64");
+        assert_eq!(
+            String::from_utf8(ua_decoded).expect("utf8"),
+            "claude-cli/2.1.0 (external, cli)"
+        );
+    }
 }

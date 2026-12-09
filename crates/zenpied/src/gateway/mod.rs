@@ -1,9 +1,9 @@
 //! `zenpied serve`：双端口双平面网关（01-architecture.md §2.1、§6）。
 //!
 //! ```text
-//!  推理面 127.0.0.1:3625  /v1/models /v1/chat/completions /v1/messages /mcp /healthz   API Key（可绑定 Agent）
-//!  管理面 127.0.0.1:3626  /api/v1/*  /api/v1/events(SSE)  /healthz                     X-Zenpie-Admin-Key
-//!  本机 IPC  <runtime>/zenpied.sock | \\.\pipe\zenpied-*                                同一用户（0600 / 本机管道）
+//!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
+//!  管理面 127.0.0.1:3626  /api/v1/*  /api/v1/events(SSE)  /healthz                                                                              X-Zenpie-Admin-Key
+//!  本机 IPC  <runtime>/zenpied.sock | \\.\pipe\zenpied-*                                                                                         同一用户（0600 / 本机管道）
 //! ```
 //!
 //! 启动顺序：目录 → Stage 7 崩溃对账（安全模式）→ 主密钥（fail-closed）→ 配置（解密全部凭据，fail-closed）
@@ -246,11 +246,38 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
     *lock(&shared.inference_addr) = inference_addr.to_string();
     *lock(&shared.admin_addr) = admin_addr.to_string();
 
+    // 当监听 IPv4 回环（127.0.0.1）时，尽力同端口附加 IPv6 回环（[::1]）监听，
+    // 兼容 Windows / macOS 上将 `localhost` 优先解析为 `::1` 的浏览器与 HTTP 客户端；
+    // 纯 IPv4 环境或 [::1] 端口不可用时静默跳过，绝不阻断启动。
+    let bind_ipv6_loopback = |v4: SocketAddr| async move {
+        if v4.ip() == std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
+            let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, v4.port()));
+            tokio::net::TcpListener::bind(v6).await.ok()
+        } else {
+            None
+        }
+    };
+    let inference_v6 = bind_ipv6_loopback(inference_addr).await;
+    let admin_v6 = bind_ipv6_loopback(admin_addr).await;
+
     let mut tasks = Vec::new();
-    for (listener, router) in [
-        (inference, inference::router(Arc::clone(&shared))),
-        (admin, admin::router(Arc::clone(&shared))),
+    for (listener, v6_listener, router) in [
+        (
+            inference,
+            inference_v6,
+            inference::router(Arc::clone(&shared)),
+        ),
+        (admin, admin_v6, admin::router(Arc::clone(&shared))),
     ] {
+        if let Some(v6) = v6_listener {
+            let s = Arc::clone(&shared);
+            let r = router.clone();
+            tasks.push(tokio::spawn(async move {
+                let _ = axum::serve(v6, r)
+                    .with_graceful_shutdown(shutdown_signal(s))
+                    .await;
+            }));
+        }
         let s = Arc::clone(&shared);
         tasks.push(tokio::spawn(async move {
             let _ = axum::serve(listener, router)
@@ -316,4 +343,67 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
         endpoint: opts.ipc.then_some(endpoint),
         tasks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gateway");
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        let inf_resp = client
+            .get(format!("http://{}/", gw.inference_addr))
+            .send()
+            .await
+            .expect("GET inference /");
+        assert_eq!(inf_resp.status(), 200);
+        let inf_json: serde_json::Value =
+            serde_json::from_slice(&inf_resp.bytes().await.expect("inf body")).expect("inf json");
+        assert_eq!(inf_json["service"], "zenpied");
+        assert_eq!(inf_json["surface"], "inference");
+        assert_eq!(inf_json["ok"], true);
+
+        let adm_resp = client
+            .get(format!("http://{}/", gw.admin_addr))
+            .send()
+            .await
+            .expect("GET admin /");
+        assert_eq!(adm_resp.status(), 200);
+        let adm_json: serde_json::Value =
+            serde_json::from_slice(&adm_resp.bytes().await.expect("adm body")).expect("adm json");
+        assert_eq!(adm_json["service"], "zenpied");
+        assert_eq!(adm_json["surface"], "admin");
+        assert_eq!(adm_json["ok"], true);
+        assert_eq!(adm_json["auth_header"], zenpie_api::ADMIN_HEADER);
+
+        // 若本机支持 IPv6 回环，确认 [::1] 同端口也可直接访问
+        let v6_probe =
+            tokio::net::TcpListener::bind(SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)))
+                .await
+                .is_ok();
+        if v6_probe {
+            let v6_resp = client
+                .get(format!("http://[::1]:{}/healthz", gw.inference_addr.port()))
+                .send()
+                .await
+                .expect("GET [::1] /healthz");
+            assert_eq!(v6_resp.status(), 200);
+        }
+
+        gw.shutdown();
+        gw.wait().await;
+    }
 }
