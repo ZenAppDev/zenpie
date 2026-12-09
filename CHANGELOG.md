@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- 本地优先持久化与多层缓存：桌面端与网关目录统一收敛到 `~/.zenpie/`（自动无损迁移旧目录），新增本地持久化状态、条件刷新（ETag / SWR）与 Single-Flight 共享缓存，插件中心首帧零阻塞并支持离线兜底与损坏分级自愈。
+- 中间件洋葱拦截链与异步观察者管线：`zenpied` 推理管线接入多例 `middleware.*` 洋葱拦截链（支持 `BodyHandle` 零拷贝透传/改写与 `fail_open`/`fail_closed` 策略隔离）及异步只读 `observer.*` 扇出总线，桌面端提供对应配置视图。
+- 跨设备配置与四维 Profile 安全同步：基于用户自有私有 Git 仓库与系统 `git` CLI 零 C 实现多机配置同步，支持可选 `enc:sync:v1:` 端到端凭据加密、跨 OS 路径变量解耦、三方哈希冲突裁决及 CLI / 桌面端设置页管理。
+- 一键发现 MCP 与 Skills：MCP 页面支持直连 Official MCP Registry 搜索并一键接入 Streamable HTTP 服务（含版本核对、凭据加密与按 Agent 授权）；Skills 页面支持从 `skills.sh` 与 GitHub 仓库发现、按提交哈希审查文件并经显式确认后安装。
+- 原生 Gemini 协议与供应商配额：`zenpied` 推理面原生接入 Gemini `/v1beta/models/*:generateContent` 与 `:streamGenerateContent`（含路径模型改写、单跳联邦透传与原生 `User-Agent` / 非鉴权头透传）；新增 `GET /api/v1/providers/quota` 与桌面端「用量与日志」按需刷新配额卡片，配合插件仓新版 `provider-std`、`provider-glm`、`provider-minimax`、`provider-opendesign`、`provider-zenmux` 开箱即用。
+- Windows 体验与 OTA 自更新修复：`zenpie-desktop.exe` 切换为 Windows GUI 子系统彻底消除启动黑框，全部后台子进程统一启用 `CREATE_NO_WINDOW`；修复 Windows OTA 句柄继承挂起、锁定备份兜底、系统代理回退及无头 `zenpied` 重启参数透传。
+- macOS 安装包与公证：`.dmg` 新增 Retina 拖拽安装背景与 Finder 窗口图标排版，发布产物接入 Apple Developer ID 代码签名与官方公证。
+
 ## [0.3.0] - 2026-12-08
 
 - 插件接口定版 1.0：插件 ABI、声明式界面协议和管理 API 从这一版起按语义化版本演进，1.x 内只新增、不删改，插件作者不必再为宿主小版本升级重新编译。新的插件 SDK 产出的插件声明 `abi_version = "1.0"`，需要本版或更新的宿主。
