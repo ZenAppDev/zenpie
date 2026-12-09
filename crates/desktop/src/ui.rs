@@ -44,6 +44,7 @@ mod models;
 mod overlays;
 mod overview;
 mod plugins;
+mod protocol;
 mod settings;
 mod state;
 mod usage;

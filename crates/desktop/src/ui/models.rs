@@ -17,9 +17,9 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     MiddlewareErrorPolicy, ModelPolicyDto, NetworkZone, PeerHealth, PeerInfo, PipelineSurface,
-    PoolKeyStatus, PoolStatus, ProtocolConfig, ProtocolLossyMode, ProviderCapabilityInfo,
-    ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelsEntry, RouterCandidateDto,
-    RouterConfigDto, RouterRouteDto,
+    PoolKeyStatus, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderModelFetchStatus, ProviderModelsEntry, RouterCandidateDto, RouterConfigDto,
+    RouterRouteDto,
 };
 
 use super::components::{
@@ -2587,7 +2587,7 @@ impl ShellView {
         let header = page_header_bar(
             p,
             "路由与限制",
-            Some("设置上下文长度限制、AI 工具默认思考深度、默认模型与备用路线".into()),
+            Some("设置上下文长度限制、AI 工具默认思考深度、默认模型、备用路线与跨协议转换".into()),
             None,
         );
 
@@ -2604,8 +2604,8 @@ impl ShellView {
             // 2. 默认模型、别名与备用路线 (built-in RouterConfigDto -> Command::SaveRouterConfig)
             .child(self.routing_routes_section(live, &caps, &router_cfg, cx))
             .child(section_divider(p))
-            // 3. 接口格式自动转换 (4-protocol built-in fallback / optional plugin override)
-            .child(self.protocol_conversion_section(live, cx));
+            // 3. 协议转换 (4-protocol built-in fallback / optional exclusive protocol plugin)
+            .child(self.protocol_translation_section(live, cx));
 
         // 4. 请求拦截顺序 (only shown when middleware plugins are installed)
         if !live.pipeline.middlewares.is_empty() {
@@ -3085,152 +3085,6 @@ impl ShellView {
             .child(default_bar)
             .child(routes_list)
             .when_some(aliases_block, |d, block| d.child(block))
-    }
-
-    fn protocol_conversion_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
-        let p = self.palette();
-        let cfg = live.protocol.config.clone();
-        let is_strict = cfg.lossy_mode == ProtocolLossyMode::Strict;
-        let engine_label = match live.protocol.active_plugin.as_deref() {
-            None | Some("builtin") => "内置互通引擎".to_string(),
-            Some(plugin_id) => format!("扩展引擎（{plugin_id}）"),
-        };
-        let stats_note =
-            if live.protocol.translations_ok > 0 || live.protocol.translations_failed > 0 {
-                if live.protocol.translations_failed > 0 {
-                    format!(
-                        "已转换 {} 次 · 失败 {} 次",
-                        live.protocol.translations_ok, live.protocol.translations_failed
-                    )
-                } else {
-                    format!("已转换 {} 次", live.protocol.translations_ok)
-                }
-            } else {
-                "自动按模型格式转换请求与流式响应".to_string()
-            };
-
-        let cfg_for_seg = cfg.clone();
-        let mode_ctrl = self.segmented(
-            "proto-compat-mode",
-            &["尽量兼容".into(), "严格校验".into()],
-            usize::from(is_strict),
-            move |this, idx, _, _| {
-                if let Some(live) = &mut this.live {
-                    let mut next = cfg_for_seg.clone();
-                    next.lossy_mode = if idx == 1 {
-                        ProtocolLossyMode::Strict
-                    } else {
-                        ProtocolLossyMode::BestEffort
-                    };
-                    let _ = live.tx.send(Command::SaveProtocol(next));
-                }
-            },
-            cx,
-        );
-
-        let cfg_for_warn = cfg.clone();
-        let warn_switch = Switch::new("proto-warn-header-switch")
-            .checked(cfg.expose_warning_header)
-            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                if let Some(live) = &mut this.live {
-                    let _ = live.tx.send(Command::SaveProtocol(ProtocolConfig {
-                        expose_warning_header: *checked,
-                        ..cfg_for_warn.clone()
-                    }));
-                }
-                cx.notify();
-            }));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(section_heading(
-                p,
-                IconName::ArrowRight,
-                "接口格式自动转换",
-                None,
-            ))
-            .child(
-                tonal_section(p)
-                    .p(px(16.))
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(dot(p, Status::Ok))
-                                    .child(
-                                        text(
-                                            type_scale::BODY,
-                                            p.text_primary,
-                                            format!("{engine_label} · OpenAI / Anthropic / Gemini 互通已就绪"),
-                                        )
-                                        .font_weight(weight(500)),
-                                    ),
-                            )
-                            .child(text(type_scale::SUB, p.text_secondary, stats_note)),
-                    )
-                    .child(
-                        div()
-                            .pt(px(10.))
-                            .border_t_1()
-                            .border_color(c(p.outline_variant()))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(text(type_scale::BODY, p.text_primary, "参数不兼容时的处理"))
-                                    .child(text(
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        "尽量兼容会忽略目标接口不支持的参数以保证正常回答；严格校验则直接返回错误。",
-                                    )),
-                            )
-                            .child(mode_ctrl),
-                    )
-                    .child(
-                        div()
-                            .pt(px(10.))
-                            .border_t_1()
-                            .border_color(c(p.outline_variant()))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(text(type_scale::BODY, p.text_primary, "在响应头附带转换提示"))
-                                    .child(text(
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        "当发生参数忽略或降级映射时，在响应头记录诊断信息方便排查。",
-                                    )),
-                            )
-                            .child(warn_switch),
-                    ),
-            )
     }
 
     fn middleware_order_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {

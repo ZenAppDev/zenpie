@@ -1,7 +1,7 @@
 //! Google Material 3 Local Gateway (`本地网关与密钥`) and Settings sub-pages:
 //! - `PageId::Gateway` (`live_gateway_bridge`): service status & listen addresses, access keys
-//!   (create / copy / mask / revoke), quick-start code snippets (OpenAI / Anthropic / curl),
-//!   and network access range rules.
+//!   (create / copy / mask / revoke), quick-start code snippets (OpenAI Chat / Anthropic /
+//!   curl / OpenAI Responses / Gemini), protocol translation quick sheet, and network access rules.
 //! - `SettingsSection::Network` (`网络与代理`): connected mode selector (`system` / `custom` / `direct`),
 //!   custom proxy fields, save & apply immediately, and live proxy connectivity testing.
 //! - `SettingsSection::General` (`常规与托盘`): autostart, minimize-to-tray, built-in MCP & Skills
@@ -75,8 +75,14 @@ fn gateway_snippet_code(tab: usize, base_url: &str) -> String {
         1 => format!(
             "import anthropic\n\nclient = anthropic.Anthropic(\n    base_url=\"{base_url}\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nmsg = client.messages.create(\n    model=\"claude-sonnet-4-5\",\n    max_tokens=1024,\n    messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n)\nprint(msg.content[0].text)"
         ),
-        _ => format!(
+        2 => format!(
             "curl {base_url}/v1/chat/completions \\\n  -H \"Authorization: Bearer YOUR_ZENPIE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\n    \"model\": \"claude-sonnet-4-5\",\n    \"messages\": [{{\"role\": \"user\", \"content\": \"你好\"}}]\n  }}'"
+        ),
+        3 => format!(
+            "from openai import OpenAI\n\nclient = OpenAI(\n    base_url=\"{base_url}/v1\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nresp = client.responses.create(\n    model=\"claude-sonnet-4-5\",\n    input=\"你好\",\n)\nprint(resp.output_text)"
+        ),
+        _ => format!(
+            "curl \"{base_url}/v1beta/models/claude-sonnet-4-5:generateContent\" \\\n  -H \"x-goog-api-key: YOUR_ZENPIE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\n    \"contents\": [{{\"role\": \"user\", \"parts\": [{{\"text\": \"你好\"}}]}}]\n  }}'"
         ),
     }
 }
@@ -224,7 +230,7 @@ impl ShellView {
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "兼容 OpenAI 与 Anthropic 接口格式，可供本机所有 AI 工具直连",
+                                "同时支持 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 4 套格式，跨格式自动转换",
                             )),
                     )
                     .child(
@@ -234,6 +240,17 @@ impl ShellView {
                             .items_center()
                             .gap(px(8.))
                             .child(mono_chip(p, inf_addr, cx))
+                            .child(
+                                Button::new("gw-protocol-detail")
+                                    .label("协议转换详情")
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(live) = &this.live {
+                                            this.open_protocol_details(live, window, cx);
+                                        }
+                                    })),
+                            )
                             .child(
                                 Button::new("gw-copy-inf")
                                     .label("复制")
@@ -367,9 +384,11 @@ impl ShellView {
         let tabs = self.segmented(
             "gw-snippet-tab",
             &[
-                "OpenAI 格式".to_string(),
-                "Anthropic 格式".to_string(),
+                "OpenAI Chat".to_string(),
+                "Anthropic".to_string(),
                 "curl 示例".to_string(),
+                "Responses".to_string(),
+                "Gemini".to_string(),
             ],
             tab,
             |_this, idx, _, _| {
@@ -402,6 +421,11 @@ impl ShellView {
                 ),
             ))
             .child(tabs)
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "以上 4 套接口共用同一个本机网关地址与访问密钥：客户端与目标模型供应商格式不同时会自动转换。",
+            ))
             .child(
                 div()
                     .p(px(14.))
@@ -4807,5 +4831,10 @@ mod tests {
         assert!(gateway_snippet_code(0, &url).contains("http://127.0.0.1:3625/v1"));
         assert!(gateway_snippet_code(1, &url).contains("anthropic.Anthropic"));
         assert!(gateway_snippet_code(2, &url).contains("curl http://127.0.0.1:3625/v1"));
+        assert!(gateway_snippet_code(3, &url).contains("client.responses.create"));
+        assert!(
+            gateway_snippet_code(4, &url)
+                .contains("http://127.0.0.1:3625/v1beta/models/claude-sonnet-4-5:generateContent")
+        );
     }
 }
