@@ -23,6 +23,7 @@
 | [architecture/11-persistence-and-caching.md](architecture/11-persistence-and-caching.md) | 架构 | 本地优先持久化与多层缓存规范（`~/.zenpie/` 统一布局、单写者边界、UI/运行态/日志持久化、SWR 缓存与插件中心零阻塞首帧） |
 | [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md) | 架构 | M4 中间件与观察者执行管线规范（多例 `middleware.*` 洋葱拦截链、`BodyHandle` 零拷贝/流式改写、`fail_open`/`fail_closed` 与异步只读 `observer.*` 扇出总线） |
 | [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md) | 架构 | M4 跨设备配置安全同步规范（用户自有私有 Git 仓库 + 系统 `git` CLI 零 C 传输、单写者快照、可选 `enc:sync:v1:` E2EE、跨 OS 路径解耦与三方冲突裁决） |
+| [architecture/14-protocol-translation.md](architecture/14-protocol-translation.md) | 架构 | M×N 协议转换规范（独占 `protocol` 槽位、Core Wasm ABI `1.1` 次版本演进、4 协议全量互转、同协议零拷贝直通、异构 Failover、对等联邦兜底转换与有损降级） |
 | [specs/core-wasm-abi.md](specs/core-wasm-abi.md) | 规范 | Core Wasm ABI 字段命名 JSON 协议与 `wasmi` 宿主桥接细节 |
 | [specs/decision-routing-scope.md](specs/decision-routing-scope.md) | 规范 | 路由组按需接入单决策后端动态选模、会话亲和保缓存与 `p50/p90` 动态超时熔断的首期范围及 E2E 验收规范 |
 | [guides/dev-environment.md](guides/dev-environment.md) | 指南 | 三平台本地开发环境搭建与常用校验命令 |
@@ -33,7 +34,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（8 条）
+## ADR（9 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -43,6 +44,7 @@
 - [ADR-0007](adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md) Use a private Git repo via system git CLI for device sync · 重查：a pure Rust Git client natively supports ssh-agent and OS credential helpers or live sub-second sync is needed
 - [ADR-0008](adr/0008-Generate-brand-assets-from-code-with-graphite-li.md) Generate brand assets from code with graphite-light default · 重查：rebranding or adopting a dedicated design tool pipeline or switching the default desktop accent/icon theme
 - [ADR-0009](adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md) Version contract crates at 1.0 and keep ABI 0.1 side by side · 重查：wasmi gains native Component Model support, the host ships 2.0 and retires LEGACY_0_1, or a contract crate must release in lockstep with the host
+- [ADR-0010](adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md) Add exclusive protocol slot with ABI 1.1 for MxN translation · 重查：wasmi streaming SSE translation hits a throughput or fuel ceiling in Phase 0 spike, or the host ships ABI 2.0
 
 ## 按代码位置
 
@@ -55,25 +57,29 @@
 - `crates/**`：ADR-0004
 - `crates/desktop/Cargo.toml`：ADR-0005
 - `crates/desktop/src/federation.rs`：ADR-0005
-- `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0009
+- `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0009、ADR-0010
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
-- `crates/zenpie-host/src/manifest.rs`：ADR-0009
+- `crates/zenpie-host/src/`
+  - `manifest.rs`：ADR-0009
+  - `slot.rs`：ADR-0010
 - `crates/zenpie-host/src/wasm/**`：ADR-0009
 - `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
+- `crates/zenpied/src/gateway/inference.rs`：ADR-0010
 - `docs/architecture/`
   - `03-plugin-abi.md`：ADR-0002、ADR-0006
   - `11-persistence-and-caching.md`：ADR-0007
   - `13-cross-device-sync.md`：ADR-0007
+  - `14-protocol-translation.md`：ADR-0010
 - `docs/specs/core-wasm-abi.md`：ADR-0003、ADR-0009
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008
   - `package.py`：ADR-0008
   - `releaselib.py`：ADR-0009
 - `tests/deps/**`：ADR-0004
-- `wit/**`：ADR-0003
+- `wit/**`：ADR-0003、ADR-0010
 
 ## 其他文档
 
@@ -93,6 +99,7 @@
 - [architecture/11-persistence-and-caching.md](architecture/11-persistence-and-caching.md)
 - [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md)
 - [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md)
+- [architecture/14-protocol-translation.md](architecture/14-protocol-translation.md)
 - [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md)
 - [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
