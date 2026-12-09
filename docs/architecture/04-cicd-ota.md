@@ -25,7 +25,8 @@
 
 | 触发事件 | 并发策略（`concurrency`） | 执行范围 | 是否允许发版 |
 | --- | --- | --- | --- |
-| `pull_request` / `workflow_dispatch` | `cancel-in-progress: true`（同 PR 新推送取消旧任务） | 全量检查作业（`context` / `fmt-lint` / `deps-guard` / `gateway-zero-c` / `contract-package` / `check-platforms` / `desktop-smoke` / `check-release`） | **绝不发版** |
+| `pull_request` | `cancel-in-progress: true`（同 PR 新推送取消旧任务） | 轻量快速门禁（`context` / `fmt` / `deps` / `gateway-zero-c` / `publishable` / `ubuntu-latest` `clippy`+单测 / `check-release`） | **绝不发版** |
+| `workflow_dispatch` | `cancel-in-progress: false` | 同上快速检查；勾选 `run_e2e=true` 时额外运行三平台 `zenpie-e2e`、性能冒烟与 `desktop-smoke`（0.x 开发期默认关闭，稳定版前可重新纳入 PR 门禁） | **绝不发版** |
 | `push` (`main`) | `cancel-in-progress: false`（串行排队） | 跳过已在 PR 门禁通过的重复检查，直接运行 `release-plan`；命中 `[release]` 即进入四段发版流水线，否则静默退出 | **受控触发** |
 
 > `main` 推送禁止取消在途运行，防止两个并发推送同时规划版本、创建 Tag 或向主干推进版本提交。
@@ -39,7 +40,7 @@
 | `deps-guard` | `ubuntu-latest` | `cargo-deny check bans licenses sources`；`cargo test -p zenpie-deps-guard`（`tests/deps` 架构分层与 C 依赖审计）；`cargo auditable` 构建元数据 | 拦住违规许可证、越层依赖与未登记的 C 源码依赖 |
 | `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行核心与宿主库构建断言（`zenpie-host` / `zenpie-core`） | 验证核心与宿主全树（含 `wasmi` 与纯 Rust TLS）真·零 C 编译（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)、ADR-0002） |
 | `contract-package` | `ubuntu-latest` | `cargo package` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
-| `check-platforms` | `windows-latest`（x64）、`windows-11-arm`（ARM64）、`macos-latest`（Apple Silicon）、`ubuntu-24.04`（x64） | 原生执行 `cargo test --workspace --locked`（可接入 `cargo-nextest` 与 `insta` 快照校验）；Linux / Windows 增跑桌面端无头布局测试 | 验证三平台原生编译、平台封装与桌面布局一致 |
+| `test` | `ubuntu-latest` | `cargo clippy --workspace --all-targets` + `cargo test --workspace --exclude zenpie-e2e`（0.x 开发期保持 PR 2–3 分钟级快速反馈；三平台重型 `e2e` 与 `desktop-smoke` 保留在 `workflow_dispatch` `run_e2e=true` 手动轨道，待稳定版阶段再按需恢复为默认门禁） | 拦住编译警告、单测与契约回归 |
 | `check-release` | `ubuntu-latest` | 执行发版与打包脚本的 `--self-test` 回归测试（版本仲裁、Changelog 校验、Release Notes 组装、无强推主干推进、crates.io 网络重试识别与打包路径校验） | 拦住改坏发版脚本，避免等到真正发版时才暴露 |
 
 **平台构建环境要点**：
@@ -56,9 +57,12 @@
 ## 3. 受控发版流水线（`[release]` 触发与无强推主干推进）
 
 ```text
-  PR 阶段（pull_request / workflow_dispatch，合入 main 前必须全绿）
-       └──▶ [检查矩阵并行] context / fmt / deps / gateway-zero-c / publishable
-                           test (3 OS) / desktop-smoke (3 OS) / check-release
+  PR 阶段（pull_request，合入 main 前必须全绿；约 2–3 分钟）
+       └──▶ [快速检查并行] context / fmt / deps / gateway-zero-c / publishable
+                           test (ubuntu clippy + unit) / check-release
+
+  按需手动回归（workflow_dispatch + run_e2e=true，不阻塞 0.x 日常开发）
+       └──▶ [三平台重型轨道] e2e (3 OS + M0 perf) / desktop-smoke (3 OS)
 
   push main（非 bot 提交，不再重复跑 PR 检查）
        │
