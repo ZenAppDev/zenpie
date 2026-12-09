@@ -968,10 +968,12 @@ mod tests {
     use zenpie_x::dirs::Dirs;
     use zenpie_x::ipc::{Endpoint, IpcServer};
 
+    #[cfg(windows)]
+    use super::is_windows_image_locked;
     use super::{
         AlignOutcome, VersionAlignmentDecision, align_running_daemon_version,
-        decide_version_alignment, is_windows_image_locked, normalize_version, open_boot_log,
-        parse_daemon_version_output, probe_binary_version, stop_running_daemon,
+        decide_version_alignment, normalize_version, open_boot_log, parse_daemon_version_output,
+        probe_binary_version, stop_running_daemon,
     };
 
     fn write_fake_version_binary(dir: &Path, name: &str, output_line: &str) -> PathBuf {

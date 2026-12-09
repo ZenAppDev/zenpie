@@ -33,7 +33,9 @@ use crate::ui::components::{
     AgentStrip, DetailDrawer, FilterInput, ListRow, PageHead, PageHeadKv, SegmentItem,
     SegmentedUnderline, StatusTone, ZpButton,
 };
-use crate::ui::state::{DangerAction, DesktopModel, DesktopStore, SystemSection, agent_short_label};
+use crate::ui::state::{
+    DangerAction, DesktopModel, DesktopStore, SystemSection, agent_short_label,
+};
 
 const CAPABILITIES_KEY_CONTEXT: &str = "ZenPieCapabilities";
 
@@ -52,7 +54,11 @@ pub fn bind_capabilities_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("down", SelectNextCapability, Some(CAPABILITIES_KEY_CONTEXT)),
         KeyBinding::new("up", SelectPrevCapability, Some(CAPABILITIES_KEY_CONTEXT)),
-        KeyBinding::new("enter", OpenCapabilityDrawer, Some(CAPABILITIES_KEY_CONTEXT)),
+        KeyBinding::new(
+            "enter",
+            OpenCapabilityDrawer,
+            Some(CAPABILITIES_KEY_CONTEXT),
+        ),
         KeyBinding::new(
             "escape",
             CloseCapabilityDrawer,
@@ -418,7 +424,11 @@ impl CapabilitiesView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icon_name).size(px_to_rems(15.0)).text_color(icon_color)),
+                    .child(
+                        Icon::new(icon_name)
+                            .size(px_to_rems(15.0))
+                            .text_color(icon_color),
+                    ),
             )
             .middle(agent_strip)
             .trailing(trailing)
@@ -592,7 +602,12 @@ impl CapabilitiesView {
                     .zp_text(tokens.typography.headline, &fonts)
                     .child("来源与状态"),
             )
-            .child(kv_line("类型", capability_type_label(capability), false, cx))
+            .child(kv_line(
+                "类型",
+                capability_type_label(capability),
+                false,
+                cx,
+            ))
             .child(kv_line("加载方式", load_mode_label, false, cx))
             .child(kv_line("来源", source_detail.clone(), true, cx));
 
@@ -600,7 +615,10 @@ impl CapabilitiesView {
             let auth_summary = if server.auth_headers.is_empty() && server.auth_pool.is_none() {
                 "无鉴权头".to_string()
             } else {
-                let count = server.auth_headers.len().max(usize::from(server.auth_pool.is_some()));
+                let count = server
+                    .auth_headers
+                    .len()
+                    .max(usize::from(server.auth_pool.is_some()));
                 format!("{count} 项凭据头")
             };
             meta_section = meta_section.child(kv_line("鉴权凭据", auth_summary, false, cx));
@@ -663,14 +681,12 @@ impl CapabilitiesView {
 
         // Agent 分配清单区
         let managed_agents: Vec<_> = model.managed_agents().into_iter().cloned().collect();
-        let mut assignment_section = v_flex()
-            .gap(tokens.spacing.sm)
-            .child(
-                div()
-                    .text_color(c.ink)
-                    .zp_text(tokens.typography.headline, &fonts)
-                    .child("Agent 分配"),
-            );
+        let mut assignment_section = v_flex().gap(tokens.spacing.sm).child(
+            div()
+                .text_color(c.ink)
+                .zp_text(tokens.typography.headline, &fonts)
+                .child("Agent 分配"),
+        );
 
         if !is_assigned {
             assignment_section = assignment_section.child(
@@ -727,8 +743,12 @@ impl CapabilitiesView {
                     other => {
                         let (status_label, status_color, has_warn_square, action_label) =
                             match other {
-                                AssignmentSyncState::Synced => ("已写入", c.ink_3, false, "取消分配"),
-                                AssignmentSyncState::Unassigned => ("未分配", c.ink_3, false, "分配"),
+                                AssignmentSyncState::Synced => {
+                                    ("已写入", c.ink_3, false, "取消分配")
+                                }
+                                AssignmentSyncState::Unassigned => {
+                                    ("未分配", c.ink_3, false, "分配")
+                                }
                                 AssignmentSyncState::PendingWrite => {
                                     ("待写入", c.warn, true, "取消分配")
                                 }
@@ -954,14 +974,12 @@ impl CapabilitiesView {
         }
 
         // 批量分配 Agent 列表（严格遵循 Interaction Convention #2：不预选，逐 Agent 点击执行）
-        let mut agent_list = v_flex()
-            .gap(tokens.spacing.sm)
-            .child(
-                div()
-                    .text_color(c.ink)
-                    .zp_text(tokens.typography.headline, &fonts)
-                    .child("批量分配到 Agent"),
-            );
+        let mut agent_list = v_flex().gap(tokens.spacing.sm).child(
+            div()
+                .text_color(c.ink)
+                .zp_text(tokens.typography.headline, &fonts)
+                .child("批量分配到 Agent"),
+        );
 
         if summaries.is_empty() {
             agent_list = agent_list.child(
@@ -1050,15 +1068,17 @@ impl CapabilitiesView {
                                     .small()
                                     .label("分配")
                                     .disabled(!can_assign)
-                                    .on_click(move |_, _, cx| {
-                                        store_assign.update(cx, |s, cx| {
-                                            s.batch_assign_selected_to_agent(
-                                                &agent_id_assign,
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_assign.update(cx, |s, cx| {
+                                                s.batch_assign_selected_to_agent(
+                                                    &agent_id_assign,
+                                                    true,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 )
                                 .child(
                                     ZpButton::new(SharedString::from(format!(
@@ -1068,15 +1088,17 @@ impl CapabilitiesView {
                                     .small()
                                     .label("移除")
                                     .disabled(!can_remove)
-                                    .on_click(move |_, _, cx| {
-                                        store_remove.update(cx, |s, cx| {
-                                            s.batch_assign_selected_to_agent(
-                                                &agent_id_remove,
-                                                false,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_remove.update(cx, |s, cx| {
+                                                s.batch_assign_selected_to_agent(
+                                                    &agent_id_remove,
+                                                    false,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 ),
                         ),
                 );
@@ -1158,16 +1180,14 @@ impl CapabilitiesView {
                 )
             });
 
-        let mut drawer = DetailDrawer::new(
-            "cap-batch-drawer",
-            format!("已选 {selected_count} 项能力"),
-        )
-        .subtitle(format!("MCP {mcp_selected} · Skills {skills_selected}"))
-        .on_close(cx.listener(|this, _, window, cx| {
-            this.close_drawer(window, cx);
-        }))
-        .child(agent_list)
-        .footer(footer);
+        let mut drawer =
+            DetailDrawer::new("cap-batch-drawer", format!("已选 {selected_count} 项能力"))
+                .subtitle(format!("MCP {mcp_selected} · Skills {skills_selected}"))
+                .on_close(cx.listener(|this, _, window, cx| {
+                    this.close_drawer(window, cx);
+                }))
+                .child(agent_list)
+                .footer(footer);
 
         if let Some(skipped) = skipped_section {
             drawer = drawer.child(skipped);
@@ -1210,7 +1230,8 @@ impl Render for CapabilitiesView {
         let first_visible_id = visible_ids.first().cloned();
 
         let list_body = if visible_rows.is_empty() {
-            self.render_empty_state(total_rows > 0, cx).into_any_element()
+            self.render_empty_state(total_rows > 0, cx)
+                .into_any_element()
         } else {
             let mut list_scroll = v_flex()
                 .id("capabilities-list-scroll")
@@ -1456,7 +1477,12 @@ fn compact_host_or_url(url: &str) -> String {
     stripped.split('/').next().unwrap_or(stripped).to_string()
 }
 
-fn kv_line(key: &'static str, value: impl Into<SharedString>, mono: bool, cx: &App) -> impl IntoElement {
+fn kv_line(
+    key: &'static str,
+    value: impl Into<SharedString>,
+    mono: bool,
+    cx: &App,
+) -> impl IntoElement {
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
@@ -1479,18 +1505,13 @@ fn kv_line(key: &'static str, value: impl Into<SharedString>, mono: bool, cx: &A
                 .child(key),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(c.ink_2)
-                        .zp_text(value_role, &fonts)
-                        .child(value.into()),
-                ),
+            div().flex_1().min_w_0().flex().justify_end().child(
+                div()
+                    .truncate()
+                    .text_color(c.ink_2)
+                    .zp_text(value_role, &fonts)
+                    .child(value.into()),
+            ),
         )
 }
 
@@ -1658,12 +1679,24 @@ mod tests {
             };
             let first = store.update(cx, |s, cx| s.trigger_danger_action(del.clone(), cx));
             assert!(matches!(first, DangerClickOutcome::Armed(_)));
-            assert!(store.read(cx).model().find_matrix_row_by_id("context7").is_some());
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("context7")
+                    .is_some()
+            );
             window.draw(cx).clear(cx);
 
             let second = store.update(cx, |s, cx| s.trigger_danger_action(del, cx));
             assert!(matches!(second, DangerClickOutcome::Confirmed(_)));
-            assert!(store.read(cx).model().find_matrix_row_by_id("context7").is_none());
+            assert!(
+                store
+                    .read(cx)
+                    .model()
+                    .find_matrix_row_by_id("context7")
+                    .is_none()
+            );
             window.draw(cx).clear(cx);
         });
     }
@@ -1721,8 +1754,8 @@ mod tests {
             window.draw(cx).clear(cx);
 
             // 点击预览 Diff 跨页跳转至工作台并打开对应 Agent 的 Sync Diff 模态
-            let target_agent = primary_pending_agent_id(store.read(cx).model())
-                .expect("应存在待写入 Agent");
+            let target_agent =
+                primary_pending_agent_id(store.read(cx).model()).expect("应存在待写入 Agent");
             store.update(cx, |s, cx| s.open_agent_diff(&target_agent, cx));
             {
                 let model = store.read(cx).model();
@@ -1767,9 +1800,8 @@ mod tests {
         let empty_store = cx.new(|cx| {
             DesktopStore::from_demo_dataset(DemoDataset::empty(), NavTab::Capabilities, cx)
         });
-        let (empty_view, empty_vcx) = cx.add_window_view(|window, cx| {
-            CapabilitiesView::new(empty_store.clone(), window, cx)
-        });
+        let (empty_view, empty_vcx) =
+            cx.add_window_view(|window, cx| CapabilitiesView::new(empty_store.clone(), window, cx));
         empty_vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(empty_view.read(cx).visible_rows(cx).is_empty());

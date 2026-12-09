@@ -21,9 +21,7 @@ use zenpie_x::ota::UpdateState;
 use crate::plugins::ApprovalDialogModel;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{
-    DetailDrawer, SegmentItem, SegmentedUnderline, StatusTone, ZpButton,
-};
+use crate::ui::components::{DetailDrawer, SegmentItem, SegmentedUnderline, StatusTone, ZpButton};
 use crate::ui::state::{DangerAction, DesktopStore, SystemSection};
 
 /// 468px 低频系统抽屉视图（观察 `Entity<DesktopStore>`，仅在 `system_drawer` 打开时渲染）。
@@ -55,7 +53,11 @@ impl SystemDrawerView {
         self.store.read(cx).model().system_drawer
     }
 
-    fn render_section_tabs(&self, active: SystemSection, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_section_tabs(
+        &self,
+        active: SystemSection,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let model = self.store.read(cx).model();
         let has_plugin_notice =
             model.pending_approval().is_some() || model.local_plugins().update_count > 0;
@@ -137,33 +139,35 @@ impl SystemDrawerView {
             );
 
         // 2. Stage 0 权限 Diff 审批确认面板（ApprovalDialogModel）
-        let approval_panel = approval.as_ref().map(|dialog| {
-            self.render_approval_panel(dialog, cx).into_any_element()
-        });
+        let approval_panel = approval
+            .as_ref()
+            .map(|dialog| self.render_approval_panel(dialog, cx).into_any_element());
 
         // 3. 本地已装插件清单
-        let mut installed_section = v_flex()
-            .gap(tokens.spacing.sm)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(section_heading(
-                        format!("本地已装插件（{}）", installed.len()),
-                        cx,
-                    ))
-                    .child(
-                        ZpButton::new("system-plugins-sync")
-                            .small()
-                            .label(if syncing { "同步中…" } else { "同步索引" })
-                            .disabled(syncing)
-                            .on_click(move |_, _, cx| {
-                                store_sync.update(cx, |s, cx| s.sync_plugins(true, true, cx));
-                            }),
-                    ),
-            );
+        let mut installed_section = v_flex().gap(tokens.spacing.sm).child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(tokens.spacing.sm)
+                .child(section_heading(
+                    format!("本地已装插件（{}）", installed.len()),
+                    cx,
+                ))
+                .child(
+                    ZpButton::new("system-plugins-sync")
+                        .small()
+                        .label(if syncing {
+                            "同步中…"
+                        } else {
+                            "同步索引"
+                        })
+                        .disabled(syncing)
+                        .on_click(move |_, _, cx| {
+                            store_sync.update(cx, |s, cx| s.sync_plugins(true, true, cx));
+                        }),
+                ),
+        );
 
         if installed.is_empty() {
             installed_section = installed_section.child(
@@ -264,16 +268,18 @@ impl SystemDrawerView {
                                     )))
                                     .small()
                                     .label(if enabled { "停用" } else { "启用" })
-                                    .on_click(move |_, _, cx| {
-                                        store_toggle.update(cx, |s, cx| {
-                                            s.set_plugin_enabled(
-                                                id_toggle.clone(),
-                                                host,
-                                                !enabled,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_toggle.update(cx, |s, cx| {
+                                                s.set_plugin_enabled(
+                                                    id_toggle.clone(),
+                                                    host,
+                                                    !enabled,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 )
                                 .when(plugin.can_rollback, |this| {
                                     this.child(
@@ -283,11 +289,17 @@ impl SystemDrawerView {
                                         .ghost()
                                         .small()
                                         .label("回退版本")
-                                        .on_click(move |_, _, cx| {
-                                            store_rollback.update(cx, |s, cx| {
-                                                s.rollback_plugin(id_rollback.clone(), host, cx);
-                                            });
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                store_rollback.update(cx, |s, cx| {
+                                                    s.rollback_plugin(
+                                                        id_rollback.clone(),
+                                                        host,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ),
                                     )
                                 })
                                 .child(
@@ -298,11 +310,13 @@ impl SystemDrawerView {
                                     .small()
                                     .confirm_pending(armed)
                                     .label(remove_label)
-                                    .on_click(move |_, _, cx| {
-                                        store_remove.update(cx, |s, cx| {
-                                            s.trigger_danger_action(danger.clone(), cx);
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_remove.update(cx, |s, cx| {
+                                                s.trigger_danger_action(danger.clone(), cx);
+                                            });
+                                        },
+                                    ),
                                 ),
                         ),
                 );
@@ -509,14 +523,12 @@ impl SystemDrawerView {
         };
         let cfg_for_mode = cfg.clone();
         let store_mode = self.store.clone();
-        let mode_selector =
-            SegmentedUnderline::new("system-network-mode", mode_items, active_mode).on_select(
-                move |mode: &SharedString, _, cx| {
-                    let mut next = cfg_for_mode.clone();
-                    next.mode = mode.to_string();
-                    store_mode.update(cx, |s, cx| s.save_network_config(next, cx));
-                },
-            );
+        let mode_selector = SegmentedUnderline::new("system-network-mode", mode_items, active_mode)
+            .on_select(move |mode: &SharedString, _, cx| {
+                let mut next = cfg_for_mode.clone();
+                next.mode = mode.to_string();
+                store_mode.update(cx, |s, cx| s.save_network_config(next, cx));
+            });
 
         let effective_source = cfg
             .effective_source
@@ -568,11 +580,14 @@ impl SystemDrawerView {
                     .child(
                         ZpButton::new("system-network-test")
                             .small()
-                            .label(if testing { "探测中…" } else { "测试代理连通" })
+                            .label(if testing {
+                                "探测中…"
+                            } else {
+                                "测试代理连通"
+                            })
                             .disabled(testing)
                             .on_click(move |_, _, cx| {
-                                store_test
-                                    .update(cx, |s, cx| s.test_network_proxy(None, None, cx));
+                                store_test.update(cx, |s, cx| s.test_network_proxy(None, None, cx));
                             }),
                     ),
             )
@@ -657,7 +672,9 @@ impl SystemDrawerView {
 
         let files = model.log_files().to_vec();
         let loading = model.is_log_tail_loading();
-        let current_tail = model.log_tail().map(|(f, t)| (f.to_string(), t.to_string()));
+        let current_tail = model
+            .log_tail()
+            .map(|(f, t)| (f.to_string(), t.to_string()));
         let live_logs = model.logs().to_vec();
 
         let refresh_target_file = current_tail
@@ -743,7 +760,8 @@ impl SystemDrawerView {
                         .gap(tokens.spacing.sm)
                         .hover(move |s| s.bg(c.hover))
                         .on_click(move |_, _, cx| {
-                            store_tail.update(cx, |s, cx| s.load_log_tail(file_name.clone(), 200, cx));
+                            store_tail
+                                .update(cx, |s, cx| s.load_log_tail(file_name.clone(), 200, cx));
                         })
                         .child(
                             div()
@@ -833,7 +851,11 @@ impl SystemDrawerView {
         let fonts = zp_fonts(cx);
         let sync = self.store.read(cx).model().sync_status().clone();
 
-        let status_text = if sync.enabled { "已启用" } else { "未启用" };
+        let status_text = if sync.enabled {
+            "已启用"
+        } else {
+            "未启用"
+        };
         let git_text = if sync.git_available {
             sync.git_version
                 .clone()
@@ -963,15 +985,17 @@ impl SystemDrawerView {
                                     )))
                                     .small()
                                     .label("保留本机")
-                                    .on_click(move |_, _, cx| {
-                                        store_keep.update(cx, |s, cx| {
-                                            s.sync_resolve(
-                                                path_keep.clone(),
-                                                SyncResolutionChoice::KeepLocal,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_keep.update(cx, |s, cx| {
+                                                s.sync_resolve(
+                                                    path_keep.clone(),
+                                                    SyncResolutionChoice::KeepLocal,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 )
                                 .child(
                                     ZpButton::new(SharedString::from(format!(
@@ -979,15 +1003,17 @@ impl SystemDrawerView {
                                     )))
                                     .small()
                                     .label("采纳远端")
-                                    .on_click(move |_, _, cx| {
-                                        store_accept.update(cx, |s, cx| {
-                                            s.sync_resolve(
-                                                path_accept.clone(),
-                                                SyncResolutionChoice::AcceptRemote,
-                                                cx,
-                                            );
-                                        });
-                                    }),
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            store_accept.update(cx, |s, cx| {
+                                                s.sync_resolve(
+                                                    path_accept.clone(),
+                                                    SyncResolutionChoice::AcceptRemote,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 ),
                         ),
                 );
@@ -1421,7 +1447,11 @@ impl SystemDrawerView {
                                     .child(
                                         ZpButton::new("system-autostart-toggle")
                                             .small()
-                                            .label(if autostart { "关闭自启" } else { "开启自启" })
+                                            .label(if autostart {
+                                                "关闭自启"
+                                            } else {
+                                                "开启自启"
+                                            })
                                             .on_click(move |_, _, cx| {
                                                 store_autostart.update(cx, |s, cx| {
                                                     s.set_autostart(!autostart, cx);
@@ -1565,7 +1595,12 @@ fn section_heading(title: impl Into<SharedString>, cx: &App) -> impl IntoElement
         .child(title.into())
 }
 
-fn kv_row(key: &'static str, value: impl Into<SharedString>, mono: bool, cx: &App) -> impl IntoElement {
+fn kv_row(
+    key: &'static str,
+    value: impl Into<SharedString>,
+    mono: bool,
+    cx: &App,
+) -> impl IntoElement {
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
@@ -1588,18 +1623,13 @@ fn kv_row(key: &'static str, value: impl Into<SharedString>, mono: bool, cx: &Ap
                 .child(key),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(c.ink_2)
-                        .zp_text(role, &fonts)
-                        .child(value.into()),
-                ),
+            div().flex_1().min_w_0().flex().justify_end().child(
+                div()
+                    .truncate()
+                    .text_color(c.ink_2)
+                    .zp_text(role, &fonts)
+                    .child(value.into()),
+            ),
         )
 }
 

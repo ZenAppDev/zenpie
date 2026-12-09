@@ -21,9 +21,7 @@ pub use components::{
 pub use gallery::GalleryView;
 pub use models::{ModelsView, bind_models_keys};
 pub use orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
-pub use shell::{
-    AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys, parse_orrery_pose,
-};
+pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys, parse_orrery_pose};
 pub use state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
 pub use sync_modal::SyncDiffModal;
 pub use system_drawer::SystemDrawerView;

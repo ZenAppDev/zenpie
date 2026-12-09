@@ -4938,6 +4938,25 @@ mod tests {
 
         // MiniMax CN 未被任何已接管 Agent 路由使用，不应出现在天体仪上
         assert!(!active.pools.iter().any(|p| p.id == "minimax-cn"));
+
+        // 天体仪可用密钥口径与工作台路由条、模型页严格一致（排除 429 限流与停用 Key）
+        for projected in &active.pools {
+            let kp = model
+                .find_pool(&projected.id)
+                .expect("天体仪激活池应存在于 keypools");
+            assert_eq!(
+                (projected.available_keys, projected.total_keys),
+                model.pool_available_key_counts(kp),
+                "密钥池 {} 的天体仪可用计数应与工作台/模型页完全一致",
+                projected.id
+            );
+        }
+        let zenmux = active
+            .pools
+            .iter()
+            .find(|p| p.id == "zenmux-builder")
+            .expect("zenmux-builder 池应出现在天体仪上");
+        assert_eq!((zenmux.available_keys, zenmux.total_keys), (2, 3));
         assert!(active.pools.iter().any(|p| p.id == "anthropic"));
         assert!(active.pools.iter().any(|p| p.id == "zenmux-builder"));
 

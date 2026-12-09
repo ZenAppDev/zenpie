@@ -898,16 +898,18 @@ impl RenderOnce for ListRow {
                     .when_some(self.leading, |this, el| this.child(el))
                     .child(
                         v_flex()
-                            .min_w(px_to_rems(160.0))
-                            .max_w(px_to_rems(280.0))
+                            .w(px_to_rems(220.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .gap(tokens.spacing.xxs)
                             .child(
                                 h_flex()
+                                    .min_w_0()
                                     .items_center()
                                     .gap(tokens.spacing.sm)
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .truncate()
                                             .text_color(title_color)
                                             .zp_text(tokens.typography.name, &fonts)

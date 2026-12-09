@@ -227,11 +227,7 @@ impl VernierSpring {
             return 0.0;
         }
         let ratio = (self.position - min) / span;
-        if clamp {
-            ratio.clamp(0.0, 1.0)
-        } else {
-            ratio
-        }
+        if clamp { ratio.clamp(0.0, 1.0) } else { ratio }
     }
 
     #[inline]
@@ -280,11 +276,7 @@ impl VernierSpring {
 
 #[inline]
 fn sanitize_finite(value: f64, fallback: f64) -> f64 {
-    if value.is_finite() {
-        value
-    } else {
-        fallback
-    }
+    if value.is_finite() { value } else { fallback }
 }
 
 #[cfg(test)]

@@ -390,7 +390,7 @@ impl WorkbenchView {
                 let icon_border = if is_managed { c.line_strong } else { c.line };
 
                 let trailing_cue = h_flex()
-                    .w(px_to_rems(48.0))
+                    .w(px_to_rems(56.0))
                     .flex_shrink_0()
                     .items_center()
                     .justify_end()
@@ -404,10 +404,16 @@ impl WorkbenchView {
                                     .child("未接管"),
                             )
                         } else if has_pending {
-                            let label = if pending_count > 0 {
+                            let is_numeric = pending_count > 0;
+                            let label = if is_numeric {
                                 pending_count.to_string()
                             } else {
-                                "待写".to_string()
+                                "待同步".to_string()
+                            };
+                            let text_role = if is_numeric {
+                                tokens.typography.mono
+                            } else {
+                                tokens.typography.label
                             };
                             this.child(
                                 div()
@@ -417,8 +423,9 @@ impl WorkbenchView {
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_color(c.warn)
-                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_text(text_role, &fonts)
                                     .child(label),
                             )
                         } else {

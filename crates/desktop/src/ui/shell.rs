@@ -18,8 +18,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, actions, div,
-    px,
+    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, actions,
+    div, px,
 };
 
 use crate::demo::DemoMode;
@@ -27,9 +27,7 @@ use crate::orrery::{CameraPose, NodeStatus};
 use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens};
 use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::capabilities::CapabilitiesView;
-use crate::ui::components::{
-    CommandPalette, CommandPaletteItem, StatusTone, Toast, ZpButton,
-};
+use crate::ui::components::{CommandPalette, CommandPaletteItem, StatusTone, Toast, ZpButton};
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
 use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
@@ -384,12 +382,7 @@ impl AppShell {
         let capabilities = cx.new(|cx| CapabilitiesView::new(store.clone(), window, cx));
         let system_drawer = cx.new(|cx| SystemDrawerView::new(store.clone(), cx));
 
-        let last_store_toast_id = store
-            .read(cx)
-            .model()
-            .toast
-            .as_ref()
-            .map_or(0, |t| t.id);
+        let last_store_toast_id = store.read(cx).model().toast.as_ref().map_or(0, |t| t.id);
 
         let subscriptions = Self::build_subscriptions(&store, &orrery, &palette_input, cx);
 
@@ -781,7 +774,8 @@ impl AppShell {
             "preview-diff" => {
                 let target_agent = primary_diff_agent_id(self.store.read(cx).model());
                 if let Some(agent_id) = target_agent {
-                    self.store.update(cx, |s, cx| s.open_agent_diff(&agent_id, cx));
+                    self.store
+                        .update(cx, |s, cx| s.open_agent_diff(&agent_id, cx));
                 } else {
                     self.show_toast("当前没有可预览 Diff 的已接管 Agent", StatusTone::Warn, cx);
                 }
@@ -1152,9 +1146,7 @@ impl Render for AppShell {
                     return;
                 }
                 let items = this.filtered_commands(cx);
-                let ix = this
-                    .palette_selected_ix
-                    .min(items.len().saturating_sub(1));
+                let ix = this.palette_selected_ix.min(items.len().saturating_sub(1));
                 if let Some(item) = items.get(ix) {
                     let id = item.id.clone();
                     this.run_command(&id, window, cx);
@@ -1203,9 +1195,11 @@ impl Render for AppShell {
             )
             // 3. 全局 SyncDiffModal（带 scrim 遮罩，叠于抽屉之上）
             .when(sync_modal_open, |this| {
-                this.child(SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
-                    window.focus(&focus_for_modal, cx);
-                }))
+                this.child(
+                    SyncDiffModal::new(&self.store).on_dismiss(move |window, cx| {
+                        window.focus(&focus_for_modal, cx);
+                    }),
+                )
             })
             // 4. 全局 ⌘K 命令面板（带 scrim 遮罩，0ms 立即开关）
             .when(palette_open, |this| {
@@ -1623,9 +1617,8 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Command>();
         let (_upd_tx, upd_rx) = tokio::sync::mpsc::unbounded_channel::<Update>();
 
-        let store = cx.new(|cx| {
-            DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx)
-        });
+        let store =
+            cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
         let store_for_win = store.clone();
         let (handle, shell) = cx
             .update(|cx| {

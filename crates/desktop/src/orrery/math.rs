@@ -15,14 +15,15 @@
 //!   `ease-drawer`（收起 360ms / 展开 440ms），1.8s 一次性开场，完整 `reduced_motion` 静止/直切支持
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{GOLDEN_RATIO, PI, TAU};
+use std::ops::{Add, Sub};
 
 // ============================================================================
 // 数学常量与规格参数
 // ============================================================================
 
 /// 黄金比 `φ = (1 + √5) / 2`。
-pub const PHI: f64 = 1.618_033_988_749_895;
+pub const PHI: f64 = GOLDEN_RATIO;
 
 /// 黄金角（度）：`360° × (1 - 1/φ) ≈ 137.507764°`。
 pub const GOLDEN_ANGLE_DEG: f64 = 137.507_764_050_037_85;
@@ -242,16 +243,6 @@ impl Vec2 {
     }
 
     #[must_use]
-    pub fn add(self, other: Self) -> Self {
-        Self::new(self.x + other.x, self.y + other.y)
-    }
-
-    #[must_use]
-    pub fn sub(self, other: Self) -> Self {
-        Self::new(self.x - other.x, self.y - other.y)
-    }
-
-    #[must_use]
     pub fn scale(self, k: f64) -> Self {
         Self::new(self.x * k, self.y * k)
     }
@@ -268,7 +259,7 @@ impl Vec2 {
 
     #[must_use]
     pub fn distance(self, other: Self) -> f64 {
-        self.sub(other).length()
+        (self - other).length()
     }
 
     #[must_use]
@@ -287,6 +278,22 @@ impl Vec2 {
             self.x + (other.x - self.x) * t,
             self.y + (other.y - self.y) * t,
         )
+    }
+}
+
+impl Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
     }
 }
 
@@ -351,10 +358,10 @@ impl CubicBezier2D {
     pub fn tangent(&self, t: f64) -> Vec2 {
         let t = t.clamp(0.0, 1.0);
         let u = 1.0 - t;
-        let d0 = self.p1.sub(self.p0).scale(3.0 * u * u);
-        let d1 = self.p2.sub(self.p1).scale(6.0 * u * t);
-        let d2 = self.p3.sub(self.p2).scale(3.0 * t * t);
-        d0.add(d1).add(d2)
+        let d0 = (self.p1 - self.p0).scale(3.0 * u * u);
+        let d1 = (self.p2 - self.p1).scale(6.0 * u * t);
+        let d2 = (self.p3 - self.p2).scale(3.0 * t * t);
+        d0 + d1 + d2
     }
 }
 
@@ -1095,7 +1102,10 @@ pub fn project_active_scene(input: &OrrerySceneInput) -> ActiveSceneProjection {
         .map(|p| {
             let satellite_keys: Vec<OrreryKeyInput> =
                 p.keys.iter().filter(|k| k.enabled).cloned().collect();
-            let available_keys = satellite_keys.len();
+            let available_keys = satellite_keys
+                .iter()
+                .filter(|k| matches!(k.status, NodeStatus::Neutral | NodeStatus::Live))
+                .count();
             let total_keys = p.keys.len();
             ActivePoolProjection {
                 id: p.id.clone(),
@@ -1417,7 +1427,7 @@ impl DirectionalRipple {
         if self.age_secs < 0.0 || self.age_secs >= self.lifetime_secs {
             return (Vec2::default(), 0.0);
         }
-        let rel = point.sub(self.origin);
+        let rel = point - self.origin;
         let dist = rel.length();
         if dist < 1e-4 {
             return (Vec2::default(), 0.0);
@@ -2195,7 +2205,7 @@ impl OrrerySimulation {
                 let bg_wave = background_noise_value(base_x, base_y, noise_t);
 
                 // 2. ZenPie 核心引力透镜向外弯曲 + 紧贴核心一圈淡出
-                let from_core = base_pos.sub(center);
+                let from_core = base_pos - center;
                 let core_dist = from_core.length();
                 let mut disp = Vec2::default();
                 let mut core_alpha = 1.0;
@@ -2203,7 +2213,7 @@ impl OrrerySimulation {
                     let radial = Vec2::new(from_core.x / core_dist, from_core.y / core_dist);
                     let falloff = (-(core_dist / (core_scale * 1.9)).powi(2)).exp();
                     let lens_push = (core_scale * 0.42) * falloff / (1.0 + core_dist / core_scale);
-                    disp = disp.add(radial.scale(lens_push));
+                    disp = disp + radial.scale(lens_push);
 
                     if core_dist < lens_fade_r {
                         let fade_t = ((core_dist - lens_inner_r) / (lens_fade_r - lens_inner_r))
@@ -2221,7 +2231,7 @@ impl OrrerySimulation {
                 for ripple in &self.ripples {
                     let (r_disp, r_energy) = ripple.sample_at(base_pos);
                     if r_energy > 1e-4 {
-                        disp = disp.add(r_disp);
+                        disp = disp + r_disp;
                         ripple_boost += r_energy;
                         if ripple.status != NodeStatus::Neutral && r_energy > best_ripple_energy {
                             best_ripple_energy = r_energy;
@@ -2733,7 +2743,7 @@ impl OrrerySimulation {
             let operational_pos = Vec2::new(operational_x, center.y + centered_slot * op_step);
             let position = expanded_pos.lerp(operational_pos, m);
 
-            let light_dir_to_core = center.sub(position).normalized_or(Vec2::new(-1.0, 0.0));
+            let light_dir_to_core = (center - position).normalized_or(Vec2::new(-1.0, 0.0));
 
             let exit_local = ZenPiePointCloud::exit_anchor_local(pool.slot_pos, active_count);
             let (conduit_exit, _) =
@@ -2952,11 +2962,11 @@ impl OrrerySimulation {
             // 检查是否被正在斜穿标志的请求波前点亮
             let mut illumination = 0.0_f64;
             for h in highlights {
-                let seg = h.exit.sub(h.entry);
+                let seg = h.exit - h.entry;
                 let seg_len_sq = seg.dot(seg).max(1.0);
-                let along = pos.sub(h.entry).dot(seg) / seg_len_sq;
+                let along = (pos - h.entry).dot(seg) / seg_len_sq;
                 if (-0.1..=1.1).contains(&along) {
-                    let closest = h.entry.add(seg.scale(along.clamp(0.0, 1.0)));
+                    let closest = h.entry + seg.scale(along.clamp(0.0, 1.0));
                     let perp_dist = pos.distance(closest);
                     let front_dist = (along - h.progress).abs();
                     if perp_dist < 14.0 && front_dist < 0.28 {
@@ -3033,10 +3043,7 @@ fn evaluate_route_kinematics(
         // 阶段 2：200ms 斜穿 ZenPie 标志
         let u = ((t - t1) / route.core_duration).clamp(0.0, 1.0);
         let pos = agent.conduit_entry.lerp(pool.conduit_exit, u);
-        let dir = pool
-            .conduit_exit
-            .sub(agent.conduit_entry)
-            .normalized_or(Vec2::new(1.0, -0.5));
+        let dir = (pool.conduit_exit - agent.conduit_entry).normalized_or(Vec2::new(1.0, -0.5));
         RouteKinematics {
             phase: RoutePhase::CoreTraversal,
             position: pos,
@@ -3499,13 +3506,14 @@ mod tests {
         let pool_ids: Vec<&str> = active.pools.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(pool_ids, vec!["zenmux", "anthropic"]);
 
-        // 停用 Key 不进入卫星列表，但计入 total_keys（2/3）
+        // 停用 Key 不进入卫星列表；available_keys 仅统计健康可用 Key（排除停用与 429 限流），
+        // 与工作台路由条及模型页口径保持一致（1/3），同时 429 卫星仍留轨以 warn 色标出
         let zenmux = active
             .pools
             .iter()
             .find(|p| p.id == "zenmux")
             .expect("zenmux active");
-        assert_eq!(zenmux.available_keys, 2);
+        assert_eq!(zenmux.available_keys, 1);
         assert_eq!(zenmux.total_keys, 3);
         assert_eq!(zenmux.satellite_keys.len(), 2);
         assert!(zenmux.satellite_keys.iter().all(|k| k.id != "zm-disabled"));

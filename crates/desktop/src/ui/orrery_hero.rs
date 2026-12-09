@@ -686,9 +686,12 @@ impl Render for OrreryHeroView {
                         window,
                     );
 
+                    let viewport_w = f64::from(bounds.size.width).max(320.0);
+
                     // 9. 外环工具星点与调用星芒（II / III 环黄金角）
                     paint_tools(
                         bounds.origin,
+                        viewport_w,
                         &prepaint.frame.tools,
                         &prepaint.frame,
                         gauge.hovered_target.as_ref(),
@@ -702,6 +705,7 @@ impl Render for OrreryHeroView {
                     // 10. I 环模型密钥池（相位受光球体 + 绕池 Key 卫星 + 可用/总数读数）
                     paint_pools(
                         bounds.origin,
+                        viewport_w,
                         &prepaint.frame.pools,
                         &prepaint.frame,
                         gauge.hovered_target.as_ref(),
@@ -1343,6 +1347,7 @@ fn paint_routes(
 #[allow(clippy::too_many_arguments)]
 fn paint_tools(
     origin: Point<Pixels>,
+    viewport_width: f64,
     tools: &[ProjectedTool],
     frame: &OrreryFrame,
     hovered: Option<&HitTarget>,
@@ -1431,10 +1436,19 @@ fn paint_tools(
             } else {
                 tokens.colors.ink_2.alpha(text_alpha)
             };
-            paint_canvas_text(
+            let text_x = tool.position.x + 8.0;
+            let text_y = tool.position.y - 7.0;
+            let right_limit = if text_y < 46.0 {
+                viewport_width - 104.0
+            } else {
+                viewport_width - 24.0
+            };
+            let max_w = (right_limit - text_x).max(24.0);
+            paint_canvas_text_truncated(
                 origin,
-                Vec2::new(tool.position.x + 8.0, tool.position.y - 7.0),
+                Vec2::new(text_x, text_y),
                 &tool.label,
+                max_w,
                 fonts.sans.clone(),
                 tokens.typography.label.size_px,
                 tokens.typography.label.weight,
@@ -1451,6 +1465,7 @@ fn paint_tools(
 #[allow(clippy::too_many_arguments)]
 fn paint_pools(
     origin: Point<Pixels>,
+    viewport_width: f64,
     pools: &[ProjectedPool],
     frame: &OrreryFrame,
     hovered: Option<&HitTarget>,
@@ -1541,10 +1556,30 @@ fn paint_pools(
 
             let text_x = pool.position.x + radius + 10.0;
             let text_y = pool.position.y - 7.5;
-            let name_w = paint_canvas_text(
+            // 右上角姿态切换按钮占位 top=12..36, right=24, width≈72；纵向重叠时止步于其左缘，否则对齐 24px 右边距
+            let right_limit = if text_y < 35.0 {
+                viewport_width - 104.0
+            } else {
+                viewport_width - 24.0
+            };
+
+            let count_text = format!("{}/{}", pool.available_keys, pool.total_keys);
+            let shaped_count = shape_canvas_text(
+                &count_text,
+                fonts.mono.clone(),
+                tokens.typography.label.size_px,
+                FontWeight::NORMAL,
+                count_color,
+                window,
+            );
+            let count_w = f64::from(shaped_count.width());
+            let max_name_w = (right_limit - text_x - count_w - 6.0).max(20.0);
+
+            let name_w = paint_canvas_text_truncated(
                 origin,
                 Vec2::new(text_x, text_y),
                 &pool.label,
+                max_name_w,
                 fonts.sans.clone(),
                 tokens.typography.label.size_px,
                 FontWeight::MEDIUM,
@@ -1554,16 +1589,12 @@ fn paint_pools(
                 cx,
             );
 
-            let count_text = format!("{}/{}", pool.available_keys, pool.total_keys);
-            paint_canvas_text(
-                origin,
-                Vec2::new(text_x + name_w + 6.0, text_y),
-                &count_text,
-                fonts.mono.clone(),
-                tokens.typography.label.size_px,
-                FontWeight::NORMAL,
-                count_color,
+            let line_h = px((tokens.typography.label.size_px * 1.4).round());
+            let _ = shaped_count.paint(
+                to_window_pt(origin, Vec2::new(text_x + name_w + 6.0, text_y)),
+                line_h,
                 TextAlign::Left,
+                None,
                 window,
                 cx,
             );
@@ -1741,8 +1772,13 @@ fn paint_agents(
                 tokens.typography.label.weight
             };
 
-            let shaped = shape_canvas_text(
+            // 所有 Agent 标签统一排在方点左侧并按可用宽度截断，既不侵入 176px 仪表实面，
+            // 也绝不翻转到右侧横穿 ZenPie 核心点云（保证短名与长名同侧右对齐）
+            let min_safe_x = OPERATIONAL_SLAB_WIDTH_PX + 12.0;
+            let max_label_w = (agent.position.x - 10.0 - min_safe_x).max(24.0);
+            let shaped = shape_canvas_text_truncated(
                 &agent.label,
+                max_label_w,
                 fonts.sans.clone(),
                 tokens.typography.label.size_px,
                 weight,
@@ -1750,14 +1786,7 @@ fn paint_agents(
                 window,
             );
             let text_w = f64::from(shaped.width());
-            // 优先排在方点左侧；当操作态左侧会逼近 176px 仪表底板时改为排在方点右侧
-            let left_clearance = agent.position.x - 10.0 - text_w;
-            let min_safe_x = OPERATIONAL_SLAB_WIDTH_PX + 12.0;
-            let text_x = if frame.morph_m < 0.5 || left_clearance >= min_safe_x {
-                agent.position.x - 10.0 - text_w
-            } else {
-                agent.position.x + 10.0
-            };
+            let text_x = (agent.position.x - 10.0 - text_w).max(min_safe_x);
             let text_y = agent.position.y - 7.5;
             let line_h = px((tokens.typography.label.size_px * 1.4).round());
             let _ = shaped.paint(
@@ -1957,6 +1986,74 @@ fn shape_canvas_text(
         &[run],
         None,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_canvas_text_truncated(
+    text: &str,
+    max_width: f64,
+    family: SharedString,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+    window: &Window,
+) -> gpui_kit::ShapedLine {
+    let full = shape_canvas_text(text, family.clone(), font_size_px, weight, color, window);
+    if max_width <= 0.0 || f64::from(full.width()) <= max_width {
+        return full;
+    }
+
+    let char_ends: Vec<usize> = text
+        .char_indices()
+        .map(|(ix, ch)| ix + ch.len_utf8())
+        .collect();
+    let mut lo = 0usize;
+    let mut hi = char_ends.len();
+    let mut best = shape_canvas_text("…", family.clone(), font_size_px, weight, color, window);
+
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let prefix = text[..char_ends[mid - 1]].trim_end();
+        let candidate = format!("{prefix}…");
+        let shaped = shape_canvas_text(
+            &candidate,
+            family.clone(),
+            font_size_px,
+            weight,
+            color,
+            window,
+        );
+        if f64::from(shaped.width()) <= max_width {
+            best = shaped;
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    best
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_canvas_text_truncated(
+    origin: Point<Pixels>,
+    pos: Vec2,
+    text: &str,
+    max_width: f64,
+    family: SharedString,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+    align: TextAlign,
+    window: &mut Window,
+    cx: &mut App,
+) -> f64 {
+    let shaped =
+        shape_canvas_text_truncated(text, max_width, family, font_size_px, weight, color, window);
+    let w = f64::from(shaped.width());
+    let line_h = px((font_size_px * 1.4).round());
+    let _ = shaped.paint(to_window_pt(origin, pos), line_h, align, None, window, cx);
+    w
 }
 
 #[allow(clippy::too_many_arguments)]
