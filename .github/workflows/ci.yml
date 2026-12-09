@@ -289,6 +289,42 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+      - name: Ensure unzip is available on Windows
+        if: runner.os == 'Windows'
+        run: |
+          if ! type -P unzip >/dev/null; then
+            shim_dir="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+            mkdir -p "$shim_dir"
+            cat <<'EOF' > "$shim_dir/unzip"
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec python - "$@" <<'PY'
+          import sys, zipfile
+          args = sys.argv[1:]
+          dest = "."
+          archive = None
+          i = 0
+          while i < len(args):
+              a = args[i]
+              if a == "-d" and i + 1 < len(args):
+                  dest = args[i + 1]
+                  i += 2
+              elif a.startswith("-"):
+                  i += 1
+              elif archive is None:
+                  archive = a
+                  i += 1
+              else:
+                  i += 1
+          if not archive:
+              sys.exit("unzip shim: missing archive")
+          with zipfile.ZipFile(archive) as zf:
+              zf.extractall(dest)
+          PY
+          EOF
+            chmod +x "$shim_dir/unzip"
+            cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+          fi
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-auditable
