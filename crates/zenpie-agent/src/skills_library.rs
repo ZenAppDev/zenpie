@@ -301,6 +301,27 @@ impl LocalSettings {
         self.data.join("skills")
     }
 
+    /// Whether `skills-lock.json` contains at least one installed remote skill.
+    pub(super) fn has_locked_skills(&self) -> bool {
+        self.library().is_ok_and(|lib| !lib.skills.is_empty())
+    }
+
+    /// Whether `<data>/skills/local/` contains at least one local skill directory.
+    pub(super) fn has_local_skills(&self) -> bool {
+        let local_root = self.skills_root().join(LOCAL_SKILLS_SUBDIR);
+        let Ok(entries) = fs::read_dir(local_root) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                return false;
+            };
+            portable_part(name_str)
+                && fs::symlink_metadata(entry.path()).is_ok_and(|m| m.file_type().is_dir())
+        })
+    }
+
     fn library(&self) -> Result<Library, HostError> {
         let lock = self.data.join(LOCK);
         let bytes = match fs::read(lock) {

@@ -495,17 +495,23 @@ async fn save_builtin_mcp_assignments(
         .map_err(|e| e.to_string())
 }
 
+fn effective_skills_enabled(gateway_skills_enabled: bool, host: &LocalHost) -> bool {
+    if host.has_installed_skills_plugin() {
+        host.active_skills_plugin().is_some()
+    } else {
+        gateway_skills_enabled || host.skills_enabled()
+    }
+}
+
 async fn snapshot(
     admin: &AdminClient,
     host: &LocalHost,
     matrix: &Matrix,
 ) -> Result<Update, String> {
     let status = admin.status().await.ok();
-    let mcp_enabled = status.as_ref().is_none_or(|s| s.mcp_enabled);
-    let skills_enabled = status.as_ref().map_or_else(
-        || host.skills_enabled(),
-        |s| s.skills_enabled && host.skills_enabled(),
-    );
+    let mcp_enabled = status.as_ref().is_some_and(|s| s.mcp_enabled);
+    let skills_enabled =
+        effective_skills_enabled(status.as_ref().is_some_and(|s| s.skills_enabled), host);
     let mut caps = Vec::new();
     for plugin in admin.plugins().await.map_err(|e| e.to_string())? {
         if !matches!(plugin.state, PluginState::Active { .. }) {
@@ -531,7 +537,10 @@ async fn snapshot(
             layout: PageLayout::MasterDetail,
         });
     }
-    if skills_enabled && let Some(id) = host.skills_hub() {
+    if skills_enabled {
+        let id = host
+            .skills_hub()
+            .unwrap_or_else(|| zenpie_agent::BUILTIN_SKILLS_HUB_ID.to_string());
         caps.push(CapabilityPlugin {
             label: "技能库".into(),
             plugin_id: id,
@@ -1215,7 +1224,7 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let local_plugins = host.plugins();
     let mut inference_url: Option<String> = None;
     if let Ok(mut status) = admin.status().await {
-        status.skills_enabled = status.skills_enabled && host.skills_enabled();
+        status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
         inference_url = Some(
             if status.inference_addr.starts_with("http://")
                 || status.inference_addr.starts_with("https://")
@@ -1436,7 +1445,7 @@ async fn push_monitor_views(
     );
     if let Ok(pools) = pools {
         if let Ok(mut status) = status {
-            status.skills_enabled = status.skills_enabled && host.skills_enabled();
+            status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
             let plugins = plugins.unwrap_or_default();
             let local_plugins = host.plugins();
             let active_gw = plugins

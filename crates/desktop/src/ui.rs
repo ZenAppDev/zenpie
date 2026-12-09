@@ -464,6 +464,15 @@ impl ShellView {
         self.ota_hint = hint;
     }
 
+    /// Navigate directly to `page` (used by system tray deep-links) and close transient overlays.
+    pub fn navigate_to(&mut self, page: PageId, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.appearance_menu_open = false;
+        self.scope_menu_open = false;
+        self.goto(page);
+        cx.notify();
+    }
+
     /// Current privacy mask flag (used by Wave 3B pages to mask account emails / identifiers).
     #[allow(dead_code)]
     pub fn hide_accounts(&self) -> bool {

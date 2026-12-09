@@ -358,7 +358,6 @@ impl LocalHost {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings = Arc::new(LocalSettings::new(data_dir.clone()));
-        settings.set_active_skills(Some(BUILTIN_SKILLS_HUB_ID.to_string()));
         // 能力中心同步过来的本机插件设置：`plugin_id → module_id → JSON`，重启后仍生效；
         // 启动时自动清理并外置历史上被内联进 `agent-settings.json` 的技能 `files` 大对象。
         let mut saved: BTreeMap<String, BTreeMap<String, Value>> =
@@ -401,7 +400,7 @@ impl LocalHost {
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
         let http = zenpie_x::ota::http_client().map_err(io)?;
-        Ok(Self {
+        let host = Self {
             skill_catalog: CatalogCache::new(dirs.cache.join("skills-registries")),
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
             dirs,
@@ -417,7 +416,9 @@ impl LocalHost {
             http,
             staged: Mutex::new(staged),
             host_policy,
-        })
+        };
+        host.settings.set_active_skills(host.skills_hub());
+        Ok(host)
     }
 
     /// 替换出站索引/下载 HTTP 客户端（如追加企业自签 CA 或测试 CA）。
@@ -449,7 +450,11 @@ impl LocalHost {
         zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes)
             .map_err(io)?;
         *saved = next;
+        drop(saved);
         self.settings.memory.set(plugin_id, module_id, value);
+        if plugin_id == BUILTIN_SKILLS_HUB_ID {
+            self.settings.set_active_skills(self.skills_hub());
+        }
         Ok(())
     }
 
@@ -520,14 +525,35 @@ impl LocalHost {
         })
     }
 
-    /// Whether the built-in Skills Hub is enabled (defaults to `true` for out-of-the-box readiness).
+    /// Whether the built-in Skills Hub is enabled.
+    ///
+    /// Defaults to `false` on fresh empty installs so new users start with a clean sidebar, while
+    /// seamlessly auto-enabling (`true`) when existing skills exist (`skills-lock.json`,
+    /// `<data>/skills/local/`, or legacy `skills-hub` assignments/skills in `agent-settings.json`).
+    /// An explicit `enabled` boolean stored in `agent-settings.json` always takes precedence.
     pub fn builtin_skills_enabled(&self) -> bool {
-        lock(&self.saved_settings)
-            .get(BUILTIN_SKILLS_HUB_ID)
-            .and_then(|mods| mods.get("default"))
-            .and_then(|v| v.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
+        let (explicit, has_legacy) = {
+            let saved = lock(&self.saved_settings);
+            let default_val = saved
+                .get(BUILTIN_SKILLS_HUB_ID)
+                .and_then(|mods| mods.get("default"));
+            let explicit = default_val
+                .and_then(|v| v.get("enabled"))
+                .and_then(Value::as_bool);
+            let has_legacy = default_val.is_some_and(|v| {
+                v.get("skills")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                    || v.get("assignments")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+            });
+            (explicit, has_legacy)
+        };
+        if let Some(enabled) = explicit {
+            return enabled;
+        }
+        has_legacy || self.settings.has_locked_skills() || self.settings.has_local_skills()
     }
 
     /// Enable or disable the built-in Skills Hub (persisted in `agent-settings.json`).
@@ -1562,6 +1588,14 @@ cardinality = "{cardinality}"
 
         assert!(host.plugins().is_empty());
         assert_eq!(host.active_skills_plugin(), None);
+        // Fresh empty install defaults to opt-in (disabled) until explicitly enabled or populated.
+        assert!(!host.skills_enabled());
+        assert_eq!(host.skills_hub(), None);
+        assert!(host.call_skills("list-index", json!({})).await.is_err());
+
+        host.set_builtin_skills_enabled(true)
+            .expect("enable builtin skills");
+        assert!(host.skills_enabled());
         assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
 
         host.set_settings(
@@ -1754,12 +1788,15 @@ cardinality = "{cardinality}"
         .expect("write bloated");
         assert!(std::fs::metadata(&settings_path).expect("meta").len() > 100_000);
 
-        // Opening LocalHost immediately compacts agent-settings.json on disk and externalizes local files.
+        // Opening LocalHost immediately compacts agent-settings.json on disk, externalizes local files,
+        // and auto-enables Skills because locked/legacy entries exist.
         let host = LocalHost::open_with_dirs(
             dirs.clone(),
             FsLocalProbe::new(sandbox.path()).with_path_env(None),
         )
         .expect("open LocalHost");
+        assert!(host.skills_enabled());
+        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
         let after_size = std::fs::metadata(&settings_path).expect("meta after").len();
         assert!(
             after_size < 2048,
@@ -1818,5 +1855,100 @@ cardinality = "{cardinality}"
             crate::skills_library::normalize_skill_rel_path("local/my-skill").expect("valid"),
             "local/my-skill"
         );
+    }
+
+    #[tokio::test]
+    async fn skills_hub_auto_enables_for_existing_local_dir_lock_or_external_plugin() {
+        // 1. Existing `<data>/skills/local/<id>/` auto-enables built-in Skills Hub.
+        let root_local = tempfile::tempdir().expect("root local");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let dirs_local = Dirs::under(root_local.path());
+        dirs_local.ensure().expect("ensure dirs");
+        let local_skill = dirs_local.data.join("skills/local/my-local/SKILL.md");
+        std::fs::create_dir_all(local_skill.parent().expect("parent")).expect("mkdir local skill");
+        std::fs::write(&local_skill, "# Local\nHello").expect("write local skill");
+        let host_local = LocalHost::open_with_dirs(
+            dirs_local,
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open local host");
+        assert!(host_local.builtin_skills_enabled());
+        assert!(host_local.skills_enabled());
+        // Explicit disable overrides disk presence without deleting files.
+        host_local
+            .set_builtin_skills_enabled(false)
+            .expect("explicit disable");
+        assert!(!host_local.skills_enabled());
+        assert!(local_skill.is_file());
+
+        // 2. Existing `skills-lock.json` entry auto-enables built-in Skills Hub.
+        let root_lock = tempfile::tempdir().expect("root lock");
+        let dirs_lock = Dirs::under(root_lock.path());
+        dirs_lock.ensure().expect("ensure dirs");
+        let lock_json = json!({
+            "schema_version": 1,
+            "skills": {
+                "doc-helper": {
+                    "plugin": "skills-hub",
+                    "initial_assignment": {
+                        "id": "doc-helper",
+                        "label": "doc-helper",
+                        "enabled": true,
+                        "targets": {"mode": "global"},
+                        "load_mode": "dynamic"
+                    },
+                    "name": "doc-helper",
+                    "summary": "Locked skill",
+                    "repository": "https://github.com/example/skills",
+                    "subpath": "doc-helper",
+                    "commit_sha": "abcdef",
+                    "from_skills_sh": false,
+                    "content_sha256": "0".repeat(64),
+                    "file_hashes": {}
+                }
+            }
+        });
+        std::fs::write(
+            dirs_lock.data.join("skills-lock.json"),
+            serde_json::to_vec_pretty(&lock_json).expect("lock bytes"),
+        )
+        .expect("write lock");
+        let host_lock = LocalHost::open_with_dirs(
+            dirs_lock,
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open lock host");
+        assert!(host_lock.builtin_skills_enabled());
+        assert!(host_lock.skills_enabled());
+
+        // 3. External `Slot::Skills` plugin installed & enabled turns `skills_enabled()` on.
+        let root_ext = tempfile::tempdir().expect("root ext");
+        let dirs_ext = Dirs::under(root_ext.path());
+        dirs_ext.ensure().expect("ensure dirs");
+        let ext_id = "skills-custom";
+        let ext_dir = dirs_ext.plugins().join(ext_id);
+        std::fs::create_dir_all(&ext_dir).expect("mkdir ext");
+        std::fs::write(
+            ext_dir.join("plugin.toml"),
+            decl_manifest(ext_id, "skills", "exclusive"),
+        )
+        .expect("write manifest");
+        let host_ext = LocalHost::open_with_dirs(
+            dirs_ext,
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open ext host");
+        host_ext.refresh().await.expect("refresh");
+        assert!(!host_ext.skills_enabled());
+        let sha = host_ext
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == ext_id)
+            .and_then(|p| p.sha256)
+            .expect("sha");
+        host_ext.confirm(ext_id, &sha).await.expect("confirm");
+        host_ext.set_enabled(ext_id, true).await.expect("enable");
+        assert!(host_ext.skills_enabled());
+        assert_eq!(host_ext.skills_hub().as_deref(), Some(ext_id));
     }
 }

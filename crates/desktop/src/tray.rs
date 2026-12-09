@@ -1195,7 +1195,12 @@ async fn pull_live_snapshot(
     } else {
         Vec::new()
     };
-    let skills_count = if status.skills_enabled {
+    let skills_enabled = match host {
+        Some(h) if h.has_installed_skills_plugin() => h.active_skills_plugin().is_some(),
+        Some(h) => status.skills_enabled || h.skills_enabled(),
+        None => status.skills_enabled,
+    };
+    let skills_count = if skills_enabled {
         count_local_skills(dirs)
     } else {
         0
@@ -1216,7 +1221,7 @@ async fn pull_live_snapshot(
         snap.summary.today_tokens = today_tokens;
         snap.summary.avg_latency_ms = avg_latency_ms;
         snap.summary.mcp_enabled = status.mcp_enabled;
-        snap.summary.skills_enabled = status.skills_enabled;
+        snap.summary.skills_enabled = skills_enabled;
         snap.uptime_secs = status.uptime_secs;
         if !status.version.trim().is_empty() {
             snap.version = status.version.clone();

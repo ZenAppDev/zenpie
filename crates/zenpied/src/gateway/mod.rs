@@ -482,7 +482,7 @@ mod tests {
                 .body(serde_json::to_vec(body).expect("ser json"))
         }
 
-        // 1. Default status: built-in MCP and Skills both enabled out-of-the-box.
+        // 1. Fresh install defaults MCP and Skills to opt-in (disabled) until explicitly enabled.
         let status: Status = read_json(
             client
                 .get(format!("{admin_base}{}", paths::STATUS))
@@ -492,8 +492,45 @@ mod tests {
                 .expect("status"),
         )
         .await;
-        assert!(status.mcp_enabled);
-        assert!(status.skills_enabled);
+        assert!(!status.mcp_enabled);
+        assert!(!status.skills_enabled);
+
+        // Opting in via PUT /api/v1/mcp/config and /api/v1/skills/config flips Status immediately.
+        let enable_mcp = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &UpdateMcpConfigRequest {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("enable mcp");
+        assert_eq!(enable_mcp.status(), 200);
+        let enable_skills = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::SKILLS_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &SkillsConfigDto { enabled: true },
+        )
+        .send()
+        .await
+        .expect("enable skills");
+        assert_eq!(enable_skills.status(), 200);
+
+        let status_enabled: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("status enabled"),
+        )
+        .await;
+        assert!(status_enabled.mcp_enabled);
+        assert!(status_enabled.skills_enabled);
 
         // 2. Built-in 4-protocol codec is active automatically with all 12 directed pairs.
         let proto: ProtocolStatus = read_json(

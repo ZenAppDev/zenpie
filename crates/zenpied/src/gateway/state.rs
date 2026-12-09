@@ -488,17 +488,16 @@ impl Shared {
         })
     }
 
-    /// Whether the built-in MCP Hub is serving requests (no external `Slot::Mcp` plugin installed
+    /// Whether the built-in MCP Hub is serving requests (no external `Slot::Mcp` plugin active
     /// and `GatewayConfig::mcp.enabled` is true).
     pub(crate) fn uses_builtin_mcp(&self) -> bool {
-        self.bus.active(Slot::Mcp).is_none()
-            && !self.has_installed_slot(Slot::Mcp)
-            && self.config().mcp.enabled
+        self.bus.active(Slot::Mcp).is_none() && self.config().mcp.enabled
     }
 
-    /// Whether MCP Hub capability is effectively enabled (external `Slot::Mcp` plugin or built-in).
+    /// Whether MCP Hub capability is effectively enabled (`cfg.mcp.enabled` or an active external
+    /// `Slot::Mcp` plugin).
     pub(crate) fn mcp_enabled(&self) -> bool {
-        self.bus.active(Slot::Mcp).is_some() || self.uses_builtin_mcp()
+        self.bus.active(Slot::Mcp).is_some() || self.config().mcp.enabled
     }
 
     /// Whether the built-in Skills Hub toggle in gateway config is enabled.

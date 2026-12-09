@@ -545,11 +545,11 @@ impl Default for McpAssignmentRecord {
 }
 
 /// Built-in MCP Hub configuration (`GatewayConfig::mcp`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct McpHubConfig {
-    /// Whether the built-in MCP Hub is enabled (default `true` for out-of-the-box readiness).
+    /// Whether the built-in MCP Hub is enabled (opt-in: defaults to `false` on fresh installs).
     /// When `false` and no external `Slot::Mcp` plugin is active, Desktop hides the MCP page & tray tab.
-    #[serde(default = "yes")]
+    #[serde(default)]
     pub enabled: bool,
     /// Registered remote Streamable HTTP MCP servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -559,47 +559,31 @@ pub struct McpHubConfig {
     pub assignments: Vec<McpAssignmentRecord>,
 }
 
-impl Default for McpHubConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            servers: Vec::new(),
-            assignments: Vec::new(),
-        }
-    }
-}
-
 impl McpHubConfig {
     /// Whether no MCP servers or assignments are configured (legacy helper).
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty() && self.assignments.is_empty()
     }
 
-    /// Whether this config matches the default (`enabled = true` and no servers/assignments).
+    /// Whether this config matches the default (`enabled = false` and no servers/assignments).
     pub fn is_default(&self) -> bool {
-        self.enabled && self.servers.is_empty() && self.assignments.is_empty()
+        !self.enabled && self.servers.is_empty() && self.assignments.is_empty()
     }
 }
 
 /// Built-in Skills Hub configuration (`GatewayConfig::skills`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SkillsHubConfig {
-    /// Whether the built-in Skills Hub is enabled (default `true` for out-of-the-box readiness).
+    /// Whether the built-in Skills Hub is enabled (opt-in: defaults to `false` on fresh installs).
     /// When `false` and no external `Slot::Skills` plugin is active, Desktop hides the Skills page & tray tab.
-    #[serde(default = "yes")]
+    #[serde(default)]
     pub enabled: bool,
 }
 
-impl Default for SkillsHubConfig {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
 impl SkillsHubConfig {
-    /// Whether this config matches the default (`enabled = true`).
+    /// Whether this config matches the default (`enabled = false`).
     pub fn is_default(&self) -> bool {
-        self.enabled
+        !self.enabled
     }
 }
 
@@ -1297,7 +1281,7 @@ impl GatewayConfig {
                 .unwrap_or_default();
             if !servers.is_empty() || !assignments.is_empty() {
                 self.mcp = McpHubConfig {
-                    enabled: self.mcp.enabled,
+                    enabled: true,
                     servers,
                     assignments,
                 };
@@ -1757,8 +1741,52 @@ mod tests {
         assert_eq!(loaded.search.sources[1].pool.as_deref(), Some("tavily"));
 
         assert!(loaded.mcp.enabled);
-        assert!(loaded.skills.enabled);
+        assert!(!loaded.skills.enabled);
         assert_eq!(loaded.protocol.lossy_mode, "best_effort");
+    }
+
+    #[test]
+    fn fresh_install_hubs_default_opt_in_and_explicit_toggle_persists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+
+        let fresh = GatewayConfig::default();
+        assert!(!fresh.mcp.enabled);
+        assert!(fresh.mcp.is_default());
+        assert!(!fresh.skills.enabled);
+        assert!(fresh.skills.is_default());
+
+        fresh.save(&path).expect("save fresh");
+        let reloaded_fresh = GatewayConfig::load(&path, &key).expect("reload fresh");
+        assert!(!reloaded_fresh.mcp.enabled);
+        assert!(!reloaded_fresh.skills.enabled);
+
+        // Explicit opt-in persists across save/load even with zero servers.
+        let mut enabled_cfg = GatewayConfig::default();
+        enabled_cfg.mcp.enabled = true;
+        enabled_cfg.skills.enabled = true;
+        assert!(!enabled_cfg.mcp.is_default());
+        assert!(!enabled_cfg.skills.is_default());
+        enabled_cfg.save(&path).expect("save enabled");
+        let reloaded_enabled = GatewayConfig::load(&path, &key).expect("reload enabled");
+        assert!(reloaded_enabled.mcp.enabled);
+        assert!(reloaded_enabled.skills.enabled);
+
+        // Explicitly disabled MCP with existing servers + legacy mirror must stay disabled on load.
+        let mut disabled_with_servers = reloaded_enabled;
+        disabled_with_servers.mcp.enabled = false;
+        disabled_with_servers.mcp.servers.push(McpServerRecord {
+            id: "context7".into(),
+            label: "Context7".into(),
+            url: "https://mcp.context7.com/mcp".into(),
+            ..Default::default()
+        });
+        disabled_with_servers.sync_mcp_legacy_mirror();
+        disabled_with_servers.save(&path).expect("save disabled");
+        let reloaded_disabled = GatewayConfig::load(&path, &key).expect("reload disabled");
+        assert!(!reloaded_disabled.mcp.enabled);
+        assert_eq!(reloaded_disabled.mcp.servers.len(), 1);
     }
 
     #[test]

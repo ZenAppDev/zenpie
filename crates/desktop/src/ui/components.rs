@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::pages::Status;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 
 use super::state::DiffKind;
 
@@ -182,19 +182,6 @@ pub(super) fn subtle_pill(p: &Palette, label: impl Into<SharedString>) -> Div {
         )
 }
 
-/// Material 3 tonal surface container (replaces heavy bordered card boxes with calm surface tint).
-pub(super) fn surface_card(p: &Palette) -> Div {
-    let bg_alpha = if p.is_translucent() { 0.76 } else { 1.0 };
-    let border_alpha = if p.is_translucent() { 0.75 } else { 0.85 };
-    div()
-        .rounded(px(size::CARD_RADIUS + 2.))
-        .bg(c(p.surface_container).opacity(bg_alpha))
-        .border_1()
-        .border_color(c(p.hairline).opacity(border_alpha))
-        .flex()
-        .flex_col()
-}
-
 /// Page top header bar: opens directly with H1 (zero eyebrow kickers) + aligned right action slot.
 pub(super) fn page_header_bar(
     p: &Palette,
@@ -297,134 +284,6 @@ pub(super) fn empty_state_card(
         .child(text(type_scale::GROUP, p.text_primary, title))
         .child(text(type_scale::SUB, p.text_secondary, description))
         .when_some(action, |d, a| d.child(div().pt(px(4.)).child(a)))
-}
-
-/// Aligned table column sizing.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum ColWidth {
-    /// Fixed pixel width column.
-    Fixed(f32),
-    /// Elastic remaining-width column (`flex_1 + min_w_0`).
-    Flex,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ColSpec {
-    pub(super) title: &'static str,
-    pub(super) width: ColWidth,
-    pub(super) mono: bool,
-}
-
-impl ColSpec {
-    pub(super) const fn fixed(title: &'static str, width: f32) -> Self {
-        Self {
-            title,
-            width: ColWidth::Fixed(width),
-            mono: false,
-        }
-    }
-
-    pub(super) const fn fixed_mono(title: &'static str, width: f32) -> Self {
-        Self {
-            title,
-            width: ColWidth::Fixed(width),
-            mono: true,
-        }
-    }
-
-    pub(super) const fn flex(title: &'static str) -> Self {
-        Self {
-            title,
-            width: ColWidth::Flex,
-            mono: false,
-        }
-    }
-}
-
-fn table_cell_box(width: ColWidth) -> Div {
-    match width {
-        ColWidth::Fixed(w) => div().w(px(w)).flex_none().overflow_hidden(),
-        ColWidth::Flex => div().flex_1().min_w_0().overflow_hidden(),
-    }
-}
-
-/// Clean hairline-separated data table with identical column geometry across header and body rows.
-pub(super) fn aligned_table(p: &Palette, cols: &[ColSpec], rows: &[Vec<String>], cx: &App) -> Div {
-    let header = div()
-        .h(px(36.))
-        .px(px(14.))
-        .bg(c(p.surface_container_high).opacity(if p.is_translucent() { 0.72 } else { 1.0 }))
-        .border_b_1()
-        .border_color(c(p.hairline))
-        .flex()
-        .items_center()
-        .gap(px(12.))
-        .children(cols.iter().map(|col| {
-            table_cell_box(col.width).child(
-                div()
-                    .text_size(scaled_rem(12.))
-                    .font_weight(weight(600))
-                    .line_height(scaled_rem(16.))
-                    .text_color(c(p.text_secondary))
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(col.title),
-            )
-        }));
-
-    let mut body = surface_card(p).overflow_hidden().child(header);
-    for (idx, row) in rows.iter().enumerate() {
-        let row_div = div()
-            .min_h(px(size::TABLE_ROW_H))
-            .px(px(14.))
-            .py(px(7.))
-            .when(idx > 0, |d| d.border_t_1().border_color(c(p.hairline)))
-            .hover(|d| d.bg(c(p.hover).opacity(0.55)))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .children(cols.iter().enumerate().map(|(ci, col)| {
-                let val = row.get(ci).cloned().unwrap_or_default();
-                let cell = table_cell_box(col.width);
-                if col.title == "级别" {
-                    let st = match val.as_str() {
-                        "ERROR" => Status::Error,
-                        "WARN" => Status::Warn,
-                        "INFO" => Status::Ok,
-                        _ => Status::Idle,
-                    };
-                    cell.child(status_pill(p, st, val))
-                } else if col.title == "状态" {
-                    let code = val.parse::<u16>().unwrap_or(0);
-                    let st = if (200..300).contains(&code) {
-                        Status::Ok
-                    } else if (400..500).contains(&code) {
-                        Status::Warn
-                    } else if code >= 500 {
-                        Status::Error
-                    } else {
-                        Status::Idle
-                    };
-                    cell.child(status_pill(p, st, val))
-                } else if col.mono {
-                    cell.child(
-                        mono(p.text_primary, val, cx)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                } else {
-                    cell.child(
-                        text(type_scale::SUB, p.text_primary, val)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                }
-            }));
-        body = body.child(row_div);
-    }
-    body
 }
 
 /// Line-by-line diff row with soft semantic background tint.

@@ -1273,6 +1273,7 @@ struct TrayCoordinator {
     popup_dismiss_flag: Arc<AtomicBool>,
     popup_epoch: Rc<Cell<u64>>,
     native_tray: Rc<RefCell<Option<native_tray::NativeTray>>>,
+    main_shell: Rc<RefCell<Option<WeakEntity<ShellView>>>>,
     explicit_quit: Arc<AtomicBool>,
     quit_started: Rc<Cell<bool>>,
 }
@@ -1459,8 +1460,17 @@ impl TrayCoordinator {
                     opt_anchor.unwrap_or_else(|| resolve_popover_anchor(None, main_scale_hint, cx));
                 self.toggle_popup(TrayPopupKind::QuickMenu, anchor, cx);
             }
-            TrayEvent::OpenMainWindow(_target_page) => {
+            TrayEvent::OpenMainWindow(target_page) => {
                 self.close_popup(cx);
+                if let Some(page) = target_page
+                    && let Some(entity) = self
+                        .main_shell
+                        .borrow()
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade)
+                {
+                    entity.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                }
                 let _ = win_install::show_main_window();
             }
             TrayEvent::ToggleGateway => {
@@ -1733,6 +1743,9 @@ fn main() -> ExitCode {
                 std::rc::Rc::new(std::cell::Cell::new(None));
             let main_scale_hint: std::rc::Rc<std::cell::Cell<f32>> =
                 std::rc::Rc::new(std::cell::Cell::new(1.0));
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let main_shell_entity: Rc<RefCell<Option<WeakEntity<ShellView>>>> =
+                Rc::new(RefCell::new(None));
 
             // Windows & macOS: initialize always-on System Tray + GPUI frosted mini popover (left-click)
             // + GPUI frosted quick menu (right-click) coordinator.
@@ -1769,6 +1782,7 @@ fn main() -> ExitCode {
                             popup_dismiss_flag: Arc::new(AtomicBool::new(false)),
                             popup_epoch: Rc::new(Cell::new(0)),
                             native_tray: Rc::new(RefCell::new(Some(native))),
+                            main_shell: main_shell_entity.clone(),
                             explicit_quit: explicit_quit.clone(),
                             quit_started: Rc::new(Cell::new(false)),
                         };
@@ -1875,6 +1889,8 @@ fn main() -> ExitCode {
             let close_dirs = dirs_for_app.clone();
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             let close_tray_coord = tray_coordinator.clone();
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let shell_for_open = main_shell_entity.clone();
 
             gpui_kit::open_window(options, cx, move |window, cx| {
                 main_handle_open.set(Some(window.window_handle()));
@@ -1945,7 +1961,7 @@ fn main() -> ExitCode {
                     }
                 });
 
-                cx.new(|cx| {
+                let view = cx.new(|cx| {
                     let mut view = ShellView::new(page, theme, drawer).with_focus(cx);
                     if let Some(ver) = notice {
                         view.set_ota_hint(Some(format!("已更新到 v{ver}")));
@@ -1955,7 +1971,12 @@ fn main() -> ExitCode {
                     }
                     view.observe_window(window, cx);
                     view
-                })
+                });
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                {
+                    *shell_for_open.borrow_mut() = Some(view.downgrade());
+                }
+                view
             })
             .detach_and_log_err(cx);
             cx.spawn(async move |cx| {
