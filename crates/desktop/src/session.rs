@@ -7,8 +7,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
     AddPoolKeyRequest, LogEntry, PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus,
-    ProviderQuotaResponse, Status as GatewayStatus, StorageStats, SyncConfigDto,
-    SyncResolutionChoice, SyncStatus,
+    ProtocolConfig, ProtocolStatus, ProviderQuotaResponse, Status as GatewayStatus, StorageStats,
+    SyncConfigDto, SyncResolutionChoice, SyncStatus,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
@@ -124,6 +124,7 @@ pub(crate) enum Command {
         key_id: u64,
     },
     SavePipeline(PipelineConfig),
+    SaveProtocol(ProtocolConfig),
     FlushObserver {
         id: String,
     },
@@ -166,6 +167,7 @@ pub(crate) enum Update {
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
     Pipeline(PipelineStatus),
+    Protocol(ProtocolStatus),
     Autostart(bool),
     Ota(OtaSnapshot),
     QuitApp,
@@ -363,6 +365,9 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let _ = tx.send(Update::Logs(logs));
     if let Ok(pipeline) = admin.pipeline().await {
         let _ = tx.send(Update::Pipeline(pipeline));
+    }
+    if let Ok(protocol) = admin.protocol().await {
+        let _ = tx.send(Update::Protocol(protocol));
     }
     if let Ok(stats) = admin.storage_stats().await {
         let _ = tx.send(Update::Storage(stats));
@@ -769,6 +774,15 @@ async fn run(
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
                     }
+                    Command::SaveProtocol(cfg) => {
+                        match admin.put_protocol(&cfg).await {
+                            Ok(status) => {
+                                let _ = tx.send(Update::Protocol(status));
+                                let _ = tx.send(Update::Notice("协议转换配置已更新".into()));
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
                     Command::FlushObserver { id } => {
                         match admin.flush_observer(&id).await {
                             Ok(res) => {
@@ -984,6 +998,7 @@ async fn run(
                         | "plugin.rolled_back"
                         | "plugin.removed"
                         | "pipeline.updated"
+                        | "protocol.updated"
                         | "observer.health_changed"
                         | "sync.status_changed"
                 ) => {

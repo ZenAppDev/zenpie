@@ -23,11 +23,11 @@ use zenpie_api::{
     ClearCacheResult, ConfirmRequest, DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest,
     NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
     PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
-    PluginUpdateStatus, PoolStatus, ProviderQuotaResponse, RequestTrace, RollbackResult,
-    SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
-    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
-    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, UpdatePeerRequest,
-    ZoneProfile, paths,
+    PluginUpdateStatus, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderQuotaResponse,
+    RequestTrace, RollbackResult, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
+    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
+    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
+    SyncStatus, UpdatePeerRequest, ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -440,6 +440,16 @@ impl AdminClient {
     /// 原子更新中间件编排与观察者订阅配置（12 规范 §5.2）。
     pub async fn put_pipeline(&self, cfg: &PipelineConfig) -> Result<PipelineStatus, ClientError> {
         self.put(paths::PIPELINE, cfg).await
+    }
+
+    /// 读取独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
+    pub async fn protocol(&self) -> Result<ProtocolStatus, ClientError> {
+        self.get(paths::PROTOCOL).await
+    }
+
+    /// 原子更新协议转换配置（`lossy_mode` / `expose_warning_header` / `max_instances`，14 规范 §7.2）。
+    pub async fn put_protocol(&self, cfg: &ProtocolConfig) -> Result<ProtocolStatus, ClientError> {
+        self.put(paths::PROTOCOL, cfg).await
     }
 
     /// 手动触发指定观察者的 `flush()`（12 规范 §5.2）。

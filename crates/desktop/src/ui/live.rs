@@ -4,9 +4,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     LogEntry, MiddlewareBinding, MiddlewareErrorPolicy, NetworkZone, ObserverBinding,
     ObserverCircuitState, PeerHealth, PeerInfo, PipelineConfig, PipelineStatus, PipelineSurface,
-    PluginUpdateStatus, PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse,
-    ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow, StorageStats,
-    SyncResolutionChoice, SyncStatus,
+    PluginUpdateStatus, PoolStatus, ProtocolLossyMode, ProtocolStatus, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
+    StorageStats, SyncResolutionChoice, SyncStatus,
 };
 use zenpie_decl::Targets;
 use zenpie_x::ota::UpdateState;
@@ -208,6 +208,7 @@ pub(super) struct LiveMatrix {
     /// 是否正在拉取供应商配额（刷新期间保留旧快照不闪空）。
     pub(super) provider_quotas_loading: bool,
     pub(super) pipeline: PipelineStatus,
+    pub(super) protocol: ProtocolStatus,
     pub(super) log_filter: usize,
     pub(super) autostart: bool,
     pub(super) ota: Option<OtaSnapshot>,
@@ -455,6 +456,7 @@ impl ShellView {
             provider_quotas: None,
             provider_quotas_loading: start_on_usage,
             pipeline: PipelineStatus::default(),
+            protocol: ProtocolStatus::default(),
             log_filter: 0,
             autostart: false,
             ota: None,
@@ -511,6 +513,9 @@ impl ShellView {
                             }
                             Update::Pipeline(pipeline) => {
                                 live.pipeline = pipeline;
+                            }
+                            Update::Protocol(protocol) => {
+                                live.protocol = protocol;
                             }
                             Update::Autostart(enabled) => {
                                 live.autostart = enabled;
@@ -1983,6 +1988,10 @@ impl ShellView {
             .gap(px(12.));
 
         let show_local_pools = selected_zone.is_none() || selected_zone == Some(NetworkZone::Local);
+        // 14 规范 §7.3：零插件极简态下折叠静默；仅当存在激活的独占 protocol 插件时在「模型与路由」内呈现协议转换控制区
+        if live.protocol.active_plugin.is_some() {
+            list = list.child(self.protocol_translation_card(live, cx));
+        }
         // 12 规范 §5.3：零插件极简态下保持静默；仅当存在已注册中间件时在「模型与路由」内展示管线编排区
         if !live.pipeline.middlewares.is_empty() {
             list = list.child(self.pipeline_middleware_card(live, cx));
@@ -2747,6 +2756,107 @@ impl ShellView {
         }
 
         Some(card.into_any_element())
+    }
+
+    fn protocol_translation_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let proto = &live.protocol;
+        let plugin_label = proto.active_plugin.as_deref().unwrap_or("未激活");
+        let gen_label = proto
+            .generation
+            .map(|g| format!("v{g}"))
+            .unwrap_or_else(|| "—".into());
+        let protocols_summary = proto
+            .capabilities
+            .as_ref()
+            .filter(|c| !c.protocols.is_empty())
+            .map(|c| {
+                format!(
+                    "{}（{} 条有向转换对）",
+                    c.protocols.join(" ⇄ "),
+                    c.pairs.len()
+                )
+            })
+            .unwrap_or_else(|| "能力矩阵加载中…".into());
+        let lossy_label = match proto.config.lossy_mode {
+            ProtocolLossyMode::BestEffort => "尽力映射 (best_effort)",
+            ProtocolLossyMode::Strict => "严格模式 (strict)",
+        };
+        let warn_hdr_label = if proto.config.expose_warning_header {
+            "响应警告头：开"
+        } else {
+            "响应警告头：关"
+        };
+
+        div()
+            .p(px(14.))
+            .rounded(px(size::CARD_RADIUS))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(text(
+                        type_scale::GROUP,
+                        p.text_primary,
+                        format!("协议转换（独占槽位 · {plugin_label} {gen_label}）"),
+                    ))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!(
+                            "活跃流 {}/{} · 成功 {} · 失败 {}",
+                            proto.active_streams,
+                            proto.max_instances,
+                            proto.translations_ok,
+                            proto.translations_failed
+                        ),
+                    )),
+            )
+            .child(text(type_scale::SUB, p.text_secondary, protocols_summary))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("protocol-toggle-lossy")
+                            .label(format!("降级策略：{lossy_label}"))
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &this.live {
+                                    let mut cfg = live.protocol.config.clone();
+                                    cfg.lossy_mode = match cfg.lossy_mode {
+                                        ProtocolLossyMode::BestEffort => ProtocolLossyMode::Strict,
+                                        ProtocolLossyMode::Strict => ProtocolLossyMode::BestEffort,
+                                    };
+                                    let _ = live.tx.send(Command::SaveProtocol(cfg));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("protocol-toggle-warn-header")
+                            .label(warn_hdr_label)
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &this.live {
+                                    let mut cfg = live.protocol.config.clone();
+                                    cfg.expose_warning_header = !cfg.expose_warning_header;
+                                    let _ = live.tx.send(Command::SaveProtocol(cfg));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     fn pipeline_middleware_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {

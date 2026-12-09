@@ -100,6 +100,8 @@ pub mod paths {
     pub const REQUESTS: &str = "/api/v1/requests";
     /// 中间件与观察者执行管线配置与运行态（12 规范 §5.2）。
     pub const PIPELINE: &str = "/api/v1/pipeline";
+    /// 独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
+    pub const PROTOCOL: &str = "/api/v1/protocol";
     /// 跨设备同步状态（13 规范 §8.2）。
     pub const SYNC_STATUS: &str = "/api/v1/sync/status";
     /// 跨设备同步配置读写（13 规范 §8.2）。
@@ -491,6 +493,15 @@ pub struct TraceHop {
     /// 补充说明（已脱敏）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// 实际发往上游的目标协议（14 规范 §7.2；未发生转换时可为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_protocol: Option<String>,
+    /// 本跳是否触发了跨协议转换。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub translated: bool,
+    /// 本跳跨协议转换产生的有损降级警告摘要（`best_effort` 模式）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translation_warnings: Vec<String>,
 }
 
 /// 一次推理或 MCP 工具调用在本节点上的追踪记录（`GET /api/v1/requests`）。
@@ -1663,6 +1674,134 @@ pub struct ObserverFlushResult {
     /// 失败原因（成功时为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+// ------------------------------------------------------------------ 协议转换契约（14 规范 §7.2）
+
+/// 协议转换诊断响应头常量。
+pub mod protocol_headers {
+    /// `best_effort` 模式下向客户端暴露的有损降级警告摘要头（逗号分隔短码，上限 1 KiB）。
+    pub const TRANSLATION_WARNINGS: &str = "x-zenpie-translation-warnings";
+}
+
+/// 跨协议不对称特性的降级模式（14 规范 §6.2 / D4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtocolLossyMode {
+    /// 尽力映射核心语义，无法表达的高级字段安全丢弃并记录警告（默认）。
+    #[default]
+    BestEffort,
+    /// 遇到不可无损表达的关键特性时返回 `400 (unsupported_feature)` 明确拒绝。
+    Strict,
+}
+
+impl ProtocolLossyMode {
+    /// 规范字符串标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BestEffort => "best_effort",
+            Self::Strict => "strict",
+        }
+    }
+
+    /// 解析字符串（大小写不敏感）。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "best_effort" => Some(Self::BestEffort),
+            "strict" => Some(Self::Strict),
+            _ => None,
+        }
+    }
+}
+
+fn default_protocol_max_instances() -> usize {
+    32
+}
+
+/// 协议转换配置（`PUT /api/v1/protocol`，对应 `gateway.json` `protocol` 段）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolConfig {
+    /// 不对称特性的降级策略（默认 `best_effort`）。
+    #[serde(default)]
+    pub lossy_mode: ProtocolLossyMode,
+    /// 是否在 `best_effort` 产生告警时附加 `X-Zenpie-Translation-Warnings` 响应头（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub expose_warning_header: bool,
+    /// `protocol` 槽位并发实例池上限（默认 32，范围 1..=128）。
+    #[serde(default = "default_protocol_max_instances")]
+    pub max_instances: usize,
+}
+
+impl Default for ProtocolConfig {
+    fn default() -> Self {
+        Self {
+            lossy_mode: ProtocolLossyMode::BestEffort,
+            expose_warning_header: true,
+            max_instances: default_protocol_max_instances(),
+        }
+    }
+}
+
+/// 一条有向协议转换能力声明。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolPair {
+    /// 入站源协议（如 `openai_chat`）。
+    pub from: String,
+    /// 出站目标协议（如 `anthropic`）。
+    pub to: String,
+    /// 是否支持流式 SSE 增量转换。
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+/// 独占 `protocol` 插件通过 `capabilities()` 声明的转换矩阵。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolCapabilities {
+    /// 能力载荷 schema 版本（当前为 1）。
+    #[serde(default)]
+    pub schema_version: u32,
+    /// 支持的协议列表。
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    /// 支持的有向转换对。
+    #[serde(default)]
+    pub pairs: Vec<ProtocolPair>,
+    /// 是否支持 `strict` 降级模式。
+    #[serde(default)]
+    pub supports_strict: bool,
+}
+
+/// `GET /api/v1/protocol` 响应：返回当前激活的独占协议转换插件、能力矩阵、配置与实时运行指标。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolStatus {
+    /// 当前激活的独占 `protocol` 插件 id（未装或未激活时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_plugin: Option<String>,
+    /// 当前激活代版本号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// 已缓存的插件转换能力矩阵。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ProtocolCapabilities>,
+    /// 当前生效的网关协议转换配置。
+    #[serde(default)]
+    pub config: ProtocolConfig,
+    /// 当前在途的跨协议转换并发调用数。
+    #[serde(default)]
+    pub active_streams: usize,
+    /// 生效的实例池并发上限。
+    #[serde(default)]
+    pub max_instances: usize,
+    /// 累计成功转换次数。
+    #[serde(default)]
+    pub translations_ok: u64,
+    /// 累计转换失败次数。
+    #[serde(default)]
+    pub translations_failed: u64,
 }
 
 // ------------------------------------------------------------------ 跨设备配置同步契约（13 规范 §8.2）

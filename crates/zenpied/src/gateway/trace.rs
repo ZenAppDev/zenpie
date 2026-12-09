@@ -114,6 +114,9 @@ pub(crate) fn hop(target: &str, outcome: &str) -> TraceHop {
         latency_ms: 0,
         outcome: outcome.to_string(),
         detail: None,
+        upstream_protocol: None,
+        translated: false,
+        translation_warnings: Vec::new(),
     }
 }
 

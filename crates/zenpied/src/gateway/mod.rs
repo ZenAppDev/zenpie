@@ -1,7 +1,7 @@
 //! `zenpied serve`：双端口双平面网关（01-architecture.md §2.1、§6）。
 //!
 //! ```text
-//!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
+//!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/responses /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
 //!  管理面 127.0.0.1:3626  /api/v1/*  /api/v1/events(SSE)  /healthz                                                                              X-Zenpie-Admin-Key
 //!  本机 IPC  <runtime>/zenpied.sock | \\.\pipe\zenpied-*                                                                                         同一用户（0600 / 本机管道）
 //! ```
@@ -17,6 +17,7 @@ pub(crate) mod ipc;
 pub(crate) mod logs;
 mod mcp_registry;
 pub(crate) mod pipeline;
+pub(crate) mod protocol;
 mod state;
 pub(crate) mod sync;
 pub(crate) mod trace;

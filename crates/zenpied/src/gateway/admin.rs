@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use zenpie_api::{
     ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NetworkZone,
     NewKeyRequest, NewKeyResponse, ObserverFlushResult, PipelineConfig, PipelineStatus,
-    PluginState, PoolKeyStatus, PoolStatus, ProviderQuotaEntry, ProviderQuotaResponse,
-    ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, Status, ZoneProfile, mask_secret,
-    paths,
+    PluginState, PoolKeyStatus, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, Status,
+    ZoneProfile, mask_secret, paths,
 };
 use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, NewPoolKey, ZoneProfileRecord};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
@@ -130,6 +130,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             put(update_zone_profile).delete(remove_zone_profile),
         )
         .route(paths::PIPELINE, get(get_pipeline).put(put_pipeline))
+        .route(paths::PROTOCOL, get(get_protocol).put(put_protocol))
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
         .merge(discovery::admin_routes())
         .merge(super::federation::admin_routes())
@@ -1253,6 +1254,26 @@ async fn put_grants(
         Ok(())
     })?;
     Ok(Json(json!({"ok": true, "hosts": hosts})))
+}
+
+async fn get_protocol(State(s): State<Arc<Shared>>) -> Json<ProtocolStatus> {
+    Json(s.protocol.status(&s).await)
+}
+
+async fn put_protocol(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<ProtocolConfig>,
+) -> AdminResult<ProtocolStatus> {
+    let record = super::protocol::config_from_api(&req);
+    record
+        .validate()
+        .map_err(|msg| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", msg))?;
+    s.mutate_config("protocol.updated", |cfg| {
+        cfg.protocol = record;
+        Ok(())
+    })?;
+    s.emit("protocol.updated", json!({"source": "admin"}));
+    Ok(Json(s.protocol.status(&s).await))
 }
 
 async fn get_pipeline(State(s): State<Arc<Shared>>) -> Json<PipelineStatus> {
