@@ -6,7 +6,8 @@
 //! - [`autostart`]：三平台用户级开机自启（LaunchAgent / systemd --user / HKCU Run）；
 //! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离；
 //! - [`ipc`]：本机 IPC 与单实例（Unix 域套接字 / Windows 命名管道）；
-//! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）。
+//! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
+//! - [`proxy`]：跨平台代理探测与 Windows WinINET 系统代理读取。
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +16,7 @@ pub mod dirs;
 pub mod ipc;
 pub mod ota;
 pub mod process;
+pub mod proxy;
 pub mod sync;
 
 use std::fs::{self, File};

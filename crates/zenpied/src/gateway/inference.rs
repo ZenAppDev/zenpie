@@ -238,8 +238,28 @@ fn parse_gemini_target(
     })
 }
 
+async fn inference_root() -> Json<Value> {
+    Json(json!({
+        "service": "zenpied",
+        "surface": "inference",
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "endpoints": [
+            "/healthz",
+            "/v1/models",
+            "/v1beta/models",
+            "/v1/chat/completions",
+            "/v1/messages",
+            "/v1beta/models/{model}:generateContent",
+            "/v1beta/models/{model}:streamGenerateContent",
+            "/mcp"
+        ],
+    }))
+}
+
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
     Router::new()
+        .route("/", get(inference_root))
         .route("/healthz", get(|| async { Json(json!({"ok": true})) }))
         .route("/v1/models", get(models))
         .route("/v1beta/models", get(gemini_models))

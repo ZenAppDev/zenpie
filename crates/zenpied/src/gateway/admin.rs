@@ -66,6 +66,18 @@ impl From<GatewayError> for AdminError {
 
 type AdminResult<T> = Result<Json<T>, AdminError>;
 
+async fn admin_root() -> Json<Value> {
+    Json(json!({
+        "service": "zenpied",
+        "surface": "admin",
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "healthz": paths::HEALTHZ,
+        "api_prefix": "/api/v1",
+        "auth_header": ADMIN_HEADER,
+    }))
+}
+
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
         .route(paths::STATUS, get(status))
@@ -128,6 +140,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             require_admin,
         ));
     Router::new()
+        .route("/", get(admin_root))
         .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
         .merge(api)
         .with_state(shared)

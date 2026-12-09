@@ -1629,37 +1629,57 @@ impl ShellView {
                     })),
             );
 
-        let (gw_val, gw_note, gw_status, inf_addr, adm_addr, plugins_val, agents_val, keys_val) =
-            match &live.overview {
-                Some(ov) => (
-                    if ov.status.safe_mode {
-                        "安全模式".to_string()
-                    } else {
-                        "运行中".to_string()
-                    },
-                    format!("v{} · 已运行 {}s", ov.status.version, ov.status.uptime_secs),
-                    if ov.status.safe_mode {
-                        Status::Warn
-                    } else {
-                        Status::Ok
-                    },
-                    ov.status.inference_addr.clone(),
-                    ov.status.admin_addr.clone(),
-                    format!("{} / {}", ov.active_plugins, ov.total_plugins),
-                    format!("{} 个", ov.agent_count),
-                    format!("{} / {}", ov.healthy_keys, ov.key_count),
-                ),
-                None => (
-                    "连接中".to_string(),
-                    "等待本机 zenpied 响应".to_string(),
-                    Status::Idle,
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                ),
-            };
+        let (
+            gw_val,
+            gw_note,
+            gw_status,
+            inf_endpoint,
+            adm_endpoint,
+            plugins_val,
+            agents_val,
+            keys_val,
+        ) = match &live.overview {
+            Some(ov) => (
+                if ov.status.safe_mode {
+                    "安全模式".to_string()
+                } else {
+                    "运行中".to_string()
+                },
+                format!("v{} · 已运行 {}s", ov.status.version, ov.status.uptime_secs),
+                if ov.status.safe_mode {
+                    Status::Warn
+                } else {
+                    Status::Ok
+                },
+                format!("http://{}", ov.status.inference_addr),
+                format!("http://{}", ov.status.admin_addr),
+                format!("{} / {}", ov.active_plugins, ov.total_plugins),
+                format!("{} 个", ov.agent_count),
+                format!("{} / {}", ov.healthy_keys, ov.key_count),
+            ),
+            None if live.status == Status::Error => (
+                "连接失败".to_string(),
+                live.message
+                    .clone()
+                    .unwrap_or_else(|| "无法连接本机 zenpied".to_string()),
+                Status::Error,
+                "未连接".to_string(),
+                "未连接".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+            ),
+            None => (
+                "连接中".to_string(),
+                "等待本机 zenpied 响应".to_string(),
+                Status::Idle,
+                "连接中…".to_string(),
+                "连接中…".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+                "-".to_string(),
+            ),
+        };
 
         let pool_count = live
             .overview
@@ -1738,7 +1758,7 @@ impl ShellView {
                         p.text_secondary,
                         "推理面（OpenAI / Anthropic / Gemini / MCP）",
                     ))
-                    .child(mono(p.text_primary, format!("http://{inf_addr}"))),
+                    .child(mono(p.text_primary, inf_endpoint)),
             )
             .child(
                 div()
@@ -1749,7 +1769,7 @@ impl ShellView {
                         p.text_secondary,
                         "管理面（Admin API / SSE）",
                     ))
-                    .child(mono(p.text_primary, format!("http://{adm_addr}"))),
+                    .child(mono(p.text_primary, adm_endpoint)),
             );
 
         let quick = div()
@@ -3043,11 +3063,11 @@ impl ShellView {
             ThemeMode::Light => 0,
             ThemeMode::Dark => 1,
         };
-        let (inf_addr, adm_addr) = live
-            .overview
-            .as_ref()
-            .map(|o| (o.status.inference_addr.clone(), o.status.admin_addr.clone()))
-            .unwrap_or_else(|| ("127.0.0.1:3625".into(), "127.0.0.1:3626".into()));
+        let gateway_addrs = match &live.overview {
+            Some(o) => format!("{} · {}", o.status.inference_addr, o.status.admin_addr),
+            None if live.status == Status::Error => "未连接（本机 zenpied 未就绪）".to_string(),
+            None => "连接中…".to_string(),
+        };
 
         let general = div()
             .p(px(16.))
@@ -3117,7 +3137,7 @@ impl ShellView {
                         p.text_secondary,
                         "推理面 / 管理面地址",
                     ))
-                    .child(mono(p.text_primary, format!("{inf_addr} · {adm_addr}"))),
+                    .child(mono(p.text_primary, gateway_addrs)),
             );
 
         let prefs = live
