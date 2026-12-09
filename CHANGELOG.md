@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 - 本地优先持久化与多层缓存：桌面端与网关目录统一收敛到 `~/.zenpie/`（自动无损迁移旧目录），新增本地持久化状态、条件刷新（ETag / SWR）与 Single-Flight 共享缓存，插件中心首帧零阻塞并支持离线兜底与损坏分级自愈。
 - 中间件洋葱拦截链与异步观察者管线：`zenpied` 推理管线接入多例 `middleware.*` 洋葱拦截链（支持 `BodyHandle` 零拷贝透传/改写与 `fail_open`/`fail_closed` 策略隔离）及异步只读 `observer.*` 扇出总线，桌面端提供对应配置视图。
 - 跨设备配置与四维 Profile 安全同步：基于用户自有私有 Git 仓库与系统 `git` CLI 零 C 实现多机配置同步，支持可选 `enc:sync:v1:` 端到端凭据加密、跨 OS 路径变量解耦、三方哈希冲突裁决及 CLI / 桌面端设置页管理。
@@ -43,7 +45,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
