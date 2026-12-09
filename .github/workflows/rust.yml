@@ -301,6 +301,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+      - name: Setup macOS code signing
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 scripts/release/macos_sign.py setup
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -309,11 +318,23 @@ jobs:
         with:
           tool: cargo-auditable
       - run: python scripts/release/cargo_release_build.py --target "$TARGET" -p desktop -p zenpied
+      - name: Sign and notarize macOS binaries
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/dist/zenpie-desktop" "target/$TARGET/dist/zenpied" --notarize
       - run: |
           for family in zenpie-desktop zenpied; do
             python scripts/release/package.py --family "$family" --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
           done
-      - if: runner.os == 'macOS'
+      - name: Package, sign, and notarize macOS DMG
+        if: runner.os == 'macOS'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           python3 -m pip install -r scripts/release/requirements-dmg.txt
           bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/dist" dist
@@ -322,6 +343,9 @@ jobs:
           name: release-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
+      - name: Cleanup macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        run: python3 scripts/release/macos_sign.py cleanup
 
   release-publish:
     needs: [release-plan, release-build, fmt, deps, gateway-zero-c, publishable, test, desktop-smoke, check-release]
