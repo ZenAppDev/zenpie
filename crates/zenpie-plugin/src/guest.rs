@@ -20,7 +20,14 @@ use crate::PluginError;
 
 const STATUS_NONE: i64 = i64::MIN;
 
-#[link(wasm_import_module = "zenpie:plugin/host@1.0.0")]
+#[cfg_attr(
+    feature = "abi-1-1",
+    link(wasm_import_module = "zenpie:plugin/host@1.1.0")
+)]
+#[cfg_attr(
+    not(feature = "abi-1-1"),
+    link(wasm_import_module = "zenpie:plugin/host@1.0.0")
+)]
 unsafe extern "C" {
     #[link_name = "log"]
     fn host_log(ptr: *const u8, len: usize) -> i64;
@@ -58,7 +65,14 @@ unsafe extern "C" {
     fn host_storage_delete(kp: *const u8, kl: usize) -> i64;
 }
 
-#[link(wasm_import_module = "zenpie:plugin/host-local-probe@1.0.0")]
+#[cfg_attr(
+    feature = "abi-1-1",
+    link(wasm_import_module = "zenpie:plugin/host-local-probe@1.1.0")
+)]
+#[cfg_attr(
+    not(feature = "abi-1-1"),
+    link(wasm_import_module = "zenpie:plugin/host-local-probe@1.0.0")
+)]
 unsafe extern "C" {
     #[link_name = "path-exists"]
     fn probe_path_exists(ptr: *const u8, len: usize) -> i64;
@@ -70,7 +84,8 @@ unsafe extern "C" {
     fn probe_probe_binary(ptr: *const u8, len: usize) -> i64;
 }
 
-#[link(wasm_import_module = "zenpie:abi@1.0")]
+#[cfg_attr(feature = "abi-1-1", link(wasm_import_module = "zenpie:abi@1.1"))]
+#[cfg_attr(not(feature = "abi-1-1"), link(wasm_import_module = "zenpie:abi@1.0"))]
 unsafe extern "C" {
     #[link_name = "take"]
     fn abi_take(ptr: *mut u8, len: usize);

@@ -730,3 +730,44 @@ fn slot_names_round_trip() {
     }
     assert_eq!(Slot::parse("unknown"), None);
 }
+
+#[tokio::test]
+async fn exclusive_lease_blocks_retired_drain_until_dropped() {
+    let bus = SlotBus::new();
+    bus.activate(Slot::Protocol, "protocol-v1", echo("v1", counter()))
+        .expect("activate v1");
+
+    let lease = bus
+        .acquire_exclusive(Slot::Protocol)
+        .await
+        .expect("acquire v1 lease");
+    assert_eq!(lease.slot(), Slot::Protocol);
+    assert_eq!(lease.plugin_id(), "protocol-v1");
+    assert_eq!(lease.generation(), 1);
+
+    let retired = bus
+        .activate(Slot::Protocol, "protocol-v2", echo("v2", counter()))
+        .expect("activate v2")
+        .expect("v1 retired");
+    assert_eq!(retired.slot(), Slot::Protocol);
+    assert_eq!(retired.plugin_id(), "protocol-v1");
+    assert_eq!(retired.inflight(), 1);
+    assert!(
+        !retired.drain(Duration::from_millis(20)).await,
+        "持有租约时旧代不能排空"
+    );
+
+    // 新租约立即命中新一代
+    let lease_v2 = bus
+        .acquire_exclusive(Slot::Protocol)
+        .await
+        .expect("acquire v2 lease");
+    assert_eq!(lease_v2.plugin_id(), "protocol-v2");
+    assert_eq!(lease_v2.generation(), 2);
+
+    // 释放旧代租约后立即排空
+    drop(lease);
+    assert!(retired.drain(Duration::from_secs(1)).await);
+    assert_eq!(retired.inflight(), 0);
+    drop(lease_v2);
+}

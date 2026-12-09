@@ -30,6 +30,7 @@
 | [assets/brand/README.md](../assets/brand/README.md) | 品牌 | 折纸 Z 符号、5 套标准色阶、2D/2.5D/≤32px 图标规范、命名规则 `ZenPie` 与 `build.py` 生成脚本 |
 | [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md) | 知识 | M0 桌面端原型实跑记录与界面截图 |
 | [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md) | 知识 | `wasmi` Core Wasm Spike 实测数据与基线结论 |
+| [knowledge/wasmi-protocol-sse-spike.md](knowledge/wasmi-protocol-sse-spike.md) | 知识 | Phase 0 `wasmi` 跨协议流式 SSE 转换 Spike 实测报告（32k events/s、32 路并发、零句柄泄漏） |
 | [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md) | 知识 | 网关零 C 与桌面端白名单依赖审计记录 |
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
@@ -101,6 +102,7 @@
 - [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md)
 - [architecture/14-protocol-translation.md](architecture/14-protocol-translation.md)
 - [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md)
+- [knowledge/wasmi-protocol-sse-spike.md](knowledge/wasmi-protocol-sse-spike.md)
 - [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
 

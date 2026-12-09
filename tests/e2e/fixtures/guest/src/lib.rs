@@ -35,7 +35,10 @@ fn describe(_: Value) -> Option<Value> {
     })))
 }
 
-#[cfg(not(feature = "local"))]
+#[cfg(feature = "protocol")]
+mod protocol;
+
+#[cfg(all(not(feature = "local"), not(feature = "protocol")))]
 mod gateway {
     use super::*;
 

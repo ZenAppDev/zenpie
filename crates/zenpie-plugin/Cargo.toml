@@ -10,6 +10,11 @@ repository.workspace = true
 # §8：独立发版，插件作者与社区直接依赖 crates.io 上的版本
 publish = true
 
+[features]
+# 默认产出 ABI 1.0（保持存量 1.0 插件零改动兼容）；
+# 使用 1.1 新增槽位（如 `protocol`）的插件显式开启 `features = ["abi-1-1"]`。
+abi-1-1 = []
+
 [dependencies]
 serde_json.workspace = true
 zenpie-abi.workspace = true

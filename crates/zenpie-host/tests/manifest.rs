@@ -112,7 +112,7 @@ fn parses_local_agent_example() {
 
 #[test]
 fn slot_cardinality_is_a_host_rule() {
-    for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills] {
+    for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills, Slot::Protocol] {
         assert_eq!(exclusive.cardinality(), Cardinality::Exclusive);
     }
     for multi in [
@@ -140,6 +140,7 @@ fn local_slots_do_not_run_in_gateway() {
     assert!(!Slot::Agent.runs_in_gateway());
     assert!(Slot::Provider.runs_in_gateway());
     assert!(Slot::Mcp.runs_in_gateway());
+    assert!(Slot::Protocol.runs_in_gateway());
 }
 
 // ---------- 版本兼容 ----------
@@ -165,8 +166,8 @@ fn with_abi(abi: &str) -> Manifest {
 
 #[test]
 fn accepts_current_and_legacy_abi() {
-    // 1.0 是当前代；0.1 是 1.0 定版前发布的插件，宿主在 2.0 前继续兼容。
-    for abi in ["1.0", "0.1"] {
+    // 1.1 是当前代；1.0 与 0.1 是旧代，宿主在 2.0 前继续兼容。
+    for abi in ["1.1", "1.0", "0.1"] {
         with_abi(abi)
             .validate(&HostPolicy::default())
             .unwrap_or_else(|e| panic!("{abi} 应兼容：{e}"));
@@ -176,7 +177,7 @@ fn accepts_current_and_legacy_abi() {
 #[test]
 fn rejects_unsupported_abi() {
     // 1.x 次版本高于宿主、主版本不同、未登记的 0.x、格式不对：一律拒绝
-    for abi in ["1.1", "2.0", "0.9", "0.2", "1.0.0", "x.y", ""] {
+    for abi in ["1.2", "2.0", "0.9", "0.2", "1.0.0", "x.y", ""] {
         let err = with_abi(abi)
             .validate(&HostPolicy::default())
             .expect_err(abi);

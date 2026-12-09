@@ -54,7 +54,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const ABI_VERSION: &str = zenpie_abi::core::ABI_VERSION;
 
 /// 宿主同时接受的全部 `abi_version`：当前代在前，其后是仍兼容的旧代（core-wasm-abi.md §8 第 4 条）。
-pub const SUPPORTED_ABI_VERSIONS: &[&str] = &["1.0", "0.1"];
+pub const SUPPORTED_ABI_VERSIONS: &[&str] = &["1.1", "1.0", "0.1"];
 
 /// 当前宿主支持的声明式 UI 协议版本。
 pub const DECL_VERSION: &str = "1.0";
