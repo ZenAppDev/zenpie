@@ -72,7 +72,7 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验 URL：scheme、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
+    /// 核验普通插件 URL：HTTPS、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
     ///
     /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
@@ -81,11 +81,31 @@ impl HttpPolicy {
         caps: &Capabilities,
         granted: &[String],
     ) -> Result<(), PluginError> {
+        self.check_inner(url, caps, granted, false)
+    }
+
+    /// 核验 provider 插件 URL：额外允许白名单内的公网明文 HTTP，私有 IP 策略保持不变。
+    pub fn check_provider(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+    ) -> Result<(), PluginError> {
+        self.check_inner(url, caps, granted, true)
+    }
+
+    fn check_inner(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+        provider: bool,
+    ) -> Result<(), PluginError> {
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
             "https" => {}
-            "http" if self.allow_plain_http => {}
+            "http" if self.allow_plain_http || provider => {}
             other => {
                 return Err(PluginError::capability_denied(format!(
                     "只允许 https，当前为 `{other}`"
@@ -1086,6 +1106,42 @@ mod tests {
             HttpPolicy::permissive_for_tests()
                 .check("http://127.0.0.1:8080/x", &c, &[])
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn provider_http_keeps_allowlist_and_private_ip_guards() {
+        let strict = HttpPolicy::default();
+        let c = caps(&["plain.example.com", "127.0.0.1"]);
+        let granted = vec!["granted.example.com".to_string()];
+
+        assert!(
+            strict
+                .check_provider("http://plain.example.com/v1/chat", &c, &[])
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check_provider("http://granted.example.com/v1/chat", &c, &granted)
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check("http://plain.example.com/v1/chat", &c, &[])
+                .is_err(),
+            "普通插件仍只允许 HTTPS"
+        );
+        assert!(
+            strict
+                .check_provider("http://evil.example.com/v1/chat", &c, &granted)
+                .is_err(),
+            "provider 仍受主机白名单约束"
+        );
+        assert!(
+            strict
+                .check_provider("http://127.0.0.1:11434/v1/chat", &c, &[])
+                .is_err(),
+            "provider HTTP 不得绕过私有 IP 防护"
         );
     }
 

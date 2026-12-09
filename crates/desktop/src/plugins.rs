@@ -273,7 +273,7 @@ pub struct PluginCenterSnapshot {
 /// 权限确认框内的一条逐项权限 Diff。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
-    /// 权限类别（`HTTPS 域名` / `总线槽位` / `持久化存储` / `本地只读路径` / `探测二进制`）。
+    /// 权限类别（`HTTP(S) 域名` / `总线槽位` / `持久化存储` / `本地只读路径` / `探测二进制`）。
     pub category: &'static str,
     /// 新增的权限值。
     pub value: String,
@@ -318,7 +318,7 @@ impl ApprovalDialogModel {
         let mut permission_diffs = Vec::new();
         for h in &diff.added.http_allow_hosts {
             permission_diffs.push(PermissionDiffLine {
-                category: "HTTPS 域名",
+                category: "HTTP(S) 域名",
                 value: h.clone(),
             });
         }

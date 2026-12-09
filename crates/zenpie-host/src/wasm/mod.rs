@@ -217,6 +217,7 @@ impl WasmRuntime {
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
                 caps: manifest.capabilities.clone(),
+                is_provider: slots.contains(&Slot::Provider),
                 services,
             }),
             slots,

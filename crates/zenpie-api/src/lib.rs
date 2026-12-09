@@ -1462,7 +1462,7 @@ impl PluginUpdateStatus {
 /// 权限增量（05 规范 §5.1）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDiff {
-    /// 新增允许访问的 HTTPS 域名。
+    /// 新增允许访问的 HTTP(S) 域名；普通插件仅 HTTPS，provider 可访问公网 HTTP。
     #[serde(default)]
     pub http_allow_hosts: Vec<String>,
     /// 新增总线调用槽位。

@@ -92,7 +92,7 @@ pub struct ModuleDecl {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Capabilities {
-    /// HTTPS 主机白名单，只写主机名。
+    /// 主机白名单，只写主机名；普通插件仅 HTTPS，provider 可访问公网 HTTP。
     pub http_allow_hosts: Vec<String>,
     /// 可经能力总线调用的槽位。
     pub use_slots: Vec<Slot>,
