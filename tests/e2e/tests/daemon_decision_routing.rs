@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：真实 `zenpied` + 真实官方 `router-core 0.4.0` + `provider-std` + 本地假上游，
+//! Layer B（`daemon`）：真实 `zenpied` + 真实官方 `router-core 1.2.0` + `provider-std` + 本地假上游，
 //! 完整端到端验收 `docs/specs/decision-routing-scope.md` 第 4 节全部场景 `E2E-DECISION-001` ~ `008`
 //! 及 `zenpie-plugin-test` 合规检查。
 
@@ -344,6 +344,7 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
                     {
                         "name": "single-proto-decision",
                         "strategy": "failover",
+                        "allow_protocol_translation": false,
                         "decision": {
                             "enabled": true,
                             "kind": "systemone",
@@ -1545,7 +1546,7 @@ async fn e2e_decision_008_fallbacks_redaction_and_zero_prompt_persistence() {
     }
 }
 
-/// 联合验收 `router-core 0.4.0` 实机 `describe()` 6 列表格与 `zenpie-plugin-test::ConformanceSuite` 7/7 合规。
+/// 联合验收 `router-core 1.2.0` 实机 `describe()` 6 列表格与 `zenpie-plugin-test::ConformanceSuite` 7/7 合规。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     let env = Env::start(true).await;
@@ -1608,7 +1609,7 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     let manifest =
         zenpie_host::Manifest::parse(&manifest_text).expect("parse router-core manifest");
     assert_eq!(manifest.id, "router-core");
-    assert_eq!(manifest.version, "0.4.0");
+    assert_eq!(manifest.version, "1.2.0");
     assert!(manifest.capabilities.http_allow_hosts.is_empty());
     assert!(manifest.capabilities.storage);
 
@@ -1648,7 +1649,7 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     assert_eq!(report.checks.len(), 7);
     assert!(
         report.all_passed(),
-        "router-core 0.4.0 conformance checks failed: {:?}",
+        "router-core 1.2.0 conformance checks failed: {:?}",
         report.failed_checks()
     );
 }
