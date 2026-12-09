@@ -186,7 +186,7 @@
 
 早期采用透明可控的原生打包脚本（替代重型黑盒打包器，降低跨平台工具链脆弱性；仅在 M3 需要 `.msi` / `.deb` / `.rpm` 系统安装器时按需评估 `cargo-packager`）：
 
-- **macOS `.dmg`（`scripts/make_dmg.sh`）**：
+- **macOS `.dmg`（`scripts/release/make_dmg.sh`）**：
   - 生成 `ZenPie.app` 包结构（`Contents/MacOS/zenpie-desktop`、`Contents/MacOS/zenpied`、`Contents/Resources/icon.icns`、`Contents/Info.plist`）。正式版 Bundle ID 为 `com.zenappdev.zenpie`，开发版为 `com.zenappdev.zenpie.dev`。设置 `NSHighResolutionCapable = true` 和 `LSMinimumSystemVersion = 11.0`。
   - 使用两段式 `hdiutil` 构建：按 stage 目录实际体积的 `2x + 128 MiB` 创建临时可写 HFS+ 镜像，挂载后通过 `ditto` 复制 `ZenPie.app` 与 `/Applications` 软链（规避 `hdiutil -srcfolder` 自动估算过小导致 `No space left on device`），卸载后转为 `UDZO`（`zlib-level=9`）最终镜像并输出 `.dmg.sha256`；退出 `trap` 安全检查挂载点，未成功 `detach` 绝不递归删除工作目录。
 - **Windows / Linux 归档**：构建脚本将 `zenpie-desktop[.exe]`、`zenpied[.exe]`、`README.md`、`LICENSE`（Linux 附 `.desktop` 与 SVG 图标）整理到 `<family>-v<ver>-<target>/` 后生成 `.zip` / `.tar.gz` 及 `.sha256`。

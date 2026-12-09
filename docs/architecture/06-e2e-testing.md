@@ -181,7 +181,7 @@ tests/e2e/
 | **结构化合成夹具**（`plugin.toml`、占位产物、`assets/`、`registry.json`） | `tests/e2e/src/fixture.rs` | **Builder 优先**：由 `PluginSpec` 在临时目录动态生成，让测试代码只突出当前场景关心的差异字段，不在仓库堆放冗余静态二进制文件 |
 | **真实编译夹具插件**（Stage 3+ `wasmi` / `rust-dylib` 最小测试插件） | `tests/e2e/fixtures/plugins/<name>/`（Stage 3 落地时建立） | 依赖公开 `zenpie-plugin` SDK，按需编译为 `wasm32-unknown-unknown` 与当前平台动态库供双后端共用，`publish = false` 不污染发布包 |
 | **插件侧宿主桩（`FakeHost`）** | [`crates/zenpie-plugin-test`](../../crates/zenpie-plugin-test) | 随契约 crate 独立发布至 crates.io，供 `ZenAppDev/zenpie-plugins` 与社区插件仓库直接复用（零宿主内部依赖） |
-| **网关/OTA 侧本地 Fake 上游**（Fake LLM SSE / Search / MCP / GitHub Releases） | `tests/e2e/src/fakes/`（M1 起建立） | 仅服务主仓 `zenpied` 与 OTA 端到端验收，复用工作区已批准的纯 Rust `axum`，支持请求录制与确定性错误注入 |
+| **网关/OTA 侧本地 Fake 上游**（Fake LLM SSE / Search / MCP / GitHub Releases） | `tests/e2e/src/fakes.rs` | 仅服务主仓 `zenpied` 与 OTA 端到端验收，复用工作区已批准的纯 Rust `axum`，支持请求录制与确定性错误注入 |
 
 ### 3.4 断言与代码规范
 
