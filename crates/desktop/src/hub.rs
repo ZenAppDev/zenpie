@@ -179,12 +179,26 @@ pub(crate) fn is_mutating(request: &Request) -> bool {
     )
 }
 
-/// 判断该请求是否变更了 KeyPool 凭据（供 `session.rs` 自动刷新自适应配额）。
+/// 判断该请求是否变更了 KeyPool 凭据（供 `session.rs` 自动刷新自适应配额与供应商模型目录）。
 pub(crate) fn mutates_credentials(request: &Request) -> bool {
     matches!(
         request,
         Request::AddPoolKey { .. } | Request::UpdatePoolKey { .. } | Request::ProviderFinish { .. }
     )
+}
+
+/// 判断该请求完成后是否需要由桌面端异步刷新对应供应商的模型目录（仅添加 Key、轮换密文或 OAuth 登录完成时触发）。
+pub(crate) fn model_refresh_target(request: &Request) -> Option<(Option<String>, Option<String>)> {
+    match request {
+        Request::AddPoolKey { plugin, .. } => Some((Some(plugin.clone()), None)),
+        Request::UpdatePoolKey { plugin, req, .. } if req.secret.is_some() => {
+            Some((Some(plugin.clone()), None))
+        }
+        Request::ProviderFinish {
+            plugin, provider, ..
+        } => Some((Some(plugin.clone()), Some(provider.clone()))),
+        _ => None,
+    }
 }
 
 /// 将 MCP 远程端点 URL 规范化用于前端去重比对（小写协议与主机、去掉默认端口与末尾 `/`、忽略 `#fragment`）。

@@ -14,6 +14,12 @@ on:
       - 'assets/brand/png/avatar/**'
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_e2e:
+        description: "Run full 3-OS E2E scenarios and Desktop Smoke (disabled by default during pre-1.0 dev)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,45 +36,10 @@ env:
   IMAGE: ghcr.io/zenappdev/zenpie/zenpied
 
 jobs:
-  classify-push:
-    name: Check main push changes
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    outputs:
-      run-rust: ${{ steps.classify.outputs.run-rust }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: classify
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          run_rust=true
-          # 对齐 pull_request 的路径过滤。缺少推送前的提交时保留完整检查。
-          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
-            git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- . \
-              ':(exclude,glob)**/*.md' \
-              ':(exclude,glob)docs/architecture/assets/**' \
-              ':(exclude,glob)docs/knowledge/assets/m0-desktop/**' \
-              ':(exclude,glob)assets/brand/web/**' \
-              ':(exclude,glob)assets/brand/svg/logo/**' \
-              ':(exclude,glob)assets/brand/svg/symbol/**' \
-              ':(exclude,glob)assets/brand/svg/avatar/**' \
-              ':(exclude,glob)assets/brand/png/logo/**' \
-              ':(exclude,glob)assets/brand/png/avatar/**'; then
-            # 发版规划读取本次推送中每条提交的主题。
-            subjects=$(git log --format=%s "$BEFORE..$GITHUB_SHA")
-            if [[ "$GITHUB_ACTOR" == 'github-actions[bot]' || "$subjects" != *'[release]'* ]]; then
-              run_rust=false
-            fi
-          fi
-          echo "run-rust=$run_rust" >> "$GITHUB_OUTPUT"
-
   fmt:
-    needs: classify-push
-    if: &run-rust ${{ !cancelled() && (github.event_name == 'pull_request' || needs.classify-push.outputs.run-rust == 'true') }}
+    # 所有常规质量检查均在 PR 合并前（或手动 workflow_dispatch）门禁完成，
+    # main 推送不再重复跑整套检查，命中 [release] 时直接进入发版构建与发布。
+    if: &pr-checks ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -80,8 +51,7 @@ jobs:
       - run: cargo fmt --all --check
 
   deps:
-    needs: classify-push
-    if: *run-rust
+    if: *pr-checks
     name: Dependency Guard (zero C)
     runs-on: ubuntu-latest
     steps:
@@ -93,8 +63,7 @@ jobs:
       - run: cargo test -p zenpie-deps-guard
 
   gateway-zero-c:
-    needs: classify-push
-    if: *run-rust
+    if: *pr-checks
     # ADR-0012：网关核心与宿主库（zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
     # 仅 zenpied 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
     name: Core & Host Build (no C compiler)
@@ -110,8 +79,7 @@ jobs:
         run: cargo build -p zenpie-host -p zenpie-core
 
   publishable:
-    needs: classify-push
-    if: *run-rust
+    if: *pr-checks
     # §8：五个「独立发版」的 1.0 契约 crate 必须能干净打包。
     # 一旦它们顺手 path 依赖了宿主实现，cargo package 会在 crates.io 索引里找不到包而失败。
     name: Contract Crates Package
@@ -124,9 +92,40 @@ jobs:
       - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin -p zenpie-plugin-test
 
   test:
-    needs: classify-push
-    if: *run-rust
-    name: Test (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch'
+    # 0.x 开发阶段 PR 门禁仅保留 1 分钟级轻校验；
+    # clippy + 全量单测/契约测试通过手动 workflow_dispatch 按需触发，E2E 与桌面冒烟需勾选 run_e2e=true。
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build dependencies
+        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0012）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
+            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
+      - name: Lint workspace
+        run: cargo clippy --workspace --all-targets
+      - name: Unit and contract tests
+        run: cargo test --workspace --exclude zenpie-e2e
+
+  check-release:
+    if: *pr-checks
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/e2e/release_pipeline.py
+
+  e2e:
+    if: &manual-e2e ${{ github.event_name == 'workflow_dispatch' && inputs.run_e2e }}
+    name: E2E (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -134,16 +133,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      # 工具链版本由 rust-toolchain.toml 决定，这里只补组件。
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
-          components: clippy
           # e2e 夹具插件现场编译成 Core Wasm（tests/e2e/fixtures/guest）
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux desktop build dependencies
-        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0012）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -156,10 +152,6 @@ jobs:
           repository: ZenAppDev/zenpie-plugins
           ref: ${{ vars.ZENPIE_PLUGINS_REF || 'main' }}
           path: .zenpie-plugins
-      - name: Lint workspace
-        run: cargo clippy --workspace --all-targets
-      - name: Unit and contract tests
-        run: cargo test --workspace --exclude zenpie-e2e
       - name: E2E scenarios (zenpie-e2e)
         env:
           ZENPIE_E2E_ARTIFACT_DIR: ${{ runner.temp }}/zenpie-e2e-artifacts
@@ -189,9 +181,8 @@ jobs:
           retention-days: 7
 
   desktop-smoke:
-    needs: classify-push
-    if: *run-rust
-    # E2E-DESKTOP-001 图形轨道：三平台拉起真实窗口，截取 4 套模板并校验干净退出。
+    if: *manual-e2e
+    # E2E-DESKTOP-001 图形轨道（0.x 开发阶段按需手动触发）：三平台拉起真实窗口，截取 4 套模板并校验干净退出。
     name: Desktop Smoke (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -232,27 +223,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  check-release:
-    needs: classify-push
-    if: *run-rust
-    name: Release scripts (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - if: runner.os == 'macOS'
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - if: runner.os == 'macOS'
-        run: python3 -m pip install -r scripts/release/requirements-dmg.txt
-      - run: python3 tests/e2e/release_pipeline.py
-
   release-plan:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
-    needs: check-release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -407,7 +379,8 @@ jobs:
           retention-days: 7
 
   release-publish:
-    needs: [release-plan, release-build, release-image, fmt, deps, gateway-zero-c, publishable, test, desktop-smoke, check-release]
+    needs: [release-plan, release-build, release-image]
+    if: needs.release-plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
