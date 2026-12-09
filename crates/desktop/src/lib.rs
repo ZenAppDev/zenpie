@@ -4,6 +4,8 @@
 
 pub mod agent_sync;
 pub mod daemonctl;
+pub mod demo;
+pub mod diff_util;
 pub mod federation;
 mod hub;
 pub mod matrix;
