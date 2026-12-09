@@ -264,7 +264,12 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
             .call_agent(id, "detect", json!({"agent-id": agent}))
             .await
             .expect("detect");
-        assert_eq!(detect["installed"], false, "{id}: 沙箱 PATH 为空");
+        assert!(detect["binary"].is_null(), "{id}: 沙箱 PATH 为空");
+        let seeded = matches!(agent, "codex" | "claude" | "zed" | "dsh");
+        assert_eq!(
+            detect["installed"], seeded,
+            "{id}: 空 PATH 下有预置配置文件的 Agent 判定为已安装，无配置的判定为未安装"
+        );
 
         let index = host
             .call_skills("list-index", json!({"scope": {"agent": agent}}))

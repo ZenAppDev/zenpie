@@ -54,8 +54,8 @@
 - `assets/brand/**`：ADR-0008
 - ``
   - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0012
-  - `Dockerfile`：ADR-0012
   - `deny.toml`：ADR-0012
+  - `Dockerfile`：ADR-0012
 - `crates/**`：ADR-0012
 - `crates/desktop/Cargo.toml`：ADR-0005
 - `crates/desktop/src/federation.rs`：ADR-0005
