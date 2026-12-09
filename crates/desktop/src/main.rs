@@ -28,6 +28,7 @@ use std::time::Duration;
 use desktop::shell::PageId;
 use desktop::tokens::{ThemeMode, size};
 use desktop::ui::{ShellView, apply_theme};
+use desktop::win_install::{self, SelfInstallOutcome, WindowCommand};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
@@ -39,6 +40,7 @@ const USAGE: &str = "\
   --theme <light|dark>   初始主题
   --drawer               启动时展开侧边抽屉
   --demo                 以演示数据启动，不连接本机 zenpied
+  --minimized            启动时隐藏主窗口（后台运行网关，供开机自启使用）
   --size <WxH>           初始窗口尺寸（如 1400x880）
   --exit-after-ms <MS>   渲染指定毫秒后自动干净退出
   -V, --version          打印版本号
@@ -223,6 +225,421 @@ mod win_icon {
     }
 }
 
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows 快捷方式与已知目录需调用纯 Rust COM（IShellLinkW/IPersistFile）与 SHGetKnownFolderPath，零 powershell 弹窗且零 C 依赖"
+)]
+mod win_shell {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    use desktop::win_install::{InstallBackends, ShortcutSpec};
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize, IPersistFile,
+    };
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        ShellLink,
+    };
+    use windows::core::{GUID, HSTRING, Interface};
+
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl ComGuard {
+        fn init() -> Result<Self, String> {
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if hr.is_ok() {
+                Ok(Self {
+                    should_uninit: true,
+                })
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Current thread is already initialized in MTA; COM calls still work without uninit.
+                Ok(Self {
+                    should_uninit: false,
+                })
+            } else {
+                Err(format!("CoInitializeEx failed: {hr:?}"))
+            }
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    pub(super) fn create_shortcut(spec: &ShortcutSpec) -> Result<(), String> {
+        if let Some(parent) = spec.link_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
+        let _com = ComGuard::init()?;
+        let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(ShellLink) failed: {e}"))?;
+
+        let target = HSTRING::from(spec.target_path.as_os_str());
+        let working_dir = HSTRING::from(spec.working_dir.as_os_str());
+        let icon_path = HSTRING::from(spec.icon_path.as_os_str());
+        let link_path = HSTRING::from(spec.link_path.as_os_str());
+
+        unsafe {
+            link.SetPath(&target)
+                .map_err(|e| format!("IShellLinkW::SetPath failed: {e}"))?;
+            link.SetWorkingDirectory(&working_dir)
+                .map_err(|e| format!("IShellLinkW::SetWorkingDirectory failed: {e}"))?;
+            link.SetIconLocation(&icon_path, spec.icon_index)
+                .map_err(|e| format!("IShellLinkW::SetIconLocation failed: {e}"))?;
+            if !spec.description.is_empty() {
+                let desc = HSTRING::from(spec.description.as_str());
+                link.SetDescription(&desc)
+                    .map_err(|e| format!("IShellLinkW::SetDescription failed: {e}"))?;
+            }
+            if !spec.arguments.is_empty() {
+                let args = HSTRING::from(spec.arguments.as_str());
+                link.SetArguments(&args)
+                    .map_err(|e| format!("IShellLinkW::SetArguments failed: {e}"))?;
+            }
+        }
+
+        let persist: IPersistFile = link
+            .cast()
+            .map_err(|e| format!("QueryInterface(IPersistFile) failed: {e}"))?;
+        unsafe { persist.Save(&link_path, true) }
+            .map_err(|e| format!("IPersistFile::Save failed: {e}"))?;
+        Ok(())
+    }
+
+    fn known_folder(id: &GUID) -> Option<PathBuf> {
+        let pwstr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+        let wide = unsafe { pwstr.as_wide() };
+        let path = if wide.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(OsString::from_wide(wide)))
+        };
+        unsafe { CoTaskMemFree(Some(pwstr.0 as *const _)) };
+        path
+    }
+
+    fn known_desktop_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_Desktop)
+    }
+
+    fn known_programs_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_Programs)
+    }
+
+    pub(super) fn register_backends() {
+        desktop::win_install::register_install_backends(InstallBackends {
+            write_shortcut: create_shortcut,
+            desktop_dir: known_desktop_dir,
+            programs_dir: known_programs_dir,
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_shortcut(path: &std::path::Path) -> Result<ShortcutSpec, String> {
+        use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+        use windows::Win32::System::Com::STGM_READ;
+
+        let _com = ComGuard::init()?;
+        let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(ShellLink) failed: {e}"))?;
+        let persist: IPersistFile = link
+            .cast()
+            .map_err(|e| format!("QueryInterface(IPersistFile) failed: {e}"))?;
+        let link_h = HSTRING::from(path.as_os_str());
+        unsafe { persist.Load(&link_h, STGM_READ) }
+            .map_err(|e| format!("IPersistFile::Load failed: {e}"))?;
+
+        let trim_wide = |buf: &[u16]| -> OsString {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            OsString::from_wide(&buf[..end])
+        };
+
+        let mut target_buf = [0u16; 1024];
+        let mut find_data = WIN32_FIND_DATAW::default();
+        let mut work_buf = [0u16; 1024];
+        let mut icon_buf = [0u16; 1024];
+        let mut desc_buf = [0u16; 1024];
+        let mut args_buf = [0u16; 1024];
+        let mut icon_index = 0i32;
+
+        unsafe {
+            link.GetPath(&mut target_buf, &mut find_data, 0)
+                .map_err(|e| format!("IShellLinkW::GetPath failed: {e}"))?;
+            link.GetWorkingDirectory(&mut work_buf)
+                .map_err(|e| format!("IShellLinkW::GetWorkingDirectory failed: {e}"))?;
+            link.GetIconLocation(&mut icon_buf, &mut icon_index)
+                .map_err(|e| format!("IShellLinkW::GetIconLocation failed: {e}"))?;
+            link.GetDescription(&mut desc_buf)
+                .map_err(|e| format!("IShellLinkW::GetDescription failed: {e}"))?;
+            link.GetArguments(&mut args_buf)
+                .map_err(|e| format!("IShellLinkW::GetArguments failed: {e}"))?;
+        }
+
+        Ok(ShortcutSpec {
+            link_path: path.to_path_buf(),
+            target_path: PathBuf::from(trim_wide(&target_buf)),
+            working_dir: PathBuf::from(trim_wide(&work_buf)),
+            icon_path: PathBuf::from(trim_wide(&icon_buf)),
+            icon_index,
+            description: trim_wide(&desc_buf).to_string_lossy().into_owned(),
+            arguments: trim_wide(&args_buf).to_string_lossy().into_owned(),
+        })
+    }
+}
+
+mod win_window {
+    use std::sync::OnceLock;
+    #[cfg(not(windows))]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use desktop::win_install::{WindowCommand, WindowHooks};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    static WINDOW_CMD_TX: OnceLock<UnboundedSender<WindowCommand>> = OnceLock::new();
+    #[cfg(not(windows))]
+    static NON_WIN_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+    #[cfg(windows)]
+    #[allow(
+        unsafe_code,
+        reason = "Windows 主窗口恢复/置顶/隐藏与单实例前台授权需调用 user32 ShowWindow/SetForegroundWindow/AllowSetForegroundWindow"
+    )]
+    mod platform {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicIsize, Ordering};
+
+        use desktop::win_install::WindowCommand;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE,
+            GetClassNameW, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow,
+            IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+            WS_EX_TOOLWINDOW,
+        };
+        use windows::core::BOOL;
+
+        static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+        struct SearchState {
+            pid: u32,
+            preferred: isize,
+            fallback: isize,
+        }
+
+        unsafe extern "system" fn find_main_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let state = unsafe { &mut *(lparam.0 as *mut SearchState) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != state.pid {
+                return BOOL(1);
+            }
+            let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+                return BOOL(1);
+            }
+            let mut class_buf = [0u16; 64];
+            let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+            let class_name = if len > 0 {
+                String::from_utf16_lossy(&class_buf[..len as usize])
+            } else {
+                String::new()
+            };
+            let raw = hwnd.0 as isize;
+            if class_name == "Zed::Window" {
+                state.preferred = raw;
+                return BOOL(0);
+            }
+            if state.fallback == 0 {
+                state.fallback = raw;
+            }
+            BOOL(1)
+        }
+
+        fn valid_hwnd(raw: isize) -> Option<HWND> {
+            if raw == 0 {
+                return None;
+            }
+            let hwnd = HWND(raw as *mut c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                Some(hwnd)
+            } else {
+                None
+            }
+        }
+
+        fn discover_main_hwnd() -> Option<HWND> {
+            let mut state = SearchState {
+                pid: std::process::id(),
+                preferred: 0,
+                fallback: 0,
+            };
+            let _ = unsafe { EnumWindows(Some(find_main_cb), LPARAM((&raw mut state) as isize)) };
+            let raw = if state.preferred != 0 {
+                state.preferred
+            } else {
+                state.fallback
+            };
+            if raw != 0 {
+                MAIN_HWND.store(raw, Ordering::SeqCst);
+                valid_hwnd(raw)
+            } else {
+                None
+            }
+        }
+
+        pub(super) fn capture_main_hwnd() {
+            let _ = discover_main_hwnd();
+        }
+
+        fn resolve_main_hwnd() -> Option<HWND> {
+            valid_hwnd(MAIN_HWND.load(Ordering::SeqCst)).or_else(discover_main_hwnd)
+        }
+
+        pub(super) fn allow_set_foreground_any() {
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        }
+
+        fn restore_and_foreground(hwnd: HWND) {
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                } else if !IsWindowVisible(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+
+        /// Returns `(handled_natively, optional_gpui_followup)` so `ToggleVisible` never double-toggles.
+        pub(super) fn apply_native_command(cmd: WindowCommand) -> (bool, Option<WindowCommand>) {
+            let Some(hwnd) = resolve_main_hwnd() else {
+                return (false, Some(cmd));
+            };
+            match cmd {
+                WindowCommand::Focus => {
+                    restore_and_foreground(hwnd);
+                    (true, Some(WindowCommand::Focus))
+                }
+                WindowCommand::Show => {
+                    restore_and_foreground(hwnd);
+                    (true, Some(WindowCommand::Show))
+                }
+                WindowCommand::Hide => {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    (true, None)
+                }
+                WindowCommand::ToggleVisible => {
+                    let shown =
+                        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+                    if shown {
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
+                        (true, None)
+                    } else {
+                        restore_and_foreground(hwnd);
+                        (true, Some(WindowCommand::Focus))
+                    }
+                }
+            }
+        }
+
+        pub(super) fn is_visible() -> bool {
+            resolve_main_hwnd().is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn capture_main_hwnd() {
+        platform::capture_main_hwnd();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn allow_set_foreground_any() {
+        platform::allow_set_foreground_any();
+    }
+
+    fn dispatch(cmd: WindowCommand) -> bool {
+        #[cfg(windows)]
+        {
+            let (handled_natively, followup) = platform::apply_native_command(cmd);
+            let queued = followup
+                .and_then(|next| WINDOW_CMD_TX.get().map(|tx| tx.send(next).is_ok()))
+                .unwrap_or(false);
+            handled_natively || queued
+        }
+        #[cfg(not(windows))]
+        {
+            let effective = match cmd {
+                WindowCommand::Hide => {
+                    NON_WIN_VISIBLE.store(false, Ordering::SeqCst);
+                    WindowCommand::Hide
+                }
+                WindowCommand::Show | WindowCommand::Focus => {
+                    NON_WIN_VISIBLE.store(true, Ordering::SeqCst);
+                    cmd
+                }
+                WindowCommand::ToggleVisible => {
+                    if NON_WIN_VISIBLE.load(Ordering::SeqCst) {
+                        NON_WIN_VISIBLE.store(false, Ordering::SeqCst);
+                        WindowCommand::Hide
+                    } else {
+                        NON_WIN_VISIBLE.store(true, Ordering::SeqCst);
+                        WindowCommand::Focus
+                    }
+                }
+            };
+            WINDOW_CMD_TX
+                .get()
+                .is_some_and(|tx| tx.send(effective).is_ok())
+        }
+    }
+
+    fn is_visible() -> bool {
+        #[cfg(windows)]
+        {
+            platform::is_visible()
+        }
+        #[cfg(not(windows))]
+        {
+            NON_WIN_VISIBLE.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Initialize the process-wide window wake channel and register [`WindowHooks`] for
+    /// single-instance IPC and Wave 2 tray reuse.
+    pub(super) fn init_window_control(starts_minimized: bool) -> UnboundedReceiver<WindowCommand> {
+        #[cfg(not(windows))]
+        NON_WIN_VISIBLE.store(!starts_minimized, Ordering::SeqCst);
+        #[cfg(windows)]
+        let _ = starts_minimized;
+        let (tx, rx) = unbounded_channel();
+        let _ = WINDOW_CMD_TX.set(tx);
+        desktop::win_install::register_window_hooks(WindowHooks {
+            dispatch,
+            is_visible,
+        });
+        rx
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Args {
     page: Option<PageId>,
@@ -231,6 +648,7 @@ struct Args {
     size: Option<(f32, f32)>,
     exit_after: Option<Duration>,
     demo: bool,
+    minimized: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -252,6 +670,7 @@ where
         size: None,
         exit_after: None,
         demo: false,
+        minimized: false,
     };
     let mut it = it.into_iter();
     while let Some(raw) = it.next() {
@@ -277,6 +696,7 @@ where
             }
             "--drawer" => args.drawer = true,
             "--demo" => args.demo = true,
+            "--minimized" => args.minimized = true,
             "--size" => {
                 let v = value()?;
                 let (w, h) = v
@@ -315,6 +735,37 @@ impl Drop for DesktopSingleInstance {
     }
 }
 
+/// Parse single-instance IPC payload (`{"cmd":"focus"|"show"|"hide"|"toggle"}`), defaulting to `Focus`.
+fn parse_ipc_window_command(req: &[u8]) -> WindowCommand {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(req) else {
+        return WindowCommand::Focus;
+    };
+    match val.get("cmd").and_then(serde_json::Value::as_str) {
+        Some("hide") => WindowCommand::Hide,
+        Some("show") => WindowCommand::Show,
+        Some("toggle") => WindowCommand::ToggleVisible,
+        _ => WindowCommand::Focus,
+    }
+}
+
+/// Signal `"focus"` to an already-running desktop instance over single-instance IPC.
+fn signal_existing_instance(runtime: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    win_window::allow_set_foreground_any();
+    let ep = zenpie_x::ipc::Endpoint::for_named(runtime, "zenpie-desktop");
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return false;
+    };
+    rt.block_on(async move {
+        zenpie_x::ipc::call(&ep, br#"{"cmd":"focus"}"#)
+            .await
+            .is_ok()
+    })
+}
+
 /// 抢占桌面端单实例端点（04-cicd-ota.md §5.5.4 第 3 步）。
 /// 返回 `Ok(Some(guard))` 表示当前进程成为唯一实例；`Ok(None)` 表示已有实例在运行（已通知后可直接退出）。
 fn acquire_desktop_instance(
@@ -339,12 +790,28 @@ fn acquire_desktop_instance(
                     Ok(server) => {
                         let _ = ready_tx.send(Ok(true));
                         let _ = server
-                            .serve(|_req| async { br#"{"ok":"focused"}"#.to_vec() }, async {
-                                let _ = stop_rx.await;
-                            })
+                            .serve(
+                                |req| async move {
+                                    let cmd = parse_ipc_window_command(&req);
+                                    let _ = win_install::dispatch_window_command(cmd);
+                                    match cmd {
+                                        WindowCommand::Hide => br#"{"ok":"hidden"}"#.to_vec(),
+                                        WindowCommand::Show => br#"{"ok":"shown"}"#.to_vec(),
+                                        WindowCommand::ToggleVisible => {
+                                            br#"{"ok":"toggled"}"#.to_vec()
+                                        }
+                                        WindowCommand::Focus => br#"{"ok":"focused"}"#.to_vec(),
+                                    }
+                                },
+                                async {
+                                    let _ = stop_rx.await;
+                                },
+                            )
                             .await;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                        #[cfg(windows)]
+                        win_window::allow_set_foreground_any();
                         let _ = zenpie_x::ipc::call(&ep_thread, br#"{"cmd":"focus"}"#).await;
                         let _ = ready_tx.send(Ok(false));
                     }
@@ -425,9 +892,41 @@ fn main() -> ExitCode {
         win_console::attach_parent_console();
     }
 
+    // 注册 Windows COM 快捷方式与已知目录后端（供自安装与 Settings UI 共用）
+    #[cfg(windows)]
+    win_shell::register_backends();
+
+    let resolved_dirs = zenpie_x::dirs::Dirs::resolve(None).ok();
+
+    // Windows 自安装（必须严格位于 Step 1 `--zenpie-apply-update` 之后、单实例锁之前）：
+    // 发布版从 `~/.zenpie/bin/` 之外启动时，自动安装到 `~/.zenpie/bin/`、创建桌面与开始菜单快捷方式并重拉起。
+    if let Some(dirs) = resolved_dirs.as_ref() {
+        let forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        match win_install::maybe_self_install(
+            dirs,
+            args.demo,
+            args.exit_after.is_some(),
+            &forward_args,
+            signal_existing_instance,
+        ) {
+            SelfInstallOutcome::InstalledAndRelaunched { .. }
+            | SelfInstallOutcome::FocusedExisting { .. } => {
+                return ExitCode::SUCCESS;
+            }
+            SelfInstallOutcome::FallbackInPlace(reason) => {
+                eprintln!("zenpie-desktop: Windows 自安装降级原地启动：{reason}");
+            }
+            SelfInstallOutcome::Skipped(_) => {}
+        }
+    }
+
+    // 注册跨平台主窗口控制钩子（单实例 IPC 唤起与 Wave 2 托盘复用）
+    win_install::set_started_minimized(args.minimized);
+    let mut window_cmd_rx = win_window::init_window_control(args.minimized);
+
     // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
     let saved_prefs = if !args.demo
-        && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
+        && let Some(dirs) = resolved_dirs.as_ref()
     {
         let _ = dirs.migrate_legacy_if_needed(None);
         desktop::prefs::DesktopPrefs::load(&dirs.config).0
@@ -457,7 +956,7 @@ fn main() -> ExitCode {
     let mut applied_notice: Option<String> = None;
     if !args.demo
         && args.exit_after.is_none()
-        && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
+        && let Some(dirs) = resolved_dirs.as_ref()
     {
         let _ = dirs.ensure();
         match acquire_desktop_instance(&dirs.runtime) {
@@ -540,6 +1039,8 @@ fn main() -> ExitCode {
                     px(size::MIN_WINDOW.1),
                 )),
                 app_id: Some("dev.zenpie.desktop".into()),
+                show: !args.minimized,
+                focus: !args.minimized,
                 titlebar: Some(TitlebarOptions {
                     title: Some("ZenPie".into()),
                     appears_transparent: true,
@@ -550,9 +1051,16 @@ fn main() -> ExitCode {
             let (page, theme, drawer) = (initial_page.clone(), initial_theme, args.drawer);
             let demo = args.demo;
             let notice = applied_notice.clone();
+            let main_window_handle: std::rc::Rc<std::cell::Cell<Option<AnyWindowHandle>>> =
+                std::rc::Rc::new(std::cell::Cell::new(None));
+            let main_handle_open = main_window_handle.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
+                main_handle_open.set(Some(window.window_handle()));
                 #[cfg(windows)]
-                win_icon::apply_process_window_icons();
+                {
+                    win_window::capture_main_hwnd();
+                    win_icon::apply_process_window_icons();
+                }
                 cx.new(|cx| {
                     let mut view = ShellView::new(page, theme, drawer).with_focus(cx);
                     if let Some(ver) = notice {
@@ -566,6 +1074,42 @@ fn main() -> ExitCode {
                 })
             })
             .detach_and_log_err(cx);
+            cx.spawn(async move |cx| {
+                while let Some(cmd) = window_cmd_rx.recv().await {
+                    let handle_ref = main_window_handle.clone();
+                    cx.update(|cx| {
+                        let target = handle_ref.get().or_else(|| cx.windows().into_iter().next());
+                        match cmd {
+                            WindowCommand::Focus | WindowCommand::Show => {
+                                #[cfg(target_os = "macos")]
+                                cx.activate(true);
+                                if let Some(h) = target
+                                    && h.update(cx, |_, window, _| window.activate_window())
+                                        .is_err()
+                                    && let Some(fallback) = cx.windows().into_iter().next()
+                                {
+                                    handle_ref.set(Some(fallback));
+                                    let _ = fallback.update(cx, |_, window, _| {
+                                        window.activate_window();
+                                    });
+                                }
+                            }
+                            WindowCommand::Hide => {
+                                #[cfg(target_os = "macos")]
+                                cx.hide();
+                            }
+                            WindowCommand::ToggleVisible => {
+                                #[cfg(target_os = "macos")]
+                                cx.activate(true);
+                                if let Some(h) = target {
+                                    let _ = h.update(cx, |_, window, _| window.activate_window());
+                                }
+                            }
+                        }
+                    });
+                }
+            })
+            .detach();
             if let Some(after) = args.exit_after {
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(after).await;
@@ -582,8 +1126,9 @@ mod tests {
     use std::time::Duration;
 
     use desktop::tokens::ThemeMode;
+    use desktop::win_install::WindowCommand;
 
-    use super::{Args, CliAction, parse_args};
+    use super::{Args, CliAction, parse_args, parse_ipc_window_command};
 
     #[test]
     fn parses_version_and_help_flags() {
@@ -598,6 +1143,7 @@ mod tests {
         let action = parse_args([
             "--demo",
             "--drawer",
+            "--minimized",
             "--theme",
             "dark",
             "--size",
@@ -615,8 +1161,90 @@ mod tests {
                 size: Some((1240.0, 800.0)),
                 exit_after: Some(Duration::from_millis(500)),
                 demo: true,
+                minimized: true,
             })
         );
         assert!(parse_args(["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn parses_single_instance_ipc_window_commands() {
+        assert_eq!(
+            parse_ipc_window_command(br#"{"cmd":"focus"}"#),
+            WindowCommand::Focus
+        );
+        assert_eq!(
+            parse_ipc_window_command(br#"{"cmd":"show"}"#),
+            WindowCommand::Show
+        );
+        assert_eq!(
+            parse_ipc_window_command(br#"{"cmd":"hide"}"#),
+            WindowCommand::Hide
+        );
+        assert_eq!(
+            parse_ipc_window_command(br#"{"cmd":"toggle"}"#),
+            WindowCommand::ToggleVisible
+        );
+        assert_eq!(parse_ipc_window_command(b"invalid"), WindowCommand::Focus);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn creates_and_roundtrips_windows_lnk_shortcut_in_temp_dir() {
+        use desktop::win_install::{
+            SHORTCUT_DESCRIPTION, SHORTCUT_NAME, ensure_windows_shortcuts_with,
+            normalize_windows_path,
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin_dir = tmp.path().join(".zenpie").join("bin");
+        let target_exe = bin_dir.join("zenpie-desktop.exe");
+        let desktop_dir = tmp.path().join("Desktop");
+        let programs_dir = tmp.path().join("Programs");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::write(&target_exe, b"MZfake").expect("write fake exe");
+
+        let report = ensure_windows_shortcuts_with(
+            &target_exe,
+            Some(&desktop_dir),
+            Some(&programs_dir),
+            super::win_shell::create_shortcut,
+        )
+        .expect("create real Windows COM shortcuts");
+
+        let desktop_lnk = report.desktop_shortcut.expect("desktop shortcut");
+        let start_lnk = report.start_menu_shortcut.expect("start menu shortcut");
+        assert_eq!(desktop_lnk, desktop_dir.join(SHORTCUT_NAME));
+        assert_eq!(start_lnk, programs_dir.join(SHORTCUT_NAME));
+
+        // Verify real Shell Link Binary File Format header (HeaderSize=0x4C + CLSID_ShellLink)
+        // and COM round-trip readback for both Desktop & Start Menu shortcuts.
+        const LNK_HEADER_PREFIX: [u8; 20] = [
+            0x4C, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+        ];
+        for lnk in [&desktop_lnk, &start_lnk] {
+            let bytes = std::fs::read(lnk).expect("read .lnk bytes");
+            assert!(
+                bytes.starts_with(&LNK_HEADER_PREFIX),
+                "{} must start with valid MS-SHLLINK magic header",
+                lnk.display()
+            );
+            let loaded = super::win_shell::read_shortcut(lnk).expect("read back .lnk via COM");
+            assert_eq!(
+                normalize_windows_path(&loaded.target_path),
+                normalize_windows_path(&target_exe)
+            );
+            assert_eq!(
+                normalize_windows_path(&loaded.working_dir),
+                normalize_windows_path(&bin_dir)
+            );
+            assert_eq!(
+                normalize_windows_path(&loaded.icon_path),
+                normalize_windows_path(&target_exe)
+            );
+            assert_eq!(loaded.icon_index, 0);
+            assert_eq!(loaded.description, SHORTCUT_DESCRIPTION);
+        }
     }
 }

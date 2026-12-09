@@ -1557,6 +1557,7 @@ dependencies = [
 name = "desktop"
 version = "0.4.0"
 dependencies = [
+ "embed-resource",
  "gpui-kit",
  "keyring",
  "mimalloc",
@@ -1566,6 +1567,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "vc-ltl",
+ "windows 0.62.2",
  "zenpie-agent",
  "zenpie-api",
  "zenpie-client",

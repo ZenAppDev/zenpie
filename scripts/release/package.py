@@ -58,6 +58,22 @@ Terminal=false
 Categories=Development;Utility;
 """
 
+WINDOWS_DESKTOP_README_NOTE = """
+
+---
+
+## Windows Installation
+
+Running `zenpie-desktop.exe` from this archive automatically installs `zenpie-desktop.exe`
+and `zenpied.exe` into `%USERPROFILE%\\.zenpie\\bin\\` and creates **Desktop** and
+**Start Menu** (`ZenPie.lnk`) shortcuts so future OTA updates run cleanly from a fixed
+user-writable location.
+
+To run directly from an extracted folder without installing or creating shortcuts
+(portable mode), set the environment variable `ZENPIE_NO_INSTALL=1` before launching
+`zenpie-desktop.exe`.
+"""
+
 
 class PackageError(Exception):
     pass
@@ -100,7 +116,10 @@ def collect(family: str, target: str, bin_dir: str) -> List[Tuple[str, bytes, in
             files.append((name + exe, f.read(), 0o755))
     for doc in ("README.md", "LICENSE"):
         with open(os.path.join(ROOT, doc), "rb") as f:
-            files.append((doc, f.read(), 0o644))
+            data = f.read()
+        if doc == "README.md" and family == "zenpie-desktop" and "windows" in target:
+            data = data + WINDOWS_DESKTOP_README_NOTE.encode("utf-8")
+        files.append((doc, data, 0o644))
     if family == "zenpie-desktop" and "linux" in target:
         files.append(("zenpie.desktop", DESKTOP_ENTRY.encode(), 0o644))
         files.append(("zenpie.svg", icon_svg(), 0o644))
@@ -191,6 +210,12 @@ def self_test() -> None:
                 if family == "zenpie-desktop" and "linux" in target:
                     expect |= {f"{top}/zenpie.desktop", f"{top}/zenpie.svg"}
                 assert set(members) == expect, (set(members) ^ expect)
+                readme_text = members[f"{top}/README.md"][0].decode("utf-8")
+                if family == "zenpie-desktop" and "windows" in target:
+                    assert "%USERPROFILE%\\.zenpie\\bin\\" in readme_text, "Windows zip README 缺少安装目录说明"
+                    assert "ZENPIE_NO_INSTALL=1" in readme_text, "Windows zip README 缺少便携模式开关说明"
+                else:
+                    assert "ZENPIE_NO_INSTALL=1" not in readme_text, "非 Windows 桌面归档不应附加 Windows 安装说明"
                 for name, (_, mode) in members.items():
                     assert ".." not in name and not name.startswith("/") and "\\" not in name, name
                     if name.endswith(tuple(f"/{b}{exe}" for b in binaries)):
