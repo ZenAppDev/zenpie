@@ -24,7 +24,8 @@ use zenpie_api::{
 };
 use zenpie_core::Strategy;
 use zenpie_core::config::{
-    GatewayConfig, PeerRecord, PipelineConfigRecord, PoolSpec, StoredKey, ZoneProfileRecord,
+    GatewayConfig, PeerRecord, PipelineConfigRecord, PoolSpec, ProtocolConfigRecord, StoredKey,
+    ZoneProfileRecord,
 };
 use zenpie_host::Slot;
 use zenpie_x::sync::{
@@ -203,6 +204,7 @@ pub(crate) fn export_gateway_snapshot(
     let mut provider_settings = BTreeMap::new();
     let mut mcp_settings = BTreeMap::new();
     let mut pipeline_settings = BTreeMap::new();
+    let mut protocol_settings = BTreeMap::new();
 
     for (pid, mods) in &cfg.plugin_settings {
         let slots = slot_by_plugin.get(pid);
@@ -210,6 +212,8 @@ pub(crate) fn export_gateway_snapshot(
             || pid.contains("router");
         let is_mcp =
             slots.is_some_and(|v| v.iter().any(|x| x == Slot::Mcp.as_str())) || pid.contains("mcp");
+        let is_protocol = slots.is_some_and(|v| v.iter().any(|x| x == Slot::Protocol.as_str()))
+            || pid.starts_with("protocol-");
         let is_pipeline = slots.is_some_and(|v| {
             v.iter()
                 .any(|x| x == Slot::Middleware.as_str() || x == Slot::Observer.as_str())
@@ -220,6 +224,8 @@ pub(crate) fn export_gateway_snapshot(
             router_settings.insert(pid.clone(), mods.clone());
         } else if is_mcp {
             mcp_settings.insert(pid.clone(), mods.clone());
+        } else if is_protocol {
+            protocol_settings.insert(pid.clone(), mods.clone());
         } else if is_pipeline {
             pipeline_settings.insert(pid.clone(), mods.clone());
         } else {
@@ -308,6 +314,22 @@ pub(crate) fn export_gateway_snapshot(
         files.insert(
             "gateway/pipeline.json".into(),
             String::from_utf8_lossy(&canonical_json_bytes(&pipeline_val)).into_owned(),
+        );
+    }
+
+    // 6b. gateway/protocol.json（独占 protocol 槽位配置与插件设置，14 规范 §7.1）
+    if !protocol_settings.is_empty() || !cfg.protocol.is_default() {
+        let protocol_val = sanitize_value_paths(
+            &json!({
+                "schema_version": 1,
+                "protocol": cfg.protocol,
+                "settings": protocol_settings,
+            }),
+            &path_ctx,
+        )?;
+        files.insert(
+            "gateway/protocol.json".into(),
+            String::from_utf8_lossy(&canonical_json_bytes(&protocol_val)).into_owned(),
         );
     }
 
@@ -417,6 +439,21 @@ pub(crate) async fn import_gateway_snapshot(
         }
         None => None,
     };
+    let protocol_val = parse_resolved("gateway/protocol.json")?;
+    let parsed_protocol: Option<ProtocolConfigRecord> = match protocol_val
+        .as_ref()
+        .and_then(|v| v.get("protocol"))
+    {
+        Some(pv) => {
+            let rec: ProtocolConfigRecord = serde_json::from_value(pv.clone()).map_err(|e| {
+                SyncError::Invalid(format!("gateway/protocol.json 中 protocol 字段非法：{e}"))
+            })?;
+            rec.validate()
+                .map_err(|e| SyncError::Invalid(format!("gateway/protocol.json 校验失败：{e}")))?;
+            Some(rec)
+        }
+        None => None,
+    };
     let peers_val = parse_resolved("gateway/peers-template.json")?;
 
     let installed_ids: BTreeSet<String> = s.plugin_infos().into_iter().map(|p| p.id).collect();
@@ -446,6 +483,15 @@ pub(crate) async fn import_gateway_snapshot(
                 cfg.pipeline = rec.clone();
             }
             applied_files.push("gateway/pipeline.json".into());
+        }
+
+        // 4b. protocol.json（含 protocol 转换配置与插件设置）
+        if let Some(v) = &protocol_val {
+            merge_plugin_settings(cfg, v.get("settings"));
+            if let Some(rec) = &parsed_protocol {
+                cfg.protocol = rec.clone();
+            }
+            applied_files.push("gateway/protocol.json".into());
         }
 
         // 5. providers.json + 可选 KeyPool 凭据用本机 MasterKey 重封装

@@ -102,6 +102,8 @@ pub struct Shared {
     pub(crate) traces: super::trace::TraceStore,
     /// 中间件洋葱拦截链与异步只读观察者执行管线（12 规范）。
     pub(crate) pipeline: super::pipeline::PipelineManager,
+    /// 独占 `protocol` 协议转换槽位协调器（14 规范）。
+    pub(crate) protocol: super::protocol::ProtocolManager,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -209,7 +211,16 @@ impl Shared {
             bus: Some(Arc::clone(&bus)),
             local_probe: None,
         };
-        let loader = Loader::new(WasmRuntime::default(), Arc::clone(&bus), services)
+        let protocol_max_instances = config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .protocol
+            .max_instances;
+        let runtime_cfg = zenpie_host::wasm::RuntimeConfig {
+            protocol_max_instances,
+            ..zenpie_host::wasm::RuntimeConfig::default()
+        };
+        let loader = Loader::new(WasmRuntime::new(runtime_cfg), Arc::clone(&bus), services)
             .with_crash_guard(Arc::clone(&guard));
         let ledger = match std::fs::read_to_string(dirs.data.join("trust-ledger.toml")) {
             Ok(text) => TrustLedger::from_toml(&text).map_err(GatewayError::Config)?,
@@ -237,6 +248,7 @@ impl Shared {
             peers: Arc::new(super::federation::PeerManager::default()),
             traces: super::trace::TraceStore::default(),
             pipeline: super::pipeline::PipelineManager::default(),
+            protocol: super::protocol::ProtocolManager::default(),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
@@ -640,6 +652,7 @@ impl Shared {
             .collect();
         let mut keep = BTreeSet::new();
         let mut lifecycle_events: Vec<Value> = Vec::new();
+        let mut protocol_changed = false;
         for (id, rec) in &mut records {
             let Some(c) = rec.candidate.clone() else {
                 continue;
@@ -684,6 +697,9 @@ impl Shared {
                             let info = self.loader.loaded().into_iter().find(|l| &l.id == id);
                             let instantiated = info.as_ref().is_some_and(|l| l.instantiated);
                             if let Some(act) = action {
+                                if slot_name == "protocol" {
+                                    protocol_changed = true;
+                                }
                                 lifecycle_events.push(json!({
                                     "plugin_id": id,
                                     "slot": slot_name,
@@ -695,6 +711,9 @@ impl Shared {
                             PluginState::Active { instantiated }
                         }
                         Err(e) if e.code() == "quarantined" => {
+                            if slot_name == "protocol" {
+                                protocol_changed = true;
+                            }
                             lifecycle_events.push(json!({
                                 "plugin_id": id,
                                 "slot": slot_name,
@@ -729,10 +748,14 @@ impl Shared {
                         .drain_observer(id, super::pipeline::OBSERVER_DRAIN_BUDGET)
                         .await;
                 }
+                let was_protocol = self.loader.has_slot(id, Slot::Protocol);
                 self.loader.deactivate(id).await;
+                if was_protocol {
+                    protocol_changed = true;
+                }
                 lifecycle_events.push(json!({
                     "plugin_id": id,
-                    "slot": "unknown",
+                    "slot": if was_protocol { "protocol" } else { "unknown" },
                     "action": "deactivated",
                     "generation": 0,
                     "reason": Value::Null,
@@ -772,6 +795,11 @@ impl Shared {
 
         // 同步观察者后台工作协程
         self.pipeline.reconcile_observers(self).await;
+
+        if protocol_changed {
+            self.protocol.invalidate_cache();
+            self.emit("protocol.updated", json!({"source": "plugin_lifecycle"}));
+        }
 
         for ev in lifecycle_events {
             self.pipeline.emit_event(self, "plugin.lifecycle", ev, &[]);

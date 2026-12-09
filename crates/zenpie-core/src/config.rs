@@ -404,6 +404,73 @@ impl PipelineConfigRecord {
     }
 }
 
+/// `protocol` 独占槽位默认并发实例数（14 规范 §4.4 / §7.1）。
+pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
+/// `protocol` 独占槽位最大并发实例数硬上限。
+pub const MAX_PROTOCOL_MAX_INSTANCES: usize = 128;
+
+fn default_lossy_mode() -> String {
+    "best_effort".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_protocol_max_instances() -> usize {
+    DEFAULT_PROTOCOL_MAX_INSTANCES
+}
+
+/// `gateway.json` 中的协议转换配置段（14 规范 §7.1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolConfigRecord {
+    /// 不对称特性降级策略：`best_effort` / `strict`。
+    #[serde(default = "default_lossy_mode")]
+    pub lossy_mode: String,
+    /// `best_effort` 出现告警时是否附加 `X-Zenpie-Translation-Warnings` 响应头。
+    #[serde(default = "default_true")]
+    pub expose_warning_header: bool,
+    /// `protocol` 槽位并发实例池上限（1..=128，默认 32）。
+    #[serde(default = "default_protocol_max_instances")]
+    pub max_instances: usize,
+}
+
+impl Default for ProtocolConfigRecord {
+    fn default() -> Self {
+        Self {
+            lossy_mode: default_lossy_mode(),
+            expose_warning_header: true,
+            max_instances: default_protocol_max_instances(),
+        }
+    }
+}
+
+impl ProtocolConfigRecord {
+    /// 是否与默认值完全一致（默认时不冗余写入 `gateway.json`）。
+    pub fn is_default(&self) -> bool {
+        self.lossy_mode == "best_effort"
+            && self.expose_warning_header
+            && self.max_instances == DEFAULT_PROTOCOL_MAX_INSTANCES
+    }
+
+    /// 校验配置合法性。
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.lossy_mode.as_str(), "best_effort" | "strict") {
+            return Err(format!(
+                "无效的 protocol.lossy_mode `{}`，仅支持 best_effort 或 strict",
+                self.lossy_mode
+            ));
+        }
+        if self.max_instances == 0 || self.max_instances > MAX_PROTOCOL_MAX_INSTANCES {
+            return Err(format!(
+                "protocol.max_instances 必须在 1..={MAX_PROTOCOL_MAX_INSTANCES} 之间，当前为 {}",
+                self.max_instances
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// `gateway.json` 的全部内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayConfig {
@@ -445,6 +512,9 @@ pub struct GatewayConfig {
     /// 中间件与观察者执行管线编排（12 规范 §5.1）。
     #[serde(default, skip_serializing_if = "PipelineConfigRecord::is_empty")]
     pub pipeline: PipelineConfigRecord,
+    /// 独占 `protocol` 协议转换配置（14 规范 §7.1）。
+    #[serde(default, skip_serializing_if = "ProtocolConfigRecord::is_default")]
+    pub protocol: ProtocolConfigRecord,
     /// 出站网络。
     #[serde(default)]
     pub net: NetSettings,
@@ -466,6 +536,7 @@ impl Default for GatewayConfig {
             peers: Vec::new(),
             zone_profiles: Vec::new(),
             pipeline: PipelineConfigRecord::default(),
+            protocol: ProtocolConfigRecord::default(),
             net: NetSettings::default(),
         }
     }

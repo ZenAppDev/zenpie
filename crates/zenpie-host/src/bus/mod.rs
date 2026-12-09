@@ -31,7 +31,7 @@ use tokio::time::Instant;
 pub use context::{CallContext, DEFAULT_MAX_HOPS};
 pub use entity::{EntityError, EntityRegistry};
 pub use error::{BusError, ErrorCode, PluginError};
-pub use route::{BoxFuture, HandlerFactory, Retired, SlotHandler};
+pub use route::{BoxFuture, ExclusiveLease, HandlerFactory, Retired, SlotHandler};
 
 use crate::{Cardinality, Slot};
 use route::Route;
@@ -153,6 +153,33 @@ impl SlotBus {
     /// 多例槽位的实体 id 归属表。
     pub fn entities(&self) -> &EntityRegistry {
         &self.entities
+    }
+
+    /// 原子获取独占槽位当前生效代的数据面租约（14-protocol-translation.md §4.4）。
+    ///
+    /// 与 [`SlotBus::invoke`] 共用 `ArcSwap` 原子读取、`OnceCell` single-flight 懒实例化与
+    /// `InflightGuard` 在途计数；调用方持有返回的 [`ExclusiveLease`] 直到流式传输结束，
+    /// 热切换/停用期间 [`Retired::drain`] 会自动等待在途流排空。
+    pub async fn acquire_exclusive(&self, slot: Slot) -> Result<ExclusiveLease, BusError> {
+        let cell = self.route_cell(slot)?;
+        let (route, guard) = loop {
+            let Some(route) = cell.load_full() else {
+                return Err(BusError::NoActivePlugin(slot));
+            };
+            let guard = route.enter();
+            let current = cell.load();
+            if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
+                break (route, guard);
+            }
+        };
+        let handler = route.handler().await?;
+        Ok(ExclusiveLease::new(
+            slot,
+            route.plugin_id.clone(),
+            route.generation,
+            handler,
+            guard,
+        ))
     }
 
     /// `bus-invoke` 的宿主侧入口：槽位以字符串传入（来自插件）。

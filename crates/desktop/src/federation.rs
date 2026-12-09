@@ -427,7 +427,19 @@ fn hop_label(h: &TraceHop) -> String {
             let status = h
                 .status
                 .map_or_else(|| h.outcome.clone(), |s| s.to_string());
-            format!("{what} {status}·{}ms", h.latency_ms)
+            let mut label = format!("{what} {status}·{}ms", h.latency_ms);
+            if h.translated {
+                let target_proto = h.upstream_protocol.as_deref().unwrap_or("?");
+                if h.translation_warnings.is_empty() {
+                    label.push_str(&format!(" [⇄{target_proto}]"));
+                } else {
+                    label.push_str(&format!(
+                        " [⇄{target_proto} · 告警:{}]",
+                        h.translation_warnings.join(",")
+                    ));
+                }
+            }
+            label
         }
     }
 }
@@ -925,6 +937,9 @@ mod tests {
             latency_ms: 0,
             outcome: outcome.into(),
             detail: None,
+            upstream_protocol: None,
+            translated: false,
+            translation_warnings: Vec::new(),
         }
     }
 

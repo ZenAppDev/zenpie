@@ -12,7 +12,8 @@ use gpui_kit::component::IconName;
 use serde_json::Value;
 use zenpie_api::{
     MiddlewareErrorPolicy, NetworkZone, PeerHealth, PeerInfo, PipelineSurface, PoolKeyStatus,
-    PoolStatus, ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelsEntry,
+    PoolStatus, ProtocolConfig, ProtocolLossyMode, ProviderDescriptorInfo,
+    ProviderModelFetchStatus, ProviderModelsEntry,
 };
 
 use super::components::{
@@ -54,6 +55,7 @@ fn is_model_provider_plugin(
         || plugin_id.starts_with("skills")
         || plugin_id.starts_with("agent")
         || plugin_id.starts_with("router")
+        || plugin_id.starts_with("protocol")
     {
         return false;
     }
@@ -1525,6 +1527,123 @@ impl ShellView {
         card
     }
 
+    /// 独占 `protocol` 槽位状态与降级策略控制卡（14 规范 §7.3）。
+    fn protocol_translation_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Option<Div> {
+        let active_id = live.protocol.active_plugin.as_ref()?;
+        let p = self.palette();
+        let cfg = live.protocol.config.clone();
+        let caps = live.protocol.capabilities.as_ref();
+        let pair_count = caps.map_or(0, |c| c.pairs.len());
+        let protos_label = caps
+            .filter(|c| !c.protocols.is_empty())
+            .map(|c| c.protocols.join(" · "))
+            .unwrap_or_else(|| "—".into());
+        let is_strict = cfg.lossy_mode == ProtocolLossyMode::Strict;
+
+        let mut cfg_best = cfg.clone();
+        cfg_best.lossy_mode = ProtocolLossyMode::BestEffort;
+        let mut cfg_strict = cfg.clone();
+        cfg_strict.lossy_mode = ProtocolLossyMode::Strict;
+        let mut cfg_warn = cfg.clone();
+        cfg_warn.expose_warning_header = !cfg.expose_warning_header;
+
+        let stats_text = format!(
+            "活跃流 {} / {} · 成功 {} · 失败 {}",
+            live.protocol.active_streams,
+            live.protocol.max_instances,
+            live.protocol.translations_ok,
+            live.protocol.translations_failed
+        );
+
+        Some(
+            surface_card(p)
+                .p(px(16.))
+                .gap(px(10.))
+                .child(section_heading(
+                    p,
+                    IconName::ArrowRight,
+                    format!("协议转换 · {active_id}"),
+                    Some(
+                        status_pill(p, Status::Ok, format!("{pair_count} 条跨协议路径"))
+                            .into_any_element(),
+                    ),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("支持协议：{protos_label}"),
+                        ))
+                        .child(mono(p.text_tertiary(), stats_text, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(text(type_scale::SUB, p.text_secondary, "降级模式："))
+                        .child(
+                            Button::new("proto-mode-best-effort")
+                                .label("尽力映射 (best_effort)")
+                                .when(!is_strict, |b| b.primary())
+                                .when(is_strict, |b| b.outline())
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ =
+                                            live.tx.send(Command::SaveProtocol(ProtocolConfig {
+                                                ..cfg_best.clone()
+                                            }));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("proto-mode-strict")
+                                .label("严格模式 (strict)")
+                                .when(is_strict, |b| b.primary())
+                                .when(!is_strict, |b| b.outline())
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ =
+                                            live.tx.send(Command::SaveProtocol(ProtocolConfig {
+                                                ..cfg_strict.clone()
+                                            }));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("proto-toggle-warn-header")
+                                .label(if cfg.expose_warning_header {
+                                    "诊断警告头：开启"
+                                } else {
+                                    "诊断警告头：关闭"
+                                })
+                                .outline()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ =
+                                            live.tx.send(Command::SaveProtocol(ProtocolConfig {
+                                                ..cfg_warn.clone()
+                                            }));
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+    }
+
     /// P0：「路由与默认模型」完整可视化编辑器（`router-core` `routes[]` / `default_route` / `aliases{}`）。
     fn router_editor_tab(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette();
@@ -1542,6 +1661,11 @@ impl ShellView {
             &live.provider_models.providers,
             &live.peers,
         );
+
+        // 0. 协议转换状态卡（14 规范 §7.3 / D7：零插件极简态自动静默，激活时在「模型与路由」内联展示）
+        if let Some(card) = self.protocol_translation_card(live, cx) {
+            list = list.child(card);
+        }
 
         // 1. 默认路由卡
         let mut def_card = surface_card(p)
