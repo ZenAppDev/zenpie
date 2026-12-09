@@ -1,14 +1,14 @@
 # zenpie 架构：微内核插件加载器与通用 Agent 接入中心（纯 Rust）
 
-> 状态：草案 v11（2026-12-08），决策状态见 §11。配套详细规范：桌面端界面与布局见 [02-layout.md](02-layout.md)，插件 ABI 契约与运行时加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试与验收规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射为 MCP 工具规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备配置安全同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
-> 核心定位：**zenpie 是一个 100% 纯 Rust 微内核插件加载器与安全执行底座**（零 C/C++ 编译依赖），自身不写死任何模型供应商、Agent 适配逻辑、MCP 服务或 Skills，全部能力经统一 ABI 插件动态加载，macOS、Windows、Linux 三平台对等设计。
+> 状态：v12（2026-12-09，Route B 内置核心中枢与 `zenpie-decl 1.1` 见 [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)），决策状态见 §11。配套详细规范见 [docs/INDEX.md](../INDEX.md)（桌面布局 [02-layout.md](02-layout.md)、插件 ABI [03-plugin-abi.md](03-plugin-abi.md)、CI/CD 与 OTA [04-cicd-ota.md](04-cicd-ota.md)、E2E [06-e2e-testing.md](06-e2e-testing.md)、MCP Hub [09-mcp-hub.md](09-mcp-hub.md)、Skills Hub [10-skills-hub.md](10-skills-hub.md)、持久化与缓存 [11-persistence-and-caching.md](11-persistence-and-caching.md)、跨设备同步 [13-cross-device-sync.md](13-cross-device-sync.md)、M×N 协议转换 [14-protocol-translation.md](14-protocol-translation.md)）。
+> 核心定位：**zenpie 是纯 Rust 核心中枢与微内核插件底座**（核心/宿主库严格零 C 编译，见 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）：内置开箱可用的路由、MCP（含联网搜索）、四协议兜底转换与本机 Skills Hub，并通过统一 ABI 扩展多例 `provider` / `agent` / `middleware` / `observer` 及可选的独占槽位覆写插件（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）。
 
 ## 0. 已确定的核心决策
 
 | # | 决策 |
 | --- | --- |
-| D1 | **纯加载器底座定位**：内核仅提供插件加载与沙箱隔离、能力槽位总线、网络与 `KeyPool` 调度原语、加密存储、保格式编辑执行器（`zenpie-edit`）及声明式界面骨架；官方能力只是首批插件，与社区插件共用同一公开接口，无内核特权后门 |
-| D2 | **插槽基数约束（`exclusive` vs `multi`）**：`router`、`mcp`、`skills` 为**独占槽位**（全局严格只准激活 1 个，允许装多个候选包并原子切换；联网搜索不再单设独立槽位，而是反射为 MCP 工具由 `mcp` 统一承载，见 [07-websearch.md](07-websearch.md)）；`provider`、`agent`、`middleware`、`observer` 为**多例槽位**（可同时激活 0..N 个）（§1.1） |
+| D1 | **内置核心中枢 + 统一插件底座（Route B，[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：内核内置纯 Rust 路由、MCP+WebSearch Hub、四协议兜底转换与本机 Skills Hub，同时提供插件加载与沙箱隔离、能力槽位总线、网络与 `KeyPool` 调度原语、加密存储、保格式编辑执行器（`zenpie-edit`）及 `zenpie-decl 1.1` 类型化声明骨架；外部插件在独占槽位可整块覆写默认内置实现，官方与社区插件共用同一公开接口，无内核特权后门 |
+| D2 | **插槽基数约束（`exclusive` vs `multi`）**：`router`、`mcp`、`protocol`、`skills` 为**独占槽位**（内置默认实现零插件可用，磁盘显式安装激活外部插件时由外部插件优先接管，全局严格只准激活 1 个；联网搜索反射为 MCP 工具由 MCP Hub 承载，见 [07-websearch.md](07-websearch.md)）；`provider`、`agent`、`middleware`、`observer` 为**多例槽位**（可同时激活 0..N 个，也是日常第三方插件扩展主阵地）（§1.1） |
 | D3 | **全 GUI 掌控、单入口渐进披露与三维矩阵**：`mcp`（[09-mcp-hub.md](09-mcp-hub.md)）、`skills`（[10-skills-hub.md](10-skills-hub.md)）两个独占总控插件将「手动/外部黄页索引一键添加（Official MCP Registry / `skills.sh` 等）+ 加载什么 × 给哪几个 Agent × 静态直出（`static`）还是统一 `zenpie` 单入口渐进披露（`dynamic`）」全部在桌面端 GUI 原生闭环呈现，绝不将高频配置推给手调管理 API（WebSearch 作为 MCP 工具归入 `mcp` 统一编排）（§1.2） |
 | D4 | **宿主通用 `KeyPool` 原语**：模型 `provider` 与 `mcp` 联网搜索工具等能力共用宿主两层调度引擎（跨源回退 + 单源多 API Key 池），内置 `random`、`round_robin`、`failover` 与 `429`/故障自动冷却（§1.3、[07-websearch.md §4](07-websearch.md)） |
 | D5 | **守护进程与桌面端硬边界**：`zenpied` 仅承载网关侧插件（可无头跑在远端/Docker，绝不触碰本机 Agent 目录）；本机 `skills` 与各独立 `agent.*` 插件运行在桌面端内嵌的 `zenpie-agent` 本地加载器中；本地与远端 `zenpied` 为同一纯净二进制（§2） |
@@ -31,11 +31,12 @@
 
 ### 1.1 插件槽位矩阵与基数约束
 
-| 槽位 | 基数 | 运行宿主 | 核心职责 | 首批官方插件（独立仓库） |
+| 槽位 | 基数 | 运行宿主 | 默认内置实现与核心职责 | 可选 / 官方外部插件（独立仓库） |
 | --- | --- | --- | --- | --- |
-| `router` | **`exclusive`** | `zenpied` | 唯一路由总控：路由组、多上游策略与冷却回退 | `router-core` |
-| `mcp` | **`exclusive`** | `zenpied` | 唯一 MCP 总控：支持手动/JSON/黄页索引（Official MCP Registry 等）接入 HTTP / stdio / Wasm MCP 与反射联网搜索，按界面配置静/动态暴露（[09-mcp-hub.md](09-mcp-hub.md)、[07-websearch.md](07-websearch.md)） | `mcp-hub` |
-| `skills` | **`exclusive`** | `zenpie-agent` | 唯一 Skills 总控：纯 Rust 接入 `skills.sh` / GitHub / 本地目录 / 手动新建技能包，安全审查后按界面配置静态映射或 L1/L2/L3 渐进加载（[10-skills-hub.md](10-skills-hub.md)） | `skills-hub` |
+| `router` | **`exclusive`** | `zenpied` | **内置**（[`crates/zenpie-core/src/router.rs`](../../crates/zenpie-core/src/router.rs)）：路由组、多上游策略、3 次失败熔断与冷却回退 | 可选覆写：`router-core` |
+| `mcp` | **`exclusive`** | `zenpied` | **内置**（[`crates/zenpied/src/gateway/mcp_hub.rs`](../../crates/zenpied/src/gateway/mcp_hub.rs)）：Streamable HTTP MCP、内置 5 种搜索/抓取源与按界面配置静/动态暴露（[09-mcp-hub.md](09-mcp-hub.md)、[07-websearch.md](07-websearch.md)） | 可选覆写：`mcp-hub` |
+| `protocol` | **`exclusive`** | `zenpied` | **内置兜底**（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)）：四协议 12 组有向流式/非流式转换（[14-protocol-translation.md](14-protocol-translation.md)、[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） | 可选覆写：`protocol-hub` |
+| `skills` | **`exclusive`** | `zenpie-agent` | **内置**（[`crates/zenpie-agent/src/skills_library.rs`](../../crates/zenpie-agent/src/skills_library.rs)）：纯 Rust 接入 `skills.sh` / GitHub / 本机技能，POSIX 相对路径与远端/本地隔离（[10-skills-hub.md](10-skills-hub.md)） | 可选覆写：`skills-hub` |
 | `provider` | **`multi`** | `zenpied` | 注册新模型/订阅供应商及其鉴权表单、多 Key 池与流式调用 | `provider-std`、首批订阅插件 |
 | `agent` | **`multi`** | `zenpie-agent` | 一 Agent 一独立插件：受限只读探测 + 四维 `SyncPlan` 生成 | `agent-opencode`、`agent-claude`、`agent-codex`、`agent-pi`、`agent-dsh`、`agent-zed` |
 | `middleware` / `observer` | **`multi`** | `zenpied` | 请求/响应脱敏改写中间件；只读账本、指标与事件导出器 | `middleware-redact`、`observer-ledger` |
@@ -86,8 +87,8 @@
 | 维度 | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | **图形与高分屏** | Metal + CoreText（Retina） | DirectX + DirectWrite（`PerMonitorV2`，RDP/VM 自动回退 WARP） | Vulkan + Wayland / X11 |
-| **后台驻留与自启** | 用户级 `LaunchAgent` + 菜单栏 Status Bar | `HKCU\...\Run` + `CREATE_NO_WINDOW`（免 UAC）+ 托盘 | `systemd --user` + StatusNotifierItem 托盘 |
-| **默认配置与数据目录** | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，权限 `0700`，详设见 [11-persistence-and-caching.md §2](11-persistence-and-caching.md)）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`%USERPROFILE%\.zenpie\`**（`config\`、`data\`、`state\`、`cache\`、`logs\`、`run\`，落盘前剥离 `\\?\`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 |
+| **后台驻留与自启** | 用户级 `LaunchAgent` + 菜单栏 Status Bar | `HKCU\...\Run`（默认 `--minimized`）+ `CREATE_NO_WINDOW` + `~/.zenpie/bin/` 自安装与纯 Rust COM 快捷方式 + 托盘 | `systemd --user` + StatusNotifierItem 托盘 |
+| **默认配置与数据目录** | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，权限 `0700`，详设见 [11-persistence-and-caching.md §2](11-persistence-and-caching.md)）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`%USERPROFILE%\.zenpie\`**（`bin\`、`config\`、`data\`、`state\`、`cache\`、`logs\`、`run\`，落盘前剥离 `\\?\`）；支持 `ZENPIE_HOME` 覆写 | 统一默认 **`~/.zenpie/`**（`config/`、`data/`、`state/`、`cache/`、`logs/`、`run/`，权限 `0700`）；支持 `ZENPIE_HOME` 覆写 |
 | **本机 IPC / 单实例** | Unix Domain Socket（`0600`） | Named Pipe（当前用户 SID DACL + `FIRST_PIPE_INSTANCE`） | Unix Domain Socket（`$XDG_RUNTIME_DIR`，`0600`） |
 | **主密钥与钥匙串** | Keychain（Security.framework，单根主密钥） | DPAPI（`CurrentUser`）+ Credential Manager | Secret Service（libsecret / KWallet）或 `0600` 文件 |
 | **原子写与动态加载** | 写新文件 `fsync` + `rename` 新 inode（防 Apple Silicon 签名失效 `SIGKILL`/`SIGBUS`） | `FILE_SHARE_DELETE` + 退避 `rename`；独立副本加载 `.dll` 防锁死 | 同目录临时文件 `fsync` + 原子 `rename` + 目录 `fsync` |
@@ -115,7 +116,7 @@
 
 1. **固定三段式主骨架（App Shell）**：顶部实例切换 + `⌘K/Ctrl+K` 命令面板；左侧导航分为「核心工作区（总览 / 模型与路由 / Agent 接入）」「能力中心（仅动态挂载当前激活的独占总控插件：`MCP` / `Skills` 等）」「系统管理（插件中心 / 用量与日志 / 设置）」。**多例插件（`provider.*`、`agent.*`、`middleware.*`、`observer.*`）严禁直插主侧边栏**，统一聚合在对应固定工作区内。
 2. **4 套标准页面模板（`PageLayout`）**：插件仅声明 `MasterDetail`（左列表+右详情）、`GridCards`（响应式卡片+右侧抽屉）、`FormSettings`（分组表单）或 `Dashboard`（指标+图表+明细表），由宿主 `desktop::ui` 统一视觉渲染。
-3. **3 个宿主内置高阶声明组件与安全降级**：`zenpie-decl` 原生提供 `SettingType::KeyPool`、`SettingType::AgentTargets`、`SettingType::LoadMode`；全部 `Node` 枚举带 `#[non_exhaustive]` + `Node::Unknown` 逐节点降级；SVG 图标经 `usvg` 清洗（`<= 32 KB`）；权限审批、独占切换与写盘 Diff 均为系统原生对话框，插件无法伪造。
+3. **类型化声明契约（`zenpie-decl 1.1`）与安全降级**：在保留 `1.0` `SettingType::KeyPool`、`AgentTargets`、`LoadMode` 与 `Node::Unknown` 逐节点降级的基础上，[`crates/zenpie-decl/src/schema.rs`](../../crates/zenpie-decl/src/schema.rs) 以加法形式新增 `1.1` 类型化 `ConfigSchema`、`ActionSpec` 与 `StatusView`；SVG 图标经 `usvg` 清洗（`<= 32 KB`）；权限审批、独占切换与写盘 Diff 均为系统原生对话框，插件无法伪造。
 
 ---
 
@@ -144,7 +145,7 @@
 | HTTP 客户端 | **`reqwest`（`default-features = false`，开 `rustls-tls-no-provider`、`http2`、`stream`、`charset`）** | 注入纯 Rust `CryptoProvider`，零 C 编译，统一代理、重定向与流式传输 |
 | TLS 与密码学 | `rustls`（禁默认特性）+ `rustls-graviola`（或 RustCrypto Provider）+ `rustls-native-certs` + `webpki-roots`；`aes-gcm`、`chacha20poly1305`、`hkdf`、`sha2`、`hmac`、`subtle`、`getrandom` | 全套纯 Rust 实现，**严禁 `ring`、`aws-lc-rs`、`openssl-sys`** |
 | 归档与压缩 | `tar` + `flate2`（纯 Rust `miniz_oxide` / `zlib-rs` 后端） | 打包 `.zenpie-plugin`（`.tar.gz`），**严禁 `zstd-sys`、`libz-sys`、`bzip2-sys`** |
-| 插件双引擎 | **`wasmi`**（纯 Rust Core Wasm 解释器，支持 Fuel 计费、`ResourceLimiter` 与 `ResumableCall`）+ `wit/zenpie-plugin.wit` 接口真源；**`abi_stable` + `async_ffi` + `libloading`** | 100% 纯 Rust 零 C 编译，免 JIT 与平台 AOT 缓存；原生路径布局受检，零 C 代码 |
+| 插件运行时 | **`wasmi`**（纯 Rust Core Wasm 解释器，支持 Fuel 计费、`ResourceLimiter` 与 `ResumableCall`）+ `wit/zenpie-plugin.wit` 接口真源（Track B 动态库按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 延后） | 100% 纯 Rust 零 C 编译，免 JIT 与平台 AOT 缓存 |
 | 保格式编辑与系统原语 | `zenpie-edit`（`toml_edit` / JSONC CST / 行级 YAML / Markdown 受管块）；`zenpie-x`（`tempfile`、`fs4`、`dunce`、OS 原生绑定与纯 Rust 文件存储） | 零第三方 C 源码编译，**不引 `libsqlite3-sys`** |
 | 桌面 UI 封装 | `gpui-component`（锁 `gpui`）、`tray-icon`、`muda`、`keyring`、`usvg`/`resvg` | 业务仅调 `desktop::ui` 与 `desktop::platform`；CI 门禁、打包与 OTA 工具链见 [04-cicd-ota.md](04-cicd-ota.md) |
 

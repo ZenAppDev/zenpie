@@ -22,5 +22,8 @@ pub mod prefs;
 mod session;
 pub mod shell;
 pub mod tokens;
+pub mod tray;
+pub mod tray_popover;
 pub mod ui;
 pub mod updater;
+pub mod win_install;

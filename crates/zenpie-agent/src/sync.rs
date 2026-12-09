@@ -80,6 +80,40 @@ fn safe_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// Non-file OS keychain operation extracted from a [`SyncPlan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeychainChange {
+    /// OS keychain service name.
+    pub service: String,
+    /// Keychain account/key name.
+    pub account: String,
+    /// Optional environment variable hint.
+    pub env_key: Option<String>,
+    /// New secret value, or `None` to remove the entry.
+    pub value: Option<String>,
+}
+
+/// Extract all [`SyncOp::Keychain`] entries from a [`SyncPlan`] in declaration order.
+pub fn keychain_ops(plan: &SyncPlan) -> Vec<KeychainChange> {
+    plan.operations
+        .iter()
+        .filter_map(|op| match op {
+            SyncOp::Keychain {
+                service,
+                account,
+                env_key,
+                value,
+            } => Some(KeychainChange {
+                service: service.clone(),
+                account: account.clone(),
+                env_key: env_key.clone(),
+                value: value.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// 一个文件的变更（`None` 表示文件不存在 / 删除）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
@@ -263,6 +297,13 @@ impl SyncExecutor {
                 SyncOp::ManageOwnedFile { path, content } => {
                     let real = self.resolve(caps, path)?;
                     work.slot(path, real)?.after = content.clone();
+                }
+                SyncOp::Keychain { service, .. } => {
+                    if service.trim().is_empty() {
+                        return Err(SyncError::Denied("钥匙串操作缺少 service 名称".into()));
+                    }
+                    // Keychain entries are non-file credential updates applied by the host UI/shell
+                    // after user confirmation via `keychain_ops(plan)`.
                 }
                 other => return Err(SyncError::Unsupported(other.kind_str().to_string())),
             }

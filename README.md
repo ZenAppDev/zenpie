@@ -31,7 +31,7 @@ Download the `zenpie-desktop` package for your platform. The app includes `zenpi
 | Platform | Asset suffix | Launch |
 | --- | --- | --- |
 | macOS (Apple silicon) | `aarch64-apple-darwin.dmg` | Drag `ZenPie.app` to Applications and open it. |
-| Windows (x64 or ARM64) | `pc-windows-msvc.zip` | Extract the ZIP and run `zenpie-desktop.exe`. |
+| Windows (x64 or ARM64) | `pc-windows-msvc.zip` | Extract the ZIP and run `zenpie-desktop.exe`. First launch installs into `~/.zenpie/bin/` and creates Desktop and Start Menu shortcuts (set `ZENPIE_NO_INSTALL=1` for portable mode). |
 | Linux (x64 or ARM64) | `unknown-linux-gnu.tar.gz` | Extract the archive and run `./zenpie-desktop` from the extracted directory. |
 
 ### Connect your first agent
@@ -53,19 +53,23 @@ On Windows, run `.\zenpied.exe serve`. Open `http://127.0.0.1:3625/healthz` to c
 
 ### Share model connections
 
-Route model requests through `zenpied` using OpenAI-, Anthropic-, and Gemini-compatible endpoints. Group provider credentials in a `KeyPool` for rotation and failover.
+Route model requests through `zenpied` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol fallback codec work out of the box, and provider credentials live in a `KeyPool` for rotation and failover.
 
 ### Assign tools and Skills per agent
 
-Use `mcp-hub` to assign MCP servers and web search tools. Expose full tool schemas directly or let agents look them up on demand through `zenpie_find_tools`. Use `skills-hub` to manage and assign `SKILL.md` skills.
+The built-in MCP Hub manages remote MCP servers and web search tools without requiring external hub plugins. Expose full tool schemas directly or let agents look them up on demand through `zenpie_find_tools`. The built-in Skills Hub manages `SKILL.md` skills with POSIX relative paths separating remote locked skills from local user skills.
 
 ### Review changes to native agent files
 
 Official adapters cover **OpenCode, Claude Code, Codex, Pi, DSH, and Zed**. Adapters propose a `SyncPlan`. The desktop host previews the diff, backs up the files, and applies approved edits while preserving supported formats and comments.
 
-### Connect your own gateway nodes
+### Connect nodes, proxy, and diagnostics
 
-Manage local and remote `zenpied` instances from the desktop app. A node can use models and MCP tools exposed by its direct peers, with security zones governing cross-node access.
+Manage local and remote `zenpied` instances from the desktop app, with security zones governing single-hop peer access. Configure machine-local proxy settings in `~/.zenpie/config/network.toml` (excluded from Git sync), and inspect daily rolling runtime logs in `~/.zenpie/logs/` (7-file retention).
+
+### Material 3 workspace and system tray
+
+The desktop app uses a Google Material 3 tonal shell with 6 themes (solid, frosted glass, and translucent gradients), 7 WCAG AA accents, custom UI/mono fonts with `90–125%` text scaling, and a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed). On Windows and macOS, ZenPie runs in the system tray with a `440px` frosted quick-status popover, a `248px` GPUI right-click menu with separate UI-only and full quit actions, close-to-tray, and `--minimized` login autostart. [Layout and UI guide](docs/architecture/02-layout.md)
 
 ## Architecture
 
@@ -80,16 +84,16 @@ Manage local and remote `zenpied` instances from the desktop app. A node can use
 
 | Host | Responsibility |
 | --- | --- |
-| **ZenPie Desktop** | Run the local skills and agent plugins, render plugin-declared settings, and apply approved changes to local agent files. |
-| **`zenpied`** | Runs routing, provider, and MCP plugins on your machine or a server. Inference and MCP share one listener. The authenticated management API has its own listener. Core and host libraries (`zenpie-core`, `zenpie-host`, `wasmi`, TLS) stay strictly zero-C; binary entrypoints opt into audited `mimalloc` (and Windows MSVC `vc-ltl` CRT sharing), while desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
+| **ZenPie Desktop** | Ships the built-in local Skills Hub, runs `agent.*` plugins (plus optional external `skills` override), renders `zenpie-decl 1.1` plugin settings, and applies approved edits to local agent files. |
+| **`zenpied`** | Ships the built-in router, MCP + web search hub, and four-protocol fallback codec, and runs `provider.*`, `middleware.*`, `observer.*`, and optional external `router`/`mcp`/`protocol` override plugins. Inference and MCP share one listener; the authenticated management API has its own listener. Core and host libraries (`zenpie-core`, `zenpie-host`, `wasmi`, TLS) stay strictly zero-C; binary entrypoints opt into audited `mimalloc` (and Windows MSVC `vc-ltl` CRT sharing), while desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
 
-The microkernel enforces plugin permissions and lets official and community plugins use the same interfaces. Each of the `router`, `mcp`, and `skills` slots can have at most one active plugin. Multiple provider and agent plugins can run side by side.
+Core built-in hubs work with zero plugins installed ([ADR-0014](docs/adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)), while installed external plugins in `router`, `mcp`, `protocol`, or `skills` exclusive slots keep precedence. Multiple `provider`, `agent`, `middleware`, and `observer` plugins run side by side under the same permission gates.
 
 ## Plugin ecosystem
 
 - **Install plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery ADR](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
-- **Build plugins.** ZenPie uses the `1.0` plugin ABI, declarative UI, and management API contracts (pre-1.0 `0.1` ABI compatibility has been retired). The `1.0` plugin baseline covers declarative packages and Core WebAssembly interpreted by `wasmi`. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
-- **Planned for M4.** The middleware and observer pipeline and cross-device sync over private Git repositories have specifications and await implementation. [Middleware and observers](docs/architecture/12-middleware-and-observer.md) · [Cross-device sync](docs/architecture/13-cross-device-sync.md)
+- **Build plugins.** ZenPie uses the `1.x` plugin ABI (Core Wasm on `wasmi` plus declarative packages; pre-1.0 `0.1` ABI has been retired) and additive `zenpie-decl 1.1` typed config/action/status schemas. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
+- **Middleware, observers, and cross-device sync.** Multi-instance `middleware.*` onion chains, async read-only `observer.*` pipelines, and private Git cross-device sync (with opt-in `enc:sync:v1:` credential encryption) are built in. [Middleware and observers](docs/architecture/12-middleware-and-observer.md) · [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
 ## Development guide
 

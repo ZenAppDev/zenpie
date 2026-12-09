@@ -31,7 +31,7 @@
 | 平台 | 文件名后缀 | 启动方式 |
 | --- | --- | --- |
 | macOS（Apple 芯片） | `aarch64-apple-darwin.dmg` | 将 `ZenPie.app` 拖入「应用程序」后打开。 |
-| Windows（x64 或 ARM64） | `pc-windows-msvc.zip` | 解压后运行 `zenpie-desktop.exe`。 |
+| Windows（x64 或 ARM64） | `pc-windows-msvc.zip` | 解压后运行 `zenpie-desktop.exe`。发布版首次启动会自动安装到 `~/.zenpie/bin/` 并创建桌面与开始菜单快捷方式（设 `ZENPIE_NO_INSTALL=1` 可保持便携模式）。 |
 | Linux（x64 或 ARM64） | `unknown-linux-gnu.tar.gz` | 解压后，在解压目录运行 `./zenpie-desktop`。 |
 
 ### 接入第一个 Agent
@@ -53,19 +53,23 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ### 共享模型连接
 
-通过 `zenpied` 的 OpenAI、Anthropic 和 Gemini 兼容接口转发模型请求，用 `KeyPool` 管理供应商凭据的轮换和故障回退。
+通过 `zenpied` 的 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 端点转发模型请求。内置路由引擎与四协议兜底转换开箱可用，供应商凭据由 `KeyPool` 管理轮换与故障回退。
 
 ### 按 Agent 分配工具与 Skills
 
-用 `mcp-hub` 分配 MCP 服务和联网搜索工具。可直接向 Agent 提供完整的工具 Schema，也可让 Agent 通过 `zenpie_find_tools` 按需查找。用 `skills-hub` 管理和分配 `SKILL.md` 技能。
+内置 MCP Hub 无需安装外部总控插件即可管理远程 MCP 服务和联网搜索工具，支持完整 Schema 直出或经 `zenpie_find_tools` 按需查找。内置 Skills Hub 管理 `SKILL.md` 技能，并通过 POSIX 相对路径区分远端锁入技能与本机自建技能。
 
 ### 预览 Agent 原生配置变更
 
 官方适配器覆盖 **OpenCode、Claude Code、Codex、Pi、DSH 和 Zed**。适配器生成 `SyncPlan`，桌面端负责预览 Diff、备份文件并应用已确认的修改，保留受支持的文件格式和注释。
 
-### 连接自有网关节点
+### 节点联邦、本机代理与诊断日志
 
-从桌面端管理本地或远端 `zenpied` 实例。节点可使用直接对等节点共享的模型和 MCP 工具，跨节点访问由安全域策略控制。
+从桌面端管理本地或远端 `zenpied` 实例，按安全域控制单跳对等节点访问。本机网络代理统一配置在 `~/.zenpie/config/network.toml`（不进入 Git 同步），按日滚动运行日志落盘至 `~/.zenpie/logs/`（默认保留 7 个文件）。
+
+### Material 3 工作台与系统托盘
+
+桌面端采用 Google Material 3 色调框架与日常中文文案，内置 6 套主题（实体双色、原生磨砂与半透明渐变）、7 种通过 WCAG AA 校验的强调色、自定义 UI/等宽字体与 `90–125%` 文本缩放，以及可折叠二级侧栏（全新安装默认隐藏 MCP 与技能库，启用或安装对应插件后显示）。Windows 与 macOS 常驻系统托盘，提供左键 `440px` 磨砂快捷浮层、右键 `248px` 自绘磨砂菜单（区分「仅退出界面」与「全部退出」）、关闭最小化到托盘与 `--minimized` 静默自启。[界面与布局指南](docs/architecture/02-layout.md)
 
 ## 总体架构
 
@@ -80,16 +84,16 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 | 宿主 | 职责 |
 | --- | --- |
-| **ZenPie Desktop** | 运行本地 Skills 和 Agent 插件，渲染插件声明的设置界面，应用经用户确认的本地 Agent 配置变更。 |
-| **`zenpied`** | 承载模型路由、供应商和 MCP 插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。核心与宿主库（`zenpie-core` / `zenpie-host` / `wasmi` / TLS）保持严格零 C 编译；可执行入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
+| **ZenPie Desktop** | 内置本机 Skills Hub，运行 `agent.*` 插件（可由外部 `skills` 插件覆写），渲染 `zenpie-decl 1.1` 声明式界面，应用经用户确认的本地 Agent 配置变更。 |
+| **`zenpied`** | 内置模型路由、MCP 与联网搜索 Hub 及四协议兜底转换，承载 `provider.*`、`middleware.*`、`observer.*` 及可选的外部 `router`/`mcp`/`protocol` 覆写插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。核心与宿主库（`zenpie-core` / `zenpie-host` / `wasmi` / TLS）保持严格零 C 编译；可执行入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
 
-微内核负责执行插件权限约束，官方与社区插件共用同一套接口。`router`、`mcp` 和 `skills` 各自为独占槽位，同一槽位最多启用一个插件。多个供应商和 Agent 插件可以同时运行。
+核心内置中枢在零插件状态下即可开箱工作（[ADR-0014](docs/adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）；若在 `router`、`mcp`、`protocol`、`skills` 独占槽位安装了外部插件，外部插件仍优先接管。多个 `provider`、`agent`、`middleware` 和 `observer` 插件可在同一权限门禁下并行运行。
 
 ## 插件生态
 
 - **安装插件。** 官方插件仓库提供 `registry.json` 目录，社区也可以在独立仓库发布 `.zenpie-plugin` 包。ZenPie 会校验包摘要，并展示权限变更供用户确认。[官方插件](https://github.com/ZenAppDev/zenpie-plugins) · [插件发现与更新决策](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
-- **开发插件。** ZenPie 采用 `1.0` 版插件 ABI、声明式 UI 和管理 API 契约（预发布 `0.1` ABI 兼容已退役）。插件 `1.0` 基线覆盖纯声明包与由 `wasmi` 解释执行的 Core WebAssembly。开发时可使用 `zenpie-plugin` Rust SDK、`zenpie-plugin-test` 合规测试套件和离线预览工具 `zenpie-preview`。[插件 ABI 指南](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [变更日志](CHANGELOG.md)
-- **M4 计划。** 中间件与观察者管线、通过私有 Git 仓库跨设备同步均已完成设计，待实现。[中间件与观察者](docs/architecture/12-middleware-and-observer.md) · [跨设备同步](docs/architecture/13-cross-device-sync.md)
+- **开发插件。** ZenPie 采用 `1.x` 插件 ABI（`wasmi` Core WebAssembly 与纯声明包，预发布 `0.1` 已退役）及加法兼容的 `zenpie-decl 1.1` 类型化配置/动作/状态 Schema。开发时可使用 `zenpie-plugin` Rust SDK、`zenpie-plugin-test` 合规测试套件和离线预览工具 `zenpie-preview`。[插件 ABI 指南](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [变更日志](CHANGELOG.md)
+- **中间件、观察者与跨设备同步。** 多例 `middleware.*` 洋葱拦截链、异步只读 `observer.*` 管线与基于私有 Git 仓库的跨设备同步（支持可选 `enc:sync:v1:` 凭据加密）均已内置落地。[中间件与观察者](docs/architecture/12-middleware-and-observer.md) · [跨设备同步](docs/architecture/13-cross-device-sync.md)
 
 ## 开发指引
 

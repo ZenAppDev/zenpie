@@ -11,8 +11,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject;
 use thiserror::Error;
 
 /// 构建客户端失败。
@@ -41,10 +39,16 @@ pub enum NetError {
 /// 出站客户端配置。
 #[derive(Debug, Clone)]
 pub struct NetConfig {
-    /// 显式代理：`http://`、`https://`、`socks5://`、`socks5h://`；`None` 时遵循系统环境变量。
+    /// 显式代理：`http://`、`https://`、`socks5://`、`socks5h://`；`None` 时遵循统一网络配置与系统代理。
     pub proxy: Option<String>,
-    /// 完全禁用代理（包括环境变量）。
+    /// 完全禁用代理（包括统一网络配置与环境变量）。
     pub no_proxy: bool,
+    /// 可选显式传入的统一本机网络配置（`~/.zenpie/config/network.toml`）。
+    ///
+    /// - `Some(cfg)`：直接使用该配置，并在缺失自定义代理时回退 `self.proxy`；
+    /// - `None`：若 `self.proxy` 为 `Some` 则优先使用显式 `self.proxy`（兼容旧调用与单 Peer 覆写）；
+    ///   否则自动加载默认实例的 `config/network.toml`（缺失时按 `System` 解析环境变量与系统代理）。
+    pub network: Option<zenpie_x::proxy::NetworkConfig>,
     /// 额外信任的根证书（PEM，可含多张），用于企业自签 CA。
     pub extra_roots_pem: Vec<Vec<u8>>,
     /// 是否加载系统根证书。
@@ -68,6 +72,7 @@ impl Default for NetConfig {
         Self {
             proxy: None,
             no_proxy: false,
+            network: None,
             extra_roots_pem: Vec::new(),
             native_roots: true,
             webpki_roots: true,
@@ -82,15 +87,16 @@ impl Default for NetConfig {
 
 /// 纯 Rust `CryptoProvider`（graviola）。
 pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls_graviola::default_provider())
+    zenpie_x::tls::crypto_provider()
 }
 
 /// 按配置组装根证书库。
 pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError> {
-    let mut store = rustls::RootCertStore::empty();
-    if config.webpki_roots {
-        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    }
+    let mut store = if config.webpki_roots {
+        zenpie_x::tls::webpki_root_store()
+    } else {
+        rustls::RootCertStore::empty()
+    };
     if config.native_roots {
         // 系统证书库读失败不致命：容器里常常没有，webpki-roots 兜底。
         let native = rustls_native_certs::load_native_certs();
@@ -99,17 +105,8 @@ pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError>
         }
     }
     for pem in &config.extra_roots_pem {
-        let mut added = 0;
-        for cert in CertificateDer::pem_slice_iter(pem) {
-            let cert = cert.map_err(|e| NetError::RootCert(e.to_string()))?;
-            store
-                .add(cert)
-                .map_err(|e| NetError::RootCert(e.to_string()))?;
-            added += 1;
-        }
-        if added == 0 {
-            return Err(NetError::RootCert("PEM 中没有证书".into()));
-        }
+        let _ = zenpie_x::tls::add_pem_roots(&mut store, pem, true)
+            .map_err(|e| NetError::RootCert(e.to_string()))?;
     }
     Ok(store)
 }
@@ -117,13 +114,7 @@ pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError>
 /// 用 graviola provider 构建 `rustls` 客户端配置。
 pub fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> {
     let roots = root_store(config)?;
-    let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| NetError::Tls(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(tls)
+    zenpie_x::tls::client_config_with_roots(roots).map_err(|e| NetError::Tls(e.to_string()))
 }
 
 /// 判断直连目标地址是否属于公网，包含 IP 字面量与实际连接使用的 DNS 地址。
@@ -247,7 +238,7 @@ fn build_http_client(
     config: &NetConfig,
     dns_policy: DnsPolicy,
 ) -> Result<reqwest::Client, NetError> {
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config(config)?)
         .connect_timeout(config.connect_timeout)
         .user_agent(config.user_agent.clone())
@@ -255,26 +246,28 @@ fn build_http_client(
             0 => reqwest::redirect::Policy::none(),
             n => reqwest::redirect::Policy::limited(n),
         });
-    let mut has_effective_proxy = false;
-    if config.no_proxy {
-        builder = builder.no_proxy();
-    } else if let Some(url) = &config.proxy {
-        let proxy = reqwest::Proxy::all(url).map_err(|e| NetError::Proxy {
-            url: url.clone(),
-            reason: e.to_string(),
-        })?;
-        builder = builder.proxy(proxy);
-        has_effective_proxy = true;
-    } else if zenpie_x::proxy::has_env_proxy() {
-        // 环境变量代理（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）由 reqwest 原生解析；
-        // 代理主机常为 localhost / 127.0.0.1，不能再用 PublicDns 拦截代理连接本身。
-        has_effective_proxy = true;
+    let resolved = if config.no_proxy {
+        zenpie_x::proxy::ResolvedProxy::direct()
+    } else if let Some(net_cfg) = &config.network {
+        zenpie_x::proxy::resolve_proxy(net_cfg, config.proxy.as_deref())
+    } else if let Some(url) = config
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        zenpie_x::proxy::resolve_proxy(&zenpie_x::proxy::NetworkConfig::default(), Some(url))
     } else {
-        // Windows GUI 进程无环境变量代理时回退读取 WinINET 系统代理设置。
-        let (next, applied) = zenpie_x::proxy::apply_windows_system_proxy_if_needed(builder);
-        builder = next;
-        has_effective_proxy = applied;
-    }
+        let net_cfg = zenpie_x::proxy::load_default_network_config();
+        zenpie_x::proxy::resolve_proxy(&net_cfg, None)
+    };
+    let (mut builder, has_effective_proxy) =
+        zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved).map_err(|e| {
+            NetError::Proxy {
+                url: e.url,
+                reason: e.reason,
+            }
+        })?;
     if !has_effective_proxy && dns_policy != DnsPolicy::Unrestricted {
         builder = builder.dns_resolver(Arc::new(PublicDns {
             allow_private_networks: dns_policy == DnsPolicy::PrivateNetworks,
@@ -311,9 +304,45 @@ mod tests {
         ));
         let bad_pem = NetConfig {
             extra_roots_pem: vec![b"not pem".to_vec()],
-            ..cfg
+            ..cfg.clone()
         };
         assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
+
+        // 显式传入 NetworkConfig：Direct 压过旧 proxy 字段，Custom 校验非法 URL
+        let direct_over_legacy = NetConfig {
+            proxy: Some("::not a url::".into()),
+            network: Some(zenpie_x::proxy::NetworkConfig {
+                mode: zenpie_x::proxy::ProxyMode::Direct,
+                ..zenpie_x::proxy::NetworkConfig::default()
+            }),
+            ..cfg.clone()
+        };
+        plugin_http_client(&direct_over_legacy, true).expect("Direct 模式压过旧 proxy 且可构建");
+
+        let custom_ok = NetConfig {
+            network: Some(zenpie_x::proxy::NetworkConfig {
+                mode: zenpie_x::proxy::ProxyMode::Custom,
+                http_proxy: Some("http://127.0.0.1:7897".into()),
+                https_proxy: Some("http://127.0.0.1:7897".into()),
+                all_proxy: None,
+                no_proxy: "localhost,127.0.0.1".into(),
+            }),
+            ..cfg.clone()
+        };
+        plugin_http_client(&custom_ok, true).expect("Custom 代理客户端可构建");
+
+        let custom_bad = NetConfig {
+            network: Some(zenpie_x::proxy::NetworkConfig {
+                mode: zenpie_x::proxy::ProxyMode::Custom,
+                all_proxy: Some("::bad::".into()),
+                ..zenpie_x::proxy::NetworkConfig::default()
+            }),
+            ..cfg
+        };
+        assert!(matches!(
+            http_client(&custom_bad),
+            Err(NetError::Proxy { .. })
+        ));
     }
 
     #[tokio::test]

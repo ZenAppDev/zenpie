@@ -1,6 +1,7 @@
-//! 原生黄页与手动接入抽屉：
-//! - MCP 模式支持 3 页签：`MCP 黄页搜索`（Official MCP Registry）| `手动添加 HTTP` | `粘贴 JSON`（标准 `mcpServers` 导入）
-//! - Skills 模式保留 `skills.sh 搜索` | `GitHub 链接` 完整审阅流。
+//! Material 3 add-new drawer for `MCP 工具` & `技能库 Skills`.
+//!
+//! - MCP mode: `在线搜索` | `手动添加` | `粘贴配置` (`mcpServers` JSON import)
+//! - Skills mode: `skills.sh 搜索` | `GitHub 链接` with full file & safety review
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -8,18 +9,33 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::{Disableable, StyledExt};
-use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{Icon, IconName, WindowExt};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zenpie_agent::skills_discovery as skills;
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpServerInfo, mcp_registry as mcp};
 
+use super::components::weight;
+use super::motion::animate_sheet_enter;
 use super::*;
 use crate::hub::{Request, Response, find_installed_mcp_server, parse_mcp_servers_json};
 use crate::matrix::Capability;
 use crate::session::Command;
 
 pub(super) type SelectExistingCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+fn friendly_tool_label(raw: &str) -> String {
+    let key = raw.trim().strip_prefix("agent-").unwrap_or(raw.trim());
+    match key.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => "Claude Code".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "zed" => "Zed".into(),
+        "pi" => "Pi".into(),
+        "dsh" => "DSH".into(),
+        _ => raw.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum McpTab {
@@ -52,6 +68,7 @@ struct DrawerView {
     agents: Vec<String>,
     existing_mcp: Vec<McpServerInfo>,
     on_select_existing: Option<SelectExistingCallback>,
+    reduce_motion: bool,
     skipped_import_note: Option<String>,
     selected_agents: BTreeSet<String>,
     query: Entity<InputState>,
@@ -84,6 +101,7 @@ pub(super) struct DrawerConfig {
     pub(super) agents: Vec<String>,
     pub(super) existing_mcp: Vec<McpServerInfo>,
     pub(super) on_select_existing: Option<SelectExistingCallback>,
+    pub(super) reduce_motion: bool,
 }
 
 pub(super) fn open(window: &mut Window, cx: &mut App, config: DrawerConfig) {
@@ -94,14 +112,17 @@ pub(super) fn open(window: &mut Window, cx: &mut App, config: DrawerConfig) {
         agents,
         existing_mcp,
         on_select_existing,
+        reduce_motion,
     } = config;
     let query = cx.new(|cx| {
         InputState::new(window, cx).placeholder(match capability {
-            Capability::Mcp => "搜索任意关键词（如 github / gh / context7 / notion / db）",
+            Capability::Mcp => "输入关键词搜索（如 github / context7 / notion）",
             Capability::Skills => "搜索 skills.sh 技能（如 rust / react / pdf）",
         })
     });
-    let repository = cx.new(|cx| InputState::new(window, cx));
+    let repository = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("粘贴 GitHub 仓库地址，如 owner/repo 或完整链接")
+    });
     let manual_label =
         cx.new(|cx| InputState::new(window, cx).placeholder("例如：Context7 / GitHub MCP"));
     let manual_url =
@@ -131,6 +152,7 @@ pub(super) fn open(window: &mut Window, cx: &mut App, config: DrawerConfig) {
             agents,
             existing_mcp,
             on_select_existing,
+            reduce_motion,
             skipped_import_note: None,
             selected_agents: BTreeSet::new(),
             query: query.clone(),
@@ -169,8 +191,8 @@ pub(super) fn open(window: &mut Window, cx: &mut App, config: DrawerConfig) {
             .size(px(560.))
             .overlay_closable(false)
             .title(match capability {
-                Capability::Mcp => "添加远程 MCP 服务",
-                Capability::Skills => "发现并添加技能",
+                Capability::Mcp => "添加 MCP 工具",
+                Capability::Skills => "添加技能",
             })
             .child(view.clone())
     });
@@ -218,7 +240,7 @@ impl DrawerView {
                 }
             }
             let _ = this.update_in(cx, |view, _, cx| {
-                view.error = Some("本机服务连接已关闭".into());
+                view.error = Some("本地服务连接已断开，请稍后重试".into());
                 view.busy = false;
                 view.refreshing = false;
                 cx.notify();
@@ -275,7 +297,7 @@ impl DrawerView {
                 self.set_endpoint(0, window, cx);
             }
             Response::McpServerSaved(info) => {
-                self.step = Step::Added(format!("MCP 服务「{}」已保存", info.label));
+                self.step = Step::Added(format!("已保存 MCP 工具「{}」", info.label));
             }
             Response::ProviderAuthorized(_) => {}
             Response::SkillsCandidates(repo) => {
@@ -329,7 +351,7 @@ impl DrawerView {
             secret: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("粘贴密钥（落盘即 AES-GCM 加密）")
+                    .placeholder("粘贴密钥（自动加密保存在本地）")
             }),
             bearer,
         });
@@ -340,7 +362,7 @@ impl DrawerView {
         let label = self.manual_label.read(cx).value().trim().to_string();
         let url = self.manual_url.read(cx).value().trim().to_string();
         if label.is_empty() || url.is_empty() {
-            self.error = Some("请填写服务名称与 Streamable HTTP URL".into());
+            self.error = Some("请填写工具名称和服务地址".into());
             cx.notify();
             return;
         }
@@ -348,7 +370,7 @@ impl DrawerView {
             find_installed_mcp_server(&self.existing_mcp, None, Some(&url), None, None)
         {
             self.error = Some(format!(
-                "已存在相同地址的 MCP 服务「{}」（{}），请在列表里直接编辑",
+                "已存在相同地址的工具「{}」（{}），可在列表中直接修改",
                 existing.label, existing.id
             ));
             cx.notify();
@@ -359,12 +381,12 @@ impl DrawerView {
             let name = row.name.read(cx).value().trim().to_string();
             let secret = row.secret.read(cx).value().trim().to_string();
             if name.is_empty() {
-                self.error = Some("存在空白请求头名，请填写或移除".into());
+                self.error = Some("请填写请求头名称，或先移除空行".into());
                 cx.notify();
                 return;
             }
             if secret.is_empty() {
-                self.error = Some(format!("请填写请求头「{name}」的密钥"));
+                self.error = Some(format!("请填写「{name}」对应的密钥"));
                 cx.notify();
                 return;
             }
@@ -413,7 +435,7 @@ impl DrawerView {
                 }
                 if to_add.is_empty() {
                     self.error = Some(format!(
-                        "JSON 中的 MCP 服务均已添加（{}），请在列表里直接编辑",
+                        "配置里的服务都已添加过（{}），可在列表中直接修改",
                         skipped.join("、")
                     ));
                     cx.notify();
@@ -421,7 +443,7 @@ impl DrawerView {
                 }
                 self.skipped_import_note = (!skipped.is_empty()).then(|| {
                     format!(
-                        "已跳过 {} 个已安装服务：{}",
+                        "已跳过 {} 个已存在的服务：{}",
                         skipped.len(),
                         skipped.join("、")
                     )
@@ -461,9 +483,11 @@ impl DrawerView {
 
     fn buttons(&self, confirm: Option<Button>, cx: &mut Context<Self>) -> Div {
         div()
+            .pt_2()
             .flex()
             .gap_2()
             .items_center()
+            .justify_end()
             .child(
                 Button::new("hub-back")
                     .label("返回")
@@ -474,34 +498,128 @@ impl DrawerView {
             .children(confirm)
     }
 
+    /// Clean Material 3 interactive pill selector for assigning which AI tools receive this item.
     fn targets(&self, cx: &mut Context<Self>) -> Div {
-        let mut targets = div().flex().flex_col().gap_2().child("分发给哪些 Agent");
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let active_bg = cx.theme().sidebar_accent;
+        let active_fg = cx.theme().sidebar_accent_foreground;
+        let subtle_bg = cx.theme().muted;
+        let hover_bg = cx.theme().list_hover;
+
+        let mut targets = div().flex().flex_col().gap_2().child(
+            div()
+                .text_sm()
+                .font_medium()
+                .text_color(fg)
+                .child("适用 AI 工具"),
+        );
         if self.selected_agents.is_empty() {
             targets = targets.child(
                 div()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("未勾选特定 Agent 时默认全局可用，添加后也可在分配矩阵调整。"),
+                    .text_color(muted)
+                    .child("不选则默认全部 AI 工具可用，添加后也可随时调整。"),
             );
         }
-        let mut agents = div().flex().flex_wrap().gap_3();
+        let mut pills = div().flex().flex_wrap().gap(px(8.));
         for agent in &self.agents {
             let name = agent.clone();
-            agents = agents.child(
-                Checkbox::new(SharedString::from(format!("hub-agent-{agent}")))
-                    .label(agent.clone())
-                    .checked(self.selected_agents.contains(agent))
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        if *checked {
-                            this.selected_agents.insert(name.clone());
-                        } else {
+            let is_on = self.selected_agents.contains(agent);
+            pills = pills.child(
+                div()
+                    .id(SharedString::from(format!("hub-agent-{agent}")))
+                    .h(px(30.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if is_on { active_bg } else { subtle_bg })
+                    .hover(move |d| d.bg(if is_on { active_bg } else { hover_bg }))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .when(is_on, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .size(px(12.))
+                                .text_color(active_fg),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(weight(if is_on { 600 } else { 500 }))
+                            .text_color(if is_on { active_fg } else { fg })
+                            .child(friendly_tool_label(agent)),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if this.selected_agents.contains(&name) {
                             this.selected_agents.remove(&name);
+                        } else {
+                            this.selected_agents.insert(name.clone());
                         }
                         cx.notify();
                     })),
             );
         }
-        targets.child(agents)
+        targets.child(pills)
+    }
+
+    fn segmented_tabs(
+        &self,
+        id_prefix: &'static str,
+        items: &[(&'static str, bool)],
+        on_click: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let track_bg = cx.theme().muted;
+        let active_bg = cx.theme().sidebar_accent;
+        let active_fg = cx.theme().sidebar_accent_foreground;
+        let hover_bg = cx.theme().list_hover;
+
+        let mut track = div()
+            .flex()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded_full()
+            .bg(track_bg);
+        for (idx, (label, active)) in items.iter().enumerate() {
+            let active = *active;
+            let handler = on_click.clone();
+            track = track.child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-{idx}")))
+                    .h(px(28.))
+                    .px(px(13.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active {
+                        active_bg
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .hover(move |d| d.bg(if active { active_bg } else { hover_bg }))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .text_color(if active {
+                                active_fg
+                            } else {
+                                muted.blend(fg.opacity(0.2))
+                            })
+                            .child(*label),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        handler(this, idx, window, cx);
+                    })),
+            );
+        }
+        div().flex().child(track)
     }
 
     fn mcp_manual_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -516,14 +634,9 @@ impl DrawerView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_sm().font_medium().child("服务名称"))
+            .child(div().text_sm().font_medium().child("工具名称"))
             .child(Input::new(&self.manual_label))
-            .child(
-                div()
-                    .text_sm()
-                    .font_medium()
-                    .child("Streamable HTTP 端点 URL"),
-            )
+            .child(div().text_sm().font_medium().child("服务地址 (URL)"))
             .child(Input::new(&self.manual_url));
 
         if let Some(existing) = dup_existing {
@@ -531,10 +644,8 @@ impl DrawerView {
             body = body.child(
                 div()
                     .p_3()
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(cx.theme().warning.opacity(0.12))
-                    .border_1()
-                    .border_color(cx.theme().warning.opacity(0.35))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -542,16 +653,16 @@ impl DrawerView {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .text_sm()
                             .text_color(cx.theme().warning)
                             .child(format!(
-                                "已存在相同地址的 MCP 服务「{}」（{}），请在列表里直接编辑",
+                                "已存在相同地址的工具「{}」（{}），可在列表中直接修改",
                                 existing.label, existing.id
                             )),
                     )
                     .child(
                         Button::new("manual-dup-goto-edit")
-                            .label("去编辑")
+                            .label("去修改")
                             .outline()
                             .compact()
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -570,7 +681,7 @@ impl DrawerView {
                     div()
                         .text_sm()
                         .font_medium()
-                        .child("鉴权请求头与密钥（可选）"),
+                        .child("访问密钥 / 请求头（可选）"),
                 )
                 .child(
                     div()
@@ -578,7 +689,7 @@ impl DrawerView {
                         .gap_2()
                         .child(
                             Button::new("manual-add-bearer")
-                                .label("+ Bearer 令牌")
+                                .label("+ Bearer 密钥")
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -596,13 +707,13 @@ impl DrawerView {
                         ),
                 ),
         );
+
         for (idx, row) in self.manual_headers.iter().enumerate() {
             body = body.child(
                 div()
                     .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
+                    .rounded_lg()
+                    .bg(cx.theme().muted)
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -640,10 +751,11 @@ impl DrawerView {
                     .child(Input::new(&row.secret).mask_toggle()),
             );
         }
+
         body.child(self.targets(cx)).child(
             div().pt_2().flex().justify_end().child(
                 Button::new("manual-mcp-submit")
-                    .label("添加并授权主机")
+                    .label("添加服务")
                     .primary()
                     .disabled(self.busy || dup_existing.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -673,7 +785,7 @@ impl DrawerView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("粘贴标准 `mcpServers` JSON 片段，自动提取端点与自定义鉴权头并加密写入 KeyPool。"),
+                    .child("粘贴常见的 mcpServers JSON 配置，会自动识别服务地址和密钥并加密保存在本地。"),
             )
             .child(Textarea::new(&self.json_input));
 
@@ -698,22 +810,22 @@ impl DrawerView {
             }
             let summary = if new_import_count == 0 {
                 format!(
-                    "已识别 {} 个服务，但均已安装（请在列表里直接编辑）",
+                    "识别到 {} 个服务，均已存在（可在列表中直接修改）",
                     items.len()
                 )
             } else if dup_count > 0 {
                 format!(
-                    "已识别 {} 个服务（将导入 {} 个新服务，自动跳过 {} 个已安装服务）：",
+                    "识别到 {} 个服务（新增 {} 个，自动跳过 {} 个已存在）：",
                     items.len(),
                     new_import_count,
                     dup_count
                 )
             } else {
-                format!("已识别 {} 个可导入的远程 MCP 服务：", items.len())
+                format!("识别到 {} 个可导入的服务：", items.len())
             };
             let mut box_div = div()
                 .p_3()
-                .rounded_md()
+                .rounded_lg()
                 .bg(cx.theme().muted)
                 .flex()
                 .flex_col()
@@ -721,15 +833,15 @@ impl DrawerView {
                 .child(div().text_sm().font_medium().child(summary));
             for (item, dup) in rows_preview {
                 if let Some(existing) = dup {
-                    box_div = box_div.child(div().text_xs().text_color(cx.theme().warning).child(
+                    box_div = box_div.child(div().text_sm().text_color(cx.theme().warning).child(
                         format!(
-                            "• {} — {} [已添加：{}，将跳过]",
+                            "· {} ({}) [已添加：{}，将跳过]",
                             item.label, item.url, existing.id
                         ),
                     ));
                 } else {
                     let hdr_desc = if item.auth_headers.is_empty() {
-                        "无鉴权头".to_string()
+                        "免密钥".to_string()
                     } else {
                         item.auth_headers
                             .iter()
@@ -745,8 +857,8 @@ impl DrawerView {
                     };
                     box_div = box_div.child(
                         div()
-                            .text_xs()
-                            .child(format!("• {} — {} [{}]", item.label, item.url, hdr_desc)),
+                            .text_sm()
+                            .child(format!("· {} ({}) [{}]", item.label, item.url, hdr_desc)),
                     );
                 }
             }
@@ -754,7 +866,7 @@ impl DrawerView {
         } else if let Some(Err(msg)) = &preview {
             body = body.child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(cx.theme().danger)
                     .child(msg.clone()),
             );
@@ -764,9 +876,9 @@ impl DrawerView {
             div().pt_2().flex().justify_end().child(
                 Button::new("json-mcp-import")
                     .label(if new_import_count > 0 {
-                        format!("解析并导入 ({new_import_count})")
+                        format!("导入 {new_import_count} 个服务")
                     } else {
-                        "解析并批量导入".to_string()
+                        "解析并导入".to_string()
                     })
                     .primary()
                     .disabled(self.busy || new_import_count == 0)
@@ -780,37 +892,28 @@ impl DrawerView {
     fn catalog(&self, cx: &mut Context<Self>) -> Div {
         let mut body = div().flex().flex_col().gap_3();
         if self.capability == Capability::Mcp {
-            body = body.child(
-                div().flex().gap_2().children(
-                    [
-                        (McpTab::Registry, "MCP 黄页搜索"),
-                        (McpTab::Manual, "手动添加 HTTP"),
-                        (McpTab::PasteJson, "粘贴 JSON"),
-                    ]
-                    .map(|(tab, title)| {
-                        let active = self.mcp_tab == tab;
-                        Button::new(match tab {
-                            McpTab::Registry => "hub-mcp-tab-registry",
-                            McpTab::Manual => "hub-mcp-tab-manual",
-                            McpTab::PasteJson => "hub-mcp-tab-json",
-                        })
-                        .label(title)
-                        .when(active, |b| b.primary())
-                        .when(!active, |b| b.outline())
-                        .compact()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.mcp_tab = tab;
-                                this.reset_request();
-                                if tab == McpTab::Registry && this.mcp_page.items.is_empty() {
-                                    this.search(false, None, Duration::ZERO, window, cx);
-                                }
-                                cx.notify();
-                            },
-                        ))
-                    }),
-                ),
-            );
+            body = body.child(self.segmented_tabs(
+                "hub-mcp-tab",
+                &[
+                    ("在线搜索", self.mcp_tab == McpTab::Registry),
+                    ("手动添加", self.mcp_tab == McpTab::Manual),
+                    ("粘贴配置", self.mcp_tab == McpTab::PasteJson),
+                ],
+                |this, idx, window, cx| {
+                    let tab = match idx {
+                        1 => McpTab::Manual,
+                        2 => McpTab::PasteJson,
+                        _ => McpTab::Registry,
+                    };
+                    this.mcp_tab = tab;
+                    this.reset_request();
+                    if tab == McpTab::Registry && this.mcp_page.items.is_empty() {
+                        this.search(false, None, Duration::ZERO, window, cx);
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
             match self.mcp_tab {
                 McpTab::Manual => return body.child(self.mcp_manual_tab(cx)),
                 McpTab::PasteJson => return body.child(self.mcp_paste_json_tab(cx)),
@@ -818,47 +921,47 @@ impl DrawerView {
             }
         }
         if self.capability == Capability::Skills {
-            body = body.child(div().flex().gap_2().children(
-                [(false, "skills.sh 搜索"), (true, "GitHub 链接")].map(|(github, title)| {
-                    Button::new(if github {
-                        "hub-github"
-                    } else {
-                        "hub-skills-sh"
-                    })
-                    .label(title)
-                    .when(github == self.github, |button| button.primary())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.github = github;
-                        this.reset_request();
-                        if !github {
-                            this.search(false, None, Duration::ZERO, window, cx);
-                        }
-                        cx.notify();
-                    }))
-                }),
+            body = body.child(self.segmented_tabs(
+                "hub-skills-tab",
+                &[
+                    ("skills.sh 搜索", !self.github),
+                    ("GitHub 链接", self.github),
+                ],
+                |this, idx, window, cx| {
+                    let github = idx == 1;
+                    this.github = github;
+                    this.reset_request();
+                    if !github {
+                        this.search(false, None, Duration::ZERO, window, cx);
+                    }
+                    cx.notify();
+                },
+                cx,
             ));
         }
         if self.github {
             return body
-                .child("GitHub 仓库或技能目录")
+                .child(div().text_sm().font_medium().child("GitHub 仓库或技能目录"))
                 .child(Input::new(&self.repository))
                 .child(
-                    Button::new("github-discover")
-                        .label("查找技能")
-                        .primary()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let repository = this.repository.read(cx).value().to_string();
-                            this.send(
-                                Request::SkillsDiscover {
-                                    repository,
-                                    skill: None,
-                                },
-                                Duration::ZERO,
-                                window,
-                                cx,
-                            );
-                        })),
+                    div().flex().justify_end().child(
+                        Button::new("github-discover")
+                            .label("查找技能")
+                            .primary()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let repository = this.repository.read(cx).value().to_string();
+                                this.send(
+                                    Request::SkillsDiscover {
+                                        repository,
+                                        skill: None,
+                                    },
+                                    Duration::ZERO,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
                 );
         }
         let (sync, offline) = match self.capability {
@@ -868,7 +971,7 @@ impl DrawerView {
                 self.skills_page.as_ref().is_some_and(|page| page.offline),
             ),
         };
-        body = body.child("搜索关键词").child(
+        body = body.child(
             div()
                 .flex()
                 .gap_2()
@@ -876,7 +979,7 @@ impl DrawerView {
                 .child(div().flex_1().child(Input::new(&self.query)))
                 .child(
                     Button::new("hub-reload")
-                        .label("同步远端")
+                        .label("刷新列表")
                         .outline()
                         .disabled(self.busy)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -888,7 +991,7 @@ impl DrawerView {
             let sync_desc = if sync.is_some() {
                 let label = super::live::format_synced_ago(sync);
                 if offline {
-                    format!("离线模式 · {label}")
+                    format!("离线缓存 · {label}")
                 } else {
                     label
                 }
@@ -897,16 +1000,16 @@ impl DrawerView {
             };
             let source_line = if self.capability == Capability::Mcp {
                 if sync_desc.is_empty() {
-                    "数据源：官方精选远程 MCP + Official MCP Registry (registry.modelcontextprotocol.io)".to_string()
+                    "来源：官方精选与 MCP 公开目录".to_string()
                 } else {
-                    format!("数据源：官方精选远程 MCP + Official MCP Registry · {sync_desc}")
+                    format!("来源：官方精选与 MCP 公开目录 · {sync_desc}")
                 }
             } else {
                 sync_desc
             };
             body = body.child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(source_line),
             );
@@ -915,7 +1018,13 @@ impl DrawerView {
         let len = word.chars().filter(|c| !c.is_whitespace()).count();
         if self.capability == Capability::Mcp {
             if self.mcp_page.items.is_empty() && !self.busy {
-                body = body.child("没有匹配的服务，可尝试切换至「手动添加 HTTP」或「粘贴 JSON」");
+                body = body.child(
+                    div()
+                        .py_3()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("没有找到匹配的工具，可切换到「手动添加」或「粘贴配置」。"),
+                );
             }
             for (i, hit) in self.mcp_page.items.iter().enumerate() {
                 let installed = find_installed_mcp_server(
@@ -933,17 +1042,13 @@ impl DrawerView {
                         .gap_2()
                         .child(
                             div()
-                                .px_2()
-                                .py(px(2.))
-                                .rounded_sm()
-                                .bg(cx.theme().success.opacity(0.14))
-                                .text_xs()
+                                .text_sm()
                                 .text_color(cx.theme().success)
                                 .child("已添加"),
                         )
                         .child(
                             Button::new(SharedString::from(format!("hub-mcp-edit-{i}")))
-                                .label("去编辑")
+                                .label("去修改")
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -958,6 +1063,8 @@ impl DrawerView {
                     };
                     Button::new(SharedString::from(format!("hub-mcp-{i}")))
                         .label("查看详情")
+                        .outline()
+                        .compact()
                         .disabled(self.busy && !self.refreshing)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.send(Request::McpPreview(req.clone()), Duration::ZERO, window, cx)
@@ -971,9 +1078,9 @@ impl DrawerView {
                         hit.name,
                         hit.version,
                         if hit.streamable_http {
-                            "Streamable HTTP"
+                            "在线服务"
                         } else {
-                            "其他传输"
+                            "暂不支持直连"
                         }
                     ),
                     &hit.description,
@@ -985,7 +1092,8 @@ impl DrawerView {
                 let cursor = cursor.clone();
                 body = body.child(
                     Button::new("hub-mcp-next")
-                        .label("下一页")
+                        .label("加载更多")
+                        .outline()
                         .disabled(self.busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.search(false, Some(cursor.clone()), Duration::ZERO, window, cx);
@@ -993,10 +1101,22 @@ impl DrawerView {
                 );
             }
         } else if len < 2 {
-            body = body.child("输入至少 2 个字符可搜索 skills.sh。");
+            body = body.child(
+                div()
+                    .py_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("输入至少 2 个字符开始搜索 skills.sh 公开技能。"),
+            );
         } else if let Some(page) = &self.skills_page {
             if page.data.is_empty() && !self.busy {
-                body = body.child("没有匹配的技能");
+                body = body.child(
+                    div()
+                        .py_3()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("没有找到匹配的技能。"),
+                );
             }
             for (i, hit) in page.data.iter().enumerate() {
                 let repository = hit.repository.clone();
@@ -1006,7 +1126,9 @@ impl DrawerView {
                     hit.repository.clone(),
                     "",
                     Button::new(SharedString::from(format!("hub-skill-{i}")))
-                        .label("查看来源")
+                        .label("查看内容")
+                        .outline()
+                        .compact()
                         .disabled(self.busy && !self.refreshing)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.send(
@@ -1033,16 +1155,23 @@ impl DrawerView {
             .flex_col()
             .gap_3()
             .child(div().font_semibold().child(preview.listing.title.clone()))
-            .child(format!(
-                "{} · {}",
-                preview.listing.name, preview.listing.version
-            ))
-            .child(preview.listing.description.clone());
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} · {}",
+                        preview.listing.name, preview.listing.version
+                    )),
+            )
+            .child(div().text_sm().child(preview.listing.description.clone()));
         for (i, endpoint) in preview.endpoints.iter().enumerate() {
             body = body.child(
                 Button::new(SharedString::from(format!("hub-remote-{i}")))
                     .label(endpoint.host.clone())
                     .when(i == self.endpoint, |button| button.primary())
+                    .when(i != self.endpoint, |button| button.outline())
+                    .compact()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_endpoint(i, window, cx);
@@ -1055,7 +1184,7 @@ impl DrawerView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("当前版本无法接入 · {reason}")),
+                    .child(format!("当前版本暂不可用 · {reason}")),
             );
         }
         let Some(endpoint) = preview.endpoints.get(self.endpoint) else {
@@ -1068,11 +1197,16 @@ impl DrawerView {
             Some(&preview.listing.name),
             Some(&preview.listing.title),
         );
-        body = body.child(div().text_sm().child(endpoint.url.clone()));
+        body = body.child(
+            div()
+                .text_sm()
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(endpoint.url.clone()),
+        );
         if let Some(existing) = dup_existing {
             let target_id = existing.id.clone();
             let goto_btn = Button::new("hub-mcp-review-goto-edit")
-                .label("去编辑现有服务")
+                .label("去修改现有工具")
                 .primary()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.jump_to_existing(target_id.clone(), window, cx);
@@ -1081,23 +1215,26 @@ impl DrawerView {
                 .child(
                     div()
                         .p_3()
-                        .rounded_md()
+                        .rounded_lg()
                         .bg(cx.theme().warning.opacity(0.12))
-                        .border_1()
-                        .border_color(cx.theme().warning.opacity(0.35))
                         .text_sm()
                         .text_color(cx.theme().warning)
                         .child(format!(
-                            "已存在相同服务或端点的 MCP：「{}」（{}），无需重复添加。",
+                            "已存在相同工具「{}」（{}），无需重复添加。",
                             existing.label, existing.id
                         )),
                 )
                 .child(self.buttons(Some(goto_btn), cx));
         }
-        body = body.child(format!(
-            "确认后授权连接 {}，并执行一次 tools/list 连通测试。",
-            endpoint.host
-        ));
+        body = body.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "确认后将连接 {} 并自动检测可用工具。",
+                    endpoint.host
+                )),
+        );
         for field in &endpoint.headers {
             if let Some(input) = self.credentials.get(&field.name) {
                 body = body.child(
@@ -1105,11 +1242,11 @@ impl DrawerView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(format!(
+                        .child(div().text_sm().font_medium().child(format!(
                             "{} · {}",
                             field.name,
                             if field.required { "必填" } else { "选填" }
-                        ))
+                        )))
                         .child(
                             div()
                                 .text_sm()
@@ -1161,8 +1298,13 @@ impl DrawerView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(repo.repository())
-            .child(format!("提交 {}", repo.commit()));
+            .child(div().font_semibold().child(repo.repository().to_string()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("版本 {}", repo.commit())),
+            );
         for (i, path) in repo.candidates().iter().enumerate() {
             let (repository, selected) = (repo.clone(), path.clone());
             body = body.child(result_row(
@@ -1174,7 +1316,9 @@ impl DrawerView {
                 "SKILL.md".into(),
                 "",
                 Button::new(SharedString::from(format!("hub-candidate-{i}")))
-                    .label("审阅文件")
+                    .label("查看内容")
+                    .outline()
+                    .compact()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.send(
@@ -1200,21 +1344,44 @@ impl DrawerView {
             .flex_col()
             .gap_3()
             .child(div().font_semibold().child(review.name().to_string()))
-            .child(review.repository().to_owned())
-            .when(!review.subpath().is_empty(), |d| {
-                d.child(review.subpath().to_owned())
-            })
-            .child(div().text_sm().child(format!("提交 {}", review.commit())))
             .child(
                 div()
                     .text_sm()
-                    .child(format!("SHA-256 {}", review.sha256())),
+                    .text_color(cx.theme().muted_foreground)
+                    .child(review.repository().to_owned()),
             )
-            .child(if review.findings().is_empty() {
-                "静态规则未发现风险信号".into()
-            } else {
-                format!("静态审阅发现 {} 条信号", review.findings().len())
-            });
+            .when(!review.subpath().is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(review.subpath().to_owned()),
+                )
+            })
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "版本 {} · 校验摘要 {}",
+                        review.commit(),
+                        review.sha256()
+                    )),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(if review.findings().is_empty() {
+                        cx.theme().success
+                    } else {
+                        cx.theme().warning
+                    })
+                    .child(if review.findings().is_empty() {
+                        "安全检查通过，未发现异常内容".to_string()
+                    } else {
+                        format!("安全检查发现 {} 条需要注意的内容", review.findings().len())
+                    }),
+            );
         for finding in review.findings() {
             let line = finding
                 .line
@@ -1227,7 +1394,7 @@ impl DrawerView {
                     .child(format!("{}{} · {}", finding.path, line, finding.reason)),
             );
         }
-        body = body.child("文件清单");
+        body = body.child(div().text_sm().font_medium().child("包含文件"));
         let mut paths = div().flex().flex_wrap().gap_2();
         for (i, path) in review.paths().enumerate() {
             let file = path.to_owned();
@@ -1235,6 +1402,8 @@ impl DrawerView {
                 Button::new(SharedString::from(format!("hub-file-{i}")))
                     .label(path.to_owned())
                     .when(path == self.file, |button| button.primary())
+                    .when(path != self.file, |button| button.outline())
+                    .compact()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.file = file.clone();
                         this.file_page = 0;
@@ -1250,7 +1419,7 @@ impl DrawerView {
             body = body.child(
                 div()
                     .bg(cx.theme().muted)
-                    .rounded_md()
+                    .rounded_lg()
                     .p_3()
                     .text_sm()
                     .font_family(cx.theme().mono_font_family.clone())
@@ -1264,6 +1433,8 @@ impl DrawerView {
                         .child(
                             Button::new("hub-file-prev")
                                 .label("上一段")
+                                .outline()
+                                .compact()
                                 .disabled(self.file_page == 0)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.file_page = this.file_page.saturating_sub(1);
@@ -1273,6 +1444,8 @@ impl DrawerView {
                         .child(
                             Button::new("hub-file-next")
                                 .label("下一段")
+                                .outline()
+                                .compact()
                                 .disabled(end == file.len())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.file_page += 1;
@@ -1315,15 +1488,17 @@ impl Render for DrawerView {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(message.clone())
+                .child(div().text_sm().child(message.clone()))
                 .child(
-                    Button::new("hub-done")
-                        .label("完成")
-                        .primary()
-                        .on_click(|_, window, cx| window.close_sheet(cx)),
+                    div().flex().justify_end().child(
+                        Button::new("hub-done")
+                            .label("完成")
+                            .primary()
+                            .on_click(|_, window, cx| window.close_sheet(cx)),
+                    ),
                 ),
         };
-        div()
+        let container = div()
             .flex()
             .flex_col()
             .gap_3()
@@ -1334,16 +1509,18 @@ impl Render for DrawerView {
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(if self.refreshing {
-                            "正在同步远端目录…"
+                            "正在刷新在线目录…"
                         } else {
                             "正在处理…"
                         }),
                 )
             })
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_color(cx.theme().danger).child(error))
+                d.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })
-            .child(body)
+            .child(body);
+
+        animate_sheet_enter(container, "hub-drawer-sheet-body", self.reduce_motion)
     }
 }
 

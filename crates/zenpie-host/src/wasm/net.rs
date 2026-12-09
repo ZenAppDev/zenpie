@@ -3,18 +3,20 @@
 //! 响应体由后台任务逐块泵进 [`Body::Channel`]：插件原样转交句柄时，字节直接从 `reqwest` 流到下游，
 //! 不进 Wasm 线性内存（03-plugin-abi.md §3.2 直通路径）。
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use bytes::Bytes;
 
 use super::body::Body;
 use super::services::{HttpTransport, InboundResponse, OutboundRequest};
 use crate::bus::{BoxFuture, ErrorCode, PluginError};
 
-/// 基于 `reqwest::Client` 的传输。
+/// 基于 `reqwest::Client` 的传输（支持经 [`ArcSwap`] 无锁热替换客户端，无需重启守护进程）。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
-    client: reqwest::Client,
+    client: Arc<ArcSwap<reqwest::Client>>,
     default_timeout: Duration,
 }
 
@@ -22,7 +24,7 @@ impl ReqwestTransport {
     /// 用已配置好的客户端构造（见 [`zenpie_core::net::http_client`]）。
     pub fn new(client: reqwest::Client) -> Self {
         Self {
-            client,
+            client: Arc::new(ArcSwap::from_pointee(client)),
             default_timeout: Duration::from_secs(60),
         }
     }
@@ -32,6 +34,16 @@ impl ReqwestTransport {
         config: &zenpie_core::net::NetConfig,
     ) -> Result<Self, zenpie_core::net::NetError> {
         zenpie_core::net::http_client(config).map(Self::new)
+    }
+
+    /// 原子热替换底层 `reqwest::Client`（如更新 `~/.zenpie/config/network.toml` 代理配置后立即生效）。
+    pub fn swap_client(&self, client: reqwest::Client) {
+        self.client.store(Arc::new(client));
+    }
+
+    /// 读取当前活跃的 `reqwest::Client` 快照。
+    pub fn client(&self) -> Arc<reqwest::Client> {
+        self.client.load_full()
     }
 }
 
@@ -52,7 +64,7 @@ impl HttpTransport for ReqwestTransport {
         &self,
         req: OutboundRequest,
     ) -> BoxFuture<'static, Result<InboundResponse, PluginError>> {
-        let client = self.client.clone();
+        let client = self.client.load_full();
         let timeout = req.timeout.unwrap_or(self.default_timeout);
         Box::pin(async move {
             let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| {

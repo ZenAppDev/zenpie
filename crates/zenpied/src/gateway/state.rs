@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
+use arc_swap::ArcSwap;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use zenpie_api::{Event, PluginInfo, PluginState, PluginUi, SlotInfo};
@@ -104,6 +105,8 @@ pub struct Shared {
     pub(crate) pipeline: super::pipeline::PipelineManager,
     /// 独占 `protocol` 协议转换槽位协调器（14 规范）。
     pub(crate) protocol: super::protocol::ProtocolManager,
+    /// Built-in pure-Rust model router state (round-robin cursors + 3-failure circuit breaker).
+    pub(crate) router_engine: Mutex<zenpie_core::router::RouterEngine>,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -115,8 +118,18 @@ pub struct Shared {
     pub(crate) inference_addr: Mutex<String>,
     pub(crate) admin_addr: Mutex<String>,
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
-    /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置）。
-    pub(crate) http: reqwest::Client,
+    /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置，支持热替换）。
+    pub(crate) http: ArcSwap<reqwest::Client>,
+    /// Built-in MCP + WebSearch/Fetch outbound HTTP client (shares exact proxy/TLS/SSRF policy, hot-swappable).
+    pub(crate) mcp_http: ArcSwap<reqwest::Client>,
+    /// Plugin Wasm `http-send` transport handle for live proxy hot-reloading.
+    pub(crate) plugin_transport: Arc<ReqwestTransport>,
+    /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA) for live proxy hot-reloading.
+    pub(crate) plugin_private_transport: Arc<ReqwestTransport>,
+    /// Outbound HTTP policy (retained for rebuilding clients during live proxy hot-reload).
+    pub(crate) http_policy: HttpPolicy,
+    /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache (Magpie Tier 4 pattern).
+    pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
     /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     pub(crate) mcp_catalog: CatalogCache,
@@ -149,18 +162,73 @@ pub(crate) fn host_version() -> Version {
         .unwrap_or(Version::new(0, 0, 0))
 }
 
+fn build_net_config(
+    gw_net: &zenpie_core::config::NetSettings,
+    network: Option<zenpie_x::proxy::NetworkConfig>,
+) -> Result<zenpie_core::net::NetConfig, GatewayError> {
+    let mut net = zenpie_core::net::NetConfig {
+        proxy: gw_net.proxy.clone(),
+        network,
+        ..zenpie_core::net::NetConfig::default()
+    };
+    for path in &gw_net.extra_roots {
+        net.extra_roots_pem.push(std::fs::read(path).map_err(|e| {
+            GatewayError::Config(format!("读取根证书 {} 失败：{e}", path.display()))
+        })?);
+    }
+    Ok(net)
+}
+
+struct OutboundClients {
+    discovery_http: reqwest::Client,
+    plugin_http: reqwest::Client,
+    plugin_private_http: reqwest::Client,
+    mcp_http: reqwest::Client,
+}
+
+fn build_outbound_clients_from_net(
+    net: &zenpie_core::net::NetConfig,
+    allow_private_ip: bool,
+) -> Result<OutboundClients, GatewayError> {
+    // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
+    // 插件出站 `transport` 仍严格保持 `max_redirects = 0`（防 302 绕过 `http_allow_hosts`）。
+    let discovery_net = zenpie_core::net::NetConfig {
+        max_redirects: 5,
+        ..net.clone()
+    };
+    let discovery_http = zenpie_core::net::http_client(&discovery_net)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let plugin_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let plugin_private_http = if allow_private_ip {
+        plugin_http.clone()
+    } else {
+        zenpie_core::net::plugin_private_network_http_client(net)
+            .map_err(|e| GatewayError::Config(e.to_string()))?
+    };
+    let mcp_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    Ok(OutboundClients {
+        discovery_http,
+        plugin_http,
+        plugin_private_http,
+        mcp_http,
+    })
+}
+
 impl Shared {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         dirs: Dirs,
         instance_id: String,
         key: MasterKey,
-        config: GatewayConfig,
+        mut config: GatewayConfig,
         host_policy: HostPolicy,
         http_policy: HttpPolicy,
         guard: Arc<CrashGuard>,
         safe_mode: bool,
     ) -> Result<Arc<Self>, GatewayError> {
+        config.migrate_legacy_hubs();
         let config = Arc::new(RwLock::new(config));
         let bus = Arc::new(SlotBus::new());
         let keypools = Arc::new(HostKeyPools::default());
@@ -175,40 +243,22 @@ impl Shared {
             dirs.logs.clone(),
             Arc::clone(&keypools),
         ));
+        let net_override = zenpie_x::proxy::load_network_config_if_exists(&dirs)
+            .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
         let net = {
             let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
-            let mut net = zenpie_core::net::NetConfig {
-                proxy: cfg.net.proxy.clone(),
-                ..zenpie_core::net::NetConfig::default()
-            };
-            for path in &cfg.net.extra_roots {
-                net.extra_roots_pem.push(std::fs::read(path).map_err(|e| {
-                    GatewayError::Config(format!("读取根证书 {} 失败：{e}", path.display()))
-                })?);
-            }
-            net
+            build_net_config(&cfg.net, net_override)?
         };
-        // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
-        // 插件出站 `transport` 仍严格保持 `max_redirects = 0`（防 302 绕过 `http_allow_hosts`）。
-        let discovery_net = zenpie_core::net::NetConfig {
-            max_redirects: 5,
-            ..net.clone()
-        };
-        let discovery_http = zenpie_core::net::http_client(&discovery_net)
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
-        let transport = zenpie_core::net::plugin_http_client(&net, !http_policy.allow_private_ip)
-            .map(ReqwestTransport::new)
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
-        let private_transport = if http_policy.allow_private_ip {
-            transport.clone()
-        } else {
-            zenpie_core::net::plugin_private_network_http_client(&net)
-                .map(ReqwestTransport::new)
-                .map_err(|e| GatewayError::Config(e.to_string()))?
-        };
+        let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
+        let plugin_transport = Arc::new(ReqwestTransport::new(clients.plugin_http));
+        let plugin_private_transport = Arc::new(ReqwestTransport::new(clients.plugin_private_http));
+        let discovery_http = clients.discovery_http;
+        let mcp_http = clients.mcp_http;
         let services = HostServices {
-            http: Some(Arc::new(transport)),
-            http_private: Some(Arc::new(private_transport)),
+            http: Some(Arc::clone(&plugin_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>),
+            http_private: Some(
+                Arc::clone(&plugin_private_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>
+            ),
             http_policy,
             host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
             settings: Some(Arc::new(ConfigSettings(Arc::clone(&config)))),
@@ -257,6 +307,7 @@ impl Shared {
             traces: super::trace::TraceStore::default(),
             pipeline: super::pipeline::PipelineManager::default(),
             protocol: super::protocol::ProtocolManager::default(),
+            router_engine: Mutex::new(zenpie_core::router::RouterEngine::default()),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
@@ -268,11 +319,16 @@ impl Shared {
             inference_addr: Mutex::new(String::new()),
             admin_addr: Mutex::new(String::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
-            http: discovery_http,
+            http: ArcSwap::from_pointee(discovery_http),
+            mcp_http: ArcSwap::from_pointee(mcp_http),
+            plugin_transport,
+            plugin_private_transport,
+            dev_network: http_policy.allow_plain_http,
+            http_policy,
+            effort_clamp: Mutex::new(BTreeMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
             keypool_health_dirty,
             staged: Mutex::new(staged),
-            dev_network: http_policy.allow_plain_http,
         });
         shared.init_keypools()?;
         // 将日志与请求追踪接入事件驱动实时 SSE 推送（250ms 合并防抖，无订阅者零开销）
@@ -410,6 +466,71 @@ impl Shared {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Snapshot of the outbound discovery/registry HTTP client (hot-swappable via `PUT /api/v1/network`).
+    pub(crate) fn http_client(&self) -> Arc<reqwest::Client> {
+        self.http.load_full()
+    }
+
+    /// Snapshot of the built-in MCP/Search outbound HTTP client (hot-swappable via `PUT /api/v1/network`).
+    pub(crate) fn mcp_http_client(&self) -> Arc<reqwest::Client> {
+        self.mcp_http.load_full()
+    }
+
+    /// Persist `network.toml` atomically and hot-swap `http`, `mcp_http`, and plugin `ReqwestTransport`
+    /// without restarting the daemon.
+    pub(crate) fn apply_network_config(
+        &self,
+        net_cfg: &zenpie_x::proxy::NetworkConfig,
+    ) -> Result<zenpie_x::proxy::NetworkConfig, GatewayError> {
+        let normalized = net_cfg.normalized();
+        normalized
+            .validate()
+            .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        let gw_net = self.config().net;
+        let core_net = build_net_config(&gw_net, Some(normalized.clone()))?;
+        let clients =
+            build_outbound_clients_from_net(&core_net, self.http_policy.allow_private_ip)?;
+        zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
+            .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
+        self.http.store(Arc::new(clients.discovery_http));
+        self.mcp_http.store(Arc::new(clients.mcp_http));
+        self.plugin_transport.swap_client(clients.plugin_http);
+        self.plugin_private_transport
+            .swap_client(clients.plugin_private_http);
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.emit(
+            "network.updated",
+            json!({ "mode": format!("{:?}", normalized.mode).to_ascii_lowercase() }),
+        );
+        Ok(normalized)
+    }
+
+    /// Whether any installed plugin on disk declares `slot`.
+    pub(crate) fn has_installed_slot(&self, slot: Slot) -> bool {
+        lock(&self.plugins).values().any(|rec| {
+            rec.candidate
+                .as_ref()
+                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == slot))
+        })
+    }
+
+    /// Whether the built-in MCP Hub is serving requests (no external `Slot::Mcp` plugin active
+    /// and `GatewayConfig::mcp.enabled` is true).
+    pub(crate) fn uses_builtin_mcp(&self) -> bool {
+        self.bus.active(Slot::Mcp).is_none() && self.config().mcp.enabled
+    }
+
+    /// Whether MCP Hub capability is effectively enabled (`cfg.mcp.enabled` or an active external
+    /// `Slot::Mcp` plugin).
+    pub(crate) fn mcp_enabled(&self) -> bool {
+        self.bus.active(Slot::Mcp).is_some() || self.config().mcp.enabled
+    }
+
+    /// Whether the built-in Skills Hub toggle in gateway config is enabled.
+    pub(crate) fn skills_enabled(&self) -> bool {
+        self.config().skills.enabled
     }
 
     /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。

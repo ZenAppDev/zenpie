@@ -8,7 +8,7 @@
 
 ## 1. 设计原则与运行时边界
 
-zenpie 是微内核插件加载器，所有业务能力（路由、模型供应商、MCP 与联网搜索工具、Skills、Agent 接入、中间件、观测器）都在运行期动态加载。插件体系遵守三条硬约束：
+zenpie 采用“内置核心中枢 + 微内核插件底座”结构（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）：核心宿主开箱内置模型路由、MCP+WebSearch、四协议兜底转换与本机 Skills Hub，同时支持在运行期动态加载多例插件（`provider`、`agent`、`middleware`、`observer`）以及覆盖内置默认实现的独占槽位插件。插件体系遵守三条硬约束：
 
 1. **核心与宿主零 C ABI、零 C/C++ 编译依赖**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host` 与插件链路严禁引入需要 `cc` / `cmake` / NASM 的依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）。
 2. **控制面与数据面分离**：元信息、声明式 UI（`zenpie-decl`）、配置、路由上下文、搜索参数、分配策略与 `SyncPlan` 一律以 UTF-8 JSON 字节过边界，确保字段演进不破坏二进制 ABI；流式 LLM 推理与大体积 HTTP 响应体经宿主 `BodyHandle`（`u32`）零拷贝直通。
@@ -34,9 +34,10 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 
 | 槽位（`slot`） | 基数（`cardinality`） | 运行宿主 | 并发与冲突规则 |
 | --- | --- | --- | --- |
-| `router` | `exclusive` | `zenpied` | 全局最多激活 1 个；磁盘允许并存多个候选包 |
-| `mcp` | `exclusive` | `zenpied` | 全局最多激活 1 个；承载统一 MCP（含 `web_search` / `fetch`），切换时先排空旧实例再激活新实例 |
-| `skills` | `exclusive` | `zenpie-agent` | 全局最多激活 1 个；运行在桌面端本地加载器 |
+| `router` | `exclusive` | `zenpied` | 内置纯 Rust 路由引擎零插件可用；磁盘显式安装外部插件时优先接管，全局最多激活 1 个 |
+| `mcp` | `exclusive` | `zenpied` | 内置 Streamable HTTP MCP + WebSearch Hub 零插件可用；外部插件优先接管，切换时先排空旧实例再激活新实例 |
+| `protocol` | `exclusive` | `zenpied` | 内置四协议兜底转换零插件可用；外部 `1.1` 插件优先接管，全局最多激活 1 个（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
+| `skills` | `exclusive` | `zenpie-agent` | 内置本机 Skills Hub 零插件可用；外部插件优先接管，运行在桌面端本地加载器 |
 | `provider` | `multi` | `zenpied` | 允许激活 `0..N` 个；单插件可注册多个 `provider_id` |
 | `agent` | `multi` | `zenpie-agent` | 允许激活 `0..N` 个；一 Agent 一插件，注册唯一 `agent_id` |
 | `middleware` | `multi` | `zenpied` | 允许激活 `0..N` 个；按用户配置顺序编排执行链 |
@@ -242,7 +243,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 | --- | --- | --- |
 | `schema_version` | `plugin.toml` 与 `registry.json` 格式 | 整数递增；未知可选字段忽略并告警，不破坏旧清单 |
 | `abi_version` | `wit/zenpie-plugin.wit` 与 Core Wasm JSON ABI（[core-wasm-abi.md](../specs/core-wasm-abi.md)） | `1.0` 覆盖 Track A Core Wasm + `declarative`（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），按 SemVer 演进：次版本只允许新增可选接口/方法与 record 尾部可选字段，删改已有签名必须升主版本 |
-| `decl_version` | `zenpie-decl` 声明式 UI 节点与 `SyncPlan` JSON | 经 JSON 过边界，公开枚举均带 `#[non_exhaustive]`，桌面端对未知节点自动降级为 `Node::Unknown` |
+| `decl_version` | `zenpie-decl` 声明式 UI、类型化配置/动作/状态 Schema（`1.1` 见 [`crates/zenpie-decl/src/schema.rs`](../../crates/zenpie-decl/src/schema.rs)）与 `SyncPlan` JSON | 经 JSON 过边界，`1.1`（`DECL_SCHEMA_VERSION = "1.1"`）以加法方式新增 `ConfigSchema`、`ActionSpec`、`StatusView` 且向后兼容 `1.0`；公开枚举均带 `#[non_exhaustive]`，未知字段/节点自动降级 |
 
 - **契约 crate 独立 `1.0.0` 发版与 `0.1` 退役**（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）：`zenpie-abi`、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` 独立维护 `1.0.0` 版本号，不跟随宿主工作区版本；`zenpie-abi` 保持 `#![forbid(unsafe_code)]`；预发布 `0.1` 兼容代已退役，宿主通过 `GENERATIONS` 支持后续 `1.x` 次版本（如 `1.1` 见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）向下兼容。
 - **Rust 结构体演进约定（`1.x` 源码兼容）**：契约 crate 的公开结构体全部实现 `Default`，`1.x` 只追加带 `#[serde(default)]` 的字段，不删除、不改名、不改类型；下游构造结构体时统一写 `..Default::default()`，对 `#[non_exhaustive]` 枚举保留通配分支。

@@ -1,18 +1,20 @@
 # zenpie Skills Hub 架构规范
 
-> 定位：记录独占 `skills` 总控插件（`skills-hub`）的宿主边界与**待落地设计契约**；已落地的 `skills.sh`/GitHub 发现、`SKILL.md` 安全扫描、`skills-lock.json` 真源库与拷贝同步以源码为准。
+> 定位：记录本机内置 Skills Hub 与可选外部独占插件（`skills-hub`）的宿主边界与**待落地设计契约**；已落地的内置 Skills Hub、`skills.sh`/GitHub 发现、`SKILL.md` 安全扫描、相对路径与远端/本地隔离、防膨胀存储及拷贝同步以源码为准（Route B 见 [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs)、[06-e2e-testing.md](06-e2e-testing.md)、[09-mcp-hub.md](09-mcp-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
 
 ## 1. 宿主边界与已落地实现
 
-- **独占 `skills` 槽位，宿主为本机 `zenpie-agent`（D2 / D5）**：所有落盘必须经本机 `Plan-Only` Diff 审批执行，远端无头 `zenpied` 永不触碰本地文件；切入远端作用域时界面明示并提供返回本机/联邦视图入口。
-- **纯 Rust、零 Node.js 依赖（D6）**：兼容 `agentskills.io` / `skills.sh` 开放结构，真源库位于 `~/.zenpie/data/skills/<skill-id>/`，锁文件位于 `~/.zenpie/data/skills-lock.json`（支持 `ZENPIE_HOME` 覆写），不下载外部运行时。
+- **内置开箱可用 + 独占 `skills` 槽位覆写，宿主为本机 `zenpie-agent`（D2 / D5 / [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：`zenpie-agent` 内置 Skills Hub（[host.rs](../../crates/zenpie-agent/src/host.rs)），空插件目录即可工作；显式安装外部 `Slot::Skills` 插件时外部插件优先接管，禁用内置 Skills 时经 `GET/PUT /api/v1/skills/config` 与 `Status.skills_enabled` 收起界面入口。所有落盘仍经本机 `Plan-Only` Diff 审批执行，远端无头 `zenpied` 永不触碰本地文件。
+- **POSIX 相对路径、远端/本地隔离与防膨胀存储**：技能路径统一由 `normalize_skill_rel_path` 归一化为 POSIX 相对路径（拒绝绝对路径、反斜杠与 `..` 穿越）并按需惰性读取磁盘正文；远端锁入技能（`origin: "remote"`，`path: "<id>"`，登记于 `~/.zenpie/data/skills-lock.json`）与用户私有本地技能（`origin: "local"`，`path: "local/<id>"`）物理隔离，远端安装不得覆盖本地技能。`~/.zenpie/data/agent-settings.json` 严禁内联写入 `skills[].files` 正文，启动与保存时自动压缩迁移旧膨胀数据（将本地内联文件外置至 `data/skills/local/<id>/` 并剥离远端正文）。
+- **纯 Rust、零 Node.js 依赖（D6）**：兼容 `agentskills.io` / `skills.sh` 开放结构，真源库位于 `~/.zenpie/data/skills/`（支持 `ZENPIE_HOME` 覆写），不下载外部运行时。
 - **零静默执行与用户手改优先**：ZenPie 永不自动执行技能 `scripts/`；外部手改受管文件触发 SHA-256 漂移暂停；停用、解绑或卸载仅清理锁文件登记项，不误删用户手写同名技能。
 
 | 已落地能力 | 源码与测试真源 |
 | --- | --- |
+| 本机内置 Skills Hub、零插件开箱运行与旧 `agent-settings.json` 自动压缩迁移 | [host.rs](../../crates/zenpie-agent/src/host.rs)、[skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
 | 纯 Rust `skills.sh` / GitHub Monorepo 发现、commit SHA 锁定、限流解压与静态风险扫描 | [skills_discovery.rs](../../crates/zenpie-agent/src/skills_discovery.rs) |
-| `~/.zenpie/data/skills/` 与 `skills-lock.json` 原子入库与查询 | [skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
+| `~/.zenpie/data/skills/`（远端 `<id>/` 与本地 `local/<id>/`）、POSIX 相对路径与 `skills-lock.json` 原子入库 | [skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
 | 拷贝模式 `SyncSkill`、`.zenpie-managed.json` 漂移检测与快照回滚 | [sync.rs](../../crates/zenpie-agent/src/sync.rs)、[sync_executor.rs](../../crates/zenpie-agent/tests/sync_executor.rs) |
 | 桌面端 `Skills` 列表、2-Tab 抽屉与端到端同步测试 | [hub_drawer.rs](../../crates/desktop/src/ui/hub_drawer.rs)、[inproc_agent.rs](../../tests/e2e/tests/inproc_agent.rs)、[desktop_agent_sync.rs](../../tests/e2e/tests/desktop_agent_sync.rs) |
 

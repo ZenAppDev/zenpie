@@ -12,9 +12,10 @@ use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable
 use zenpie_x::ota::{
     AssetFamily, HttpClient, OtaConfig, OtaError, PendingUpdate, PreparedUpdate, ReleaseOffer,
     UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
-    cleanup_stale_stages, download_and_stage, http_client, is_update_disabled,
+    cleanup_stale_stages, download_and_stage, http_client_with_network_config, is_update_disabled,
     reconcile_pending_update,
 };
+use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use crate::daemonctl::DaemonCtl;
 
@@ -74,9 +75,7 @@ impl UpdatePreferences {
 #[derive(Debug)]
 pub struct DesktopUpdater {
     config: OtaConfig,
-    config_dir: PathBuf,
-    data_dir: PathBuf,
-    cache_dir: PathBuf,
+    dirs: Dirs,
     current_exe: PathBuf,
     client: HttpClient,
     prefs: UpdatePreferences,
@@ -109,6 +108,12 @@ impl DesktopUpdater {
         Self::new_with_dirs(config, dirs, current_exe)
     }
 
+    fn build_http_client(dirs: &Dirs) -> Result<HttpClient, OtaError> {
+        let net_cfg = load_network_config(dirs)
+            .map_err(|e| OtaError::Http(format!("读取网络代理配置失败：{e}")))?;
+        http_client_with_network_config(&[], &net_cfg)
+    }
+
     /// 使用完整 `~/.zenpie/` 目录布局构建控制器（偏好写 `config/`，缓存写 `cache/`，暂存写 `data/update/`）。
     pub fn new_with_dirs(
         config: OtaConfig,
@@ -116,12 +121,13 @@ impl DesktopUpdater {
         current_exe: PathBuf,
     ) -> Result<Self, OtaError> {
         let prefs = UpdatePreferences::load_from_dirs(&dirs);
-        let client = http_client()?;
+        let client = Self::build_http_client(&dirs).or_else(|err| {
+            tracing::warn!("初始化 OTA HTTP 客户端读取 network.toml 失败，回退默认系统代理：{err}");
+            http_client_with_network_config(&[], &NetworkConfig::default())
+        })?;
         Ok(Self {
             config,
-            config_dir: dirs.config,
-            data_dir: dirs.data,
-            cache_dir: dirs.cache,
+            dirs,
             current_exe,
             client,
             prefs,
@@ -161,13 +167,38 @@ impl DesktopUpdater {
         matches!(self.state, UpdateState::Ready(_))
     }
 
+    /// 重新从 `<config>/network.toml` 加载代理配置并重建 HTTP 客户端，
+    /// 使新保存的网络代理无需重启桌面端即刻在检查与下载更新时生效。
+    pub fn refresh_http_client(&mut self) -> Result<&HttpClient, OtaError> {
+        let client = Self::build_http_client(&self.dirs)?;
+        self.client = client;
+        Ok(&self.client)
+    }
+
     /// 获取供后台异步检查复用的只读参数（避免构造丢弃态 `DesktopUpdater` 导致主状态机失步）。
     pub fn background_check_params(&self) -> (HttpClient, OtaConfig, PathBuf) {
         (
             self.client.clone(),
             self.config.clone(),
-            self.cache_dir.join("ota-latest.json"),
+            self.dirs.ota_cache_path(),
         )
+    }
+
+    /// 刷新网络代理配置并切换至 `Checking` 状态，返回供后台异步检查复用的参数。
+    ///
+    /// 防重入：若已处于 `Checking` / `Downloading` / `Ready` 则返回 `Ok(None)`。
+    pub fn begin_background_check(
+        &mut self,
+    ) -> Result<Option<(HttpClient, OtaConfig, PathBuf)>, OtaError> {
+        if self.state.is_busy_or_ready() {
+            return Ok(None);
+        }
+        if let Err(e) = self.refresh_http_client() {
+            self.state = UpdateState::Failed(e.to_string());
+            return Err(e);
+        }
+        self.state = UpdateState::Checking;
+        Ok(Some(self.background_check_params()))
     }
 
     /// 合并后台异步检查结果到唯一权威状态机（处于 `Downloading`/`Ready` 时忽略旧检查结果）。
@@ -195,7 +226,7 @@ impl DesktopUpdater {
         &self.state
     }
 
-    /// 校验目标安装目录可写并切换至 `Downloading` 状态，返回后台异步下载所需参数。
+    /// 校验目标安装目录可写、刷新网络代理并切换至 `Downloading` 状态，返回后台异步下载所需参数。
     pub fn begin_background_download(
         &mut self,
         version: String,
@@ -209,11 +240,15 @@ impl DesktopUpdater {
             self.state = UpdateState::Failed(e.to_string());
             return Err(e);
         }
+        if let Err(e) = self.refresh_http_client() {
+            self.state = UpdateState::Failed(e.to_string());
+            return Err(e);
+        }
         self.state = UpdateState::Downloading { version };
         Ok((
             self.client.clone(),
             self.config.clone(),
-            self.data_dir.clone(),
+            self.dirs.data.clone(),
             target_dir,
         ))
     }
@@ -226,7 +261,7 @@ impl DesktopUpdater {
             old.cancel();
         }
         let armed = match arm_replacer(
-            &self.data_dir,
+            &self.dirs.data,
             &prepared.manifest_path,
             &self.current_exe,
             false,
@@ -272,7 +307,7 @@ impl DesktopUpdater {
 
     /// 修改并持久化偏好设置至 `<config>/update-prefs.json`。
     pub fn set_prefs(&mut self, prefs: UpdatePreferences) -> Result<(), OtaError> {
-        prefs.save(&self.config_dir)?;
+        prefs.save(&self.dirs.config)?;
         self.prefs = prefs;
         Ok(())
     }
@@ -331,43 +366,20 @@ impl DesktopUpdater {
 
     /// 带本地 6 小时 Fresh TTL + `ETag` 缓存的检查更新（`force = true` 用于用户手动点击「检查更新」）。
     pub async fn check_cached(&mut self, force: bool) -> &UpdateState {
-        if self.state.is_busy_or_ready() {
+        let Ok(Some((client, config, cache_path))) = self.begin_background_check() else {
             return &self.state;
-        }
-        self.state = UpdateState::Checking;
-        let cache_path = self.cache_dir.join("ota-latest.json");
-        match check_latest_cached(&self.client, &self.config, &cache_path, force).await {
-            Ok(Some(offer)) => {
-                self.state = UpdateState::Available(offer);
-            }
-            Ok(None) => {
-                self.state = UpdateState::UpToDate;
-            }
-            Err(e) => {
-                self.state = UpdateState::Failed(e.to_string());
-            }
-        }
-        &self.state
+        };
+        let res = check_latest_cached(&client, &config, &cache_path, force).await;
+        self.apply_check_result(res)
     }
 
     /// 手动或自动检查更新（防重入：处于 `Checking`/`Downloading`/`Ready` 时直接返回当前状态）。
     pub async fn check(&mut self) -> &UpdateState {
-        if self.state.is_busy_or_ready() {
+        let Ok(Some((client, config, _))) = self.begin_background_check() else {
             return &self.state;
-        }
-        self.state = UpdateState::Checking;
-        match check_latest(&self.client, &self.config).await {
-            Ok(Some(offer)) => {
-                self.state = UpdateState::Available(offer);
-            }
-            Ok(None) => {
-                self.state = UpdateState::UpToDate;
-            }
-            Err(e) => {
-                self.state = UpdateState::Failed(e.to_string());
-            }
-        }
-        &self.state
+        };
+        let res = check_latest(&client, &config).await;
+        self.apply_check_result(res)
     }
 
     /// 下载、四重校验、持久化暂存至 `<data-dir>/update/`，并立即以 `relaunch = false` 装弹替换器。
@@ -414,7 +426,7 @@ impl DesktopUpdater {
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
-        arm_replacer(&self.data_dir, &manifest_path, &self.current_exe, true)
+        arm_replacer(&self.dirs.data, &manifest_path, &self.current_exe, true)
     }
 
     /// 当前运行是否处于自动豁免环境（开发调试构建或 `ZENPIE_NO_UPDATE=1`）。
@@ -514,5 +526,56 @@ mod tests {
             "失败后不能停留在 Downloading 阻塞后续重试"
         );
         assert!(!updater.state().is_busy_or_ready());
+    }
+
+    #[test]
+    fn begin_background_check_refreshes_network_config_and_guards_reentrancy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        std::fs::create_dir_all(&dirs.config).expect("mkdir config");
+        let exe = dir.path().join("bin/zenpie-desktop.exe");
+        let mut updater = DesktopUpdater::new_with_dirs(
+            OtaConfig::official(AssetFamily::Desktop, "0.4.0"),
+            dirs.clone(),
+            exe,
+        )
+        .expect("updater");
+
+        // 新写入的自定义代理配置无需重启即可生效
+        zenpie_x::proxy::save_network_config(
+            &dirs,
+            &NetworkConfig {
+                mode: zenpie_x::proxy::ProxyMode::Custom,
+                http_proxy: None,
+                https_proxy: Some("http://127.0.0.1:7897".into()),
+                all_proxy: None,
+                no_proxy: zenpie_x::proxy::DEFAULT_NO_PROXY.into(),
+            },
+        )
+        .expect("save network.toml");
+
+        let started = updater
+            .begin_background_check()
+            .expect("begin check with valid custom proxy");
+        assert!(started.is_some());
+        assert_eq!(updater.state(), &UpdateState::Checking);
+
+        // Checking 期间防重入
+        let duplicate = updater
+            .begin_background_check()
+            .expect("re-entrant check returns None");
+        assert!(duplicate.is_none());
+
+        // 结束后动态损坏 network.toml，再次检查必须立刻读取到最新文件并转入 Failed
+        updater.apply_check_result(Ok(None));
+        assert_eq!(updater.state(), &UpdateState::UpToDate);
+        std::fs::write(dirs.network_config_path(), "mode = [invalid toml")
+            .expect("write corrupt network.toml");
+
+        let err = updater
+            .begin_background_check()
+            .expect_err("corrupt network.toml must be observed on refresh");
+        assert!(matches!(err, OtaError::Http(_)));
+        assert!(matches!(updater.state(), UpdateState::Failed(_)));
     }
 }

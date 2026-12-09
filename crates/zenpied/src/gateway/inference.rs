@@ -33,7 +33,8 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpTool, FederationModel,
-    NetworkZone, PeerHealth, PipelineSurface, TraceHop, federation_headers, paths,
+    ModelProviderOrigin, NetworkZone, PeerHealth, PipelineSurface, ProviderModelFetchStatus,
+    ProviderModelLimit, TraceHop, federation_headers, paths,
 };
 use zenpie_core::crypto::{generate_secret, verify_secret};
 use zenpie_decl::LoadMode;
@@ -45,9 +46,13 @@ use super::Shared;
 use super::federation::build_peer_http;
 use super::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
-    scope_violation_response,
+    redact_observer_text, scope_violation_response,
 };
 use super::protocol::{TranslationError, attach_warning_header, normalize_protocol, same_protocol};
+use super::provider_models::{
+    EFFORT_ORDER, clamp_effort, is_anthropic_adaptive_model, is_gemini_3_or_newer,
+    normalize_effort_list,
+};
 use super::trace::{TraceBuilder, TraceTelemetry, hop};
 
 /// 单次模型请求的宿主侧总预算。
@@ -643,27 +648,147 @@ impl RouteCandidate {
 }
 
 async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
-    let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
-    let out = s
-        .bus
-        .invoke(
-            &CallContext::host().with_budget(CONTROL_BUDGET),
-            Slot::Router,
-            "select-candidates",
-            &payload,
+    if s.bus.active(Slot::Router).is_some() {
+        let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
+        let out = s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Router,
+                "select-candidates",
+                &payload,
+            )
+            .await
+            .map_err(|e| e.into_plugin_error())?;
+        return serde_json::from_slice(&out)
+            .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")));
+    }
+    let cfg = s.config();
+    let router_cfg = if !cfg.router.is_empty() {
+        cfg.router
+    } else {
+        zenpie_core::router::RouterConfig::from_legacy_value(
+            &cfg.settings("router-core", "default"),
         )
-        .await
-        .map_err(|e| e.into_plugin_error())?;
-    serde_json::from_slice(&out)
-        .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
+    };
+    let op = ctx.get("op").and_then(Value::as_str).unwrap_or("route");
+    if op == "list-models" {
+        let models = zenpie_core::router::RouterEngine::list_models(&router_cfg);
+        return serde_json::to_value(models)
+            .map_err(|e| PluginError::internal(format!("内置 router 序列化模型列表失败：{e}")));
+    }
+    let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
+    let proto = ctx
+        .get("canonical_protocol")
+        .or_else(|| ctx.get("protocol"))
+        .and_then(Value::as_str)
+        .unwrap_or("openai_chat");
+    let translatable: Vec<String> = ctx
+        .get("translatable_protocols")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let exact_only = ctx
+        .get("exact_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let default_only = ctx
+        .get("default_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let selected = {
+        let mut engine = super::lock(&s.router_engine);
+        if default_only {
+            engine.select_default_candidates(&router_cfg, proto, &translatable)
+        } else if exact_only {
+            engine.select_candidates_exact(&router_cfg, model, proto, &translatable)
+        } else {
+            engine.select_candidates(&router_cfg, model, proto, &translatable)
+        }
+    };
+    if selected.is_empty()
+        && !default_only
+        && let Some(target) = router_cfg.aliases.get(model)
+        && let Some((peer_id, remote_model)) = target.split_once('/')
+        && cfg.peers.iter().any(|p| p.id == peer_id)
+    {
+        return Ok(json!([{
+            "target": "peer",
+            "peer_id": peer_id,
+            "model": remote_model,
+            "allow_protocol_translation": true,
+            "allow_cross_zone_fallback": false,
+        }]));
+    }
+    serde_json::to_value(selected)
+        .map_err(|e| PluginError::internal(format!("内置 router 序列化候选失败：{e}")))
 }
 
-/// 路由返回的一条本节点自有模型及其支持的协议列表。
+/// Resolve unambiguous provider-qualified model IDs (`{provider_id}/{model_id}` or
+/// `{plugin_id}/{provider_id}/{model_id}`) directly from enabled discovered provider models.
+fn resolve_provider_qualified_candidates(
+    s: &Shared,
+    cfg: &zenpie_core::config::GatewayConfig,
+    model: &str,
+    inbound_protocol: &str,
+    translatable_protocols: &[String],
+) -> Vec<RouteCandidate> {
+    let Some((entry, item)) = s.provider_models.find_by_provider_qualified(cfg, model) else {
+        return Vec::new();
+    };
+    let raw_protos = if item.protocols.is_empty() {
+        &entry.protocols
+    } else {
+        &item.protocols
+    };
+    let mut norm_protos: Vec<String> = raw_protos
+        .iter()
+        .map(|p| normalize_protocol(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if norm_protos.is_empty() {
+        norm_protos.push("openai_chat".to_string());
+    }
+    let inbound = normalize_protocol(inbound_protocol);
+    let chosen_proto = if norm_protos.iter().any(|p| p == &inbound) {
+        Some(inbound)
+    } else {
+        translatable_protocols
+            .iter()
+            .map(|p| normalize_protocol(p))
+            .find(|tp| norm_protos.iter().any(|cp| cp == tp))
+    };
+    let Some(target_proto) = chosen_proto else {
+        return Vec::new();
+    };
+    vec![RouteCandidate {
+        target: "provider".into(),
+        plugin: entry.plugin_id,
+        provider: entry.provider_id,
+        peer_id: None,
+        model: Some(item.id),
+        pool: (!entry.pool.is_empty()).then_some(entry.pool),
+        protocol: Some(target_proto),
+        allow_protocol_translation: true,
+        allow_cross_zone_fallback: false,
+    }]
+}
+
+/// 路由返回的一条本节点自有模型及其支持的协议与供应商元数据。
 #[derive(Debug, Clone)]
 struct LocalModelEntry {
     id: String,
     protocols: Vec<String>,
     allow_protocol_translation: bool,
+    providers: Vec<ModelProviderOrigin>,
+    limit: Option<ProviderModelLimit>,
+    reasoning_efforts: Vec<String>,
+    default_reasoning_effort: Option<String>,
 }
 
 fn default_protocols() -> Vec<String> {
@@ -675,41 +800,313 @@ fn default_protocols() -> Vec<String> {
     ]
 }
 
-/// 收集本节点自有模型与支持协议（不含任何 Peer 模型，用于 `/v1/models`、`/v1beta/models` 与 `/v1/federation/catalog`）。
+/// 收集本节点自有模型、支持协议、供应商来源与能力元数据（过滤停用模型，不含任何 Peer 模型，
+/// 用于 `/v1/models`、`/v1beta/models` 与 `/v1/federation/catalog`）。
 async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
-    match ask_router(s, json!({"op": "list-models", "agent": agent})).await {
-        Ok(Value::Array(items)) => items
-            .iter()
-            .filter_map(|m| {
-                let id = m.get("id").and_then(Value::as_str).or_else(|| m.as_str())?;
-                if !caller.models.is_empty() && !caller.models.iter().any(|allowed| allowed == id) {
-                    return None;
+    let cfg = s.config();
+    let pm_snap = s
+        .provider_models
+        .snapshot_with_config(super::now_secs(), &cfg);
+    let router_cfg = if !cfg.router.is_empty() {
+        cfg.router.clone()
+    } else {
+        zenpie_core::router::RouterConfig::from_legacy_value(
+            &cfg.settings("router-core", "default"),
+        )
+    };
+
+    let mut provider_labels: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut provider_only_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut model_meta: BTreeMap<(String, String, String), zenpie_api::ProviderModelItem> =
+        BTreeMap::new();
+    let mut model_id_index: BTreeMap<
+        String,
+        Vec<(String, String, String, zenpie_api::ProviderModelItem)>,
+    > = BTreeMap::new();
+    for entry in &pm_snap.providers {
+        let lbl = if entry.label.trim().is_empty() {
+            entry.provider_id.clone()
+        } else {
+            entry.label.clone()
+        };
+        provider_labels.insert(
+            (entry.plugin_id.clone(), entry.provider_id.clone()),
+            lbl.clone(),
+        );
+        provider_only_labels
+            .entry(entry.provider_id.clone())
+            .or_insert_with(|| lbl.clone());
+        for item in &entry.models {
+            model_meta.insert(
+                (
+                    entry.plugin_id.clone(),
+                    entry.provider_id.clone(),
+                    item.id.clone(),
+                ),
+                item.clone(),
+            );
+            model_id_index.entry(item.id.clone()).or_default().push((
+                entry.plugin_id.clone(),
+                entry.provider_id.clone(),
+                lbl.clone(),
+                item.clone(),
+            ));
+        }
+    }
+
+    let mut out: Vec<LocalModelEntry> = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut bare_providers: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+
+    if let Ok(Value::Array(items)) =
+        ask_router(s, json!({"op": "list-models", "agent": agent})).await
+    {
+        for m in &items {
+            let Some(id) = m.get("id").and_then(Value::as_str).or_else(|| m.as_str()) else {
+                continue;
+            };
+            if !caller.models.is_empty() && !caller.models.iter().any(|allowed| allowed == id) {
+                continue;
+            }
+            let protocols: Vec<String> = m
+                .get("protocols")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(normalize_protocol)
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(default_protocols);
+            let allow_protocol_translation = m
+                .get("allow_protocol_translation")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut raw_origins: Vec<(String, String, String)> = m
+                .get("origins")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| {
+                            let provider = o.get("provider")?.as_str()?.trim().to_string();
+                            if provider.is_empty() {
+                                return None;
+                            }
+                            let plugin = o
+                                .get("plugin")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .trim()
+                                .to_string();
+                            let up_model = o
+                                .get("model")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(id)
+                                .to_string();
+                            Some((plugin, provider, up_model))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut has_peer_candidates = m
+                .get("has_peer_candidates")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if raw_origins.is_empty()
+                && let Some(route) = router_cfg.resolve_route_exact(id)
+            {
+                for c in &route.candidates {
+                    if c.is_peer() {
+                        has_peer_candidates = true;
+                        continue;
+                    }
+                    let plugin = c.plugin.as_deref().unwrap_or_default().trim().to_string();
+                    let provider = c.provider.as_deref().unwrap_or_default().trim().to_string();
+                    let up_model = if c.model.trim().is_empty() {
+                        id.to_string()
+                    } else {
+                        c.model.trim().to_string()
+                    };
+                    if !provider.is_empty() {
+                        raw_origins.push((plugin, provider, up_model));
+                    }
                 }
-                let protocols: Vec<String> = m
-                    .get("protocols")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(normalize_protocol)
-                            .filter(|p| !p.is_empty())
-                            .collect()
-                    })
-                    .filter(|v: &Vec<String>| !v.is_empty())
-                    .unwrap_or_else(default_protocols);
-                let allow_protocol_translation = m
-                    .get("allow_protocol_translation")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                Some(LocalModelEntry {
+            }
+
+            let mut enabled_providers: Vec<ModelProviderOrigin> = Vec::new();
+            let mut merged_limit: Option<ProviderModelLimit> = None;
+            let mut merged_efforts: Vec<String> = Vec::new();
+            let mut default_effort: Option<String> = None;
+
+            if !raw_origins.is_empty() {
+                for (plugin, provider, up_model) in &raw_origins {
+                    if !plugin.is_empty()
+                        && !provider.is_empty()
+                        && !cfg.is_model_enabled(plugin, provider, up_model)
+                    {
+                        continue;
+                    }
+                    let label = provider_labels
+                        .get(&(plugin.clone(), provider.clone()))
+                        .or_else(|| provider_only_labels.get(provider))
+                        .cloned()
+                        .unwrap_or_else(|| provider.clone());
+                    let origin = ModelProviderOrigin {
+                        plugin: plugin.clone(),
+                        provider: provider.clone(),
+                        label,
+                    };
+                    if !enabled_providers.contains(&origin) {
+                        enabled_providers.push(origin);
+                    }
+                    bare_providers
+                        .entry(up_model.clone())
+                        .or_default()
+                        .insert((plugin.clone(), provider.clone()));
+                    if let Some(meta) =
+                        model_meta.get(&(plugin.clone(), provider.clone(), up_model.clone()))
+                    {
+                        if merged_limit.is_none() && meta.limit.is_some() {
+                            merged_limit = meta.limit.clone();
+                        }
+                        merged_efforts.extend(meta.reasoning_efforts.iter().cloned());
+                        if default_effort.is_none() && meta.default_reasoning_effort.is_some() {
+                            default_effort = meta.default_reasoning_effort.clone();
+                        }
+                    }
+                }
+                if enabled_providers.is_empty() && !has_peer_candidates {
+                    continue;
+                }
+            } else if let Some(matches) = model_id_index.get(id) {
+                let any_enabled = matches.iter().any(|(_, _, _, item)| item.enabled);
+                if !any_enabled && !has_peer_candidates {
+                    continue;
+                }
+                for (plugin, provider, label, item) in matches {
+                    if !item.enabled {
+                        continue;
+                    }
+                    let origin = ModelProviderOrigin {
+                        plugin: plugin.clone(),
+                        provider: provider.clone(),
+                        label: label.clone(),
+                    };
+                    if !enabled_providers.contains(&origin) {
+                        enabled_providers.push(origin);
+                    }
+                    bare_providers
+                        .entry(id.to_string())
+                        .or_default()
+                        .insert((plugin.clone(), provider.clone()));
+                    if merged_limit.is_none() && item.limit.is_some() {
+                        merged_limit = item.limit.clone();
+                    }
+                    merged_efforts.extend(item.reasoning_efforts.iter().cloned());
+                    if default_effort.is_none() && item.default_reasoning_effort.is_some() {
+                        default_effort = item.default_reasoning_effort.clone();
+                    }
+                }
+            }
+
+            if seen_ids.insert(id.to_string()) {
+                out.push(LocalModelEntry {
                     id: id.to_string(),
                     protocols,
                     allow_protocol_translation,
-                })
-            })
-            .collect(),
-        _ => Vec::new(),
+                    providers: enabled_providers,
+                    limit: merged_limit,
+                    reasoning_efforts: normalize_effort_list(&merged_efforts),
+                    default_reasoning_effort: default_effort,
+                });
+            }
+        }
     }
+
+    // Disambiguate colliding enabled models via `{provider_id}/{model_id}` whenever
+    // 2+ enabled providers expose the same bare model ID, or when an enabled provider
+    // is not covered by the bare model's route candidates.
+    let mut enabled_provider_count: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &pm_snap.providers {
+        if entry.status != ProviderModelFetchStatus::Ok {
+            continue;
+        }
+        for item in &entry.models {
+            if item.enabled && !item.id.trim().is_empty() {
+                *enabled_provider_count.entry(item.id.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    for entry in &pm_snap.providers {
+        if entry.status != ProviderModelFetchStatus::Ok {
+            continue;
+        }
+        let label = if entry.label.trim().is_empty() {
+            entry.provider_id.clone()
+        } else {
+            entry.label.clone()
+        };
+        for item in &entry.models {
+            if !item.enabled || item.id.trim().is_empty() {
+                continue;
+            }
+            let collides = enabled_provider_count.get(&item.id).copied().unwrap_or(0) >= 2;
+            let already_on_bare = bare_providers.get(&item.id).is_some_and(|set| {
+                set.contains(&(entry.plugin_id.clone(), entry.provider_id.clone()))
+            });
+            if !seen_ids.contains(&item.id) || (already_on_bare && !collides) {
+                continue;
+            }
+            let qualified = format!("{}/{}", entry.provider_id, item.id);
+            if !caller.models.is_empty()
+                && !caller
+                    .models
+                    .iter()
+                    .any(|allowed| allowed == &qualified || allowed == &item.id)
+            {
+                continue;
+            }
+            if !seen_ids.insert(qualified.clone()) {
+                continue;
+            }
+            let mut protocols: Vec<String> = item
+                .protocols
+                .iter()
+                .map(|p| normalize_protocol(p))
+                .filter(|p| !p.is_empty())
+                .collect();
+            if protocols.is_empty() {
+                protocols = entry
+                    .protocols
+                    .iter()
+                    .map(|p| normalize_protocol(p))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+            }
+            if protocols.is_empty() {
+                protocols.push("openai_chat".to_string());
+            }
+            out.push(LocalModelEntry {
+                id: qualified,
+                protocols,
+                allow_protocol_translation: true,
+                providers: vec![ModelProviderOrigin {
+                    plugin: entry.plugin_id.clone(),
+                    provider: entry.provider_id.clone(),
+                    label: label.clone(),
+                }],
+                limit: item.limit.clone(),
+                reasoning_efforts: item.reasoning_efforts.clone(),
+                default_reasoning_effort: item.default_reasoning_effort.clone(),
+            });
+        }
+    }
+
+    out
 }
 
 fn supports_any(declared: &[String], targets: &[&str]) -> bool {
@@ -817,12 +1214,44 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                     m.allow_protocol_translation,
                     &openai_targets,
                 );
+            let owned_by = if m.providers.len() == 1 {
+                if !m.providers[0].label.is_empty() {
+                    m.providers[0].label.as_str()
+                } else {
+                    m.providers[0].provider.as_str()
+                }
+            } else {
+                "zenpie"
+            };
             let mut item = json!({
                 "id": m.id,
                 "object": "model",
-                "owned_by": "zenpie",
+                "owned_by": owned_by,
                 "zone": local_zone.as_str(),
             });
+            if !m.providers.is_empty() {
+                item["providers"] =
+                    serde_json::to_value(&m.providers).unwrap_or(Value::Array(vec![]));
+            }
+            if !m.reasoning_efforts.is_empty() {
+                item["reasoning_efforts"] = json!(m.reasoning_efforts);
+            }
+            if let Some(def) = &m.default_reasoning_effort {
+                item["default_reasoning_effort"] = json!(def);
+            }
+            if let Some(lim) = &m.limit {
+                let capped_ctx = cfg.model_policy.cap_context(effective_agent, lim.context);
+                if capped_ctx.is_some() || lim.output.is_some() {
+                    let mut lim_obj = serde_json::Map::new();
+                    if let Some(ctx) = capped_ctx {
+                        lim_obj.insert("context".into(), json!(ctx));
+                    }
+                    if let Some(out_tok) = lim.output {
+                        lim_obj.insert("output".into(), json!(out_tok));
+                    }
+                    item["limit"] = Value::Object(lim_obj);
+                }
+            }
             if translated {
                 item["translated"] = Value::Bool(true);
             }
@@ -1180,26 +1609,42 @@ fn retryable(code: ErrorCode) -> bool {
 }
 
 async fn report_outcome(s: &Shared, candidate: &RouteCandidate, ok: bool, detail: &str) {
-    let payload = if candidate.is_peer() {
-        json!({"outcome": {
-            "target": "peer", "peer_id": candidate.resolved_peer_id(), "model": candidate.model,
-            "ok": ok, "detail": detail,
-        }})
-    } else {
-        json!({"outcome": {
-            "target": "provider", "plugin": candidate.plugin, "provider": candidate.provider,
-            "model": candidate.model, "ok": ok, "detail": detail,
-        }})
+    if s.bus.active(Slot::Router).is_some() {
+        let payload = if candidate.is_peer() {
+            json!({"outcome": {
+                "target": "peer", "peer_id": candidate.resolved_peer_id(), "model": candidate.model,
+                "ok": ok, "detail": detail,
+            }})
+        } else {
+            json!({"outcome": {
+                "target": "provider", "plugin": candidate.plugin, "provider": candidate.provider,
+                "model": candidate.model, "ok": ok, "detail": detail,
+            }})
+        };
+        let _ = s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(Duration::from_secs(5)),
+                Slot::Router,
+                "on-outcome",
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+            .await;
+        return;
+    }
+    let outcome = zenpie_core::router::RouteOutcome {
+        target: if candidate.is_peer() {
+            "peer".into()
+        } else {
+            "provider".into()
+        },
+        plugin: (!candidate.plugin.is_empty()).then(|| candidate.plugin.clone()),
+        provider: (!candidate.provider.is_empty()).then(|| candidate.provider.clone()),
+        peer_id: candidate.resolved_peer_id().map(str::to_string),
+        model: candidate.model.clone().unwrap_or_default(),
+        ok,
     };
-    let _ = s
-        .bus
-        .invoke(
-            &CallContext::host().with_budget(Duration::from_secs(5)),
-            Slot::Router,
-            "on-outcome",
-            &serde_json::to_vec(&payload).unwrap_or_default(),
-        )
-        .await;
+    super::lock(&s.router_engine).record_outcome(&outcome);
 }
 
 fn peer_hop(peer_id: &str, model: Option<&str>, outcome: &str, detail: Option<String>) -> TraceHop {
@@ -1253,6 +1698,10 @@ struct StreamTelemetryTracker {
     output_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
+    served_model: Option<String>,
+    reasoning_tokens: Option<u64>,
+    reasoning_observed: bool,
+    stop_reason: Option<String>,
 }
 
 impl StreamTelemetryTracker {
@@ -1276,6 +1725,10 @@ impl StreamTelemetryTracker {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            served_model: None,
+            reasoning_tokens: None,
+            reasoning_observed: false,
+            stop_reason: None,
         }
     }
 
@@ -1386,6 +1839,76 @@ impl StreamTelemetryTracker {
         if detect_ttft && self.ttft_ms.is_none() && openai_has_first_token(val) {
             self.ttft_ms = Some(now_ms);
         }
+        if let Some(m) = val
+            .get("model")
+            .or_else(|| val.pointer("/response/model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.served_model = Some(m.to_string());
+        }
+        if let Some(choices) = val.get("choices").and_then(Value::as_array) {
+            for ch in choices {
+                if let Some(reason) = ch
+                    .get("finish_reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.stop_reason = Some(reason.to_string());
+                }
+                for container in [ch.get("delta"), ch.get("message")].into_iter().flatten() {
+                    if non_empty_str(container.get("reasoning_content"))
+                        || non_empty_str(container.get("reasoning"))
+                    {
+                        self.reasoning_observed = true;
+                    }
+                }
+            }
+        }
+        if let Some(kind) = val.get("type").and_then(Value::as_str) {
+            if matches!(
+                kind,
+                "response.reasoning_text.delta" | "response.reasoning_summary_text.delta"
+            ) && non_empty_str(val.get("delta"))
+            {
+                self.reasoning_observed = true;
+            }
+            if matches!(
+                kind,
+                "response.completed" | "response.incomplete" | "response.failed"
+            ) && let Some(reason) = val
+                .pointer("/response/incomplete_details/reason")
+                .or_else(|| val.pointer("/response/status"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.stop_reason = Some(reason.to_string());
+            }
+        }
+        if let Some(outputs) = val
+            .get("output")
+            .or_else(|| val.pointer("/response/output"))
+            .and_then(Value::as_array)
+            && outputs
+                .iter()
+                .any(|o| o.get("type").and_then(Value::as_str) == Some("reasoning"))
+        {
+            self.reasoning_observed = true;
+        }
+        if self.stop_reason.is_none()
+            && val.get("object").and_then(Value::as_str) == Some("response")
+            && let Some(reason) = val
+                .pointer("/incomplete_details/reason")
+                .or_else(|| val.get("status"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            self.stop_reason = Some(reason.to_string());
+        }
         let usage = val.get("usage").or_else(|| val.pointer("/response/usage"));
         if let Some(u) = usage.filter(|v| v.is_object()) {
             if let Some(v) = u
@@ -1401,6 +1924,16 @@ impl StreamTelemetryTracker {
                 .and_then(Value::as_u64)
             {
                 self.output_tokens = Some(v);
+            }
+            if let Some(v) = u
+                .pointer("/completion_tokens_details/reasoning_tokens")
+                .or_else(|| u.pointer("/output_tokens_details/reasoning_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.reasoning_tokens = Some(v);
+                if v > 0 {
+                    self.reasoning_observed = true;
+                }
             }
             if let Some(v) = u
                 .pointer("/prompt_tokens_details/cached_tokens")
@@ -1427,6 +1960,51 @@ impl StreamTelemetryTracker {
     fn inspect_anthropic(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
         if detect_ttft && self.ttft_ms.is_none() && anthropic_has_first_token(val) {
             self.ttft_ms = Some(now_ms);
+        }
+        if let Some(m) = val
+            .pointer("/message/model")
+            .or_else(|| val.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.served_model = Some(m.to_string());
+        }
+        match val.get("type").and_then(Value::as_str) {
+            Some("content_block_delta") => {
+                if non_empty_str(val.pointer("/delta/thinking")) {
+                    self.reasoning_observed = true;
+                }
+            }
+            Some("content_block_start") => {
+                if matches!(
+                    val.pointer("/content_block/type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                ) {
+                    self.reasoning_observed = true;
+                }
+            }
+            _ => {}
+        }
+        if let Some(blocks) = val.get("content").and_then(Value::as_array)
+            && blocks.iter().any(|b| {
+                matches!(
+                    b.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                )
+            })
+        {
+            self.reasoning_observed = true;
+        }
+        if let Some(reason) = val
+            .pointer("/delta/stop_reason")
+            .or_else(|| val.pointer("/message/stop_reason"))
+            .or_else(|| val.get("stop_reason"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.stop_reason = Some(reason.to_string());
         }
         for u in [val.pointer("/message/usage"), val.get("usage")]
             .into_iter()
@@ -1456,12 +2034,45 @@ impl StreamTelemetryTracker {
         if detect_ttft && self.ttft_ms.is_none() && gemini_has_first_token(val) {
             self.ttft_ms = Some(now_ms);
         }
+        if let Some(m) = val
+            .get("modelVersion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.served_model = Some(m.to_string());
+        }
+        if let Some(cands) = val.get("candidates").and_then(Value::as_array) {
+            for c in cands {
+                if let Some(reason) = c
+                    .get("finishReason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.stop_reason = Some(reason.to_string());
+                }
+                if let Some(parts) = c.pointer("/content/parts").and_then(Value::as_array)
+                    && parts
+                        .iter()
+                        .any(|p| p.get("thought").and_then(Value::as_bool) == Some(true))
+                {
+                    self.reasoning_observed = true;
+                }
+            }
+        }
         if let Some(um) = val.get("usageMetadata").filter(|v| v.is_object()) {
             if let Some(v) = um.get("promptTokenCount").and_then(Value::as_u64) {
                 self.input_tokens = Some(v);
             }
             let cand = um.get("candidatesTokenCount").and_then(Value::as_u64);
             let thoughts = um.get("thoughtsTokenCount").and_then(Value::as_u64);
+            if let Some(t) = thoughts {
+                self.reasoning_tokens = Some(t);
+                if t > 0 {
+                    self.reasoning_observed = true;
+                }
+            }
             if cand.is_some() || thoughts.is_some() {
                 self.output_tokens = Some(cand.unwrap_or(0).saturating_add(thoughts.unwrap_or(0)));
             }
@@ -1502,6 +2113,10 @@ impl StreamTelemetryTracker {
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
+            served_model: self.served_model.clone(),
+            reasoning_tokens: self.reasoning_tokens,
+            reasoning_observed: self.reasoning_observed,
+            stop_reason: self.stop_reason.clone(),
         }
     }
 
@@ -1542,6 +2157,10 @@ impl StreamTelemetryTracker {
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
+            served_model: self.served_model,
+            reasoning_tokens: self.reasoning_tokens,
+            reasoning_observed: self.reasoning_observed,
+            stop_reason: self.stop_reason,
         }
     }
 }
@@ -1618,6 +2237,264 @@ fn gemini_has_first_token(val: &Value) -> bool {
                     })
             })
         })
+}
+
+/// Parse inbound reasoning/thinking effort from any of the 4 supported protocols.
+fn extract_inbound_reasoning_effort(protocol: InferenceProtocol, req: &Value) -> Option<String> {
+    let clean = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "default")
+    };
+    let format_budget = |budget: i64| -> Option<String> {
+        if budget == 0 {
+            Some("off".to_string())
+        } else if budget < 0 {
+            Some("auto".to_string())
+        } else if budget >= 1000 {
+            Some(format!("budget:{}k", budget / 1000))
+        } else {
+            Some(format!("budget:{budget}"))
+        }
+    };
+    match protocol {
+        InferenceProtocol::OpenAiChat => clean(req.get("reasoning_effort"))
+            .or_else(|| clean(req.pointer("/reasoning/effort")))
+            .or_else(|| clean(req.pointer("/output_config/effort"))),
+        InferenceProtocol::OpenAiResponses => {
+            clean(req.pointer("/reasoning/effort")).or_else(|| clean(req.get("reasoning_effort")))
+        }
+        InferenceProtocol::Anthropic => {
+            if let Some(e) = clean(req.pointer("/output_config/effort")) {
+                return Some(e);
+            }
+            let thinking = req.get("thinking")?;
+            match thinking.get("type").and_then(Value::as_str) {
+                Some("disabled") => Some("off".to_string()),
+                Some("adaptive") => Some("auto".to_string()),
+                Some("enabled") => thinking
+                    .get("budget_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(format_budget)
+                    .or_else(|| Some("auto".to_string())),
+                _ => None,
+            }
+        }
+        InferenceProtocol::Gemini => {
+            let tc = req
+                .pointer("/generationConfig/thinkingConfig")
+                .or_else(|| req.pointer("/generationConfig/thinking_config"))
+                .or_else(|| req.pointer("/generation_config/thinking_config"))?;
+            if let Some(lvl) = clean(tc.get("thinkingLevel").or_else(|| tc.get("thinking_level"))) {
+                return Some(lvl);
+            }
+            tc.get("thinkingBudget")
+                .or_else(|| tc.get("thinking_budget"))
+                .and_then(Value::as_i64)
+                .and_then(format_budget)
+        }
+    }
+}
+
+/// Inject a canonical reasoning effort level into an outbound JSON body formatted for `target_protocol`.
+fn inject_reasoning_effort(
+    body: &mut Value,
+    target_protocol: &str,
+    model_id: &str,
+    max_output: Option<u64>,
+    effort: &str,
+) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let eff = effort.trim().to_ascii_lowercase();
+    if eff.is_empty() || eff == "default" {
+        return;
+    }
+    let proto = normalize_protocol(target_protocol);
+    match proto.as_str() {
+        "openai_chat" => {
+            let wire = if eff == "off" { "none" } else { eff.as_str() };
+            obj.insert("reasoning_effort".into(), json!(wire));
+        }
+        "openai_responses" => {
+            let wire = if eff == "off" { "none" } else { eff.as_str() };
+            let reasoning = obj
+                .entry("reasoning".to_string())
+                .or_insert_with(|| json!({}));
+            if !reasoning.is_object() {
+                *reasoning = json!({});
+            }
+            if let Some(r_obj) = reasoning.as_object_mut() {
+                r_obj.insert("effort".into(), json!(wire));
+            }
+        }
+        "anthropic" => {
+            if eff == "off" || eff == "none" {
+                obj.insert("thinking".into(), json!({"type": "disabled"}));
+                if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
+                    oc.remove("effort");
+                }
+            } else if is_anthropic_adaptive_model(model_id) {
+                obj.insert("thinking".into(), json!({"type": "adaptive"}));
+                let oc = obj
+                    .entry("output_config".to_string())
+                    .or_insert_with(|| json!({}));
+                if !oc.is_object() {
+                    *oc = json!({});
+                }
+                if let Some(oc_obj) = oc.as_object_mut() {
+                    oc_obj.insert("effort".into(), json!(eff));
+                }
+            } else {
+                let body_max = obj.get("max_tokens").and_then(Value::as_u64);
+                let ceiling = max_output
+                    .or(body_max)
+                    .map(|m| m.saturating_sub(1))
+                    .unwrap_or(31_999)
+                    .clamp(1024, 31_999);
+                let mut budget = match eff.as_str() {
+                    "minimal" => (ceiling / 8).max(1024),
+                    "low" => (ceiling / 4).max(1024),
+                    "medium" => (ceiling / 2).max(1024),
+                    "high" => ceiling.div_ceil(2).max(1024),
+                    "xhigh" => ((ceiling * 3) / 4).max(1024),
+                    "max" => ceiling,
+                    _ => (ceiling / 2).max(1024),
+                };
+                if let Some(mt) = body_max
+                    && mt > 1024
+                {
+                    budget = budget.min(mt - 1).max(1024);
+                }
+                obj.insert(
+                    "thinking".into(),
+                    json!({"type": "enabled", "budget_tokens": budget}),
+                );
+            }
+        }
+        "gemini" => {
+            let gen_cfg = obj
+                .entry("generationConfig".to_string())
+                .or_insert_with(|| json!({}));
+            if !gen_cfg.is_object() {
+                *gen_cfg = json!({});
+            }
+            if let Some(gc_obj) = gen_cfg.as_object_mut() {
+                let tc = gc_obj
+                    .entry("thinkingConfig".to_string())
+                    .or_insert_with(|| json!({}));
+                if !tc.is_object() {
+                    *tc = json!({});
+                }
+                if let Some(tc_obj) = tc.as_object_mut() {
+                    if eff == "off" || eff == "none" {
+                        if is_gemini_3_or_newer(model_id) {
+                            tc_obj.remove("thinkingBudget");
+                            tc_obj.insert("thinkingLevel".into(), json!("minimal"));
+                        } else {
+                            tc_obj.remove("thinkingLevel");
+                            tc_obj.insert("thinkingBudget".into(), json!(0));
+                        }
+                    } else if is_gemini_3_or_newer(model_id) {
+                        let lvl = match eff.as_str() {
+                            "minimal" => "minimal",
+                            "low" => "low",
+                            "medium" => "medium",
+                            _ => "high",
+                        };
+                        tc_obj.remove("thinkingBudget");
+                        tc_obj.insert("thinkingLevel".into(), json!(lvl));
+                        tc_obj.insert("includeThoughts".into(), json!(true));
+                    } else {
+                        let budget: i64 = match eff.as_str() {
+                            "minimal" => 1024,
+                            "low" => 4096,
+                            "medium" => -1,
+                            "high" => 16384,
+                            _ => 24576,
+                        };
+                        tc_obj.remove("thinkingLevel");
+                        tc_obj.insert("thinkingBudget".into(), json!(budget));
+                        tc_obj.insert("includeThoughts".into(), json!(true));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Maximum number of `(provider_id, model)` entries held in the Tier 4 HTTP 400 effort clamp cache.
+const MAX_EFFORT_CLAMP_ENTRIES: usize = 512;
+
+fn effort_clamp_get(s: &Shared, provider_id: &str, model_id: &str) -> Option<Vec<String>> {
+    super::lock(&s.effort_clamp)
+        .get(&(provider_id.to_string(), model_id.to_string()))
+        .cloned()
+}
+
+fn effort_clamp_put(s: &Shared, provider_id: &str, model_id: &str, accepted: Vec<String>) {
+    if accepted.is_empty() {
+        return;
+    }
+    let mut cache = super::lock(&s.effort_clamp);
+    if cache.len() >= MAX_EFFORT_CLAMP_ENTRIES
+        && !cache.contains_key(&(provider_id.to_string(), model_id.to_string()))
+        && let Some(first_key) = cache.keys().next().cloned()
+    {
+        cache.remove(&first_key);
+    }
+    cache.insert((provider_id.to_string(), model_id.to_string()), accepted);
+}
+
+/// Inspect an upstream HTTP 400 body to detect an effort-level refusal and extract the supported
+/// canonical effort values named in the error message (Magpie `effort_clamp.go` Tier 4 pattern).
+fn parse_effort_refusal_accepted(body: &[u8], sent_effort: &str) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(body).ok()?;
+    let lower = text.to_ascii_lowercase();
+    let mentions_effort = lower.contains("effort")
+        || lower.contains("reasoning")
+        || lower.contains("thinking_level")
+        || lower.contains("thinkinglevel")
+        || lower.contains("thinking");
+    if !mentions_effort {
+        return None;
+    }
+    let sent = sent_effort.trim().to_ascii_lowercase();
+    // Focus on the clause after keywords like "supported", "allowed", "valid", "one of", "expected",
+    // falling back to the full error text if none of those markers appear.
+    let search_slice = [
+        "must be one of",
+        "one of",
+        "supported values",
+        "allowed values",
+        "valid values",
+        "supported",
+        "allowed",
+        "expected",
+    ]
+    .iter()
+    .find_map(|marker| lower.find(marker).map(|idx| &lower[idx + marker.len()..]))
+    .unwrap_or(&lower);
+
+    let mut found = Vec::new();
+    for token in search_slice.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.is_empty() || token == sent {
+            continue;
+        }
+        if EFFORT_ORDER.contains(&token) {
+            found.push(token.to_string());
+        }
+    }
+    let normalized = normalize_effort_list(&found);
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+fn summarize_error_text(s: &Shared, extra_secrets: &[&str], raw: &str) -> String {
+    let redacted = redact_observer_text(&s.keypools, extra_secrets, raw);
+    let compact: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    compact.chars().take(240).collect()
 }
 
 /// 用零缓冲透传通道包裹响应体：每个字节块立即转发给客户端，同时提取 TTFT / Token / Cache 回填追踪。
@@ -1944,6 +2821,15 @@ async fn proxy_inner(
     let mut init_trace = tb.trace.clone();
     init_trace.status = status;
     init_trace.total_ms = elapsed;
+    if status >= 400 && init_trace.error_summary.is_none() {
+        let raw_err = init_trace
+            .hops
+            .iter()
+            .rev()
+            .find_map(|h| h.detail.clone())
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        init_trace.error_summary = Some(summarize_error_text(&s, &extra_secrets, &raw_err));
+    }
     if init_trace.request_id.is_empty() {
         init_trace.request_id = fed.request_id.clone();
     }
@@ -2103,12 +2989,18 @@ async fn proxy_dispatch(
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };
+    let inbound_effort = extract_inbound_reasoning_effort(protocol, &request);
+    tb.trace.reasoning_effort = inbound_effort.clone();
     let protocol_str = protocol.as_str();
     let translatable_protocols = s.protocol.translatable_targets(&s, protocol_str).await;
     tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
-    // 优先查本机 router；若未命中（或未装 router）且 model 形如 `<peer_id>/<remote_model>`，直通该对等节点
-    // 兼容旧版 router-core v0.1.x：`protocol` 对 OpenAI Chat 传 `"openai"`，同时附带 `canonical_protocol` 与 `translatable_protocols`
+    // Resolution priority:
+    // 1. Exact route / alias / route-candidate provider-qualified match (without falling back to default_route)
+    // 2. Discovered enabled provider-qualified `{provider_id}/{model_id}` match
+    // 3. Direct peer-qualified `{peer_id}/{remote_model}` match
+    // 4. Built-in `default_route` fallback
+    let has_external_router = s.bus.active(Slot::Router).is_some();
     let route_ctx = json!({
         "op": "route",
         "model": model,
@@ -2117,11 +3009,21 @@ async fn proxy_dispatch(
         "translatable_protocols": translatable_protocols,
         "agent": effective_agent,
         "stream": stream,
+        "exact_only": !has_external_router,
     });
     let mut candidates: Vec<RouteCandidate> = match ask_router(&s, route_ctx).await {
         Ok(v) => serde_json::from_value(v).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
+    if candidates.is_empty() {
+        candidates = resolve_provider_qualified_candidates(
+            &s,
+            &cfg_snapshot,
+            &model,
+            protocol_str,
+            &translatable_protocols,
+        );
+    }
     if candidates.is_empty()
         && let Some((peer_id, remote_model)) = model.split_once('/')
         && cfg_snapshot.peers.iter().any(|p| p.id == peer_id)
@@ -2138,7 +3040,23 @@ async fn proxy_dispatch(
             allow_cross_zone_fallback: false,
         });
     }
+    if candidates.is_empty() && !has_external_router {
+        let default_ctx = json!({
+            "op": "route",
+            "model": model,
+            "protocol": protocol.router_compat_str(),
+            "canonical_protocol": protocol_str,
+            "translatable_protocols": translatable_protocols,
+            "agent": effective_agent,
+            "stream": stream,
+            "default_only": true,
+        });
+        if let Ok(v) = ask_router(&s, default_ctx).await {
+            candidates = serde_json::from_value(v).unwrap_or_default();
+        }
+    }
     if candidates.is_empty() {
+        tb.trace.error_summary = Some(format!("没有可用路由：{model}"));
         return (
             pipeline_error_for(
                 protocol,
@@ -2461,7 +3379,7 @@ async fn proxy_dispatch(
                 };
                 (u, b, None)
             };
-            let client = match build_peer_http(&cfg_snapshot.net, &rec) {
+            let client = match build_peer_http(&s.dirs, &cfg_snapshot.net, &rec) {
                 Ok(c) => c,
                 Err(e) => {
                     if is_private_peer {
@@ -2638,6 +3556,7 @@ async fn proxy_dispatch(
                                     &warnings,
                                     proto_cfg.expose_warning_header,
                                 );
+                                tb.trace.actual_model = Some(eff_model.to_string());
                                 tb.hop(TraceHop {
                                     status: Some(tr.status),
                                     latency_ms: latency,
@@ -2657,8 +3576,8 @@ async fn proxy_dispatch(
                                             .unwrap_or(StatusCode::BAD_GATEWAY),
                                         headers: tr.headers,
                                         body: tr.body,
-                                        hold: vec![tr.hold_output],
-                                        leases: vec![tr.hold_lease],
+                                        hold: tr.hold_output.into_iter().collect(),
+                                        leases: tr.hold_lease.into_iter().collect(),
                                     },
                                     DispatchMeta {
                                         target_type: "peer",
@@ -2697,6 +3616,7 @@ async fn proxy_dispatch(
                             }
                         }
                     }
+                    tb.trace.actual_model = Some(eff_model.to_string());
                     tb.hop(TraceHop {
                         status: Some(status.as_u16()),
                         latency_ms: latency,
@@ -2774,6 +3694,26 @@ async fn proxy_dispatch(
         }
         let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
         let eff_model = candidate.model.as_deref().unwrap_or(&model);
+        if !candidate.plugin.is_empty()
+            && !candidate.provider.is_empty()
+            && !cfg_snapshot.is_model_enabled(&candidate.plugin, &candidate.provider, eff_model)
+        {
+            tb.hop(provider_hop(
+                candidate,
+                "skipped",
+                Some("模型已在供应商配置中停用".into()),
+            ));
+            last = Some(pipeline_error_for(
+                protocol,
+                StatusCode::NOT_FOUND,
+                "model_disabled",
+                format!(
+                    "模型 `{eff_model}` 已在供应商 `{}` 中停用",
+                    candidate.provider
+                ),
+            ));
+            continue;
+        }
         let target_protocol = candidate
             .protocol
             .as_deref()
@@ -2798,108 +3738,231 @@ async fn proxy_dispatch(
             ));
             continue;
         }
-        let (upstream_path, req_headers, req_body, translated_ctx) = if needs_translation {
-            let req_ctx = json!({
-                "schema_version": 1,
-                "request_id": fed.request_id,
-                "from_protocol": protocol_str,
-                "to_protocol": target_protocol,
-                "inbound_model": model,
-                "upstream_model": eff_model,
-                "stream": stream,
-                "lossy_mode": proto_cfg.lossy_mode,
-                "agent_id": effective_agent,
-            });
-            match s
-                .protocol
-                .translate_request(
-                    &s,
-                    &ctx,
-                    req_ctx,
-                    "POST",
-                    path,
-                    forward.clone(),
-                    body.clone(),
-                    600_000,
-                )
-                .await
-            {
-                Ok(t) => (
-                    t.url,
-                    t.headers,
-                    t.body,
-                    Some((t.lease, t.meta, t.warnings, t._hold)),
-                ),
-                Err(TranslationError::Rejected(msg)) => {
-                    if is_private_local {
-                        attempted_private_zone = true;
-                    }
-                    tb.hop(TraceHop {
-                        upstream_protocol: Some(target_protocol.clone()),
-                        translated: true,
-                        ..provider_hop(candidate, "failed", Some(msg.clone()))
-                    });
-                    last = Some(pipeline_error_for(
-                        protocol,
-                        StatusCode::BAD_REQUEST,
-                        "unsupported_feature",
-                        msg,
-                    ));
-                    continue;
-                }
-                Err(TranslationError::Failed(msg)) => {
-                    if is_private_local {
-                        attempted_private_zone = true;
-                    }
-                    tb.hop(TraceHop {
-                        upstream_protocol: Some(target_protocol.clone()),
-                        translated: true,
-                        ..provider_hop(
-                            candidate,
-                            "failed",
-                            Some(format!("protocol_translation_failed: {msg}")),
-                        )
-                    });
-                    last = Some(pipeline_error_for(
-                        protocol,
-                        StatusCode::BAD_GATEWAY,
-                        "translation_failed",
-                        msg,
-                    ));
-                    continue;
+        // Determine effective reasoning effort to inject (per-agent policy + Tier 4 clamp cache).
+        let model_meta = s
+            .provider_models
+            .find_model(&candidate.plugin, &candidate.provider, eff_model)
+            .map(|(_, item)| item);
+        let model_efforts = model_meta
+            .as_ref()
+            .map(|m| m.reasoning_efforts.clone())
+            .unwrap_or_default();
+        let model_max_output = model_meta
+            .as_ref()
+            .and_then(|m| m.limit.as_ref())
+            .and_then(|l| l.output);
+        let cached_clamp = effort_clamp_get(&s, &candidate.provider, eff_model);
+        let (inject_effort, mut sent_effort) = match inbound_effort.as_deref() {
+            None => {
+                let desired = cfg_snapshot
+                    .model_policy
+                    .reasoning_effort_for_agent(effective_agent);
+                let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
+                if let Some(desired) = desired
+                    && let Some(clamped) = clamp_effort(desired, supported_pool)
+                {
+                    (Some(clamped.clone()), Some(clamped))
+                } else {
+                    (None, None)
                 }
             }
-        } else {
-            let (p, b) = match gemini {
-                Some(g) => {
-                    if let Err(reason) = validate_gemini_model(eff_model) {
+            Some(inb) => {
+                if let Some(ref accepted) = cached_clamp
+                    && let Some(clamped) = clamp_effort(inb, accepted)
+                    && clamped != inb
+                {
+                    (Some(clamped.clone()), Some(clamped))
+                } else {
+                    (None, Some(inb.to_string()))
+                }
+            }
+        };
+        if let Some(ref eff) = sent_effort {
+            tb.trace.reasoning_effort = Some(eff.clone());
+        }
+        let (upstream_path, req_headers, req_body, wire_body_for_retry, translated_ctx) =
+            if needs_translation {
+                let req_ctx = json!({
+                    "schema_version": 1,
+                    "request_id": fed.request_id,
+                    "from_protocol": protocol_str,
+                    "to_protocol": target_protocol,
+                    "inbound_model": model,
+                    "upstream_model": eff_model,
+                    "stream": stream,
+                    "lossy_mode": proto_cfg.lossy_mode,
+                    "agent_id": effective_agent,
+                });
+                match s
+                    .protocol
+                    .translate_request(
+                        &s,
+                        &ctx,
+                        req_ctx,
+                        "POST",
+                        path,
+                        forward.clone(),
+                        body.clone(),
+                        600_000,
+                    )
+                    .await
+                {
+                    Ok(t) => {
+                        if inject_effort.is_some() || sent_effort.is_some() {
+                            match t.body.collect().await {
+                                Ok(mut bytes) => {
+                                    if let Some(ref eff) = inject_effort
+                                        && let Ok(mut parsed) =
+                                            serde_json::from_slice::<Value>(&bytes)
+                                    {
+                                        inject_reasoning_effort(
+                                            &mut parsed,
+                                            &target_protocol,
+                                            eff_model,
+                                            model_max_output,
+                                            eff,
+                                        );
+                                        if let Ok(rewritten) = serde_json::to_vec(&parsed) {
+                                            bytes = rewritten;
+                                        }
+                                    }
+                                    let retry_buf = sent_effort.as_ref().map(|_| bytes.clone());
+                                    (
+                                        t.url,
+                                        t.headers,
+                                        Body::from_bytes(bytes),
+                                        retry_buf,
+                                        Some((t.lease, t.meta, t.warnings, t._hold)),
+                                    )
+                                }
+                                Err(e) => {
+                                    if is_private_local {
+                                        attempted_private_zone = true;
+                                    }
+                                    tb.hop(TraceHop {
+                                        upstream_protocol: Some(target_protocol.clone()),
+                                        translated: true,
+                                        ..provider_hop(
+                                            candidate,
+                                            "failed",
+                                            Some(format!(
+                                                "protocol_translation_failed: {}",
+                                                e.message
+                                            )),
+                                        )
+                                    });
+                                    last = Some(pipeline_error_for(
+                                        protocol,
+                                        StatusCode::BAD_GATEWAY,
+                                        "translation_failed",
+                                        e.message,
+                                    ));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            (
+                                t.url,
+                                t.headers,
+                                t.body,
+                                None,
+                                Some((t.lease, t.meta, t.warnings, t._hold)),
+                            )
+                        }
+                    }
+                    Err(TranslationError::Rejected(msg)) => {
                         if is_private_local {
                             attempted_private_zone = true;
                         }
-                        tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
+                        tb.hop(TraceHop {
+                            upstream_protocol: Some(target_protocol.clone()),
+                            translated: true,
+                            ..provider_hop(candidate, "failed", Some(msg.clone()))
+                        });
                         last = Some(pipeline_error_for(
                             protocol,
-                            StatusCode::BAD_GATEWAY,
-                            "invalid_candidate_model",
-                            format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                            StatusCode::BAD_REQUEST,
+                            "unsupported_feature",
+                            msg,
                         ));
                         continue;
                     }
-                    (g.canonical_path(eff_model), Body::from_bytes(body.clone()))
-                }
-                None => {
-                    let mut candidate_req = request.clone();
-                    if let Some(upstream_model) = &candidate.model {
-                        candidate_req["model"] = Value::String(upstream_model.clone());
+                    Err(TranslationError::Failed(msg)) => {
+                        if is_private_local {
+                            attempted_private_zone = true;
+                        }
+                        tb.hop(TraceHop {
+                            upstream_protocol: Some(target_protocol.clone()),
+                            translated: true,
+                            ..provider_hop(
+                                candidate,
+                                "failed",
+                                Some(format!("protocol_translation_failed: {msg}")),
+                            )
+                        });
+                        last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "translation_failed",
+                            msg,
+                        ));
+                        continue;
                     }
-                    (
-                        path.to_string(),
-                        Body::from_bytes(serde_json::to_vec(&candidate_req).unwrap_or_default()),
-                    )
                 }
+            } else {
+                let (p, bytes) = match gemini {
+                    Some(g) => {
+                        if let Err(reason) = validate_gemini_model(eff_model) {
+                            if is_private_local {
+                                attempted_private_zone = true;
+                            }
+                            tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
+                            last = Some(pipeline_error_for(
+                                protocol,
+                                StatusCode::BAD_GATEWAY,
+                                "invalid_candidate_model",
+                                format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                            ));
+                            continue;
+                        }
+                        let raw_bytes = if let Some(ref eff) = inject_effort {
+                            let mut candidate_req = request.clone();
+                            inject_reasoning_effort(
+                                &mut candidate_req,
+                                &target_protocol,
+                                eff_model,
+                                model_max_output,
+                                eff,
+                            );
+                            serde_json::to_vec(&candidate_req).unwrap_or_else(|_| body.to_vec())
+                        } else {
+                            body.to_vec()
+                        };
+                        (g.canonical_path(eff_model), raw_bytes)
+                    }
+                    None => {
+                        let mut candidate_req = request.clone();
+                        if let Some(upstream_model) = &candidate.model {
+                            candidate_req["model"] = Value::String(upstream_model.clone());
+                        }
+                        if let Some(ref eff) = inject_effort {
+                            inject_reasoning_effort(
+                                &mut candidate_req,
+                                &target_protocol,
+                                eff_model,
+                                model_max_output,
+                                eff,
+                            );
+                        }
+                        (
+                            path.to_string(),
+                            serde_json::to_vec(&candidate_req).unwrap_or_default(),
+                        )
+                    }
+                };
+                let retry_buf = sent_effort.as_ref().map(|_| bytes.clone());
+                (p, forward.clone(), Body::from_bytes(bytes), retry_buf, None)
             };
-            (p, forward.clone(), b, None)
-        };
         let plugin = match s.loader.plugin(&candidate.plugin).await {
             Ok(p) => p,
             Err(e) => {
@@ -2923,17 +3986,21 @@ async fn proxy_dispatch(
         let headers_json = req_headers;
         let provider = candidate.provider.clone();
         let t0 = Instant::now();
+        let call_upstream_path = upstream_path.clone();
+        let call_headers_json = headers_json.clone();
+        let call_provider = provider.clone();
+        let call_pool = pool.clone();
         let call = plugin
             .call_with_bodies(&ctx, "provider", "call", vec![req_body], move |h| {
                 serde_json::to_vec(&json!({
-                    "provider-id": provider,
-                    "cred": {"pool": pool},
-                    "req": {"method": "POST", "url": upstream_path, "headers": headers_json, "body": h[0], "timeout-ms": 600_000},
+                    "provider-id": call_provider,
+                    "cred": {"pool": call_pool},
+                    "req": {"method": "POST", "url": call_upstream_path, "headers": call_headers_json, "body": h[0], "timeout-ms": 600_000},
                 }))
                 .unwrap_or_default()
             })
             .await;
-        let out = match call {
+        let mut out = match call {
             Ok(out) => out,
             Err(e) => {
                 if is_private_local {
@@ -2950,7 +4017,7 @@ async fn proxy_dispatch(
                 continue;
             }
         };
-        let resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
+        let mut resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
             Ok(r) => r,
             Err(e) => {
                 if is_private_local {
@@ -2971,7 +4038,7 @@ async fn proxy_dispatch(
                 break;
             }
         };
-        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
+        let mut status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
         // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
         // 其余 4xx 是请求本身的问题，原样返回给客户端
         if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
@@ -2988,14 +4055,89 @@ async fn proxy_dispatch(
             report_outcome(&s, candidate, false, &format!("status {status}")).await;
             continue;
         }
-        report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
         let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let upstream = out.take_body(handle).unwrap_or_else(Body::empty);
-        let upstream_headers_wire = resp
+        let mut upstream = out.take_body(handle).unwrap_or_else(Body::empty);
+        let mut upstream_headers_wire = resp
             .get("headers")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (Magpie effort_clamp pattern).
+        if status == 400
+            && let Some(sent) = sent_effort.clone()
+            && let Some(orig_bytes) = wire_body_for_retry
+        {
+            match upstream.collect().await {
+                Ok(err_bytes) => {
+                    if let Some(accepted) = parse_effort_refusal_accepted(&err_bytes, &sent)
+                        && let Some(clamped) = clamp_effort(&sent, &accepted)
+                        && clamped != sent
+                        && let Ok(mut retry_json) = serde_json::from_slice::<Value>(&orig_bytes)
+                    {
+                        effort_clamp_put(&s, &candidate.provider, eff_model, accepted);
+                        inject_reasoning_effort(
+                            &mut retry_json,
+                            &target_protocol,
+                            eff_model,
+                            model_max_output,
+                            &clamped,
+                        );
+                        if let Ok(retry_bytes) = serde_json::to_vec(&retry_json) {
+                            sent_effort = Some(clamped.clone());
+                            tb.trace.reasoning_effort = Some(clamped);
+                            let retry_provider = provider.clone();
+                            let retry_pool = pool.clone();
+                            let retry_path = upstream_path.clone();
+                            let retry_headers = headers_json.clone();
+                            if let Ok(retry_out) = plugin
+                                .call_with_bodies(
+                                    &ctx,
+                                    "provider",
+                                    "call",
+                                    vec![Body::from_bytes(retry_bytes)],
+                                    move |h| {
+                                        serde_json::to_vec(&json!({
+                                            "provider-id": retry_provider,
+                                            "cred": {"pool": retry_pool},
+                                            "req": {"method": "POST", "url": retry_path, "headers": retry_headers, "body": h[0], "timeout-ms": 600_000},
+                                        }))
+                                        .unwrap_or_default()
+                                    },
+                                )
+                                .await
+                                && let Ok(retry_resp) =
+                                    unwrap_result(retry_out.value.clone().unwrap_or(Value::Null))
+                            {
+                                out = retry_out;
+                                resp = retry_resp;
+                                status = resp.get("status").and_then(Value::as_u64).unwrap_or(502)
+                                    as u16;
+                                let h2 =
+                                    resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                upstream = out.take_body(h2).unwrap_or_else(Body::empty);
+                                upstream_headers_wire = resp
+                                    .get("headers")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default();
+                            } else {
+                                upstream = Body::from_bytes(err_bytes);
+                            }
+                        } else {
+                            upstream = Body::from_bytes(err_bytes);
+                        }
+                    } else {
+                        upstream = Body::from_bytes(err_bytes);
+                    }
+                }
+                Err(_) => {
+                    upstream = Body::empty();
+                }
+            }
+        }
+        let _ = sent_effort;
+        report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
+        tb.trace.actual_model = Some(eff_model.to_string());
         if let Some((lease, req_meta, mut warnings, _req_hold)) = translated_ctx {
             let resp_ctx = json!({
                 "schema_version": 1,
@@ -3051,14 +4193,18 @@ async fn proxy_dispatch(
                             None,
                         )
                     });
+                    let mut hold = vec![out];
+                    if let Some(h) = tr.hold_output {
+                        hold.push(h);
+                    }
                     return (
                         PipelineResponse {
                             status: StatusCode::from_u16(tr.status)
                                 .unwrap_or(StatusCode::BAD_GATEWAY),
                             headers: tr.headers,
                             body: tr.body,
-                            hold: vec![out, tr.hold_output],
-                            leases: vec![tr.hold_lease],
+                            hold,
+                            leases: tr.hold_lease.into_iter().collect(),
                         },
                         DispatchMeta {
                             target_type: "provider",
@@ -3193,8 +4339,7 @@ async fn local_mcp_catalog(
     include_dynamic: bool,
     peers: Value,
 ) -> Result<Vec<CatalogEntry>, PluginError> {
-    let mut out = Vec::new();
-    if s.bus.active(Slot::Mcp).is_some() {
+    let raw_items: Vec<Value> = if s.bus.active(Slot::Mcp).is_some() {
         let payload = serde_json::to_vec(
             &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic, "peers": peers}}),
         )
@@ -3210,39 +4355,44 @@ async fn local_mcp_catalog(
             .await
             .map_err(|e| e.into_plugin_error())?;
         let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
-        for t in items.as_array().cloned().unwrap_or_default() {
-            let Some(id) = t.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            out.push(CatalogEntry {
-                id: id.to_string(),
-                name: t
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .to_string(),
-                description: t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                load_mode: serde_json::from_value(
-                    t.get("load_mode").cloned().unwrap_or(Value::Null),
-                )
+        items.as_array().cloned().unwrap_or_default()
+    } else if s.uses_builtin_mcp() {
+        super::mcp_hub::discover_catalog(s, agent, include_dynamic, &peers).await
+    } else {
+        Vec::new()
+    };
+
+    let mut out = Vec::new();
+    for t in raw_items {
+        let Some(id) = t.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        out.push(CatalogEntry {
+            id: id.to_string(),
+            name: t
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string(),
+            description: t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            load_mode: serde_json::from_value(t.get("load_mode").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default(),
-                schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
-                placeholder: t
-                    .get("placeholder")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                peer: t.get("peer").and_then(|p| {
-                    Some((
-                        p.get("id")?.as_str()?.to_string(),
-                        p.get("tool")?.as_str()?.to_string(),
-                    ))
-                }),
-            });
-        }
+            schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
+            placeholder: t
+                .get("placeholder")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            peer: t.get("peer").and_then(|p| {
+                Some((
+                    p.get("id")?.as_str()?.to_string(),
+                    p.get("tool")?.as_str()?.to_string(),
+                ))
+            }),
+        });
     }
     Ok(out)
 }
@@ -3339,19 +4489,28 @@ async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> V
     if let Some(schema) = &entry.schema {
         return schema.clone();
     }
-    let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}, "tool-id": entry.id}))
-        .unwrap_or_default();
-    s.bus
-        .invoke(
-            &CallContext::host().with_budget(CONTROL_BUDGET),
-            Slot::Mcp,
-            "load-tool-schema",
-            &payload,
-        )
-        .await
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| json!({"type": "object"}))
+    if s.bus.active(Slot::Mcp).is_some() {
+        let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}, "tool-id": entry.id}))
+            .unwrap_or_default();
+        return s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Mcp,
+                "load-tool-schema",
+                &payload,
+            )
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_else(|| json!({"type": "object"}));
+    }
+    if s.uses_builtin_mcp() {
+        return super::mcp_hub::load_tool_schema(s, agent, &entry.id)
+            .await
+            .unwrap_or_else(|_| json!({"type": "object"}));
+    }
+    json!({"type": "object"})
 }
 
 fn tool_json(entry: &CatalogEntry, schema: Value) -> Value {
@@ -3407,7 +4566,7 @@ async fn call_tool(
                 true,
             );
         }
-        let client = match build_peer_http(&s.config().net, &rec) {
+        let client = match build_peer_http(&s.dirs, &s.config().net, &rec) {
             Ok(c) => c,
             Err(e) => return text_result(&json!(format!("[internal] {e}")), true),
         };
@@ -3471,32 +4630,49 @@ async fn call_tool(
         };
     }
 
-    let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
-    let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
-    match s
-        .bus
-        .invoke(
-            &ctx,
-            Slot::Mcp,
-            "call-tool",
-            &serde_json::to_vec(&payload).unwrap_or_default(),
-        )
-        .await
-    {
-        Ok(bytes) => {
-            let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
-            // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
+    if s.bus.active(Slot::Mcp).is_some() {
+        let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+        let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
+        return match s
+            .bus
+            .invoke(
+                &ctx,
+                Slot::Mcp,
+                "call-tool",
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+            .await
+        {
+            Ok(bytes) => {
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
+                // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
+                if v.get("content").is_some_and(Value::is_array) {
+                    v
+                } else {
+                    text_result(&v, false)
+                }
+            }
+            Err(e) => {
+                let e = e.into_plugin_error();
+                text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true)
+            }
+        };
+    }
+
+    if !s.uses_builtin_mcp() {
+        return text_result(&json!("[capability_denied] MCP 功能未启用"), true);
+    }
+
+    match super::mcp_hub::call_tool(s, agent, &entry.id, args).await {
+        Ok(v) => {
             if v.get("content").is_some_and(Value::is_array) {
                 v
             } else {
                 text_result(&v, false)
             }
         }
-        Err(e) => {
-            let e = e.into_plugin_error();
-            text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true)
-        }
+        Err(e) => text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true),
     }
 }
 
@@ -4236,5 +5412,206 @@ mod tests {
         assert_eq!(atel.input_tokens, Some(400));
         assert_eq!(atel.output_tokens, Some(50));
         assert_eq!(atel.cache_read_tokens, Some(250));
+    }
+
+    #[test]
+    fn telemetry_captures_served_model_reasoning_tokens_observed_and_stop_reason_across_protocols()
+    {
+        // 1) OpenAI Chat streaming with reasoning_content + completion_tokens_details.reasoning_tokens
+        let mut oai =
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAiChat, true, Instant::now());
+        oai.feed_at(
+            b"data: {\"model\":\"o3-2025-04-16\",\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n",
+            100,
+        );
+        oai.feed_at(
+            b"data: {\"model\":\"o3-2025-04-16\",\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":80,\"completion_tokens_details\":{\"reasoning_tokens\":60}}}\n\n",
+            500,
+        );
+        let otel = oai.finish_at(520);
+        assert_eq!(otel.served_model.as_deref(), Some("o3-2025-04-16"));
+        assert_eq!(otel.reasoning_tokens, Some(60));
+        assert!(otel.reasoning_observed);
+        assert_eq!(otel.stop_reason.as_deref(), Some("stop"));
+
+        // 2) OpenAI Responses API with output_tokens_details.reasoning_tokens
+        let mut resp =
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAiResponses, true, Instant::now());
+        resp.feed_at(
+            b"data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"plan\"}\n\n",
+            120,
+        );
+        resp.feed_at(
+            b"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5-2026-01-01\",\"status\":\"completed\",\"usage\":{\"input_tokens\":200,\"output_tokens\":90,\"output_tokens_details\":{\"reasoning_tokens\":50}}}}\n\n",
+            800,
+        );
+        let rtel = resp.finish_at(820);
+        assert_eq!(rtel.served_model.as_deref(), Some("gpt-5-2026-01-01"));
+        assert_eq!(rtel.reasoning_tokens, Some(50));
+        assert!(rtel.reasoning_observed);
+        assert_eq!(rtel.stop_reason.as_deref(), Some("completed"));
+
+        // 3) Anthropic Messages streaming with thinking delta (no separate reasoning token count)
+        let mut ant =
+            StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+        ant.feed_at(
+            b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6-20260201\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n",
+            100,
+        );
+        ant.feed_at(
+            b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step 1\"}}\n\n",
+            200,
+        );
+        ant.feed_at(
+            b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":75}}\n\n",
+            900,
+        );
+        let atel = ant.finish_at(920);
+        assert_eq!(
+            atel.served_model.as_deref(),
+            Some("claude-sonnet-4-6-20260201")
+        );
+        assert_eq!(atel.reasoning_tokens, None);
+        assert!(atel.reasoning_observed);
+        assert_eq!(atel.stop_reason.as_deref(), Some("end_turn"));
+
+        // 4) Gemini SSE with modelVersion + thoughtsTokenCount + finishReason
+        let mut gem = StreamTelemetryTracker::new(InferenceProtocol::Gemini, true, Instant::now());
+        gem.feed_at(
+            b"data: {\"modelVersion\":\"gemini-2.5-pro-001\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":300,\"candidatesTokenCount\":50,\"thoughtsTokenCount\":120}}\n\n",
+            600,
+        );
+        let gtel = gem.finish_at(620);
+        assert_eq!(gtel.served_model.as_deref(), Some("gemini-2.5-pro-001"));
+        assert_eq!(gtel.reasoning_tokens, Some(120));
+        assert!(gtel.reasoning_observed);
+        assert_eq!(gtel.stop_reason.as_deref(), Some("STOP"));
+    }
+
+    #[test]
+    fn four_protocol_reasoning_effort_parse_inject_and_http_400_clamp() {
+        // Inbound parsing across all 4 protocols
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::OpenAiChat,
+                &json!({"model": "gpt-5", "reasoning_effort": "XHigh"})
+            )
+            .as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::OpenAiResponses,
+                &json!({"model": "o3", "reasoning": {"effort": "high"}})
+            )
+            .as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::Anthropic,
+                &json!({"thinking": {"type": "adaptive"}, "output_config": {"effort": "max"}})
+            )
+            .as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::Anthropic,
+                &json!({"thinking": {"type": "enabled", "budget_tokens": 16000}})
+            )
+            .as_deref(),
+            Some("budget:16k")
+        );
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::Anthropic,
+                &json!({"thinking": {"type": "disabled"}})
+            )
+            .as_deref(),
+            Some("off")
+        );
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::Gemini,
+                &json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH"}}})
+            )
+            .as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            extract_inbound_reasoning_effort(
+                InferenceProtocol::Gemini,
+                &json!({"generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}})
+            )
+            .as_deref(),
+            Some("off")
+        );
+
+        // Wire injection per target protocol
+        let mut oai_chat = json!({"model": "gpt-5", "messages": []});
+        inject_reasoning_effort(&mut oai_chat, "openai_chat", "gpt-5", None, "high");
+        assert_eq!(oai_chat["reasoning_effort"], "high");
+
+        let mut oai_resp = json!({"model": "gpt-5", "input": "hi"});
+        inject_reasoning_effort(&mut oai_resp, "openai_responses", "gpt-5", None, "xhigh");
+        assert_eq!(oai_resp["reasoning"]["effort"], "xhigh");
+
+        let mut ant_adapt = json!({"model": "claude-sonnet-4-6", "max_tokens": 8192});
+        inject_reasoning_effort(
+            &mut ant_adapt,
+            "anthropic",
+            "claude-sonnet-4-6",
+            Some(64_000),
+            "high",
+        );
+        assert_eq!(ant_adapt["thinking"]["type"], "adaptive");
+        assert_eq!(ant_adapt["output_config"]["effort"], "high");
+
+        let mut ant_legacy = json!({"model": "claude-3-7-sonnet", "max_tokens": 8192});
+        inject_reasoning_effort(
+            &mut ant_legacy,
+            "anthropic",
+            "claude-3-7-sonnet",
+            Some(64_000),
+            "max",
+        );
+        assert_eq!(ant_legacy["thinking"]["type"], "enabled");
+        // Budget must stay strictly below body max_tokens (8192 -> 8191)
+        assert_eq!(ant_legacy["thinking"]["budget_tokens"], 8191);
+
+        let mut ant_off =
+            json!({"model": "claude-sonnet-4-6", "output_config": {"effort": "high"}});
+        inject_reasoning_effort(&mut ant_off, "anthropic", "claude-sonnet-4-6", None, "off");
+        assert_eq!(ant_off["thinking"]["type"], "disabled");
+        assert!(ant_off["output_config"].get("effort").is_none());
+
+        let mut gem3 = json!({"contents": []});
+        inject_reasoning_effort(&mut gem3, "gemini", "gemini-3-pro", None, "xhigh");
+        assert_eq!(
+            gem3["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "high"
+        );
+        assert_eq!(
+            gem3["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+
+        let mut gem2 = json!({"contents": []});
+        inject_reasoning_effort(&mut gem2, "gemini", "gemini-2.5-pro", None, "high");
+        assert_eq!(
+            gem2["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            16384
+        );
+
+        // Tier 4 HTTP 400 effort-refusal parsing
+        let refusal = br#"{"error":{"message":"Invalid reasoning_effort 'xhigh'. Supported values are: low, medium, high"}}"#;
+        let accepted = parse_effort_refusal_accepted(refusal, "xhigh").expect("parsed refusal");
+        assert_eq!(accepted, vec!["low", "medium", "high"]);
+        assert_eq!(clamp_effort("xhigh", &accepted).as_deref(), Some("high"));
+
+        // Non-effort 400 error MUST NOT trigger effort clamping
+        let unrelated = br#"{"error":{"message":"Invalid max_tokens value, must be low or high"}}"#;
+        assert_eq!(parse_effort_refusal_accepted(unrelated, "xhigh"), None);
     }
 }

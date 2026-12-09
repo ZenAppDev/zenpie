@@ -7,14 +7,13 @@
 //!   文件数 `<= 512`、总量 `<= 64 MiB`（防压缩炸弹）；解包后 Stage 0 解析 `plugin.toml`。
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use flate2::Compression;
-use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zenpie_x::archive::{ArchiveError, ExtractTarget, TarGzExtractOptions, extract_tar_gz_with};
 
 use crate::{HostPolicy, Manifest};
 
@@ -142,20 +141,20 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn safe_rel(path: &Path) -> Option<PathBuf> {
-    let text = path.to_string_lossy();
-    if text.contains('\\') || text.contains(':') || text.is_empty() {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::Normal(p) => out.push(p),
-            Component::CurDir => {}
-            _ => return None,
+fn map_archive_error(err: ArchiveError) -> PackageError {
+    match err {
+        ArchiveError::UnsafePath { path, .. }
+        | ArchiveError::UnsafeEntryType { path, .. }
+        | ArchiveError::Rejected { path, .. } => PackageError::UnsafeEntry(path),
+        ArchiveError::TooManyFiles { limit } => {
+            PackageError::TooLarge(format!("超过 {limit} 个文件"))
         }
+        ArchiveError::SizeLimitExceeded { limit, .. } => {
+            PackageError::TooLarge(format!("解压后超过 {} MiB", limit >> 20))
+        }
+        ArchiveError::Io(m) | ArchiveError::Corrupt(m) => PackageError::Io(m),
+        other => PackageError::Io(other.to_string()),
     }
-    (!out.as_os_str().is_empty()).then_some(out)
 }
 
 /// 解包结果。
@@ -180,50 +179,24 @@ pub fn unpack(archive: &[u8], dest: &Path, policy: &HostPolicy) -> Result<Unpack
         )));
     }
     std::fs::create_dir_all(dest).map_err(io)?;
-    let mut tar = tar::Archive::new(GzDecoder::new(archive));
-    let mut files = 0usize;
-    let mut total = 0u64;
-    for entry in tar.entries().map_err(io)? {
-        let mut entry = entry.map_err(io)?;
-        let raw = entry.path().map_err(io)?.into_owned();
-        let shown = raw.to_string_lossy().into_owned();
-        let ty = entry.header().entry_type();
-        if ty.is_dir() {
-            safe_rel(&raw).ok_or_else(|| PackageError::UnsafeEntry(shown.clone()))?;
-            continue;
-        }
-        if !ty.is_file() {
-            return Err(PackageError::UnsafeEntry(shown));
-        }
-        let rel = safe_rel(&raw).ok_or_else(|| PackageError::UnsafeEntry(shown.clone()))?;
+    let options = TarGzExtractOptions {
+        max_files: Some(MAX_FILES),
+        max_file_bytes: None,
+        max_total_bytes: Some(MAX_UNPACKED_BYTES),
+        sync_files: false,
+    };
+    let summary = extract_tar_gz_with(archive, &options, |rel| {
         if rel.starts_with("data") {
-            return Err(PackageError::UnsafeEntry(shown));
+            return Err(ArchiveError::Rejected {
+                path: rel.display().to_string(),
+                reason: "插件归档禁止包含 data/".into(),
+            });
         }
-        files += 1;
-        if files > MAX_FILES {
-            return Err(PackageError::TooLarge(format!("超过 {MAX_FILES} 个文件")));
-        }
-        let target = dest.join(&rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
-        }
-        let mut out = std::fs::File::create(&target).map_err(io)?;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = entry.read(&mut buf).map_err(io)?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > MAX_UNPACKED_BYTES {
-                return Err(PackageError::TooLarge(format!(
-                    "解压后超过 {} MiB",
-                    MAX_UNPACKED_BYTES >> 20
-                )));
-            }
-            out.write_all(&buf[..n]).map_err(io)?;
-        }
-    }
+        Ok(ExtractTarget::Write(dest.join(rel)))
+    })
+    .map_err(map_archive_error)?;
+    let files = summary.files.len();
+    let total = summary.total_bytes;
     let text = std::fs::read_to_string(dest.join("plugin.toml"))
         .map_err(|_| PackageError::Missing("plugin.toml".into()))?;
     let manifest = Manifest::parse(&text).map_err(|e| PackageError::Manifest(e.to_string()))?;

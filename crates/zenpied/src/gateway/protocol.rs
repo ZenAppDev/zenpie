@@ -7,8 +7,8 @@
 //! - 维护成功/失败计数器与 `GET/PUT /api/v1/protocol` 运行态视图。
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -60,12 +60,20 @@ struct CachedCapabilities {
     caps: ProtocolCapabilities,
 }
 
-/// 独占 `protocol` 槽位管理器。
+/// 独占 `protocol` 槽位管理器（优先使用显式激活的外部 `Slot::Protocol` 插件，
+/// 零 `protocol` 插件安装时开箱启用内置纯 Rust 4 协议编解码器）。
 #[derive(Debug, Default)]
 pub(crate) struct ProtocolManager {
     cache: Mutex<Option<CachedCapabilities>>,
     translations_ok: AtomicU64,
     translations_failed: AtomicU64,
+    builtin_active_streams: Arc<AtomicUsize>,
+}
+
+/// 数据面租约：外部 `Slot::Protocol` 插件租约或内置编解码器标记。
+pub(crate) enum ProtocolLease {
+    Plugin(ExclusiveLease),
+    Builtin,
 }
 
 /// 协议转换失败分类（14 规范 §3.2）。
@@ -87,13 +95,13 @@ impl TranslationError {
 
 /// `translate-request` 的输出。
 pub(crate) struct TranslatedRequest {
-    pub(crate) lease: ExclusiveLease,
+    pub(crate) lease: ProtocolLease,
     pub(crate) url: String,
     pub(crate) headers: Vec<Value>,
     pub(crate) body: Body,
     pub(crate) meta: Option<Value>,
     pub(crate) warnings: Vec<String>,
-    pub(crate) _hold: CallOutput,
+    pub(crate) _hold: Option<CallOutput>,
 }
 
 /// `translate-response` 的输出。
@@ -102,8 +110,8 @@ pub(crate) struct TranslatedResponse {
     pub(crate) headers: HeaderMap,
     pub(crate) body: Body,
     pub(crate) warnings: Vec<String>,
-    pub(crate) hold_output: CallOutput,
-    pub(crate) hold_lease: ExclusiveLease,
+    pub(crate) hold_output: Option<CallOutput>,
+    pub(crate) hold_lease: Option<ExclusiveLease>,
 }
 
 fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
@@ -218,11 +226,27 @@ impl ProtocolManager {
         *lock(&self.cache) = None;
     }
 
-    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件的转换能力矩阵。
+    /// Whether the built-in native Rust 4-protocol codec is serving translations.
+    ///
+    /// Returns `true` only when no external `Slot::Protocol` plugin is installed on disk; if a
+    /// `Slot::Protocol` plugin is installed (whether active or explicitly disabled), external
+    /// plugin lifecycle takes precedence.
+    pub(crate) fn using_builtin(&self, s: &Shared) -> bool {
+        s.bus.active(Slot::Protocol).is_none() && !s.has_installed_slot(Slot::Protocol)
+    }
+
+    /// 读取（必要时按当前代刷新）已激活独占 `protocol` 插件或内置编解码器的转换能力矩阵。
     pub(crate) async fn capabilities(
         &self,
         s: &Shared,
     ) -> Option<(String, u64, ProtocolCapabilities)> {
+        if self.using_builtin(s) {
+            return Some((
+                super::protocol_codec::BUILTIN_PROTOCOL_ID.to_string(),
+                1,
+                super::protocol_codec::builtin_capabilities(),
+            ));
+        }
         let active = s.bus.active(Slot::Protocol)?;
         if let Some(cached) = lock(&self.cache).as_ref()
             && cached.plugin_id == active.plugin_id
@@ -297,7 +321,7 @@ impl ProtocolManager {
         targets
     }
 
-    /// 执行入站请求转换 `M -> N`，并返回绑定同一插件代的 [`TranslatedRequest`]。
+    /// 执行入站请求转换 `M -> N`，并返回绑定同一插件代或内置编解码器的 [`TranslatedRequest`]。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn translate_request(
         &self,
@@ -310,6 +334,25 @@ impl ProtocolManager {
         body: Bytes,
         timeout_ms: u64,
     ) -> Result<TranslatedRequest, TranslationError> {
+        if self.using_builtin(s) {
+            return match super::protocol_codec::translate_request(&req_ctx, &headers, &body) {
+                Ok(out) => Ok(TranslatedRequest {
+                    lease: ProtocolLease::Builtin,
+                    url: out.url,
+                    headers: out.headers,
+                    body: out.body,
+                    meta: out.meta,
+                    warnings: out.warnings,
+                    _hold: None,
+                }),
+                Err(e) => {
+                    if matches!(e, TranslationError::Failed(_)) {
+                        self.translations_failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e)
+                }
+            };
+        }
         let lease = s.bus.acquire_exclusive(Slot::Protocol).await.map_err(|e| {
             self.translations_failed.fetch_add(1, Ordering::Relaxed);
             TranslationError::Failed(format!("无法获取 protocol 槽位：{e}"))
@@ -387,21 +430,21 @@ impl ProtocolManager {
         }
         let warnings = sanitize_warnings(outcome.get("warnings"));
         Ok(TranslatedRequest {
-            lease,
+            lease: ProtocolLease::Plugin(lease),
             url: out_url,
             headers: out_headers,
             body: out_body,
             meta,
             warnings,
-            _hold: out,
+            _hold: Some(out),
         })
     }
 
-    /// 使用与请求转换同一代的 [`ExclusiveLease`] 执行响应转换 `N -> M`（支持流式 SSE 管道）。
+    /// 使用与请求转换同一代的 [`ProtocolLease`] 执行响应转换 `N -> M`（支持流式 SSE 管道）。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn translate_response(
         &self,
-        lease: ExclusiveLease,
+        lease: ProtocolLease,
         ctx: &CallContext,
         resp_ctx: Value,
         status: u16,
@@ -409,6 +452,37 @@ impl ProtocolManager {
         body: Body,
         drop_headers: &[&str],
     ) -> Result<TranslatedResponse, TranslationError> {
+        let lease = match lease {
+            ProtocolLease::Builtin => {
+                return match super::protocol_codec::translate_response(
+                    &resp_ctx,
+                    status,
+                    &headers,
+                    body,
+                    drop_headers,
+                    &self.builtin_active_streams,
+                )
+                .await
+                {
+                    Ok(out) => {
+                        self.translations_ok.fetch_add(1, Ordering::Relaxed);
+                        Ok(TranslatedResponse {
+                            status: out.status,
+                            headers: out.headers,
+                            body: out.body,
+                            warnings: out.warnings,
+                            hold_output: None,
+                            hold_lease: None,
+                        })
+                    }
+                    Err(e) => {
+                        self.translations_failed.fetch_add(1, Ordering::Relaxed);
+                        Err(e)
+                    }
+                };
+            }
+            ProtocolLease::Plugin(l) => l,
+        };
         let Some(plugin) = lease.wasm_plugin() else {
             self.translations_failed.fetch_add(1, Ordering::Relaxed);
             return Err(TranslationError::Failed(
@@ -482,14 +556,26 @@ impl ProtocolManager {
             headers: out_headers,
             body: out_body,
             warnings,
-            hold_output: out,
-            hold_lease: lease,
+            hold_output: Some(out),
+            hold_lease: Some(lease),
         })
     }
 
     /// 供 `GET /api/v1/protocol` 返回的完整运行态快照。
     pub(crate) async fn status(&self, s: &Shared) -> ProtocolStatus {
         let cfg = config_to_api(&s.config().protocol);
+        if self.using_builtin(s) {
+            return ProtocolStatus {
+                active_plugin: Some(super::protocol_codec::BUILTIN_PROTOCOL_ID.to_string()),
+                generation: Some(1),
+                capabilities: Some(super::protocol_codec::builtin_capabilities()),
+                max_instances: cfg.max_instances,
+                config: cfg,
+                active_streams: self.builtin_active_streams.load(Ordering::Relaxed),
+                translations_ok: self.translations_ok.load(Ordering::Relaxed),
+                translations_failed: self.translations_failed.load(Ordering::Relaxed),
+            };
+        }
         let active = s.bus.active(Slot::Protocol);
         let caps = self.capabilities(s).await;
         let (active_streams, max_instances) = if let Some(ref a) = active

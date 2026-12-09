@@ -1,36 +1,47 @@
-//! 桌面端 UI 状态持久化（`~/.zenpie/config/desktop.json`，11-persistence-and-caching.md §3.1 / §6.2）。
+//! Desktop UI preference persistence (`~/.zenpie/config/desktop.json`).
 //!
-//! 关掉再开桌面端时无缝衔接上次工作状态：主题、窗口尺寸/位置（按多屏显示器边界钳制）、
-//! 侧栏折叠偏好、上次页面、插件中心页签、联邦作用域与选中/筛选态。
-//! 文件损坏时自动留证备份 `desktop.json.corrupt.<unix_ts>` 并安全回退默认值，绝不卡死启动。
+//! Persists theme preset, appearance mode (`system` | `light` | `dark`), dynamic accent,
+//! custom UI/Mono fonts, text scale (`0.90..=1.25`), window geometry (clamped across displays),
+//! sidebar collapse state, privacy masking (`hide_accounts`), close-to-tray behavior, last page,
+//! plugin tabs, federation scope, and MasterDetail selections.
+//!
+//! Corrupt JSON files are quarantined to `desktop.json.corrupt.<unix_ts>` and safely fall back
+//! to defaults. Legacy `schema_version = 1` files (`theme: "light"|"dark"|"system"`) migrate
+//! cleanly without losing user preference.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::shell::{CapabilityPlugin, PageId};
-use crate::tokens::{ThemeMode, size};
+use crate::shell::{CapabilityPlugin, PageId, PluginTab};
+use crate::tokens::{
+    AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
+    clamp_text_scale, size,
+};
 
-/// 配置文件名（位于 `<config>/desktop.json`）。
+/// Config file name under `<config>/desktop.json`.
 pub const DESKTOP_PREFS_FILE: &str = "desktop.json";
 
-/// 窗口几何持久化信息（§3.1）。
+/// Current persisted schema version (`1` = legacy light/dark only, `2` = Material 3 theme engine).
+pub const CURRENT_PREFS_SCHEMA: u32 = 2;
+
+/// Persisted window geometry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowPrefs {
-    /// 左上角 X 坐标（可选；为空时居中打开）。
+    /// Top-left X coordinate (`None` = centered on primary display).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
-    /// 左上角 Y 坐标（可选；为空时居中打开）。
+    /// Top-left Y coordinate (`None` = centered on primary display).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f32>,
-    /// 窗口宽度（px）。
+    /// Window width in logical pixels.
     #[serde(default = "default_width")]
     pub width: f32,
-    /// 窗口高度（px）。
+    /// Window height in logical pixels.
     #[serde(default = "default_height")]
     pub height: f32,
-    /// 是否最大化。
+    /// Whether the window is maximized.
     #[serde(default)]
     pub maximized: bool,
 }
@@ -56,7 +67,7 @@ impl Default for WindowPrefs {
 }
 
 impl WindowPrefs {
-    /// 若仍是旧版未手动调整过的默认尺寸（1240×800 且无自定义位置/最大化），平滑升级到新版默认窗口尺寸。
+    /// Smoothly upgrade an untouched legacy `1240x800` default window to the current default size.
     pub fn upgrade_legacy_default(&mut self) {
         if self.x.is_none()
             && self.y.is_none()
@@ -69,14 +80,14 @@ impl WindowPrefs {
         }
     }
 
-    /// 按当前可用显示器可视边界 `[(x, y, w, h)]` 钳制窗口尺寸与位置，防止外接屏拔掉后窗口飞出可视区或超出小屏工作区（§3.1）。
+    /// Clamp window bounds against connected displays `[(x, y, w, h)]` so disconnected external
+    /// monitors never leave the window off-screen.
     pub fn clamp_to_displays(&mut self, displays: &[(f32, f32, f32, f32)]) {
         self.width = self.width.max(size::MIN_WINDOW.0);
         self.height = self.height.max(size::MIN_WINDOW.1);
         if displays.is_empty() {
             return;
         }
-        // 未记录位置（首次居中打开）时，按主屏可视区留白 40px 钳制，避免 1080p@125% 屏被任务栏裁切
         let (Some(x), Some(y)) = (self.x, self.y) else {
             let (_, _, dw, dh) = displays[0];
             let max_w = (dw - 40.0).max(size::MIN_WINDOW.0);
@@ -100,44 +111,82 @@ impl WindowPrefs {
     }
 }
 
-/// 桌面端持久化状态（`config/desktop.json`，`schema_version = 1`）。
+/// Persisted desktop UI preferences (`~/.zenpie/config/desktop.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesktopPrefs {
-    /// 格式版本。
-    #[serde(default = "prefs_schema")]
+    /// Persisted schema version (`1` for legacy configs, `2` for current configs).
+    #[serde(default = "legacy_schema_fallback")]
     pub schema_version: u32,
-    /// 外观主题：`light` | `dark` | `system`。
+    /// Legacy theme field (`light` | `dark` | `system`), kept in sync for backward compatibility.
     #[serde(default = "default_theme")]
     pub theme: String,
-    /// 窗口尺寸与位置。
+    /// Selected curated Material 3 / frosted glass / gradient theme preset.
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
+    /// Appearance polarity (`system` | `light` | `dark`).
+    #[serde(default)]
+    pub appearance_mode: AppearanceMode,
+    /// Selected Google Material dynamic accent.
+    #[serde(default)]
+    pub accent: AccentPreset,
+    /// Optional custom UI sans font family (`None` uses platform-smart default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_font: Option<String>,
+    /// Optional custom monospace font family (`None` uses platform-smart default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono_font: Option<String>,
+    /// UI text scale multiplier (`0.90..=1.25`, default `1.0`).
+    #[serde(default = "default_text_scale")]
+    pub text_scale: f32,
+    /// Hide window to system tray on close instead of terminating the app (default `true`).
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+    /// Disable UI entrance and slide transitions for reduced-motion preference (default `false`).
+    #[serde(default)]
+    pub reduce_motion: bool,
+    /// Privacy toggle: mask account emails, provider labels, and sensitive identifiers.
+    #[serde(default)]
+    pub hide_accounts: bool,
+    /// Window size, position, and maximized flag.
     #[serde(default)]
     pub window: WindowPrefs,
-    /// 宽屏手动折叠侧栏偏好。
+    /// User preference to collapse the navigation drawer into a 64px icon rail.
     #[serde(default)]
     pub sidebar_collapsed: bool,
-    /// 上次停留的一级页面（如 `overview` / `plugins` / `capability:mcp-hub`）。
+    /// Last active page key (e.g. `overview`, `providers`, `settings:appearance`).
     #[serde(default = "default_page")]
     pub last_page: String,
-    /// 插件中心上次停留页签（首次默认 `1` =「全部已安装」，绝不默认进远端空白拉取页，§3.1）。
+    /// Legacy Plugin Center segmented tab (`0..=2`, default `1` = installed).
     #[serde(default = "default_plugin_tab")]
     pub plugin_center_tab: usize,
-    /// 多实例联邦视图下的上次作用域（`federation_all` 或 `node:<id>`）。
+    /// Plugin Center category tab (`All / Provider / Agent / Middleware / Observer / Catalog`).
+    #[serde(default)]
+    pub plugin_filter_tab: PluginTab,
+    /// Last active federation scope (`federation_all` or `node:<id>`).
     #[serde(default = "default_scope")]
     pub last_scope: String,
-    /// 各 `MasterDetail` 页面上次选中的条目 ID。
+    /// Last selected MasterDetail entry ID per plugin/page.
     #[serde(default)]
     pub selections: BTreeMap<String, String>,
-    /// 各页面的筛选分段索引。
+    /// Last selected filter index per page.
     #[serde(default)]
     pub filters: BTreeMap<String, usize>,
 }
 
-fn prefs_schema() -> u32 {
+fn legacy_schema_fallback() -> u32 {
     1
 }
 
 fn default_theme() -> String {
     "light".into()
+}
+
+fn default_text_scale() -> f32 {
+    DEFAULT_TEXT_SCALE
+}
+
+fn default_close_to_tray() -> bool {
+    true
 }
 
 fn default_page() -> String {
@@ -155,12 +204,22 @@ fn default_scope() -> String {
 impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: CURRENT_PREFS_SCHEMA,
             theme: default_theme(),
+            theme_preset: ThemePreset::GoogleLight,
+            appearance_mode: AppearanceMode::Light,
+            accent: AccentPreset::GoogleBlue,
+            ui_font: None,
+            mono_font: None,
+            text_scale: DEFAULT_TEXT_SCALE,
+            close_to_tray: true,
+            reduce_motion: false,
+            hide_accounts: false,
             window: WindowPrefs::default(),
             sidebar_collapsed: false,
             last_page: default_page(),
             plugin_center_tab: default_plugin_tab(),
+            plugin_filter_tab: PluginTab::All,
             last_scope: default_scope(),
             selections: BTreeMap::new(),
             filters: BTreeMap::new(),
@@ -169,48 +228,183 @@ impl Default for DesktopPrefs {
 }
 
 impl DesktopPrefs {
-    /// 从 `<config_dir>/desktop.json` 加载；若文件损坏则原子备份为 `desktop.json.corrupt.<ts>` 并返回默认值。
+    /// Load from `<config_dir>/desktop.json`, migrating legacy schema v1 configs and quarantining
+    /// corrupted files as `desktop.json.corrupt.<ts>`.
     pub fn load(config_dir: &Path) -> (Self, Option<PathBuf>) {
         let path = config_dir.join(DESKTOP_PREFS_FILE);
         let (mut prefs, quarantined) = zenpie_x::load_json_or_quarantine::<Self>(&path);
-        if prefs.plugin_center_tab > 2 {
-            prefs.plugin_center_tab = default_plugin_tab();
-        }
-        prefs.window.upgrade_legacy_default();
+        prefs.migrate_and_normalize();
         (prefs, quarantined)
     }
 
-    /// 原子保存至 `<config_dir>/desktop.json`。
+    /// Migrate legacy `schema_version = 1` fields and sanitize clamped values.
+    pub fn migrate_and_normalize(&mut self) {
+        if self.schema_version < CURRENT_PREFS_SCHEMA {
+            match self.theme.trim().to_ascii_lowercase().as_str() {
+                "dark" => {
+                    if self.theme_preset == ThemePreset::GoogleLight {
+                        self.theme_preset = ThemePreset::GoogleDark;
+                    }
+                    self.appearance_mode = AppearanceMode::Dark;
+                }
+                "system" => {
+                    self.appearance_mode = AppearanceMode::System;
+                }
+                _ => {
+                    if let Some(parsed) = ThemePreset::parse(&self.theme) {
+                        self.theme_preset = parsed;
+                        self.appearance_mode = if parsed.is_dark() {
+                            AppearanceMode::Dark
+                        } else {
+                            AppearanceMode::Light
+                        };
+                    } else {
+                        self.theme_preset = ThemePreset::GoogleLight;
+                        self.appearance_mode = AppearanceMode::Light;
+                    }
+                }
+            }
+            self.schema_version = CURRENT_PREFS_SCHEMA;
+        }
+        self.text_scale = clamp_text_scale(self.text_scale);
+        self.ui_font = self
+            .ui_font
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.mono_font = self
+            .mono_font
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if self.plugin_center_tab > 2 {
+            self.plugin_center_tab = default_plugin_tab();
+        }
+        self.window.upgrade_legacy_default();
+        self.sync_legacy_theme_field();
+    }
+
+    /// Atomically write to `<config_dir>/desktop.json`.
     pub fn save(&self, config_dir: &Path) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(self)
+        let mut copy = self.clone();
+        copy.schema_version = CURRENT_PREFS_SCHEMA;
+        copy.text_scale = clamp_text_scale(copy.text_scale);
+        copy.sync_legacy_theme_field();
+        let bytes = serde_json::to_vec_pretty(&copy)
             .map_err(|e| std::io::Error::other(format!("序列化 desktop.json 失败：{e}")))?;
         zenpie_x::atomic_write(&config_dir.join(DESKTOP_PREFS_FILE), &bytes)
     }
 
-    /// 解析为渲染主题。
-    pub fn theme_mode(&self) -> ThemeMode {
-        match self.theme.as_str() {
-            "dark" => ThemeMode::Dark,
-            _ => ThemeMode::Light,
-        }
-    }
-
-    /// 更新主题字段。
-    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
-        self.theme = match mode {
-            ThemeMode::Light => "light".into(),
-            ThemeMode::Dark => "dark".into(),
+    /// Keep legacy `"theme"` field synchronized with `appearance_mode` / `theme_preset`.
+    fn sync_legacy_theme_field(&mut self) {
+        self.theme = match self.appearance_mode {
+            AppearanceMode::System => "system".into(),
+            AppearanceMode::Dark => "dark".into(),
+            AppearanceMode::Light => {
+                if self.theme_preset.is_dark() {
+                    "dark".into()
+                } else {
+                    "light".into()
+                }
+            }
         };
     }
 
-    /// 格式化并记录上次停留的页面。
+    /// Resolve binary [`ThemeMode`] for early startup (`main.rs`) and compatibility callers.
+    pub fn theme_mode(&self) -> ThemeMode {
+        match self.appearance_mode {
+            AppearanceMode::Dark => ThemeMode::Dark,
+            AppearanceMode::Light => ThemeMode::Light,
+            AppearanceMode::System => {
+                if self.theme_preset.is_dark() {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                }
+            }
+        }
+    }
+
+    /// Update theme from legacy binary [`ThemeMode`], preserving frosted/gradient preset families.
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        let dark = mode == ThemeMode::Dark;
+        self.theme_preset = self.theme_preset.with_polarity(dark);
+        self.appearance_mode = mode.appearance_mode();
+        self.sync_legacy_theme_field();
+    }
+
+    /// Select a curated [`ThemePreset`], updating polarity cleanly for explicitly light/dark presets.
+    pub fn set_theme_preset(&mut self, preset: ThemePreset) {
+        self.theme_preset = preset;
+        match preset {
+            ThemePreset::GoogleDark | ThemePreset::FrostedObsidian => {
+                self.appearance_mode = AppearanceMode::Dark;
+            }
+            ThemePreset::GoogleLight | ThemePreset::FrostedLight => {
+                self.appearance_mode = AppearanceMode::Light;
+            }
+            ThemePreset::AuroraGlass | ThemePreset::MistGradient => {
+                if self.appearance_mode == AppearanceMode::Dark {
+                    self.appearance_mode = AppearanceMode::Light;
+                }
+            }
+        }
+        self.sync_legacy_theme_field();
+    }
+
+    /// Set appearance mode (`system` | `light` | `dark`) and adapt paired light/dark presets.
+    pub fn set_appearance_mode(&mut self, mode: AppearanceMode) {
+        self.appearance_mode = mode;
+        match mode {
+            AppearanceMode::Light => self.theme_preset = self.theme_preset.with_polarity(false),
+            AppearanceMode::Dark => self.theme_preset = self.theme_preset.with_polarity(true),
+            AppearanceMode::System => {}
+        }
+        self.sync_legacy_theme_field();
+    }
+
+    /// Resolve the active Material 3 [`Palette`] given current OS dark polarity.
+    pub fn resolve_palette(&self, system_is_dark: bool) -> Palette {
+        let dark = self
+            .appearance_mode
+            .resolve_dark(self.theme_preset, system_is_dark);
+        Palette::resolve(self.theme_preset, self.accent, dark)
+    }
+
+    /// Record the last visited page.
     pub fn set_last_page(&mut self, page: &PageId) {
         self.last_page = format_page_id(page);
     }
 
-    /// 还原上次停留的一级页面；若指向未激活的能力插件则优雅回退到 `Overview`（§3.1）。
+    /// Restore the last visited page; falls back to `Overview` if pointing to an inactive capability.
     pub fn resolve_page(&self, active_capabilities: &[CapabilityPlugin]) -> PageId {
+        let mcp_enabled = active_capabilities.iter().any(|c| c.slot == "mcp");
+        let skills_enabled = active_capabilities.iter().any(|c| c.slot == "skills");
+        self.resolve_page_with_flags(active_capabilities, mcp_enabled, skills_enabled)
+    }
+
+    /// Restore the last visited page using authoritative `mcp_enabled` / `skills_enabled` flags.
+    pub fn resolve_page_with_flags(
+        &self,
+        active_capabilities: &[CapabilityPlugin],
+        mcp_enabled: bool,
+        skills_enabled: bool,
+    ) -> PageId {
         match PageId::parse(&self.last_page) {
+            Some(PageId::Mcp) => {
+                if mcp_enabled {
+                    PageId::Mcp
+                } else {
+                    PageId::Overview
+                }
+            }
+            Some(PageId::Skills) => {
+                if skills_enabled {
+                    PageId::Skills
+                } else {
+                    PageId::Overview
+                }
+            }
             Some(PageId::Capability(id)) => {
                 if active_capabilities.iter().any(|c| c.plugin_id == id) {
                     PageId::Capability(id)
@@ -224,45 +418,94 @@ impl DesktopPrefs {
     }
 }
 
-/// 将 [`PageId`] 格式化为稳定的持久化键（与 [`PageId::parse`] 互逆）。
+/// Format [`PageId`] into a stable persistence key (inverse of [`PageId::parse`]).
 pub fn format_page_id(page: &PageId) -> String {
-    match page {
-        PageId::Overview => "overview".into(),
-        PageId::Models => "models".into(),
-        PageId::Agents => "agents".into(),
-        PageId::Capability(id) => format!("capability:{id}"),
-        PageId::Plugins => "plugins".into(),
-        PageId::Usage => "usage".into(),
-        PageId::Settings => "settings".into(),
-    }
+    page.as_key()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::SettingsSection;
 
     #[test]
     fn roundtrip_and_corrupt_recovery() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
         assert_eq!(prefs.plugin_center_tab, 1);
-        prefs.set_theme_mode(ThemeMode::Dark);
-        prefs.set_last_page(&PageId::Plugins);
+        assert!(prefs.close_to_tray);
+        assert_eq!(prefs.theme_preset, ThemePreset::GoogleLight);
+        assert_eq!(prefs.accent, AccentPreset::GoogleBlue);
+        assert!((prefs.text_scale - 1.0).abs() < f32::EPSILON);
+
+        prefs.set_theme_preset(ThemePreset::AuroraGlass);
+        prefs.accent = AccentPreset::Indigo;
+        prefs.ui_font = Some("Inter".into());
+        prefs.mono_font = Some("JetBrains Mono".into());
+        prefs.text_scale = 1.15;
+        prefs.close_to_tray = false;
+        prefs.reduce_motion = true;
+        prefs.hide_accounts = true;
+        prefs.sidebar_collapsed = true;
+        prefs.set_last_page(&PageId::Settings(SettingsSection::Appearance));
         prefs.plugin_center_tab = 0;
+        prefs.plugin_filter_tab = PluginTab::Provider;
         prefs.save(tmp.path()).expect("save");
 
         let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
         assert!(quarantined.is_none());
-        assert_eq!(loaded.theme_mode(), ThemeMode::Dark);
-        assert_eq!(loaded.resolve_page(&[]), PageId::Plugins);
+        assert_eq!(loaded.theme_preset, ThemePreset::AuroraGlass);
+        assert_eq!(loaded.accent, AccentPreset::Indigo);
+        assert_eq!(loaded.ui_font.as_deref(), Some("Inter"));
+        assert_eq!(loaded.mono_font.as_deref(), Some("JetBrains Mono"));
+        assert!((loaded.text_scale - 1.15).abs() < 0.001);
+        assert!(!loaded.close_to_tray);
+        assert!(loaded.reduce_motion);
+        assert!(loaded.hide_accounts);
+        assert!(loaded.sidebar_collapsed);
+        assert_eq!(
+            loaded.resolve_page(&[]),
+            PageId::Settings(SettingsSection::Appearance)
+        );
         assert_eq!(loaded.plugin_center_tab, 0);
+        assert_eq!(loaded.plugin_filter_tab, PluginTab::Provider);
 
-        // 破坏文件 → 自动备份 .corrupt.<ts> 并回退默认值
+        // Corrupt JSON -> quarantined backup + safe default fallback
         std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), b"{broken").expect("corrupt");
         let (fallback, backup) = DesktopPrefs::load(tmp.path());
         assert!(backup.expect("backup").is_file());
         assert_eq!(fallback.theme_mode(), ThemeMode::Light);
+        assert_eq!(fallback.theme_preset, ThemePreset::GoogleLight);
+        assert!(fallback.close_to_tray);
         assert_eq!(fallback.plugin_center_tab, 1);
+    }
+
+    #[test]
+    fn migrates_legacy_schema_v1_theme_field() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let legacy_dark = r#"{
+            "schema_version": 1,
+            "theme": "dark",
+            "last_page": "models",
+            "sidebar_collapsed": true
+        }"#;
+        std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), legacy_dark).expect("write legacy");
+        let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
+        assert!(quarantined.is_none());
+        assert_eq!(loaded.schema_version, CURRENT_PREFS_SCHEMA);
+        assert_eq!(loaded.theme_preset, ThemePreset::GoogleDark);
+        assert_eq!(loaded.appearance_mode, AppearanceMode::Dark);
+        assert_eq!(loaded.theme_mode(), ThemeMode::Dark);
+        assert_eq!(loaded.resolve_page(&[]), PageId::Providers);
+        assert!(loaded.close_to_tray);
+        assert!(loaded.sidebar_collapsed);
+
+        let legacy_system = r#"{"schema_version": 1, "theme": "system"}"#;
+        std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), legacy_system).expect("write system");
+        let (sys_loaded, _) = DesktopPrefs::load(tmp.path());
+        assert_eq!(sys_loaded.appearance_mode, AppearanceMode::System);
+        assert!(sys_loaded.resolve_palette(true).is_dark());
+        assert!(!sys_loaded.resolve_palette(false).is_dark());
     }
 
     #[test]
@@ -288,6 +531,11 @@ mod tests {
             ..DesktopPrefs::default()
         };
         assert_eq!(prefs.resolve_page(&[]), PageId::Overview);
+        assert_eq!(prefs.resolve_page_with_flags(&[], true, false), PageId::Mcp);
+        assert_eq!(
+            prefs.resolve_page_with_flags(&[], false, true),
+            PageId::Overview
+        );
     }
 
     #[test]
@@ -303,14 +551,12 @@ mod tests {
         assert_eq!(
             (legacy.width, legacy.height),
             size::DEFAULT_WINDOW,
-            "未调整过的旧默认尺寸应平滑升级到新默认尺寸"
+            "untouched legacy window size should upgrade smoothly"
         );
-        // 1080p@125% (1536x824 可视区) 居中钳制不超任务栏
         legacy.clamp_to_displays(&[(0.0, 0.0, 1536.0, 824.0)]);
         assert!(legacy.width <= 1496.0);
         assert!(legacy.height <= 784.0);
 
-        // 用户手动拖动/缩放过的 1240x800 保留原值
         let mut custom = WindowPrefs {
             x: Some(120.0),
             y: Some(80.0),
@@ -322,7 +568,7 @@ mod tests {
         assert_eq!(
             (custom.width, custom.height),
             size::LEGACY_DEFAULT_WINDOW,
-            "已记录位置的用户窗口不应被强行改写"
+            "custom positioned window should not be rewritten"
         );
     }
 }

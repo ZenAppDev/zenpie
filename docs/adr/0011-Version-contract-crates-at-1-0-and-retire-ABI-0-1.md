@@ -1,4 +1,6 @@
 ---
+supersedes: [ADR-0009]
+aliases: [ADR-0009]
 sources: ["crates/zenpie-abi/**", "crates/zenpie-host/src/wasm/**", crates/zenpie-host/src/manifest.rs, scripts/release/releaselib.py, Cargo.toml, docs/specs/core-wasm-abi.md]
 recheck-when: "wasmi gains native Component Model support, ABI introduces a 1.1 minor generation, or a contract crate must release in lockstep with the host"
 created: 2026-12-09

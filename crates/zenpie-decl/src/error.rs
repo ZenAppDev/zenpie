@@ -21,4 +21,28 @@ pub enum UiDeclError {
     /// 只有整页级模板未知才需要提示用户升级桌面端。
     #[error("未知的页面模板 `{layout}`，需更新桌面端")]
     UnknownLayout { layout: String },
+
+    /// 配置字段数超过上限。
+    #[error("配置字段数 {actual} 超过上限 {max}")]
+    TooManyFields { actual: usize, max: usize },
+
+    /// 动作数超过上限。
+    #[error("动作数 {actual} 超过上限 {max}")]
+    TooManyActions { actual: usize, max: usize },
+
+    /// 状态条目数超过上限。
+    #[error("状态条目数 {actual} 超过上限 {max}")]
+    TooManyStatusItems { actual: usize, max: usize },
+
+    /// 字段键或动作标识重复。
+    #[error("存在重复的标识 `{key}`")]
+    DuplicateKey { key: String },
+
+    /// 字段键、动作 ID 或 KeyPool 名不合法。
+    #[error("非法的{kind} `{value}`")]
+    InvalidIdentifier { kind: &'static str, value: String },
+
+    /// 数值边界或选项声明不合法。
+    #[error("字段 `{key}` 约束不合法：{reason}")]
+    InvalidBounds { key: String, reason: String },
 }

@@ -1,11 +1,17 @@
-//! E2E-DESKTOP-001（无头轨道）：主骨架与 4 套模板的布局约束，不开窗口、不需要 GPU。
-//!
-//! 对照 `docs/architecture/02-layout.md` §1–§5。窗口截图冒烟见 CI `desktop-smoke` 与
-//! `docs/guides/desktop-screenshots.md`。
+//! E2E-DESKTOP-001 (headless track): Google Material 3 theme engine WCAG contrast,
+//! 2-level collapsible navigation hierarchy, strict MCP/Skills visibility omission,
+//! typography scaling, and standard page template invariants (zero GPU required).
 
 use desktop::pages::{DeclRender, PageContent, decl_render, demo_capabilities, demo_page};
-use desktop::shell::{CapabilityPlugin, NavModel, NavSection, PageId, template_for};
-use desktop::tokens::{DARK, LIGHT, contrast_ratio, grid_columns, sidebar_collapsed, size};
+use desktop::shell::{
+    CapabilityPlugin, NavGroupId, NavModel, NavSection, PageId, PluginTab, SettingsSection,
+    template_for,
+};
+use desktop::tokens::{
+    AccentPreset, DARK, LIGHT, Palette, TEXT_SCALE_STEPS, ThemePreset, WindowBackdrop,
+    clamp_text_scale, contrast_ratio, fonts, grid_columns, sidebar_collapsed, size,
+    step_text_scale, type_scale,
+};
 use zenpie_decl::{DeclNode, PageLayout, validate_layout, validate_tree};
 
 fn all_pages() -> Vec<PageId> {
@@ -13,27 +19,107 @@ fn all_pages() -> Vec<PageId> {
     nav.items.into_iter().map(|i| i.page).collect()
 }
 
-/// §2.3：三段式导航——核心 3 项、能力中心只挂激活的独占插件、系统 3 项，固定顺序。
+/// 2-level collapsible Google navigation structure and strict omission of disabled MCP / Skills.
 #[test]
-fn e2e_desktop_001_three_section_navigation() {
+fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
     let nav = NavModel::build(&demo_capabilities());
-    let labels = |s| nav.section(s).map(|i| i.label.as_str()).collect::<Vec<_>>();
+
+    // Top-level Overview
+    let top: Vec<_> = nav
+        .section(NavSection::Top)
+        .map(|i| i.page.clone())
+        .collect();
+    assert_eq!(top, vec![PageId::Overview]);
+
+    // Work: Agents + collapsible Capabilities (Mcp, Skills)
+    let work: Vec<_> = nav
+        .section(NavSection::Work)
+        .map(|i| i.page.clone())
+        .collect();
+    assert_eq!(work, vec![PageId::Agents, PageId::Mcp, PageId::Skills]);
+    let cap_group = nav
+        .group(NavGroupId::Capabilities)
+        .expect("capabilities group present when mcp & skills enabled");
+    assert_eq!(cap_group.children.len(), 2);
+
+    // Models & Gateway 2nd-level children cleanly split
+    let mg = nav
+        .group(NavGroupId::ModelsGateway)
+        .expect("models & gateway group");
+    let mg_pages: Vec<_> = mg.children.iter().map(|c| c.page.clone()).collect();
     assert_eq!(
-        labels(NavSection::Core),
-        ["总览", "模型与路由", "Agent 接入"]
-    );
-    assert_eq!(labels(NavSection::Capability), ["MCP", "Skills"]);
-    assert_eq!(
-        labels(NavSection::System),
-        ["插件中心", "用量与日志", "设置"]
+        mg_pages,
+        vec![PageId::Providers, PageId::Routing, PageId::Gateway]
     );
 
-    // 独占插件停用即隐藏：能力中心不出现空壳菜单（§6 第 2 行）
-    let empty = NavModel::build(&[]);
-    assert_eq!(empty.section(NavSection::Capability).count(), 0);
-    assert_eq!(empty.items.len(), 6);
+    // Insights 2nd-level children cleanly split
+    let insights = nav.group(NavGroupId::Insights).expect("insights group");
+    let insight_pages: Vec<_> = insights.children.iter().map(|c| c.page.clone()).collect();
+    assert_eq!(
+        insight_pages,
+        vec![PageId::Usage, PageId::Requests, PageId::Logs]
+    );
 
-    // 社区新增独占能力插件自动出现，不需要改桌面端代码
+    // Extend: Plugins with all 6 category tabs defined
+    let extend: Vec<_> = nav
+        .section(NavSection::Extend)
+        .map(|i| i.page.clone())
+        .collect();
+    assert_eq!(extend, vec![PageId::Plugins]);
+    assert_eq!(PluginTab::ALL.len(), 6);
+
+    // Pinned Footer: Settings with all 5 2nd-level sub-pages
+    let settings = nav.group(NavGroupId::Settings).expect("settings group");
+    let settings_pages: Vec<_> = settings.children.iter().map(|c| c.page.clone()).collect();
+    assert_eq!(
+        settings_pages,
+        vec![
+            PageId::Settings(SettingsSection::Appearance),
+            PageId::Settings(SettingsSection::Network),
+            PageId::Settings(SettingsSection::General),
+            PageId::Settings(SettingsSection::Sync),
+            PageId::Settings(SettingsSection::Storage),
+        ]
+    );
+
+    // STRICT OMISSION: when both mcp_enabled and skills_enabled are false, Capabilities parent disappears
+    let hidden_both = NavModel::build_with_visibility(&demo_capabilities(), false, false);
+    assert!(
+        hidden_both.group(NavGroupId::Capabilities).is_none(),
+        "Capabilities parent must be strictly omitted when both mcp_enabled and skills_enabled are false"
+    );
+    assert!(
+        !hidden_both
+            .items
+            .iter()
+            .any(|i| matches!(i.page, PageId::Mcp | PageId::Skills))
+    );
+
+    // STRICT OMISSION: MCP only
+    let mcp_only = NavModel::build_with_visibility(&demo_capabilities(), true, false);
+    let cap_mcp = mcp_only
+        .group(NavGroupId::Capabilities)
+        .expect("capabilities group when mcp_enabled");
+    assert_eq!(
+        cap_mcp.children.iter().map(|c| &c.page).collect::<Vec<_>>(),
+        vec![&PageId::Mcp]
+    );
+
+    // STRICT OMISSION: Skills only
+    let skills_only = NavModel::build_with_visibility(&demo_capabilities(), false, true);
+    let cap_skills = skills_only
+        .group(NavGroupId::Capabilities)
+        .expect("capabilities group when skills_enabled");
+    assert_eq!(
+        cap_skills
+            .children
+            .iter()
+            .map(|c| &c.page)
+            .collect::<Vec<_>>(),
+        vec![&PageId::Skills]
+    );
+
+    // Community exclusive capability plugins still appear dynamically under Capabilities
     let mut caps = demo_capabilities();
     caps.push(CapabilityPlugin {
         plugin_id: "translate-hub".into(),
@@ -41,15 +127,18 @@ fn e2e_desktop_001_three_section_navigation() {
         label: "Translate".into(),
         layout: PageLayout::FormSettings,
     });
-    let nav = NavModel::build(&caps);
-    assert_eq!(nav.section(NavSection::Capability).count(), 3);
+    let nav_ext = NavModel::build(&caps);
+    let cap_ext = nav_ext
+        .group(NavGroupId::Capabilities)
+        .expect("capabilities with community plugin");
+    assert_eq!(cap_ext.children.len(), 3);
     assert_eq!(
         template_for(&PageId::Capability("translate-hub".into()), &caps),
         PageLayout::FormSettings
     );
 }
 
-/// §3：每个页面都落在 4 套标准模板之一，且原型内容与模板映射一致。
+/// Every page maps cleanly to one of the 4 standard templates.
 #[test]
 fn e2e_desktop_001_every_page_uses_a_standard_template() {
     let caps = demo_capabilities();
@@ -61,14 +150,18 @@ fn e2e_desktop_001_every_page_uses_a_standard_template() {
         assert_eq!(content.layout(), layout, "{page:?}");
         used.insert(format!("{layout:?}"));
     }
-    assert_eq!(used.len(), 4, "原型必须覆盖全部 4 套模板：{used:?}");
+    assert_eq!(
+        used.len(),
+        4,
+        "demo pages must cover all 4 standard templates: {used:?}"
+    );
     assert_eq!(
         demo_page(&PageId::Capability("nope".into()), false),
         PageContent::Unsupported
     );
 }
 
-/// §5：插件声明的节点树受 `dump_decl` 阈值约束；未知节点逐节点降级，不影响已知节点。
+/// Declarative plugin nodes validate within thresholds and degrade per-node on unknown variants.
 #[test]
 fn e2e_desktop_001_decl_nodes_degrade_per_node() {
     for page in all_pages() {
@@ -80,7 +173,7 @@ fn e2e_desktop_001_decl_nodes_degrade_per_node() {
             validate_tree(&root).unwrap_or_else(|e| panic!("{page:?}: {e}"));
         }
     }
-    let md = match demo_page(&PageId::Capability("mcp-hub".into()), false) {
+    let md = match demo_page(&PageId::Mcp, false) {
         PageContent::MasterDetail(md) => md,
         other => panic!("{other:?}"),
     };
@@ -88,14 +181,13 @@ fn e2e_desktop_001_decl_nodes_degrade_per_node() {
     assert!(matches!(kinds[0], DeclRender::KeyValue(..)));
     assert_eq!(kinds.last(), Some(&DeclRender::Unsupported));
 
-    // 新版插件的 JSON 里出现旧版不认识的节点类型：反序列化为 Unknown，整棵树仍可用
     let json = r#"[{"type":"key_value","label":"a","value":"b"},{"type":"hologram","depth":3}]"#;
-    let nodes: Vec<DeclNode> = serde_json::from_str(json).expect("合法 JSON");
+    let nodes: Vec<DeclNode> = serde_json::from_str(json).expect("valid JSON");
     assert_eq!(decl_render(&nodes[1]), DeclRender::Unsupported);
     assert!(matches!(decl_render(&nodes[0]), DeclRender::KeyValue(..)));
 }
 
-/// §2.1 / §3：窗口尺度规则。
+/// Window dimensions, Google Material 3 shell geometry, and breakpoints.
 #[test]
 fn e2e_desktop_001_window_breakpoints() {
     assert!(sidebar_collapsed(size::MIN_WINDOW.0));
@@ -104,8 +196,13 @@ fn e2e_desktop_001_window_breakpoints() {
     assert!(!sidebar_collapsed(size::DEFAULT_WINDOW.0));
     assert!(
         size::DEFAULT_WINDOW.0 >= 1280.0 && size::DEFAULT_WINDOW.1 >= 840.0,
-        "默认窗口应跨过三列网格断点并提供充裕工作区"
+        "default window should clear 3-column grid breakpoint"
     );
+    assert_eq!(size::TOPBAR_H, 46.0);
+    assert_eq!(size::SIDEBAR_W, 228.0);
+    assert_eq!(size::SIDEBAR_COLLAPSED_W, 64.0);
+    assert_eq!(size::SHEET_RADIUS, 16.0);
+    assert_eq!(size::CONTENT_MAX_W, 1200.0);
     assert_eq!(grid_columns(960.0), 2);
     assert_eq!(grid_columns(1279.0), 2);
     assert_eq!(grid_columns(1280.0), 3);
@@ -115,42 +212,139 @@ fn e2e_desktop_001_window_breakpoints() {
     assert_eq!(size::FORM_MAX_W, 720.0);
 }
 
-/// §1.1：两套主题的正文对比度 > 12:1，辅助文字与强调文字满足 WCAG AA >= 4.5:1。
+/// Exhaustive WCAG contrast check across ALL 6 themes x 7 accents (plus dark gradient variants).
 #[test]
-fn e2e_desktop_001_theme_contrast() {
-    for (name, p) in [("light", LIGHT), ("dark", DARK)] {
+fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
+    assert_eq!(ThemePreset::ALL.len(), 6);
+    assert_eq!(AccentPreset::ALL.len(), 7);
+
+    // Verify backdrop & gradient metadata on the 6 curated themes
+    assert_eq!(
+        Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue).backdrop,
+        WindowBackdrop::Opaque
+    );
+    assert_eq!(
+        Palette::for_preset(ThemePreset::GoogleDark, AccentPreset::GoogleBlue).backdrop,
+        WindowBackdrop::Opaque
+    );
+    assert_eq!(
+        Palette::for_preset(ThemePreset::FrostedLight, AccentPreset::GoogleBlue).backdrop,
+        WindowBackdrop::Mica
+    );
+    assert_eq!(
+        Palette::for_preset(ThemePreset::FrostedObsidian, AccentPreset::GoogleBlue).backdrop,
+        WindowBackdrop::MicaAlt
+    );
+    assert!(
+        Palette::for_preset(ThemePreset::AuroraGlass, AccentPreset::GoogleBlue)
+            .shell_gradient
+            .is_some()
+    );
+    assert!(
+        Palette::for_preset(ThemePreset::MistGradient, AccentPreset::GoogleBlue)
+            .shell_gradient
+            .is_some()
+    );
+
+    let check_palette = |label: &str, p: Palette| {
         assert!(
             contrast_ratio(p.text_primary, p.canvas) > 12.0,
-            "{name} 主文字"
+            "{label} primary ink on canvas must exceed 12:1 (got {:.2})",
+            contrast_ratio(p.text_primary, p.canvas)
         );
         assert!(
             contrast_ratio(p.text_primary, p.elevated) > 12.0,
-            "{name} 卡片主文字"
+            "{label} primary ink on elevated must exceed 12:1 (got {:.2})",
+            contrast_ratio(p.text_primary, p.elevated)
+        );
+        assert!(
+            contrast_ratio(p.text_primary, p.sidebar) > 12.0,
+            "{label} primary ink on shell must exceed 12:1 (got {:.2})",
+            contrast_ratio(p.text_primary, p.sidebar)
         );
         assert!(
             contrast_ratio(p.text_secondary, p.canvas) >= 4.5,
-            "{name} 辅助文字"
+            "{label} secondary ink on canvas must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.text_secondary, p.canvas)
         );
         assert!(
             contrast_ratio(p.text_secondary, p.sidebar) >= 4.5,
-            "{name} 侧栏辅助文字"
+            "{label} secondary ink on shell must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.text_secondary, p.sidebar)
         );
         assert!(
             contrast_ratio(p.text_secondary, p.elevated) >= 4.5,
-            "{name} 卡片辅助文字"
+            "{label} secondary ink on elevated must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.text_secondary, p.elevated)
+        );
+        assert!(
+            contrast_ratio(p.text_secondary, p.surface_container) >= 4.5,
+            "{label} secondary ink on surface_container must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.text_secondary, p.surface_container)
+        );
+        assert!(
+            contrast_ratio(p.accent_text(), p.canvas) >= 4.5,
+            "{label} accent text on canvas must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.accent_text(), p.canvas)
         );
         assert!(
             contrast_ratio(p.accent_text(), p.elevated) >= 4.5,
-            "{name} 强调文字在卡片上需满足 WCAG AA"
+            "{label} accent text on elevated must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.accent_text(), p.elevated)
         );
         assert!(
-            contrast_ratio(0xFFFFFF, p.accent) >= 3.5,
-            "{name} 主按钮白字对比度需清晰可读"
+            contrast_ratio(p.on_primary, p.accent) >= 4.5,
+            "{label} on_primary on primary button must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.on_primary, p.accent)
         );
+        assert!(
+            contrast_ratio(p.on_primary_container, p.primary_container) >= 4.5,
+            "{label} active nav pill contrast must meet WCAG AA >= 4.5:1 (got {:.2})",
+            contrast_ratio(p.on_primary_container, p.primary_container)
+        );
+    };
+
+    check_palette("const LIGHT", LIGHT);
+    check_palette("const DARK", DARK);
+
+    for &preset in ThemePreset::ALL {
+        for &accent in AccentPreset::ALL {
+            let p = Palette::for_preset(preset, accent);
+            check_palette(&format!("{preset:?}/{accent:?}"), p);
+            // Also verify explicit dark & light polarities for translucent gradient themes
+            if matches!(preset, ThemePreset::AuroraGlass | ThemePreset::MistGradient) {
+                check_palette(
+                    &format!("{preset:?}/{accent:?}/dark"),
+                    Palette::resolve(preset, accent, true),
+                );
+            }
+        }
     }
 }
 
-/// 命令行与截图脚本使用的页面键稳定。
+/// Text scale clamping, zoom stepping, and platform font resolution.
+#[test]
+fn e2e_desktop_001_typography_scale_and_fonts() {
+    assert_eq!(TEXT_SCALE_STEPS, [0.90, 1.00, 1.10, 1.15, 1.25]);
+    assert!((clamp_text_scale(0.5) - 0.90).abs() < f32::EPSILON);
+    assert!((clamp_text_scale(2.0) - 1.25).abs() < f32::EPSILON);
+    assert!((clamp_text_scale(f32::NAN) - 1.00).abs() < f32::EPSILON);
+    assert!((step_text_scale(1.00, 1) - 1.10).abs() < f32::EPSILON);
+    assert!((step_text_scale(1.00, -1) - 0.90).abs() < f32::EPSILON);
+    assert!((step_text_scale(1.25, 1) - 1.25).abs() < f32::EPSILON);
+
+    let scaled_h1 = type_scale::scaled(type_scale::H1, 1.25);
+    assert!((scaled_h1.0 - 25.0).abs() < f32::EPSILON);
+    assert!(!fonts::resolve_ui_font(None).is_empty());
+    assert!(!fonts::resolve_mono_font(None).is_empty());
+    assert_eq!(fonts::resolve_ui_font(Some("  Inter  ")), "Inter");
+    assert_eq!(
+        fonts::resolve_mono_font(Some("JetBrains Mono")),
+        "JetBrains Mono"
+    );
+}
+
+/// Page keys remain stable for CLI, persistence, and screenshot scripts.
 #[test]
 fn e2e_desktop_001_page_keys_are_stable() {
     let keys: Vec<String> = all_pages().iter().map(PageId::as_key).collect();
@@ -158,13 +352,21 @@ fn e2e_desktop_001_page_keys_are_stable() {
         keys,
         [
             "overview",
-            "models",
             "agents",
-            "capability:mcp-hub",
-            "capability:skills-hub",
-            "plugins",
+            "mcp",
+            "skills",
+            "providers",
+            "routing",
+            "gateway",
             "usage",
-            "settings"
+            "requests",
+            "logs",
+            "plugins",
+            "settings:appearance",
+            "settings:network",
+            "settings:general",
+            "settings:sync",
+            "settings:storage",
         ]
     );
 }

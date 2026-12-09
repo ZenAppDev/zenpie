@@ -132,7 +132,12 @@ fn load_sync_key(s: &Shared) -> Result<Option<SyncKey>, SyncError> {
 
 fn build_git_runner(s: &Shared, cfg: &SyncConfig) -> Result<GitRunner, SyncError> {
     let token = std::env::var("ZENPIE_SYNC_GIT_TOKEN").ok();
-    Ok(GitRunner::new(s.dirs.sync_empty_hooks_dir(), cfg.proxy.clone())?.with_askpass_token(token))
+    let net_cfg = zenpie_x::proxy::load_network_config(&s.dirs).unwrap_or_default();
+    Ok(
+        GitRunner::new(s.dirs.sync_empty_hooks_dir(), cfg.proxy.clone())?
+            .with_network_config(net_cfg)
+            .with_askpass_token(token),
+    )
 }
 
 // ------------------------------------------------------------------ 规范快照导出 / 导入（单写者边界）

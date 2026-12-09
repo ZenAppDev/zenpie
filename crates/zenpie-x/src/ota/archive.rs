@@ -5,16 +5,20 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::io::{self, BufReader, Read};
+use std::path::{Path, PathBuf};
 
-use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
+
+use crate::archive::{
+    ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, copy_limited_with_sha256,
+    extract_tar_gz_with, validate_dir_path, validate_relative_path,
+};
 
 use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError};
 
 /// 流式哈希缓冲区大小（64 KiB，04-cicd-ota.md §5.3）。
-pub(crate) const HASH_CHUNK_BYTES: usize = 64 * 1024;
+pub(crate) const HASH_CHUNK_BYTES: usize = STREAM_CHUNK_BYTES;
 
 /// 单个解压出的目标二进制文件及其 SHA-256。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,12 +53,7 @@ pub fn sha256_file(path: &Path) -> Result<String, OtaError> {
 
 /// 将 32 字节摘要转为 64 位小写十六进制字符串。
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    crate::archive::hex_lower(bytes)
 }
 
 /// 解析 `.sha256` sidecar（格式：`<64位十六进制>  <filename>` 或纯 64 位十六进制）。
@@ -96,84 +95,34 @@ pub fn parse_checksum_sidecar(
     Ok(digest.to_ascii_lowercase())
 }
 
-/// 校验归档条目路径安全，并返回末级文件名（用于白名单匹配）。
-fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
-    if raw.is_empty() {
-        return Err(OtaError::UnsafeArchive("归档包含空路径".into()));
-    }
-    if raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
-        return Err(OtaError::UnsafeArchive(format!(
-            "归档路径包含禁止字符：{raw}"
-        )));
-    }
-    if raw.starts_with('/') {
-        return Err(OtaError::UnsafeArchive(format!("归档包含绝对路径：{raw}")));
-    }
-    let path = Path::new(raw);
-    let mut last_name: Option<String> = None;
-    for comp in path.components() {
-        match comp {
-            Component::Normal(os) => {
-                let s = os
-                    .to_str()
-                    .ok_or_else(|| OtaError::UnsafeArchive(format!("非 UTF-8 路径：{raw}")))?;
-                last_name = Some(s.to_string());
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(OtaError::UnsafeArchive(format!("归档包含越界路径：{raw}")));
-            }
+fn map_archive_error(err: ArchiveError) -> OtaError {
+    match err {
+        ArchiveError::Io(m) => OtaError::Io(m),
+        ArchiveError::SizeLimitExceeded { limit, .. } => OtaError::SizeLimitExceeded {
+            what: "解压二进制文件".into(),
+            limit,
+        },
+        ArchiveError::Corrupt(m) => OtaError::UnsafeArchive(m),
+        ArchiveError::UnsafePath { path, reason } => {
+            OtaError::UnsafeArchive(format!("{reason}：{path}"))
         }
+        ArchiveError::UnsafeEntryType { path, kind } => {
+            OtaError::UnsafeArchive(format!("归档禁止包含{kind}：{path}"))
+        }
+        ArchiveError::TooManyFiles { limit } => {
+            OtaError::UnsafeArchive(format!("归档文件数超过上限（{limit}）"))
+        }
+        ArchiveError::Rejected { reason, .. } => OtaError::UnsafeArchive(reason),
     }
-    last_name.ok_or_else(|| OtaError::UnsafeArchive(format!("归档路径缺少文件名：{raw}")))
 }
 
-/// 流式拷贝到磁盘，同时计算 SHA-256 并强制校验实际写入字节上限（防压缩炸弹）。
-fn copy_limited_with_sha256(
-    mut reader: impl Read,
-    dest: &Path,
-    max_bytes: u64,
-) -> Result<(String, u64), OtaError> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| OtaError::Io(format!("{}: {e}", parent.display())))?;
-    }
-    let file = File::create(dest).map_err(|e| OtaError::Io(format!("{}: {e}", dest.display())))?;
-    let mut writer = BufWriter::with_capacity(HASH_CHUNK_BYTES, file);
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; HASH_CHUNK_BYTES];
-    let mut total: u64 = 0;
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| OtaError::UnsafeArchive(format!("解压读取失败：{e}")))?;
-        if n == 0 {
-            break;
-        }
-        total = total.saturating_add(n as u64);
-        if total > max_bytes {
-            // Windows 上必须先释放文件写入句柄，否则 remove_file 会因共享锁静默失败
-            drop(writer);
-            let _ = fs::remove_file(dest);
-            return Err(OtaError::SizeLimitExceeded {
-                what: "解压二进制文件".into(),
-                limit: max_bytes,
-            });
-        }
-        hasher.update(&buf[..n]);
-        writer
-            .write_all(&buf[..n])
-            .map_err(|e| OtaError::Io(format!("{}: {e}", dest.display())))?;
-    }
-    writer
-        .flush()
-        .map_err(|e| OtaError::Io(format!("{}: {e}", dest.display())))?;
-    writer
-        .into_inner()
-        .map_err(|e| OtaError::Io(format!("{}: {}", dest.display(), e.error())))?
-        .sync_all()
-        .map_err(|e| OtaError::Io(format!("{}: {e}", dest.display())))?;
-    Ok((hex_lower(&hasher.finalize()), total))
+/// 校验归档条目路径安全，并返回末级文件名（用于白名单匹配）。
+fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
+    let rel = validate_relative_path(raw).map_err(map_archive_error)?;
+    rel.file_name()
+        .and_then(|n| n.to_str())
+        .map(ToString::to_string)
+        .ok_or_else(|| OtaError::UnsafeArchive(format!("归档路径缺少文件名：{raw}")))
 }
 
 /// 从已校验归档（`.tar.gz` 或 `.zip`）安全提取白名单目标二进制并计算第 2 重 SHA-256。
@@ -223,57 +172,53 @@ fn extract_tar_gz(
 ) -> Result<Vec<ExtractedBinary>, OtaError> {
     let file = File::open(archive_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", archive_path.display())))?;
-    let gz = GzDecoder::new(BufReader::new(file));
-    let mut archive = tar::Archive::new(gz);
-    let entries = archive
-        .entries()
-        .map_err(|e| OtaError::UnsafeArchive(format!("无法读取 tar 归档：{e}")))?;
-
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| OtaError::UnsafeArchive(format!("tar 条目损坏：{e}")))?;
-        let kind = entry.header().entry_type();
-        if kind.is_symlink() || kind.is_hard_link() {
-            return Err(OtaError::UnsafeArchive(
-                "归档禁止包含符号链接或硬链接".into(),
-            ));
+    let options = TarGzExtractOptions {
+        max_files: None,
+        max_file_bytes: Some(max_binary_bytes),
+        max_total_bytes: None,
+        sync_files: true,
+    };
+    let summary = extract_tar_gz_with(BufReader::new(file), &options, |rel| {
+        let Some(name) = rel.file_name().and_then(|n| n.to_str()) else {
+            return Err(ArchiveError::UnsafePath {
+                path: rel.display().to_string(),
+                reason: "归档路径缺少文件名".into(),
+            });
+        };
+        if !expected.contains(name) {
+            return Ok(ExtractTarget::Skip);
         }
-        let raw_bytes = entry.path_bytes();
-        let raw = std::str::from_utf8(&raw_bytes)
-            .map_err(|_| OtaError::UnsafeArchive("tar 条目路径不是合法 UTF-8".into()))?;
-        if kind.is_dir() {
-            // 目录条目也做路径穿越检查
-            let trimmed = raw.trim_end_matches('/');
-            if !trimmed.is_empty() {
-                let _ = validate_entry_path(trimmed)?;
-            }
-            continue;
+        if !seen.insert(name.to_string()) {
+            return Err(ArchiveError::Rejected {
+                path: rel.display().to_string(),
+                reason: format!("归档包含重复的目标二进制：{name}"),
+            });
         }
-        let name = validate_entry_path(raw)?;
-        if !kind.is_file() {
-            return Err(OtaError::UnsafeArchive(format!(
-                "归档包含非普通文件条目：{raw}"
-            )));
-        }
-        if !expected.contains(name.as_str()) {
-            continue;
-        }
-        if !seen.insert(name.clone()) {
-            return Err(OtaError::UnsafeArchive(format!(
-                "归档包含重复的目标二进制：{name}"
-            )));
-        }
-        let dest = dest_dir.join(&name);
-        let (sha256, bytes) = copy_limited_with_sha256(entry, &dest, max_binary_bytes)?;
-        out.push(ExtractedBinary {
-            name,
-            path: dest,
-            sha256,
-            bytes,
-        });
-    }
-    Ok(out)
+        Ok(ExtractTarget::Write(dest_dir.join(name)))
+    })
+    .map_err(map_archive_error)?;
+
+    summary
+        .files
+        .into_iter()
+        .map(|f| {
+            let name = f
+                .rel_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToString::to_string)
+                .ok_or_else(|| {
+                    OtaError::UnsafeArchive(format!("归档路径缺少文件名：{}", f.rel_path.display()))
+                })?;
+            Ok(ExtractedBinary {
+                name,
+                path: f.dest_path,
+                sha256: f.sha256,
+                bytes: f.bytes,
+            })
+        })
+        .collect()
 }
 
 fn extract_zip(
@@ -301,10 +246,7 @@ fn extract_zip(
             .map_err(|e| OtaError::UnsafeArchive(format!("zip 条目文件名非法：{e}")))?
             .into_owned();
         if entry.is_dir() {
-            let trimmed = raw.trim_end_matches('/');
-            if !trimmed.is_empty() {
-                let _ = validate_entry_path(trimmed)?;
-            }
+            validate_dir_path(&raw).map_err(map_archive_error)?;
             continue;
         }
         let name = validate_entry_path(&raw)?;
@@ -317,7 +259,9 @@ fn extract_zip(
             )));
         }
         let dest = dest_dir.join(&name);
-        let (sha256, bytes) = copy_limited_with_sha256(entry, &dest, max_binary_bytes)?;
+        let (sha256, bytes) =
+            copy_limited_with_sha256(entry, &dest, &raw, Some(max_binary_bytes), None, true)
+                .map_err(map_archive_error)?;
         out.push(ExtractedBinary {
             name,
             path: dest,
