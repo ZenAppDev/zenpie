@@ -212,10 +212,12 @@ def self_test() -> None:
                 assert set(members) == expect, (set(members) ^ expect)
                 readme_text = members[f"{top}/README.md"][0].decode("utf-8")
                 if family == "zenpie-desktop" and "windows" in target:
+                    assert WINDOWS_DESKTOP_README_NOTE in readme_text, "Windows zip README 缺少 Windows 安装附加说明"
                     assert "%USERPROFILE%\\.zenpie\\bin\\" in readme_text, "Windows zip README 缺少安装目录说明"
                     assert "ZENPIE_NO_INSTALL=1" in readme_text, "Windows zip README 缺少便携模式开关说明"
                 else:
-                    assert "ZENPIE_NO_INSTALL=1" not in readme_text, "非 Windows 桌面归档不应附加 Windows 安装说明"
+                    assert WINDOWS_DESKTOP_README_NOTE not in readme_text, "非 Windows 桌面归档不应附加 Windows 安装说明"
+                    assert "## Windows Installation" not in readme_text, "非 Windows 桌面归档不应附加 Windows 安装说明"
                 for name, (_, mode) in members.items():
                     assert ".." not in name and not name.startswith("/") and "\\" not in name, name
                     if name.endswith(tuple(f"/{b}{exe}" for b in binaries)):
