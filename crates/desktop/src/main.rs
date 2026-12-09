@@ -25,7 +25,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use desktop::tokens::{ThemeMode, size};
-use desktop::ui::BlankView;
+use desktop::ui::{AppShell, AppShellOptions, GalleryView, NavTab, bind_shell_keys};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
@@ -33,12 +33,15 @@ const USAGE: &str = "\
 用法：zenpie-desktop [选项]
 
 选项：
-  --theme <light|dark>   初始主题
-  --demo                 以离线演示模式启动，不连接本机 zenpied
-  --size <WxH>           初始窗口尺寸（如 1400x880）
-  --exit-after-ms <MS>   渲染指定毫秒后自动干净退出
-  -V, --version          打印版本号
-  -h, --help             打印帮助信息";
+  --theme <light|dark>                    初始主题
+  --demo                                  以离线演示模式启动，不连接本机 zenpied
+  --gallery                               启动 M1 基础组件与 Token 验收画廊
+  --worst-case                            启用极端数据压测夹具（配合 break-ui）
+  --page <workbench|models|capabilities>  初始打开页签
+  --size <WxH>                            初始窗口尺寸（如 1400x880）
+  --exit-after-ms <MS>                    渲染指定毫秒后自动干净退出
+  -V, --version                           打印版本号
+  -h, --help                              打印帮助信息";
 
 #[cfg(windows)]
 #[allow(
@@ -225,6 +228,9 @@ struct Args {
     size: Option<(f32, f32)>,
     exit_after: Option<Duration>,
     demo: bool,
+    gallery: bool,
+    worst_case: bool,
+    page: Option<NavTab>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -244,6 +250,9 @@ where
         size: None,
         exit_after: None,
         demo: false,
+        gallery: false,
+        worst_case: false,
+        page: None,
     };
     let mut it = it.into_iter();
     while let Some(raw) = it.next() {
@@ -264,6 +273,14 @@ where
                 });
             }
             "--demo" => args.demo = true,
+            "--gallery" => args.gallery = true,
+            "--worst-case" => args.worst_case = true,
+            "--page" => {
+                let raw_page = value()?;
+                args.page = Some(NavTab::from_cli_str(&raw_page).ok_or_else(|| {
+                    format!("未知页面 `{raw_page}`，可选 workbench|models|capabilities")
+                })?);
+            }
             "--size" => {
                 let v = value()?;
                 let (w, h) = v
@@ -412,8 +429,13 @@ fn main() -> ExitCode {
         win_console::attach_parent_console();
     }
 
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+
     // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
     let saved_prefs = if !args.demo
+        && !args.gallery
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
     {
         let _ = dirs.migrate_legacy_if_needed(None);
@@ -421,7 +443,7 @@ fn main() -> ExitCode {
     } else {
         desktop::prefs::DesktopPrefs::default()
     };
-    let _initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
+    let initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
     let initial_window = if let Some((w, h)) = args.size {
         desktop::prefs::WindowPrefs {
             x: None,
@@ -435,9 +457,10 @@ fn main() -> ExitCode {
     };
     let explicit_size = args.size.is_some();
 
-    // 04-cicd-ota.md §5.5.4 第 3 步：非 demo / 非冒烟模式下先抢占单实例锁，再做清理与启动对账
+    // 04-cicd-ota.md §5.5.4 第 3 步：非 demo / 非 gallery / 非冒烟模式下先抢占单实例锁，再做清理与启动对账
     let mut _single_instance: Option<DesktopSingleInstance> = None;
     if !args.demo
+        && !args.gallery
         && args.exit_after.is_none()
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
     {
@@ -467,8 +490,7 @@ fn main() -> ExitCode {
                     drop(_single_instance);
                     return ExitCode::SUCCESS;
                 }
-                zenpie_x::ota::PendingUpdate::Applied(_)
-                | zenpie_x::ota::PendingUpdate::None => {}
+                zenpie_x::ota::PendingUpdate::Applied(_) | zenpie_x::ota::PendingUpdate::None => {}
             }
         }
     }
@@ -476,6 +498,9 @@ fn main() -> ExitCode {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            desktop::theme::register_fonts(cx);
+            desktop::theme::apply_theme(initial_theme, cx);
+            bind_shell_keys(cx);
             let mut win_prefs = initial_window.clone();
             if !explicit_size {
                 let mut rects = Vec::new();
@@ -528,12 +553,26 @@ fn main() -> ExitCode {
                 }),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, move |_window, cx| {
-                #[cfg(windows)]
-                win_icon::apply_process_window_icons();
-                cx.new(|_| BlankView)
-            })
-            .detach_and_log_err(cx);
+            let open_gallery = args.gallery;
+            let shell_options = AppShellOptions::new()
+                .with_initial_tab(args.page.unwrap_or(NavTab::Workbench))
+                .demo_mode(args.demo)
+                .worst_case(args.worst_case);
+            if open_gallery {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    #[cfg(windows)]
+                    win_icon::apply_process_window_icons();
+                    cx.new(|cx| GalleryView::new(window, cx))
+                })
+                .detach_and_log_err(cx);
+            } else {
+                gpui_kit::open_window(options, cx, move |window, cx| {
+                    #[cfg(windows)]
+                    win_icon::apply_process_window_icons();
+                    cx.new(|cx| AppShell::new(shell_options, window, cx))
+                })
+                .detach_and_log_err(cx);
+            }
             if let Some(after) = args.exit_after {
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(after).await;
@@ -550,6 +589,7 @@ mod tests {
     use std::time::Duration;
 
     use desktop::tokens::ThemeMode;
+    use desktop::ui::NavTab;
 
     use super::{Args, CliAction, parse_args};
 
@@ -565,6 +605,10 @@ mod tests {
     fn parses_run_options_and_rejects_unknown_flags() {
         let action = parse_args([
             "--demo",
+            "--gallery",
+            "--worst-case",
+            "--page",
+            "models",
             "--theme",
             "dark",
             "--size",
@@ -580,8 +624,12 @@ mod tests {
                 size: Some((1240.0, 800.0)),
                 exit_after: Some(Duration::from_millis(500)),
                 demo: true,
+                gallery: true,
+                worst_case: true,
+                page: Some(NavTab::Models),
             })
         );
         assert!(parse_args(["--unknown"]).is_err());
+        assert!(parse_args(["--page", "invalid"]).is_err());
     }
 }
