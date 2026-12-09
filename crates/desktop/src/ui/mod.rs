@@ -1,11 +1,14 @@
 //! ZenPie 桌面端 UI 基础组件、窗口壳与验收画廊。
 
+pub mod capabilities;
 pub mod components;
 pub mod gallery;
 pub mod orrery_hero;
 pub mod shell;
 pub mod state;
+pub mod system_drawer;
 
+pub use capabilities::{CapabilitiesView, CapabilityFilter, bind_capabilities_keys};
 pub use components::{
     AgentChip, AgentChipState, AgentStrip, CheckboxGridCell, CommandPalette, CommandPaletteItem,
     DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, MeterSize, PageHead,
@@ -14,3 +17,4 @@ pub use components::{
 };
 pub use gallery::GalleryView;
 pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys};
+pub use system_drawer::SystemDrawerView;
