@@ -104,6 +104,6 @@ npm run context:check
 | 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
 | 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpied -- safe-mode --state-dir path/to/state status` |
 | 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
-| 运行 M0 性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench m0_perf -- --quick` |
+| 运行 Wasm 代理性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench wasm_proxy_perf -- --quick` |
 
 `spikes/` 存放独立的技术探针，已从默认工作区排除，运行各探针时使用各自的 `Cargo.lock`。[探针索引](../../spikes/README.md)

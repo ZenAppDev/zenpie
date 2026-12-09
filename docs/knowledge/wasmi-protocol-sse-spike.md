@@ -2,7 +2,7 @@
 
 > 日期：2026-12-09
 > 对应规范：[14-protocol-translation.md §8.2](../architecture/14-protocol-translation.md)、[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)
-> 基准源码：[tests/e2e/benches/protocol_sse_spike.rs](../../tests/e2e/benches/protocol_sse_spike.rs)（复现命令：`cargo bench -p zenpie-e2e --bench protocol_sse_spike`）
+> 基准源码：[tests/e2e/benches/protocol_sse_perf.rs](../../tests/e2e/benches/protocol_sse_perf.rs)（复现命令：`cargo bench -p zenpie-e2e --bench protocol_sse_perf`）
 
 ## 1. 测试条件
 

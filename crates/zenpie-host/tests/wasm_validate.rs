@@ -9,7 +9,7 @@ fn manifest(slot: &str) -> Manifest {
 
 fn manifest_with_abi(slot: &str, abi: &str) -> Manifest {
     let cardinality = match slot {
-        "router" | "mcp" | "skills" => "exclusive",
+        "router" | "protocol" | "mcp" | "skills" => "exclusive",
         _ => "multi",
     };
     Manifest::parse(&format!(

@@ -1,7 +1,7 @@
-//! Phase 0 前置 Spike：`wasmi` 解释器下跨协议流式 SSE 转换基准（14-protocol-translation.md §8.2）。
+//! `wasmi` 解释器下跨协议流式 SSE 转换性能基准（14-protocol-translation.md §8.2）。
 //!
 //! ```text
-//! cargo bench -p zenpie-e2e --bench protocol_sse_spike
+//! cargo bench -p zenpie-e2e --bench protocol_sse_perf
 //! ```
 //!
 //! 验证 ADR-0010 的重查门禁：
