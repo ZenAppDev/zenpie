@@ -1,8 +1,9 @@
 //! Google Material 3 live pages for:
 //! - `模型供应商` (`PageId::Providers`, `models_tab == 0`): calm header, live search, network-zone
-//!   filter, stacked tonal provider rows with key/model counts, generic multi-key-pool sheet,
-//!   520px per-provider model enable/disable selector, custom interfaces, remote peers, and
-//!   inactive provider activation;
+//!   filter, tabular summary strip, two-level brand-family Master-Detail hierarchy (Level 1 brand
+//!   rail + Level 2 region/billing plan rows with unified M3 button hierarchy and dedicated
+//!   optional quota/extra-credential management), 520px per-provider model enable/disable selector,
+//!   custom interfaces, remote peers, and inactive provider activation;
 //! - `路由与限制` (`PageId::Routing`, `models_tab == 1`): global & per-AI-tool context window cap
 //!   and default reasoning effort policy (`Command::SaveModelPolicy`), built-in default model /
 //!   routes / aliases (`Command::SaveRouterConfig`), automatic protocol conversion status & mode
@@ -11,27 +12,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::base::Disableable;
-use gpui_kit::component::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, IconName};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    MiddlewareErrorPolicy, ModelPolicyDto, NetworkZone, PeerHealth, PeerInfo, PipelineSurface,
-    PoolKeyStatus, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelFetchStatus, ProviderModelsEntry, RouterCandidateDto, RouterConfigDto,
-    RouterRouteDto,
+    KeyPoolSpec, MiddlewareErrorPolicy, ModelPolicyDto, NetworkZone, PeerHealth, PeerInfo,
+    PipelineSurface, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelsEntry, ProviderQuotaResponse,
+    RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
 
 use super::components::{
-    c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar, scroll_column,
-    section_divider, section_heading, status_color, text, tonal_section, weight,
+    c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar, scaled_rem,
+    scroll_column, section_divider, section_heading, status_color, status_pill, subtle_pill, text,
+    tonal_section, weight,
 };
 use super::key_sheet::{
     KeyPoolOption, RouteCatalog, RouteModelOption, RoutePeerOption, RouteProviderOption,
-    effective_extra_pools, format_context_tokens, format_protocols_line, open_add_key_sheet,
-    open_edit_key_sheet, open_provider_keys_sheet, open_provider_login_sheet,
-    open_provider_models_sheet, open_provider_std_instance_sheet, open_router_alias_sheet,
-    open_router_route_sheet, router_config_to_legacy_settings,
+    effective_extra_pools, format_context_tokens, format_extra_pool_subtitle,
+    format_protocols_line, open_add_key_sheet, open_edit_key_sheet, open_provider_keys_sheet,
+    open_provider_keys_sheet_for_pool, open_provider_login_sheet, open_provider_models_sheet,
+    open_provider_std_instance_sheet, open_router_alias_sheet, open_router_route_sheet,
+    primary_pools_for_plugin, resolve_extra_pools, router_config_to_legacy_settings,
 };
 use super::motion::state_layer_hover;
 use super::state::{LiveMatrix, pipeline_status_to_config};
@@ -49,6 +52,9 @@ struct ModelsUiGlobal {
     provider_search_query: String,
     provider_search_view: Option<Entity<ProviderSearchBarView>>,
     policy_panel_view: Option<Entity<ModelPolicyPanelView>>,
+    selected_provider_group: Option<String>,
+    selected_region_filter: BTreeMap<String, usize>,
+    requested_plugin_uis: BTreeSet<String>,
 }
 
 impl Global for ModelsUiGlobal {}
@@ -1300,6 +1306,610 @@ fn provider_matches_search(
     (meta_hit || !matched_models.is_empty(), matched_models)
 }
 
+// =========================================================================
+// Two-level Provider Brand Grouping & Variant Factoring (pure data)
+// =========================================================================
+
+/// Level-2 provider plan/region variant inside a [`ProviderBrandGroup`].
+#[derive(Debug, Clone)]
+struct ProviderVariantRow {
+    cap: ProviderCapabilityInfo,
+    plan_title: String,
+    region_badge: Option<String>,
+    status: Status,
+    key_count: usize,
+    healthy_keys: usize,
+    enabled_models: usize,
+    total_models: usize,
+    hit_models: Vec<String>,
+}
+
+/// Level-1 provider brand family aggregating related region/billing plan variants and shared
+/// extra/quota credential pools.
+#[derive(Debug, Clone)]
+struct ProviderBrandGroup {
+    key: String,
+    plugin_id: String,
+    title: String,
+    variants: Vec<ProviderVariantRow>,
+    extra_pools: Vec<KeyPoolSpec>,
+    regions: Vec<String>,
+    connected_variants: usize,
+    total_variants: usize,
+    enabled_models: usize,
+    total_models: usize,
+    healthy_keys: usize,
+    total_keys: usize,
+    status: Status,
+    matched_model_count: usize,
+}
+
+fn provider_group_key(cap: &ProviderCapabilityInfo) -> String {
+    if cap.supports_custom_instances || cap.plugin_id == "provider-std" {
+        format!("{}::{}", cap.plugin_id, cap.provider_id)
+    } else {
+        cap.plugin_id.clone()
+    }
+}
+
+/// Split trailing parenthetical metadata from a provider display name (supports `(...)` and `（...）`).
+fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
+    let trimmed = name.trim();
+    if let Some(rest) = trimmed.strip_suffix(')')
+        && let Some((head, inner)) = rest.rsplit_once('(')
+    {
+        let h = head.trim();
+        let i = inner.trim();
+        if !h.is_empty() && !i.is_empty() {
+            return (h, Some(i));
+        }
+    }
+    if let Some(rest) = trimmed.strip_suffix('）')
+        && let Some((head, inner)) = rest.rsplit_once('（')
+    {
+        let h = head.trim();
+        let i = inner.trim();
+        if !h.is_empty() && !i.is_empty() {
+            return (h, Some(i));
+        }
+    }
+    (trimmed, None)
+}
+
+fn is_raw_ascii_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        s.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let start = s.len().checked_sub(suffix.len())?;
+    let tail = s.get(start..)?;
+    if tail.eq_ignore_ascii_case(suffix) {
+        s.get(..start)
+    } else {
+        None
+    }
+}
+
+fn clean_plugin_brand_name(plugin_id: &str, plugin_name: &str) -> Option<String> {
+    let mut s = plugin_name.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case(plugin_id) {
+        return None;
+    }
+    if let Some(rest) = strip_prefix_ci(s, "ZenPie ") {
+        s = rest.trim();
+    }
+    for suffix in [" Provider", " Plugin", " 供应商", " 插件"] {
+        if let Some(rest) = strip_suffix_ci(s, suffix) {
+            s = rest.trim();
+        }
+    }
+    if s.is_empty() || s.eq_ignore_ascii_case(plugin_id) {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+fn humanize_slug(raw: &str) -> String {
+    let stem = raw
+        .trim()
+        .strip_prefix("provider-")
+        .unwrap_or_else(|| raw.trim());
+    let words: Vec<String> = stem
+        .split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        raw.trim().to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+fn longest_common_word_prefix(bases: &[&str]) -> String {
+    let Some((first, rest)) = bases.split_first() else {
+        return String::new();
+    };
+    let first_words: Vec<&str> = first.split_whitespace().collect();
+    let mut matched = first_words.len();
+    for other in rest {
+        let other_words: Vec<&str> = other.split_whitespace().collect();
+        let mut common = 0usize;
+        while common < matched
+            && common < other_words.len()
+            && first_words[common].eq_ignore_ascii_case(other_words[common])
+        {
+            common += 1;
+        }
+        matched = common;
+        if matched == 0 {
+            break;
+        }
+    }
+    first_words[..matched].join(" ")
+}
+
+/// Detect multi-brand family patterns sharing a canonical 2nd token across 2–3 distinct regional
+/// prefixes (e.g., `"Zhipu GLM ..."` + `"Z.ai GLM ..."` -> `("Zhipu / Z.ai GLM", "GLM")`).
+fn shared_family_title(bases: &[&str]) -> Option<(String, String)> {
+    if bases.len() < 2 {
+        return None;
+    }
+    let tokenized: Vec<Vec<&str>> = bases
+        .iter()
+        .map(|b| b.split_whitespace().collect())
+        .collect();
+    if tokenized.iter().any(|w| w.len() < 2) {
+        return None;
+    }
+    let shared = tokenized[0][1];
+    if shared.len() < 2 || !tokenized.iter().all(|w| w[1].eq_ignore_ascii_case(shared)) {
+        return None;
+    }
+    let mut distinct_firsts: Vec<&str> = Vec::new();
+    for words in &tokenized {
+        let first = words[0];
+        if !distinct_firsts
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(first))
+        {
+            distinct_firsts.push(first);
+        }
+    }
+    if (2..=3).contains(&distinct_firsts.len()) {
+        Some((
+            format!("{} {shared}", distinct_firsts.join(" / ")),
+            shared.to_string(),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Derive a clean Level-1 brand title and optional shared family token purely from metadata.
+fn derive_group_title(
+    plugin_id: &str,
+    plugin_name: &str,
+    caps: &[&ProviderCapabilityInfo],
+) -> (String, Option<String>) {
+    if caps.len() == 1 {
+        let cap = caps[0];
+        let raw = cap.name.trim();
+        let display = if raw.is_empty() {
+            clean_plugin_brand_name(plugin_id, plugin_name)
+                .filter(|s| !is_raw_ascii_slug(s))
+                .unwrap_or_else(|| humanize_slug(&cap.provider_id))
+        } else {
+            split_trailing_paren(raw).0.to_string()
+        };
+        return (display, None);
+    }
+
+    let cleaned_plugin = clean_plugin_brand_name(plugin_id, plugin_name);
+    let curated_plugin = cleaned_plugin.as_deref().filter(|s| !is_raw_ascii_slug(s));
+    let bases: Vec<&str> = caps
+        .iter()
+        .map(|c| split_trailing_paren(c.name.trim()).0)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if let Some((combined, shared_tok)) = shared_family_title(&bases) {
+        if let Some(pl) = curated_plugin
+            && (pl.contains('/') || !pl.is_ascii())
+        {
+            return (pl.to_string(), Some(shared_tok));
+        }
+        return (combined, Some(shared_tok));
+    }
+
+    let common_prefix = longest_common_word_prefix(&bases);
+    if !common_prefix.is_empty() {
+        if let Some(pl) = curated_plugin
+            && (!pl.is_ascii() || pl.len() > common_prefix.len())
+            && pl
+                .to_ascii_lowercase()
+                .contains(&common_prefix.to_ascii_lowercase())
+        {
+            return (pl.to_string(), None);
+        }
+        return (common_prefix, None);
+    }
+
+    if let Some(pl) = curated_plugin {
+        return (pl.to_string(), None);
+    }
+    if let Some(pl) = cleaned_plugin {
+        return (humanize_slug(&pl), None);
+    }
+    (humanize_slug(plugin_id), None)
+}
+
+fn strip_prefix_word_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = strip_prefix_ci(text, prefix)?;
+    if rest.is_empty()
+        || rest.starts_with(char::is_whitespace)
+        || rest.starts_with('-')
+        || rest.starts_with('·')
+        || rest.starts_with(':')
+        || !prefix.is_ascii()
+    {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Factor a Level-2 variant into concise `(plan_title, region_badge)` relative to its brand group.
+fn derive_variant_labels(
+    cap: &ProviderCapabilityInfo,
+    group_title: &str,
+    shared_family_token: Option<&str>,
+    is_single_variant: bool,
+) -> (String, Option<String>) {
+    let raw_name = if cap.name.trim().is_empty() {
+        cap.provider_id.as_str()
+    } else {
+        cap.name.trim()
+    };
+    let (base, paren) = split_trailing_paren(raw_name);
+    if is_single_variant {
+        return (base.to_string(), paren.map(str::to_string));
+    }
+
+    // Dual-brand family factoring (e.g., `Zhipu GLM Coding Plan (CN · BigModel)` &
+    // `Z.ai GLM Coding Plan (Global)` -> `("Coding Plan", Some("CN · BigModel"))` /
+    // `("Coding Plan", Some("Global · Z.ai"))`).
+    if let Some(shared) = shared_family_token {
+        let words: Vec<&str> = base.split_whitespace().collect();
+        if words.len() >= 2 && words[1].eq_ignore_ascii_case(shared) {
+            let sub_brand = words[0];
+            let remainder = words[2..].join(" ");
+            let region = match paren {
+                Some(p) => {
+                    if p.contains('·')
+                        || p.to_ascii_lowercase()
+                            .contains(&sub_brand.to_ascii_lowercase())
+                    {
+                        Some(p.to_string())
+                    } else {
+                        Some(format!("{p} · {sub_brand}"))
+                    }
+                }
+                None => Some(sub_brand.to_string()),
+            };
+            if !remainder.is_empty() {
+                return (remainder, region);
+            }
+            return (region.unwrap_or_else(|| base.to_string()), None);
+        }
+    }
+
+    // Standard brand-prefix factoring (`ZenMux Builder Plan` -> `("Builder Plan", None)`,
+    // `MiniMax (China)` -> `("China", None)`).
+    if let Some(rest) = strip_prefix_word_ci(base, group_title) {
+        let remainder = rest
+            .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '-' | '·' | ':'))
+            .trim();
+        if !remainder.is_empty() {
+            return (remainder.to_string(), paren.map(str::to_string));
+        }
+        if let Some(p) = paren {
+            return (p.to_string(), None);
+        }
+    }
+
+    (base.to_string(), paren.map(str::to_string))
+}
+
+fn pool_health_status(keys: &[PoolKeyStatus]) -> (Status, usize) {
+    let healthy = keys.iter().filter(|k| k.health == "healthy").count();
+    let has_warn = keys
+        .iter()
+        .any(|k| matches!(k.health.as_str(), "cooldown" | "half_open"));
+    let status = if keys.is_empty() {
+        Status::Idle
+    } else if healthy > 0 {
+        Status::Ok
+    } else if has_warn {
+        Status::Warn
+    } else {
+        Status::Error
+    };
+    (status, healthy)
+}
+
+fn status_sort_rank(status: Status) -> u8 {
+    match status {
+        Status::Ok => 0,
+        Status::Warn => 1,
+        Status::Error => 2,
+        Status::Idle => 3,
+    }
+}
+
+/// Build sorted two-level [`ProviderBrandGroup`] entries from live capabilities, keypools,
+/// discovered model catalogs, `ui-decl` schemas, and quota metadata.
+#[allow(clippy::too_many_arguments)]
+fn build_provider_groups(
+    caps: &[ProviderCapabilityInfo],
+    keypools: &[PoolStatus],
+    provider_models: &[ProviderModelsEntry],
+    plugin_ui_cache: &BTreeMap<String, PluginUiDescribe>,
+    provider_quotas: Option<&ProviderQuotaResponse>,
+    provider_std_settings: &Value,
+    search_query: &str,
+) -> Vec<ProviderBrandGroup> {
+    let q = search_query.trim().to_ascii_lowercase();
+
+    // Preserve deterministic grouping by group key while collecting capabilities.
+    let mut bucket_order: Vec<String> = Vec::new();
+    let mut buckets: BTreeMap<String, Vec<&ProviderCapabilityInfo>> = BTreeMap::new();
+    for cap in caps {
+        let key = provider_group_key(cap);
+        if !buckets.contains_key(&key) {
+            bucket_order.push(key.clone());
+        }
+        buckets.entry(key).or_default().push(cap);
+    }
+
+    let mut groups: Vec<ProviderBrandGroup> = Vec::new();
+    for key in bucket_order {
+        let Some(raw_caps) = buckets.get(&key) else {
+            continue;
+        };
+        let Some(first_cap) = raw_caps.first() else {
+            continue;
+        };
+        let plugin_id = first_cap.plugin_id.clone();
+        let (title, shared_token) =
+            derive_group_title(&plugin_id, &first_cap.plugin_name, raw_caps);
+        let is_single = raw_caps.len() == 1;
+
+        // Resolve and deduplicate plugin-wide / brand-level extra pools (including optional quota keys).
+        let primary_pools = primary_pools_for_plugin(caps, &[], provider_std_settings, &plugin_id);
+        let plugin_ui = plugin_ui_cache.get(&plugin_id);
+        let mut extra_pools: Vec<KeyPoolSpec> = Vec::new();
+        let mut seen_extra: BTreeSet<String> = BTreeSet::new();
+        for cap in raw_caps {
+            for spec in
+                resolve_extra_pools(cap, &primary_pools, plugin_ui, provider_quotas, keypools)
+            {
+                if seen_extra.insert(spec.pool.clone()) {
+                    extra_pools.push(spec);
+                }
+            }
+        }
+
+        let group_meta_hit = !q.is_empty()
+            && (title.to_ascii_lowercase().contains(&q)
+                || plugin_id.to_ascii_lowercase().contains(&q)
+                || extra_pools.iter().any(|ep| {
+                    ep.pool.to_ascii_lowercase().contains(&q)
+                        || ep.label.to_ascii_lowercase().contains(&q)
+                        || ep
+                            .description
+                            .as_deref()
+                            .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
+                }));
+
+        let mut variants: Vec<ProviderVariantRow> = Vec::new();
+        let mut matched_models_union: BTreeSet<String> = BTreeSet::new();
+        for cap in raw_caps {
+            let entry = provider_models
+                .iter()
+                .find(|e| e.plugin_id == cap.plugin_id && e.provider_id == cap.provider_id);
+            let (plan_title, region_badge) =
+                derive_variant_labels(cap, &title, shared_token.as_deref(), is_single);
+            let (base_hit, hit_models) = provider_matches_search(cap, entry, search_query);
+            let label_hit = !q.is_empty()
+                && (plan_title.to_ascii_lowercase().contains(&q)
+                    || region_badge
+                        .as_deref()
+                        .is_some_and(|r| r.to_ascii_lowercase().contains(&q)));
+            if !q.is_empty() && !group_meta_hit && !base_hit && !label_hit {
+                continue;
+            }
+            for mid in &hit_models {
+                matched_models_union.insert(mid.clone());
+            }
+
+            let keys: &[PoolKeyStatus] = keypools
+                .iter()
+                .find(|kp| kp.plugin == cap.plugin_id && kp.pool == cap.provider_id)
+                .map_or(&[], |kp| kp.keys.as_slice());
+            let (status, healthy_keys) = pool_health_status(keys);
+            let total_models = entry.map_or(0, |e| e.models.len());
+            let enabled_models = entry.map_or(0, |e| e.models.iter().filter(|m| m.enabled).count());
+
+            variants.push(ProviderVariantRow {
+                cap: (*cap).clone(),
+                plan_title,
+                region_badge,
+                status,
+                key_count: keys.len(),
+                healthy_keys,
+                enabled_models,
+                total_models,
+                hit_models,
+            });
+        }
+
+        if variants.is_empty() {
+            continue;
+        }
+
+        // Connected & healthy variants first, then deterministic region + plan title order.
+        variants.sort_by(|a, b| {
+            (a.key_count == 0)
+                .cmp(&(b.key_count == 0))
+                .then_with(|| status_sort_rank(a.status).cmp(&status_sort_rank(b.status)))
+                .then_with(|| a.region_badge.cmp(&b.region_badge))
+                .then_with(|| {
+                    a.plan_title
+                        .to_ascii_lowercase()
+                        .cmp(&b.plan_title.to_ascii_lowercase())
+                })
+                .then_with(|| a.cap.provider_id.cmp(&b.cap.provider_id))
+        });
+
+        let mut regions: Vec<String> = Vec::new();
+        for v in &variants {
+            if let Some(reg) = &v.region_badge
+                && !regions.iter().any(|r| r == reg)
+            {
+                regions.push(reg.clone());
+            }
+        }
+
+        let connected_variants = variants.iter().filter(|v| v.key_count > 0).count();
+        let total_variants = variants.len();
+        let enabled_models: usize = variants.iter().map(|v| v.enabled_models).sum();
+        let total_models: usize = variants.iter().map(|v| v.total_models).sum();
+        let healthy_keys: usize = variants.iter().map(|v| v.healthy_keys).sum();
+        let total_keys: usize = variants.iter().map(|v| v.key_count).sum();
+
+        let status = if connected_variants == 0 {
+            Status::Idle
+        } else if variants.iter().any(|v| v.status == Status::Ok) {
+            Status::Ok
+        } else if variants.iter().any(|v| v.status == Status::Warn) {
+            Status::Warn
+        } else {
+            Status::Error
+        };
+
+        groups.push(ProviderBrandGroup {
+            key,
+            plugin_id,
+            title,
+            variants,
+            extra_pools,
+            regions,
+            connected_variants,
+            total_variants,
+            enabled_models,
+            total_models,
+            healthy_keys,
+            total_keys,
+            status,
+            matched_model_count: matched_models_union.len(),
+        });
+    }
+
+    // Connected & healthy brands first, then alphabetical by brand title.
+    groups.sort_by(|a, b| {
+        (a.connected_variants == 0)
+            .cmp(&(b.connected_variants == 0))
+            .then_with(|| status_sort_rank(a.status).cmp(&status_sort_rank(b.status)))
+            .then_with(|| {
+                a.title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase())
+            })
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    groups
+}
+
+/// Resolve the active Level-1 brand selection key, falling back cleanly to the first visible brand
+/// whenever the prior selection is missing or filtered out by search.
+fn resolve_selected_group_key<'a>(
+    selected: Option<&'a str>,
+    groups: &'a [ProviderBrandGroup],
+) -> Option<&'a str> {
+    if let Some(sel) = selected
+        && groups.iter().any(|g| g.key == sel)
+    {
+        return Some(sel);
+    }
+    groups.first().map(|g| g.key.as_str())
+}
+
+/// Filter a brand's Level-2 variants by optional region tab index (`0` = all regions).
+fn filter_group_variants_by_region(
+    group: &ProviderBrandGroup,
+    region_idx: usize,
+) -> Vec<&ProviderVariantRow> {
+    if region_idx == 0 {
+        return group.variants.iter().collect();
+    }
+    let Some(target) = group.regions.get(region_idx - 1) else {
+        return group.variants.iter().collect();
+    };
+    group
+        .variants
+        .iter()
+        .filter(|v| v.region_badge.as_deref() == Some(target.as_str()))
+        .collect()
+}
+
+/// Material 3 Filled Tonal compact button (`primary_container` / `on_primary_container`) for calm,
+/// WCAG AA contrast-verified emphasis without loud primary-blue button spam inside lists.
+fn tonal_action_button(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_bg = state_layer_hover(p, true);
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .bg(c(p.primary_container()))
+        .hover(move |d| d.bg(hover_bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            text(type_scale::SUB, p.on_primary_container(), label)
+                .font_weight(weight(500))
+                .whitespace_nowrap(),
+        )
+        .on_click(on_click)
+}
+
 fn route_strategy_label(strategy: &str) -> &'static str {
     match strategy {
         "round_robin" => "轮询",
@@ -1420,10 +2030,41 @@ impl ShellView {
 
     // ------------------------------------------------------------------ Page 1: 模型供应商
 
+    /// Proactively fetch `ui-decl#describe` once per active provider plugin so optional quota or
+    /// management credentials declared via `FieldKind::Secret { pool }` appear automatically on
+    /// the Model Providers page without needing to visit Plugins first.
+    fn ensure_provider_plugin_uis_loaded(
+        &self,
+        live: &LiveMatrix,
+        caps: &[ProviderCapabilityInfo],
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_global::<ModelsUiGlobal>() {
+            cx.set_global(ModelsUiGlobal::default());
+        }
+        let mut to_load: Vec<String> = Vec::new();
+        {
+            let global = cx.global_mut::<ModelsUiGlobal>();
+            for cap in caps {
+                if !live.plugin_ui_cache.contains_key(&cap.plugin_id)
+                    && !live.plugin_ui_loading.contains(&cap.plugin_id)
+                    && !live.plugin_ui_errors.contains_key(&cap.plugin_id)
+                    && global.requested_plugin_uis.insert(cap.plugin_id.clone())
+                {
+                    to_load.push(cap.plugin_id.clone());
+                }
+            }
+        }
+        for plugin_id in to_load {
+            let _ = live.tx.send(Command::LoadPluginUi(plugin_id));
+        }
+    }
+
     fn live_providers_page(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let installed = live_installed_plugins(live);
         let caps = effective_provider_capabilities(live);
+        self.ensure_provider_plugin_uis_loaded(live, &caps, cx);
         let custom_plugin = custom_instances_plugin_id(&caps, &live.providers, installed);
         let refreshing = live.provider_models_refreshing;
         let palette_copy = *p;
@@ -1477,7 +2118,7 @@ impl ShellView {
         let header = page_header_bar(
             p,
             "模型供应商",
-            Some("管理模型服务商密钥、账号登录与可用模型".into()),
+            Some("按品牌分组管理平台密钥、账号登录、额度凭据与可用模型".into()),
             Some(header_actions.into_any_element()),
         );
 
@@ -1541,9 +2182,27 @@ impl ShellView {
         let show_local = selected_zone.is_none() || selected_zone == Some(NetworkZone::Local);
         let mut list = scroll_column("live-models-scroll").gap(px(18.));
 
+        let all_groups = if show_local && !caps.is_empty() {
+            build_provider_groups(
+                caps,
+                &live.keypools,
+                &live.provider_models.providers,
+                &live.plugin_ui_cache,
+                live.provider_quotas.as_ref(),
+                &live.provider_std_settings,
+                "",
+            )
+        } else {
+            Vec::new()
+        };
+
         // Compact tabular-numerals overview strip (no card cages)
         if show_local && !caps.is_empty() {
-            let configured_providers = caps
+            let connected_brands = all_groups
+                .iter()
+                .filter(|g| g.connected_variants > 0)
+                .count();
+            let configured_plans = caps
                 .iter()
                 .filter(|cap| {
                     live.keypools.iter().any(|kp| {
@@ -1579,6 +2238,12 @@ impl ShellView {
                 .filter(|k| k.health == "healthy")
                 .count();
 
+            let brand_note = if all_groups.len() < caps.len() {
+                format!("已配置 {configured_plans} / {} 个接入方案", caps.len())
+            } else {
+                "已配置密钥或登录的供应商".to_string()
+            };
+
             let stat_cell = |idx: usize, label: &str, value: String, note: String| {
                 div()
                     .flex_1()
@@ -1602,9 +2267,13 @@ impl ShellView {
                         .items_center()
                         .child(stat_cell(
                             0,
-                            "已接入供应商",
-                            format!("{configured_providers} / {}", caps.len()),
-                            "已配置密钥或登录的供应商".into(),
+                            if all_groups.len() < caps.len() {
+                                "已接入品牌"
+                            } else {
+                                "已接入供应商"
+                            },
+                            format!("{connected_brands} / {}", all_groups.len()),
+                            brand_note,
                         ))
                         .child(stat_cell(
                             1,
@@ -1614,7 +2283,7 @@ impl ShellView {
                             } else {
                                 "0".into()
                             },
-                            "可按供应商精细开关模型".into(),
+                            "仅已开启模型对 AI 工具可见".into(),
                         ))
                         .child(stat_cell(
                             2,
@@ -1749,7 +2418,7 @@ impl ShellView {
             return list;
         }
 
-        // 1. Clean stacked Google list of Providers (56px+ rows, 1px outline_variant dividers)
+        // 1. Two-level Brand Family Master-Detail Workspace
         let mut owned_pools: BTreeSet<(String, String)> = BTreeSet::new();
         for cap in caps {
             owned_pools.insert((cap.plugin_id.clone(), cap.provider_id.clone()));
@@ -1757,21 +2426,28 @@ impl ShellView {
                 owned_pools.insert((cap.plugin_id.clone(), extra.pool));
             }
         }
+        for group in &all_groups {
+            for extra in &group.extra_pools {
+                owned_pools.insert((group.plugin_id.clone(), extra.pool.clone()));
+            }
+        }
 
-        let filtered_caps: Vec<(&ProviderCapabilityInfo, Vec<String>)> =
-            caps.iter()
-                .filter_map(|cap| {
-                    let entry =
-                        live.provider_models.providers.iter().find(|e| {
-                            e.plugin_id == cap.plugin_id && e.provider_id == cap.provider_id
-                        });
-                    let (matched, hit_models) = provider_matches_search(cap, entry, search_query);
-                    matched.then_some((cap, hit_models))
-                })
-                .collect();
+        let visible_groups = if search_query.trim().is_empty() {
+            all_groups
+        } else {
+            build_provider_groups(
+                caps,
+                &live.keypools,
+                &live.provider_models.providers,
+                &live.plugin_ui_cache,
+                live.provider_quotas.as_ref(),
+                &live.provider_std_settings,
+                search_query,
+            )
+        };
 
         if !caps.is_empty() {
-            if filtered_caps.is_empty() {
+            if visible_groups.is_empty() {
                 list = list.child(empty_state_card(
                     p,
                     IconName::Search,
@@ -1780,27 +2456,29 @@ impl ShellView {
                     None,
                 ));
             } else {
-                let mut rows_box = tonal_section(p).overflow_hidden();
-                for (row_idx, (cap, hit_models)) in filtered_caps.iter().enumerate() {
-                    let pool = live
-                        .keypools
-                        .iter()
-                        .find(|kp| kp.plugin == cap.plugin_id && kp.pool == cap.provider_id);
-                    let models_entry =
-                        live.provider_models.providers.iter().find(|e| {
-                            e.plugin_id == cap.plugin_id && e.provider_id == cap.provider_id
-                        });
-                    rows_box = rows_box.child(self.provider_row(
-                        live,
-                        cap,
-                        pool,
-                        models_entry,
-                        hit_models,
-                        row_idx,
-                        cx,
-                    ));
-                }
-                list = list.child(rows_box);
+                let saved_sel = cx
+                    .try_global::<ModelsUiGlobal>()
+                    .and_then(|g| g.selected_provider_group.clone());
+                let active_key = resolve_selected_group_key(saved_sel.as_deref(), &visible_groups)
+                    .unwrap_or_default()
+                    .to_string();
+
+                let left_rail =
+                    self.provider_brand_rail(&visible_groups, &active_key, search_query, cx);
+                let right_detail = visible_groups
+                    .iter()
+                    .find(|g| g.key == active_key)
+                    .map(|g| self.provider_brand_detail(live, g, cx));
+
+                list = list.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(px(16.))
+                        .child(left_rail)
+                        .when_some(right_detail, |d, detail| d.child(detail)),
+                );
             }
         }
 
@@ -2163,32 +2841,453 @@ impl ShellView {
         list
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn provider_row(
+    /// Level-1 left brand rail (`272px`) listing grouped provider families with status dots,
+    /// aggregate plan/model summaries, and Material 3 active pill selection.
+    fn provider_brand_rail(
+        &self,
+        groups: &[ProviderBrandGroup],
+        active_key: &str,
+        search_query: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
+        let is_searching = !search_query.trim().is_empty();
+
+        let mut rail_box = tonal_section(p).p(px(6.)).gap(px(4.));
+        for (idx, group) in groups.iter().enumerate() {
+            let selected = group.key == active_key;
+            let key_click = group.key.clone();
+            let title_fg = if selected {
+                p.on_primary_container()
+            } else {
+                p.text_primary
+            };
+            let sub_fg = if selected {
+                p.on_primary_container()
+            } else {
+                p.text_secondary
+            };
+
+            let sub_line = if group.connected_variants > 0 {
+                if group.total_models > 0 {
+                    format!(
+                        "已启用 {}/{} 模型 · {} 密钥",
+                        group.enabled_models, group.total_models, group.total_keys
+                    )
+                } else {
+                    format!("已接入 · {} 把密钥", group.total_keys)
+                }
+            } else if group.total_variants > 1 {
+                format!("未配置 · {} 个接入方案", group.total_variants)
+            } else {
+                "未配置密钥".to_string()
+            };
+
+            let plan_badge = (group.total_variants > 1)
+                .then(|| format!("{}/{}", group.connected_variants, group.total_variants));
+            let badge_fg = if selected {
+                p.on_primary_container()
+            } else if group.connected_variants > 0 {
+                status_color(p, group.status)
+            } else {
+                p.text_tertiary()
+            };
+
+            let search_note = (is_searching && group.matched_model_count > 0)
+                .then(|| format!("匹配 {} 个模型", group.matched_model_count));
+
+            rail_box = rail_box.child(
+                div()
+                    .id(SharedString::from(format!("prov-brand-{idx}")))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(c(p.primary_container())))
+                    .when(!selected, move |d| d.hover(move |h| h.bg(hover_bg)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(dot(p, group.status))
+                                    .child(
+                                        text(type_scale::BODY, title_fg, group.title.clone())
+                                            .font_weight(weight(if selected { 600 } else { 500 }))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .when_some(plan_badge, |d, badge| {
+                                        d.child(
+                                            div()
+                                                .text_size(scaled_rem(12.))
+                                                .font_weight(weight(600))
+                                                .line_height(scaled_rem(16.))
+                                                .text_color(c(badge_fg))
+                                                .whitespace_nowrap()
+                                                .child(badge),
+                                        )
+                                    })
+                                    .child(
+                                        Icon::new(IconName::ChevronRight).size(px(13.)).text_color(
+                                            c(if selected {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.text_tertiary()
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div().pl(px(15.)).child(
+                            text(type_scale::SUB, sub_fg, sub_line)
+                                .when(selected, |d| d.opacity(0.86))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        ),
+                    )
+                    .when_some(search_note, |d, note| {
+                        d.child(
+                            div().pl(px(15.)).child(
+                                text(
+                                    type_scale::SUB,
+                                    if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.accent_text()
+                                    },
+                                    note,
+                                )
+                                .font_weight(weight(500)),
+                            ),
+                        )
+                    })
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if !cx.has_global::<ModelsUiGlobal>() {
+                            cx.set_global(ModelsUiGlobal::default());
+                        }
+                        cx.global_mut::<ModelsUiGlobal>().selected_provider_group =
+                            Some(key_click.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+
+        div()
+            .w(px(272.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("供应商分组（{}）", groups.len()),
+                        )
+                        .font_weight(weight(500)),
+                    )
+                    .when(is_searching, |d| {
+                        d.child(text(type_scale::SUB, p.accent_text(), "搜索筛选中"))
+                    }),
+            )
+            .child(rail_box)
+    }
+
+    /// Level-2 right brand detail workspace: brand header, optional multi-region filter pills,
+    /// cleanly aligned plan/region rows, and dedicated optional quota/extra-credential section.
+    fn provider_brand_detail(
         &self,
         live: &LiveMatrix,
-        cap: &ProviderCapabilityInfo,
+        group: &ProviderBrandGroup,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let refreshing = live.provider_models_refreshing;
+        let hover_bg = state_layer_hover(p, false);
+
+        let group_status_label = match group.status {
+            Status::Ok if group.total_variants > 1 => {
+                format!(
+                    "已接入 {} / {}",
+                    group.connected_variants, group.total_variants
+                )
+            }
+            Status::Ok => "已接入".to_string(),
+            Status::Warn => "冷却中".to_string(),
+            Status::Error => "密钥异常".to_string(),
+            Status::Idle => "未配置".to_string(),
+        };
+
+        // Aggregate supported protocol labels across variants in this brand.
+        let mut all_protocols: Vec<String> = Vec::new();
+        for v in &group.variants {
+            for pr in &v.cap.protocols {
+                if !all_protocols.iter().any(|x| x.eq_ignore_ascii_case(pr)) {
+                    all_protocols.push(pr.clone());
+                }
+            }
+        }
+        let mut summary_parts: Vec<String> = Vec::new();
+        if group.total_variants > 1 {
+            summary_parts.push(format!("{} 个区域与计费方案", group.total_variants));
+        }
+        if group.total_models > 0 {
+            summary_parts.push(format!(
+                "已启用 {} / {} 个模型",
+                group.enabled_models, group.total_models
+            ));
+        }
+        if group.total_keys > 0 {
+            summary_parts.push(if group.healthy_keys == group.total_keys {
+                format!("{} 把可用密钥", group.total_keys)
+            } else {
+                format!("{} 把密钥（{} 正常）", group.total_keys, group.healthy_keys)
+            });
+        } else {
+            summary_parts.push("尚未配置密钥".to_string());
+        }
+        if !all_protocols.is_empty() {
+            summary_parts.push(format!("协议 {}", format_protocols_line(&all_protocols)));
+        }
+
+        let plugin_for_refresh = group.plugin_id.clone();
+        let brand_header = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .text_size(scaled_rem(17.))
+                                    .font_weight(weight(600))
+                                    .line_height(scaled_rem(24.))
+                                    .text_color(c(p.text_primary))
+                                    .child(group.title.clone()),
+                            )
+                            .child(status_pill(p, group.status, group_status_label)),
+                    )
+                    .when(group.connected_variants > 0, |d| {
+                        d.child(
+                            Button::new(SharedString::from(format!(
+                                "prov-brand-refresh-{}",
+                                group.key
+                            )))
+                            .label(if refreshing {
+                                "刷新中…"
+                            } else {
+                                "刷新模型"
+                            })
+                            .icon(IconName::RefreshCw)
+                            .outline()
+                            .compact()
+                            .disabled(refreshing)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(Command::RefreshProviderModels {
+                                            plugin_id: Some(plugin_for_refresh.clone()),
+                                            provider_id: None,
+                                            sync_routes: true,
+                                        });
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                summary_parts.join(" · "),
+            ));
+
+        // Optional multi-region filter bar (shown only for multi-region brands with 3+ variants).
+        let show_region_filter = group.regions.len() >= 2 && group.variants.len() >= 3;
+        let active_region_idx = if show_region_filter {
+            cx.try_global::<ModelsUiGlobal>()
+                .and_then(|g| g.selected_region_filter.get(&group.key).copied())
+                .filter(|&idx| idx <= group.regions.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let region_bar = show_region_filter.then(|| {
+            let mut track = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .p(px(3.))
+                .gap(px(2.))
+                .rounded_full()
+                .bg(c(p.surface_container_high()));
+            let mut tab_labels: Vec<String> = vec![format!("全部（{}）", group.variants.len())];
+            for reg in &group.regions {
+                let count = group
+                    .variants
+                    .iter()
+                    .filter(|v| v.region_badge.as_deref() == Some(reg.as_str()))
+                    .count();
+                tab_labels.push(format!("{reg}（{count}）"));
+            }
+            for (r_idx, lbl) in tab_labels.into_iter().enumerate() {
+                let active = r_idx == active_region_idx;
+                let gkey = group.key.clone();
+                track = track.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "prov-reg-{}-{r_idx}",
+                            group.key
+                        )))
+                        .h(px(28.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .when(active, |d| d.bg(c(p.primary_container())))
+                        .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if active {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_secondary
+                                },
+                                lbl,
+                            )
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                        )
+                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            if !cx.has_global::<ModelsUiGlobal>() {
+                                cx.set_global(ModelsUiGlobal::default());
+                            }
+                            cx.global_mut::<ModelsUiGlobal>()
+                                .selected_region_filter
+                                .insert(gkey.clone(), r_idx);
+                            cx.notify();
+                        })),
+                );
+            }
+            div().flex().child(track)
+        });
+
+        // Level-2 plans container (single tonal surface, 1px hairline dividers, zero card-in-card).
+        let displayed_variants = filter_group_variants_by_region(group, active_region_idx);
+        let mut plans_box = tonal_section(p).overflow_hidden();
+        for (row_idx, variant) in displayed_variants.iter().enumerate() {
+            let pool = live.keypools.iter().find(|kp| {
+                kp.plugin == variant.cap.plugin_id && kp.pool == variant.cap.provider_id
+            });
+            let models_entry = live.provider_models.providers.iter().find(|e| {
+                e.plugin_id == variant.cap.plugin_id && e.provider_id == variant.cap.provider_id
+            });
+            plans_box = plans_box.child(self.provider_variant_row(
+                live,
+                variant,
+                pool,
+                models_entry,
+                row_idx,
+                cx,
+            ));
+        }
+
+        // Optional extra / quota credentials section (generic for ZenMux and any future plugin).
+        let extra_section = (!group.extra_pools.is_empty()).then(|| {
+            let anchor_cap = group
+                .variants
+                .first()
+                .map(|v| v.cap.clone())
+                .unwrap_or_default();
+            self.provider_extra_pools_section(
+                live,
+                &group.plugin_id,
+                &anchor_cap,
+                &group.extra_pools,
+                cx,
+            )
+        });
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(brand_header)
+            .when_some(region_bar, |d, bar| d.child(bar))
+            .child(plans_box)
+            .when_some(extra_section, |d, sec| d.child(sec))
+    }
+
+    /// Level-2 plan/region row with strict status-pill and unified M3 button hierarchy alignment.
+    fn provider_variant_row(
+        &self,
+        live: &LiveMatrix,
+        variant: &ProviderVariantRow,
         pool: Option<&PoolStatus>,
         models_entry: Option<&ProviderModelsEntry>,
-        hit_models: &[String],
         row_idx: usize,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
         let hover_bg = state_layer_hover(p, false);
+        let cap = &variant.cap;
         let keys: &[PoolKeyStatus] = pool.map_or(&[], |kp| kp.keys.as_slice());
-        let healthy = keys.iter().filter(|k| k.health == "healthy").count();
-        let has_warn = keys
-            .iter()
-            .any(|k| matches!(k.health.as_str(), "cooldown" | "half_open"));
-        let status = if keys.is_empty() {
-            Status::Idle
-        } else if healthy > 0 {
-            Status::Ok
-        } else if has_warn {
-            Status::Warn
-        } else {
-            Status::Error
+        let configured = !keys.is_empty();
+        let status = variant.status;
+        let status_label = match status {
+            Status::Ok => "已接入",
+            Status::Warn => "冷却中",
+            Status::Error => "密钥异常",
+            Status::Idle => "未配置",
         };
 
         let display_name = if cap.name.trim().is_empty() {
@@ -2197,65 +3296,51 @@ impl ShellView {
             cap.name.clone()
         };
 
-        // Enabled / total models summary
-        let model_summary = match models_entry {
-            Some(entry) if !entry.models.is_empty() => {
-                let enabled = entry.models.iter().filter(|m| m.enabled).count();
-                format!("已启用 {enabled} / {} 个模型", entry.models.len())
-            }
-            Some(entry) if entry.status == ProviderModelFetchStatus::Error => {
-                "模型列表拉取失败".to_string()
-            }
-            Some(entry) if entry.status == ProviderModelFetchStatus::Unsupported => {
-                "手动指定模型".to_string()
-            }
-            _ if keys.is_empty() => "配置密钥后自动获取模型".to_string(),
-            _ => "尚未获取模型列表".to_string(),
+        let oauth_methods = login_methods(&cap.auth);
+        let supports_key = auth_supports_api_key(&cap.auth);
+        let has_models = models_entry.is_some_and(|e| !e.models.is_empty());
+
+        let meta_line = if configured {
+            let model_part = match models_entry {
+                Some(entry) if !entry.models.is_empty() => {
+                    let enabled = entry.models.iter().filter(|m| m.enabled).count();
+                    format!("已启用 {enabled} / {} 个模型", entry.models.len())
+                }
+                Some(entry) if entry.status == ProviderModelFetchStatus::Error => {
+                    "模型列表拉取失败".to_string()
+                }
+                Some(entry) if entry.status == ProviderModelFetchStatus::Unsupported => {
+                    "手动指定模型".to_string()
+                }
+                _ => "尚未获取模型列表".to_string(),
+            };
+            let key_part = if variant.healthy_keys == keys.len() {
+                format!("{} 把 API 密钥", keys.len())
+            } else {
+                format!(
+                    "{} 把 API 密钥（{} 正常）",
+                    keys.len(),
+                    variant.healthy_keys
+                )
+            };
+            format!("{model_part} · {key_part}")
+        } else if !oauth_methods.is_empty() && supports_key {
+            "支持账号登录或 API 密钥 · 配置后自动获取模型".to_string()
+        } else if !oauth_methods.is_empty() {
+            "支持账号登录授权 · 登录后自动获取模型".to_string()
+        } else {
+            "配置 API 密钥后自动获取模型".to_string()
         };
 
-        // Primary key count + generic extra_pools summary (zero hardcoded plugin IDs!)
-        let extra_pools = effective_extra_pools(cap);
-        let key_base = if keys.is_empty() {
-            "未添加密钥".to_string()
-        } else if healthy == keys.len() {
-            format!("{} 把 API 密钥", keys.len())
-        } else {
-            format!("{} 把 API 密钥（{healthy} 正常）", keys.len())
-        };
-        let extra_summary = if extra_pools.len() == 1 {
-            let spec = &extra_pools[0];
-            let configured = live.keypools.iter().any(|kp| {
-                kp.plugin == cap.plugin_id && kp.pool == spec.pool && !kp.keys.is_empty()
-            });
-            if configured {
-                format!(" · 已配 {}", spec.label)
-            } else {
-                format!(" · 含 {}", spec.label)
-            }
-        } else if extra_pools.len() > 1 {
-            let configured = extra_pools
+        let search_hit_line = if !variant.hit_models.is_empty() {
+            let preview: Vec<&str> = variant
+                .hit_models
                 .iter()
-                .filter(|spec| {
-                    live.keypools.iter().any(|kp| {
-                        kp.plugin == cap.plugin_id && kp.pool == spec.pool && !kp.keys.is_empty()
-                    })
-                })
-                .count();
-            if configured > 0 {
-                format!(" · 已配 {configured}/{} 项附加密钥", extra_pools.len())
-            } else {
-                format!(" · 含 {} 项附加密钥", extra_pools.len())
-            }
-        } else {
-            String::new()
-        };
-
-        let meta_line = format!("{model_summary} · {key_base}{extra_summary}");
-
-        let search_hit_line = if !hit_models.is_empty() {
-            let preview: Vec<&str> = hit_models.iter().take(3).map(String::as_str).collect();
-            let suffix = if hit_models.len() > 3 {
-                format!(" 等 {} 个模型", hit_models.len())
+                .take(3)
+                .map(String::as_str)
+                .collect();
+            let suffix = if variant.hit_models.len() > 3 {
+                format!(" 等 {} 个模型", variant.hit_models.len())
             } else {
                 String::new()
             };
@@ -2264,8 +3349,6 @@ impl ShellView {
             None
         };
 
-        let oauth_methods = login_methods(&cap.auth);
-        let supports_key = auth_supports_api_key(&cap.auth);
         let shell_for_keys = cx.entity().clone();
         let shell_for_models = cx.entity().clone();
         let tx_keys = live.tx.clone();
@@ -2275,42 +3358,68 @@ impl ShellView {
         let cap_for_models = cap.clone();
         let entry_for_models = models_entry.cloned();
 
-        let mut actions = div().flex_none().flex().items_center().gap(px(6.));
+        // Unified M3 button hierarchy:
+        // - Zero random solid primary-blue jumps across rows;
+        // - `账号登录` (when supported): tonal only on unconfigured OAuth-only plans, else outline;
+        // - `管理模型`: outline when connected or models exist, ghost when unconfigured & empty;
+        // - `管理密钥`: M3 Filled Tonal when unconfigured & API-key capable, outline when connected.
+        let mut actions = div().flex_none().flex().items_center().gap(px(8.));
+
         if !oauth_methods.is_empty() {
             let pl = cap.plugin_id.clone();
             let pr = cap.provider_id.clone();
             let name = display_name.clone();
-            actions = actions.child(
-                Button::new(SharedString::from(format!(
-                    "prov-login-{}-{}-{row_idx}",
-                    cap.plugin_id, cap.provider_id
-                )))
-                .label("账号登录")
-                .when(keys.is_empty(), |b| b.primary())
-                .when(!keys.is_empty(), |b| b.ghost())
-                .compact()
-                .on_click(move |_, window, cx| {
-                    open_provider_login_sheet(
-                        window,
-                        cx,
-                        tx_login.clone(),
-                        pl.clone(),
-                        pr.clone(),
-                        name.clone(),
-                        oauth_methods.clone(),
-                    );
-                }),
-            );
+            let login_id = SharedString::from(format!(
+                "prov-login-{}-{}-{row_idx}",
+                cap.plugin_id, cap.provider_id
+            ));
+            if !configured && !supports_key {
+                actions = actions.child(tonal_action_button(
+                    login_id,
+                    p,
+                    "账号登录",
+                    move |_, window, cx| {
+                        open_provider_login_sheet(
+                            window,
+                            cx,
+                            tx_login.clone(),
+                            pl.clone(),
+                            pr.clone(),
+                            name.clone(),
+                            oauth_methods.clone(),
+                        );
+                    },
+                ));
+            } else {
+                actions = actions.child(
+                    Button::new(login_id)
+                        .label("账号登录")
+                        .outline()
+                        .compact()
+                        .on_click(move |_, window, cx| {
+                            open_provider_login_sheet(
+                                window,
+                                cx,
+                                tx_login.clone(),
+                                pl.clone(),
+                                pr.clone(),
+                                name.clone(),
+                                oauth_methods.clone(),
+                            );
+                        }),
+                );
+            }
         }
 
-        actions = actions
-            .child(
-                Button::new(SharedString::from(format!(
-                    "prov-models-{}-{}-{row_idx}",
-                    cap.plugin_id, cap.provider_id
-                )))
+        let models_btn_id = SharedString::from(format!(
+            "prov-models-{}-{}-{row_idx}",
+            cap.plugin_id, cap.provider_id
+        ));
+        actions = actions.child(
+            Button::new(models_btn_id)
                 .label("管理模型")
-                .ghost()
+                .when(configured || has_models, |b| b.outline())
+                .when(!configured && !has_models, |b| b.ghost())
                 .compact()
                 .on_click(move |_, window, cx| {
                     open_provider_models_sheet(
@@ -2322,23 +3431,18 @@ impl ShellView {
                         entry_for_models.clone(),
                     );
                 }),
-            )
-            .child(
-                Button::new(SharedString::from(format!(
-                    "prov-keys-{}-{}-{row_idx}",
-                    cap.plugin_id, cap.provider_id
-                )))
-                .label("管理密钥")
-                .when(
-                    keys.is_empty() && supports_key && login_methods(&cap.auth).is_empty(),
-                    |b| b.primary(),
-                )
-                .when(
-                    !keys.is_empty() || !supports_key || !login_methods(&cap.auth).is_empty(),
-                    |b| b.outline(),
-                )
-                .compact()
-                .on_click(move |_, window, cx| {
+        );
+
+        let keys_btn_id = SharedString::from(format!(
+            "prov-keys-{}-{}-{row_idx}",
+            cap.plugin_id, cap.provider_id
+        ));
+        if !configured && supports_key {
+            actions = actions.child(tonal_action_button(
+                keys_btn_id,
+                p,
+                "管理密钥",
+                move |_, window, cx| {
                     open_provider_keys_sheet(
                         window,
                         cx,
@@ -2346,64 +3450,295 @@ impl ShellView {
                         shell_for_keys.clone(),
                         cap_for_keys.clone(),
                     );
-                }),
+                },
+            ));
+        } else {
+            actions = actions.child(
+                Button::new(keys_btn_id)
+                    .label("管理密钥")
+                    .outline()
+                    .compact()
+                    .on_click(move |_, window, cx| {
+                        open_provider_keys_sheet(
+                            window,
+                            cx,
+                            tx_keys.clone(),
+                            shell_for_keys.clone(),
+                            cap_for_keys.clone(),
+                        );
+                    }),
             );
+        }
 
         div()
-            .min_h(px(62.))
-            .px(px(16.))
-            .py(px(12.))
+            .px(px(18.))
+            .py(px(14.))
             .when(row_idx > 0, |d| {
                 d.border_t_1().border_color(c(p.outline_variant()))
             })
             .hover(move |d| d.bg(hover_bg))
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
+            .flex_col()
+            .gap(px(8.))
             .child(
+                // Band 1: plan title + optional region badge + dead-right aligned status pill
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(3.))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .gap(px(8.))
                             .child(dot(p, status))
                             .child(
-                                text(type_scale::BODY, p.text_primary, display_name)
+                                text(type_scale::BODY, p.text_primary, variant.plan_title.clone())
                                     .font_weight(weight(600))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis(),
                             )
-                            .when(status == Status::Error, |d| {
-                                d.child(text(type_scale::SUB, p.error, "密钥异常"))
-                            })
-                            .when(status == Status::Warn, |d| {
-                                d.child(text(type_scale::SUB, p.warn, "冷却中"))
+                            .when_some(variant.region_badge.as_ref(), |d, reg| {
+                                d.child(subtle_pill(p, reg.clone()))
                             }),
                     )
-                    .child(
-                        text(type_scale::SUB, p.text_secondary, meta_line)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
-                    )
-                    .when_some(search_hit_line, |d, line| {
-                        d.child(
-                            text(type_scale::SUB, p.accent_text(), line)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis(),
-                        )
-                    }),
+                    .child(status_pill(p, status, status_label)),
             )
-            .child(actions)
+            .child(
+                // Band 2: concise runtime metrics + unified action cluster
+                div()
+                    .pl(px(15.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                text(type_scale::SUB, p.text_secondary, meta_line)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            )
+                            .when_some(search_hit_line, |d, line| {
+                                d.child(
+                                    text(type_scale::SUB, p.accent_text(), line)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                )
+                            }),
+                    )
+                    .child(actions),
+            )
+    }
+
+    /// Dedicated brand-level section for optional quota/management/extra credential pools declared
+    /// via `extra_pools`, `quota_pool`, or `ui-decl` `FieldKind::Secret { pool }`.
+    fn provider_extra_pools_section(
+        &self,
+        live: &LiveMatrix,
+        plugin_id: &str,
+        anchor_cap: &ProviderCapabilityInfo,
+        extra_pools: &[KeyPoolSpec],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
+        let hide_accounts = self.hide_accounts();
+        let mut box_div = tonal_section(p).overflow_hidden();
+
+        for (idx, spec) in extra_pools.iter().enumerate() {
+            let pool = live
+                .keypools
+                .iter()
+                .find(|kp| kp.plugin == plugin_id && kp.pool == spec.pool);
+            let keys: &[PoolKeyStatus] = pool.map_or(&[], |kp| kp.keys.as_slice());
+            let (st, healthy) = pool_health_status(keys);
+            let configured = !keys.is_empty();
+            let status_label = match st {
+                Status::Ok => "已配置",
+                Status::Warn => "冷却中",
+                Status::Error => "密钥异常",
+                Status::Idle => "未配置",
+            };
+            let sub_tag = format_extra_pool_subtitle(spec);
+
+            let detail_line = if configured {
+                let first_preview = keys
+                    .first()
+                    .map(|k| mask_account(&k.masked, hide_accounts))
+                    .unwrap_or_default();
+                if healthy == keys.len() {
+                    if first_preview.is_empty() {
+                        format!("已保存 {} 把密钥（正常）", keys.len())
+                    } else {
+                        format!("{} 把密钥 · {first_preview}（正常）", keys.len())
+                    }
+                } else {
+                    format!("{} 把密钥（{healthy} 正常）", keys.len())
+                }
+            } else {
+                spec.description.clone().unwrap_or_else(|| {
+                    "可选凭据：添加后可在「用量与额度」查看剩余套餐与账户余额，不影响模型调用"
+                        .to_string()
+                })
+            };
+
+            let mut actions = div().flex_none().flex().items_center().gap(px(8.));
+            if let Some(url) = spec.console_url.as_deref().filter(|s| !s.trim().is_empty()) {
+                let target_url = url.to_string();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!(
+                        "prov-extra-url-{plugin_id}-{idx}"
+                    )))
+                    .label("获取密钥")
+                    .ghost()
+                    .compact()
+                    .on_click(move |_, _, cx| {
+                        cx.open_url(&target_url);
+                    }),
+                );
+            }
+
+            let tx_keys = live.tx.clone();
+            let shell_entity = cx.entity().clone();
+            let cap_for_sheet = anchor_cap.clone();
+            let target_pool = spec.pool.clone();
+            let btn_id = SharedString::from(format!("prov-extra-manage-{plugin_id}-{idx}"));
+            if configured {
+                actions = actions.child(
+                    Button::new(btn_id)
+                        .label("管理密钥")
+                        .outline()
+                        .compact()
+                        .on_click(move |_, window, cx| {
+                            open_provider_keys_sheet_for_pool(
+                                window,
+                                cx,
+                                tx_keys.clone(),
+                                shell_entity.clone(),
+                                cap_for_sheet.clone(),
+                                Some(target_pool.clone()),
+                            );
+                        }),
+                );
+            } else {
+                actions = actions.child(tonal_action_button(
+                    btn_id,
+                    p,
+                    "添加密钥",
+                    move |_, window, cx| {
+                        open_provider_keys_sheet_for_pool(
+                            window,
+                            cx,
+                            tx_keys.clone(),
+                            shell_entity.clone(),
+                            cap_for_sheet.clone(),
+                            Some(target_pool.clone()),
+                        );
+                    },
+                ));
+            }
+
+            box_div = box_div.child(
+                div()
+                    .px(px(18.))
+                    .py(px(14.))
+                    .when(idx > 0, |d| {
+                        d.border_t_1().border_color(c(p.outline_variant()))
+                    })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .child(dot(p, st))
+                                    .child(
+                                        text(type_scale::BODY, p.text_primary, spec.label.clone())
+                                            .font_weight(weight(600)),
+                                    )
+                                    .when_some(sub_tag, |d, tag| d.child(subtle_pill(p, tag))),
+                            )
+                            .child(status_pill(p, st, status_label)),
+                    )
+                    .child(
+                        div()
+                            .pl(px(15.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(text(type_scale::SUB, p.text_secondary, detail_line))
+                                    .when(configured && spec.description.is_some(), |d| {
+                                        d.child(text(
+                                            type_scale::SUB,
+                                            p.text_tertiary(),
+                                            spec.description.clone().unwrap_or_default(),
+                                        ))
+                                    }),
+                            )
+                            .child(actions),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pt(px(2.))
+            .child(
+                div()
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        text(type_scale::SUB, p.text_secondary, "附加密钥与额度查询")
+                            .font_weight(weight(600)),
+                    )
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_tertiary(),
+                        "保存后自动同步至「用量与额度」页面",
+                    )),
+            )
+            .child(box_div)
     }
 
     fn standalone_pool_row(
@@ -3585,5 +4920,348 @@ mod tests {
 
         let (ok_miss, _) = provider_matches_search(&cap, Some(&entry), "gemini");
         assert!(!ok_miss);
+    }
+
+    fn healthy_key(id: u64) -> PoolKeyStatus {
+        PoolKeyStatus {
+            id,
+            label: "main".into(),
+            masked: "sk-••••1234".into(),
+            health: "healthy".into(),
+            cooldown_secs: None,
+            weight: 1,
+            priority: 0,
+        }
+    }
+
+    fn sample_nine_provider_caps() -> Vec<ProviderCapabilityInfo> {
+        vec![
+            ProviderCapabilityInfo {
+                plugin_id: "provider-glm".into(),
+                provider_id: "glm-bigmodel".into(),
+                name: "Zhipu GLM Pay As You Go (CN · BigModel)".into(),
+                auth: vec!["api_key".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-glm".into(),
+                provider_id: "glm-bigmodel-coding".into(),
+                name: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                auth: vec!["api_key".into(), "bigmodel".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-glm".into(),
+                provider_id: "glm-zai".into(),
+                name: "Z.ai GLM Pay As You Go (Global)".into(),
+                auth: vec!["api_key".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-glm".into(),
+                provider_id: "glm-zai-coding".into(),
+                name: "Z.ai GLM Coding Plan (Global)".into(),
+                auth: vec!["api_key".into(), "zai".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-minimax".into(),
+                provider_id: "minimax-global".into(),
+                name: "MiniMax (Global)".into(),
+                auth: vec!["api_key".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-minimax".into(),
+                provider_id: "minimax-cn".into(),
+                name: "MiniMax (China)".into(),
+                auth: vec!["api_key".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-opendesign".into(),
+                provider_id: "opendesign".into(),
+                name: "Open Design".into(),
+                auth: vec!["api_key".into(), "opendesign".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux-builder".into(),
+                name: "ZenMux Builder Plan".into(),
+                auth: vec!["api_key".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux-payg".into(),
+                name: "ZenMux Pay As You Go".into(),
+                auth: vec!["api_key".into()],
+                ..ProviderCapabilityInfo::default()
+            },
+        ]
+    }
+
+    #[core::prelude::v1::test]
+    fn provider_groups_collapse_nine_variants_into_four_brands_with_clean_plans_and_regions() {
+        let caps = sample_nine_provider_caps();
+        let keypools = vec![
+            PoolStatus {
+                plugin: "provider-glm".into(),
+                pool: "glm-bigmodel-coding".into(),
+                strategy: "round_robin".into(),
+                keys: vec![healthy_key(1)],
+            },
+            PoolStatus {
+                plugin: "provider-minimax".into(),
+                pool: "minimax-cn".into(),
+                strategy: "round_robin".into(),
+                keys: vec![healthy_key(2)],
+            },
+            PoolStatus {
+                plugin: "provider-opendesign".into(),
+                pool: "opendesign".into(),
+                strategy: "round_robin".into(),
+                keys: vec![healthy_key(3)],
+            },
+            PoolStatus {
+                plugin: "provider-zenmux".into(),
+                pool: "zenmux-builder".into(),
+                strategy: "round_robin".into(),
+                keys: vec![healthy_key(4)],
+            },
+        ];
+        let models = vec![ProviderModelsEntry {
+            plugin_id: "provider-glm".into(),
+            provider_id: "glm-bigmodel-coding".into(),
+            models: vec![
+                ProviderModelItem {
+                    id: "glm-5.4".into(),
+                    name: "GLM-5.4".into(),
+                    enabled: true,
+                    ..ProviderModelItem::default()
+                },
+                ProviderModelItem {
+                    id: "glm-4.5".into(),
+                    name: "GLM-4.5".into(),
+                    enabled: false,
+                    ..ProviderModelItem::default()
+                },
+            ],
+            ..ProviderModelsEntry::default()
+        }];
+
+        let groups = build_provider_groups(
+            &caps,
+            &keypools,
+            &models,
+            &BTreeMap::new(),
+            None,
+            &Value::Null,
+            "",
+        );
+        assert_eq!(groups.len(), 4);
+
+        let glm = groups
+            .iter()
+            .find(|g| g.plugin_id == "provider-glm")
+            .expect("glm group");
+        assert_eq!(glm.title, "Zhipu / Z.ai GLM");
+        assert_eq!(glm.total_variants, 4);
+        assert_eq!(glm.connected_variants, 1);
+        assert_eq!(glm.enabled_models, 1);
+        assert_eq!(glm.total_models, 2);
+        // Connected plan sorted first with cleanly factored plan title & region badge.
+        assert_eq!(glm.variants[0].cap.provider_id, "glm-bigmodel-coding");
+        assert_eq!(glm.variants[0].plan_title, "Coding Plan");
+        assert_eq!(
+            glm.variants[0].region_badge.as_deref(),
+            Some("CN · BigModel")
+        );
+        assert_eq!(glm.regions, vec!["CN · BigModel", "Global · Z.ai"]);
+        assert_eq!(filter_group_variants_by_region(glm, 0).len(), 4);
+        assert_eq!(filter_group_variants_by_region(glm, 1).len(), 2);
+        assert_eq!(filter_group_variants_by_region(glm, 2).len(), 2);
+
+        let minimax = groups
+            .iter()
+            .find(|g| g.plugin_id == "provider-minimax")
+            .expect("minimax group");
+        assert_eq!(minimax.title, "MiniMax");
+        assert_eq!(minimax.variants[0].plan_title, "China");
+        assert_eq!(minimax.variants[1].plan_title, "Global");
+
+        let zenmux = groups
+            .iter()
+            .find(|g| g.plugin_id == "provider-zenmux")
+            .expect("zenmux group");
+        assert_eq!(zenmux.title, "ZenMux");
+        assert_eq!(zenmux.variants[0].plan_title, "Builder Plan");
+        assert_eq!(zenmux.variants[1].plan_title, "Pay As You Go");
+
+        let open_design = groups
+            .iter()
+            .find(|g| g.plugin_id == "provider-opendesign")
+            .expect("opendesign group");
+        assert_eq!(open_design.title, "Open Design");
+        assert_eq!(open_design.variants.len(), 1);
+        assert_eq!(open_design.variants[0].plan_title, "Open Design");
+    }
+
+    #[core::prelude::v1::test]
+    fn provider_groups_handle_multi_brand_std_custom_fallbacks_and_connected_sorting() {
+        let caps = vec![
+            ProviderCapabilityInfo {
+                plugin_id: "provider-std".into(),
+                provider_id: "openai".into(),
+                name: "OpenAI".into(),
+                supports_custom_instances: true,
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-std".into(),
+                provider_id: "anthropic".into(),
+                name: "Anthropic".into(),
+                supports_custom_instances: true,
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-acme".into(),
+                plugin_name: "Acme AI Provider".into(),
+                provider_id: "acme-pro".into(),
+                name: "Acme AI Pro (US)".into(),
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-acme".into(),
+                plugin_name: "Acme AI Provider".into(),
+                provider_id: "acme-std".into(),
+                name: "Acme AI Standard (EU)".into(),
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-mystery".into(),
+                provider_id: "alpha".into(),
+                name: "Alpha".into(),
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-mystery".into(),
+                provider_id: "beta".into(),
+                name: "Beta".into(),
+                ..ProviderCapabilityInfo::default()
+            },
+        ];
+        let keypools = vec![PoolStatus {
+            plugin: "provider-acme".into(),
+            pool: "acme-std".into(),
+            strategy: "round_robin".into(),
+            keys: vec![healthy_key(10)],
+        }];
+
+        let groups = build_provider_groups(
+            &caps,
+            &keypools,
+            &[],
+            &BTreeMap::new(),
+            None,
+            &Value::Null,
+            "",
+        );
+        // provider-std variants stay independent brands; dedicated plugins group cleanly.
+        assert_eq!(groups.len(), 4);
+        // Connected brand ("Acme AI") sorts before unconfigured brands ("Anthropic", "Mystery", "OpenAI").
+        assert_eq!(groups[0].title, "Acme AI");
+        assert_eq!(groups[0].connected_variants, 1);
+        assert_eq!(groups[0].variants[0].plan_title, "Standard");
+        assert_eq!(groups[0].variants[0].region_badge.as_deref(), Some("EU"));
+        assert_eq!(groups[1].title, "Anthropic");
+        assert_eq!(groups[2].title, "Mystery");
+        assert_eq!(groups[3].title, "OpenAI");
+    }
+
+    #[core::prelude::v1::test]
+    fn provider_groups_surface_ui_decl_optional_quota_pools_and_fallback_selection_on_search() {
+        use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec};
+
+        let caps = sample_nine_provider_caps();
+        let mut ui_cache = BTreeMap::new();
+        ui_cache.insert(
+            "provider-zenmux".to_string(),
+            PluginUiDescribe {
+                config_schema: Some(ConfigSchema {
+                    fields: vec![FieldSpec {
+                        key: "management_key".into(),
+                        label: "管理密钥（可选，用于额度查询）".into(),
+                        description: Some("填写后可在用量页查看订阅额度与余额".into()),
+                        kind: FieldKind::Secret { pool: "mgr".into() },
+                        required: false,
+                        ..FieldSpec::default()
+                    }],
+                    ..ConfigSchema::default()
+                }),
+                ..PluginUiDescribe::default()
+            },
+        );
+
+        let all = build_provider_groups(&caps, &[], &[], &ui_cache, None, &Value::Null, "");
+        let zenmux = all
+            .iter()
+            .find(|g| g.plugin_id == "provider-zenmux")
+            .expect("zenmux");
+        assert_eq!(zenmux.extra_pools.len(), 1);
+        assert_eq!(zenmux.extra_pools[0].pool, "mgr");
+        assert_eq!(zenmux.extra_pools[0].purpose.as_deref(), Some("quota"));
+        assert!(zenmux.extra_pools[0].optional);
+
+        // Searching "额度" matches ZenMux via its optional quota pool label/description and
+        // selection falls back cleanly from an excluded brand ("provider-minimax") to ZenMux.
+        let filtered =
+            build_provider_groups(&caps, &[], &[], &ui_cache, None, &Value::Null, "额度");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].plugin_id, "provider-zenmux");
+        assert_eq!(
+            resolve_selected_group_key(Some("provider-minimax"), &filtered),
+            Some("provider-zenmux")
+        );
+
+        // Fullwidth Chinese parentheses & pre-existing stored quota keypool are also handled.
+        let cjk_caps = vec![
+            ProviderCapabilityInfo {
+                plugin_id: "provider-kimi".into(),
+                plugin_name: "月之暗面 Kimi".into(),
+                provider_id: "kimi-cn".into(),
+                name: "月之暗面 Kimi（中国区）".into(),
+                ..ProviderCapabilityInfo::default()
+            },
+            ProviderCapabilityInfo {
+                plugin_id: "provider-kimi".into(),
+                plugin_name: "月之暗面 Kimi".into(),
+                provider_id: "kimi-global".into(),
+                name: "月之暗面 Kimi（国际区）".into(),
+                ..ProviderCapabilityInfo::default()
+            },
+        ];
+        let existing_mgr_pool = vec![PoolStatus {
+            plugin: "provider-kimi".into(),
+            pool: "kimi-quota".into(),
+            strategy: "round_robin".into(),
+            keys: vec![healthy_key(99)],
+        }];
+        let cjk_groups = build_provider_groups(
+            &cjk_caps,
+            &existing_mgr_pool,
+            &[],
+            &BTreeMap::new(),
+            None,
+            &Value::Null,
+            "",
+        );
+        assert_eq!(cjk_groups.len(), 1);
+        assert_eq!(cjk_groups[0].title, "月之暗面 Kimi");
+        assert_eq!(cjk_groups[0].variants[0].plan_title, "中国区");
+        assert_eq!(cjk_groups[0].variants[1].plan_title, "国际区");
+        assert_eq!(cjk_groups[0].extra_pools.len(), 1);
+        assert_eq!(cjk_groups[0].extra_pools[0].pool, "kimi-quota");
     }
 }

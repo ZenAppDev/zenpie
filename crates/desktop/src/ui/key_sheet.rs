@@ -1,8 +1,9 @@
 //! Native configuration, multi-key pool, model selection, and routing sheets in Google Material 3 style.
 //!
 //! Covers:
-//! - Unified provider keys management sheet (primary API key + arbitrary plugin-declared `extra_pools`
-//!   with zero hardcoded plugin IDs, inline add/rotate/delete, rotation strategy, OAuth entry, and privacy masking)
+//! - Unified provider keys management sheet (primary API key + arbitrary plugin-declared
+//!   `extra_pools`, `quota_pool`, and `ui-decl` `FieldKind::Secret { pool }` pools with zero
+//!   hardcoded plugin IDs, inline add/rotate/delete, rotation strategy, OAuth entry, and privacy masking)
 //! - Per-provider model visibility selector sheet (`520px`, search, status filter, batch actions,
 //!   context window & plugin reasoning effort summary, smart `all`/`allowlist` selection)
 //! - Standalone add/edit key sheets (shared by MCP / Search flows with preserved signatures)
@@ -22,11 +23,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zenpie_api::{
-    AddPoolKeyRequest, KeyPoolSpec, McpAuthHeaderInput, McpServerInfo, PoolKeyStatus, PoolStatus,
-    ProviderCapabilityInfo, ProviderFinishRequest, ProviderModelFetchStatus, ProviderModelItem,
-    ProviderModelsEntry, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+    AddPoolKeyRequest, KeyPoolSpec, McpAuthHeaderInput, McpServerInfo, PluginUiDescribe,
+    PoolKeyStatus, PoolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
+    ProviderFinishRequest, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
+    ProviderQuotaResponse, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
     UpdateMcpServerRequest, UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest,
 };
+use zenpie_decl::FieldKind;
 
 use super::components::{
     c, dot, mask_account, mono, scaled_rem, section_divider, text, tonal_section, weight,
@@ -230,6 +233,254 @@ pub(super) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<KeyPool
     out
 }
 
+fn infer_secret_pool_purpose(
+    pool: &str,
+    key: &str,
+    label: &str,
+    desc: Option<&str>,
+) -> Option<String> {
+    let hay = format!(
+        "{} {} {} {}",
+        pool.to_ascii_lowercase(),
+        key.to_ascii_lowercase(),
+        label.to_ascii_lowercase(),
+        desc.unwrap_or_default().to_ascii_lowercase(),
+    );
+    if hay.contains("quota")
+        || hay.contains("额度")
+        || hay.contains("配额")
+        || hay.contains("余额")
+        || hay.contains("用量")
+    {
+        return Some("quota".to_string());
+    }
+    if hay.contains("billing") || hay.contains("账单") {
+        return Some("billing".to_string());
+    }
+    if hay.contains("mgmt")
+        || hay.contains("management")
+        || hay.contains("mgr")
+        || hay.contains("admin")
+        || hay.contains("管理")
+    {
+        return Some("management".to_string());
+    }
+    None
+}
+
+/// Collect primary inference pool names owned by `plugin_id` (all declared `provider_id`s from
+/// capabilities or legacy descriptors plus custom instance IDs when `supports_custom_instances`
+/// is enabled) so extra-pool discovery never duplicates a sibling plan's primary inference pool.
+pub(super) fn primary_pools_for_plugin(
+    caps: &[ProviderCapabilityInfo],
+    providers: &[ProviderDescriptorInfo],
+    provider_std_settings: &Value,
+    plugin_id: &str,
+) -> BTreeSet<String> {
+    let mut pools = BTreeSet::new();
+    let mut has_custom = plugin_id == "provider-std";
+    for cap in caps {
+        if cap.plugin_id == plugin_id {
+            pools.insert(cap.provider_id.clone());
+            if cap.supports_custom_instances {
+                has_custom = true;
+            }
+        }
+    }
+    for desc in providers {
+        if desc.plugin_id == plugin_id {
+            pools.insert(desc.provider_id.clone());
+        }
+    }
+    if has_custom
+        && let Some(instances) = provider_std_settings
+            .get("instances")
+            .and_then(Value::as_array)
+    {
+        for inst in instances {
+            if let Some(id) = inst
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                pools.insert(id.to_string());
+            }
+        }
+    }
+    pools
+}
+
+/// Resolve all extra/optional credential pools for a provider without hardcoding any plugin ID.
+///
+/// Merges, in priority order:
+/// 1. `cap.extra_pools` from `provider#list-providers` (preserves prefixes & console URLs);
+/// 2. `FieldKind::Secret { pool }` fields from `ui-decl#describe` (`PluginUiDescribe`);
+/// 3. `cap.quota_pool` (when different from any sibling primary `provider_id`);
+/// 4. `ProviderQuotaEntry.quota_pool` reported for `cap.plugin_id` in `provider_quotas`;
+/// 5. Any existing non-empty non-primary pool in `keypools` under `cap.plugin_id`.
+pub(super) fn resolve_extra_pools(
+    cap: &ProviderCapabilityInfo,
+    sibling_primary_pools: &BTreeSet<String>,
+    plugin_ui: Option<&PluginUiDescribe>,
+    provider_quotas: Option<&ProviderQuotaResponse>,
+    keypools: &[PoolStatus],
+) -> Vec<KeyPoolSpec> {
+    let mut out: Vec<KeyPoolSpec> = Vec::new();
+    let mut excluded: BTreeSet<String> = sibling_primary_pools.clone();
+    excluded.insert(cap.provider_id.clone());
+    let mut seen: BTreeSet<String> = excluded.clone();
+
+    // 1. Explicit `extra_pools` from `provider#list-providers`.
+    for spec in &cap.extra_pools {
+        let pool = spec.pool.trim();
+        if pool.is_empty() || !seen.insert(pool.to_string()) {
+            continue;
+        }
+        let mut normalized = spec.clone();
+        normalized.pool = pool.to_string();
+        if normalized.label.trim().is_empty() {
+            normalized.label = pool.to_string();
+        }
+        out.push(normalized);
+    }
+
+    // 2. `FieldKind::Secret { pool }` from `ui-decl#describe` (e.g., optional quota/management keys).
+    if let Some(schema) = plugin_ui.and_then(|d| d.config_schema.as_ref()) {
+        for field in &schema.fields {
+            let FieldKind::Secret { pool } = &field.kind else {
+                continue;
+            };
+            let pool_name = if pool.trim().is_empty() {
+                field.key.trim()
+            } else {
+                pool.trim()
+            };
+            if pool_name.is_empty() || excluded.contains(pool_name) {
+                continue;
+            }
+            let label = if field.label.trim().is_empty() {
+                pool_name.to_string()
+            } else {
+                field.label.trim().to_string()
+            };
+            let description = field
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let inferred_purpose =
+                infer_secret_pool_purpose(pool_name, &field.key, &label, description.as_deref());
+            if seen.insert(pool_name.to_string()) {
+                out.push(KeyPoolSpec {
+                    pool: pool_name.to_string(),
+                    label,
+                    description,
+                    purpose: inferred_purpose,
+                    optional: !field.required,
+                    prefixes: Vec::new(),
+                    console_url: None,
+                });
+            } else if let Some(existing) = out.iter_mut().find(|s| s.pool == pool_name) {
+                if existing.description.is_none() {
+                    existing.description = description;
+                }
+                if existing.purpose.is_none() {
+                    existing.purpose = inferred_purpose;
+                }
+            }
+        }
+    }
+
+    // 3. Legacy `cap.quota_pool` hint.
+    if let Some(qp) = cap
+        .quota_pool
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    {
+        if seen.insert(qp.to_string()) {
+            out.push(KeyPoolSpec {
+                pool: qp.to_string(),
+                label: "用量与配额密钥".to_string(),
+                description: Some("用于查询账户余额与订阅用量，不影响正常模型调用".to_string()),
+                purpose: Some("quota".to_string()),
+                optional: true,
+                prefixes: Vec::new(),
+                console_url: None,
+            });
+        } else if let Some(existing) = out.iter_mut().find(|s| s.pool == qp)
+            && existing.purpose.is_none()
+        {
+            existing.purpose = Some("quota".to_string());
+        }
+    }
+
+    // 4. `quota_pool` surfaced by `/api/v1/providers/quota` for the same plugin.
+    if let Some(quotas) = provider_quotas {
+        for entry in &quotas.entries {
+            if entry.plugin_id != cap.plugin_id {
+                continue;
+            }
+            if let Some(qp) = entry
+                .quota_pool
+                .as_deref()
+                .map(str::trim)
+                .filter(|q| !q.is_empty())
+            {
+                if seen.insert(qp.to_string()) {
+                    out.push(KeyPoolSpec {
+                        pool: qp.to_string(),
+                        label: "用量与配额密钥".to_string(),
+                        description: Some(
+                            "用于查询账户余额与订阅用量，不影响正常模型调用".to_string(),
+                        ),
+                        purpose: Some("quota".to_string()),
+                        optional: true,
+                        prefixes: Vec::new(),
+                        console_url: None,
+                    });
+                } else if let Some(existing) = out.iter_mut().find(|s| s.pool == qp)
+                    && existing.purpose.is_none()
+                {
+                    existing.purpose = Some("quota".to_string());
+                }
+            }
+        }
+    }
+
+    // 5. Existing non-empty non-primary pools already stored under this plugin.
+    for kp in keypools {
+        if kp.plugin != cap.plugin_id || kp.keys.is_empty() {
+            continue;
+        }
+        let pool_name = kp.pool.trim();
+        if pool_name.is_empty() || !seen.insert(pool_name.to_string()) {
+            continue;
+        }
+        let purpose = infer_secret_pool_purpose(pool_name, pool_name, pool_name, None);
+        let label = if purpose.as_deref() == Some("quota") {
+            "用量与配额密钥".to_string()
+        } else if purpose.as_deref() == Some("management") {
+            "管理密钥".to_string()
+        } else {
+            format!("附加密钥 ({pool_name})")
+        };
+        out.push(KeyPoolSpec {
+            pool: pool_name.to_string(),
+            label,
+            description: Some("已保存的插件专用密钥池".to_string()),
+            purpose,
+            optional: true,
+            prefixes: Vec::new(),
+            console_url: None,
+        });
+    }
+
+    out
+}
+
 pub(super) fn purpose_label_zh(purpose: &str) -> Option<&'static str> {
     match purpose.trim().to_ascii_lowercase().as_str() {
         "quota" => Some("用量/配额查询"),
@@ -426,7 +677,6 @@ struct ProviderKeysSheetView {
     shell: Entity<ShellView>,
     _shell_sub: Subscription,
     cap: ProviderCapabilityInfo,
-    extra_pools: Vec<KeyPoolSpec>,
     active_form: Option<InlinePoolForm>,
     show_advanced: bool,
     label_input: Entity<InputState>,
@@ -442,9 +692,9 @@ struct ProviderKeysSheetView {
 
 /// Open unified Google Material 3 key management sheet for a provider.
 ///
-/// Renders the provider's primary key section AND automatically iterates every `KeyPoolSpec`
-/// declared in `cap.extra_pools` (using its `label`, `description`, `optional` tag, `prefixes`
-/// placeholder, and clickable `console_url` link) with zero hardcoded plugin IDs.
+/// Renders the provider's primary key section AND automatically iterates every extra pool
+/// resolved from `cap.extra_pools`, `ui-decl` `FieldKind::Secret { pool }`, `cap.quota_pool`,
+/// and `provider_quotas` with zero hardcoded plugin IDs.
 pub(super) fn open_provider_keys_sheet(
     window: &mut Window,
     cx: &mut App,
@@ -452,13 +702,74 @@ pub(super) fn open_provider_keys_sheet(
     shell: Entity<ShellView>,
     cap: ProviderCapabilityInfo,
 ) {
+    open_provider_keys_sheet_for_pool(window, cx, tx, shell, cap, None);
+}
+
+/// Open unified provider key management sheet, optionally focusing a specific extra/quota pool
+/// (auto-opening its inline add form when empty so optional quota keys are 1-click configurable).
+pub(super) fn open_provider_keys_sheet_for_pool(
+    window: &mut Window,
+    cx: &mut App,
+    tx: UnboundedSender<Command>,
+    shell: Entity<ShellView>,
+    cap: ProviderCapabilityInfo,
+    initial_focus_pool: Option<String>,
+) {
     let provider_label = if cap.name.trim().is_empty() {
         cap.provider_id.clone()
     } else {
         cap.name.clone()
     };
     let title = format!("管理密钥 · {provider_label}");
-    let extra_pools = effective_extra_pools(&cap);
+
+    let (need_ui_load, initial_extra_pools, target_pool_empty) = {
+        let shell_ref = shell.read(cx);
+        let live = shell_ref.live.as_ref();
+        let need_ui_load = live.is_some_and(|l| {
+            !l.plugin_ui_cache.contains_key(&cap.plugin_id)
+                && !l.plugin_ui_loading.contains(&cap.plugin_id)
+                && !l.plugin_ui_errors.contains_key(&cap.plugin_id)
+        });
+        let extras = live
+            .map(|l| {
+                let primary_pools = primary_pools_for_plugin(
+                    &l.provider_capabilities,
+                    &l.providers,
+                    &l.provider_std_settings,
+                    &cap.plugin_id,
+                );
+                resolve_extra_pools(
+                    &cap,
+                    &primary_pools,
+                    l.plugin_ui_cache.get(&cap.plugin_id),
+                    l.provider_quotas.as_ref(),
+                    &l.keypools,
+                )
+            })
+            .unwrap_or_else(|| effective_extra_pools(&cap));
+        let focus_pool_name = initial_focus_pool
+            .as_deref()
+            .unwrap_or(cap.provider_id.as_str());
+        let target_empty = live
+            .map(|l| {
+                !l.keypools.iter().any(|kp| {
+                    kp.plugin == cap.plugin_id && kp.pool == focus_pool_name && !kp.keys.is_empty()
+                })
+            })
+            .unwrap_or(true);
+        (need_ui_load, extras, target_empty)
+    };
+
+    if need_ui_load {
+        let _ = tx.send(Command::LoadPluginUi(cap.plugin_id.clone()));
+    }
+
+    let focus_prefixes: Vec<String> = initial_focus_pool
+        .as_deref()
+        .and_then(|pool| initial_extra_pools.iter().find(|s| s.pool == pool))
+        .map(|s| s.prefixes.clone())
+        .unwrap_or_default();
+    let secret_placeholder = secret_placeholder_for_prefixes(&focus_prefixes, false);
 
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
@@ -468,26 +779,20 @@ pub(super) fn open_provider_keys_sheet(
     let secret_input = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
-            .placeholder("粘贴 API 密钥（本地加密保存）")
+            .placeholder(secret_placeholder)
     });
     let weight_input = cx.new(|cx| InputState::new(window, cx).default_value("1"));
     let priority_input = cx.new(|cx| InputState::new(window, cx).default_value("0"));
 
-    // Auto-open the inline add form for the primary pool if no primary key is configured yet.
-    let primary_empty = shell
-        .read(cx)
-        .live
-        .as_ref()
-        .map(|l| {
-            !l.keypools.iter().any(|kp| {
-                kp.plugin == cap.plugin_id && kp.pool == cap.provider_id && !kp.keys.is_empty()
-            })
-        })
-        .unwrap_or(true);
+    // Auto-open inline add form for the focused pool (or primary pool when empty & API-key capable).
     let supports_api_key = cap.auth.is_empty() || cap.auth.iter().any(|m| m == "api_key");
-    let active_form = (primary_empty && supports_api_key).then(|| InlinePoolForm::Add {
-        pool: cap.provider_id.clone(),
-    });
+    let active_form = match initial_focus_pool {
+        Some(target_pool) if target_pool_empty => Some(InlinePoolForm::Add { pool: target_pool }),
+        None if target_pool_empty && supports_api_key => Some(InlinePoolForm::Add {
+            pool: cap.provider_id.clone(),
+        }),
+        _ => None,
+    };
     let focus_target = active_form.as_ref().map(|_| secret_input.clone());
     let sheet_anim_id = next_sheet_anim_id("provider-keys-sheet");
 
@@ -498,7 +803,6 @@ pub(super) fn open_provider_keys_sheet(
             shell,
             _shell_sub: shell_sub,
             cap,
-            extra_pools,
             active_form,
             show_advanced: false,
             label_input,
@@ -745,8 +1049,7 @@ impl ProviderKeysSheetView {
                         "添加密钥"
                     })
                     .icon(IconName::Plus)
-                    .when(keys.is_empty() && !is_adding_here, |b| b.primary())
-                    .when(!keys.is_empty() || is_adding_here, |b| b.outline())
+                    .outline()
                     .compact()
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1071,14 +1374,13 @@ impl ProviderKeysSheetView {
 
 impl Render for ProviderKeysSheetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (p, hide_accounts, reduce_motion, pools_snapshot) = {
+        let (p, hide_accounts, reduce_motion, pools_snapshot, extra_pools) = {
             let shell_ref = self.shell.read(cx);
             let p = *shell_ref.palette();
             let hide = shell_ref.hide_accounts();
             let rm = shell_ref.reduce_motion();
-            let pools: Vec<PoolStatus> = shell_ref
-                .live
-                .as_ref()
+            let live = shell_ref.live.as_ref();
+            let pools: Vec<PoolStatus> = live
                 .map(|l| {
                     l.keypools
                         .iter()
@@ -1087,7 +1389,24 @@ impl Render for ProviderKeysSheetView {
                         .collect()
                 })
                 .unwrap_or_default();
-            (p, hide, rm, pools)
+            let extra = live
+                .map(|l| {
+                    let primary_pools = primary_pools_for_plugin(
+                        &l.provider_capabilities,
+                        &l.providers,
+                        &l.provider_std_settings,
+                        &self.cap.plugin_id,
+                    );
+                    resolve_extra_pools(
+                        &self.cap,
+                        &primary_pools,
+                        l.plugin_ui_cache.get(&self.cap.plugin_id),
+                        l.provider_quotas.as_ref(),
+                        &l.keypools,
+                    )
+                })
+                .unwrap_or_else(|| effective_extra_pools(&self.cap));
+            (p, hide, rm, pools, extra)
         };
 
         let supports_api_key =
@@ -1166,7 +1485,7 @@ impl Render for ProviderKeysSheetView {
         let primary_pool = pools_snapshot
             .iter()
             .find(|kp| kp.pool == self.cap.provider_id);
-        let primary_title = if self.extra_pools.is_empty() {
+        let primary_title = if extra_pools.is_empty() {
             "API 密钥".to_string()
         } else {
             "推理密钥".to_string()
@@ -1191,8 +1510,8 @@ impl Render for ProviderKeysSheetView {
             cx,
         ));
 
-        // Sections 2..N: Generic plugin-declared extra_pools (zero plugin-ID hardcoding!)
-        for (idx, spec) in self.extra_pools.iter().enumerate() {
+        // Sections 2..N: Generic plugin-declared extra/quota pools (zero plugin-ID hardcoding!)
+        for (idx, spec) in extra_pools.iter().enumerate() {
             let extra_status = pools_snapshot.iter().find(|kp| kp.pool == spec.pool);
             let sub_tag = format_extra_pool_subtitle(spec);
             body = body
@@ -1248,6 +1567,14 @@ struct ProviderModelsSheetView {
     sheet_anim_id: SharedString,
 }
 
+fn should_sync_provider_models_sheet(
+    fresh: &ProviderModelsEntry,
+    current_models: &[ProviderModelItem],
+    current_mode: &str,
+) -> bool {
+    fresh.models != current_models || fresh.selection_mode != current_mode
+}
+
 /// Open a calm 520px Google Material 3 sheet to search, filter, batch-toggle, and save enabled
 /// models for a single provider (handles 200+ model catalogs cleanly).
 pub(super) fn open_provider_models_sheet(
@@ -1290,8 +1617,8 @@ pub(super) fn open_provider_models_sheet(
                 }
             });
         let shell_sub = cx.observe(&shell, |this: &mut ProviderModelsSheetView, shell, cx| {
-            // If the catalog was refreshed while open, merge newly discovered models without
-            // losing any unsaved toggles the user already made.
+            // Sync fresh model catalog or persisted selection changes without discarding unsaved
+            // toggles the user has already made while the sheet is open.
             let latest = shell.read(cx).live.as_ref().and_then(|l| {
                 l.provider_models
                     .providers
@@ -1300,7 +1627,7 @@ pub(super) fn open_provider_models_sheet(
                     .cloned()
             });
             if let Some(fresh) = latest
-                && fresh.models.len() != this.models.len()
+                && should_sync_provider_models_sheet(&fresh, &this.models, &this.initial_mode)
             {
                 let dirty = this.enabled_set != this.initial_enabled
                     || (this.prefer_allowlist != (this.initial_mode == "allowlist"));
@@ -5053,6 +5380,157 @@ mod tests {
         assert_eq!(legacy_pools.len(), 1);
         assert_eq!(legacy_pools[0].pool, "legacy-quota");
         assert!(legacy_pools[0].optional);
+    }
+
+    #[core::prelude::v1::test]
+    fn resolve_extra_pools_merges_ui_decl_secrets_quota_pool_and_excludes_sibling_primaries() {
+        use zenpie_api::ProviderQuotaEntry;
+        use zenpie_decl::{ConfigSchema, FieldSpec};
+
+        let builder = ProviderCapabilityInfo {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux-builder".into(),
+            name: "ZenMux Builder Plan".into(),
+            quota_supported: Some(true),
+            quota_pool: Some("mgr".into()),
+            ..ProviderCapabilityInfo::default()
+        };
+        let payg = ProviderCapabilityInfo {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux-payg".into(),
+            name: "ZenMux Pay As You Go".into(),
+            ..ProviderCapabilityInfo::default()
+        };
+        let primary_pools = primary_pools_for_plugin(
+            &[builder.clone(), payg],
+            &[],
+            &Value::Null,
+            "provider-zenmux",
+        );
+        assert!(primary_pools.contains("zenmux-builder"));
+        assert!(primary_pools.contains("zenmux-payg"));
+
+        let describe = PluginUiDescribe {
+            config_schema: Some(ConfigSchema {
+                fields: vec![
+                    FieldSpec {
+                        key: "payg_key".into(),
+                        label: "PayG Key".into(),
+                        kind: FieldKind::Secret {
+                            pool: "zenmux-payg".into(),
+                        },
+                        ..FieldSpec::default()
+                    },
+                    FieldSpec {
+                        key: "management_key".into(),
+                        label: "管理密钥（可选，用于额度查询）".into(),
+                        description: Some("用于在用量页查看剩余套餐和账户余额".into()),
+                        kind: FieldKind::Secret { pool: "mgr".into() },
+                        required: false,
+                        ..FieldSpec::default()
+                    },
+                ],
+                ..ConfigSchema::default()
+            }),
+            ..PluginUiDescribe::default()
+        };
+
+        let quotas = ProviderQuotaResponse {
+            fetched_at: 1,
+            entries: vec![ProviderQuotaEntry {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux-builder".into(),
+                quota_pool: Some("mgr".into()),
+                ..ProviderQuotaEntry::default()
+            }],
+        };
+
+        let extras = resolve_extra_pools(
+            &builder,
+            &primary_pools,
+            Some(&describe),
+            Some(&quotas),
+            &[],
+        );
+        // Sibling primary pool (`zenmux-payg`) excluded; `mgr` deduplicated with richer ui-decl metadata.
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].pool, "mgr");
+        assert_eq!(extras[0].label, "管理密钥（可选，用于额度查询）");
+        assert_eq!(
+            extras[0].description.as_deref(),
+            Some("用于在用量页查看剩余套餐和账户余额")
+        );
+        assert_eq!(extras[0].purpose.as_deref(), Some("quota"));
+        assert!(extras[0].optional);
+
+        // Even when `list-providers` has no `extra_pools` or `quota_pool` at all, `ui-decl` Secret is discovered.
+        let bare = ProviderCapabilityInfo {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux-builder".into(),
+            ..ProviderCapabilityInfo::default()
+        };
+        let from_decl_only = resolve_extra_pools(&bare, &primary_pools, Some(&describe), None, &[]);
+        assert_eq!(from_decl_only.len(), 1);
+        assert_eq!(from_decl_only[0].pool, "mgr");
+        assert_eq!(from_decl_only[0].purpose.as_deref(), Some("quota"));
+
+        // `provider-std` custom instances and legacy descriptors are excluded from extra pools.
+        let std_settings = serde_json::json!({
+            "instances": [{"id": "corp-gw", "label": "Corp Gateway"}]
+        });
+        let legacy_desc = vec![ProviderDescriptorInfo {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            ..ProviderDescriptorInfo::default()
+        }];
+        let std_primary =
+            primary_pools_for_plugin(&[], &legacy_desc, &std_settings, "provider-std");
+        assert!(std_primary.contains("openai"));
+        assert!(std_primary.contains("corp-gw"));
+    }
+
+    #[core::prelude::v1::test]
+    fn provider_models_sheet_sync_detects_toggle_and_mode_changes_with_equal_length() {
+        let base_models = vec![ProviderModelItem {
+            id: "glm-5.4".into(),
+            name: "GLM-5.4".into(),
+            enabled: true,
+            ..ProviderModelItem::default()
+        }];
+        let unchanged = ProviderModelsEntry {
+            models: base_models.clone(),
+            selection_mode: "all".into(),
+            ..ProviderModelsEntry::default()
+        };
+        assert!(!should_sync_provider_models_sheet(
+            &unchanged,
+            &base_models,
+            "all"
+        ));
+
+        let mut toggled_models = base_models.clone();
+        toggled_models[0].enabled = false;
+        let toggled = ProviderModelsEntry {
+            models: toggled_models,
+            selection_mode: "all".into(),
+            ..ProviderModelsEntry::default()
+        };
+        assert!(should_sync_provider_models_sheet(
+            &toggled,
+            &base_models,
+            "all"
+        ));
+
+        let mode_changed = ProviderModelsEntry {
+            models: base_models.clone(),
+            selection_mode: "allowlist".into(),
+            ..ProviderModelsEntry::default()
+        };
+        assert!(should_sync_provider_models_sheet(
+            &mode_changed,
+            &base_models,
+            "all"
+        ));
     }
 
     #[core::prelude::v1::test]
