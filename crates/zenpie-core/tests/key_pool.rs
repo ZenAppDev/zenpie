@@ -265,3 +265,30 @@ fn default_strategy_is_round_robin() {
     assert_eq!(PoolConfig::default().backoff[0], Duration::from_secs(15));
     assert_eq!(PoolConfig::default().backoff[3], Duration::from_secs(300));
 }
+
+#[test]
+fn late_success_does_not_clear_active_cooldown_or_invalid_until_reset() {
+    let clock = Arc::new(ManualClock::new());
+    let pool = pool_with(Strategy::Failover, vec![key(1), key(2)], &clock);
+
+    // 1 号进入 60s 冷却：在途迟到的 Success 绝不能抹掉冷却，仍须切到 2 号。
+    pool.report(
+        KeyId(1),
+        Report::Cooling {
+            retry_after: Some(Duration::from_secs(60)),
+        },
+    );
+    pool.report(KeyId(1), Report::Success);
+    assert_eq!(pool.snapshot()[0].health(), Health::Cooldown);
+    assert_eq!(pool.acquire().expect("应使用备用 Key"), KeyId(2));
+
+    // 1 号标记为 Invalid 后，迟到的 Success 同样不能复活。
+    pool.report(KeyId(1), Report::InvalidCredential);
+    pool.report(KeyId(1), Report::Success);
+    assert_eq!(pool.snapshot()[0].health(), Health::Invalid);
+
+    // 管理员显式轮换凭据调用 reset_health 后，才恢复健康。
+    pool.reset_health(KeyId(1));
+    assert_eq!(pool.snapshot()[0].health(), Health::Healthy);
+    assert_eq!(pool.acquire().expect("重置后优先用回 1 号"), KeyId(1));
+}

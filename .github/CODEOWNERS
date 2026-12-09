@@ -6,6 +6,9 @@
 /CLAUDE.md @linhai0872
 /CONTRIBUTING.md @linhai0872
 /.docstrata/ @linhai0872
+/.agents/ @linhai0872
+/scripts/context-lint.mjs @linhai0872
+/scripts/context-lint.test.mjs @linhai0872
 /.github/ @linhai0872
 /docs/INDEX.md @linhai0872
 /docs/adr/ @linhai0872

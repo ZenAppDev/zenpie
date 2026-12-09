@@ -1,4 +1,5 @@
 //! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -6,20 +7,26 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
-    AddPoolKeyRequest, LogEntry, PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus,
-    ProviderQuotaResponse, Status as GatewayStatus, StorageStats, SyncConfigDto,
-    SyncResolutionChoice, SyncStatus,
+    AddPeerRequest, KeySummary, LogEntry, McpServerInfo, McpServerTestResult, NewKeyRequest,
+    PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus, ProviderDescriptorInfo,
+    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest,
+    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncGatewaySnapshot,
+    SyncResolutionChoice, SyncStatus, UpdatePeerRequest, ZoneProfile,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
 use zenpie_x::autostart::{self, AutostartConfig};
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
+use crate::agent_sync::{
+    AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
+};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
 use crate::matrix::{Matrix, MatrixRow};
 use crate::plugins::{
-    ApprovalDialogModel, LocalPluginsSnapshot, PluginCenter, PluginHost, RemoteCatalogSnapshot,
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginCenter, PluginDrawerRequest,
+    PluginDrawerResponse, PluginHost, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
 use crate::shell::CapabilityPlugin;
@@ -32,6 +39,33 @@ pub(crate) struct LiveAgentRow {
     pub(crate) version: String,
     pub(crate) active: bool,
     pub(crate) last_snapshot: Option<String>,
+    pub(crate) rules_support: AgentRulesSupport,
+    pub(crate) private_state: AgentPrivateState,
+    pub(crate) policy: AgentSyncPolicy,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct IssuedKeyBanner {
+    pub(crate) kind: String,
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) secret: String,
+}
+
+/// 写往 Zed 平台钥匙串的凭据同步载荷（自定义 `Debug` 避免明文密钥进入任何日志）。
+#[derive(Clone)]
+pub(crate) struct ZedCredentialUpdate {
+    pub(crate) api_url: String,
+    pub(crate) api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ZedCredentialUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZedCredentialUpdate")
+            .field("api_url", &self.api_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +94,8 @@ pub(crate) enum Command {
         reply: crate::hub::Reply,
     },
     SaveMatrix(MatrixRow),
-    RefreshAll,
+    /// 批量更新同能力下的多条分配（例如 Skills 一键应用默认配置）。
+    SaveMatrixBatch(Vec<MatrixRow>),
     /// 按需查询所有支持配额的供应商余额与滚动窗口（绝不在 SSE 周期中自动触发）。
     RefreshProviderQuotas,
     /// 后台异步同步远端索引（`force = false` 走 30 分钟 Fresh TTL SWR；`force = true` 为用户手动刷新）。
@@ -96,38 +131,111 @@ pub(crate) enum Command {
     },
     RemovePlugin {
         id: String,
+        host: PluginHost,
+    },
+    SetPluginEnabled {
+        id: String,
+        host: PluginHost,
+        enabled: bool,
     },
     SwitchExclusive {
         id: String,
+        slot: String,
+        host: PluginHost,
+    },
+    SetPluginPinned {
+        id: String,
+        host: PluginHost,
+        pinned: bool,
+    },
+    ReloadPlugin {
+        id: String,
+        host: PluginHost,
+    },
+    ConfirmPlugin {
+        id: String,
+        host: PluginHost,
+        expected_sha256: String,
+    },
+    PluginAction {
+        request: Box<PluginDrawerRequest>,
+        reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
     },
     ProbePeer {
         id: String,
     },
+    AddPeer(AddPeerRequest),
+    UpdatePeer {
+        id: String,
+        req: UpdatePeerRequest,
+    },
     RemovePeer {
         id: String,
     },
+    CreateApiKey(NewKeyRequest),
+    RemoveApiKey {
+        id: String,
+    },
+    CreateAdminKey {
+        label: String,
+    },
+    RemoveAdminKey {
+        id: String,
+    },
+    AddZoneProfile(ZoneProfile),
+    UpdateZoneProfile(ZoneProfile),
+    RemoveZoneProfile {
+        id: String,
+    },
+    RestartDaemon,
+    ShutdownDaemon,
     SetPoolStrategy {
         plugin: String,
         pool: String,
         strategy: String,
-    },
-    #[allow(dead_code)]
-    AddPoolKey {
-        plugin: String,
-        pool: String,
-        label: String,
-        secret: String,
     },
     RemovePoolKey {
         plugin: String,
         pool: String,
         key_id: u64,
     },
+    /// 手动向上游拉取供应商最新模型目录（支持单个或全部供应商，默认仅增量同步新模型到路由）。
+    RefreshProviderModels {
+        plugin_id: Option<String>,
+        provider_id: Option<String>,
+        sync_routes: bool,
+    },
+    /// 测试指定远程 MCP 服务的连通性与工具数。
+    TestMcpServer {
+        id: String,
+    },
+    /// 删除一个远程 MCP 服务及其独占凭据池。
+    DeleteMcpServer {
+        id: String,
+    },
+    /// 保存 `mcp-hub` 联网搜索源配置。
+    SaveMcpSearchSources {
+        plugin_id: String,
+        sources: Vec<crate::hub::SearchSourceDraft>,
+    },
+    /// 保存 `router-core` 路由表、默认路由与逻辑别名。
+    SaveRouterSettings(serde_json::Value),
     SavePipeline(PipelineConfig),
     FlushObserver {
         id: String,
     },
+    SaveGlobalRules {
+        content: String,
+    },
+    SaveAgentSyncPolicy {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+    },
     PlanAgentSync {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+    },
+    PlanAgentUnsync {
         plugin_id: String,
     },
     ApplyAgentSync {
@@ -147,12 +255,22 @@ pub(crate) enum Command {
     SyncPull {
         apply: bool,
     },
-    SyncPush,
+    SyncPush {
+        message: Option<String>,
+    },
     SyncResolve {
         path: String,
         choice: SyncResolutionChoice,
     },
     SyncUpdateConfig(SyncConfigDto),
+    SyncExportSnapshot {
+        include_secrets: bool,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
+    SyncImportSnapshot {
+        json: String,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
 }
 
 #[derive(Debug)]
@@ -160,7 +278,19 @@ pub(crate) enum Update {
     Snapshot(Vec<CapabilityPlugin>, Vec<MatrixRow>, Vec<String>),
     Overview(LiveOverview),
     KeyPools(Vec<PoolStatus>),
+    Providers(Vec<ProviderDescriptorInfo>),
+    ProviderModels(ProviderModelsResponse),
+    ProviderModelsRefreshing(bool),
+    McpServers(Vec<McpServerInfo>),
+    McpSettings(serde_json::Value),
+    McpServerTested(McpServerTestResult),
+    RouterSettings(serde_json::Value),
+    ProviderStdSettings(serde_json::Value),
     Peers(Vec<PeerInfo>),
+    ApiKeys(Vec<KeySummary>),
+    AdminKeys(Vec<KeySummary>),
+    ZoneProfiles(Vec<ZoneProfile>),
+    IssuedKey(IssuedKeyBanner),
     Logs(Vec<LogEntry>),
     Traces(Vec<TraceRow>),
     ProviderQuotas(ProviderQuotaResponse),
@@ -170,6 +300,7 @@ pub(crate) enum Update {
     Ota(OtaSnapshot),
     QuitApp,
     Saved(MatrixRow),
+    SavedBatch(Vec<MatrixRow>),
     LocalPlugins(LocalPluginsSnapshot),
     RemoteCatalog(RemoteCatalogSnapshot),
     CatalogSyncing(bool),
@@ -179,8 +310,19 @@ pub(crate) enum Update {
     DesktopPrefs(DesktopPrefs),
     Approval(ApprovalDialogModel),
     Agents(Vec<LiveAgentRow>),
-    AgentPreview { plugin_id: String, preview: Preview },
-    AgentSynced { plugin_id: String, snapshot: String },
+    GlobalRules(GlobalRulesSnapshot),
+    AgentPreview {
+        plugin_id: String,
+        preview: Preview,
+    },
+    AgentSynced {
+        plugin_id: String,
+        snapshot: String,
+    },
+    /// 同步或清理 Zed 系统钥匙串里的 `ZenPie` API Key（供 Zed Agent 面板认证并显示模型）。
+    ZedCredentials(ZedCredentialUpdate),
+    /// 后端 SSE 实时事件流连接状态变化（`true` = 已建立实时推送，`false` = 断开/自动重连中）。
+    SseConnected(bool),
     Notice(String),
     Error(String),
 }
@@ -236,22 +378,36 @@ async fn snapshot(
     Ok(Update::Snapshot(caps, rows, agents))
 }
 
-fn live_agent_rows(host: &LocalHost) -> Vec<LiveAgentRow> {
+fn live_agent_rows(host: &LocalHost, config_dir: &Path, data_dir: &Path) -> Vec<LiveAgentRow> {
     let states = host.agent_sync_states();
+    let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
+    let plugins_dir = data_dir.join("plugins");
     host.plugins()
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
         .map(|p| {
             let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
+            let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
+            let private_state = crate::agent_sync::inspect_agent_private_state(&plugins_dir, &p.id);
+            let policy = policies.get(&p.id).cloned().unwrap_or_default();
             LiveAgentRow {
                 plugin_id: p.id,
                 name: p.name,
                 version: p.version,
                 active: p.state == LocalState::Active,
                 last_snapshot,
+                rules_support,
+                private_state,
+                policy,
             }
         })
         .collect()
+}
+
+fn push_global_rules(config_dir: &Path, tx: &UnboundedSender<Update>) {
+    if let Ok(snap) = crate::agent_sync::load_global_rules_snapshot(config_dir) {
+        let _ = tx.send(Update::GlobalRules(snap));
+    }
 }
 
 fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
@@ -359,7 +515,51 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         }));
     }
     let _ = tx.send(Update::KeyPools(pools));
+    if let Ok(providers) = admin.providers().await {
+        let _ = tx.send(Update::Providers(providers));
+    }
+    if let Ok(models) = admin.provider_models().await {
+        let _ = tx.send(Update::ProviderModels(models));
+    }
+    if let Ok(servers) = admin.mcp_servers().await {
+        let _ = tx.send(Update::McpServers(servers));
+    }
+    let active_mcp = plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
+        })
+        .map(|p| p.id.as_str())
+        .unwrap_or("mcp-hub");
+    if let Ok(mcp_settings) = admin.settings(active_mcp, "default").await {
+        let _ = tx.send(Update::McpSettings(mcp_settings));
+    }
+    let active_router = plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "router")
+        })
+        .map(|p| p.id.as_str())
+        .unwrap_or("router-core");
+    if let Ok(router_settings) = admin.settings(active_router, "default").await {
+        let _ = tx.send(Update::RouterSettings(router_settings));
+    }
+    if plugins.iter().any(|p| p.id == "provider-std")
+        && let Ok(std_settings) = admin.settings("provider-std", "default").await
+    {
+        let _ = tx.send(Update::ProviderStdSettings(std_settings));
+    }
     let _ = tx.send(Update::Peers(peers));
+    if let Ok(keys) = admin.api_keys().await {
+        let _ = tx.send(Update::ApiKeys(keys));
+    }
+    if let Ok(keys) = admin.admin_keys().await {
+        let _ = tx.send(Update::AdminKeys(keys));
+    }
+    if let Ok(profiles) = admin.zone_profiles().await {
+        let _ = tx.send(Update::ZoneProfiles(profiles));
+    }
     let _ = tx.send(Update::Logs(logs));
     if let Ok(pipeline) = admin.pipeline().await {
         let _ = tx.send(Update::Pipeline(pipeline));
@@ -417,6 +617,108 @@ async fn push_traces(
     let _ = tx.send(Update::Traces(federated_traces(admin, nodes).await));
 }
 
+/// 轻量监控推送：仅响应 `monitor.updated` 并发读取日志、调用链、总览健康计数与观测器状态，
+/// 避免重拉静态配置/插件目录/外部网络。
+async fn push_monitor_views(
+    admin: &AdminClient,
+    host: &LocalHost,
+    nodes: &[DesktopNodeRecord],
+    tx: &UnboundedSender<Update>,
+) {
+    let (pools, logs, plugins, status, pipeline, traces) = tokio::join!(
+        admin.keypools(),
+        admin.logs(),
+        admin.plugins(),
+        admin.status(),
+        admin.pipeline(),
+        federated_traces(admin, nodes),
+    );
+    if let Ok(pools) = pools {
+        if let Ok(status) = status {
+            let plugins = plugins.unwrap_or_default();
+            let local_plugins = host.plugins();
+            let active_gw = plugins
+                .iter()
+                .filter(|p| matches!(p.state, PluginState::Active { .. }))
+                .count();
+            let active_local = local_plugins
+                .iter()
+                .filter(|p| p.state == LocalState::Active)
+                .count();
+            let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
+            let healthy_keys: usize = pools
+                .iter()
+                .flat_map(|p| &p.keys)
+                .filter(|k| k.health == "healthy")
+                .count();
+            let _ = tx.send(Update::Overview(LiveOverview {
+                status,
+                active_plugins: active_gw + active_local,
+                total_plugins: plugins.len() + local_plugins.len(),
+                agent_count: host.agent_ids().len(),
+                pool_count: pools.len(),
+                key_count,
+                healthy_keys,
+            }));
+        }
+        let _ = tx.send(Update::KeyPools(pools));
+    }
+    if let Ok(logs) = logs {
+        let _ = tx.send(Update::Logs(logs));
+    }
+    let _ = tx.send(Update::Traces(traces));
+    if let Ok(pipeline) = pipeline {
+        let _ = tx.send(Update::Pipeline(pipeline));
+    }
+}
+
+/// 后端 SSE 事件到本地视图刷新动作的纯分类映射。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SseAction {
+    /// 实时日志/追踪/凭据健康度推送（轻量路径）。
+    Monitor,
+    /// 存储空间统计变更（缓存清理等）。
+    Storage,
+    /// 观测器熔断/队列健康变更。
+    Pipeline,
+    /// 全量本地视图同步（严禁发起外网拉取；`refresh_traces` 仅在首连/重连时为 true）。
+    Full { refresh_traces: bool },
+    /// 未知事件或心跳，忽略。
+    Ignore,
+}
+
+fn classify_sse_event(event: &str) -> SseAction {
+    match event {
+        "monitor.updated" => SseAction::Monitor,
+        "storage.changed" => SseAction::Storage,
+        "observer.health_changed" => SseAction::Pipeline,
+        "hello" | "resync" => SseAction::Full {
+            refresh_traces: true,
+        },
+        "config.changed"
+        | "keypool.changed"
+        | "provider.models_updated"
+        | "plugin.settings_changed"
+        | "plugin.state_changed"
+        | "plugin.reloaded"
+        | "plugin.catalog_updated"
+        | "plugin.index_refreshed"
+        | "plugin.updates_checked"
+        | "plugin.updated"
+        | "plugin.rolled_back"
+        | "plugin.removed"
+        | "plugin.sources_changed"
+        | "plugin.exclusive_switched"
+        | "peer.state_changed"
+        | "peer.catalog_changed"
+        | "pipeline.updated"
+        | "sync.status_changed" => SseAction::Full {
+            refresh_traces: false,
+        },
+        _ => SseAction::Ignore,
+    }
+}
+
 async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
@@ -428,15 +730,15 @@ async fn run(
     ));
 
     let daemon_path = exe.with_file_name(format!("zenpied{}", std::env::consts::EXE_SUFFIX));
-    let ctl = DaemonCtl::start(&DaemonOptions::new(daemon_path))
+    let ctl = DaemonCtl::start(&DaemonOptions::new(daemon_path.clone()))
         .await
         .map_err(|e| e.to_string())?;
     let dirs = ctl.dirs().clone();
     let config_dir = dirs.config.clone();
     let data_dir = dirs.data.clone();
     let cache_dir = dirs.cache.clone();
-    let inference_url = ctl.inference_url().to_string();
-    let admin = ctl.admin().clone();
+    let mut inference_url = ctl.inference_url().to_string();
+    let mut admin = ctl.admin().clone();
     let mut ctl = Some(ctl);
 
     // Phase 0：本地优先瞬时首帧（外网请求数 = 0，11 规范 §4.1 / §4.3）
@@ -455,16 +757,21 @@ async fn run(
     let host =
         Arc::new(LocalHost::open_for_current_user_dirs(dirs.clone()).map_err(|e| e.to_string())?);
     host.refresh().await.map_err(|e| e.to_string())?;
-    let matrix = Matrix::new(admin.clone(), Some(host.clone()));
-    let plugins = PluginCenter::new(
+    let mut matrix = Matrix::new(admin.clone(), Some(host.clone()));
+    let mut plugins = PluginCenter::new(
         admin.clone(),
         Some(host.clone()),
         data_dir.clone(),
-        cache_dir,
+        cache_dir.clone(),
     );
 
-    // 首帧立即推送本地总览、已装插件、缓存目录、Agent 状态与日志（绝不等待外网）
-    let _ = tx.send(Update::Agents(live_agent_rows(&host)));
+    // 首帧立即推送本地总览、已装插件、缓存目录、全局 AGENTS.md、Agent 状态与日志（绝不等待外网）
+    push_global_rules(&config_dir, tx);
+    let _ = tx.send(Update::Agents(live_agent_rows(
+        &host,
+        &config_dir,
+        &data_dir,
+    )));
     if let Ok(s) = snapshot(&admin, &host, &matrix).await {
         let _ = tx.send(s);
     }
@@ -515,8 +822,12 @@ async fn run(
     loop {
         if stream.is_none() {
             match admin.events().await {
-                Ok(s) => stream = Some(s),
+                Ok(s) => {
+                    stream = Some(s);
+                    let _ = tx.send(Update::SseConnected(true));
+                }
                 Err(e) => {
+                    let _ = tx.send(Update::SseConnected(false));
                     if tx.send(Update::Error(e.to_string())).is_err() {
                         break;
                     }
@@ -576,6 +887,9 @@ async fn run(
                 let Some(cmd) = req else { break };
                 match cmd {
                     Command::Hub { request, reply } => {
+                        let is_mut = crate::hub::is_mutating(&request);
+                        let cred_mut = crate::hub::mutates_credentials(&request);
+                        let refresh_target = crate::hub::model_refresh_target(&request);
                         if matches!(*request, crate::hub::Request::SkillsConfirm { .. }) {
                             if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
                                 if let Ok(update) = snapshot(&admin, &host, &matrix).await {
@@ -584,9 +898,43 @@ async fn run(
                                 let _ = tx.send(Update::Notice(message));
                             }
                         } else {
-                            let (admin, host, tx) = (admin.clone(), host.clone(), tx.clone());
+                            let (admin, host, matrix, tx) =
+                                (admin.clone(), host.clone(), matrix.clone(), tx.clone());
                             tokio::spawn(async move {
-                                if let Some(message) = crate::hub::run(*request, &admin, &host, reply).await {
+                                if let Some(message) =
+                                    crate::hub::run(*request, &admin, &host, reply).await
+                                {
+                                    if is_mut {
+                                        if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                                            let _ = tx.send(update);
+                                        }
+                                        push_runtime_views(&admin, &host, &tx).await;
+                                        if cred_mut
+                                            && let Ok(quotas) =
+                                                admin.provider_quotas_configured().await
+                                        {
+                                            let _ = tx.send(Update::ProviderQuotas(quotas));
+                                        }
+                                        if let Some((plugin_id, provider_id)) = refresh_target {
+                                            let m_admin = admin.clone();
+                                            let m_host = host.clone();
+                                            let m_tx = tx.clone();
+                                            tokio::spawn(async move {
+                                                let req = RefreshProviderModelsRequest {
+                                                    plugin_id,
+                                                    provider_id,
+                                                    sync_routes: true,
+                                                };
+                                                if let Ok(resp) =
+                                                    m_admin.refresh_provider_models(&req).await
+                                                {
+                                                    let _ = m_tx.send(Update::ProviderModels(resp));
+                                                    push_runtime_views(&m_admin, &m_host, &m_tx)
+                                                        .await;
+                                                }
+                                            });
+                                        }
+                                    }
                                     let _ = tx.send(Update::Notice(message));
                                 }
                             });
@@ -596,15 +944,20 @@ async fn run(
                         Ok(_) => { let _ = tx.send(Update::Saved(row)); }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
-                    Command::RefreshAll => {
-                        push_runtime_views(&admin, &host, tx).await;
-                        managed_nodes = load_managed_nodes(data_dir.clone()).await;
-                        push_traces(&admin, &managed_nodes, tx).await;
-                        let _ = tx.send(Update::Agents(live_agent_rows(&host)));
-                        if let Ok(s) = snapshot(&admin, &host, &matrix).await {
-                            let _ = tx.send(s);
+                    Command::SaveMatrixBatch(rows) => {
+                        if let Some(first) = rows.first() {
+                            let cap = first.capability;
+                            let assignments: Vec<_> =
+                                rows.iter().map(|r| r.assignment.clone()).collect();
+                            match matrix.set_batch(cap, &assignments).await {
+                                Ok(_) => {
+                                    let _ = tx.send(Update::SavedBatch(rows));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Error(e.to_string()));
+                                }
+                            }
                         }
-                        push_plugins_local(&plugins, false, tx).await;
                     }
                     Command::RefreshProviderQuotas => {
                         if !quota_in_flight.swap(true, Ordering::AcqRel) {
@@ -613,7 +966,7 @@ async fn run(
                             let q_tx = tx.clone();
                             let q_guard = Arc::clone(&quota_in_flight);
                             tokio::spawn(async move {
-                                match q_admin.provider_quotas().await {
+                                match q_admin.provider_quotas_configured().await {
                                     Ok(resp) => {
                                         let _ = q_tx.send(Update::ProviderQuotas(resp));
                                     }
@@ -659,7 +1012,11 @@ async fn run(
                         match plugins.confirm_and_apply(&dialog, &confirmed_sha256).await {
                             Ok(res) => {
                                 let msg = if res.applied {
-                                    format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+                                    if dialog.from_version.is_none() {
+                                        format!("{} 已安装 v{}", dialog.plugin_id, dialog.to_version)
+                                    } else {
+                                        format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
+                                    }
                                 } else {
                                     format!(
                                         "{} 更新失败已回退至 v{}",
@@ -668,6 +1025,7 @@ async fn run(
                                     )
                                 };
                                 let _ = tx.send(Update::Notice(msg));
+                                let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
                                 push_plugins_local(&plugins, false, tx).await;
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
@@ -680,6 +1038,7 @@ async fn run(
                     Command::Rollback { id, host: h } => match plugins.rollback(&id, h).await {
                         Ok(ver) => {
                             let _ = tx.send(Update::Notice(format!("{id} 已回退至 v{ver}")));
+                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -688,9 +1047,10 @@ async fn run(
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
-                    Command::RemovePlugin { id } => match admin.remove_plugin(&id).await {
-                        Ok(_) => {
+                    Command::RemovePlugin { id, host: h } => match plugins.remove_plugin(&id, h).await {
+                        Ok(()) => {
                             let _ = tx.send(Update::Notice(format!("已卸载插件 {id}")));
+                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -699,9 +1059,11 @@ async fn run(
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
-                    Command::SwitchExclusive { id } => match admin.activate_exclusive(&id).await {
-                        Ok(_) => {
-                            let _ = tx.send(Update::Notice(format!("已将 {id} 切换为当前独占槽位激活插件")));
+                    Command::SetPluginEnabled { id, host: h, enabled } => match plugins.set_enabled(&id, h, enabled).await {
+                        Ok(()) => {
+                            let verb = if enabled { "已启用" } else { "已停用" };
+                            let _ = tx.send(Update::Notice(format!("{verb}插件 {id}")));
+                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                 let _ = tx.send(s);
@@ -710,11 +1072,143 @@ async fn run(
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
+                    Command::SwitchExclusive { id, slot, host: h } => match plugins.switch_exclusive(&id, &slot, h).await {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Notice(format!("已将 {id} 切换为 {slot} 槽位激活插件")));
+                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_plugins_local(&plugins, false, tx).await;
+                            if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                let _ = tx.send(s);
+                            }
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::SetPluginPinned { id, host: h, pinned } => match plugins.set_pinned(&id, h, pinned).await {
+                        Ok(()) => {
+                            let verb = if pinned { "已锁定版本" } else { "已取消版本锁定" };
+                            let _ = tx.send(Update::Notice(format!("{id} {verb}")));
+                            push_plugins_local(&plugins, false, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::ReloadPlugin { id, host: h } => match plugins.reload_plugin(&id, h).await {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Notice(format!("已热重载插件 {id}")));
+                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_plugins_local(&plugins, false, tx).await;
+                            if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                let _ = tx.send(s);
+                            }
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::ConfirmPlugin { id, host: h, expected_sha256 } => match plugins.confirm_plugin(&id, h, &expected_sha256).await {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Notice(format!("已确认信任插件 {id}")));
+                            let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                            push_plugins_local(&plugins, false, tx).await;
+                            if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                let _ = tx.send(s);
+                            }
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::PluginAction { request, reply } => {
+                        let out = match *request {
+                            PluginDrawerRequest::ListSources => plugins
+                                .sources()
+                                .await
+                                .map(PluginDrawerResponse::Sources)
+                                .map_err(|e| e.to_string()),
+                            PluginDrawerRequest::AddSource { id, repository, index_url } => {
+                                match plugins.add_source(&id, &repository, index_url.as_deref()).await {
+                                    Ok(_) => {
+                                        let _ = tx.send(Update::Notice(format!("已添加插件订阅源 {id}")));
+                                        spawn_catalog_sync(plugins.clone(), tx.clone(), true, false);
+                                        plugins
+                                            .sources()
+                                            .await
+                                            .map(PluginDrawerResponse::Sources)
+                                            .map_err(|e| e.to_string())
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
+                            }
+                            PluginDrawerRequest::RemoveSource { id } => {
+                                match plugins.remove_source(&id).await {
+                                    Ok(()) => {
+                                        let _ = tx.send(Update::Notice(format!("已移除插件订阅源 {id}")));
+                                        push_plugins_local(&plugins, false, tx).await;
+                                        plugins
+                                            .sources()
+                                            .await
+                                            .map(PluginDrawerResponse::Sources)
+                                            .map_err(|e| e.to_string())
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
+                            }
+                            PluginDrawerRequest::PreviewInstallRepo { repository } => {
+                                match plugins.preview_install_repo(&repository).await {
+                                    Ok(dialog) => {
+                                        let _ = tx.send(Update::Approval(dialog));
+                                        Ok(PluginDrawerResponse::PreviewReady)
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
+                            }
+                            PluginDrawerRequest::LoadDetail { id, host: h, module } => plugins
+                                .load_plugin_detail(&id, h, &module)
+                                .await
+                                .map(PluginDrawerResponse::Detail)
+                                .map_err(|e| e.to_string()),
+                            PluginDrawerRequest::SaveDetail { id, host: h, module, granted_hosts, settings } => {
+                                match plugins
+                                    .save_plugin_detail(&id, h, &module, granted_hosts.as_deref(), &settings)
+                                    .await
+                                {
+                                    Ok(detail) => {
+                                        let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
+                                        if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                            let _ = tx.send(s);
+                                        }
+                                        push_runtime_views(&admin, &host, tx).await;
+                                        Ok(PluginDrawerResponse::Detail(detail))
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
+                            }
+                        };
+                        let _ = reply.send(out);
+                    }
                     Command::ProbePeer { id } => match admin.probe_peer(&id).await {
                         Ok(info) => {
                             let _ = tx.send(Update::Notice(format!(
                                 "节点 {} 探活完成（{:?}）",
                                 info.name, info.health
+                            )));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::AddPeer(req) => match admin.add_peer(&req).await {
+                        Ok(info) => {
+                            let _ = tx.send(Update::Notice(format!(
+                                "已添加对等节点 {}（{}）",
+                                info.name, info.id
+                            )));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::UpdatePeer { id, req } => match admin.update_peer(&id, &req).await {
+                        Ok(info) => {
+                            let _ = tx.send(Update::Notice(format!(
+                                "已更新对等节点 {}（{}）",
+                                info.name, info.id
                             )));
                             push_runtime_views(&admin, &host, tx).await;
                         }
@@ -727,25 +1221,127 @@ async fn run(
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
-                    Command::SetPoolStrategy { plugin, pool, strategy } => {
-                        match admin.set_pool_strategy(&plugin, &pool, &strategy).await {
-                            Ok(_) => {
-                                let _ = tx.send(Update::Notice(format!("{plugin}/{pool} 策略已切为 {strategy}")));
+                    Command::CreateApiKey(req) => {
+                        let label = req.label.clone();
+                        match admin.add_api_key(&req).await {
+                            Ok(resp) => {
+                                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                                    kind: "推理面 API Key".into(),
+                                    id: resp.id,
+                                    label,
+                                    secret: resp.secret,
+                                }));
+                                let _ = tx.send(Update::Notice("已签发新推理面 API Key（请及时保存明文）".into()));
                                 push_runtime_views(&admin, &host, tx).await;
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
                     }
-                    Command::AddPoolKey { plugin, pool, label, secret } => {
-                        let req = AddPoolKeyRequest {
-                            label,
-                            secret,
-                            weight: 1,
-                            priority: 0,
+                    Command::RemoveApiKey { id } => match admin.remove_api_key(&id).await {
+                        Ok(_) => {
+                            let _ = tx.send(Update::Notice(format!("已吊销推理面 API Key {id}")));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::CreateAdminKey { label } => match admin.add_admin_key(&label).await {
+                        Ok(resp) => {
+                            let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                                kind: "管理面 Admin Key".into(),
+                                id: resp.id,
+                                label,
+                                secret: resp.secret,
+                            }));
+                            let _ = tx.send(Update::Notice("已签发新管理 Key（请及时保存明文）".into()));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::RemoveAdminKey { id } => match admin.remove_admin_key(&id).await {
+                        Ok(_) => {
+                            let _ = tx.send(Update::Notice(format!("已吊销管理 Key {id}")));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::AddZoneProfile(profile) => match admin.add_zone_profile(&profile).await {
+                        Ok(saved) => {
+                            let _ = tx.send(Update::Notice(format!("已新增安全域策略 {}", saved.id)));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::UpdateZoneProfile(profile) => match admin.update_zone_profile(&profile).await {
+                        Ok(saved) => {
+                            let _ = tx.send(Update::Notice(format!("已更新安全域策略 {}", saved.id)));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::RemoveZoneProfile { id } => match admin.remove_zone_profile(&id).await {
+                        Ok(_) => {
+                            let _ = tx.send(Update::Notice(format!("已删除安全域策略 {id}")));
+                            push_runtime_views(&admin, &host, tx).await;
+                        }
+                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                    },
+                    Command::RestartDaemon => {
+                        let _ = tx.send(Update::Notice("正在排空并重启本机网关…".into()));
+                        if let Some(c) = ctl.take() {
+                            let _ = c.stop().await;
+                        } else {
+                            let _ = admin.shutdown().await;
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                        }
+                        match DaemonCtl::start(&DaemonOptions::new(daemon_path.clone())).await {
+                            Ok(new_ctl) => {
+                                inference_url = new_ctl.inference_url().to_string();
+                                admin = new_ctl.admin().clone();
+                                ctl = Some(new_ctl);
+                                matrix = Matrix::new(admin.clone(), Some(host.clone()));
+                                plugins = PluginCenter::new(
+                                    admin.clone(),
+                                    Some(host.clone()),
+                                    data_dir.clone(),
+                                    cache_dir.clone(),
+                                );
+                                stream = None;
+                                let _ = tx.send(Update::SseConnected(false));
+                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                    let _ = tx.send(s);
+                                }
+                                push_plugins_local(&plugins, false, tx).await;
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice("本机网关已完成排空重启".into()));
+                            }
+                            Err(e) => {
+                                stream = None;
+                                let _ = tx.send(Update::SseConnected(false));
+                                let _ = tx.send(Update::Error(format!("重启本机网关失败：{e}")));
+                            }
+                        }
+                    }
+                    Command::ShutdownDaemon => {
+                        let res = if let Some(c) = ctl.take() {
+                            c.stop().await.map_err(|e| e.to_string())
+                        } else {
+                            admin.shutdown().await.map(|_| ()).map_err(|e| e.to_string())
                         };
-                        match admin.add_pool_key(&plugin, &pool, &req).await {
+                        match res {
+                            Ok(()) => {
+                                stream = None;
+                                let _ = tx.send(Update::SseConnected(false));
+                                let _ = tx.send(Update::Notice("本机网关已排空停止".into()));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!("停止本机网关失败：{e}")));
+                            }
+                        }
+                    }
+                    Command::SetPoolStrategy { plugin, pool, strategy } => {
+                        match admin.set_pool_strategy(&plugin, &pool, &strategy).await {
                             Ok(_) => {
-                                let _ = tx.send(Update::Notice(format!("已向 {plugin}/{pool} 添加 Key")));
+                                let _ = tx.send(Update::Notice(format!("{plugin}/{pool} 策略已切为 {strategy}")));
                                 push_runtime_views(&admin, &host, tx).await;
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -756,8 +1352,127 @@ async fn run(
                             Ok(_) => {
                                 let _ = tx.send(Update::Notice(format!("已从 {plugin}/{pool} 移除 Key #{key_id}")));
                                 push_runtime_views(&admin, &host, tx).await;
+                                if let Ok(quotas) = admin.provider_quotas_configured().await {
+                                    let _ = tx.send(Update::ProviderQuotas(quotas));
+                                }
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::RefreshProviderModels {
+                        plugin_id,
+                        provider_id,
+                        sync_routes,
+                    } => {
+                        let _ = tx.send(Update::ProviderModelsRefreshing(true));
+                        let m_admin = admin.clone();
+                        let m_host = host.clone();
+                        let m_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let req = RefreshProviderModelsRequest {
+                                plugin_id,
+                                provider_id,
+                                sync_routes,
+                            };
+                            match m_admin.refresh_provider_models(&req).await {
+                                Ok(resp) => {
+                                    let total: usize =
+                                        resp.providers.iter().map(|p| p.models.len()).sum();
+                                    let added_routes = resp.routes_added.len();
+                                    let msg = if added_routes > 0 {
+                                        format!(
+                                            "模型目录已刷新（共 {total} 个模型，已增量追加 {added_routes} 条路由）"
+                                        )
+                                    } else {
+                                        format!("模型目录已刷新（共 {total} 个模型）")
+                                    };
+                                    let _ = m_tx.send(Update::ProviderModels(resp));
+                                    push_runtime_views(&m_admin, &m_host, &m_tx).await;
+                                    let _ = m_tx.send(Update::Notice(msg));
+                                }
+                                Err(e) => {
+                                    let _ = m_tx
+                                        .send(Update::Error(format!("刷新上游模型目录失败：{e}")));
+                                }
+                            }
+                            let _ = m_tx.send(Update::ProviderModelsRefreshing(false));
+                        });
+                    }
+                    Command::TestMcpServer { id } => {
+                        let t_admin = admin.clone();
+                        let t_tx = tx.clone();
+                        tokio::spawn(async move {
+                            match t_admin.test_mcp_server(&id).await {
+                                Ok(res) => {
+                                    let msg = if res.ok {
+                                        match res.tool_count {
+                                            Some(n) => format!(
+                                                "MCP 服务「{id}」连通正常（{n} 个工具 · {}ms）",
+                                                res.latency_ms
+                                            ),
+                                            None => format!(
+                                                "MCP 服务「{id}」连通正常（{}ms）",
+                                                res.latency_ms
+                                            ),
+                                        }
+                                    } else {
+                                        format!(
+                                            "MCP 服务「{id}」连通测试失败：{}",
+                                            res.message.as_deref().unwrap_or("未知错误")
+                                        )
+                                    };
+                                    let _ = t_tx.send(Update::McpServerTested(res));
+                                    let _ = t_tx.send(Update::Notice(msg));
+                                }
+                                Err(e) => {
+                                    let _ = t_tx.send(Update::Error(format!(
+                                        "测试 MCP 服务「{id}」失败：{e}"
+                                    )));
+                                }
+                            }
+                        });
+                    }
+                    Command::DeleteMcpServer { id } => match admin.delete_mcp_server(&id).await {
+                        Ok(_) => {
+                            if let Ok(update) = snapshot(&admin, &host, &matrix).await {
+                                let _ = tx.send(update);
+                            }
+                            push_runtime_views(&admin, &host, tx).await;
+                            let _ = tx.send(Update::Notice(format!(
+                                "已删除 MCP 服务「{id}」并清理关联凭据池"
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
+                    },
+                    Command::SaveMcpSearchSources { plugin_id, sources } => {
+                        let current = admin
+                            .settings(&plugin_id, "default")
+                            .await
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        let next =
+                            crate::hub::apply_search_sources_to_settings(&current, &sources);
+                        match admin.put_settings(&plugin_id, "default", &next).await {
+                            Ok(_) => {
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e.to_string()));
+                            }
+                        }
+                    }
+                    Command::SaveRouterSettings(next) => {
+                        match admin.put_settings("router-core", "default", &next).await {
+                            Ok(_) => {
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ =
+                                    tx.send(Update::Notice("模型路由与默认模型配置已保存".into()));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e.to_string()));
+                            }
                         }
                     }
                     Command::SavePipeline(cfg) => {
@@ -785,16 +1500,74 @@ async fn run(
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
                     }
-                    Command::PlanAgentSync { plugin_id } => {
-                        match crate::agent_sync::plan_agent_sync(
+                    Command::SaveGlobalRules { content } => {
+                        match crate::agent_sync::save_global_rules(&config_dir, &content) {
+                            Ok(snap) => {
+                                let _ = tx.send(Update::GlobalRules(snap));
+                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                    &host,
+                                    &config_dir,
+                                    &data_dir,
+                                )));
+                                if let Ok(st) = admin.sync_status().await {
+                                    let _ = tx.send(Update::Sync(st));
+                                }
+                                let _ = tx.send(Update::Notice("全局指令规则（AGENTS.md）已保存".into()));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e));
+                            }
+                        }
+                    }
+                    Command::SaveAgentSyncPolicy { plugin_id, policy } => {
+                        match crate::agent_sync::save_agent_sync_policy(
+                            &config_dir,
+                            &plugin_id,
+                            policy,
+                        ) {
+                            Ok(_) => {
+                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                    &host,
+                                    &config_dir,
+                                    &data_dir,
+                                )));
+                                let _ = tx.send(Update::Notice(format!(
+                                    "已保存 {plugin_id} 接管模式与同步维度"
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e));
+                            }
+                        }
+                    }
+                    Command::PlanAgentSync { plugin_id, policy } => {
+                        let _ = crate::agent_sync::save_agent_sync_policy(
+                            &config_dir,
+                            &plugin_id,
+                            policy.clone(),
+                        );
+                        match crate::agent_sync::plan_agent_sync_with_policy(
                             &admin,
                             &host,
                             &config_dir,
                             &data_dir,
                             &inference_url,
                             &plugin_id,
+                            &policy,
                         )
                         .await
+                        {
+                            Ok(preview) => {
+                                let _ = tx.send(Update::AgentPreview { plugin_id, preview });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e));
+                            }
+                        }
+                    }
+                    Command::PlanAgentUnsync { plugin_id } => {
+                        match crate::agent_sync::plan_agent_unsync(&host, &plugin_id, None, None)
+                            .await
                         {
                             Ok(preview) => {
                                 let _ = tx.send(Update::AgentPreview { plugin_id, preview });
@@ -808,11 +1581,68 @@ async fn run(
                         let digest = preview.digest.clone();
                         match host.apply(&preview, &digest) {
                             Ok(snap_id) => {
+                                let mut notice = format!("{plugin_id} 配置已原子落盘");
+                                if let Some(action) =
+                                    crate::agent_sync::zed_credential_sync_for_preview(
+                                        &plugin_id,
+                                        &preview,
+                                        &inference_url,
+                                    )
+                                {
+                                    match action {
+                                        crate::agent_sync::ZedCredentialSync::Write { api_url } => {
+                                            let store =
+                                                crate::agent_sync::AgentKeyStore::in_data_dir(
+                                                    &data_dir,
+                                                );
+                                            match crate::agent_sync::ensure_agent_api_key(
+                                                &admin, &store, "zed",
+                                            )
+                                            .await
+                                            {
+                                                Ok(key) => {
+                                                    let _ = tx.send(Update::ZedCredentials(
+                                                        ZedCredentialUpdate {
+                                                            api_url,
+                                                            api_key: Some(key),
+                                                        },
+                                                    ));
+                                                    notice = format!(
+                                                        "{plugin_id} 配置已原子落盘，并已同步 Zed 系统钥匙串凭据（重启 Zed 即可看到全部 ZenPie 模型）"
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    notice = format!(
+                                                        "{plugin_id} 配置已落盘，但同步 Zed 钥匙串凭据失败：{err}"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        crate::agent_sync::ZedCredentialSync::Delete {
+                                            api_url,
+                                        } => {
+                                            let _ = tx.send(Update::ZedCredentials(
+                                                ZedCredentialUpdate {
+                                                    api_url,
+                                                    api_key: None,
+                                                },
+                                            ));
+                                            notice = format!(
+                                                "{plugin_id} 已解绑并清理 Zed 系统钥匙串凭据"
+                                            );
+                                        }
+                                    }
+                                }
                                 let _ = tx.send(Update::AgentSynced {
                                     plugin_id: plugin_id.clone(),
                                     snapshot: snap_id,
                                 });
-                                let _ = tx.send(Update::Notice(format!("{plugin_id} 配置已原子落盘")));
+                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                    &host,
+                                    &config_dir,
+                                    &data_dir,
+                                )));
+                                let _ = tx.send(Update::Notice(notice));
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
@@ -820,6 +1650,11 @@ async fn run(
                     Command::RollbackAgentSync { plugin_id, snapshot: snap_id } => {
                         match host.rollback(&snap_id) {
                             Ok(()) => {
+                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                    &host,
+                                    &config_dir,
+                                    &data_dir,
+                                )));
                                 let _ = tx.send(Update::Notice(format!("{plugin_id} 已一键回滚至快照 {snap_id}")));
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -916,31 +1751,41 @@ async fn run(
                                 format!("预览：远端有 {} 项待拉取变更", res.remote_ahead.len())
                             };
                             let _ = tx.send(Update::Notice(msg));
+                            if res.applied {
+                                push_global_rules(&config_dir, tx);
+                                let _ = tx.send(Update::Agents(live_agent_rows(
+                                    &host,
+                                    &config_dir,
+                                    &data_dir,
+                                )));
+                            }
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => {
                             let _ = tx.send(Update::Error(e.to_string()));
                         }
                     },
-                    Command::SyncPush => match admin.sync_push(None).await {
-                        Ok(res) => {
-                            let msg = if !res.conflicts.is_empty() {
-                                format!(
-                                    "推送已暂停：发现 {} 项并发冲突，请逐项裁决",
-                                    res.conflicts.len()
-                                )
-                            } else if res.pushed {
-                                format!("已推送 {} 项本地配置变更", res.pushed_files.len())
-                            } else {
-                                "本地与远端已同步，无需推送".into()
-                            };
-                            let _ = tx.send(Update::Notice(msg));
-                            push_runtime_views(&admin, &host, tx).await;
+                    Command::SyncPush { message } => {
+                        match admin.sync_push(message.as_deref()).await {
+                            Ok(res) => {
+                                let msg = if !res.conflicts.is_empty() {
+                                    format!(
+                                        "推送已暂停：发现 {} 项并发冲突，请逐项裁决",
+                                        res.conflicts.len()
+                                    )
+                                } else if res.pushed {
+                                    format!("已推送 {} 项本地配置变更", res.pushed_files.len())
+                                } else {
+                                    "本地与远端已同步，无需推送".into()
+                                };
+                                let _ = tx.send(Update::Notice(msg));
+                                push_runtime_views(&admin, &host, tx).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e.to_string()));
+                            }
                         }
-                        Err(e) => {
-                            let _ = tx.send(Update::Error(e.to_string()));
-                        }
-                    },
+                    }
                     Command::SyncResolve { path, choice } => {
                         match admin.sync_resolve(&path, choice).await {
                             Ok(st) => {
@@ -966,39 +1811,80 @@ async fn run(
                             let _ = tx.send(Update::Error(e.to_string()));
                         }
                     },
+                    Command::SyncExportSnapshot {
+                        include_secrets,
+                        reply,
+                    } => {
+                        let out = admin
+                            .sync_export(include_secrets)
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|snap| {
+                                serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())
+                            });
+                        let _ = reply.send(out);
+                    }
+                    Command::SyncImportSnapshot { json, reply } => {
+                        let parsed = serde_json::from_str::<SyncGatewaySnapshot>(&json)
+                            .map_err(|e| format!("快照 JSON 格式无效：{e}"));
+                        let out = match parsed {
+                            Ok(snap) => match admin.sync_import(&snap).await {
+                                Ok(res) => {
+                                    let msg = format!(
+                                        "已导入 {} 个配置项（重封装凭据 {} 条）",
+                                        res.applied_files.len(),
+                                        res.imported_secrets
+                                    );
+                                    push_global_rules(&config_dir, tx);
+                                    if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                        let _ = tx.send(s);
+                                    }
+                                    push_runtime_views(&admin, &host, tx).await;
+                                    let _ = tx.send(Update::Notice(msg.clone()));
+                                    Ok(msg)
+                                }
+                                Err(e) => Err(e.to_string()),
+                            },
+                            Err(e) => Err(e),
+                        };
+                        let _ = reply.send(out);
+                    }
                 }
             }
             ev = sse.next() => match ev {
-                Some(Ok(e)) if matches!(
-                    e.event.as_str(),
-                    "hello"
-                        | "resync"
-                        | "config.changed"
-                        | "keypool.changed"
-                        | "plugin.settings_changed"
-                        | "plugin.state_changed"
-                        | "plugin.catalog_updated"
-                        | "plugin.index_refreshed"
-                        | "plugin.updates_checked"
-                        | "plugin.updated"
-                        | "plugin.rolled_back"
-                        | "plugin.removed"
-                        | "pipeline.updated"
-                        | "observer.health_changed"
-                        | "sync.status_changed"
-                ) => {
-                    // SSE 回调严禁发起外网索引拉取，彻底根除回流请求风暴（11 规范 §4.3 第 3 条）
-                    let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);
-                    if tx.send(update).is_err() { break; }
-                    let _ = tx.send(Update::Agents(live_agent_rows(&host)));
-                    push_runtime_views(&admin, &host, tx).await;
-                    if e.event == "hello" {
-                        push_traces(&admin, &managed_nodes, tx).await;
+                Some(Ok(e)) => match classify_sse_event(&e.event) {
+                    SseAction::Monitor => {
+                        push_monitor_views(&admin, &host, &managed_nodes, tx).await;
                     }
-                    push_plugins_local(&plugins, false, tx).await;
+                    SseAction::Storage => {
+                        if let Ok(stats) = admin.storage_stats().await {
+                            let _ = tx.send(Update::Storage(stats));
+                        }
+                    }
+                    SseAction::Pipeline => {
+                        if let Ok(pipeline) = admin.pipeline().await {
+                            let _ = tx.send(Update::Pipeline(pipeline));
+                        }
+                    }
+                    SseAction::Full { refresh_traces } => {
+                        // SSE 回调严禁发起外网索引拉取，彻底根除回流请求风暴（11 规范 §4.3 第 3 条）
+                        let update = snapshot(&admin, &host, &matrix).await.unwrap_or_else(Update::Error);
+                        if tx.send(update).is_err() { break; }
+                        push_global_rules(&config_dir, tx);
+                        let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
+                        push_runtime_views(&admin, &host, tx).await;
+                        if refresh_traces {
+                            managed_nodes = load_managed_nodes(data_dir.clone()).await;
+                            push_traces(&admin, &managed_nodes, tx).await;
+                        }
+                        push_plugins_local(&plugins, false, tx).await;
+                    }
+                    SseAction::Ignore => {}
+                },
+                _ => {
+                    stream = None;
+                    let _ = tx.send(Update::SseConnected(false));
                 }
-                Some(Ok(_)) => (),
-                _ => { stream = None; }
             }
         }
     }
@@ -1015,4 +1901,60 @@ async fn run(
         u.keep_armed_until_exit();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SseAction, classify_sse_event};
+
+    #[test]
+    fn classify_sse_event_covers_all_gateway_events() {
+        assert_eq!(classify_sse_event("monitor.updated"), SseAction::Monitor);
+        assert_eq!(classify_sse_event("storage.changed"), SseAction::Storage);
+        assert_eq!(
+            classify_sse_event("observer.health_changed"),
+            SseAction::Pipeline
+        );
+        assert_eq!(
+            classify_sse_event("hello"),
+            SseAction::Full {
+                refresh_traces: true
+            }
+        );
+        assert_eq!(
+            classify_sse_event("resync"),
+            SseAction::Full {
+                refresh_traces: true
+            }
+        );
+        for ev in [
+            "config.changed",
+            "keypool.changed",
+            "provider.models_updated",
+            "plugin.settings_changed",
+            "plugin.state_changed",
+            "plugin.reloaded",
+            "plugin.catalog_updated",
+            "plugin.index_refreshed",
+            "plugin.updates_checked",
+            "plugin.updated",
+            "plugin.rolled_back",
+            "plugin.removed",
+            "plugin.sources_changed",
+            "plugin.exclusive_switched",
+            "peer.state_changed",
+            "peer.catalog_changed",
+            "pipeline.updated",
+            "sync.status_changed",
+        ] {
+            assert_eq!(
+                classify_sse_event(ev),
+                SseAction::Full {
+                    refresh_traces: false
+                },
+                "event {ev} must map to Full local refresh"
+            );
+        }
+        assert_eq!(classify_sse_event("heartbeat"), SseAction::Ignore);
+    }
 }

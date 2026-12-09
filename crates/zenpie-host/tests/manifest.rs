@@ -13,9 +13,9 @@ const MCP_HUB: &str = r#"
 schema_version = 1
 id = "mcp-hub"
 name = "MCP Hub"
-version = "0.1.0"
-abi_version = "0.1"
-decl_version = "0.1"
+version = "1.0.0"
+abi_version = "1.0"
+decl_version = "1.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -51,8 +51,8 @@ const AGENT_CODEX: &str = r#"
 schema_version = 1
 id = "agent-codex"
 name = "Codex Agent"
-version = "0.1.0"
-abi_version = "0.1"
+version = "1.0.0"
+abi_version = "1.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/ZenAppDev/zenpie-plugins"
@@ -157,26 +157,25 @@ fn rejects_wrong_schema_version() {
 
 fn with_abi(abi: &str) -> Manifest {
     let text = MCP_HUB.replace(
-        r#"abi_version = "0.1""#,
+        r#"abi_version = "1.0""#,
         &format!(r#"abi_version = "{abi}""#),
     );
     Manifest::parse(&text).expect("语法合法")
 }
 
 #[test]
-fn accepts_current_and_legacy_abi() {
-    // 1.0 是当前代；0.1 是 1.0 定版前发布的插件，宿主在 2.0 前继续兼容。
-    for abi in ["1.0", "0.1"] {
-        with_abi(abi)
-            .validate(&HostPolicy::default())
-            .unwrap_or_else(|e| panic!("{abi} 应兼容：{e}"));
-    }
+fn accepts_current_abi_only() {
+    with_abi("1.0")
+        .validate(&HostPolicy::default())
+        .expect("1.0 应兼容");
 }
 
 #[test]
 fn rejects_unsupported_abi() {
-    // 1.x 次版本高于宿主、主版本不同、未登记的 0.x、格式不对：一律拒绝
-    for abi in ["1.1", "2.0", "0.9", "0.2", "1.0.0", "x.y", ""] {
+    // 预发布 0.1 已退役；1.x 次版本高于宿主、主版本不同、格式不对：一律拒绝
+    for abi in [
+        "0.1", "0.0.1", "1.1", "2.0", "0.9", "0.2", "1.0.0", "x.y", "",
+    ] {
         let err = with_abi(abi)
             .validate(&HostPolicy::default())
             .expect_err(abi);
@@ -188,14 +187,27 @@ fn rejects_unsupported_abi() {
 }
 
 #[test]
+fn rejects_legacy_0_1_decl_version() {
+    let text = MCP_HUB.replace(r#"decl_version = "1.0""#, r#"decl_version = "0.1""#);
+    let m = Manifest::parse(&text).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("0.1 decl 必须拒绝");
+    assert!(
+        matches!(err, ManifestError::IncompatibleDeclVersion { .. }),
+        "{err}"
+    );
+}
+
+#[test]
 fn version_matching_follows_semver_from_1_0() {
     use zenpie_host::version_supported;
-    let host = ["1.2", "0.1"];
+    let host = ["1.2"];
     assert!(version_supported("1.0", &host), "1.x 次版本向下兼容");
     assert!(version_supported("1.2", &host));
     assert!(!version_supported("1.3", &host));
-    assert!(version_supported("0.1", &host));
-    assert!(!version_supported("0.2", &host), "0.x 只认逐个登记的版本");
+    assert!(!version_supported("0.1", &host), "0.x 预发布版本不再受支持");
+    assert!(!version_supported("0.2", &host));
     assert!(version_supported("1", &host), "缺省次版本视为 0");
 }
 
@@ -243,8 +255,8 @@ fn rejects_manifest_without_modules() {
 schema_version = 1
 id = "empty"
 name = "Empty"
-version = "0.1.0"
-abi_version = "0.1"
+version = "1.0.0"
+abi_version = "1.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/x/y"

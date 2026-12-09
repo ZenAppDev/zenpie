@@ -19,15 +19,18 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 use zenpie_api::{
-    ADMIN_HEADER, AddPeerRequest, AddPoolKeyRequest, ApiError, ApplyUpdateResult, CacheMode,
-    ClearCacheResult, ConfirmRequest, DiscoverResponse, Event, KeySummary, LogEntry, NewKeyRequest,
-    NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
-    PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
-    PluginUpdateStatus, PoolStatus, ProviderQuotaResponse, RequestTrace, RollbackResult,
-    SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
-    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
-    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, UpdatePeerRequest,
-    ZoneProfile, paths,
+    ADMIN_HEADER, AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ApiError,
+    ApplyUpdateResult, CacheMode, ClearCacheResult, ConfirmRequest, DiscoverResponse, Event,
+    KeySummary, LogEntry, McpServerInfo, McpServerTestResult, NewKeyRequest, NewKeyResponse,
+    ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
+    PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus,
+    PoolStatus, ProviderAuthorizeRequest, ProviderDescriptorInfo, ProviderFinishRequest,
+    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest, RequestTrace,
+    RollbackResult, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
+    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
+    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
+    SyncStatus, UpdateMcpServerRequest, UpdatePeerRequest, UpdatePoolKeyRequest, ZoneProfile,
+    paths,
 };
 
 /// 客户端错误。
@@ -250,6 +253,11 @@ impl AdminClient {
         self.post(&paths::plugin(id, "disable"), &json!({})).await
     }
 
+    /// 热重载插件实例。
+    pub async fn reload_plugin(&self, id: &str) -> Result<Value, ClientError> {
+        self.post(&paths::plugin(id, "reload"), &json!({})).await
+    }
+
     /// 读插件模块设置。
     pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
         self.get(&paths::settings(id, module)).await
@@ -265,6 +273,24 @@ impl AdminClient {
         self.put(&paths::settings(id, module), value).await
     }
 
+    /// 读插件运行期授权主机列表。
+    pub async fn granted_hosts(&self, id: &str) -> Result<Vec<String>, ClientError> {
+        self.get(&paths::plugin(id, "granted-hosts")).await
+    }
+
+    /// 写插件运行期授权主机列表（自建供应商 / 搜索源 / MCP 服务域名白名单）。
+    pub async fn put_granted_hosts(
+        &self,
+        id: &str,
+        hosts: &[String],
+    ) -> Result<Value, ClientError> {
+        self.put(
+            &paths::plugin(id, "granted-hosts"),
+            &json!({"hosts": hosts}),
+        )
+        .await
+    }
+
     /// 签发推理面 API Key。
     pub async fn add_api_key(&self, req: &NewKeyRequest) -> Result<NewKeyResponse, ClientError> {
         self.post(paths::API_KEYS, req).await
@@ -273,6 +299,11 @@ impl AdminClient {
     /// 推理面 API Key 列表。
     pub async fn api_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
         self.get(paths::API_KEYS).await
+    }
+
+    /// 吊销指定推理面 API Key。
+    pub async fn remove_api_key(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&format!("{}/{id}", paths::API_KEYS)).await
     }
 
     /// 用推理面 API Key 查询本机网关当前可路由的模型列表（`GET {inference_base}/v1/models`，直连不走代理）。
@@ -326,6 +357,11 @@ impl AdminClient {
         Ok(out)
     }
 
+    /// 管理 Key 列表。
+    pub async fn admin_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
+        self.get(paths::ADMIN_KEYS).await
+    }
+
     /// 签发管理 Key。
     pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
         self.post(
@@ -338,14 +374,65 @@ impl AdminClient {
         .await
     }
 
+    /// 吊销指定管理 Key（网关禁止删除最后一把管理 Key）。
+    pub async fn remove_admin_key(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&format!("{}/{id}", paths::ADMIN_KEYS)).await
+    }
+
     /// KeyPool 概览。
     pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
         self.get(paths::KEYPOOLS).await
     }
 
+    /// 列出全部活跃模型供应商插件声明的供应商（不触发上游配额查询）。
+    pub async fn providers(&self) -> Result<Vec<ProviderDescriptorInfo>, ClientError> {
+        self.get(paths::PROVIDERS).await
+    }
+
     /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。
     pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
         self.get(paths::PROVIDERS_QUOTA).await
+    }
+
+    /// 仅查询已配置 KeyPool 的活跃供应商配额与余额（自适应过滤未绑定供应商/区域）。
+    pub async fn provider_quotas_configured(&self) -> Result<ProviderQuotaResponse, ClientError> {
+        self.get(&format!("{}?configured_only=true", paths::PROVIDERS_QUOTA))
+            .await
+    }
+
+    /// 零阻塞读取网关已缓存的供应商模型目录快照（`GET /api/v1/providers/models`）。
+    pub async fn provider_models(&self) -> Result<ProviderModelsResponse, ClientError> {
+        self.get(paths::PROVIDERS_MODELS).await
+    }
+
+    /// 手动强制刷新供应商模型目录（`POST /api/v1/providers/models/refresh`，绕过 Fresh TTL）。
+    pub async fn refresh_provider_models(
+        &self,
+        req: &RefreshProviderModelsRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
+    }
+
+    /// 订阅/OAuth 供应商登录第一步（返回验证地址、设备码或引导说明）。
+    pub async fn provider_authorize(
+        &self,
+        plugin: &str,
+        provider: &str,
+        req: &ProviderAuthorizeRequest,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::provider_authorize(plugin, provider), req)
+            .await
+    }
+
+    /// 订阅/OAuth 供应商登录第二步（轮询或提交回填码换取凭据并加密写入 KeyPool）。
+    pub async fn provider_finish(
+        &self,
+        plugin: &str,
+        provider: &str,
+        req: &ProviderFinishRequest,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::provider_finish(plugin, provider), req)
+            .await
     }
 
     /// 往 KeyPool 加 Key。
@@ -358,6 +445,17 @@ impl AdminClient {
         self.post(&paths::pool_keys(plugin, pool), req).await
     }
 
+    /// 原地更新 KeyPool 中的一把 Key（改备注/权重/优先级或轮换凭据明文）。
+    pub async fn update_pool_key(
+        &self,
+        plugin: &str,
+        pool: &str,
+        key_id: u64,
+        req: &UpdatePoolKeyRequest,
+    ) -> Result<Value, ClientError> {
+        self.put(&paths::pool_key(plugin, pool, key_id), req).await
+    }
+
     /// 从 KeyPool 删除一把 Key。
     pub async fn remove_pool_key(
         &self,
@@ -366,6 +464,38 @@ impl AdminClient {
         key_id: u64,
     ) -> Result<Value, ClientError> {
         self.delete(&paths::pool_key(plugin, pool, key_id)).await
+    }
+
+    /// 列出已接入的远程 MCP 服务及其脱敏鉴权头配置。
+    pub async fn mcp_servers(&self) -> Result<Vec<McpServerInfo>, ClientError> {
+        self.get(paths::MCP_SERVERS).await
+    }
+
+    /// 手动添加远程 MCP 服务（凭据经宿主加密写入 KeyPool，主机自动加入授权白名单）。
+    pub async fn add_mcp_server(
+        &self,
+        req: &AddMcpServerRequest,
+    ) -> Result<McpServerInfo, ClientError> {
+        self.post(paths::MCP_SERVERS, req).await
+    }
+
+    /// 修改已接入远程 MCP 服务的名称、端点或鉴权头配置。
+    pub async fn update_mcp_server(
+        &self,
+        id: &str,
+        req: &UpdateMcpServerRequest,
+    ) -> Result<McpServerInfo, ClientError> {
+        self.put(&paths::mcp_server(id), req).await
+    }
+
+    /// 删除远程 MCP 服务（同步清理能力分配与独占 KeyPool）。
+    pub async fn delete_mcp_server(&self, id: &str) -> Result<Value, ClientError> {
+        self.delete(&paths::mcp_server(id)).await
+    }
+
+    /// 测试已接入远程 MCP 服务的连通性与可用工具数。
+    pub async fn test_mcp_server(&self, id: &str) -> Result<McpServerTestResult, ClientError> {
+        self.post(&paths::mcp_server_test(id), &json!({})).await
     }
 
     /// 修改 KeyPool 负载均衡策略（`random` / `round_robin` / `failover`）。

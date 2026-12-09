@@ -56,14 +56,33 @@ impl Default for WindowPrefs {
 }
 
 impl WindowPrefs {
-    /// 按当前可用显示器可视边界 `[(x, y, w, h)]` 钳制窗口尺寸与位置，防止外接屏拔掉后窗口飞出可视区（§3.1）。
+    /// 若仍是旧版未手动调整过的默认尺寸（1240×800 且无自定义位置/最大化），平滑升级到新版默认窗口尺寸。
+    pub fn upgrade_legacy_default(&mut self) {
+        if self.x.is_none()
+            && self.y.is_none()
+            && !self.maximized
+            && (self.width - size::LEGACY_DEFAULT_WINDOW.0).abs() < 1.0
+            && (self.height - size::LEGACY_DEFAULT_WINDOW.1).abs() < 1.0
+        {
+            self.width = size::DEFAULT_WINDOW.0;
+            self.height = size::DEFAULT_WINDOW.1;
+        }
+    }
+
+    /// 按当前可用显示器可视边界 `[(x, y, w, h)]` 钳制窗口尺寸与位置，防止外接屏拔掉后窗口飞出可视区或超出小屏工作区（§3.1）。
     pub fn clamp_to_displays(&mut self, displays: &[(f32, f32, f32, f32)]) {
         self.width = self.width.max(size::MIN_WINDOW.0);
         self.height = self.height.max(size::MIN_WINDOW.1);
         if displays.is_empty() {
             return;
         }
+        // 未记录位置（首次居中打开）时，按主屏可视区留白 40px 钳制，避免 1080p@125% 屏被任务栏裁切
         let (Some(x), Some(y)) = (self.x, self.y) else {
+            let (_, _, dw, dh) = displays[0];
+            let max_w = (dw - 40.0).max(size::MIN_WINDOW.0);
+            let max_h = (dh - 40.0).max(size::MIN_WINDOW.1);
+            self.width = self.width.min(max_w);
+            self.height = self.height.min(max_h);
             return;
         };
         let visible = displays.iter().any(|&(dx, dy, dw, dh)| {
@@ -73,8 +92,8 @@ impl WindowPrefs {
         });
         if !visible {
             let (dx, dy, dw, dh) = displays[0];
-            self.width = self.width.min(dw.max(size::MIN_WINDOW.0));
-            self.height = self.height.min(dh.max(size::MIN_WINDOW.1));
+            self.width = self.width.min((dw - 40.0).max(size::MIN_WINDOW.0));
+            self.height = self.height.min((dh - 40.0).max(size::MIN_WINDOW.1));
             self.x = Some(dx + ((dw - self.width) * 0.5).max(0.0));
             self.y = Some(dy + ((dh - self.height) * 0.5).max(0.0));
         }
@@ -157,6 +176,7 @@ impl DesktopPrefs {
         if prefs.plugin_center_tab > 2 {
             prefs.plugin_center_tab = default_plugin_tab();
         }
+        prefs.window.upgrade_legacy_default();
         (prefs, quarantined)
     }
 
@@ -268,5 +288,41 @@ mod tests {
             ..DesktopPrefs::default()
         };
         assert_eq!(prefs.resolve_page(&[]), PageId::Overview);
+    }
+
+    #[test]
+    fn upgrades_untouched_legacy_window_default_and_clamps_to_small_display() {
+        let mut legacy = WindowPrefs {
+            x: None,
+            y: None,
+            width: size::LEGACY_DEFAULT_WINDOW.0,
+            height: size::LEGACY_DEFAULT_WINDOW.1,
+            maximized: false,
+        };
+        legacy.upgrade_legacy_default();
+        assert_eq!(
+            (legacy.width, legacy.height),
+            size::DEFAULT_WINDOW,
+            "未调整过的旧默认尺寸应平滑升级到新默认尺寸"
+        );
+        // 1080p@125% (1536x824 可视区) 居中钳制不超任务栏
+        legacy.clamp_to_displays(&[(0.0, 0.0, 1536.0, 824.0)]);
+        assert!(legacy.width <= 1496.0);
+        assert!(legacy.height <= 784.0);
+
+        // 用户手动拖动/缩放过的 1240x800 保留原值
+        let mut custom = WindowPrefs {
+            x: Some(120.0),
+            y: Some(80.0),
+            width: size::LEGACY_DEFAULT_WINDOW.0,
+            height: size::LEGACY_DEFAULT_WINDOW.1,
+            maximized: false,
+        };
+        custom.upgrade_legacy_default();
+        assert_eq!(
+            (custom.width, custom.height),
+            size::LEGACY_DEFAULT_WINDOW,
+            "已记录位置的用户窗口不应被强行改写"
+        );
     }
 }

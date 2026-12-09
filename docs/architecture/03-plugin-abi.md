@@ -71,7 +71,7 @@ zenpie 是微内核插件加载器，所有业务能力（路由、模型供应�
 
 ## 3. Track A：纯 Rust WebAssembly 运行时契约（`wasmi` + Core Wasm）
 
-为坚守网关侧真·零 C 编译红线（ADR-0004、ADR-0002）并规避 macOS JIT 权限与平台相关 AOT 缓存复杂度，zenpie 选用 **100% 纯 Rust 的 `wasmi` 解释器**作为跨平台默认 Wasm 执行引擎：
+为坚守核心与宿主库真·零 C 编译红线（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)、ADR-0002）并规避 macOS JIT 权限与平台相关 AOT 缓存复杂度，zenpie 选用 **100% 纯 Rust 的 `wasmi` 解释器**作为跨平台默认 Wasm 执行引擎：
 
 - **纯 Rust 零 C 编译与无 JIT**：`wasmi` 不依赖 `cc`/`cmake` 或 Cranelift JIT，`CC=/bin/false` 在三平台全通过，且 macOS 公证无需 `com.apple.security.cs.allow-jit`。
 - **Core Wasm 承载 + WIT 接口真源**：`wit/zenpie-plugin.wit` 作为语言无关的逻辑接口真源（定义全部宿主导入、槽位导出与错误码）；因 `wasmi` 执行 Core WebAssembly 模块（`wasm32-unknown-unknown`），`zenpie-plugin::export_plugin!` 宏将作者的一套纯 Rust 异步代码编译为标准 Core Wasm 模块，按线性内存 `(ptr, len)` 传递 UTF-8 JSON 控制载荷与 `u32` `BodyHandle` 数据流句柄，作者无需手写任何指针或 ABI 胶水。
@@ -720,9 +720,9 @@ ZenAppDev/zenpie-plugins/
 | `schema_version` | `u32` | 是 | 清单格式版本，当前固定为 `1` |
 | `id` | `string` | 是 | 全局唯一插件标识，正则 `^[a-z0-9][a-z0-9-]{1,62}$` |
 | `name` | `string` | 是 | 展示名称（1–64 字符） |
-| `version` | `string` | 是 | 语义化版本号（SemVer，如 `"0.1.0"`） |
-| `abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（当前 `"1.0"`；`"0.1"` 为 1.0 前的预发布代，宿主继续兼容，见 [core-wasm-abi.md §11](../specs/core-wasm-abi.md)） |
-| `decl_version` | `string` | 否 | 声明式 UI 协议版本（当前 `"1.0"`，宿主同时接受 `"0.1"`；无 UI 插件可省略） |
+| `version` | `string` | 是 | 语义化版本号（SemVer，如 `"1.0.0"`） |
+| `abi_version` | `string` | 是 | 兼容的 `zenpie-abi` 主次版本（当前仅支持 `"1.0"` 及后续 `1.x`，预发布 `"0.1"` 已退役，见 [core-wasm-abi.md §11](../specs/core-wasm-abi.md)） |
+| `decl_version` | `string` | 否 | 声明式 UI 协议版本（当前仅支持 `"1.0"` 及后续 `1.x`；无 UI 插件可省略） |
 | `kind` | `string` | 是 | `"declarative"` \| `"wasm"` \| `"rust-dylib"` |
 | `activation` | `string` | 是 | `"eager"`（随宿主即刻实例化）\| `"lazy"`（首次命中才实例化；可被用户在界面按静/动态策略覆盖） |
 | `repository` | `string` | 是 | 来源 GitHub 仓库 HTTPS URL |
@@ -734,44 +734,12 @@ ZenAppDev/zenpie-plugins/
 | `[capabilities]` | table | 是 | 最小权限声明（缺省全部为空/`false`，未声明项一律拒绝）：`http_allow_hosts`（HTTPS 主机白名单）、`use_slots`（可调用的能力总线槽位）、`storage`（是否开放 `data/` 隔离 KV）、`agent_paths`（本地只读探测路径白名单，仅 `skills`/`agent` 可用）、`probe_binaries`（允许探测版本的 CLI 二进制名，仅本地槽位可用） |
 | `[limits]` | table | 否 | 插件自声明资源期望（`max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`），受宿主硬上限钳制 |
 
-**完整示例（网关独占 Wasm 插件 + 本地 Agent 能力段对照）**：
+**清单结构与完整样例**：完整字段定义以 [`crates/zenpie-host/src/manifest.rs`](../../crates/zenpie-host/src/manifest.rs) 为准，完整可解析样例见 [`crates/zenpie-host/tests/manifest.rs`](../../crates/zenpie-host/tests/manifest.rs)（`mcp-hub` 网关独占 Wasm 插件清单）。一份合规 `1.0` 清单由顶层元信息（`schema_version = 1`、`abi_version = "1.0"`、`decl_version = "1.0"`、`kind`、`activation` 等）与以下四个区块组成：
 
-```toml
-schema_version = 1
-id = "mcp-hub"
-name = "MCP Hub"
-version = "0.1.0"
-abi_version = "1.0"
-decl_version = "1.0"
-kind = "wasm"
-activation = "lazy"
-repository = "https://github.com/ZenAppDev/zenpie-plugins"
-license = "MIT"
-description = "Unified MCP hub exposing external MCP servers and web_search/fetch tools with KeyPool scheduling"
-
-[[modules]]
-slot = "mcp"
-name = "default"
-cardinality = "exclusive"
-
-[ui]
-nav_slot = "capability"
-layout = "master_detail"
-label = "MCP"
-icon = "icon.svg"
-
-[capabilities]
-http_allow_hosts = ["api.tavily.com", "api.exa.ai", "api.search.brave.com"]
-use_slots = ["skills"]
-storage = true
-agent_paths = []
-probe_binaries = []
-
-[limits]
-max_memory_mb = 64
-call_timeout_ms = 15000
-idle_reclaim_secs = 300
-```
+- `[[modules]]`：至少一条 `{ slot, name, cardinality }`，且 `cardinality` 必须与槽位基数一致。
+- `[ui]`：声明 `nav_slot`（仅独占槽位可用 `"capability"`）、`layout`、`label` 与 `icon`。
+- `[capabilities]`：最小权限白名单（`http_allow_hosts`、`use_slots`、`storage`、`agent_paths`、`probe_binaries`）。
+- `[limits]`：期望的 `max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`（运行时受宿主硬上限钳制）。
 
 > 本地 Agent 插件（如 `agent-codex`）示例差异：`[[modules]]` 为 `slot = "agent"`、`cardinality = "multi"`；`[ui]` 必须设 `nav_slot = "none"`（自动聚合进「Agent 接入」卡片页）；`[capabilities]` 声明 `agent_paths = ["$HOME/.codex/**"]`、`probe_binaries = ["codex"]`、`http_allow_hosts = []`。
 
@@ -857,7 +825,7 @@ idle_reclaim_secs = 300
 - `zenpie-api` 冻结 `1.0` 管理面数据契约与宽容反序列化约定；
 - `zenpie-abi`、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` 的 crate 版本独立为 `1.0.0`，不再跟随宿主工作区版本（发版脚本只改写与工作区同版本的内部 crate）；CI `publishable` 对五者执行 `cargo package`，不再被 Track B 阻塞。
 
-**旧插件兼容**（[ADR-0009](../adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md)）：宿主同时登记 `1.0` 与 `0.1` 两代 ABI（[core-wasm-abi.md §11](../specs/core-wasm-abi.md)），`abi_version = "0.1"` 的已发布插件无需重编即可在 `1.0` 宿主上加载；`0.1` 兼容代保留到 `2.0`。
+**版本代演进**（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）：预发布 `0.1` 兼容代已退役，宿主当前仅登记 `1.0` 代（[core-wasm-abi.md §11](../specs/core-wasm-abi.md)）；`abi_version = "0.1"` 与 `decl_version = "0.1"` 的旧插件不再加载，后续 `1.x` 次版本演进继续通过 `GENERATIONS` 保持同主版本向下兼容。
 
 **Rust 侧结构体演进约定（`1.x` 内不破坏下游编译）**：
 - 契约 crate 的公开结构体全部实现 `Default`；`1.x` 只追加带 `#[serde(default)]` 的字段，不删除、不改名、不改类型；

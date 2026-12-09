@@ -247,7 +247,7 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 | Crate | 职责增量 | 架构红线 |
 | --- | --- | --- |
 | `zenpie-api` | 新增 `PipelineConfig`、`MiddlewareBinding`、`ObserverBinding`、`PipelineStatus` 与 `/api/v1/pipeline*` 路径常量 | 纯契约，未知字段宽容 |
-| `zenpie-core` | `GatewayConfig` 增加 `pipeline` 字段与校验逻辑 | 零 C 编译（[ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)） |
+| `zenpie-core` | `GatewayConfig` 增加 `pipeline` 字段与校验逻辑 | 零 C 编译（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)） |
 | `zenpie-host` | 补齐 `Loader` 对 `Slot::Middleware` / `Slot::Observer` 多例调用封装（含 `BodyHandle` 透传/替换回收） | 复用 `wasmi` Core Wasm 运行时，零新 C 依赖 |
 | `zenpied` | 在 `/v1/*` 与 `/mcp` 接入中间件洋葱执行器与独立有界观察者扇出总线，暴露 `/api/v1/pipeline` 与 `flush` | 不引入图形与 `zenpie-agent` |
 | `zenpie-client` / `desktop` | 封装管线管理 API；在「模型与路由」与「用量与日志」提供零侧边栏膨胀的管线排序与观察者状态面板 | UI 层不依赖 `zenpie-core` / `zenpied` |

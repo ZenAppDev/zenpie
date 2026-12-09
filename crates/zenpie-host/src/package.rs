@@ -251,8 +251,8 @@ mod tests {
 schema_version = 1
 id = "pkg-demo"
 name = "Pkg Demo"
-version = "0.1.0"
-abi_version = "0.1"
+version = "1.0.0"
+abi_version = "1.0"
 kind = "wasm"
 activation = "lazy"
 repository = "https://github.com/example/pkg-demo"

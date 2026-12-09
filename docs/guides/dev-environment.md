@@ -4,7 +4,7 @@
 
 安装 Git 和 `rustup`。进入仓库后，`rustup` 会按根目录的 [`rust-toolchain.toml`](../../rust-toolchain.toml) 安装固定版本的 Rust、`rustfmt`、`clippy`，以及端到端测试用于编译夹具的 `wasm32-unknown-unknown` 目标。运行文档检查还需要 Node.js 18 或更高版本。[项目工具配置](../../package.json)
 
-网关的依赖树可以在没有 C/C++ 编译器的环境里构建。桌面端使用 `gpui-kit`，需要对应平台的图形开发环境。[构建依赖审计](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)
+核心与宿主库（`zenpie-core` / `zenpie-host`）可在没有 C/C++ 编译器的环境里构建；`zenpied` 与 `zenpie-desktop` 可执行入口经审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端使用 `gpui-kit` 需要对应平台的图形开发环境。[构建依赖审计](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)
 
 ### macOS
 

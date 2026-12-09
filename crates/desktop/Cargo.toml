@@ -26,6 +26,7 @@ zenpie-api = { workspace = true }
 zenpie-client = { workspace = true }
 zenpie-decl = { workspace = true }
 zenpie-x = { workspace = true }
+mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -35,6 +36,9 @@ gpui-kit = { workspace = true }
 # 各节点 Admin Key 存系统安全存储（ADR-0005）：macOS Keychain / Windows Credential Manager /
 # Linux 经纯 Rust zbus 访问 Secret Service（crypto-rust，零 C），不可用时回退 0600 文件
 keyring = { version = "4.2", default-features = false, features = ["v1"] }
+
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+vc-ltl.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

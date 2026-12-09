@@ -482,6 +482,36 @@ impl HostKeyPools {
             );
     }
 
+    /// 移除一个 KeyPool（立即释放内存中的明文缓存），返回该池是否存在。
+    pub fn remove(&self, plugin_id: &str, pool_id: &str) -> bool {
+        self.pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(plugin_id.to_string(), pool_id.to_string()))
+            .is_some()
+    }
+
+    /// 仅保留满足条件的池，用于配置变更后清理已删除池的内存明文。
+    pub fn retain_pools<F>(&self, mut keep: F)
+    where
+        F: FnMut(&str, &str) -> bool,
+    {
+        self.pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(plugin_id, pool_id), _| keep(plugin_id, pool_id));
+    }
+
+    /// 将指定 Key 的运行态健康状态重置为健康（例如凭据轮换后清除 `invalid`/`cooldown`）。
+    pub fn reset_key_health(&self, plugin_id: &str, pool_id: &str, key_id: u64) -> bool {
+        let Some(entry) = self.entry(plugin_id, pool_id) else {
+            return false;
+        };
+        entry.pool.reset_health(zenpie_core::KeyId(key_id));
+        self.notify_change();
+        true
+    }
+
     fn entry(&self, plugin_id: &str, pool_id: &str) -> Option<Arc<PoolEntry>> {
         self.pools
             .lock()
@@ -1222,5 +1252,56 @@ mod virtual_root_tests {
             Some("rules".into())
         );
         assert!(split_virtual("$WORKSPACEX/a").is_none(), "前缀必须完整匹配");
+    }
+
+    #[test]
+    fn host_keypools_remove_retain_and_reset_health() {
+        let pools = HostKeyPools::default();
+        let clock: Arc<dyn zenpie_core::Clock> = Arc::new(zenpie_core::SystemClock);
+        pools.insert(
+            "provider-minimax",
+            "minimax-cn",
+            zenpie_core::PoolConfig::default(),
+            vec![(
+                zenpie_core::KeySlot::new(zenpie_core::KeyId(1)),
+                "sk-secret-a".into(),
+            )],
+            Arc::clone(&clock),
+        );
+        pools.insert(
+            "mcp-hub",
+            "context7",
+            zenpie_core::PoolConfig::default(),
+            vec![(
+                zenpie_core::KeySlot::new(zenpie_core::KeyId(1)),
+                "ctx7-secret-b".into(),
+            )],
+            clock,
+        );
+
+        pools.report(
+            "provider-minimax",
+            "minimax-cn",
+            "1",
+            KeyOutcome::Unauthorized,
+        );
+        assert_eq!(
+            pools.snapshot("provider-minimax", "minimax-cn")[0].health(),
+            zenpie_core::Health::Invalid
+        );
+        assert!(pools.reset_key_health("provider-minimax", "minimax-cn", 1));
+        assert_eq!(
+            pools.snapshot("provider-minimax", "minimax-cn")[0].health(),
+            zenpie_core::Health::Healthy
+        );
+
+        pools.retain_pools(|plugin, pool| plugin == "provider-minimax" && pool == "minimax-cn");
+        assert!(pools.snapshot("mcp-hub", "context7").is_empty());
+        assert_eq!(pools.redact("leak ctx7-secret-b"), "leak ctx7-secret-b");
+        assert_eq!(pools.redact("leak sk-secret-a"), "leak ••••");
+
+        assert!(pools.remove("provider-minimax", "minimax-cn"));
+        assert!(!pools.remove("provider-minimax", "minimax-cn"));
+        assert!(pools.snapshot("provider-minimax", "minimax-cn").is_empty());
     }
 }

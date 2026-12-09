@@ -4,9 +4,21 @@
 > 实测环境：macOS 26（Apple Silicon, aarch64-apple-darwin）、rustc 1.100.1、cargo 1.100.1。
 > 探针代码见 [spikes/](../../spikes/README.md)，可复现。
 
+## 2026-12-09 增补：入口启用 `mimalloc` 与 Windows MSVC `vc-ltl` 之后
+
+最新分层边界已取代原 ADR-0004 并记为 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)：
+
+| 树 | 平台 | `cc` 直接使用者（resolver v2，`cargo tree --target`） | 实际编译 / 链接 |
+| --- | --- | --- | --- |
+| 核心与宿主（`zenpie-host` / `zenpie-core`） | 三平台 + Windows ARM64 | 无 | 无；`CC=/usr/bin/false CXX=/usr/bin/false` 构建通过 |
+| 网关入口（`zenpied`） | 全平台 | 仅 `libmimalloc-sys` | 编译 Microsoft mimalloc v3 `static.c`（Windows MSVC 另链零 `cc` 的 `vc-ltl`） |
+| 桌面（`desktop`） | macOS | `libmimalloc-sys`、`embed-resource` | mimalloc v3；`embed-resource` 非 Windows 空操作 |
+| 桌面（`desktop`） | Linux | `libmimalloc-sys`、`embed-resource`、`freetype-sys`、`wayland-backend` | mimalloc v3；FreeType C 源码；`log_shim.c` |
+| 桌面（`desktop`） | Windows（及 Windows 主机交叉构建） | `libmimalloc-sys`、`embed-resource`、`vswhom-sys` | mimalloc v3；`.rc` 资源；定位 VS 的 C++ 小文件；另链零 `cc` 的 `vc-ltl` |
+
 ## 2026-12-08 增补：接入 wasmi、纯 Rust reqwest 与 gpui-kit 0.13 之后
 
-结论与守门方式的变化已记为 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)，这里只补数据。
+当时的结论与守门方式曾记为原 ADR-0004（现已由 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) 取代），这里保留历史数据作对照。
 
 | 树 | 平台 | `cc` 直接使用者（resolver v2，`cargo tree --target`） | 实际编译 |
 | --- | --- | --- | --- |

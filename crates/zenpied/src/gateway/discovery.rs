@@ -105,6 +105,68 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
     Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
 }
 
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+/// 跨平台清理目录：删除前清除只读属性，Windows 上遇到短暂文件占用（错误 5/32/145）按指数退避重试。
+fn remove_dir_all_resilient(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    clear_readonly_recursive(path);
+    let mut attempt = 0u32;
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt < 5 => {
+                let retryable = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
+                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
+                if !retryable {
+                    return Err(e);
+                }
+                attempt += 1;
+                clear_readonly_recursive(path);
+                std::thread::sleep(std::time::Duration::from_millis(20u64 << (attempt - 1)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
+    let staging_root = plugins_dir.join(".staging");
+    for entry in std::fs::read_dir(&staging_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
+            let _ = remove_dir_all_resilient(&path);
+        }
+    }
+}
+
 impl Shared {
     /// 订阅源清单（优先读 `config/plugin-sources.toml`，兼容旧 `data/plugin-sources.toml`）。
     pub fn sources(&self) -> Result<Sources, GatewayError> {
@@ -759,38 +821,96 @@ impl Shared {
         Ok(json!({"ok": true, "active": id, "displaced": displaced}))
     }
 
-    /// 彻底卸载插件：停用并从 `active_plugins` 移除、吊销信任账本、清理目录与回滚快照。
+    /// 彻底卸载网关插件：拒绝本机槽位插件、排空观察者、清理配置/管线/主机授权、
+    /// 吊销信任账本并清理插件目录、暂存目录与回滚快照。
     pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
-        let dir = self.dirs.plugins().join(id);
-        let rollback = self.dirs.plugins().join(".rollback").join(id);
+        let plugins_dir = self.dirs.plugins();
+        let dir = plugins_dir.join(id);
+        let rollback = plugins_dir.join(".rollback").join(id);
+        let record_dir = lock(&self.plugins).get(id).map(|r| r.dir.clone());
+        let manifest = read_manifest(&dir)
+            .or_else(|| record_dir.as_deref().and_then(read_manifest))
+            .or_else(|| {
+                std::fs::read_dir(&rollback)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find_map(|e| {
+                        e.path()
+                            .is_dir()
+                            .then(|| read_manifest(&e.path()))
+                            .flatten()
+                    })
+            })
+            .or_else(|| lock(&self.staged).get(id).map(|s| s.manifest.clone()));
+        if let Some(m) = &manifest
+            && m.modules.iter().any(|md| !md.slot.runs_in_gateway())
+        {
+            return Err(GatewayError::Invalid(format!(
+                "{id} 是本机槽位插件，应由桌面端 zenpie-agent 卸载与管理"
+            )));
+        }
         let known = dir.exists()
+            || record_dir.as_ref().is_some_and(|d| d.exists())
             || rollback.exists()
             || InstallState::load(&self.dirs.data, id).is_some()
-            || lock(&self.plugins).contains_key(id);
+            || lock(&self.plugins).contains_key(id)
+            || lock(&self.staged).contains_key(id);
         if !known {
             return Err(GatewayError::NotFound(format!("插件 {id}")));
         }
-        let was_active = self.config().active_plugins.iter().any(|p| p == id);
-        if was_active {
+        if self.loader.has_slot(id, zenpie_host::Slot::Observer) {
+            self.pipeline
+                .drain_observer(id, super::pipeline::OBSERVER_DRAIN_BUDGET)
+                .await;
+        }
+        let cfg_snapshot = self.config();
+        let pipeline_changed = cfg_snapshot
+            .pipeline
+            .middlewares
+            .iter()
+            .any(|m| m.plugin_id == id)
+            || cfg_snapshot
+                .pipeline
+                .observers
+                .iter()
+                .any(|o| o.plugin_id == id);
+        let has_config_refs = cfg_snapshot.active_plugins.iter().any(|p| p == id)
+            || pipeline_changed
+            || cfg_snapshot.granted_hosts.contains_key(id);
+        if has_config_refs {
             self.mutate_config("plugin.removed", |cfg| {
                 cfg.active_plugins.retain(|p| p != id);
+                cfg.pipeline.middlewares.retain(|m| m.plugin_id != id);
+                cfg.pipeline.observers.retain(|o| o.plugin_id != id);
+                cfg.granted_hosts.remove(id);
                 Ok(())
             })?;
         }
         self.loader.deactivate(id).await;
-        lock(&self.staged).remove(id);
+        if let Some(staged) = lock(&self.staged).remove(id)
+            && staged.dir.exists()
+        {
+            let _ = remove_dir_all_resilient(&staged.dir);
+        }
         discovery::remove_staged_meta(&self.dirs.state, id);
+        cleanup_staging_dirs(&plugins_dir, id);
         lock(&self.ledger).revoke(id);
         self.save_ledger()?;
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).map_err(de)?;
+        remove_dir_all_resilient(&dir).map_err(de)?;
+        if let Some(rec_dir) = record_dir
+            && rec_dir != dir
+            && rec_dir.parent() == Some(plugins_dir.as_path())
+        {
+            remove_dir_all_resilient(&rec_dir).map_err(de)?;
         }
-        if rollback.exists() {
-            std::fs::remove_dir_all(&rollback).map_err(de)?;
-        }
+        remove_dir_all_resilient(&rollback).map_err(de)?;
         InstallState::remove(&self.dirs.data, id).map_err(de)?;
         self.refresh_plugins().await?;
+        if pipeline_changed {
+            self.emit("pipeline.updated", json!({"removed": id}));
+        }
         self.emit("plugin.removed", json!({"id": id}));
         Ok(())
     }
@@ -1093,4 +1213,198 @@ async fn activate_exclusive_route(
     UrlPath(id): UrlPath<String>,
 ) -> R<Value> {
     Ok(Json(s.activate_exclusive(&id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use crate::gateway::{GatewayError, GatewayOptions, start};
+    use zenpie_x::dirs::Dirs;
+
+    fn decl_manifest(id: &str, slot: &str, cardinality: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+id = "{id}"
+name = "{id}"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test plugin"
+
+[[modules]]
+slot = "{slot}"
+name = "default"
+cardinality = "{cardinality}"
+"#
+        )
+    }
+
+    #[tokio::test]
+    async fn remove_plugin_cleans_config_pipeline_grants_and_staging() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dev = tempfile::tempdir().expect("dev");
+        let id = "obs-demo";
+        std::fs::write(
+            dev.path().join("plugin.toml"),
+            decl_manifest(id, "observer", "multi"),
+        )
+        .expect("write manifest");
+
+        let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.ipc = false;
+        let gw = start(opts).await.expect("start gateway");
+
+        let diff = gw.shared.preview_dev(dev.path()).expect("preview_dev");
+        gw.shared
+            .apply_staged(id, &diff.new_combined_sha256)
+            .await
+            .expect("apply_staged");
+        gw.shared.set_enabled(id, true).await.expect("enable");
+
+        // 构造关联配置项、回滚快照与暂存目录，同时放一个前缀相近的其它插件暂存目录验证不被误删
+        gw.shared
+            .mutate_config("test.seed", |cfg| {
+                cfg.pipeline.ensure_observer(id);
+                cfg.pipeline.ensure_middleware(id);
+                cfg.granted_hosts
+                    .insert(id.into(), vec!["example.com".into()]);
+                Ok(())
+            })
+            .expect("seed config");
+
+        let plugins_dir = gw.shared.dirs.plugins();
+        let rb_dir = plugins_dir.join(".rollback").join(id).join("0.9.0");
+        std::fs::create_dir_all(&rb_dir).expect("mkdir rollback");
+        std::fs::write(
+            rb_dir.join("plugin.toml"),
+            decl_manifest(id, "observer", "multi"),
+        )
+        .expect("write rollback manifest");
+
+        let stale_self = plugins_dir.join(".staging").join("obs-demo-stale123");
+        std::fs::create_dir_all(&stale_self).expect("mkdir stale self");
+        std::fs::write(
+            stale_self.join("plugin.toml"),
+            decl_manifest(id, "observer", "multi"),
+        )
+        .expect("write stale self");
+
+        let other_staging = plugins_dir.join(".staging").join("obs-demo-other-abc123");
+        std::fs::create_dir_all(&other_staging).expect("mkdir other staging");
+        std::fs::write(
+            other_staging.join("plugin.toml"),
+            decl_manifest("obs-demo-other", "observer", "multi"),
+        )
+        .expect("write other staging");
+
+        gw.shared.remove_plugin(id).await.expect("remove_plugin");
+
+        assert!(!plugins_dir.join(id).exists());
+        assert!(!plugins_dir.join(".rollback").join(id).exists());
+        assert!(!stale_self.exists(), "应清理被卸载插件残留的 .staging 目录");
+        assert!(
+            other_staging.exists(),
+            "不得误删前缀相近的其它插件 .staging 目录"
+        );
+        assert!(zenpie_host::discovery::InstallState::load(&gw.shared.dirs.data, id).is_none());
+        let cfg = gw.shared.config();
+        assert!(!cfg.active_plugins.iter().any(|p| p == id));
+        assert!(!cfg.pipeline.observers.iter().any(|o| o.plugin_id == id));
+        assert!(!cfg.pipeline.middlewares.iter().any(|m| m.plugin_id == id));
+        assert!(!cfg.granted_hosts.contains_key(id));
+        assert!(gw.shared.plugin_infos().iter().all(|p| p.id != id));
+
+        gw.shutdown();
+        gw.wait().await;
+    }
+
+    #[tokio::test]
+    async fn remove_plugin_rejects_local_slot_plugins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.ipc = false;
+        let gw = start(opts).await.expect("start gateway");
+
+        let local_id = "agent-demo";
+        let local_dir = gw.shared.dirs.plugins().join(local_id);
+        std::fs::create_dir_all(&local_dir).expect("mkdir local plugin");
+        std::fs::write(
+            local_dir.join("plugin.toml"),
+            decl_manifest(local_id, "agent", "multi"),
+        )
+        .expect("write local manifest");
+
+        let err = gw
+            .shared
+            .remove_plugin(local_id)
+            .await
+            .expect_err("gateway must reject local-slot plugin removal");
+        assert!(
+            matches!(err, GatewayError::Invalid(_)),
+            "unexpected {err:?}"
+        );
+        assert!(
+            local_dir.join("plugin.toml").is_file(),
+            "网关拒绝本机插件卸载时不得删除其磁盘文件"
+        );
+
+        gw.shutdown();
+        gw.wait().await;
+    }
+
+    #[tokio::test]
+    async fn delete_plugin_http_endpoint_removes_readonly_and_noncanonical_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.bootstrap_admin_key = Some("zpa_test_admin_key".into());
+        opts.ipc = false;
+        let gw = start(opts).await.expect("start gateway");
+
+        // 放到目录名 != id 且带只读文件的目录中，验证 HTTP DELETE 彻底清理且刷新后不复活
+        let id = "provider-custom";
+        let noncanonical = gw.shared.dirs.plugins().join("custom-folder-name");
+        let data_dir = noncanonical.join("data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir");
+        let manifest_path = noncanonical.join("plugin.toml");
+        std::fs::write(&manifest_path, decl_manifest(id, "provider", "multi")).expect("manifest");
+        let ro_file = data_dir.join("locked.txt");
+        std::fs::write(&ro_file, "readonly").expect("write");
+        let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).expect("set readonly");
+
+        gw.shared.refresh_plugins().await.expect("refresh");
+        assert!(gw.shared.plugin_infos().iter().any(|p| p.id == id));
+
+        let http = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http");
+        let resp = http
+            .delete(format!("http://{}/api/v1/plugins/{id}", gw.admin_addr))
+            .header(zenpie_api::ADMIN_HEADER, "zpa_test_admin_key")
+            .send()
+            .await
+            .expect("DELETE /api/v1/plugins/{id}");
+        assert_eq!(resp.status(), 200);
+        assert!(
+            !noncanonical.exists(),
+            "非标准目录名 + 只读文件在 HTTP 卸载后必须彻底删除"
+        );
+        assert!(gw.shared.plugin_infos().iter().all(|p| p.id != id));
+
+        gw.shutdown();
+        gw.wait().await;
+    }
 }

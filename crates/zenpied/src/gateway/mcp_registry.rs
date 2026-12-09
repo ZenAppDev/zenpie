@@ -26,6 +26,310 @@ use super::{GatewayError, Shared};
 
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
 const MODULE: &str = "default";
+const CURATED_VERSION: &str = "curated";
+
+struct CuratedHeader {
+    name: &'static str,
+    description: &'static str,
+    required: bool,
+    bearer: bool,
+}
+
+struct CuratedServer {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    url: &'static str,
+    host: &'static str,
+    headers: &'static [CuratedHeader],
+    keywords: &'static [&'static str],
+}
+
+const GITHUB_HEADERS: &[CuratedHeader] = &[CuratedHeader {
+    name: "authorization",
+    description: "GitHub Personal Access Token (PAT，粘贴原始 Token 即可，自动附带 Bearer 前缀)",
+    required: true,
+    bearer: true,
+}];
+
+const CONTEXT7_HEADERS: &[CuratedHeader] = &[CuratedHeader {
+    name: "authorization",
+    description: "Context7 API Key（选填，填写后可提升限额）",
+    required: false,
+    bearer: true,
+}];
+
+const OPTIONAL_BEARER_HEADERS: &[CuratedHeader] = &[CuratedHeader {
+    name: "authorization",
+    description: "API Key / 访问令牌（选填，自动附带 Bearer 前缀）",
+    required: false,
+    bearer: true,
+}];
+
+/// 精选官方 Streamable HTTP 远程 MCP 目录：
+/// Official MCP Registry 按反向域名字母序分页，导致 `io.github.github/github-mcp-server` 等高频官方服务
+/// 被大量 `io.github.*` 社区包淹没；此精选列表用于首屏展示、短词（1-2 字）检索与相关性置顶。
+const CURATED_SERVERS: &[CuratedServer] = &[
+    CuratedServer {
+        name: "io.github.github/github-mcp-server",
+        title: "GitHub",
+        description: "GitHub 官方远程 MCP：仓库代码搜索、Issue、Pull Request、Actions 与 Release 管理",
+        url: "https://api.githubcopilot.com/mcp/",
+        host: "api.githubcopilot.com",
+        headers: GITHUB_HEADERS,
+        keywords: &["github", "gh", "git", "repo", "pr", "issue", "code"],
+    },
+    CuratedServer {
+        name: "io.github.upstash/context7",
+        title: "Context7",
+        description: "Upstash Context7 官方文档 MCP：实时获取最新版开源库文档与代码示例",
+        url: "https://mcp.context7.com/mcp",
+        host: "mcp.context7.com",
+        headers: CONTEXT7_HEADERS,
+        keywords: &[
+            "context7",
+            "c7",
+            "upstash",
+            "docs",
+            "documentation",
+            "library",
+        ],
+    },
+    CuratedServer {
+        name: "app.linear/linear",
+        title: "Linear",
+        description: "Linear 官方远程 MCP：查询与管理 Issue、项目里程碑与团队任务",
+        url: "https://mcp.linear.app/mcp",
+        host: "mcp.linear.app",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["linear", "issue", "project", "tracker"],
+    },
+    CuratedServer {
+        name: "com.notion/mcp",
+        title: "Notion",
+        description: "Notion 官方远程 MCP：检索、读取与更新工作区页面和数据库",
+        url: "https://mcp.notion.com/mcp",
+        host: "mcp.notion.com",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["notion", "wiki", "notes", "docs"],
+    },
+    CuratedServer {
+        name: "com.figma.mcp/mcp",
+        title: "Figma",
+        description: "Figma 官方远程 MCP：读取设计稿节点、样式变量与组件结构",
+        url: "https://mcp.figma.com/mcp",
+        host: "mcp.figma.com",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["figma", "design", "ui", "prototype"],
+    },
+    CuratedServer {
+        name: "com.cloudflare.mcp/mcp",
+        title: "Cloudflare Docs",
+        description: "Cloudflare 官方文档远程 MCP（免鉴权）：查询 Workers / Pages / R2 / D1 文档",
+        url: "https://docs.mcp.cloudflare.com/mcp",
+        host: "docs.mcp.cloudflare.com",
+        headers: &[],
+        keywords: &["cloudflare", "cf", "workers", "docs"],
+    },
+    CuratedServer {
+        name: "com.supabase/mcp",
+        title: "Supabase",
+        description: "Supabase 官方远程 MCP：数据库 Schema、SQL 查询、Edge Functions 与项目管理",
+        url: "https://mcp.supabase.com/mcp",
+        host: "mcp.supabase.com",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["supabase", "db", "postgres", "database", "sql"],
+    },
+    CuratedServer {
+        name: "com.stripe/mcp",
+        title: "Stripe",
+        description: "Stripe 官方远程 MCP：账单、支付、订阅与文档查询",
+        url: "https://mcp.stripe.com",
+        host: "mcp.stripe.com",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["stripe", "payment", "billing"],
+    },
+    CuratedServer {
+        name: "com.vercel/vercel-mcp",
+        title: "Vercel",
+        description: "Vercel 官方远程 MCP：部署记录、日志、域名与项目配置查询",
+        url: "https://mcp.vercel.com",
+        host: "mcp.vercel.com",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["vercel", "deploy", "hosting", "nextjs"],
+    },
+    CuratedServer {
+        name: "ai.exa/exa",
+        title: "Exa",
+        description: "Exa 官方远程 MCP：AI 语义网页搜索与代码上下文检索",
+        url: "https://mcp.exa.ai/mcp",
+        host: "mcp.exa.ai",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["exa", "search", "web", "ai"],
+    },
+    CuratedServer {
+        name: "io.sentry/sentry",
+        title: "Sentry",
+        description: "Sentry 官方远程 MCP：线上异常、堆栈追踪与性能告警排查",
+        url: "https://mcp.sentry.dev/mcp",
+        host: "mcp.sentry.dev",
+        headers: OPTIONAL_BEARER_HEADERS,
+        keywords: &["sentry", "error", "monitoring", "trace"],
+    },
+    CuratedServer {
+        name: "dev.devin/deepwiki",
+        title: "DeepWiki",
+        description: "DeepWiki 官方远程 MCP（免鉴权）：读取任意公开 GitHub 仓库的架构文档与问答",
+        url: "https://mcp.deepwiki.com/mcp",
+        host: "mcp.deepwiki.com",
+        headers: &[],
+        keywords: &["deepwiki", "github", "repo", "wiki", "code", "docs"],
+    },
+];
+
+impl CuratedServer {
+    fn listing(&self) -> api::Listing {
+        api::Listing {
+            name: self.name.to_string(),
+            version: CURATED_VERSION.to_string(),
+            title: self.title.to_string(),
+            description: self.description.to_string(),
+            streamable_http: true,
+        }
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let hay = format!(
+            "{} {} {} {} {}",
+            self.name.to_ascii_lowercase(),
+            self.title.to_ascii_lowercase(),
+            self.description.to_ascii_lowercase(),
+            self.url.to_ascii_lowercase(),
+            self.keywords.join(" ")
+        );
+        query.split_whitespace().all(|tok| hay.contains(tok))
+    }
+
+    fn preview(&self) -> api::Preview {
+        let listing = self.listing();
+        let endpoints = vec![api::Endpoint {
+            url: self.url.to_string(),
+            host: self.host.to_string(),
+            headers: self
+                .headers
+                .iter()
+                .map(|h| api::HeaderField {
+                    name: h.name.to_string(),
+                    description: h.description.to_string(),
+                    required: h.required,
+                    bearer: h.bearer,
+                })
+                .collect(),
+        }];
+        let unavailable: Vec<String> = Vec::new();
+        let bytes = serde_json::to_vec(&(&listing, &endpoints, &unavailable)).unwrap_or_default();
+        let sha256 = zenpie_host::package::sha256_hex(&bytes);
+        api::Preview {
+            listing,
+            endpoints,
+            unavailable,
+            sha256,
+        }
+    }
+}
+
+fn curated_matches(query: &str) -> Vec<api::Listing> {
+    CURATED_SERVERS
+        .iter()
+        .filter(|s| s.matches(query))
+        .map(CuratedServer::listing)
+        .collect()
+}
+
+fn curated_preview(req: &api::PreviewRequest) -> Option<api::Preview> {
+    if req.version != CURATED_VERSION {
+        return None;
+    }
+    CURATED_SERVERS
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(&req.name))
+        .map(CuratedServer::preview)
+}
+
+fn matches_listing_query(item: &api::Listing, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {}",
+        item.name.to_lowercase(),
+        item.title.to_lowercase(),
+        item.description.to_lowercase()
+    );
+    query.split_whitespace().all(|tok| hay.contains(tok))
+}
+
+fn rank_registry_listings(items: &mut [api::Listing], query: &str) {
+    if query.is_empty() {
+        items.sort_by_key(|item| !item.streamable_http);
+        return;
+    }
+    items.sort_by_key(|item| {
+        let slug = super::mcp_servers::canonical_mcp_slug(&item.name);
+        let title_low = item.title.to_lowercase();
+        let tail_low = item
+            .name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&item.name)
+            .to_lowercase();
+        let tier = if slug == query || title_low == query {
+            0u8
+        } else if title_low.contains(query) || tail_low.contains(query) {
+            1u8
+        } else {
+            2u8
+        };
+        (tier, !item.streamable_http)
+    });
+}
+
+fn merge_curated_and_registry(
+    curated: Vec<api::Listing>,
+    mut remote: Vec<api::Listing>,
+    query: &str,
+) -> Vec<api::Listing> {
+    rank_registry_listings(&mut remote, query);
+    let mut out = Vec::with_capacity(curated.len() + remote.len());
+    let mut seen = BTreeSet::new();
+
+    for c in curated {
+        let key = c.name.to_ascii_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        // 若 Official Registry 同次查询已返回该官方服务的最新版本号且支持 Streamable HTTP，则采用其最新条目并保留置顶顺序
+        if let Some(pos) = remote
+            .iter()
+            .position(|r| r.name.eq_ignore_ascii_case(&c.name) && r.streamable_http)
+        {
+            out.push(remote.remove(pos));
+        } else {
+            out.push(c);
+        }
+    }
+
+    for r in remote {
+        let key = r.name.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(r);
+        }
+    }
+    out
+}
 
 type ResultJson<T> = Result<Json<T>, AdminError>;
 
@@ -157,7 +461,7 @@ fn valid_record(name: &str, version: &str) -> bool {
 fn search_url(query: &str, cursor: Option<&str>) -> Url {
     let mut url = Url::parse(REGISTRY).expect("官方 Registry URL");
     url.query_pairs_mut()
-        .append_pair("limit", "24")
+        .append_pair("limit", "30")
         .append_pair("version", "latest");
     if !query.is_empty() {
         url.query_pairs_mut().append_pair("search", query);
@@ -209,13 +513,27 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
     if query.len() > 256 || req.cursor.as_ref().is_some_and(|c| c.len() > 1024) {
         return Err(invalid("搜索词或游标过长"));
     }
-    let short = !query.is_empty() && query.chars().filter(|c| !c.is_whitespace()).count() < 3;
+    // Official MCP Registry 上游对 < 3 字符的 `search` 参数返回 HTTP 422；
+    // 对 1–2 字符短词，直接命中内置精选官方目录 + 本地过滤已缓存目录，零 422 报错且不设前端字数门槛。
+    let upstream_rejects_short =
+        !query.is_empty() && query.chars().filter(|c| !c.is_whitespace()).count() < 3;
+    let curated = if req.cursor.is_none() {
+        curated_matches(&query)
+    } else {
+        Vec::new()
+    };
+
     let url = search_url(
-        if short { "" } else { &query },
-        if short { None } else { req.cursor.as_deref() },
+        if upstream_rejects_short { "" } else { &query },
+        if upstream_rejects_short {
+            None
+        } else {
+            req.cursor.as_deref()
+        },
     );
-    let result = if req.cache_only || short {
-        s.mcp_catalog
+
+    let remote_outcome = if req.cache_only || upstream_rejects_short {
+        Ok(s.mcp_catalog
             .read(&url, SEARCH_TTL, parse_search)
             .or_else(|| {
                 if req.cursor.is_some() || query.is_empty() {
@@ -224,44 +542,66 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
                 let mut cached =
                     s.mcp_catalog
                         .read(&search_url("", None), SEARCH_TTL, parse_search)?;
-                cached.data.0.retain(|item| {
-                    [&item.name, &item.title, &item.description]
-                        .iter()
-                        .any(|v| v.to_lowercase().contains(&query))
-                });
+                cached
+                    .data
+                    .0
+                    .retain(|item| matches_listing_query(item, &query));
                 cached.data.1 = None;
                 Some(cached)
-            })
+            }))
     } else {
-        Some(
-            s.mcp_catalog
-                .sync(&s.http, &url, SEARCH_TTL, req.force, parse_search)
-                .await
-                .map_err(registry_error)?,
-        )
+        match s
+            .mcp_catalog
+            .sync(&s.http, &url, SEARCH_TTL, req.force, parse_search)
+            .await
+        {
+            Ok(res) => Ok(Some(res)),
+            Err(err) => Err(err),
+        }
     };
-    Ok(Json(
-        result
-            .map(|result| {
-                let (mut items, mut next_cursor) = result.data;
-                if short {
-                    items.retain(|item| {
-                        [&item.name, &item.title, &item.description]
-                            .iter()
-                            .any(|v| v.to_lowercase().contains(&query))
-                    });
-                    next_cursor = None;
-                }
-                api::SearchPage {
-                    items,
-                    next_cursor,
-                    fetched_at: Some(result.fetched_at),
-                    stale: result.stale,
-                    offline: result.offline,
-                }
-            })
-            .unwrap_or_default(),
-    ))
+
+    match remote_outcome {
+        Ok(Some(result)) => {
+            let (mut remote_items, mut next_cursor) = result.data;
+            if upstream_rejects_short {
+                remote_items.retain(|item| matches_listing_query(item, &query));
+                next_cursor = None;
+            }
+            let items = if req.cursor.is_none() {
+                merge_curated_and_registry(curated, remote_items, &query)
+            } else {
+                rank_registry_listings(&mut remote_items, &query);
+                remote_items
+            };
+            Ok(Json(api::SearchPage {
+                items,
+                next_cursor,
+                fetched_at: Some(result.fetched_at),
+                stale: result.stale,
+                offline: result.offline,
+            }))
+        }
+        Ok(None) => Ok(Json(api::SearchPage {
+            items: curated,
+            next_cursor: None,
+            fetched_at: Some(zenpie_x::now_unix_secs()),
+            stale: false,
+            offline: false,
+        })),
+        Err(err) => {
+            if !curated.is_empty() {
+                Ok(Json(api::SearchPage {
+                    items: curated,
+                    next_cursor: None,
+                    fetched_at: Some(zenpie_x::now_unix_secs()),
+                    stale: true,
+                    offline: true,
+                }))
+            } else {
+                Err(registry_error(err))
+            }
+        }
+    }
 }
 
 fn safe_header(name: &str) -> bool {
@@ -320,14 +660,18 @@ fn endpoint(remote: &Remote) -> Option<api::Endpoint> {
         if !safe_header(&name) || !seen.insert(name.clone()) {
             return None;
         }
+        let bearer = header
+            .value
+            .as_deref()
+            .is_some_and(|v| v.starts_with("Bearer {") && v.ends_with('}'))
+            || (name == "authorization"
+                && header.value.is_none()
+                && !header.description.to_ascii_lowercase().contains("basic"));
         headers.push(api::HeaderField {
             name,
             description: clean_text(&header.description, 240),
             required: header.is_required,
-            bearer: header
-                .value
-                .as_deref()
-                .is_some_and(|v| v.starts_with("Bearer {") && v.ends_with('}')),
+            bearer,
         });
     }
     Some(api::Endpoint {
@@ -394,6 +738,9 @@ async fn preview(
     State(s): State<Arc<Shared>>,
     Json(req): Json<api::PreviewRequest>,
 ) -> ResultJson<api::Preview> {
+    if let Some(curated) = curated_preview(&req) {
+        return Ok(Json(curated));
+    }
     let url = detail_url(&req)?;
     let result = s
         .mcp_catalog
@@ -434,12 +781,15 @@ async fn confirm(
     State(s): State<Arc<Shared>>,
     Json(mut req): Json<api::Confirm>,
 ) -> ResultJson<api::Added> {
-    let url = detail_url(&req.record)?;
-    let reviewed = s
-        .mcp_catalog
-        .read(&url, DETAIL_TTL, |body| parse_preview(&req.record, body))
-        .ok_or_else(|| invalid("审阅缓存已失效，请重新打开服务详情"))?
-        .data;
+    let reviewed = if let Some(curated) = curated_preview(&req.record) {
+        curated
+    } else {
+        let url = detail_url(&req.record)?;
+        s.mcp_catalog
+            .read(&url, DETAIL_TTL, |body| parse_preview(&req.record, body))
+            .ok_or_else(|| invalid("审阅缓存已失效，请重新打开服务详情"))?
+            .data
+    };
     if req.sha256 != reviewed.sha256 {
         return Err(invalid("服务详情已变化，请重新审阅"));
     }
@@ -496,9 +846,21 @@ async fn confirm(
     if !supports_registry && !req.headers.is_empty() {
         return Err(invalid("请更新 MCP Hub，以使用黄页声明的请求头"));
     }
-    let id = s.mutate_config("mcp.registry_added", |cfg| {
-        add_server(cfg, &s.key, &req, &reviewed, endpoint)
-    })?;
+    let mut conflict: Option<String> = None;
+    let id = s
+        .mutate_config("mcp.registry_added", |cfg| {
+            add_server(cfg, &s.key, &req, &reviewed, endpoint).map_err(|e| match e {
+                super::mcp_servers::McpMutateError::Conflict(msg) => {
+                    conflict = Some(msg.clone());
+                    GatewayError::Invalid(msg)
+                }
+                super::mcp_servers::McpMutateError::Other(err) => err,
+            })
+        })
+        .map_err(|e| match conflict {
+            Some(msg) => super::mcp_servers::conflict_error(msg),
+            None => AdminError::from(e),
+        })?;
     if !req.headers.is_empty() {
         let cfg = s.config();
         for (idx, field) in endpoint.headers.iter().enumerate() {
@@ -542,30 +904,32 @@ fn add_server(
     req: &api::Confirm,
     reviewed: &api::Preview,
     endpoint: &api::Endpoint,
-) -> Result<String, GatewayError> {
+) -> Result<String, super::mcp_servers::McpMutateError> {
     if !cfg.active_plugins.contains(&req.plugin_id) {
-        return Err(GatewayError::Invalid("MCP 总控插件已切换".into()));
+        return Err(GatewayError::Invalid("MCP 总控插件已切换".into()).into());
     }
     let mut settings = cfg.settings(&req.plugin_id, MODULE);
     if !settings.is_object() {
-        return Err(GatewayError::Invalid("MCP 设置必须是 JSON 对象".into()));
+        return Err(GatewayError::Invalid("MCP 设置必须是 JSON 对象".into()).into());
     }
     for key in ["servers", "assignments"] {
         if settings.get(key).is_none() {
             settings[key] = json!([]);
         }
         if !settings[key].is_array() {
-            return Err(GatewayError::Invalid(format!("MCP 设置 {key} 格式无效")));
+            return Err(GatewayError::Invalid(format!("MCP 设置 {key} 格式无效")).into());
         }
     }
-    let servers = settings["servers"].as_array().expect("已验证数组");
-    if servers.iter().any(|record| {
-        record["source"]["registry_name"] == req.record.name
-            && record["source"]["version"] == req.record.version
-            && record["url"] == req.url
-    }) {
-        return Err(GatewayError::Invalid("此服务版本与端点已添加".into()));
+    if let Some((_, msg)) = super::mcp_servers::find_duplicate_server(
+        &settings,
+        None,
+        Some(&endpoint.url),
+        Some(&req.record.name),
+        None,
+    ) {
+        return Err(super::mcp_servers::McpMutateError::Conflict(msg));
     }
+    let servers = settings["servers"].as_array().expect("已验证数组");
     let id = service_id(&req.record.name, |candidate| {
         servers.iter().any(|e| e["id"] == candidate)
             || settings["assignments"]
@@ -578,8 +942,18 @@ fn add_server(
     });
     let mut auth_headers = Vec::new();
     for (idx, field) in endpoint.headers.iter().enumerate() {
-        let Some(value) = req.headers.get(&field.name) else {
+        let Some(raw_value) = req.headers.get(&field.name) else {
             continue;
+        };
+        let value = if field.bearer {
+            raw_value
+                .trim()
+                .strip_prefix("Bearer ")
+                .or_else(|| raw_value.trim().strip_prefix("bearer "))
+                .map(str::trim)
+                .unwrap_or_else(|| raw_value.trim())
+        } else {
+            raw_value.trim()
         };
         let pool = registry_pool(&id, idx);
         cfg.add_pool_key(
@@ -709,6 +1083,69 @@ mod tests {
                 .expect("serialize")
                 .contains("fixture-secret-value")
         );
-        assert!(add_server(&mut cfg, &key, &req, &reviewed, endpoint).is_err());
+        let dup = add_server(&mut cfg, &key, &req, &reviewed, endpoint);
+        assert!(matches!(
+            dup,
+            Err(super::super::mcp_servers::McpMutateError::Conflict(_))
+        ));
+
+        // 即使 Registry 发布新版本或 URL 仅差末尾斜杠，也必须识别为同一服务返回 Conflict
+        let mut v2 = req.clone();
+        v2.record.version = "2.0.0".into();
+        let dup_v2 = add_server(&mut cfg, &key, &v2, &reviewed, endpoint);
+        assert!(matches!(
+            dup_v2,
+            Err(super::super::mcp_servers::McpMutateError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn curated_catalog_matches_short_queries_and_ranks_official_github_first() {
+        // 1-2 字短词（无需 3 字门槛）可命中官方远程 MCP
+        let gh_short = curated_matches("gh");
+        assert!(
+            gh_short
+                .iter()
+                .any(|l| l.name == "io.github.github/github-mcp-server")
+        );
+        assert!(
+            curated_matches("db")
+                .iter()
+                .any(|l| l.name == "com.supabase/mcp")
+        );
+        assert!(curated_matches("ai").iter().any(|l| l.name == "ai.exa/exa"));
+
+        // 搜索 "github" 时，即使 Official Registry 返回大量按字母排序的 io.github.* 噪音，
+        // 官方 GitHub 远程 MCP 仍置顶返回，且可直接进入审阅与 Bearer 鉴权配置
+        let noise = vec![
+            api::Listing {
+                name: "io.github.000takahashi/menzei-check".into(),
+                version: "1.0.0".into(),
+                title: "Menzei Check".into(),
+                description: "unrelated".into(),
+                streamable_http: true,
+            },
+            api::Listing {
+                name: "ai.smithery/random-github".into(),
+                version: "0.1.0".into(),
+                title: "Random".into(),
+                description: "stdio only".into(),
+                streamable_http: false,
+            },
+        ];
+        let merged = merge_curated_and_registry(curated_matches("github"), noise, "github");
+        assert_eq!(merged[0].name, "io.github.github/github-mcp-server");
+        assert!(merged[0].streamable_http);
+
+        let gh_preview = curated_preview(&api::PreviewRequest {
+            name: "io.github.github/github-mcp-server".into(),
+            version: CURATED_VERSION.into(),
+        })
+        .expect("curated github preview");
+        assert_eq!(
+            gh_preview.endpoints[0].url,
+            "https://api.githubcopilot.com/mcp/"
+        );
+        assert!(gh_preview.endpoints[0].headers[0].bearer);
     }
 }

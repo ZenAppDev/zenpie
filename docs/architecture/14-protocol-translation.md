@@ -37,7 +37,7 @@ ZenPie 推理面默认奉行 **“同协议零拷贝直通”**，但在多 Agen
 3. **候选级转换与异构 Failover**：转换发生在 `zenpied` 候选调度循环内部；原始入站请求 `M` 保留至找到可用候选为止，主候选失败可无损切换到不同协议的下一候选。
 4. **最小权限与零隐式网络**：`protocol` 插件是纯数据转换器，推荐权限为 `http_allow_hosts = []`、`storage = false`、`use_slots = []`，不触碰用户凭据、不自行发外网请求。
 5. **不越权、不穿防**：所有鉴权、Agent 模型白名单、联邦单跳限制（`X-Zenpie-Hops-Remaining: 0`）、防环头（`X-Zenpie-Via`）与安全域门禁（`allow_cross_zone_fallback`）均在宿主执行，转换插件不可绕过或伪造。
-6. **纯 Rust 零 C 编译与 ABI 向后兼容**：主仓与插件均严守 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) 零 C 红线；ABI 演进严格按 [ADR-0009](../adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md) 以 `1.1` 次版本加法推进，存量 `1.0` / `0.1` 插件免重编继续加载。
+6. **纯 Rust 零 C 编译与 ABI 向后兼容**：核心与宿主库严守 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) 零 C 红线；ABI 演进严格按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 以 `1.1` 次版本加法推进，存量 `1.0` 插件免重编继续加载（预发布 `0.1` 已退役）。
 
 ### 1.3 核心非目标
 
@@ -146,7 +146,7 @@ Agent / Client（入站协议 M ∈ {openai_chat, openai_responses, anthropic, g
 
 ### 4.1 Core Wasm ABI `1.1` 次版本演进（兼容 `1.0` / `0.1`）
 
-遵循 [core-wasm-abi.md §11](../specs/core-wasm-abi.md) 与 [ADR-0009](../adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md)：
+遵循 [core-wasm-abi.md §11](../specs/core-wasm-abi.md) 与 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)：
 - `wit/zenpie-plugin.wit` 包版本由 `zenpie:plugin@1.0.0` 升至 **`zenpie:plugin@1.1.0`**，只做加法，不修改任何现有接口或函数签名；
 - `crates/zenpie-abi/src/core.rs` 中：
   - `ABI_VERSION = "1.1"`、`WIT_PACKAGE = "zenpie:plugin@1.1.0"`、`ABI_MODULE = "zenpie:abi@1.1"`；
@@ -392,7 +392,7 @@ core/protocol-hub/src/
 | `wit/zenpie-plugin.wit` | 升至 `1.1.0`，新增 `interface protocol` 与 `world protocol-plugin` | 仅加法，不改动现有签名 |
 | `crates/zenpie-abi` | `core.rs` 升至 `1.1`，`GENERATIONS` 保留 `1.0`/`0.1`，登记 `PROTOCOL` 与 `protocol-plugin` | `wit-parser` 一致性测试全绿 |
 | `crates/zenpie-plugin` / `zenpie-plugin-test` | SDK 适配 `1.1` 导出与流式提前返回辅助；测试套件补齐 `protocol` 槽位与合规断言 | 纯 Rust 零 C |
-| `crates/zenpie-host` | 新增 `Slot::Protocol`（独占/网关）；实现独占槽位数据面租约 + `Retired` 排空守卫；支持按槽位配置 `max_instances` | `CC=/bin/false` 零 C（[ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)） |
+| `crates/zenpie-host` | 新增 `Slot::Protocol`（独占/网关）；实现独占槽位数据面租约 + `Retired` 排空守卫；支持按槽位配置 `max_instances` | `CC=/bin/false` 零 C（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)） |
 | `crates/zenpie-api` / `zenpie-core` | 新增 `ProtocolConfig`、`ProtocolStatus`、`/api/v1/protocol` 及 `TraceHop` 转换字段 | 未知字段宽容、向后兼容 |
 | `crates/zenpied` | 补齐 `/v1/responses` 入站；改造 `proxy_dispatch` 候选循环与联邦 Peer 入口兜底转换；暴露 `/api/v1/protocol` 与同步导出 | 不引入图形与 `zenpie-agent` |
 | `crates/zenpie-client` / `desktop` | 封装 `/api/v1/protocol`；在「模型与路由」呈现协议转换控制区、在「用量与日志」展示转换徽标与警告 | UI 不依赖 `zenpie-core`/`zenpied` |

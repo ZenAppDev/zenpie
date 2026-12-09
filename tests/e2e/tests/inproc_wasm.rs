@@ -84,14 +84,16 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     rt.compile(wasm, &with_ui.to_manifest())
         .expect("ui-decl 齐全");
 
-    // ABI 版本与清单不一致 → 拒绝
-    let mut wrong_abi = spec.to_manifest();
-    wrong_abi.abi_version = "0.2".into();
-    assert!(matches!(
-        rt.compile(wasm, &wrong_abi),
-        Err(LoadError::AbiIncompatible { .. })
-    ));
-    assert_eq!(rt.compiles(), 4, "每次 compile 都只调用一次 Module::new");
+    // ABI 版本与清单不一致或为已退役的 0.1 → 拒绝
+    for bad_abi in ["0.1", "0.2"] {
+        let mut wrong_abi = spec.to_manifest();
+        wrong_abi.abi_version = bad_abi.into();
+        assert!(matches!(
+            rt.compile(wasm, &wrong_abi),
+            Err(LoadError::AbiIncompatible { .. })
+        ));
+    }
+    assert_eq!(rt.compiles(), 5, "每次 compile 都只调用一次 Module::new");
 }
 
 /// E2E-LOADER-007: 死循环被 fuel 分片 + 墙钟超时安全中止；内存暴涨被 ResourceLimiter 拦截；

@@ -10,7 +10,7 @@
 
 ### 1.1 为什么选择“用户自有私有 Git 仓库”
 
-对照 [PRODUCT.md](../../PRODUCT.md)（不做云端 SaaS、无强制账号登录、本地优先、个人自托管）与 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)（网关真·零 C 编译），跨设备同步采用**用户自有私有 Git 仓库**（GitHub / GitLab / Gitea / Forgejo / 自建 SSH 或 HTTPS 裸仓）：
+对照 [PRODUCT.md](../../PRODUCT.md)（不做云端 SaaS、无强制账号登录、本地优先、个人自托管）与 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)（核心与宿主真·零 C 编译），跨设备同步采用**用户自有私有 Git 仓库**（GitHub / GitLab / Gitea / Forgejo / 自建 SSH 或 HTTPS 裸仓）：
 
 - **零 SaaS、零供应商锁定**：数据完全留在用户自己的私有仓库里，自带完整版本历史、审计 diff 与随时回滚能力。
 - **零 C 编译依赖**：通过 `zenpie-x` 受控子进程调用宿主机系统 `git` CLI，**严禁引入 `git2` / `libgit2-sys` 等 C 库**，同时原生复用用户既有的 SSH Key（`ssh-agent` / 硬件密钥）、Git Credential Manager、macOS Keychain 与企业代理配置。
@@ -82,7 +82,9 @@
 │   │   └── projects/<slug>.json      # Project Profile（采用逻辑路径与 repo_match，跨 OS 无关）
 │   ├── skills-manifest.json          # skills-registries、skills-lock 来源引用与三维分配矩阵
 │   ├── skills/<skill-id>/            # 可选：用户自建受管技能纯文本源码（SKILL.md / references / assets）
-│   ├── agents-md/                    # 受管 AGENTS.md 指令规则模板
+│   ├── agents-md/
+│   │   ├── AGENTS.md                 # 全局受管指令规则正文（映射 ~/.zenpie/config/AGENTS.md，统一 LF）
+│   │   └── <name>.md                 # 可选：额外受管 AGENTS.md 指令规则模板（映射 ~/.zenpie/config/agents-md/<name>.md）
 │   └── desktop-prefs.json            # 可选：跨设备桌面偏好（theme / sidebar_collapsed 等，不含窗口坐标）
 └── secrets/                          # 仅当 sync_secrets = true 时创建；否则完全不生成
     └── secrets.enc.json              # 端到端加密凭据信封（enc:sync:v1:，见 §4）
@@ -230,6 +232,7 @@ device_name = "alice-macbook"
 sync_secrets = false          # 默认关；开启需配置独立 SyncKey
 sync_peers_template = false   # 默认关；避免私网拓扑模板意外同步
 sync_desktop_prefs = true
+sync_agents_md = true         # 默认开；同步 config/AGENTS.md 与 config/agents-md/*.md（不直接改写原生 Agent 文件）
 auto_fetch_interval_mins = 15 # 仅后台只读 fetch 提示，绝不静默改写本地
 proxy = "inherit"             # "inherit" | "direct" | "http://..." | "socks5h://..."
 ```
@@ -252,7 +255,7 @@ proxy = "inherit"             # "inherit" | "direct" | "http://..." | "socks5h:/
 ### 8.3 桌面端交互归位（对齐 [02-layout.md](02-layout.md)）
 
 - 不新增一级侧边栏导航项；完整配置与操作收敛在 **「设置 → 跨设备同步」** 分组（采用 `FormSettings` 模板）：
-  - 绑定私有仓库 URL、测试连通性、勾选同步范围（网关配置 / 四维 Profile / Skills / 可选 E2EE 凭据）与一次性复制/录入 `SyncKey`；
+  - 绑定私有仓库 URL 与分支、测试连通性、勾选同步范围（网关配置 / 四维 Profile / Skills / `AGENTS.md` 全局指令规则 / 桌面偏好 / 对等节点模板 / 可选 E2EE 凭据）与一次性复制/录入 `SyncKey`；
   - 一键 `检查远端更新`、`预览并拉取`、`预览并推送`；
   - 命中冲突时弹出系统原生三方 Diff 审阅视图，按文件逐条点选 `保留本地` 或 `采纳远端`。
 
