@@ -78,6 +78,12 @@ fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     if !hosts.is_empty() {
         rows.push(("声明出站域名", hosts.join(", ")));
     }
+    if caps.get("allow_private_network").and_then(Value::as_bool) == Some(true) {
+        rows.push((
+            "内网访问",
+            "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝".into(),
+        ));
+    }
     let use_slots = list("use_slots");
     if !use_slots.is_empty() {
         rows.push(("总线槽位", use_slots.join(", ")));

@@ -59,6 +59,7 @@ fn violation(msg: impl Into<String>) -> Error {
 pub(crate) struct PluginEnv {
     pub(crate) plugin_id: String,
     pub(crate) caps: Capabilities,
+    pub(crate) is_provider: bool,
     pub(crate) services: HostServices,
 }
 
@@ -341,18 +342,20 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             let reserved = reserved_header(&headers).map(|h| {
                 PluginError::invalid_input(format!("请求头 `{h}` 由宿主管理，插件不得设置"))
             });
-            let denied = match (
-                &env.services.http,
-                env.services.http_policy.check(
-                    &url,
-                    &env.caps,
-                    &env.services
-                        .host_grants
-                        .as_ref()
-                        .map(|g| g.granted_hosts(&env.plugin_id))
-                        .unwrap_or_default(),
-                ),
-            ) {
+            let granted = env
+                .services
+                .host_grants
+                .as_ref()
+                .map(|g| g.granted_hosts(&env.plugin_id))
+                .unwrap_or_default();
+            let checked = if env.is_provider {
+                env.services
+                    .http_policy
+                    .check_provider(&url, &env.caps, &granted)
+            } else {
+                env.services.http_policy.check(&url, &env.caps, &granted)
+            };
+            let denied = match (&env.services.http, checked) {
                 _ if reserved.is_some() => reserved,
                 (_, Err(e)) => Some(e),
                 (None, Ok(())) => Some(unsupported("http-send")),

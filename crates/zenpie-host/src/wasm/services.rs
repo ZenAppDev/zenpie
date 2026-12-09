@@ -72,7 +72,7 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验 URL：scheme、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
+    /// 核验普通插件 URL：HTTPS、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
     ///
     /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
@@ -81,11 +81,32 @@ impl HttpPolicy {
         caps: &Capabilities,
         granted: &[String],
     ) -> Result<(), PluginError> {
+        self.check_inner(url, caps, granted, false)
+    }
+
+    /// 核验 provider 插件 URL：额外允许白名单内的 HTTP；仅声明 `allow_private_network` 时放行内网。
+    pub fn check_provider(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+    ) -> Result<(), PluginError> {
+        self.check_inner(url, caps, granted, true)
+    }
+
+    fn check_inner(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+        provider: bool,
+    ) -> Result<(), PluginError> {
+        let allow_private = provider && caps.allow_private_network;
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
             "https" => {}
-            "http" if self.allow_plain_http => {}
+            "http" if self.allow_plain_http || provider => {}
             other => {
                 return Err(PluginError::capability_denied(format!(
                     "只允许 https，当前为 `{other}`"
@@ -98,11 +119,11 @@ impl HttpPolicy {
         let host = match parsed.host() {
             Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
             Some(url::Host::Ipv4(ip)) => {
-                self.check_ip(IpAddr::V4(ip))?;
+                self.check_ip(IpAddr::V4(ip), allow_private)?;
                 ip.to_string()
             }
             Some(url::Host::Ipv6(ip)) => {
-                self.check_ip(IpAddr::V6(ip))?;
+                self.check_ip(IpAddr::V6(ip), allow_private)?;
                 ip.to_string()
             }
             None => return Err(PluginError::invalid_input("URL 缺少主机名")),
@@ -121,16 +142,16 @@ impl HttpPolicy {
         }
     }
 
-    fn check_ip(&self, ip: IpAddr) -> Result<(), PluginError> {
-        if self.allow_private_ip {
-            return Ok(());
-        }
-        if !zenpie_core::net::public_destination(ip) {
-            Err(PluginError::capability_denied(format!(
-                "不允许访问私有或回环地址 `{ip}`"
-            )))
-        } else {
+    fn check_ip(&self, ip: IpAddr, allow_private: bool) -> Result<(), PluginError> {
+        let allowed = self.allow_private_ip
+            || zenpie_core::net::public_destination(ip)
+            || allow_private && zenpie_core::net::private_network_destination(ip);
+        if allowed {
             Ok(())
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "目标地址 `{ip}` 不在允许的网络范围内"
+            )))
         }
     }
 }
@@ -997,8 +1018,10 @@ impl LocalProbe for FsLocalProbe {
 /// 一个插件运行时可用的全部宿主服务。缺省的服务对应导入一律返回 `unsupported`。
 #[derive(Clone, Default)]
 pub struct HostServices {
-    /// 出站 HTTP。
+    /// 默认出站 HTTP；直连时只解析公网地址。
     pub http: Option<Arc<dyn HttpTransport>>,
+    /// 声明 `allow_private_network` 的 provider 使用的出站 HTTP，仅额外放行 RFC1918 与 IPv6 ULA。
+    pub http_private: Option<Arc<dyn HttpTransport>>,
     /// 出站策略。
     pub http_policy: HttpPolicy,
     /// 用户运行期授权的额外主机。
@@ -1023,6 +1046,7 @@ impl fmt::Debug for HostServices {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostServices")
             .field("http", &self.http.is_some())
+            .field("http_private", &self.http_private.is_some())
             .field("http_policy", &self.http_policy)
             .field("host_grants", &self.host_grants.is_some())
             .field("settings", &self.settings.is_some())
@@ -1086,6 +1110,84 @@ mod tests {
             HttpPolicy::permissive_for_tests()
                 .check("http://127.0.0.1:8080/x", &c, &[])
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn provider_http_keeps_allowlist_and_private_ip_guards() {
+        let strict = HttpPolicy::default();
+        let c = caps(&["plain.example.com", "127.0.0.1"]);
+        let granted = vec!["granted.example.com".to_string()];
+
+        assert!(
+            strict
+                .check_provider("http://plain.example.com/v1/chat", &c, &[])
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check_provider("http://granted.example.com/v1/chat", &c, &granted)
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check("http://plain.example.com/v1/chat", &c, &[])
+                .is_err(),
+            "普通插件仍只允许 HTTPS"
+        );
+        assert!(
+            strict
+                .check_provider("http://evil.example.com/v1/chat", &c, &granted)
+                .is_err(),
+            "provider 仍受主机白名单约束"
+        );
+        assert!(
+            strict
+                .check_provider("http://127.0.0.1:11434/v1/chat", &c, &[])
+                .is_err(),
+            "未声明能力时不得绕过私有 IP 防护"
+        );
+        let mut private = c;
+        private.allow_private_network = true;
+        private.http_allow_hosts.extend(
+            [
+                "10.58.131.197",
+                "172.16.1.10",
+                "192.168.1.10",
+                "fd12:3456::1",
+                "169.254.169.254",
+                "::1",
+                "fe80::1",
+            ]
+            .map(str::to_string),
+        );
+        for url in [
+            "http://10.58.131.197/v1/chat",
+            "http://172.16.1.10/v1/chat",
+            "http://192.168.1.10/v1/chat",
+            "http://[fd12:3456::1]/v1/chat",
+        ] {
+            assert!(
+                strict.check_provider(url, &private, &[]).is_ok(),
+                "显式声明后允许白名单 RFC1918/ULA：{url}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:11434/v1/chat",
+            "http://[::1]:11434/v1/chat",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fe80::1]/v1/chat",
+        ] {
+            assert!(
+                strict.check_provider(url, &private, &[]).is_err(),
+                "回环和链路本地地址必须继续拒绝：{url}"
+            );
+        }
+        assert!(
+            strict
+                .check("https://10.58.131.197/v1/chat", &private, &[])
+                .is_err(),
+            "非 provider 不得复用内网能力"
         );
     }
 

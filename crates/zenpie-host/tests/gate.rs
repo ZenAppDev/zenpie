@@ -129,12 +129,30 @@ fn capability_expansion_lists_only_new_items() {
         ledger.evaluate(&grown),
         vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
             http_allow_hosts: vec!["api.b.com".to_string()],
+            allow_private_network: false,
             use_slots: vec![Slot::Skills],
             storage: true,
             agent_paths: vec![],
             probe_binaries: vec![],
         })]
     );
+}
+
+#[test]
+fn private_network_expansion_requires_reconfirmation() {
+    let c = candidate("provider-std", "provider");
+    let ledger = trusted(&[&c]);
+    let mut grown = c.clone();
+    grown.manifest.capabilities.allow_private_network = true;
+
+    assert_eq!(
+        ledger.evaluate(&grown),
+        vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
+            allow_private_network: true,
+            ..CapabilityDelta::default()
+        })]
+    );
+    assert!(ledger.evaluate(&c).is_empty());
 }
 
 #[test]

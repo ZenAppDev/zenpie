@@ -188,7 +188,7 @@ impl WasmRuntime {
         &self,
         module: WasmModule,
         manifest: &Manifest,
-        services: HostServices,
+        mut services: HostServices,
     ) -> Arc<WasmPlugin> {
         let limits = &manifest.limits;
         let timeout = limits
@@ -211,12 +211,18 @@ impl WasmRuntime {
         } else {
             self.config.max_instances.max(1)
         };
+        if manifest.capabilities.allow_private_network && slots.iter().all(|s| *s == Slot::Provider)
+        {
+            // 未注入内网客户端时保持 None，让 http-send 明确返回 unsupported。
+            services.http = services.http_private.clone();
+        }
         Arc::new(WasmPlugin {
             runtime: self.clone(),
             module,
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
                 caps: manifest.capabilities.clone(),
+                is_provider: slots.contains(&Slot::Provider),
                 services,
             }),
             slots,
