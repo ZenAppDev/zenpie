@@ -1,7 +1,7 @@
 ---
 supersedes: [ADR-0004]
 aliases: [ADR-0001, ADR-0004]
-sources: ["crates/**", "tests/deps/**", Cargo.toml, deny.toml, Dockerfile, .github/workflows/rust.yml]
+sources: ["crates/**", "tests/deps/**", Cargo.toml, deny.toml, Dockerfile, .github/workflows/ci.yml]
 recheck-when: mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 created: 2026-12-09
 ---

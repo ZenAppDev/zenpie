@@ -10,8 +10,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, skills_discovery as skills};
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo,
-    ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
-    mcp_registry as mcp,
+    ProviderAuthorizeRequest, ProviderFinishRequest, SearchConfigDto, SearchSourceDto,
+    UpdateMcpServerRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
 };
 use zenpie_client::AdminClient;
 
@@ -583,6 +583,68 @@ pub(crate) fn apply_search_sources_to_settings(
     next
 }
 
+/// Convert [`SearchSourceDraft`] entries to the built-in MCP Hub [`SearchConfigDto`].
+pub(crate) fn search_sources_to_dto(sources: &[SearchSourceDraft]) -> SearchConfigDto {
+    SearchConfigDto {
+        sources: sources
+            .iter()
+            .filter(|src| !src.id.trim().is_empty())
+            .map(|src| {
+                let kind = src.kind.trim().to_ascii_lowercase();
+                let base = src.base_url.trim();
+                let base_url = (!base.is_empty() && base != default_search_base_url(&kind))
+                    .then(|| base.to_string());
+                SearchSourceDto {
+                    id: src.id.trim().to_string(),
+                    kind,
+                    base_url,
+                    pool: src.effective_pool().map(ToString::to_string),
+                    enabled: src.enabled,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Extract custom (non-default) search source hostnames requiring runtime `granted_hosts` approval.
+pub(crate) fn custom_search_hosts(sources: &[SearchSourceDraft]) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for src in sources {
+        let base = src.base_url.trim();
+        if !base.is_empty()
+            && base != default_search_base_url(&src.kind)
+            && let Some(host) = host_from_url(base)
+            && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&host))
+        {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// Extract custom (non-default) hostnames from a [`SearchConfigDto`] for `granted_hosts` approval.
+pub(crate) fn custom_search_dto_hosts(cfg: &SearchConfigDto) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for src in &cfg.sources {
+        let Some(base) = src.base_url.as_deref().map(str::trim) else {
+            continue;
+        };
+        let kind = if src.kind.trim().is_empty() {
+            src.id.trim().to_ascii_lowercase()
+        } else {
+            src.kind.trim().to_ascii_lowercase()
+        };
+        if !base.is_empty()
+            && base != default_search_base_url(&kind)
+            && let Some(host) = host_from_url(base)
+            && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&host))
+        {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
 /// 从 URL 提取小写主机名（供自动更新 `granted_hosts` 白名单）。
 pub(crate) fn host_from_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -864,7 +926,7 @@ pub(crate) fn apply_router_settings(
     next
 }
 
-async fn ensure_hosts_granted(
+pub(crate) async fn ensure_hosts_granted(
     admin: &AdminClient,
     plugin_id: &str,
     new_hosts: &[String],
@@ -1020,25 +1082,29 @@ pub(crate) async fn run(
             .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并加密保存凭据")))
             .map_err(|e| e.to_string()),
         Request::SaveSearchSources { plugin_id, sources } => {
-            let current = admin
-                .settings(&plugin_id, "default")
-                .await
-                .unwrap_or_else(|_| json!({}));
-            let custom_hosts: Vec<String> = sources
-                .iter()
-                .filter(|s| {
-                    !s.base_url.trim().is_empty()
-                        && s.base_url.trim() != default_search_base_url(&s.kind)
-                })
-                .filter_map(|s| host_from_url(&s.base_url))
-                .collect();
-            let next = apply_search_sources_to_settings(&current, &sources);
+            let custom_hosts = custom_search_hosts(&sources);
             match ensure_hosts_granted(admin, &plugin_id, &custom_hosts).await {
-                Ok(()) => admin
-                    .put_settings(&plugin_id, "default", &next)
-                    .await
-                    .map(|_| Response::Added("联网搜索源配置已保存".into()))
-                    .map_err(|e| e.to_string()),
+                Ok(()) => {
+                    if plugin_id == "mcp-hub" {
+                        let dto = search_sources_to_dto(&sources);
+                        admin
+                            .put_mcp_search(&dto)
+                            .await
+                            .map(|_| Response::Added("联网搜索源配置已保存".into()))
+                            .map_err(|e| e.to_string())
+                    } else {
+                        let current = admin
+                            .settings(&plugin_id, "default")
+                            .await
+                            .unwrap_or_else(|_| json!({}));
+                        let next = apply_search_sources_to_settings(&current, &sources);
+                        admin
+                            .put_settings(&plugin_id, "default", &next)
+                            .await
+                            .map(|_| Response::Added("联网搜索源配置已保存".into()))
+                            .map_err(|e| e.to_string())
+                    }
+                }
                 Err(e) => Err(e),
             }
         }
@@ -1297,6 +1363,41 @@ mod tests {
                 Some("GitHub")
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn search_sources_to_dto_and_custom_hosts_extraction() {
+        let sources = vec![
+            SearchSourceDraft {
+                id: "anysearch".into(),
+                kind: "anysearch".into(),
+                base_url: "https://api.anysearch.com".into(),
+                pool: None,
+                enabled: true,
+            },
+            SearchSourceDraft {
+                id: "my-searx".into(),
+                kind: "searxng".into(),
+                base_url: "https://search.corp.example:8443/search".into(),
+                pool: None,
+                enabled: true,
+            },
+        ];
+        let dto = search_sources_to_dto(&sources);
+        assert_eq!(dto.sources.len(), 2);
+        assert_eq!(dto.sources[0].base_url, None);
+        assert_eq!(
+            dto.sources[1].base_url.as_deref(),
+            Some("https://search.corp.example:8443/search")
+        );
+        assert_eq!(
+            custom_search_hosts(&sources),
+            vec!["search.corp.example".to_string()]
+        );
+        assert_eq!(
+            custom_search_dto_hosts(&dto),
+            vec!["search.corp.example".to_string()]
         );
     }
 }

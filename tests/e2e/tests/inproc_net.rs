@@ -6,7 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use zenpie_core::net::NetConfig;
@@ -61,6 +64,64 @@ async fn get(plugin: &Arc<WasmPlugin>, url: &str) -> Result<Value, PluginError> 
         .await
         .map_err(CallError::into_plugin_error)?
         .into_result()
+}
+
+fn error_text(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(error) = source {
+        text.push_str(&format!(": {error}"));
+        source = error.source();
+    }
+    text
+}
+
+/// 真实 reqwest 客户端必须挂载对应 DNS 策略；注入的私网结果只影响连接目标，不依赖外部 DNS。
+#[tokio::test]
+async fn e2e_loader_006_private_network_client_uses_injected_dns() {
+    let mut config = net(None, false);
+    config.connect_timeout = Duration::from_millis(50);
+    config.dns_overrides = BTreeMap::from([
+        (
+            "ada.internal.test".to_string(),
+            vec!["10.255.255.1".parse::<IpAddr>().expect("IP")],
+        ),
+        (
+            "loopback.internal.test".to_string(),
+            vec!["127.0.0.1".parse::<IpAddr>().expect("IP")],
+        ),
+    ]);
+    let public = zenpie_core::net::plugin_http_client(&config, true).expect("public client");
+    let private =
+        zenpie_core::net::plugin_private_network_http_client(&config).expect("private client");
+
+    let err = public
+        .get("http://ada.internal.test:9")
+        .send()
+        .await
+        .expect_err("默认客户端必须拒绝 RFC1918 解析结果");
+    assert!(
+        error_text(&err).contains("主机未解析到允许的公网地址"),
+        "{err:?}"
+    );
+
+    // 10.255.255.1:9 不需要存在服务：进入连接阶段即证明私有客户端接受了 DNS 结果。
+    if let Err(err) = private.get("http://ada.internal.test:9").send().await {
+        assert!(
+            !error_text(&err).contains("主机未解析到"),
+            "私有客户端不得在内网 DNS 阶段拒绝：{err:?}"
+        );
+    }
+
+    let err = private
+        .get("http://loopback.internal.test:9")
+        .send()
+        .await
+        .expect_err("内网客户端仍须拒绝回环解析结果");
+    assert!(
+        error_text(&err).contains("主机未解析到公网或 RFC1918/ULA 地址"),
+        "{err:?}"
+    );
 }
 
 /// E2E-LOADER-006: 直连——信任测试 CA 时握手成功；不信任时 TLS 校验失败，不会降级成明文。

@@ -2,7 +2,7 @@
 name = "zenpie-plugin-test"
 description = "FakeHost、越权/基数冲突检测与 dump_decl 一致性套件"
 # 契约 crate 按自己的 SemVer 独立发版（03-plugin-abi.md §8.1），不跟随宿主版本
-version = "1.0.0"
+version = "1.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,7 +16,6 @@ zenpie-decl = { workspace = true }
 zenpie-plugin = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true

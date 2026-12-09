@@ -14,16 +14,22 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeySummary, NetworkZone,
-    NewKeyRequest, NewKeyResponse, ObserverFlushResult, PipelineConfig, PipelineStatus,
-    PluginState, PoolKeyStatus, PoolStatus, ProviderDescriptorInfo, ProviderQuotaEntry,
-    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, Status,
-    UpdatePoolKeyRequest, ZoneProfile, mask_secret, paths,
+    ADMIN_HEADER, AddPoolKeyRequest, ApiError, Assignment, ConfirmRequest, KeyPoolSpec, KeySummary,
+    LogFileInfo, LogTailResponse, McpConfigDto, ModelPolicyDto, NetworkConfigDto,
+    NetworkTestRequest, NetworkTestResultDto, NetworkZone, NewKeyRequest, NewKeyResponse,
+    ObserverFlushResult, PipelineConfig, PipelineStatus, PluginState, PoolKeyStatus, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace,
+    RouterCandidateDto, RouterConfigDto, RouterRouteDto, SearchConfigDto, SearchSourceDto,
+    SkillsConfigDto, Status, UpdateMcpConfigRequest, UpdatePoolKeyRequest, ZoneProfile,
+    mask_secret, paths,
 };
 use zenpie_core::config::{
-    AdminKeyRecord, ApiKeyRecord, GatewayConfig, NewPoolKey, UpdatePoolKey, ZoneProfileRecord,
+    AdminKeyRecord, ApiKeyRecord, GatewayConfig, McpAssignmentRecord, ModelPolicyConfig,
+    NewPoolKey, SearchSourceRecord, UpdatePoolKey, ZoneProfileRecord,
 };
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
+use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
 use zenpie_core::{Health, Strategy};
 use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::{CallError, HostKeyPools, unwrap_result};
@@ -120,7 +126,15 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
         .route(paths::SHUTDOWN, post(shutdown))
-        .route("/api/v1/logs", get(logs))
+        .route(paths::LOGS, get(logs))
+        .route(paths::LOGS_FILES, get(list_log_files))
+        .route(paths::LOGS_TAIL, get(tail_log_file))
+        .route(
+            paths::MODELS_POLICY,
+            get(get_model_policy).put(put_model_policy),
+        )
+        .route(paths::NETWORK, get(get_network).put(put_network))
+        .route(paths::NETWORK_TEST, post(test_network))
         .route(paths::STORAGE, get(storage_stats))
         .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
         .route(paths::REQUESTS, get(requests))
@@ -133,6 +147,14 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             put(update_zone_profile).delete(remove_zone_profile),
         )
         .route(paths::PIPELINE, get(get_pipeline).put(put_pipeline))
+        .route(paths::PROTOCOL, get(get_protocol).put(put_protocol))
+        .route(paths::ROUTER, get(get_router).put(put_router))
+        .route(paths::MCP_CONFIG, get(get_mcp_config).put(put_mcp_config))
+        .route(paths::MCP_SEARCH, get(get_mcp_search).put(put_mcp_search))
+        .route(
+            paths::SKILLS_CONFIG,
+            get(get_skills_config).put(put_skills_config),
+        )
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
         .merge(discovery::admin_routes())
         .merge(super::federation::admin_routes())
@@ -189,6 +211,8 @@ async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
         uptime_secs: s.started.elapsed().as_secs(),
         safe_mode: s.safe_mode,
         revision: s.revision(),
+        mcp_enabled: s.mcp_enabled(),
+        skills_enabled: s.skills_enabled(),
     })
 }
 
@@ -294,7 +318,25 @@ async fn get_settings(
     State(s): State<Arc<Shared>>,
     Path((id, module)): Path<(String, String)>,
 ) -> Json<Value> {
-    Json(s.config().settings(&id, &module))
+    let cfg = s.config();
+    if module == "default" {
+        if id == "router-core" && !cfg.router.is_empty() {
+            let mut out = match cfg.settings(&id, &module) {
+                Value::Object(m) => m,
+                _ => serde_json::Map::new(),
+            };
+            if let Value::Object(router_obj) = cfg.router.to_legacy_value() {
+                for (k, v) in router_obj {
+                    out.insert(k, v);
+                }
+            }
+            return Json(Value::Object(out));
+        }
+        if id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
+            return Json(cfg.mcp_hub_settings_view());
+        }
+    }
+    Json(cfg.settings(&id, &module))
 }
 
 async fn put_settings(
@@ -310,6 +352,13 @@ async fn put_settings(
         ));
     }
     s.mutate_config("plugin.settings", |cfg| {
+        if module == "default" {
+            if id == "router-core" {
+                cfg.router = RouterConfig::from_legacy_value(&value);
+            } else if id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
+                cfg.apply_mcp_hub_settings(&value);
+            }
+        }
         cfg.plugin_settings
             .entry(id.clone())
             .or_default()
@@ -781,6 +830,84 @@ struct ProviderDescriptor {
     auth: Vec<String>,
     quota_supported: Option<bool>,
     quota_pool: Option<String>,
+    protocols: Vec<String>,
+    supports_custom_instances: Option<bool>,
+    default_base_url: Option<String>,
+    extra_pools: Vec<KeyPoolSpec>,
+}
+
+fn parse_extra_pools(raw: Option<&Value>) -> Vec<KeyPoolSpec> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        let Some(pool) = entry
+            .get("pool")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|existing: &KeyPoolSpec| existing.pool == pool)
+        {
+            continue;
+        }
+        let label = entry
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(pool)
+            .to_string();
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let purpose = entry
+            .get("purpose")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let optional = entry
+            .get("optional")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let prefixes = entry
+            .get("prefixes")
+            .and_then(Value::as_array)
+            .map(|vals| {
+                vals.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let console_url = entry
+            .get("console_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(KeyPoolSpec {
+            pool: pool.to_string(),
+            label,
+            description,
+            purpose,
+            optional,
+            prefixes,
+            console_url,
+        });
+    }
+    out
 }
 
 fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
@@ -822,12 +949,38 @@ fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let protocols = item
+                .get("protocols")
+                .and_then(Value::as_array)
+                .map(|vals| {
+                    vals.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let supports_custom_instances = item
+                .get("supports_custom_instances")
+                .and_then(Value::as_bool);
+            let default_base_url = item
+                .get("default_base_url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let extra_pools = parse_extra_pools(item.get("extra_pools"));
             Some(ProviderDescriptor {
                 id,
                 name,
                 auth,
                 quota_supported,
                 quota_pool,
+                protocols,
+                supports_custom_instances,
+                default_base_url,
+                extra_pools,
             })
         })
         .collect()
@@ -960,8 +1113,8 @@ fn interpret_quota_value(
     }
 }
 
-/// `GET /api/v1/providers`：轻量枚举全部已激活 `provider` 插件声明的供应商与认证方式（零上游网络请求）。
-async fn list_providers(State(s): State<Arc<Shared>>) -> Json<Vec<ProviderDescriptorInfo>> {
+/// `GET /api/v1/providers`：轻量枚举全部已激活 `provider` 插件声明的供应商与能力提示（零上游网络请求）。
+async fn list_providers(State(s): State<Arc<Shared>>) -> Json<Vec<ProviderCapabilityInfo>> {
     let mut provider_plugins: Vec<(String, String)> = s
         .plugin_infos()
         .into_iter()
@@ -997,7 +1150,10 @@ async fn list_providers(State(s): State<Arc<Shared>>) -> Json<Vec<ProviderDescri
                 };
                 parse_provider_descriptors(&raw)
                     .into_iter()
-                    .map(|desc| ProviderDescriptorInfo {
+                    .map(|desc| ProviderCapabilityInfo {
+                        supports_custom_instances: desc
+                            .supports_custom_instances
+                            .unwrap_or(plugin_id == "provider-std"),
                         plugin_id: plugin_id.clone(),
                         plugin_name: plugin_name.clone(),
                         provider_id: desc.id,
@@ -1005,12 +1161,15 @@ async fn list_providers(State(s): State<Arc<Shared>>) -> Json<Vec<ProviderDescri
                         auth: desc.auth,
                         quota_supported: desc.quota_supported,
                         quota_pool: desc.quota_pool,
+                        protocols: desc.protocols,
+                        default_base_url: desc.default_base_url,
+                        extra_pools: desc.extra_pools,
                     })
                     .collect::<Vec<_>>()
             }
         });
 
-    let mut out: Vec<ProviderDescriptorInfo> = futures_util::future::join_all(futs)
+    let mut out: Vec<ProviderCapabilityInfo> = futures_util::future::join_all(futs)
         .await
         .into_iter()
         .flatten()
@@ -1237,6 +1396,224 @@ async fn logs(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::LogEntry>> {
     Json(entries)
 }
 
+/// `GET /api/v1/logs/files`：列出 `~/.zenpie/logs/` 下的持久化诊断与审计日志文件。
+async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<LogFileInfo>> {
+    let files = zenpie_x::logging::list_log_files(&s.dirs.logs)
+        .into_iter()
+        .map(|f| LogFileInfo {
+            name: f.name,
+            path: f.path.display().to_string(),
+            size_bytes: f.size_bytes,
+            modified_at: f.modified_at,
+        })
+        .collect();
+    Json(files)
+}
+
+#[derive(Debug, Deserialize)]
+struct LogTailQuery {
+    file: String,
+    #[serde(default)]
+    lines: Option<usize>,
+}
+
+/// `GET /api/v1/logs/tail?file=<name>&lines=<N>`：严格目录禁闭校验下读取单个日志文件尾部内容。
+async fn tail_log_file(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<LogTailQuery>,
+) -> AdminResult<LogTailResponse> {
+    let file = q.file.trim();
+    if file.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "缺少 file 查询参数",
+        ));
+    }
+    let max_lines = q.lines.unwrap_or(200).min(5000);
+    let raw = zenpie_x::logging::read_log_tail(&s.dirs.logs, std::path::Path::new(file), max_lines)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                AdminError::new(StatusCode::FORBIDDEN, "forbidden", e.to_string())
+            }
+            std::io::ErrorKind::NotFound => {
+                AdminError::new(StatusCode::NOT_FOUND, "not_found", e.to_string())
+            }
+            _ => AdminError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                format!("读取日志文件失败：{e}"),
+            ),
+        })?;
+    let content = super::pipeline::redact_observer_text(&s.keypools, &[], &raw);
+    let lines = if content.is_empty() {
+        0
+    } else {
+        content.lines().count()
+    };
+    Ok(Json(LogTailResponse {
+        name: file.to_string(),
+        lines,
+        content,
+    }))
+}
+
+fn proxy_mode_to_str(mode: zenpie_x::proxy::ProxyMode) -> &'static str {
+    match mode {
+        zenpie_x::proxy::ProxyMode::System => "system",
+        zenpie_x::proxy::ProxyMode::Custom => "custom",
+        zenpie_x::proxy::ProxyMode::Direct => "direct",
+    }
+}
+
+fn parse_proxy_mode(raw: &str) -> Result<zenpie_x::proxy::ProxyMode, AdminError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "system" => Ok(zenpie_x::proxy::ProxyMode::System),
+        "custom" => Ok(zenpie_x::proxy::ProxyMode::Custom),
+        "direct" => Ok(zenpie_x::proxy::ProxyMode::Direct),
+        other => Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("无效的代理模式 `{other}`，仅支持 system / custom / direct"),
+        )),
+    }
+}
+
+fn network_config_to_dto(
+    cfg: &zenpie_x::proxy::NetworkConfig,
+    fallback_proxy: Option<&str>,
+) -> NetworkConfigDto {
+    let norm = cfg.normalized();
+    let resolved = zenpie_x::proxy::resolve_proxy(&norm, fallback_proxy);
+    NetworkConfigDto {
+        mode: proxy_mode_to_str(norm.mode).to_string(),
+        http_proxy: norm.http_proxy,
+        https_proxy: norm.https_proxy,
+        all_proxy: norm.all_proxy,
+        no_proxy: norm.no_proxy,
+        effective_source: Some(resolved.source.clone()),
+        effective_proxy: resolved.summary_redacted(),
+    }
+}
+
+fn network_config_from_dto(
+    dto: &NetworkConfigDto,
+) -> Result<zenpie_x::proxy::NetworkConfig, AdminError> {
+    let mode = parse_proxy_mode(&dto.mode)?;
+    let cfg = zenpie_x::proxy::NetworkConfig {
+        mode,
+        http_proxy: dto.http_proxy.clone(),
+        https_proxy: dto.https_proxy.clone(),
+        all_proxy: dto.all_proxy.clone(),
+        no_proxy: dto.no_proxy.clone(),
+    }
+    .normalized();
+    cfg.validate()
+        .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", e.to_string()))?;
+    Ok(cfg)
+}
+
+/// `GET /api/v1/network`：读取 `~/.zenpie/config/network.toml` 及当前脱敏生效代理摘要。
+async fn get_network(State(s): State<Arc<Shared>>) -> AdminResult<NetworkConfigDto> {
+    let cfg = zenpie_x::proxy::load_network_config(&s.dirs)
+        .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
+    let fallback = s.config().net.proxy;
+    Ok(Json(network_config_to_dto(&cfg, fallback.as_deref())))
+}
+
+/// `PUT /api/v1/network`：原子保存 `~/.zenpie/config/network.toml` 并无锁热替换网关与插件出站 HTTP 客户端。
+async fn put_network(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<NetworkConfigDto>,
+) -> AdminResult<NetworkConfigDto> {
+    let net_cfg = network_config_from_dto(&req)?;
+    let saved = s.apply_network_config(&net_cfg)?;
+    let fallback = s.config().net.proxy;
+    Ok(Json(network_config_to_dto(&saved, fallback.as_deref())))
+}
+
+/// `POST /api/v1/network/test`：使用指定或当前代理配置探测目标 URL 连通性。
+async fn test_network(
+    State(s): State<Arc<Shared>>,
+    req: Option<Json<NetworkTestRequest>>,
+) -> AdminResult<NetworkTestResultDto> {
+    let req = req.map(|Json(r)| r).unwrap_or_default();
+    let net_cfg = match &req.config {
+        Some(dto) => network_config_from_dto(dto)?,
+        None => zenpie_x::proxy::load_network_config(&s.dirs)
+            .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?,
+    };
+    let test_url = req
+        .test_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or("https://api.github.com");
+    if !(test_url.starts_with("http://") || test_url.starts_with("https://")) {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "测试地址必须以 http:// 或 https:// 开头",
+        ));
+    }
+    let res = zenpie_x::proxy::test_proxy_connectivity(&net_cfg, test_url)
+        .await
+        .map_err(|msg| AdminError::new(StatusCode::BAD_GATEWAY, "proxy_test_failed", msg))?;
+    Ok(Json(NetworkTestResultDto {
+        test_url: res.test_url,
+        status: res.status,
+        latency_ms: res.latency_ms,
+        mode: proxy_mode_to_str(res.mode).to_string(),
+        source: res.source,
+        effective_proxy: res.effective_proxy,
+    }))
+}
+
+fn model_policy_to_dto(policy: &ModelPolicyConfig) -> ModelPolicyDto {
+    ModelPolicyDto {
+        global_max_context_tokens: policy.global_max_context_tokens,
+        per_agent_max_context_tokens: policy.per_agent_max_context_tokens.clone(),
+        per_agent_reasoning_effort: policy.per_agent_reasoning_effort.clone(),
+    }
+}
+
+/// `GET /api/v1/models/policy`：读取全局与按 Agent 的上下文上限及默认思考强度策略。
+async fn get_model_policy(State(s): State<Arc<Shared>>) -> Json<ModelPolicyDto> {
+    Json(model_policy_to_dto(&s.config().model_policy))
+}
+
+/// `PUT /api/v1/models/policy`：更新全局与按 Agent 的上下文上限及默认思考强度策略。
+async fn put_model_policy(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<ModelPolicyDto>,
+) -> AdminResult<ModelPolicyDto> {
+    let next = ModelPolicyConfig {
+        global_max_context_tokens: req.global_max_context_tokens,
+        per_agent_max_context_tokens: req.per_agent_max_context_tokens,
+        per_agent_reasoning_effort: req.per_agent_reasoning_effort,
+    }
+    .normalized();
+    for (agent, effort) in &next.per_agent_reasoning_effort {
+        if !super::provider_models::is_canonical_effort(effort) {
+            return Err(AdminError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                format!(
+                    "Agent `{agent}` 的思考强度 `{effort}` 不合法，仅支持 {}",
+                    super::provider_models::EFFORT_ORDER.join(" / ")
+                ),
+            ));
+        }
+    }
+    let out = model_policy_to_dto(&next);
+    s.mutate_config("models.policy_updated", |cfg| {
+        cfg.model_policy = next;
+        Ok(())
+    })?;
+    s.emit("models.policy_updated", json!({"source": "admin"}));
+    Ok(Json(out))
+}
+
 /// `GET /api/v1/storage`：统计 `~/.zenpie/` 目录与各类空间占用（11 规范 §5.3）。
 async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
     let u = zenpie_x::storage_usage(&s.dirs);
@@ -1430,6 +1807,249 @@ async fn put_grants(
         Ok(())
     })?;
     Ok(Json(json!({"ok": true, "hosts": hosts})))
+}
+
+async fn get_protocol(State(s): State<Arc<Shared>>) -> Json<ProtocolStatus> {
+    Json(s.protocol.status(&s).await)
+}
+
+async fn put_protocol(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<ProtocolConfig>,
+) -> AdminResult<ProtocolStatus> {
+    let record = super::protocol::config_from_api(&req);
+    record
+        .validate()
+        .map_err(|msg| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", msg))?;
+    s.mutate_config("protocol.updated", |cfg| {
+        cfg.protocol = record;
+        Ok(())
+    })?;
+    s.emit("protocol.updated", json!({"source": "admin"}));
+    Ok(Json(s.protocol.status(&s).await))
+}
+
+fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
+    RouterConfigDto {
+        routes: cfg
+            .routes
+            .iter()
+            .map(|r| RouterRouteDto {
+                name: r.name.clone(),
+                strategy: r.strategy.clone(),
+                allow_cross_zone_fallback: r.allow_cross_zone_fallback,
+                allow_protocol_translation: r.allow_protocol_translation,
+                auto_discovered: r.auto_discovered,
+                candidates: r
+                    .candidates
+                    .iter()
+                    .map(|c| RouterCandidateDto {
+                        target: c.target.clone(),
+                        plugin: c.plugin.clone(),
+                        provider: c.provider.clone(),
+                        pool: c.pool.clone(),
+                        peer_id: c.peer_id.clone(),
+                        model: c.model.clone(),
+                        protocol: c.protocol.clone(),
+                        protocols: c.protocols.clone(),
+                        allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+                        allow_protocol_translation: c.allow_protocol_translation,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        aliases: cfg.aliases.clone(),
+        default_route: cfg.default_route.clone(),
+    }
+}
+
+fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
+    RouterConfig {
+        routes: dto
+            .routes
+            .into_iter()
+            .map(|r| RouteGroupConfig {
+                name: r.name,
+                strategy: r.strategy,
+                allow_cross_zone_fallback: r.allow_cross_zone_fallback,
+                allow_protocol_translation: r.allow_protocol_translation,
+                auto_discovered: r.auto_discovered,
+                candidates: r
+                    .candidates
+                    .into_iter()
+                    .map(|c| RouteCandidateConfig {
+                        target: c.target,
+                        plugin: c.plugin,
+                        provider: c.provider,
+                        pool: c.pool,
+                        peer_id: c.peer_id,
+                        model: c.model,
+                        protocol: c.protocol,
+                        protocols: c.protocols,
+                        allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+                        allow_protocol_translation: c.allow_protocol_translation,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        aliases: dto.aliases,
+        default_route: dto.default_route,
+    }
+}
+
+async fn get_router(State(s): State<Arc<Shared>>) -> Json<RouterConfigDto> {
+    let cfg = s.config();
+    let effective = if !cfg.router.is_empty() {
+        cfg.router
+    } else {
+        RouterConfig::from_legacy_value(&cfg.settings("router-core", "default"))
+    };
+    Json(router_to_dto(&effective))
+}
+
+async fn put_router(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<RouterConfigDto>,
+) -> AdminResult<Value> {
+    let router_cfg = router_from_dto(req);
+    s.mutate_config("router.updated", |cfg| {
+        cfg.router = router_cfg;
+        cfg.sync_router_legacy_mirror();
+        Ok(())
+    })?;
+    s.emit("router.changed", json!({"source": "admin"}));
+    s.emit(
+        "plugin.settings_changed",
+        json!({"id": "router-core", "module": "default"}),
+    );
+    Ok(Json(json!({"ok": true, "revision": s.revision()})))
+}
+
+fn search_to_dto(cfg: &zenpie_core::config::SearchHubConfig) -> SearchConfigDto {
+    SearchConfigDto {
+        sources: cfg
+            .sources
+            .iter()
+            .map(|src| SearchSourceDto {
+                id: src.id.clone(),
+                kind: src.kind.clone(),
+                base_url: src.base_url.clone(),
+                pool: src.pool.clone(),
+                enabled: src.enabled,
+            })
+            .collect(),
+    }
+}
+
+fn search_from_dto(dto: SearchConfigDto) -> Vec<SearchSourceRecord> {
+    dto.sources
+        .into_iter()
+        .filter(|src| !src.id.trim().is_empty())
+        .map(|src| SearchSourceRecord {
+            kind: if src.kind.trim().is_empty() {
+                src.id.trim().to_string()
+            } else {
+                src.kind.trim().to_string()
+            },
+            id: src.id.trim().to_string(),
+            base_url: src.base_url.filter(|u| !u.trim().is_empty()),
+            pool: src.pool.filter(|p| !p.trim().is_empty()),
+            enabled: src.enabled,
+        })
+        .collect()
+}
+
+fn assignments_from_config(cfg: &GatewayConfig) -> Vec<Assignment> {
+    let view = cfg.mcp_hub_settings_view();
+    zenpie_decl::assignments_of(&view)
+}
+
+fn assignments_to_records(assignments: Vec<Assignment>) -> Vec<McpAssignmentRecord> {
+    assignments
+        .into_iter()
+        .filter_map(|a| {
+            let val = serde_json::to_value(a).ok()?;
+            serde_json::from_value::<McpAssignmentRecord>(val).ok()
+        })
+        .collect()
+}
+
+async fn get_mcp_config(State(s): State<Arc<Shared>>) -> AdminResult<McpConfigDto> {
+    let cfg = s.config();
+    let servers = super::mcp_servers::list_servers_for(&s, &cfg)?;
+    let assignments = assignments_from_config(&cfg);
+    let search = search_to_dto(&cfg.search);
+    Ok(Json(McpConfigDto {
+        enabled: cfg.mcp.enabled,
+        servers,
+        assignments,
+        search,
+    }))
+}
+
+async fn put_mcp_config(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<UpdateMcpConfigRequest>,
+) -> AdminResult<Value> {
+    s.mutate_config("mcp.config_updated", |cfg| {
+        if let Some(enabled) = req.enabled {
+            cfg.mcp.enabled = enabled;
+        }
+        if let Some(assignments) = req.assignments {
+            cfg.mcp.assignments = assignments_to_records(assignments);
+        }
+        if let Some(search) = req.search {
+            cfg.search.sources = search_from_dto(search);
+        }
+        cfg.sync_mcp_legacy_mirror();
+        Ok(())
+    })?;
+    s.emit("mcp.changed", json!({"source": "admin"}));
+    s.emit(
+        "plugin.settings_changed",
+        json!({"id": super::mcp_hub::BUILTIN_MCP_HUB_ID, "module": "default"}),
+    );
+    Ok(Json(json!({"ok": true, "revision": s.revision()})))
+}
+
+async fn get_mcp_search(State(s): State<Arc<Shared>>) -> Json<SearchConfigDto> {
+    let cfg = s.config();
+    Json(search_to_dto(&cfg.search))
+}
+
+async fn put_mcp_search(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<SearchConfigDto>,
+) -> AdminResult<Value> {
+    s.mutate_config("mcp.search_updated", |cfg| {
+        cfg.search.sources = search_from_dto(req);
+        cfg.sync_mcp_legacy_mirror();
+        Ok(())
+    })?;
+    s.emit("mcp.changed", json!({"source": "search"}));
+    s.emit(
+        "plugin.settings_changed",
+        json!({"id": super::mcp_hub::BUILTIN_MCP_HUB_ID, "module": "default"}),
+    );
+    Ok(Json(json!({"ok": true, "revision": s.revision()})))
+}
+
+async fn get_skills_config(State(s): State<Arc<Shared>>) -> Json<SkillsConfigDto> {
+    Json(SkillsConfigDto {
+        enabled: s.config().skills.enabled,
+    })
+}
+
+async fn put_skills_config(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<SkillsConfigDto>,
+) -> AdminResult<Value> {
+    s.mutate_config("skills.config_updated", |cfg| {
+        cfg.skills.enabled = req.enabled;
+        Ok(())
+    })?;
+    s.emit("skills.changed", json!({"enabled": req.enabled}));
+    Ok(Json(json!({"ok": true, "revision": s.revision()})))
 }
 
 async fn get_pipeline(State(s): State<Arc<Shared>>) -> Json<PipelineStatus> {
@@ -1626,6 +2246,10 @@ mod tests {
             auth: vec!["api_key".into()],
             quota_supported: Some(true),
             quota_pool: None,
+            protocols: Vec::new(),
+            supports_custom_instances: None,
+            default_base_url: None,
+            extra_pools: Vec::new(),
         };
         let global = ProviderDescriptor {
             id: "minimax-global".into(),
@@ -1633,6 +2257,10 @@ mod tests {
             auth: vec!["api_key".into()],
             quota_supported: Some(true),
             quota_pool: None,
+            protocols: Vec::new(),
+            supports_custom_instances: None,
+            default_base_url: None,
+            extra_pools: Vec::new(),
         };
         let zenmux = ProviderDescriptor {
             id: "zenmux-builder".into(),
@@ -1640,6 +2268,10 @@ mod tests {
             auth: vec!["api_key".into()],
             quota_supported: Some(true),
             quota_pool: Some("zenmux-management".into()),
+            protocols: Vec::new(),
+            supports_custom_instances: None,
+            default_base_url: None,
+            extra_pools: Vec::new(),
         };
 
         assert!(provider_quota_pool_configured(
@@ -1681,5 +2313,72 @@ mod tests {
         assert!(!raw_str.contains("sk-raw-secret-123456"));
         assert!(!raw_str.contains("vela_ctrl_nested_7788"));
         assert!(raw_str.contains("正常说明"));
+    }
+
+    #[test]
+    fn parse_provider_descriptors_passes_through_generic_extra_pools() {
+        let raw = json!([
+            {
+                "id": "acme-cloud",
+                "name": "Acme Cloud",
+                "auth": ["api_key"],
+                "quota_supported": true,
+                "quota_pool": "acme-mgr",
+                "protocols": ["openai_chat", "anthropic"],
+                "extra_pools": [
+                    {
+                        "pool": "acme-mgr",
+                        "label": "Management Key",
+                        "description": "Used only for balance and usage queries",
+                        "purpose": "quota",
+                        "optional": true,
+                        "prefixes": ["sk-mg-v1-", "sk-mgmt-"],
+                        "console_url": "https://example.com/platform/management"
+                    },
+                    {
+                        "pool": "acme-mgr",
+                        "label": "Duplicate should be deduplicated"
+                    },
+                    {
+                        "pool": "acme-billing"
+                    },
+                    {
+                        "pool": "   "
+                    }
+                ]
+            },
+            {
+                "id": "legacy-provider",
+                "name": "Legacy Provider"
+            }
+        ]);
+        let descs = parse_provider_descriptors(&raw);
+        assert_eq!(descs.len(), 2);
+        assert_eq!(descs[0].extra_pools.len(), 2);
+        assert_eq!(
+            descs[0].extra_pools[0],
+            KeyPoolSpec {
+                pool: "acme-mgr".into(),
+                label: "Management Key".into(),
+                description: Some("Used only for balance and usage queries".into()),
+                purpose: Some("quota".into()),
+                optional: true,
+                prefixes: vec!["sk-mg-v1-".into(), "sk-mgmt-".into()],
+                console_url: Some("https://example.com/platform/management".into()),
+            }
+        );
+        assert_eq!(
+            descs[0].extra_pools[1],
+            KeyPoolSpec {
+                pool: "acme-billing".into(),
+                label: "acme-billing".into(),
+                description: None,
+                purpose: None,
+                optional: false,
+                prefixes: Vec::new(),
+                console_url: None,
+            }
+        );
+        assert!(descs[1].extra_pools.is_empty());
     }
 }

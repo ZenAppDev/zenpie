@@ -3,7 +3,12 @@
 //! 上限是宿主定的，插件作者只能遵守。放在契约 crate 里而不是桌面端里，
 //! 是为了让插件在 CI 阶段就能自查——`zenpie-plugin-test` 直接复用这里的实现。
 
-use crate::{DeclNode, MAX_DEPTH, MAX_NODES, UiDeclError};
+use std::collections::BTreeSet;
+
+use crate::{
+    ActionSpec, ConfigSchema, DeclNode, FieldKind, FieldSpec, MAX_ACTIONS, MAX_CONFIG_FIELDS,
+    MAX_DEPTH, MAX_NODES, MAX_STATUS_ITEMS, PageLayout, StatusView, UiDeclError,
+};
 
 /// 校验一棵声明式节点树是否满足宿主的结构上限。
 ///
@@ -29,13 +34,187 @@ pub fn validate_tree(root: &DeclNode) -> Result<(), UiDeclError> {
 /// 校验一组页面级模板是否都被当前桌面端支持。
 ///
 /// 未知模板要让用户看到「需更新桌面端」，而不是静默画一个空页。
-pub fn validate_layout(layout: &crate::PageLayout) -> Result<(), UiDeclError> {
+pub fn validate_layout(layout: &PageLayout) -> Result<(), UiDeclError> {
     match layout {
-        crate::PageLayout::Unknown => Err(UiDeclError::UnknownLayout {
+        PageLayout::Unknown => Err(UiDeclError::UnknownLayout {
             layout: "unknown".to_string(),
         }),
         _ => Ok(()),
     }
+}
+
+/// Check whether a config field key or action id is a safe ASCII identifier
+/// (`1..=64` bytes, `[A-Za-z0-9._-]`, starting with alphanumeric).
+pub fn is_safe_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Check whether a KeyPool name declared by [`FieldKind::Secret`] is safe
+/// (`1..=64` bytes, `[a-z0-9._-]`, starting with lowercase alphanumeric).
+pub fn is_safe_pool_name(pool: &str) -> bool {
+    let bytes = pool.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+        })
+}
+
+/// Validate a slice of typed [`FieldSpec`] definitions (used by both [`ConfigSchema`] and [`ActionSpec::inputs`]).
+pub fn validate_fields(fields: &[FieldSpec]) -> Result<(), UiDeclError> {
+    if fields.len() > MAX_CONFIG_FIELDS {
+        return Err(UiDeclError::TooManyFields {
+            actual: fields.len(),
+            max: MAX_CONFIG_FIELDS,
+        });
+    }
+    let mut seen_keys = BTreeSet::new();
+    for field in fields {
+        if !is_safe_key(&field.key) {
+            return Err(UiDeclError::InvalidIdentifier {
+                kind: "字段键",
+                value: field.key.clone(),
+            });
+        }
+        if !seen_keys.insert(field.key.as_str()) {
+            return Err(UiDeclError::DuplicateKey {
+                key: field.key.clone(),
+            });
+        }
+        match &field.kind {
+            FieldKind::Integer {
+                min: Some(lo),
+                max: Some(hi),
+            } if lo > hi => {
+                return Err(UiDeclError::InvalidBounds {
+                    key: field.key.clone(),
+                    reason: format!("min ({lo}) 大于 max ({hi})"),
+                });
+            }
+            FieldKind::Number { min, max } => {
+                if let Some(lo) = min
+                    && !lo.is_finite()
+                {
+                    return Err(UiDeclError::InvalidBounds {
+                        key: field.key.clone(),
+                        reason: "min 必须是有限数值".into(),
+                    });
+                }
+                if let Some(hi) = max
+                    && !hi.is_finite()
+                {
+                    return Err(UiDeclError::InvalidBounds {
+                        key: field.key.clone(),
+                        reason: "max 必须是有限数值".into(),
+                    });
+                }
+                if let (Some(lo), Some(hi)) = (min, max)
+                    && lo > hi
+                {
+                    return Err(UiDeclError::InvalidBounds {
+                        key: field.key.clone(),
+                        reason: format!("min ({lo}) 大于 max ({hi})"),
+                    });
+                }
+            }
+            FieldKind::Select { options } | FieldKind::MultiSelect { options } => {
+                if options.is_empty() {
+                    return Err(UiDeclError::InvalidBounds {
+                        key: field.key.clone(),
+                        reason: "选项列表不能为空".into(),
+                    });
+                }
+                let mut seen_opts = BTreeSet::new();
+                for opt in options {
+                    if opt.value.trim().is_empty() {
+                        return Err(UiDeclError::InvalidBounds {
+                            key: field.key.clone(),
+                            reason: "选项值不能为空".into(),
+                        });
+                    }
+                    if !seen_opts.insert(opt.value.as_str()) {
+                        return Err(UiDeclError::InvalidBounds {
+                            key: field.key.clone(),
+                            reason: format!("选项值 `{}` 重复", opt.value),
+                        });
+                    }
+                }
+            }
+            FieldKind::Secret { pool } if !is_safe_pool_name(pool) => {
+                return Err(UiDeclError::InvalidIdentifier {
+                    kind: "KeyPool 名称",
+                    value: pool.clone(),
+                });
+            }
+            _ => {}
+        }
+        if let Some(cond) = &field.visible_when
+            && !is_safe_key(&cond.field)
+        {
+            return Err(UiDeclError::InvalidIdentifier {
+                kind: "条件依赖字段键",
+                value: cond.field.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate a plugin [`ConfigSchema`] (field count, key uniqueness, identifier safety, bounds, and actions).
+pub fn validate_config_schema(schema: &ConfigSchema) -> Result<(), UiDeclError> {
+    if let Some(module) = &schema.module
+        && !is_safe_key(module)
+    {
+        return Err(UiDeclError::InvalidIdentifier {
+            kind: "模块名",
+            value: module.clone(),
+        });
+    }
+    validate_fields(&schema.fields)?;
+    validate_actions(&schema.actions)?;
+    Ok(())
+}
+
+/// Validate a slice of plugin [`ActionSpec`] definitions.
+pub fn validate_actions(actions: &[ActionSpec]) -> Result<(), UiDeclError> {
+    if actions.len() > MAX_ACTIONS {
+        return Err(UiDeclError::TooManyActions {
+            actual: actions.len(),
+            max: MAX_ACTIONS,
+        });
+    }
+    let mut seen_ids = BTreeSet::new();
+    for action in actions {
+        if !is_safe_key(&action.id) {
+            return Err(UiDeclError::InvalidIdentifier {
+                kind: "动作 ID",
+                value: action.id.clone(),
+            });
+        }
+        if !seen_ids.insert(action.id.as_str()) {
+            return Err(UiDeclError::DuplicateKey {
+                key: action.id.clone(),
+            });
+        }
+        validate_fields(&action.inputs)?;
+    }
+    Ok(())
+}
+
+/// Validate a plugin [`StatusView`].
+pub fn validate_status_view(view: &StatusView) -> Result<(), UiDeclError> {
+    if view.items.len() > MAX_STATUS_ITEMS {
+        return Err(UiDeclError::TooManyStatusItems {
+            actual: view.items.len(),
+            max: MAX_STATUS_ITEMS,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! `zenpied serve`：双端口双平面网关（01-architecture.md §2.1、§6）。
 //!
 //! ```text
-//!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
+//!  推理面 127.0.0.1:3625  /v1/models /v1beta/models /v1/chat/completions /v1/responses /v1/messages /v1beta/models/{m}:(stream)GenerateContent /mcp /healthz  API Key（可绑定 Agent）
 //!  管理面 127.0.0.1:3626  /api/v1/*  /api/v1/events(SSE)  /healthz                                                                              X-Zenpie-Admin-Key
 //!  本机 IPC  <runtime>/zenpied.sock | \\.\pipe\zenpied-*                                                                                         同一用户（0600 / 本机管道）
 //! ```
@@ -15,9 +15,12 @@ pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
 pub(crate) mod logs;
+pub(crate) mod mcp_hub;
 mod mcp_registry;
 mod mcp_servers;
 pub(crate) mod pipeline;
+pub(crate) mod protocol;
+pub(crate) mod protocol_codec;
 pub(crate) mod provider_models;
 mod state;
 pub(crate) mod sync;
@@ -409,6 +412,772 @@ mod tests {
                 .expect("GET [::1] /healthz");
             assert_eq!(v6_resp.status(), 200);
         }
+
+        gw.shutdown();
+        gw.wait().await;
+    }
+
+    #[tokio::test]
+    async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        use zenpie_api::{
+            ADMIN_HEADER, AddMcpServerRequest, McpConfigDto, McpServerTestResult, NewKeyRequest,
+            NewKeyResponse, ProtocolStatus, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+            SkillsConfigDto, Status, UpdateMcpConfigRequest, paths,
+        };
+
+        // Start a tiny mock Streamable HTTP MCP server on loopback.
+        let mcp_app = Router::new().route(
+            "/mcp",
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+                let body = match method {
+                    "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-03-26", "capabilities": {}}}),
+                    "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
+                        {"name": "echo", "description": "Echo back", "inputSchema": {"type": "object"}}
+                    ]}}),
+                    "tools/call" => json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "pong"}], "isError": false}}),
+                    _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+                };
+                Json(body)
+            }),
+        );
+        let mcp_listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("bind mock mcp");
+        let mcp_addr = mcp_listener.local_addr().expect("mcp local addr");
+        let mcp_task = tokio::spawn(async move {
+            let _ = axum::serve(mcp_listener, mcp_app).await;
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.http_policy = HttpPolicy::permissive_for_tests();
+        opts.bootstrap_admin_key = Some("zpa_test_builtin_admin".into());
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gateway");
+        let admin_base = format!("http://{}", gw.admin_addr);
+        let inf_base = format!("http://{}", gw.inference_addr);
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+            let bytes = resp.bytes().await.expect("resp bytes");
+            serde_json::from_slice(&bytes).expect("resp json")
+        }
+
+        fn with_json<T: serde::Serialize>(
+            req: reqwest::RequestBuilder,
+            body: &T,
+        ) -> reqwest::RequestBuilder {
+            req.header("content-type", "application/json")
+                .body(serde_json::to_vec(body).expect("ser json"))
+        }
+
+        // 1. Fresh install defaults MCP and Skills to opt-in (disabled) until explicitly enabled.
+        let status: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("status"),
+        )
+        .await;
+        assert!(!status.mcp_enabled);
+        assert!(!status.skills_enabled);
+
+        // Opting in via PUT /api/v1/mcp/config and /api/v1/skills/config flips Status immediately.
+        let enable_mcp = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &UpdateMcpConfigRequest {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("enable mcp");
+        assert_eq!(enable_mcp.status(), 200);
+        let enable_skills = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::SKILLS_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &SkillsConfigDto { enabled: true },
+        )
+        .send()
+        .await
+        .expect("enable skills");
+        assert_eq!(enable_skills.status(), 200);
+
+        let status_enabled: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("status enabled"),
+        )
+        .await;
+        assert!(status_enabled.mcp_enabled);
+        assert!(status_enabled.skills_enabled);
+
+        // 2. Built-in 4-protocol codec is active automatically with all 12 directed pairs.
+        let proto: ProtocolStatus = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::PROTOCOL))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("protocol"),
+        )
+        .await;
+        assert_eq!(proto.active_plugin.as_deref(), Some("builtin"));
+        assert_eq!(proto.capabilities.as_ref().expect("caps").pairs.len(), 12);
+
+        // 3. Built-in Router config roundtrips and serves /v1/models + /v1beta/models with zero router-core.wasm.
+        let router_cfg = RouterConfigDto {
+            routes: vec![RouterRouteDto {
+                name: "claude-sonnet".into(),
+                candidates: vec![RouterCandidateDto {
+                    plugin: Some("provider-std".into()),
+                    provider: Some("anthropic".into()),
+                    model: "claude-sonnet-4".into(),
+                    protocol: Some("anthropic".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            aliases: Default::default(),
+            default_route: Some("claude-sonnet".into()),
+        };
+        let put_r = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::ROUTER))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &router_cfg,
+        )
+        .send()
+        .await
+        .expect("put router");
+        assert_eq!(put_r.status(), 200);
+
+        let api_key: NewKeyResponse = read_json(
+            with_json(
+                client
+                    .post(format!("{admin_base}{}", paths::API_KEYS))
+                    .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+                &NewKeyRequest {
+                    label: "builtin-test".into(),
+                    ..Default::default()
+                },
+            )
+            .send()
+            .await
+            .expect("add api key"),
+        )
+        .await;
+
+        let models_json: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", api_key.secret))
+                .send()
+                .await
+                .expect("v1 models"),
+        )
+        .await;
+        let claude = models_json["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .find(|m| m["id"] == "claude-sonnet")
+            .expect("claude-sonnet visible via built-in router");
+        assert_eq!(claude["translated"], true);
+
+        // 4. Built-in MCP Hub: add remote MCP server, test connectivity natively (no ui-decl backdoor), and call tool via /mcp.
+        let added_resp = with_json(
+            client
+                .post(format!("{admin_base}{}", paths::MCP_SERVERS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &AddMcpServerRequest {
+                id: Some("mock-mcp".into()),
+                label: "Mock MCP".into(),
+                url: format!("http://{mcp_addr}/mcp"),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("add mcp server");
+        assert_eq!(added_resp.status(), 200);
+
+        let test_res: McpServerTestResult = read_json(
+            with_json(
+                client
+                    .post(format!(
+                        "{admin_base}{}",
+                        paths::mcp_server_test("mock-mcp")
+                    ))
+                    .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+                &json!({}),
+            )
+            .send()
+            .await
+            .expect("test mcp server"),
+        )
+        .await;
+        assert!(
+            test_res.ok,
+            "built-in MCP test failed: {:?}",
+            test_res.message
+        );
+        assert_eq!(test_res.tool_count, Some(1));
+
+        // Ensure /mcp finds & executes the dynamic tool via zenpie_find_tools + zenpie_call_tool.
+        let find_res: Value = read_json(
+            with_json(
+                client
+                    .post(format!("{inf_base}/mcp"))
+                    .header("authorization", format!("Bearer {}", api_key.secret)),
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "zenpie_find_tools", "arguments": {"query": "echo"}}
+                }),
+            )
+            .send()
+            .await
+            .expect("mcp find"),
+        )
+        .await;
+        assert!(
+            find_res.to_string().contains("mock-mcp__echo"),
+            "{find_res}"
+        );
+
+        let call_res: Value = read_json(
+            with_json(
+                client
+                    .post(format!("{inf_base}/mcp"))
+                    .header("authorization", format!("Bearer {}", api_key.secret)),
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "zenpie_call_tool", "arguments": {"name": "mock-mcp__echo", "arguments": {}}}
+                }),
+            )
+            .send()
+            .await
+            .expect("mcp call"),
+        )
+        .await;
+        assert!(call_res.to_string().contains("pong"), "{call_res}");
+
+        // 5. Disabling built-in MCP & Skills flips Status flags immediately so Desktop hides those pages.
+        let disable_mcp = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &UpdateMcpConfigRequest {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("disable mcp");
+        assert_eq!(disable_mcp.status(), 200);
+        let disable_skills = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::SKILLS_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &SkillsConfigDto { enabled: false },
+        )
+        .send()
+        .await
+        .expect("disable skills");
+        assert_eq!(disable_skills.status(), 200);
+
+        let status_after: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("status after"),
+        )
+        .await;
+        assert!(!status_after.mcp_enabled);
+        assert!(!status_after.skills_enabled);
+
+        let mcp_cfg: McpConfigDto = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("get mcp config"),
+        )
+        .await;
+        assert!(!mcp_cfg.enabled);
+        assert_eq!(mcp_cfg.servers.len(), 1);
+
+        gw.shutdown();
+        gw.wait().await;
+        mcp_task.abort();
+    }
+
+    #[tokio::test]
+    async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use zenpie_api::{
+            ADMIN_HEADER, LogFileInfo, LogTailResponse, ModelPolicyDto, NetworkConfigDto,
+            NetworkTestRequest, NetworkTestResultDto, NewKeyRequest, NewKeyResponse,
+            ProviderModelItem, ProviderModelLimit, ProviderModelsResponse,
+            UpdateProviderModelsSelectionRequest, paths,
+        };
+
+        async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+            let bytes = resp.bytes().await.expect("resp bytes");
+            serde_json::from_slice(&bytes).expect("resp json")
+        }
+
+        fn with_json<T: serde::Serialize>(
+            req: reqwest::RequestBuilder,
+            body: &T,
+        ) -> reqwest::RequestBuilder {
+            req.header("content-type", "application/json")
+                .body(serde_json::to_vec(body).expect("ser json"))
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        let mut opts = GatewayOptions::local(dirs.clone());
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.http_policy = HttpPolicy::permissive_for_tests();
+        opts.bootstrap_admin_key = Some("zpa_test_w2_admin".into());
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gw");
+
+        // Seed anthropic first (with 1M-context + 128k-context models), then sync its selection,
+        // then seed a second provider (copilot) with overlapping `claude-sonnet-4` and sync.
+        let shared = Arc::clone(&gw.shared);
+        shared.provider_models.record_result(
+            provider_models::ProviderMeta {
+                plugin_id: "provider-std",
+                provider_id: "anthropic",
+                label: "Anthropic",
+                pool: "anthropic",
+                protocols: &["anthropic".into(), "openai".into()],
+            },
+            Ok(vec![
+                ProviderModelItem {
+                    id: "claude-sonnet-4".into(),
+                    name: "Claude Sonnet 4".into(),
+                    protocols: vec!["anthropic".into(), "openai".into()],
+                    limit: Some(ProviderModelLimit {
+                        context: Some(1_048_576),
+                        output: Some(64_000),
+                    }),
+                    capabilities: Some(json!({"reasoning": true})),
+                    reasoning_efforts: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "max".into(),
+                    ],
+                    ..ProviderModelItem::default()
+                },
+                ProviderModelItem {
+                    id: "claude-haiku-small".into(),
+                    name: "Claude Haiku".into(),
+                    protocols: vec!["anthropic".into(), "openai".into()],
+                    limit: Some(ProviderModelLimit {
+                        context: Some(128_000),
+                        output: Some(8_192),
+                    }),
+                    ..ProviderModelItem::default()
+                },
+            ]),
+            25,
+            1_700_000_000,
+        );
+
+        let admin_base = format!("http://{}", gw.admin_addr);
+        let inf_base = format!("http://{}", gw.inference_addr);
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        // 1. Update selection to enable anthropic models & sync routes (All mode).
+        let sel_all: ProviderModelsResponse = read_json(
+            with_json(
+                client
+                    .put(format!("{admin_base}{}", paths::PROVIDERS_MODELS_SELECTION))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &UpdateProviderModelsSelectionRequest {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "anthropic".into(),
+                    mode: "all".into(),
+                    enabled: vec![],
+                    disabled: vec![],
+                },
+            )
+            .send()
+            .await
+            .expect("sel all"),
+        )
+        .await;
+        let ant_entry = sel_all
+            .providers
+            .iter()
+            .find(|p| p.provider_id == "anthropic")
+            .expect("anthropic entry");
+        assert_eq!(ant_entry.selection_mode, "all");
+        assert_eq!(ant_entry.enabled_count, 2);
+
+        // Now add a second provider exposing identically named `claude-sonnet-4`.
+        shared.provider_models.record_result(
+            provider_models::ProviderMeta {
+                plugin_id: "provider-copilot",
+                provider_id: "copilot",
+                label: "GitHub Copilot",
+                pool: "copilot",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![ProviderModelItem {
+                id: "claude-sonnet-4".into(),
+                name: "Claude Sonnet 4".into(),
+                protocols: vec!["openai".into()],
+                limit: Some(ProviderModelLimit {
+                    context: Some(200_000),
+                    output: Some(16_000),
+                }),
+                reasoning_efforts: vec!["low".into(), "high".into()],
+                ..ProviderModelItem::default()
+            }]),
+            20,
+            1_700_000_000,
+        );
+
+        // Create API key bound to `claude` and a global API key.
+        let claude_key: NewKeyResponse = read_json(
+            with_json(
+                client
+                    .post(format!("{admin_base}{}", paths::API_KEYS))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &NewKeyRequest {
+                    label: "claude".into(),
+                    agent: Some("claude".into()),
+                    ..Default::default()
+                },
+            )
+            .send()
+            .await
+            .expect("claude key"),
+        )
+        .await;
+        let global_key: NewKeyResponse = read_json(
+            with_json(
+                client
+                    .post(format!("{admin_base}{}", paths::API_KEYS))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &NewKeyRequest {
+                    label: "global".into(),
+                    ..Default::default()
+                },
+            )
+            .send()
+            .await
+            .expect("global key"),
+        )
+        .await;
+
+        // 2. Configure global 512k cap and claude 200k cap + effort policy.
+        let saved_policy: ModelPolicyDto = read_json(
+            with_json(
+                client
+                    .put(format!("{admin_base}{}", paths::MODELS_POLICY))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &ModelPolicyDto {
+                    global_max_context_tokens: Some(524_288),
+                    per_agent_max_context_tokens: std::collections::BTreeMap::from([(
+                        "claude".into(),
+                        200_000,
+                    )]),
+                    per_agent_reasoning_effort: std::collections::BTreeMap::from([(
+                        "claude".into(),
+                        "high".into(),
+                    )]),
+                },
+            )
+            .send()
+            .await
+            .expect("put policy"),
+        )
+        .await;
+        assert_eq!(saved_policy.global_max_context_tokens, Some(524_288));
+
+        // 3. Query /v1/models as global key: verify provider attribution, colliding provider-qualified ID,
+        //    and 512k cap on 1M model while 128k model is NOT inflated!
+        let global_models: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", global_key.secret))
+                .send()
+                .await
+                .expect("global /v1/models"),
+        )
+        .await;
+        let data = global_models["data"].as_array().expect("data array");
+        let sonnet = data
+            .iter()
+            .find(|m| m["id"] == "claude-sonnet-4")
+            .expect("claude-sonnet-4");
+        assert_eq!(sonnet["owned_by"], "Anthropic");
+        assert_eq!(sonnet["providers"][0]["provider"], "anthropic");
+        assert_eq!(sonnet["providers"][0]["label"], "Anthropic");
+        assert_eq!(sonnet["limit"]["context"], 524_288);
+        assert_eq!(sonnet["limit"]["output"], 64_000);
+        assert_eq!(
+            sonnet["reasoning_efforts"],
+            json!(["low", "medium", "high", "max"])
+        );
+        // Smaller model MUST NOT be inflated and has no redundant qualified ID (no collision).
+        let haiku = data
+            .iter()
+            .find(|m| m["id"] == "claude-haiku-small")
+            .expect("haiku");
+        assert_eq!(haiku["limit"]["context"], 128_000);
+        assert!(
+            !data
+                .iter()
+                .any(|m| m["id"] == "anthropic/claude-haiku-small"),
+            "non-colliding model should not duplicate as provider-qualified"
+        );
+        // Both colliding providers are exposed unambiguously as `{provider_id}/{model_id}`!
+        let anthropic_sonnet = data
+            .iter()
+            .find(|m| m["id"] == "anthropic/claude-sonnet-4")
+            .expect("anthropic/claude-sonnet-4");
+        assert_eq!(anthropic_sonnet["providers"][0]["provider"], "anthropic");
+        assert_eq!(anthropic_sonnet["providers"][0]["label"], "Anthropic");
+        assert_eq!(anthropic_sonnet["limit"]["context"], 524_288);
+        let copilot_sonnet = data
+            .iter()
+            .find(|m| m["id"] == "copilot/claude-sonnet-4")
+            .expect("copilot/claude-sonnet-4");
+        assert_eq!(copilot_sonnet["providers"][0]["provider"], "copilot");
+        assert_eq!(copilot_sonnet["providers"][0]["label"], "GitHub Copilot");
+        assert_eq!(copilot_sonnet["limit"]["context"], 200_000);
+
+        // Query /v1/models as claude key: per-agent 200k cap overrides 512k global cap!
+        let claude_models: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", claude_key.secret))
+                .send()
+                .await
+                .expect("claude /v1/models"),
+        )
+        .await;
+        let claude_sonnet = claude_models["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .find(|m| m["id"] == "claude-sonnet-4")
+            .expect("sonnet");
+        assert_eq!(claude_sonnet["limit"]["context"], 200_000);
+
+        // 4. Switch anthropic to Allowlist keeping ONLY claude-sonnet-4 -> claude-haiku-small disappears
+        //    from /v1/models and /v1/federation/catalog!
+        let sel_allow: ProviderModelsResponse = read_json(
+            with_json(
+                client
+                    .put(format!("{admin_base}{}", paths::PROVIDERS_MODELS_SELECTION))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &UpdateProviderModelsSelectionRequest {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "anthropic".into(),
+                    mode: "allowlist".into(),
+                    enabled: vec!["claude-sonnet-4".into()],
+                    disabled: vec![],
+                },
+            )
+            .send()
+            .await
+            .expect("sel allowlist"),
+        )
+        .await;
+        let ant_after = sel_allow
+            .providers
+            .iter()
+            .find(|p| p.provider_id == "anthropic")
+            .expect("ant");
+        assert_eq!(ant_after.selection_mode, "allowlist");
+        assert_eq!(ant_after.enabled_count, 1);
+
+        let models_after: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", global_key.secret))
+                .send()
+                .await
+                .expect("models after"),
+        )
+        .await;
+        assert!(
+            !models_after["data"]
+                .as_array()
+                .expect("data")
+                .iter()
+                .any(|m| m["id"] == "claude-haiku-small"),
+            "disabled model must be filtered from /v1/models"
+        );
+        let fed_cat: Value = read_json(
+            client
+                .get(format!("{inf_base}{}", paths::FEDERATION_CATALOG))
+                .header("authorization", format!("Bearer {}", global_key.secret))
+                .send()
+                .await
+                .expect("fed catalog"),
+        )
+        .await;
+        assert!(
+            !fed_cat["models"]
+                .as_array()
+                .expect("fed models")
+                .iter()
+                .any(|m| m["id"] == "claude-haiku-small"),
+            "disabled model must be filtered from /v1/federation/catalog"
+        );
+
+        // 5. /api/v1/network hot-reloads shared.http, shared.mcp_http, and plugin_transport without restart!
+        let http_before = shared.http_client();
+        let mcp_before = shared.mcp_http_client();
+        let plugin_before = shared.plugin_transport.client();
+
+        let put_net: NetworkConfigDto = read_json(
+            with_json(
+                client
+                    .put(format!("{admin_base}{}", paths::NETWORK))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &NetworkConfigDto {
+                    mode: "direct".into(),
+                    no_proxy: "localhost,127.0.0.1".into(),
+                    ..Default::default()
+                },
+            )
+            .send()
+            .await
+            .expect("put network"),
+        )
+        .await;
+        assert_eq!(put_net.mode, "direct");
+        assert_eq!(put_net.effective_source.as_deref(), Some("direct"));
+        assert!(dirs.network_config_path().is_file());
+        assert!(!Arc::ptr_eq(&http_before, &shared.http_client()));
+        assert!(!Arc::ptr_eq(&mcp_before, &shared.mcp_http_client()));
+        assert!(!Arc::ptr_eq(
+            &plugin_before,
+            &shared.plugin_transport.client()
+        ));
+
+        // Local ephemeral HTTP server to verify POST /api/v1/network/test
+        let ping_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ping");
+        let ping_addr = ping_listener.local_addr().expect("ping addr");
+        let ping_srv = tokio::spawn(async move {
+            let (mut stream, _) = ping_listener.accept().await.expect("accept");
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+        });
+        let test_net: NetworkTestResultDto = read_json(
+            with_json(
+                client
+                    .post(format!("{admin_base}{}", paths::NETWORK_TEST))
+                    .header(ADMIN_HEADER, "zpa_test_w2_admin"),
+                &NetworkTestRequest {
+                    config: None,
+                    test_url: Some(format!("http://{ping_addr}/health")),
+                },
+            )
+            .send()
+            .await
+            .expect("test network"),
+        )
+        .await;
+        assert_eq!(test_net.status, 200);
+        assert_eq!(test_net.mode, "direct");
+        ping_srv.await.expect("ping srv");
+
+        // 6. /api/v1/logs/files & /api/v1/logs/tail + path-traversal 403 guard
+        std::fs::write(
+            dirs.logs.join("zenpied-runtime.2026-12-09.log"),
+            "line-1\nline-2\nline-3\n",
+        )
+        .expect("write log");
+        let log_files: Vec<LogFileInfo> = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::LOGS_FILES))
+                .header(ADMIN_HEADER, "zpa_test_w2_admin")
+                .send()
+                .await
+                .expect("log files"),
+        )
+        .await;
+        assert!(
+            log_files
+                .iter()
+                .any(|f| f.name == "zenpied-runtime.2026-12-09.log")
+        );
+        let tail: LogTailResponse = read_json(
+            client
+                .get(format!(
+                    "{admin_base}{}?file=zenpied-runtime.2026-12-09.log&lines=2",
+                    paths::LOGS_TAIL
+                ))
+                .header(ADMIN_HEADER, "zpa_test_w2_admin")
+                .send()
+                .await
+                .expect("log tail"),
+        )
+        .await;
+        assert_eq!(tail.lines, 2);
+        assert_eq!(tail.content, "line-2\nline-3");
+
+        let escape_resp = client
+            .get(format!(
+                "{admin_base}{}?file=../data/gateway.json&lines=5",
+                paths::LOGS_TAIL
+            ))
+            .header(ADMIN_HEADER, "zpa_test_w2_admin")
+            .send()
+            .await
+            .expect("escape resp");
+        assert_eq!(escape_resp.status(), 403);
 
         gw.shutdown();
         gw.wait().await;

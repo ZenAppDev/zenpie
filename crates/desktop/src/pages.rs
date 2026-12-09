@@ -662,11 +662,13 @@ fn usage_page() -> DashboardPage {
 pub fn demo_page(page: &PageId, drawer: bool) -> PageContent {
     match page {
         PageId::Overview => PageContent::Dashboard(overview_page()),
-        PageId::Usage => PageContent::Dashboard(usage_page()),
-        PageId::Models => PageContent::MasterDetail(models_page()),
+        PageId::Usage | PageId::Requests | PageId::Logs => PageContent::Dashboard(usage_page()),
+        PageId::Providers | PageId::Routing => PageContent::MasterDetail(models_page()),
+        PageId::Mcp => PageContent::MasterDetail(mcp_page()),
+        PageId::Skills => PageContent::MasterDetail(skills_page()),
         PageId::Agents => PageContent::GridCards(agents_page(drawer)),
         PageId::Plugins => PageContent::GridCards(plugins_page()),
-        PageId::Settings => PageContent::FormSettings(settings_page()),
+        PageId::Gateway | PageId::Settings(_) => PageContent::FormSettings(settings_page()),
         PageId::Capability(id) => match id.as_str() {
             "mcp-hub" => PageContent::MasterDetail(mcp_page()),
             "skills-hub" => PageContent::MasterDetail(skills_page()),

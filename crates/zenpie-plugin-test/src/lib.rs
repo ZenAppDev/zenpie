@@ -12,8 +12,8 @@ use zenpie_abi::core as abi;
 use zenpie_decl::{DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, validate_layout, validate_tree};
 use zenpie_plugin::PluginError;
 
-/// 独占槽位列表（01-architecture.md §2：全系统最多 1 个激活实例）。
-pub const EXCLUSIVE_SLOTS: &[&str] = &["router", "mcp", "skills"];
+/// 独占槽位列表（01-architecture.md §2、14-protocol-translation.md：全系统最多 1 个激活实例）。
+pub const EXCLUSIVE_SLOTS: &[&str] = &["router", "protocol", "mcp", "skills"];
 
 /// 插件在测试中声明的最小权限集合，对齐 `plugin.toml` 的 `[capabilities]`。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -758,7 +758,9 @@ fn expected_world_for_slot(slot: &str) -> Option<&'static str> {
         "mcp" => Some("mcp-hub-plugin"),
         "skills" => Some("skills-hub-plugin"),
         "agent" => Some("agent-plugin"),
+        "middleware" => Some("middleware-plugin"),
         "observer" => Some("observer-plugin"),
+        "protocol" => Some("protocol-plugin"),
         _ => None,
     }
 }
@@ -904,5 +906,22 @@ mod tests {
             host.acquire_key("default").expect_err("exhausted").code,
             "quota-exhausted"
         );
+    }
+
+    #[test]
+    fn fake_host_enforces_protocol_exclusive_slot_mutex() {
+        let mut host = FakeHost::new(PluginCapabilitiesSpec::default());
+        host.activate_slot("protocol", "protocol-hub")
+            .expect("first protocol plugin activates");
+        assert_eq!(host.exclusive_occupant("protocol"), Some("protocol-hub"));
+        let err = host
+            .activate_slot("protocol", "protocol-alt")
+            .expect_err("rival protocol plugin must conflict");
+        assert_eq!(err.code, "slot-conflict");
+        let prev = host
+            .switch_exclusive_slot("protocol", "protocol-alt")
+            .expect("atomic switch");
+        assert_eq!(prev.as_deref(), Some("protocol-hub"));
+        assert_eq!(host.exclusive_occupant("protocol"), Some("protocol-alt"));
     }
 }

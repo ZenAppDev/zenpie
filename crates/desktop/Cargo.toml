@@ -31,14 +31,35 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 # gpui + gpui-component + 默认图标资源；版本锁定理由见 docs/guides/dev-environment.md
 gpui-kit = { workspace = true }
 # 各节点 Admin Key 存系统安全存储（ADR-0005）：macOS Keychain / Windows Credential Manager /
 # Linux 经纯 Rust zbus 访问 Secret Service（crypto-rust，零 C），不可用时回退 0600 文件
-keyring = { version = "4.2", default-features = false, features = ["v1"] }
+keyring.workspace = true
 
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 vc-ltl.workspace = true
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+# Windows / macOS 常驻系统托盘图标（右键快捷菜单与左键小窗均由 GPUI 自绘 Material 3 磨砂玻璃窗口；
+# Linux 遵循 PRODUCT.md 无托盘直接关闭退出且避免引入 gtk/cc）
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -21,16 +21,19 @@ use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ApiError,
     ApplyUpdateResult, CacheMode, ClearCacheResult, ConfirmRequest, DiscoverResponse, Event,
-    KeySummary, LogEntry, McpServerInfo, McpServerTestResult, NewKeyRequest, NewKeyResponse,
-    ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
-    PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus,
-    PoolStatus, ProviderAuthorizeRequest, ProviderDescriptorInfo, ProviderFinishRequest,
-    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest, RequestTrace,
-    RollbackResult, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpConfigDto,
+    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
+    NetworkTestResultDto, NewKeyRequest, NewKeyResponse, ObserverFlushResult, PeerInfo,
+    PipelineConfig, PipelineStatus, PluginCatalogResponse, PluginInfo, PluginSyncRequest,
+    PluginSyncResponse, PluginUiDescribe, PluginUpdateDiff, PluginUpdateStatus, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderAuthorizeRequest, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
+    RefreshProviderModelsRequest, RequestTrace, RollbackResult, RouterConfigDto, SearchConfigDto,
+    SkillsConfigDto, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
     SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
     SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
-    SyncStatus, UpdateMcpServerRequest, UpdatePeerRequest, UpdatePoolKeyRequest, ZoneProfile,
-    paths,
+    SyncStatus, UpdateMcpConfigRequest, UpdateMcpServerRequest, UpdatePeerRequest,
+    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -258,6 +261,59 @@ impl AdminClient {
         self.post(&paths::plugin(id, "reload"), &json!({})).await
     }
 
+    /// Invoke a plugin's declarative UI method (`POST /api/v1/plugins/{id}/ui/{method}`):
+    /// `describe`, `render-view`, or `invoke-action`.
+    pub async fn plugin_ui_call(
+        &self,
+        id: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::plugin_ui(id, method), args).await
+    }
+
+    /// Fetch a plugin's declarative UI / `ConfigSchema` / `ActionSpec` description (`ui-decl#describe`).
+    pub async fn plugin_ui_describe(
+        &self,
+        id: &str,
+        module: &str,
+    ) -> Result<PluginUiDescribe, ClientError> {
+        let raw = self
+            .plugin_ui_call(id, "describe", &json!({ "module": module }))
+            .await?;
+        serde_json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    /// Fetch a plugin's live status or declarative view (`ui-decl#render-view`).
+    pub async fn plugin_ui_render_view(
+        &self,
+        id: &str,
+        module: &str,
+        query: &Value,
+    ) -> Result<Value, ClientError> {
+        self.plugin_ui_call(
+            id,
+            "render-view",
+            &json!({ "module": module, "query": query }),
+        )
+        .await
+    }
+
+    /// Execute a declared plugin action (`ui-decl#invoke-action`).
+    pub async fn plugin_ui_invoke_action(
+        &self,
+        id: &str,
+        module: &str,
+        call: &Value,
+    ) -> Result<Value, ClientError> {
+        self.plugin_ui_call(
+            id,
+            "invoke-action",
+            &json!({ "module": module, "call": call }),
+        )
+        .await
+    }
+
     /// 读插件模块设置。
     pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
         self.get(&paths::settings(id, module)).await
@@ -312,6 +368,18 @@ impl AdminClient {
         inference_base: &str,
         api_key: &str,
     ) -> Result<Vec<String>, ClientError> {
+        let items = self
+            .inference_models_detailed(inference_base, api_key)
+            .await?;
+        Ok(items.into_iter().map(|m| m.id).collect())
+    }
+
+    /// 用推理面 API Key 查询本机网关 `/v1/models` 富模型元数据（含供应商归属、思考强度与裁剪后上下文上限）。
+    pub async fn inference_models_detailed(
+        &self,
+        inference_base: &str,
+        api_key: &str,
+    ) -> Result<Vec<InferenceModelItem>, ClientError> {
         let base = inference_base.trim_end_matches('/');
         let resp = self
             .http
@@ -344,14 +412,13 @@ impl AdminClient {
             .into_iter()
             .flatten()
         {
-            if let Some(id) = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && seen.insert(id.to_string())
-            {
-                out.push(id.to_string());
+            let Ok(mut parsed) = serde_json::from_value::<InferenceModelItem>(item.clone()) else {
+                continue;
+            };
+            let trimmed = parsed.id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                parsed.id = trimmed.to_string();
+                out.push(parsed);
             }
         }
         Ok(out)
@@ -389,6 +456,52 @@ impl AdminClient {
         self.get(paths::PROVIDERS).await
     }
 
+    /// List active providers with extended capability hints (`protocols`, `supports_custom_instances`,
+    /// `default_base_url`) from `GET /api/v1/providers`.
+    pub async fn provider_capabilities(&self) -> Result<Vec<ProviderCapabilityInfo>, ClientError> {
+        self.get(paths::PROVIDERS).await
+    }
+
+    /// Read the built-in Router configuration (`GET /api/v1/router`).
+    pub async fn router_config(&self) -> Result<RouterConfigDto, ClientError> {
+        self.get(paths::ROUTER).await
+    }
+
+    /// Replace the built-in Router configuration (`PUT /api/v1/router`).
+    pub async fn put_router_config(&self, cfg: &RouterConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::ROUTER, cfg).await
+    }
+
+    /// Read the built-in MCP Hub overview (`GET /api/v1/mcp/config`).
+    pub async fn mcp_config(&self) -> Result<McpConfigDto, ClientError> {
+        self.get(paths::MCP_CONFIG).await
+    }
+
+    /// Update built-in MCP assignments and/or search sources (`PUT /api/v1/mcp/config`).
+    pub async fn put_mcp_config(&self, req: &UpdateMcpConfigRequest) -> Result<Value, ClientError> {
+        self.put(paths::MCP_CONFIG, req).await
+    }
+
+    /// Read the built-in WebSearch/Fetch source configuration (`GET /api/v1/mcp/search`).
+    pub async fn mcp_search(&self) -> Result<SearchConfigDto, ClientError> {
+        self.get(paths::MCP_SEARCH).await
+    }
+
+    /// Update the built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
+    pub async fn put_mcp_search(&self, cfg: &SearchConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::MCP_SEARCH, cfg).await
+    }
+
+    /// Read the built-in Skills Hub configuration (`GET /api/v1/skills/config`).
+    pub async fn skills_config(&self) -> Result<SkillsConfigDto, ClientError> {
+        self.get(paths::SKILLS_CONFIG).await
+    }
+
+    /// Update the built-in Skills Hub configuration (`PUT /api/v1/skills/config`).
+    pub async fn put_skills_config(&self, cfg: &SkillsConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::SKILLS_CONFIG, cfg).await
+    }
+
     /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。
     pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
         self.get(paths::PROVIDERS_QUOTA).await
@@ -411,6 +524,48 @@ impl AdminClient {
         req: &RefreshProviderModelsRequest,
     ) -> Result<ProviderModelsResponse, ClientError> {
         self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
+    }
+
+    /// 更新单个供应商的模型启用/停用选择（`PUT /api/v1/providers/models/selection`）。
+    pub async fn put_provider_models_selection(
+        &self,
+        req: &UpdateProviderModelsSelectionRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        self.put(paths::PROVIDERS_MODELS_SELECTION, req).await
+    }
+
+    /// 读取全局与按 Agent 的模型策略（`GET /api/v1/models/policy`）。
+    pub async fn model_policy(&self) -> Result<ModelPolicyDto, ClientError> {
+        self.get(paths::MODELS_POLICY).await
+    }
+
+    /// 更新全局与按 Agent 的模型策略（`PUT /api/v1/models/policy`）。
+    pub async fn put_model_policy(
+        &self,
+        policy: &ModelPolicyDto,
+    ) -> Result<ModelPolicyDto, ClientError> {
+        self.put(paths::MODELS_POLICY, policy).await
+    }
+
+    /// 读取本机网络与代理配置（`GET /api/v1/network`）。
+    pub async fn network_config(&self) -> Result<NetworkConfigDto, ClientError> {
+        self.get(paths::NETWORK).await
+    }
+
+    /// 更新本机网络与代理配置并热重载网关客户端（`PUT /api/v1/network`）。
+    pub async fn put_network_config(
+        &self,
+        cfg: &NetworkConfigDto,
+    ) -> Result<NetworkConfigDto, ClientError> {
+        self.put(paths::NETWORK, cfg).await
+    }
+
+    /// 测试本机网络/代理连通性（`POST /api/v1/network/test`）。
+    pub async fn test_network_proxy(
+        &self,
+        req: &NetworkTestRequest,
+    ) -> Result<NetworkTestResultDto, ClientError> {
+        self.post(paths::NETWORK_TEST, req).await
     }
 
     /// 订阅/OAuth 供应商登录第一步（返回验证地址、设备码或引导说明）。
@@ -522,6 +677,21 @@ impl AdminClient {
         self.get(paths::LOGS).await
     }
 
+    /// 列出 `~/.zenpie/logs/` 下的持久化诊断与审计日志文件（`GET /api/v1/logs/files`）。
+    pub async fn log_files(&self) -> Result<Vec<LogFileInfo>, ClientError> {
+        self.get(paths::LOGS_FILES).await
+    }
+
+    /// 读取单个日志文件的最后 `lines` 行（`GET /api/v1/logs/tail`）。
+    pub async fn log_tail(&self, file: &str, lines: usize) -> Result<LogTailResponse, ClientError> {
+        let path = format!(
+            "{}?file={}&lines={lines}",
+            paths::LOGS_TAIL,
+            encode_query(file)
+        );
+        self.get(&path).await
+    }
+
     /// 本节点的请求追踪记录（最新在前）；给定 `request_id` 时只返回该 ID 的记录（08 规范 §6.2）。
     pub async fn requests(
         &self,
@@ -570,6 +740,16 @@ impl AdminClient {
     /// 原子更新中间件编排与观察者订阅配置（12 规范 §5.2）。
     pub async fn put_pipeline(&self, cfg: &PipelineConfig) -> Result<PipelineStatus, ClientError> {
         self.put(paths::PIPELINE, cfg).await
+    }
+
+    /// 读取独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
+    pub async fn protocol(&self) -> Result<ProtocolStatus, ClientError> {
+        self.get(paths::PROTOCOL).await
+    }
+
+    /// 原子更新协议转换配置（`lossy_mode` / `expose_warning_header` / `max_instances`，14 规范 §7.2）。
+    pub async fn put_protocol(&self, cfg: &ProtocolConfig) -> Result<ProtocolStatus, ClientError> {
+        self.put(paths::PROTOCOL, cfg).await
     }
 
     /// 手动触发指定观察者的 `flush()`（12 规范 §5.2）。

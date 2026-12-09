@@ -221,7 +221,7 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 
 ### 6.1 `middleware-redact` 替换后还原
 
-`middleware-redact` 在 `on-request` 把敏感值换成占位符，在 `on-response` 把占位符换回原文，Agent 始终看到真实值。原因和放弃的方案见 [ADR-0013](../adr/0013-Redact-then-restore-values-in-middleware-redact.md)。
+`middleware-redact` 在 `on-request` 把敏感值换成占位符，在 `on-response` 把占位符换回原文，Agent 始终看到真实值。原因和放弃的方案见 [ADR-0015](../adr/0015-Redact-then-restore-values-in-middleware-redact.md)。
 
 识别规则、占位符格式、设置项和推荐管线配置写在 `ZenAppDev/zenpie-plugins` 仓库的 middleware/redact/README.md，由该插件的测试覆盖。
 

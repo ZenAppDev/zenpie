@@ -137,6 +137,11 @@ impl Dirs {
         self.config.join("sync.toml")
     }
 
+    /// 本机网络与代理配置（仅本机有效，严禁跨设备同步）：`<config>/network.toml`。
+    pub fn network_config_path(&self) -> PathBuf {
+        self.config.join("network.toml")
+    }
+
     /// 本机四维 Profile 存储目录：`<config>/profiles`（`global.json` 与 `projects/<slug>.json`）。
     pub fn profiles_dir(&self) -> PathBuf {
         self.config.join("profiles")
@@ -426,6 +431,10 @@ mod tests {
         assert_eq!(d.cache, Path::new("/tmp/zp/cache"));
         assert_eq!(d.logs, Path::new("/tmp/zp/logs"));
         assert_eq!(d.plugins(), Path::new("/tmp/zp/data/plugins"));
+        assert_eq!(
+            d.network_config_path(),
+            Path::new("/tmp/zp/config/network.toml")
+        );
         assert_eq!(d.runtime, Path::new("/tmp/zp/run"));
         assert_eq!(d.root_dir(), Path::new("/tmp/zp"));
     }

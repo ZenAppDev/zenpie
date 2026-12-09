@@ -14,6 +14,7 @@
 mod error;
 mod layout;
 mod node;
+mod schema;
 mod setting;
 mod sync;
 pub mod validate;
@@ -24,12 +25,23 @@ pub use node::{DeclNode, MAX_DEPTH, MAX_NODES};
 
 /// 兼容别名：文档里统一写作 `Node`（02-layout.md §5 的映射表）。
 pub use node::DeclNode as Node;
+pub use schema::{
+    ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, MAX_ACTIONS, MAX_CONFIG_FIELDS,
+    MAX_STATUS_ITEMS, PluginUiDescribe, SelectOption, StatusItem, StatusTone, StatusView,
+    VisibleWhen,
+};
 pub use setting::{Assignment, LoadMode, SettingType, Targets, assignments_of};
 pub use sync::{KeyEdit, StructuredFormat, SyncOp, SyncPlan};
-pub use validate::{validate_layout, validate_tree};
+pub use validate::{
+    is_safe_key, is_safe_pool_name, validate_actions, validate_config_schema, validate_fields,
+    validate_layout, validate_status_view, validate_tree,
+};
 
 /// `zenpie-decl` 的协议版本，对应 `plugin.toml` 的 `decl_version`。
 ///
 /// `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1）：次版本只新增枚举变体与结构体可选字段。
-/// `0.1` 与 `1.0` 的线上形态完全一致，宿主两者都接受。
+/// `1.1` 增量类型（`ConfigSchema` / `ActionSpec` / `StatusView` / `SyncOp::Keychain`）完全向后兼容 `1.0`。
 pub const DECL_VERSION: &str = "1.0";
+
+/// Additive declarative config/action/status schema revision (`1.1`, backward-compatible with `1.0`).
+pub const DECL_SCHEMA_VERSION: &str = "1.1";

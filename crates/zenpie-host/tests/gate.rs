@@ -1,4 +1,4 @@
-//! Stage 2 守门的验收测试（03-plugin-abi.md §7 Stage 2、§2.1、§6.2）。
+//! 权限、哈希、策略与独占基数守门（`gate`）验收测试（03-plugin-abi.md §7 Stage 2、§2.1、§6.2）。
 
 use std::collections::BTreeSet;
 
@@ -9,7 +9,7 @@ use zenpie_host::{
 
 fn manifest(id: &str, slot: &str, kind: &str) -> Manifest {
     let cardinality = match slot {
-        "router" | "mcp" | "skills" => "exclusive",
+        "router" | "protocol" | "mcp" | "skills" => "exclusive",
         _ => "multi",
     };
     Manifest::parse(&format!(
@@ -22,7 +22,7 @@ abi_version = "1.0"
 kind = "{kind}"
 activation = "lazy"
 repository = "https://github.com/example/{id}"
-description = "stage 2 fixture"
+description = "gate fixture"
 
 [[modules]]
 slot = "{slot}"
@@ -129,12 +129,30 @@ fn capability_expansion_lists_only_new_items() {
         ledger.evaluate(&grown),
         vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
             http_allow_hosts: vec!["api.b.com".to_string()],
+            allow_private_network: false,
             use_slots: vec![Slot::Skills],
             storage: true,
             agent_paths: vec![],
             probe_binaries: vec![],
         })]
     );
+}
+
+#[test]
+fn private_network_expansion_requires_reconfirmation() {
+    let c = candidate("provider-std", "provider");
+    let ledger = trusted(&[&c]);
+    let mut grown = c.clone();
+    grown.manifest.capabilities.allow_private_network = true;
+
+    assert_eq!(
+        ledger.evaluate(&grown),
+        vec![PendingReason::CapabilitiesExpanded(CapabilityDelta {
+            allow_private_network: true,
+            ..CapabilityDelta::default()
+        })]
+    );
+    assert!(ledger.evaluate(&c).is_empty());
 }
 
 #[test]

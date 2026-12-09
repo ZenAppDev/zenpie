@@ -1,10 +1,13 @@
-//! `desktop::ui`：gpui-kit 渲染层（02-layout.md §2–§5）。
+//! `desktop::ui`: Google Material Design 3 GPUI rendering shell & theme engine.
 //!
-//! 只做「把 [`crate::shell`] 与 [`crate::pages`] 算好的结构画出来」：尺寸与颜色一律来自
-//! [`crate::tokens`]，插件不能传像素或 CSS（§3）。交互控件用 gpui-component（开关、复选框、按钮、抽屉），
-//! 布局与排版用 gpui 原语，保证深浅双皮肤高对比度与像素级对齐。
+//! Renders the outer tinted chrome (`surface_shell`), single-line TopBar, 2-level collapsible
+//! Navigation Drawer (`228px` / `64px`), elevated rounded inner workspace sheet (`16px` radius,
+//! `surface_canvas`), and Material 3 Expressive motion transitions while keeping pure layout
+//! state in [`crate::shell`] and [`crate::tokens`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -21,8 +24,16 @@ use crate::pages::{
     Card, Control, DashboardPage, DeclRender, Detail, Drawer, FormSettingsPage, GridCardsPage,
     MasterDetailPage, PageContent, Status, decl_render, demo_capabilities, demo_page,
 };
-use crate::shell::{CapabilityPlugin, NavModel, NavSection, PageId, template_for, title_for};
-use crate::tokens::{Palette, ThemeMode, grid_columns, sidebar_collapsed, size, type_scale};
+use crate::prefs::DesktopPrefs;
+use crate::shell::{
+    CapabilityPlugin, NavGroup, NavGroupId, NavItem, NavModel, NavNode, NavSection, PageId,
+    PluginTab, SettingsSection, template_for, title_for,
+};
+use crate::tokens::{
+    AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, TEXT_SCALE_STEPS, ThemeMode,
+    ThemePreset, WindowBackdrop, clamp_text_scale, fonts, format_text_scale, grid_columns,
+    sidebar_collapsed, size, step_text_scale, type_scale,
+};
 
 mod agents;
 mod components;
@@ -37,13 +48,23 @@ mod settings;
 mod state;
 mod usage;
 
-/// 保持 `hub_drawer.rs` 兼容路径 `super::live::format_synced_ago` 无需改动。
+/// Reusable Google Material 3 Expressive GPUI motion helpers exported for pages and tray popover.
+pub mod motion {
+    pub use super::components::{
+        animate_page_enter, animate_popover_enter, animate_rail_width, animate_sheet_enter,
+        animate_subnav_reveal, m3_ease_out, state_layer_hover,
+    };
+}
+
+/// Preserve `hub_drawer.rs` import path `super::live::format_synced_ago` untouched.
 mod live {
     pub(super) use super::state::format_synced_ago;
 }
 
 use components::{
-    c, dot, hairline_h, hairline_v, mono, mono_chip, page_header_bar, status_color, text, weight,
+    animate_page_enter, animate_rail_width, animate_sheet_enter, animate_subnav_reveal, c, dot,
+    hairline_h, mono, page_header_bar, scaled_rem, scroll_column, section_heading,
+    state_layer_hover, status_color, text, tonal_section, weight,
 };
 use state::LiveMatrix;
 
@@ -52,155 +73,227 @@ const BRAND_ICON_LIGHT_PNG: &[u8] =
 const BRAND_ICON_DARK_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
 
-/// 将 Alabaster 浅色 / Graphite 深色皮肤完整同步到 `gpui-component` 与 `gpui-base` 全部令牌，
-/// 确保主按钮白字、幽灵按钮、输入框、抽屉、标题栏窗口控制按钮在双主题下均保持清晰高对比。
+/// Map pure-data [`WindowBackdrop`] to GPUI's native [`WindowBackgroundAppearance`].
+pub fn window_background_appearance(backdrop: WindowBackdrop) -> WindowBackgroundAppearance {
+    match backdrop {
+        WindowBackdrop::Opaque => WindowBackgroundAppearance::Opaque,
+        WindowBackdrop::Mica => {
+            #[cfg(windows)]
+            {
+                WindowBackgroundAppearance::MicaBackdrop
+            }
+            #[cfg(not(windows))]
+            {
+                WindowBackgroundAppearance::Blurred
+            }
+        }
+        WindowBackdrop::MicaAlt => {
+            #[cfg(windows)]
+            {
+                WindowBackgroundAppearance::MicaAltBackdrop
+            }
+            #[cfg(not(windows))]
+            {
+                WindowBackgroundAppearance::Blurred
+            }
+        }
+        WindowBackdrop::Blurred => WindowBackgroundAppearance::Blurred,
+    }
+}
+
+/// Legacy compatibility entry point called by `main.rs` before the window opens.
 pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
-    let kit_mode = match mode {
-        ThemeMode::Light => KitThemeMode::Light,
-        ThemeMode::Dark => KitThemeMode::Dark,
-    };
-    Theme::change(kit_mode, window, cx);
-    let p = mode.palette();
-    let white = c(0xFFFFFF);
+    apply_theme_spec(mode.palette(), None, None, DEFAULT_TEXT_SCALE, window, cx);
+}
+
+/// Authoritative Material 3 theme, font family, text scale, and native backdrop synchronization.
+///
+/// Shared across the main window (`ShellView`) and the tray popover so every surface inherits
+/// identical typography, contrast-guaranteed accents, and translucency.
+pub fn apply_theme_spec(
+    p: &Palette,
+    ui_font: Option<&str>,
+    mono_font: Option<&str>,
+    text_scale: f32,
+    mut window: Option<&mut Window>,
+    cx: &mut App,
+) {
     let dark_mode = p.is_dark();
+    let kit_mode = if dark_mode {
+        KitThemeMode::Dark
+    } else {
+        KitThemeMode::Light
+    };
+    let scale = clamp_text_scale(text_scale);
+
+    Theme::change(kit_mode, window.as_deref_mut(), cx);
+
+    if let Some(win) = window {
+        win.set_background_appearance(window_background_appearance(p.backdrop));
+        win.set_rem_size(px(16.0 * scale));
+    }
+
+    let ui_family = fonts::resolve_ui_font(ui_font);
+    let mono_family = fonts::resolve_mono_font(mono_font);
+    let on_primary = c(p.on_primary);
 
     let theme = Theme::global_mut(cx);
-    theme.font_size = px(type_scale::BODY.0);
-    theme.mono_font_size = px(type_scale::CODE.0);
-    theme.radius = px(6.);
-    theme.radius_lg = px(10.);
+    theme.font_family = ui_family.into();
+    theme.mono_font_family = mono_family.into();
+    theme.font_size = px(type_scale::BODY.0 * scale);
+    theme.mono_font_size = px(type_scale::CODE.0 * scale);
+    theme.radius = px(8.);
+    theme.radius_lg = px(12.);
 
-    // 基础画布与文字
-    theme.background = c(p.canvas);
+    // Canvas & ink
+    theme.background = c(p.canvas).opacity(p.canvas_alpha);
     theme.foreground = c(p.text_primary);
-    theme.muted = c(p.surface_subtle());
+    theme.muted = c(p.surface_container);
     theme.muted_foreground = c(p.text_secondary);
     theme.border = c(p.hairline);
-    theme.input = c(p.border_strong());
+    theme.input = c(p.border_strong);
     theme.ring = c(p.accent);
     theme.caret = c(p.accent);
     theme.selection = c(p.accent).opacity(if dark_mode { 0.28 } else { 0.20 });
 
-    // 浮层、侧栏、标题栏与列表
-    theme.popover = c(p.elevated);
+    // Popovers, chrome, titlebar & lists
+    theme.popover = c(p.elevated).opacity(p.elevated_alpha);
     theme.popover_foreground = c(p.text_primary);
-    theme.sidebar = c(p.sidebar);
+    theme.sidebar = c(p.sidebar).opacity(p.shell_alpha);
     theme.sidebar_foreground = c(p.text_primary);
     theme.sidebar_border = c(p.hairline);
-    theme.sidebar_accent = c(p.hover);
-    theme.sidebar_accent_foreground = c(p.accent_text());
+    theme.sidebar_accent = c(p.primary_container);
+    theme.sidebar_accent_foreground = c(p.on_primary_container);
     theme.sidebar_primary = c(p.accent);
-    theme.sidebar_primary_foreground = white;
-    theme.title_bar = c(p.sidebar);
-    theme.title_bar_border = c(p.hairline);
-    theme.colors.list = c(p.elevated);
-    theme.list_even = c(p.surface_subtle());
-    theme.list_head = c(p.surface_subtle());
+    theme.sidebar_primary_foreground = on_primary;
+    theme.title_bar = c(p.sidebar).opacity(p.shell_alpha);
+    theme.title_bar_border = Hsla::transparent_black();
+    theme.colors.list = c(p.canvas);
+    theme.list_even = c(p.surface_container);
+    theme.list_head = c(p.surface_container_high);
     theme.list_hover = c(p.hover);
-    theme.list_active = c(p.accent).opacity(if dark_mode { 0.16 } else { 0.10 });
+    theme.list_active = c(p.primary_container);
     theme.list_active_border = c(p.accent);
-    theme.group_box = c(p.elevated);
+    theme.group_box = c(p.surface_container);
     theme.group_box_foreground = c(p.text_primary);
-    theme.overlay = Hsla::black().opacity(if dark_mode { 0.52 } else { 0.32 });
+    theme.overlay = Hsla::black().opacity(if dark_mode { 0.48 } else { 0.26 });
 
-    // 强调色与主按钮（深浅两套主题均强制纯白前景字，杜绝蓝底黑字）
+    // Primary interactive accent
     theme.primary = c(p.accent);
-    theme.primary_hover = c(p.accent_hover());
-    theme.primary_active = c(p.accent_active());
-    theme.primary_foreground = white;
+    theme.primary_hover = c(p.accent_hover);
+    theme.primary_active = c(p.accent_active);
+    theme.primary_foreground = on_primary;
     theme.button_primary = c(p.accent);
-    theme.button_primary_hover = c(p.accent_hover());
-    theme.button_primary_active = c(p.accent_active());
-    theme.button_primary_foreground = white;
+    theme.button_primary_hover = c(p.accent_hover);
+    theme.button_primary_active = c(p.accent_active);
+    theme.button_primary_foreground = on_primary;
 
-    // 默认按钮与次级/幽灵按钮（显式同步 secondary_foreground 与 button_foreground，杜绝深色黑字）
+    // Default / secondary / ghost controls
     theme.button = c(p.elevated);
     theme.button_hover = c(p.hover);
-    theme.button_active = c(p.border_strong());
+    theme.button_active = c(p.surface_container_high);
     theme.button_foreground = c(p.text_primary);
-    theme.secondary = c(p.surface_subtle());
+    theme.secondary = c(p.surface_container_high);
     theme.secondary_hover = c(p.hover);
-    theme.secondary_active = c(p.border_strong());
+    theme.secondary_active = c(p.border_strong);
     theme.secondary_foreground = c(p.text_primary);
-    theme.button_secondary = c(p.surface_subtle());
+    theme.button_secondary = c(p.surface_container_high);
     theme.button_secondary_hover = c(p.hover);
-    theme.button_secondary_active = c(p.border_strong());
+    theme.button_secondary_active = c(p.border_strong);
     theme.button_secondary_foreground = c(p.text_primary);
 
-    // Accent（悬停高亮与幽灵按钮 hover）
+    // State-layer hover wash
     theme.accent = c(p.hover);
     theme.accent_foreground = c(p.text_primary);
 
-    // 语义状态色
+    // Semantic statuses
     theme.danger = c(p.error);
     theme.danger_hover = c(p.error).opacity(0.88);
     theme.danger_active = c(p.error).opacity(0.76);
-    theme.danger_foreground = white;
+    theme.danger_foreground = on_primary;
     theme.button_danger = c(p.error);
     theme.button_danger_hover = c(p.error).opacity(0.88);
     theme.button_danger_active = c(p.error).opacity(0.76);
-    theme.button_danger_foreground = white;
+    theme.button_danger_foreground = on_primary;
 
     theme.warning = c(p.warn);
     theme.warning_hover = c(p.warn).opacity(0.88);
     theme.warning_active = c(p.warn).opacity(0.76);
-    theme.warning_foreground = white;
+    theme.warning_foreground = c(0x1F1F1F);
     theme.button_warning = c(p.warn);
     theme.button_warning_hover = c(p.warn).opacity(0.88);
     theme.button_warning_active = c(p.warn).opacity(0.76);
-    theme.button_warning_foreground = white;
+    theme.button_warning_foreground = c(0x1F1F1F);
 
     theme.success = c(p.ok);
     theme.success_hover = c(p.ok).opacity(0.88);
     theme.success_active = c(p.ok).opacity(0.76);
-    theme.success_foreground = white;
+    theme.success_foreground = on_primary;
     theme.button_success = c(p.ok);
     theme.button_success_hover = c(p.ok).opacity(0.88);
     theme.button_success_active = c(p.ok).opacity(0.76);
-    theme.button_success_foreground = white;
+    theme.button_success_foreground = on_primary;
 
     theme.info = c(p.accent);
-    theme.info_hover = c(p.accent_hover());
-    theme.info_active = c(p.accent_active());
-    theme.info_foreground = white;
+    theme.info_hover = c(p.accent_hover);
+    theme.info_active = c(p.accent_active);
+    theme.info_foreground = on_primary;
     theme.button_info = c(p.accent);
-    theme.button_info_hover = c(p.accent_hover());
-    theme.button_info_active = c(p.accent_active());
-    theme.button_info_foreground = white;
+    theme.button_info_hover = c(p.accent_hover);
+    theme.button_info_active = c(p.accent_active);
+    theme.button_info_foreground = on_primary;
 
-    theme.link = c(p.accent_text());
-    theme.link_hover = c(p.accent_text()).opacity(0.85);
+    theme.link = c(p.accent_text);
+    theme.link_hover = c(p.accent_text).opacity(0.84);
     theme.link_active = c(p.accent);
 
-    // 开关、滚动条与标签页
-    theme.switch = c(p.border_strong());
-    theme.switch_thumb = white;
+    // Switches, scrollbars, tabs, tables
+    theme.switch = c(p.border_strong);
+    theme.switch_thumb = c(0xFFFFFF);
     theme.scrollbar = Hsla::transparent_black();
-    theme.scrollbar_thumb = c(p.text_secondary).opacity(if dark_mode { 0.28 } else { 0.24 });
-    theme.scrollbar_thumb_hover = c(p.text_secondary).opacity(if dark_mode { 0.48 } else { 0.42 });
+    theme.scrollbar_thumb = c(p.text_secondary).opacity(if dark_mode { 0.28 } else { 0.22 });
+    theme.scrollbar_thumb_hover = c(p.text_secondary).opacity(if dark_mode { 0.46 } else { 0.40 });
     theme.tab = c(p.sidebar);
     theme.tab_bar = c(p.sidebar);
     theme.tab_active = c(p.elevated);
     theme.tab_foreground = c(p.text_secondary);
     theme.tab_active_foreground = c(p.text_primary);
-    theme.table = c(p.elevated);
-    theme.table_head = c(p.surface_subtle());
+    theme.table = c(p.canvas);
+    theme.table_head = c(p.surface_container_high);
     theme.table_head_foreground = c(p.text_secondary);
     theme.table_hover = c(p.hover);
     theme.table_row_border = c(p.hairline);
 
-    // 一次性从 ThemeColor 同步全部 gpui-base ThemeTokens，绝不出现字段漏同步
     theme.tokens = ThemeTokens::from(&theme.colors);
+}
+
+fn nav_group_icon(group: NavGroupId) -> IconName {
+    match group {
+        NavGroupId::Capabilities => IconName::Frame,
+        NavGroupId::ModelsGateway => IconName::Cpu,
+        NavGroupId::Insights => IconName::ChartPie,
+        NavGroupId::Settings => IconName::Settings,
+    }
 }
 
 fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
     match page {
         PageId::Overview => IconName::LayoutDashboard,
-        PageId::Models => IconName::Cpu,
         PageId::Agents => IconName::Bot,
-        PageId::Plugins => IconName::GalleryVerticalEnd,
+        PageId::Mcp => IconName::Network,
+        PageId::Skills => IconName::BookOpen,
+        PageId::Providers => IconName::Cpu,
+        PageId::Routing => IconName::Replace,
+        PageId::Gateway => IconName::Globe,
         PageId::Usage => IconName::ChartPie,
-        PageId::Settings => IconName::Settings,
+        PageId::Requests => IconName::FileText,
+        PageId::Logs => IconName::SquareTerminal,
+        PageId::Plugins => IconName::GalleryVerticalEnd,
+        PageId::Settings(SettingsSection::Appearance) => IconName::Palette,
+        PageId::Settings(SettingsSection::Network) => IconName::Globe,
+        PageId::Settings(SettingsSection::General) => IconName::Settings2,
+        PageId::Settings(SettingsSection::Sync) => IconName::RefreshCw,
+        PageId::Settings(SettingsSection::Storage) => IconName::HardDrive,
         PageId::Capability(id) => {
             let slot = capabilities
                 .iter()
@@ -215,14 +308,32 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
     }
 }
 
-/// 主窗口视图：顶部栏 + 左侧导航 + 主内容区。
+/// Main window shell view: single-line TopBar + 2-level collapsible drawer + rounded workspace sheet.
 pub struct ShellView {
     mode: ThemeMode,
+    theme_preset: ThemePreset,
+    appearance_mode: AppearanceMode,
+    accent: AccentPreset,
+    ui_font: Option<String>,
+    mono_font: Option<String>,
+    text_scale: f32,
+    close_to_tray: bool,
+    reduce_motion: bool,
+    hide_accounts: bool,
+    sidebar_collapsed: bool,
+    sidebar_prev_collapsed: bool,
+    sidebar_anim_epoch: u64,
+    system_is_dark: bool,
+    palette: Palette,
+    theme_sync_needed: bool,
     brand_light: Arc<Image>,
     brand_dark: Arc<Image>,
     capabilities: Vec<CapabilityPlugin>,
     nav: NavModel,
+    expanded_groups: BTreeSet<NavGroupId>,
+    group_anim_epochs: BTreeMap<NavGroupId, u64>,
     page: PageId,
+    page_transition_seq: u64,
     drawer: bool,
     load_mode: LoadMode,
     targets_specific: bool,
@@ -233,11 +344,16 @@ pub struct ShellView {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    appearance_menu_open: bool,
+    overlay_epoch: u64,
+    gateway_copied: bool,
+    gateway_copy_task: Option<Task<()>>,
     focus_handle: Option<FocusHandle>,
     scope: InstanceScope,
     scope_menu_open: bool,
     zone_filter: usize,
     window_bounds_sub: Option<Subscription>,
+    window_appearance_sub: Option<Subscription>,
     bounds_save_task: Option<Task<()>>,
 }
 
@@ -245,6 +361,8 @@ impl std::fmt::Debug for ShellView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShellView")
             .field("mode", &self.mode)
+            .field("theme_preset", &self.theme_preset)
+            .field("accent", &self.accent)
             .field("page", &self.page)
             .field("scope", &self.scope)
             .finish_non_exhaustive()
@@ -252,7 +370,7 @@ impl std::fmt::Debug for ShellView {
 }
 
 impl ShellView {
-    /// 以起始页面构造。
+    /// Construct the shell with initial page, theme polarity, and demo drawer state.
     pub fn new(page: PageId, mode: ThemeMode, drawer: bool) -> Self {
         let capabilities = demo_capabilities();
         let nav = NavModel::build(&capabilities);
@@ -264,13 +382,51 @@ impl ShellView {
             ImageFormat::Png,
             BRAND_ICON_DARK_PNG.to_vec(),
         ));
+        let theme_preset = mode.default_preset();
+        let appearance_mode = mode.appearance_mode();
+        let accent = AccentPreset::GoogleBlue;
+        let palette = Palette::for_preset(theme_preset, accent);
+
+        let mut expanded_groups = BTreeSet::new();
+        for id in [
+            NavGroupId::Capabilities,
+            NavGroupId::ModelsGateway,
+            NavGroupId::Insights,
+            NavGroupId::Settings,
+        ] {
+            if id.default_expanded() {
+                expanded_groups.insert(id);
+            }
+        }
+        if let Some(parent) = page.parent_group() {
+            expanded_groups.insert(parent);
+        }
+
         let mut view = Self {
             mode,
+            theme_preset,
+            appearance_mode,
+            accent,
+            ui_font: None,
+            mono_font: None,
+            text_scale: DEFAULT_TEXT_SCALE,
+            close_to_tray: true,
+            reduce_motion: false,
+            hide_accounts: false,
+            sidebar_collapsed: false,
+            sidebar_prev_collapsed: false,
+            sidebar_anim_epoch: 0,
+            system_is_dark: mode == ThemeMode::Dark,
+            palette,
+            theme_sync_needed: true,
             brand_light,
             brand_dark,
             capabilities,
             nav,
+            expanded_groups,
+            group_anim_epochs: BTreeMap::new(),
             page: PageId::Overview,
+            page_transition_seq: 0,
             drawer,
             load_mode: LoadMode::Static,
             targets_specific: true,
@@ -281,83 +437,437 @@ impl ShellView {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            appearance_menu_open: false,
+            overlay_epoch: 0,
+            gateway_copied: false,
+            gateway_copy_task: None,
             focus_handle: None,
             scope: InstanceScope::FederationAll,
             scope_menu_open: false,
             zone_filter: 0,
             window_bounds_sub: None,
+            window_appearance_sub: None,
             bounds_save_task: None,
         };
         view.goto(page);
         view
     }
 
-    /// 绑定窗口焦点句柄以启用 `⌘K / Ctrl+K` 全局命令面板快捷键。
+    /// Bind window focus handle for global shortcuts (`Ctrl/Cmd+K`, zoom, sidebar toggle).
     pub fn with_focus(mut self, cx: &mut Context<Self>) -> Self {
         self.focus_handle = Some(cx.focus_handle());
         self
     }
 
-    /// 展示启动对账产生的一次性「已更新到 vX.Y.Z」顶栏素净提示（04-cicd-ota.md §5.4）。
+    /// Show one-time post-update notice in the TopBar (`已更新到 vX.Y.Z`).
     pub fn set_ota_hint(&mut self, hint: Option<String>) {
         self.ota_hint = hint;
     }
 
-    /// 唯一权威的主题切换入口：更新本地色板、同步 `gpui-component` 全局主题并持久化。
+    /// Navigate directly to `page` (used by system tray deep-links) and close transient overlays.
+    pub fn navigate_to(&mut self, page: PageId, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.appearance_menu_open = false;
+        self.scope_menu_open = false;
+        self.goto(page);
+        cx.notify();
+    }
+
+    /// Current privacy mask flag (used by Wave 3B pages to mask account emails / identifiers).
+    #[allow(dead_code)]
+    pub fn hide_accounts(&self) -> bool {
+        self.hide_accounts
+    }
+
+    /// Current reduced-motion flag (honored by all motion helpers).
+    #[allow(dead_code)]
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
+    }
+
+    /// Current close-to-tray preference (synced with `DesktopPrefs::close_to_tray`).
+    #[allow(dead_code)]
+    pub fn close_to_tray(&self) -> bool {
+        self.close_to_tray
+    }
+
+    /// Current active Plugin Center category tab.
+    #[allow(dead_code)]
+    pub fn plugin_filter_tab(&self) -> PluginTab {
+        self.live
+            .as_ref()
+            .map_or(PluginTab::All, |l| l.selected_plugin_tab)
+    }
+
+    /// Switch active Plugin Center category tab and persist to `config/desktop.json`.
+    #[allow(dead_code)]
+    pub(super) fn set_plugin_tab(&mut self, tab: PluginTab, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.selected_plugin_tab = tab;
+        }
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Select or clear the request trace shown in the Request Detail Sheet.
+    #[allow(dead_code)]
+    pub(super) fn select_trace(&mut self, trace_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.selected_trace_id = trace_id;
+        }
+        cx.notify();
+    }
+
+    /// Authoritative MCP capability visibility flag (`Status.mcp_enabled`).
+    pub(super) fn is_mcp_enabled(&self) -> bool {
+        match &self.live {
+            Some(live) => live.mcp_enabled,
+            None => self.capabilities.iter().any(|c| c.slot == "mcp"),
+        }
+    }
+
+    /// Authoritative Skills capability visibility flag (`Status.skills_enabled` & `LocalHost`).
+    pub(super) fn is_skills_enabled(&self) -> bool {
+        match &self.live {
+            Some(live) => live.skills_enabled,
+            None => self.capabilities.iter().any(|c| c.slot == "skills"),
+        }
+    }
+
+    /// Rebuild 2-level navigation model from current capabilities + `mcp_enabled` / `skills_enabled`.
+    pub(super) fn rebuild_nav(&mut self) {
+        let mcp_enabled = self.is_mcp_enabled();
+        let skills_enabled = self.is_skills_enabled();
+        self.nav = NavModel::build_with_visibility(&self.capabilities, mcp_enabled, skills_enabled);
+
+        let invalid_page = match &self.page {
+            PageId::Mcp => !mcp_enabled,
+            PageId::Skills => !skills_enabled,
+            PageId::Capability(pid) => !self.capabilities.iter().any(|c| &c.plugin_id == pid),
+            _ => false,
+        };
+        if invalid_page {
+            self.page = PageId::Overview;
+            self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
+        }
+    }
+
+    /// Hydrate shell theme, typography, zoom, privacy, and sidebar prefs loaded from disk.
+    pub(super) fn hydrate_prefs(&mut self, prefs: &DesktopPrefs) {
+        self.theme_preset = prefs.theme_preset;
+        self.appearance_mode = prefs.appearance_mode;
+        self.accent = prefs.accent;
+        self.ui_font = prefs.ui_font.clone();
+        self.mono_font = prefs.mono_font.clone();
+        self.text_scale = clamp_text_scale(prefs.text_scale);
+        self.close_to_tray = prefs.close_to_tray;
+        self.reduce_motion = prefs.reduce_motion;
+        self.hide_accounts = prefs.hide_accounts;
+        self.sidebar_collapsed = prefs.sidebar_collapsed;
+        self.sidebar_prev_collapsed = prefs.sidebar_collapsed;
+        self.refresh_palette();
+        self.theme_sync_needed = true;
+    }
+
+    pub(super) fn refresh_palette(&mut self) {
+        let dark = self
+            .appearance_mode
+            .resolve_dark(self.theme_preset, self.system_is_dark);
+        self.palette = Palette::resolve(self.theme_preset, self.accent, dark);
+        self.mode = if self.palette.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+    }
+
+    pub(super) fn sync_window_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_sync_needed = false;
+        apply_theme_spec(
+            &self.palette,
+            self.ui_font.as_deref(),
+            self.mono_font.as_deref(),
+            self.text_scale,
+            Some(window),
+            cx,
+        );
+    }
+
+    /// Legacy binary light/dark toggle entry point (preserves frosted/gradient preset families).
     pub(super) fn set_theme(
         &mut self,
         mode: ThemeMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.mode = mode;
-        apply_theme(mode, Some(window), cx);
+        let dark = mode == ThemeMode::Dark;
+        self.theme_preset = self.theme_preset.with_polarity(dark);
+        self.appearance_mode = mode.appearance_mode();
+        self.refresh_palette();
+        self.sync_window_theme(window, cx);
         self.persist_prefs();
         cx.notify();
     }
 
+    /// Select one of the 6 curated theme presets and immediately update window backdrop & colors.
+    pub(super) fn set_theme_preset(
+        &mut self,
+        preset: ThemePreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_preset = preset;
+        match preset {
+            ThemePreset::GoogleDark | ThemePreset::FrostedObsidian => {
+                self.appearance_mode = AppearanceMode::Dark;
+            }
+            ThemePreset::GoogleLight | ThemePreset::FrostedLight => {
+                self.appearance_mode = AppearanceMode::Light;
+            }
+            ThemePreset::AuroraGlass | ThemePreset::MistGradient => {
+                if self.appearance_mode == AppearanceMode::Dark {
+                    self.appearance_mode = AppearanceMode::Light;
+                }
+            }
+        }
+        self.refresh_palette();
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Switch appearance polarity mode (`System` | `Light` | `Dark`).
+    pub(super) fn set_appearance_mode(
+        &mut self,
+        mode: AppearanceMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance_mode = mode;
+        match mode {
+            AppearanceMode::Light => self.theme_preset = self.theme_preset.with_polarity(false),
+            AppearanceMode::Dark => self.theme_preset = self.theme_preset.with_polarity(true),
+            AppearanceMode::System => {}
+        }
+        self.refresh_palette();
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Switch dynamic Material 3 accent preset.
+    pub(super) fn set_accent(
+        &mut self,
+        accent: AccentPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.accent = accent;
+        self.refresh_palette();
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Update custom UI sans font (`None` resets to platform default).
+    pub(super) fn set_ui_font(
+        &mut self,
+        font: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ui_font = font.filter(|s| !s.trim().is_empty());
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Update custom monospace font (`None` resets to platform default).
+    pub(super) fn set_mono_font(
+        &mut self,
+        font: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mono_font = font.filter(|s| !s.trim().is_empty());
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Set exact text scale (`0.90..=1.25`) and immediately update `rem_size` & `Theme`.
+    pub(super) fn set_text_scale(
+        &mut self,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = clamp_text_scale(scale);
+        if (self.text_scale - clamped).abs() < 0.001 {
+            return;
+        }
+        self.text_scale = clamped;
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Step text scale up or down along [`TEXT_SCALE_STEPS`].
+    pub(super) fn step_zoom(&mut self, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
+        let next = step_text_scale(self.text_scale, delta);
+        self.set_text_scale(next, window, cx);
+    }
+
+    /// Toggle account privacy mask (`hide_accounts`).
+    pub(super) fn toggle_hide_accounts(&mut self, cx: &mut Context<Self>) {
+        self.hide_accounts = !self.hide_accounts;
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Toggle reduced-motion preference (`reduce_motion`).
+    pub(super) fn set_reduce_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
+        self.reduce_motion = reduced;
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Toggle close-to-tray preference (`close_to_tray`).
+    pub(super) fn set_close_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.close_to_tray = enabled;
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Toggle collapsed 64px icon-rail preference.
+    pub(super) fn toggle_sidebar_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_prev_collapsed = self.sidebar_collapsed;
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        self.sidebar_anim_epoch = self.sidebar_anim_epoch.wrapping_add(1);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    fn toggle_nav_group(&mut self, id: NavGroupId, cx: &mut Context<Self>) {
+        if self.expanded_groups.contains(&id) {
+            self.expanded_groups.remove(&id);
+        } else {
+            self.expanded_groups.insert(id);
+            let epoch = self.group_anim_epochs.entry(id).or_insert(0);
+            *epoch = epoch.wrapping_add(1);
+        }
+        cx.notify();
+    }
+
     pub(super) fn goto(&mut self, page: PageId) {
+        let page = match page {
+            PageId::Mcp if self.live.is_some() && !self.is_mcp_enabled() => PageId::Overview,
+            PageId::Skills if self.live.is_some() && !self.is_skills_enabled() => PageId::Overview,
+            other => other,
+        };
         if let PageContent::MasterDetail(md) = demo_page(&page, false) {
             self.load_mode = md.detail.load_mode;
             self.targets_specific = md.detail.targets_specific;
             self.agents = md.detail.agents.clone();
         }
-        self.page = page;
-        if self.page == PageId::Usage
-            && let Some(live) = &mut self.live
-            && live.provider_quotas.is_none()
-            && !live.provider_quotas_loading
+        if let Some(parent) = page.parent_group()
+            && self.expanded_groups.insert(parent)
         {
-            live.provider_quotas_loading = true;
-            let _ = live.tx.send(crate::session::Command::RefreshProviderQuotas);
+            let epoch = self.group_anim_epochs.entry(parent).or_insert(0);
+            *epoch = epoch.wrapping_add(1);
+        }
+        if self.page != page {
+            self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
+        }
+        self.page = page;
+        if let Some(live) = &mut self.live {
+            match &self.page {
+                PageId::Providers => live.models_tab = 0,
+                PageId::Routing => live.models_tab = 1,
+                PageId::Usage
+                    if live.provider_quotas.is_none() && !live.provider_quotas_loading =>
+                {
+                    live.provider_quotas_loading = true;
+                    let _ = live.tx.send(crate::session::Command::RefreshProviderQuotas);
+                }
+                PageId::Logs => {
+                    let _ = live.tx.send(crate::session::Command::LoadLogFiles);
+                }
+                PageId::Settings(SettingsSection::Network) => {
+                    let _ = live.tx.send(crate::session::Command::LoadNetworkConfig);
+                }
+                PageId::Capability(pid)
+                    if !live.plugin_ui_cache.contains_key(pid)
+                        && !live.plugin_ui_loading.contains(pid) =>
+                {
+                    let _ = live
+                        .tx
+                        .send(crate::session::Command::LoadPluginUi(pid.clone()));
+                }
+                _ => {}
+            }
         }
         self.persist_prefs();
     }
 
-    pub(super) fn palette(&self) -> &'static Palette {
-        self.mode.palette()
+    pub(super) fn palette(&self) -> &Palette {
+        &self.palette
     }
 
-    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn gateway_endpoint_and_port(&self) -> (String, String, Status) {
+        let status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
+        let raw_addr = self
+            .live
+            .as_ref()
+            .and_then(|l| l.overview.as_ref())
+            .map(|ov| ov.status.inference_addr.clone())
+            .unwrap_or_else(|| "127.0.0.1:3625".to_string());
+        let port = raw_addr
+            .rsplit_once(':')
+            .map(|(_, p)| format!(":{p}"))
+            .unwrap_or_else(|| ":3625".to_string());
+        let url = if raw_addr.starts_with("http://") || raw_addr.starts_with("https://") {
+            raw_addr
+        } else {
+            format!("http://{raw_addr}")
+        };
+        (url, port, status)
+    }
+
+    fn copy_gateway_endpoint(&mut self, cx: &mut Context<Self>) {
+        let (url, _, _) = self.gateway_endpoint_and_port();
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.gateway_copied = true;
+        cx.notify();
+        self.gateway_copy_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.gateway_copied = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn top_bar(&self, effective_collapsed: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let left_pad = if cfg!(target_os = "macos") {
             size::MACOS_TRAFFIC_LIGHTS + 8.
         } else {
-            14.
+            12.
         };
         let shortcut = if cfg!(target_os = "macos") {
             "⌘K"
         } else {
             "Ctrl+K"
         };
-        let (theme_icon, theme_label) = match self.mode {
-            ThemeMode::Light => (IconName::Moon, "深色"),
-            ThemeMode::Dark => (IconName::Sun, "浅色"),
+        let brand_img = if p.is_dark() {
+            self.brand_dark.clone()
+        } else {
+            self.brand_light.clone()
         };
-        let brand_img = match self.mode {
-            ThemeMode::Light => self.brand_light.clone(),
-            ThemeMode::Dark => self.brand_dark.clone(),
-        };
+        let hover_bg = state_layer_hover(p, false);
 
         let has_peers = self.live.as_ref().is_some_and(|l| !l.peers.is_empty());
         let scope_label = if !has_peers {
@@ -371,9 +881,9 @@ impl ShellView {
                         .filter(|pr| pr.health == zenpie_api::PeerHealth::Online)
                         .count();
                     let total = 1 + peers.len();
-                    format!("联邦 · {online}/{total}")
+                    format!("全部节点 · {online}/{total}")
                 }
-                InstanceScope::Node(id) if id == "local" => "本机网关".to_string(),
+                InstanceScope::Node(id) if id == "local" => "本机服务".to_string(),
                 InstanceScope::Node(id) => self
                     .live
                     .as_ref()
@@ -384,61 +894,72 @@ impl ShellView {
         };
         let live_status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
 
-        // 所有 TitleBar 内的可点击控件必须加 `.occlude()`，防止 Windows WM_NCHITTEST 返回 HTCAPTION 吞掉点击！
+        // Every interactive button inside TitleBar MUST keep `.occlude()` for Windows hit-testing!
+        let sidebar_toggle = div()
+            .id("toggle-sidebar-rail")
+            .occlude()
+            .flex_none()
+            .size(px(30.))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover_bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(if effective_collapsed {
+                    IconName::PanelLeftOpen
+                } else {
+                    IconName::PanelLeftClose
+                })
+                .size(px(16.))
+                .text_color(c(p.text_secondary)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_sidebar_collapsed(cx);
+            }));
+
         let left_scope = if has_peers {
-            div()
-                .id("toggle-scope-menu")
-                .occlude()
-                .flex_none()
-                .h(px(26.))
-                .px(px(9.))
-                .rounded(px(6.))
-                .bg(c(p.elevated))
-                .border_1()
-                .border_color(c(p.hairline))
-                .hover(|d| d.bg(c(p.hover)))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(dot(p, live_status))
-                .child(
-                    text(type_scale::SUB, p.text_primary, scope_label)
-                        .font_weight(weight(500))
-                        .whitespace_nowrap(),
-                )
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .size(px(12.))
-                        .text_color(c(p.text_secondary)),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.scope_menu_open = !this.scope_menu_open;
-                    cx.notify();
-                }))
-                .into_any_element()
+            Some(
+                div()
+                    .id("toggle-scope-menu")
+                    .occlude()
+                    .flex_none()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(c(p.surface_container_high).opacity(if p.is_translucent() {
+                        0.72
+                    } else {
+                        1.0
+                    }))
+                    .hover(move |d| d.bg(hover_bg))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(dot(p, live_status))
+                    .child(
+                        text(type_scale::SUB, p.text_primary, scope_label)
+                            .font_weight(weight(500))
+                            .whitespace_nowrap(),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(12.))
+                            .text_color(c(p.text_secondary)),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.appearance_menu_open = false;
+                        this.palette_open = false;
+                        this.scope_menu_open = !this.scope_menu_open;
+                        this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
         } else {
-            div()
-                .flex_none()
-                .h(px(24.))
-                .px(px(8.))
-                .rounded(px(999.))
-                .bg(c(p.elevated))
-                .border_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(dot(p, live_status))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(weight(500))
-                        .text_color(c(p.text_primary))
-                        .whitespace_nowrap()
-                        .child("本地"),
-                )
-                .into_any_element()
+            None
         };
 
         let left_zone = div()
@@ -447,25 +968,26 @@ impl ShellView {
             .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(9.))
+            .gap(px(8.))
+            .child(sidebar_toggle)
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(7.))
-                    .child(img(brand_img).size(px(22.)).rounded(px(5.)))
+                    .gap(px(8.))
+                    .child(img(brand_img).size(px(23.)).rounded(px(6.)))
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(scaled_rem(16.))
                             .font_weight(weight(600))
+                            .line_height(scaled_rem(20.))
                             .text_color(c(p.text_primary))
                             .whitespace_nowrap()
                             .child("ZenPie"),
                     ),
             )
-            .child(div().h(px(16.)).child(hairline_v(p)))
-            .child(left_scope)
+            .when_some(left_scope, |bar, scope| bar.child(scope))
             .when_some(
                 self.live.as_ref().and_then(|live| live.message.clone()),
                 |bar, message| {
@@ -475,7 +997,7 @@ impl ShellView {
                         p.text_secondary
                     };
                     bar.child(
-                        div().flex_1().min_w_0().overflow_hidden().child(
+                        div().flex_1().min_w_0().pl(px(4.)).overflow_hidden().child(
                             text(type_scale::SUB, msg_color, message)
                                 .whitespace_nowrap()
                                 .overflow_hidden()
@@ -485,24 +1007,27 @@ impl ShellView {
                 },
             );
 
+        let search_bg = if p.is_translucent() {
+            c(p.canvas).opacity(if p.is_dark() { 0.56 } else { 0.72 })
+        } else {
+            c(p.surface_container_high)
+        };
         let center_cmd = div()
             .id("open-command-palette")
             .occlude()
             .flex_initial()
-            .w(px(340.))
-            .min_w(px(180.))
-            .max_w(px(400.))
-            .h(px(28.))
-            .px(px(10.))
+            .w(px(360.))
+            .min_w(px(200.))
+            .max_w(px(size::COMMAND_BAR_W.1))
+            .h(px(32.))
+            .px(px(14.))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .rounded(px(7.))
-            .bg(c(p.elevated))
-            .border_1()
-            .border_color(c(p.hairline))
-            .hover(|d| d.border_color(c(p.border_strong())))
+            .rounded_full()
+            .bg(search_bg)
+            .hover(move |d| d.bg(hover_bg))
             .cursor_pointer()
             .child(
                 div()
@@ -510,33 +1035,60 @@ impl ShellView {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(8.))
                     .child(
                         Icon::new(IconName::Search)
-                            .size(px(13.))
-                            .text_color(c(p.text_tertiary())),
+                            .size(px(14.))
+                            .text_color(c(p.text_secondary)),
                     )
                     .child(
                         text(
                             type_scale::SUB,
                             p.text_secondary,
-                            "搜索插件、Agent、模型或动作…",
+                            "搜索页面、工具、主题或操作…",
                         )
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis(),
                     ),
             )
-            .child(mono_chip(p, shortcut, cx))
+            .child(mono(p.text_tertiary, shortcut, cx).whitespace_nowrap())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.appearance_menu_open = false;
+                this.scope_menu_open = false;
                 this.palette_open = !this.palette_open;
                 this.palette_query.clear();
                 this.palette_selected = 0;
+                this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
                 if let Some(fh) = &this.focus_handle {
                     window.focus(fh, cx);
                 }
                 cx.notify();
             }));
+
+        let privacy_bg = if self.hide_accounts {
+            c(p.primary_container)
+        } else {
+            Hsla::transparent_black()
+        };
+        let privacy_fg = if self.hide_accounts {
+            p.on_primary_container
+        } else {
+            p.text_secondary
+        };
+
+        let appearance_btn_bg = if self.appearance_menu_open {
+            c(p.primary_container)
+        } else if p.is_translucent() {
+            c(p.canvas).opacity(if p.is_dark() { 0.45 } else { 0.65 })
+        } else {
+            c(p.surface_container_high)
+        };
+        let appearance_btn_fg = if self.appearance_menu_open {
+            p.on_primary_container
+        } else {
+            p.text_primary
+        };
 
         let right_zone = div()
             .flex_1()
@@ -544,75 +1096,103 @@ impl ShellView {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(8.))
+            .gap(px(6.))
             .when_some(self.ota_hint.clone(), |bar, hint| {
                 bar.child(
                     div()
                         .id("ota-hint")
                         .occlude()
                         .flex_none()
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded(px(6.))
-                        .bg(c(p.accent).opacity(if p.is_dark() { 0.16 } else { 0.10 }))
-                        .border_1()
-                        .border_color(c(p.accent).opacity(0.28))
+                        .h(px(28.))
+                        .px(px(11.))
+                        .rounded_full()
+                        .bg(c(p.primary_container))
                         .cursor_pointer()
                         .flex()
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(scaled_rem(12.))
                                 .font_weight(weight(500))
-                                .text_color(c(p.accent_text()))
+                                .text_color(c(p.on_primary_container))
                                 .whitespace_nowrap()
                                 .child(hint),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.goto(PageId::Settings);
+                            this.goto(PageId::Settings(SettingsSection::Storage));
                             cx.notify();
                         })),
                 )
             })
             .child(
                 div()
-                    .id("toggle-theme")
+                    .id("toggle-hide-accounts")
                     .occlude()
                     .flex_none()
-                    .h(px(26.))
-                    .px(px(9.))
-                    .rounded(px(6.))
-                    .bg(c(p.elevated))
-                    .border_1()
-                    .border_color(c(p.hairline))
-                    .hover(|d| d.bg(c(p.hover)).border_color(c(p.border_strong())))
+                    .size(px(30.))
+                    .rounded_full()
+                    .bg(privacy_bg)
+                    .hover(move |d| d.bg(hover_bg))
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .justify_center()
                     .child(
-                        Icon::new(theme_icon)
-                            .size(px(13.))
-                            .text_color(c(p.text_secondary)),
+                        Icon::new(if self.hide_accounts {
+                            IconName::EyeOff
+                        } else {
+                            IconName::Eye
+                        })
+                        .size(px(15.))
+                        .text_color(c(privacy_fg)),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_hide_accounts(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("toggle-appearance-menu")
+                    .occlude()
+                    .flex_none()
+                    .h(px(30.))
+                    .px(px(11.))
+                    .rounded_full()
+                    .bg(appearance_btn_bg)
+                    .hover(move |d| d.bg(hover_bg))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(if self.theme_preset.is_translucent() {
+                            IconName::Palette
+                        } else if p.is_dark() {
+                            IconName::Moon
+                        } else {
+                            IconName::Sun
+                        })
+                        .size(px(14.))
+                        .text_color(c(appearance_btn_fg)),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(scaled_rem(12.))
                             .font_weight(weight(500))
-                            .text_color(c(p.text_primary))
+                            .text_color(c(appearance_btn_fg))
                             .whitespace_nowrap()
-                            .child(theme_label),
+                            .child(self.theme_preset.label()),
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        let next = match this.mode {
-                            ThemeMode::Light => ThemeMode::Dark,
-                            ThemeMode::Dark => ThemeMode::Light,
-                        };
-                        this.set_theme(next, window, cx);
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.palette_open = false;
+                        this.scope_menu_open = false;
+                        this.appearance_menu_open = !this.appearance_menu_open;
+                        this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
+                        cx.notify();
                     })),
             );
 
-        // 严守 `flex_1 + min_w_0 + overflow_hidden`，保证右侧窗口最小化/最大化/关闭按钮永不被挤出屏幕
+        // Keep `flex_1 + min_w_0 + overflow_hidden` so native Windows min/max/close never clip.
         let content = div()
             .flex_1()
             .min_w_0()
@@ -630,169 +1210,424 @@ impl ShellView {
         TitleBar::new()
             .h(px(size::TOPBAR_H))
             .pl(px(left_pad))
-            .bg(c(p.sidebar))
-            .border_b_1()
-            .border_color(c(p.hairline))
+            .bg(Hsla::transparent_black())
             .child(content)
     }
 
-    fn sidebar(&self, collapsed: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn nav_leaf_pill(
+        &self,
+        item: &NavItem,
+        collapsed: bool,
+        is_child: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
-        let width = if collapsed {
+        let active = item.page == self.page;
+        let target = item.page.clone();
+        let icon = nav_icon(&item.page, &self.capabilities);
+        let update_count = if item.page == PageId::Plugins {
+            self.live
+                .as_ref()
+                .map(|l| l.plugin_update_count())
+                .filter(|&n| n > 0)
+        } else {
+            None
+        };
+
+        let fg = if active {
+            p.on_primary_container
+        } else if is_child {
+            p.text_secondary
+        } else {
+            p.text_primary
+        };
+        let icon_fg = if active {
+            p.on_primary_container
+        } else {
+            p.text_secondary
+        };
+        let hover_bg = state_layer_hover(p, active);
+        let row_h = if is_child { 32. } else { 36. };
+
+        div()
+            .id(SharedString::from(format!("nav-{}", item.page.as_key())))
+            .mx(px(if collapsed {
+                10.
+            } else if is_child {
+                0.
+            } else {
+                10.
+            }))
+            .h(px(row_h))
+            .px(px(if collapsed { 0. } else { 12. }))
+            .rounded_full()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .when(collapsed, |d| d.justify_center())
+            .when(!collapsed, |d| d.justify_between())
+            .gap(px(8.))
+            .when(active, |d| d.bg(c(p.primary_container)))
+            .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_w_0()
+                    .when(!is_child || collapsed, |d| {
+                        d.child(Icon::new(icon).size(px(16.)).text_color(c(icon_fg)))
+                    })
+                    .when(!collapsed, |d| {
+                        let scale = if is_child {
+                            type_scale::SUB
+                        } else {
+                            type_scale::BODY
+                        };
+                        d.child(
+                            text(scale, fg, item.label.clone())
+                                .font_weight(weight(if active { 600 } else { 500 }))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        )
+                    }),
+            )
+            .when(!collapsed, |d| {
+                d.when_some(update_count, |d, count| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(scaled_rem(12.))
+                            .font_weight(weight(600))
+                            .text_color(c(if active {
+                                p.on_primary_container
+                            } else {
+                                p.accent_text
+                            }))
+                            .child(count.to_string()),
+                    )
+                })
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.goto(target.clone());
+                this.drawer = false;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn nav_group_block(
+        &self,
+        group: &NavGroup,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let has_active_child = group.contains_page(&self.page);
+        let group_id = group.id;
+        let default_target = group.default_page.clone();
+        let expanded = self.expanded_groups.contains(&group_id);
+        let hover_bg = state_layer_hover(p, has_active_child && collapsed);
+
+        if collapsed {
+            let fg = if has_active_child {
+                p.on_primary_container
+            } else {
+                p.text_secondary
+            };
+            return div()
+                .id(SharedString::from(format!(
+                    "nav-group-{}",
+                    group_id.as_key()
+                )))
+                .mx(px(10.))
+                .h(px(36.))
+                .rounded_full()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(has_active_child, |d| d.bg(c(p.primary_container)))
+                .when(!has_active_child, move |d| d.hover(move |h| h.bg(hover_bg)))
+                .child(
+                    Icon::new(nav_group_icon(group_id))
+                        .size(px(16.))
+                        .text_color(c(fg)),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.goto(default_target.clone());
+                    this.drawer = false;
+                    cx.notify();
+                }))
+                .into_any_element();
+        }
+
+        let parent_fg = if has_active_child && !expanded {
+            p.on_primary_container
+        } else {
+            p.text_primary
+        };
+        let parent_icon_fg = if has_active_child && !expanded {
+            p.on_primary_container
+        } else {
+            p.text_secondary
+        };
+
+        let header_row = div()
+            .id(SharedString::from(format!(
+                "nav-group-{}",
+                group_id.as_key()
+            )))
+            .mx(px(10.))
+            .h(px(36.))
+            .px(px(12.))
+            .rounded_full()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .when(has_active_child && !expanded, |d| {
+                d.bg(c(p.primary_container))
+            })
+            .when(!(has_active_child && !expanded), move |d| {
+                d.hover(move |h| h.bg(hover_bg))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .min_w_0()
+                    .child(
+                        Icon::new(nav_group_icon(group_id))
+                            .size(px(16.))
+                            .text_color(c(parent_icon_fg)),
+                    )
+                    .child(
+                        text(type_scale::BODY, parent_fg, group.label.clone())
+                            .font_weight(weight(if has_active_child { 600 } else { 500 }))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            )
+            .child(
+                Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(13.))
+                .text_color(c(parent_icon_fg)),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if group_id == NavGroupId::Settings && !this.expanded_groups.contains(&group_id) {
+                    this.goto(default_target.clone());
+                    this.drawer = false;
+                    cx.notify();
+                } else {
+                    this.toggle_nav_group(group_id, cx);
+                }
+            }));
+
+        let mut wrapper = div().flex().flex_col().gap(px(2.)).child(header_row);
+        if expanded {
+            let epoch = self.group_anim_epochs.get(&group_id).copied().unwrap_or(0);
+            let sub_list = div()
+                .ml(px(24.))
+                .mr(px(10.))
+                .pl(px(10.))
+                .py(px(2.))
+                .border_l_1()
+                .border_color(c(p.outline_variant()))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(
+                    group
+                        .children
+                        .iter()
+                        .map(|child| self.nav_leaf_pill(child, false, true, cx)),
+                );
+            wrapper = wrapper.child(animate_subnav_reveal(
+                sub_list,
+                SharedString::from(format!("nav-sub-{}-{epoch}", group_id.as_key())),
+                self.reduce_motion,
+            ));
+        }
+        wrapper.into_any_element()
+    }
+
+    fn sidebar(&self, effective_collapsed: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let target_w = if effective_collapsed {
             size::SIDEBAR_COLLAPSED_W
         } else {
             size::SIDEBAR_W
         };
-        let mut col = div()
-            .w(px(width))
+        let prev_w = if self.sidebar_prev_collapsed {
+            size::SIDEBAR_COLLAPSED_W
+        } else {
+            size::SIDEBAR_W
+        };
+
+        let mut main_list = div()
+            .id("sidebar-nav-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(3.));
+
+        let mut prev_section: Option<NavSection> = None;
+        for node in self.nav.main_nodes() {
+            let sec = node.section();
+            if prev_section != Some(sec) {
+                if prev_section.is_some() {
+                    main_list = main_list.child(div().h(px(6.)));
+                }
+                if !effective_collapsed && let Some(heading) = sec.heading() {
+                    main_list = main_list.child(
+                        div().px(px(22.)).pt(px(2.)).pb(px(3.)).child(
+                            div()
+                                .text_size(scaled_rem(12.))
+                                .font_weight(weight(500))
+                                .line_height(scaled_rem(16.))
+                                .text_color(c(p.text_tertiary))
+                                .child(heading),
+                        ),
+                    );
+                }
+                prev_section = Some(sec);
+            }
+            main_list = main_list.child(match node {
+                NavNode::Item(item) => self.nav_leaf_pill(item, effective_collapsed, false, cx),
+                NavNode::Group(group) => self.nav_group_block(group, effective_collapsed, cx),
+            });
+        }
+
+        // Pinned footer: Settings collapsible group + compact Gateway status pill (:3625 click-to-copy)
+        let (_, port, gw_status) = self.gateway_endpoint_and_port();
+        let gw_status_text = if self.gateway_copied {
+            "已复制地址"
+        } else {
+            match gw_status {
+                Status::Ok => "本地服务运行中",
+                Status::Warn => "服务运行受限",
+                Status::Error => "本地服务未连接",
+                Status::Idle => "正在连接服务",
+            }
+        };
+        let gw_pill_bg = if p.is_translucent() {
+            c(p.canvas).opacity(if p.is_dark() { 0.45 } else { 0.68 })
+        } else {
+            c(p.surface_container_high)
+        };
+        let hover_bg = state_layer_hover(p, false);
+
+        let gateway_pill = div()
+            .id("footer-gateway-status-pill")
+            .mx(px(10.))
+            .h(px(34.))
+            .px(px(if effective_collapsed { 0. } else { 12. }))
+            .rounded_full()
+            .bg(gw_pill_bg)
+            .hover(move |d| d.bg(hover_bg))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .when(effective_collapsed, |d| d.justify_center())
+            .when(!effective_collapsed, |d| d.justify_between())
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .child(dot(p, gw_status))
+                    .when(!effective_collapsed, |d| {
+                        d.child(
+                            div()
+                                .text_size(scaled_rem(12.))
+                                .font_weight(weight(500))
+                                .text_color(c(if self.gateway_copied {
+                                    p.ok
+                                } else {
+                                    p.text_primary
+                                }))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(gw_status_text),
+                        )
+                    }),
+            )
+            .when(!effective_collapsed, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(mono(p.text_secondary, port, cx))
+                        .child(
+                            Icon::new(if self.gateway_copied {
+                                IconName::Check
+                            } else {
+                                IconName::Copy
+                            })
+                            .size(px(12.))
+                            .text_color(c(if self.gateway_copied {
+                                p.ok
+                            } else {
+                                p.text_tertiary
+                            })),
+                        ),
+                )
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.copy_gateway_endpoint(cx);
+            }));
+
+        let mut footer = div()
+            .flex_none()
+            .pt(px(8.))
+            .pb(px(10.))
+            .border_t_1()
+            .border_color(c(p.outline_variant()).opacity(0.75))
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+
+        for node in self.nav.footer_nodes() {
+            footer = footer.child(match node {
+                NavNode::Item(item) => self.nav_leaf_pill(item, effective_collapsed, false, cx),
+                NavNode::Group(group) => self.nav_group_block(group, effective_collapsed, cx),
+            });
+        }
+        footer = footer.child(gateway_pill);
+
+        let rail = div()
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .py(px(12.))
-            .gap(px(2.))
-            .bg(c(p.sidebar))
-            .border_r_1()
-            .border_color(c(p.hairline));
+            .justify_between()
+            .child(main_list)
+            .child(footer);
 
-        let mut rendered_any_section = false;
-        for section in [NavSection::Core, NavSection::Capability, NavSection::System] {
-            let items: Vec<_> = self.nav.section(section).collect();
-            // 02-layout.md §6：独占槽位未激活时，左侧「能力中心」不出现空壳菜单或孤立分割线
-            if items.is_empty() {
-                continue;
-            }
-            if rendered_any_section {
-                col = col.child(div().px(px(12.)).py(px(8.)).child(hairline_h(p)));
-            }
-            rendered_any_section = true;
-
-            if section == NavSection::Capability && !collapsed {
-                col = col.child(
-                    div().px(px(16.)).pb(px(4.)).child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(weight(600))
-                            .line_height(px(16.))
-                            .text_color(c(p.text_tertiary()))
-                            .child("能力中心"),
-                    ),
-                );
-            }
-
-            for item in items {
-                let active = item.page == self.page;
-                let target = item.page.clone();
-                let icon = nav_icon(&item.page, &self.capabilities);
-                let update_badge = if item.page == PageId::Plugins {
-                    self.live
-                        .as_ref()
-                        .map(|l| l.plugin_update_count())
-                        .filter(|&n| n > 0)
-                } else {
-                    None
-                };
-
-                let icon_color = if active {
-                    p.accent_text()
-                } else {
-                    p.text_secondary
-                };
-                let label_color = if active {
-                    if p.is_dark() {
-                        p.text_primary
-                    } else {
-                        p.accent_text()
-                    }
-                } else {
-                    p.text_primary
-                };
-
-                let row = div()
-                    .id(SharedString::from(format!("nav-{}", item.page.as_key())))
-                    .relative()
-                    .mx(px(8.))
-                    .h(px(34.))
-                    .px(px(if collapsed { 0. } else { 10. }))
-                    .flex()
-                    .items_center()
-                    .when(collapsed, |d| d.justify_center())
-                    .when(!collapsed, |d| d.justify_between())
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .when(active, |d| {
-                        d.bg(if p.is_dark() {
-                            c(p.accent).opacity(0.16)
-                        } else {
-                            c(p.elevated)
-                        })
-                        .border_1()
-                        .border_color(if p.is_dark() {
-                            c(p.accent).opacity(0.28)
-                        } else {
-                            c(p.hairline)
-                        })
-                    })
-                    .when(!active, |d| d.hover(|h| h.bg(c(p.hover))))
-                    .when(active && !collapsed, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(7.))
-                                .bottom(px(7.))
-                                .w(px(3.))
-                                .rounded_full()
-                                .bg(c(p.accent)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(9.))
-                            .min_w_0()
-                            .child(Icon::new(icon).size(px(15.)).text_color(c(icon_color)))
-                            .when(!collapsed, |d| {
-                                d.child(
-                                    text(type_scale::BODY, label_color, item.label.clone())
-                                        .when(active, |t| t.font_weight(weight(600)))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis(),
-                                )
-                            }),
-                    )
-                    .when(!collapsed, |d| {
-                        d.when_some(update_badge, |d, count| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded(px(999.))
-                                    .bg(c(p.accent).opacity(if p.is_dark() { 0.22 } else { 0.12 }))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_weight(weight(600))
-                                            .text_color(c(p.accent_text()))
-                                            .child(count.to_string()),
-                                    ),
-                            )
-                        })
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.goto(target.clone());
-                        this.drawer = false;
-                        cx.notify();
-                    }));
-
-                col = col.child(row);
-            }
-        }
-        col
+        animate_rail_width(
+            rail,
+            SharedString::from(format!("sidebar-rail-{}", self.sidebar_anim_epoch)),
+            prev_w,
+            target_w,
+            self.reduce_motion,
+        )
     }
 
     pub(super) fn page_header(&self, title: &str) -> Div {
@@ -800,23 +1635,44 @@ impl ShellView {
         text(type_scale::H1, p.text_primary, title.to_string())
     }
 
+    fn resolve_capability_plugin_id(&self, slot: &str, fallback: &'static str) -> String {
+        self.capabilities
+            .iter()
+            .find(|c| c.slot == slot)
+            .map(|c| c.plugin_id.clone())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(live) = &self.live {
             return match &self.page {
                 PageId::Overview => self.live_overview(live, cx),
-                PageId::Models => self.live_models(live, cx),
-                PageId::Usage => self.live_usage(live, cx),
-                PageId::Settings => self.live_settings(live, cx),
-                PageId::Capability(plugin) => self.live_matrix(live, plugin, cx),
-                PageId::Plugins => self.live_plugins(live, cx),
                 PageId::Agents => self.live_agents(live, cx),
+                PageId::Mcp => {
+                    let pid = self.resolve_capability_plugin_id("mcp", "mcp-hub");
+                    self.live_matrix(live, &pid, cx)
+                }
+                PageId::Skills => {
+                    let pid = self.resolve_capability_plugin_id("skills", "skills-hub");
+                    self.live_matrix(live, &pid, cx)
+                }
+                PageId::Capability(plugin) => self.live_matrix(live, plugin, cx),
+                PageId::Providers | PageId::Routing => self.live_models(live, cx),
+                PageId::Gateway => self.live_gateway_bridge(live, cx),
+                PageId::Usage | PageId::Requests | PageId::Logs => self.live_usage(live, cx),
+                PageId::Plugins => self.live_plugins(live, cx),
+                PageId::Settings(SettingsSection::Appearance) => self.live_appearance_settings(cx),
+                PageId::Settings(section) => self.live_settings_section(live, *section, cx),
             };
+        }
+        if matches!(self.page, PageId::Settings(SettingsSection::Appearance)) {
+            return self.live_appearance_settings(cx);
         }
         let content = demo_page(&self.page, self.drawer);
         debug_assert_eq!(
             content.layout(),
             template_for(&self.page, &self.capabilities),
-            "页面内容与模板映射不一致"
+            "page content must match template_for"
         );
         let title = title_for(&self.page, &self.nav);
         match content {
@@ -828,16 +1684,515 @@ impl ShellView {
         }
     }
 
+    /// Interactive Material 3 Appearance & Typography settings panel (`Settings -> 外观与字体`).
+    #[inline(never)]
+    pub(super) fn live_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let dark_preview = p.is_dark();
+
+        let mode_options: Vec<String> = AppearanceMode::ALL
+            .iter()
+            .map(|m| m.label().to_string())
+            .collect();
+        let mode_idx = AppearanceMode::ALL
+            .iter()
+            .position(|&m| m == self.appearance_mode)
+            .unwrap_or(1);
+
+        let mut theme_grid = div().flex().flex_wrap().gap(px(12.));
+        for &preset in ThemePreset::ALL {
+            let active = self.theme_preset == preset;
+            let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
+            let hover_bg = state_layer_hover(p, active);
+            theme_grid = theme_grid.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-theme-{}",
+                        preset.as_key()
+                    )))
+                    .w(px(236.))
+                    .p(px(12.))
+                    .rounded(px(14.))
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container)
+                    })
+                    .border_1()
+                    .border_color(if active { c(p.accent) } else { c(p.hairline) })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .h(px(56.))
+                            .w_full()
+                            .rounded(px(10.))
+                            .p(px(5.))
+                            .bg(c(shell_rgb))
+                            .border_1()
+                            .border_color(c(p.hairline).opacity(0.65))
+                            .flex()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .w(px(46.))
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .child(div().h(px(8.)).w_full().rounded_full().bg(c(pill_rgb)))
+                                    .child(
+                                        div()
+                                            .h(px(6.))
+                                            .w(px(32.))
+                                            .rounded_full()
+                                            .bg(c(canvas_rgb).opacity(0.6)),
+                                    )
+                                    .child(
+                                        div()
+                                            .h(px(6.))
+                                            .w(px(26.))
+                                            .rounded_full()
+                                            .bg(c(canvas_rgb).opacity(0.4)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .rounded(px(8.))
+                                    .bg(c(canvas_rgb))
+                                    .p(px(6.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .h(px(6.))
+                                            .w(px(54.))
+                                            .rounded_full()
+                                            .bg(c(p.accent).opacity(0.7)),
+                                    )
+                                    .child(
+                                        div().h(px(5.)).w_full().rounded_full().bg(c(shell_rgb)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.))
+                                    .child(
+                                        text(
+                                            type_scale::BODY,
+                                            if active {
+                                                p.on_primary_container
+                                            } else {
+                                                p.text_primary
+                                            },
+                                            preset.label(),
+                                        )
+                                        .font_weight(weight(600)),
+                                    )
+                                    .child(text(
+                                        type_scale::SUB,
+                                        if active {
+                                            p.on_primary_container
+                                        } else {
+                                            p.text_secondary
+                                        },
+                                        preset.subtitle(),
+                                    )),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(16.))
+                                        .text_color(c(p.on_primary_container)),
+                                )
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_theme_preset(preset, window, cx);
+                    })),
+            );
+        }
+
+        let mut accent_row = div().flex().flex_wrap().items_center().gap(px(10.));
+        for &acc in AccentPreset::ALL {
+            let active = self.accent == acc;
+            let hover_bg = state_layer_hover(p, active);
+            accent_row = accent_row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-accent-{}",
+                        acc.as_key()
+                    )))
+                    .h(px(34.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container_high)
+                    })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().size(px(14.)).rounded_full().bg(c(acc.swatch())))
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if active {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            },
+                            acc.label(),
+                        )
+                        .font_weight(weight(if active {
+                            600
+                        } else {
+                            500
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_accent(acc, window, cx);
+                    })),
+            );
+        }
+
+        let scale_options: Vec<String> = TEXT_SCALE_STEPS
+            .iter()
+            .map(|&s| format_text_scale(s))
+            .collect();
+        let scale_idx = TEXT_SCALE_STEPS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - self.text_scale)
+                    .abs()
+                    .total_cmp(&(*b - self.text_scale).abs())
+            })
+            .map_or(1, |(i, _)| i);
+
+        let cur_ui_font = self.ui_font.as_deref().unwrap_or("");
+        let mut ui_font_row = div().flex().flex_wrap().gap(px(8.));
+        for &(val, label) in fonts::UI_PRESETS {
+            let active = cur_ui_font == val;
+            let hover_bg = state_layer_hover(p, active);
+            let next_font = if val.is_empty() {
+                None
+            } else {
+                Some(val.to_string())
+            };
+            ui_font_row = ui_font_row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-ui-font-{}",
+                        if val.is_empty() { "default" } else { val }
+                    )))
+                    .h(px(32.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container_high)
+                    })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .items_center()
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if active {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            },
+                            label,
+                        )
+                        .font_weight(weight(if active {
+                            600
+                        } else {
+                            400
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_ui_font(next_font.clone(), window, cx);
+                    })),
+            );
+        }
+
+        let cur_mono_font = self.mono_font.as_deref().unwrap_or("");
+        let mut mono_font_row = div().flex().flex_wrap().gap(px(8.));
+        for &(val, label) in fonts::MONO_PRESETS {
+            let active = cur_mono_font == val;
+            let hover_bg = state_layer_hover(p, active);
+            let next_font = if val.is_empty() {
+                None
+            } else {
+                Some(val.to_string())
+            };
+            mono_font_row = mono_font_row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-mono-font-{}",
+                        if val.is_empty() { "default" } else { val }
+                    )))
+                    .h(px(32.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container_high)
+                    })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .items_center()
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if active {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            },
+                            label,
+                        )
+                        .font_weight(weight(if active {
+                            600
+                        } else {
+                            400
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_mono_font(next_font.clone(), window, cx);
+                    })),
+            );
+        }
+
+        let specimen = tonal_section(p)
+            .p(px(16.))
+            .gap(px(6.))
+            .child(text(
+                type_scale::H1,
+                p.text_primary,
+                "Aa 0123456789 · 清晰舒适的阅读节奏",
+            ))
+            .child(text(
+                type_scale::BODY,
+                p.text_secondary,
+                "正文与控件统一按缩放比例调整，可用 Ctrl/Cmd +、-、0 随时缩放。",
+            ))
+            .child(mono(
+                p.accent_text,
+                "http://127.0.0.1:3625/v1/chat/completions  ·  claude-sonnet-4-5",
+                cx,
+            ));
+
+        let centered = div()
+            .w_full()
+            .max_w(px(820.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(22.))
+            .child(page_header_bar(
+                p,
+                "外观与字体",
+                Some("自定义主题风格、强调色、界面字体、文字缩放与界面动效".into()),
+                None,
+            ))
+            // Theme & Polarity section (tonal framing, no nested boxes)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(section_heading(
+                        p,
+                        IconName::Palette,
+                        "主题风格",
+                        Some(
+                            self.segmented(
+                                "settings-appearance-mode",
+                                &mode_options,
+                                mode_idx,
+                                |this, idx, window, cx| {
+                                    if let Some(&mode) = AppearanceMode::ALL.get(idx) {
+                                        this.set_appearance_mode(mode, window, cx);
+                                    }
+                                },
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                    .child(theme_grid),
+            )
+            .child(hairline_h(p))
+            // Dynamic Accent section
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(section_heading(p, IconName::Palette, "动态强调色", None))
+                    .child(accent_row),
+            )
+            .child(hairline_h(p))
+            // Typography & Scaling section
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(section_heading(
+                        p,
+                        IconName::ALargeSmall,
+                        "字体与文字缩放",
+                        Some(
+                            self.segmented(
+                                "settings-text-scale",
+                                &scale_options,
+                                scale_idx,
+                                |this, idx, window, cx| {
+                                    if let Some(&scale) = TEXT_SCALE_STEPS.get(idx) {
+                                        this.set_text_scale(scale, window, cx);
+                                    }
+                                },
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(text(type_scale::SUB, p.text_secondary, "界面字体"))
+                            .child(ui_font_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "等宽字体（仅用于接口地址、密钥标识与日志）",
+                            ))
+                            .child(mono_font_row),
+                    )
+                    .child(specimen),
+            )
+            .child(hairline_h(p))
+            // Motion & Privacy toggles
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(text(type_scale::BODY, p.text_primary, "减弱界面动效"))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "关闭页面切换、侧栏折叠与浮层入场过渡动画",
+                                    )),
+                            )
+                            .child(
+                                Switch::new("settings-reduce-motion")
+                                    .checked(self.reduce_motion)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.set_reduce_motion(*checked, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(text(
+                                        type_scale::BODY,
+                                        p.text_primary,
+                                        "隐私模式（隐藏账号与敏感标识）",
+                                    ))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "遮罩账号邮箱与凭据标签，方便演示或截屏分享，也可通过顶栏眼睛图标随时切换",
+                                    )),
+                            )
+                            .child(
+                                Switch::new("settings-hide-accounts")
+                                    .checked(self.hide_accounts)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.hide_accounts = *checked;
+                                        this.persist_prefs();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+
+        self.padded()
+            .child(scroll_column("live-appearance-scroll").child(centered))
+            .into_any_element()
+    }
+
     pub(super) fn padded(&self) -> Div {
         div()
             .size_full()
+            .max_w(px(size::CONTENT_MAX_W))
+            .mx_auto()
             .pt(px(size::CONTENT_PAD.0))
             .px(px(size::CONTENT_PAD.1))
             .flex()
             .flex_col()
     }
 
-    /// 连通分段控件（02-layout.md §1.3）：高对比深浅适配，回调直传 `&mut Window` 支持主题即时生效。
+    /// Connected segmented control with Material 3 tonal track and crisp state-layer hover.
     pub(super) fn segmented(
         &self,
         id: &str,
@@ -847,49 +2202,35 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
         let mut track = div()
             .flex()
             .p(px(3.))
             .gap(px(2.))
-            .rounded(px(8.))
-            .bg(c(p.segment_track()))
-            .border_1()
-            .border_color(c(p.hairline));
+            .rounded_full()
+            .bg(c(p.segment_track()));
         for (i, label) in options.iter().enumerate() {
             let active = i == selected;
             let f = on_select.clone();
             let fg = if active {
-                if p.is_dark() {
-                    p.text_primary
-                } else {
-                    p.accent_text()
-                }
+                p.on_primary_container
             } else {
                 p.text_secondary
             };
             track = track.child(
                 div()
                     .id(SharedString::from(format!("{id}-{i}")))
-                    .h(px(26.))
-                    .px(px(11.))
+                    .h(px(28.))
+                    .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
+                    .rounded_full()
                     .cursor_pointer()
-                    .when(active, |d| {
-                        d.bg(c(p.segment_active()))
-                            .border_1()
-                            .border_color(if p.is_dark() {
-                                c(p.border_strong())
-                            } else {
-                                c(p.hairline)
-                            })
-                            .shadow_xs()
-                    })
-                    .when(!active, |d| d.hover(|h| h.bg(c(p.hover).opacity(0.6))))
+                    .when(active, |d| d.bg(c(p.primary_container)))
+                    .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
                     .child(
                         text(type_scale::SUB, fg, label.clone())
-                            .when(active, |d| d.font_weight(weight(600)))
+                            .font_weight(weight(if active { 600 } else { 500 }))
                             .whitespace_nowrap(),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -901,7 +2242,7 @@ impl ShellView {
         div().flex().child(track)
     }
 
-    // ------------------------------------------------------------------ 模板 A：MasterDetail (Demo)
+    // ------------------------------------------------------------------ Template A: MasterDetail (Demo)
 
     fn master_detail(
         &self,
@@ -923,7 +2264,7 @@ impl ShellView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(c(p.sidebar))
+            .bg(c(p.surface_container))
             .border_r_1()
             .border_color(c(p.hairline))
             .child(
@@ -942,14 +2283,12 @@ impl ShellView {
                     )
                     .child(
                         div()
-                            .h(px(30.))
-                            .px(px(10.))
+                            .h(px(32.))
+                            .px(px(12.))
                             .flex()
                             .items_center()
-                            .rounded(px(6.))
-                            .bg(c(p.elevated))
-                            .border_1()
-                            .border_color(c(p.hairline))
+                            .rounded_full()
+                            .bg(c(p.surface_container_high))
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
@@ -965,7 +2304,7 @@ impl ShellView {
                 div()
                     .h(px(size::MASTER_ROW_H))
                     .flex()
-                    .when(selected, |d| d.bg(c(p.hover)))
+                    .when(selected, |d| d.bg(c(p.primary_container).opacity(0.65)))
                     .child(
                         div()
                             .w(px(size::SELECTED_BAR_W))
@@ -1061,7 +2400,7 @@ impl ShellView {
 
         let scope = self.segmented(
             "agent-scope",
-            &["全局默认".to_string(), "指定 Agent".to_string()],
+            &["全局默认".to_string(), "指定工具".to_string()],
             usize::from(self.targets_specific),
             |this, i, _, _| this.targets_specific = i == 1,
             cx,
@@ -1084,10 +2423,7 @@ impl ShellView {
         }
         let mode = self.segmented(
             "load-mode",
-            &[
-                "静态常驻 Static".to_string(),
-                "动态渐进 Dynamic".to_string(),
-            ],
+            &["始终加载".to_string(), "按需加载".to_string()],
             usize::from(self.load_mode == LoadMode::Dynamic),
             |this, i, _, _| {
                 this.load_mode = if i == 1 {
@@ -1110,17 +2446,21 @@ impl ShellView {
             .flex_col()
             .gap(px(12.))
             .max_w(px(760.))
-            .child(text(type_scale::GROUP, p.text_primary, "分发给哪些 Agent"))
+            .child(text(
+                type_scale::GROUP,
+                p.text_primary,
+                "分配给哪些 AI 工具",
+            ))
             .child(scope)
             .when(self.targets_specific, |b| b.child(grid))
             .child(div().py(px(12.)).child(hairline_h(p)))
-            .child(text(type_scale::GROUP, p.text_primary, "加载模式"))
+            .child(text(type_scale::GROUP, p.text_primary, "加载方式"))
             .child(mode)
             .child(text(type_scale::SUB, p.text_secondary, d.load_hint.clone()));
         if !d.decl.is_empty() {
             body = body
                 .child(div().py(px(12.)).child(hairline_h(p)))
-                .child(text(type_scale::GROUP, p.text_primary, "插件声明"))
+                .child(text(type_scale::GROUP, p.text_primary, "扩展信息"))
                 .children(d.decl.iter().map(|n| self.decl_node(n)));
         }
         let footer = div()
@@ -1139,14 +2479,13 @@ impl ShellView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(c(p.elevated))
+            .bg(c(p.canvas))
             .child(header)
             .child(tabs)
             .child(body)
             .child(footer)
     }
 
-    /// 声明式节点渲染（02-layout.md §5 的 `DeclNodeRenderer` / `UnsupportedNodeBox`）。
     fn decl_node(&self, node: &DeclNode) -> AnyElement {
         let p = self.palette();
         match decl_render(node) {
@@ -1165,11 +2504,11 @@ impl ShellView {
                 .px(px(12.))
                 .flex()
                 .items_center()
-                .rounded(px(6.))
+                .rounded(px(8.))
                 .border_1()
                 .border_dashed()
                 .border_color(c(p.hairline))
-                .bg(c(p.canvas))
+                .bg(c(p.surface_container))
                 .child(text(
                     type_scale::SUB,
                     p.text_secondary,
@@ -1182,7 +2521,6 @@ impl ShellView {
         }
     }
 
-    /// 通用均分对齐表（使用 `flex_1 + min_w_0 + overflow_hidden`，保证表头与数据列等宽对齐）。
     fn table(&self, columns: &[String], rows: &[Vec<String>]) -> impl IntoElement {
         let p = self.palette();
         let row = |cells: &[String], head: bool| {
@@ -1213,7 +2551,7 @@ impl ShellView {
             .children(rows.iter().map(move |r| row(r, false)))
     }
 
-    // ------------------------------------------------------------------ 模板 B：GridCards (Demo)
+    // ------------------------------------------------------------------ Template B: GridCards (Demo)
 
     fn grid_cards(
         &self,
@@ -1226,7 +2564,7 @@ impl ShellView {
         let width = f32::from(window.viewport_size().width);
         let mut cols = grid_columns(width);
         let mut grid = div().flex().flex_wrap().gap(px(size::GRID_GAP));
-        let sidebar = if sidebar_collapsed(width) {
+        let sidebar = if self.sidebar_collapsed || sidebar_collapsed(width) {
             size::SIDEBAR_COLLAPSED_W
         } else {
             size::SIDEBAR_W
@@ -1236,7 +2574,7 @@ impl ShellView {
         } else {
             0.
         };
-        let avail = (width - sidebar - drawer - 2. * size::CONTENT_PAD.1).max(320.);
+        let avail = (width - sidebar - drawer - 2. * size::CONTENT_PAD.1 - 12.).max(320.);
         let card_w = |cols: usize| {
             ((avail - size::GRID_GAP * (cols as f32 - 1.)) / cols as f32).floor() - 1.
         };
@@ -1281,7 +2619,8 @@ impl ShellView {
 
     fn card(&self, i: usize, card: &Card, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
-        let dims = ["模型", "MCP", "Skills", "指令"];
+        let dims = ["模型", "MCP", "技能", "指令"];
+        let hover_bg = state_layer_hover(p, false);
         div()
             .id(SharedString::from(format!("card-{i}")))
             .w(px(width))
@@ -1291,10 +2630,10 @@ impl ShellView {
             .flex_col()
             .gap(px(10.))
             .rounded(px(size::CARD_RADIUS + 2.))
-            .bg(c(p.elevated))
+            .bg(c(p.surface_container))
             .border_1()
             .border_color(c(p.hairline))
-            .hover(|d| d.border_color(c(p.border_strong())))
+            .hover(move |d| d.bg(hover_bg))
             .cursor_pointer()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if this.page == PageId::Agents {
@@ -1308,7 +2647,7 @@ impl ShellView {
                     .justify_between()
                     .items_center()
                     .gap(px(8.))
-                    .child(text((15., 600, 21.), p.text_primary, card.name.clone()))
+                    .child(text(type_scale::GROUP, p.text_primary, card.name.clone()))
                     .child(text(
                         type_scale::SUB,
                         status_color(p, card.status),
@@ -1345,15 +2684,15 @@ impl ShellView {
             )
     }
 
-    fn drawer(&self, d: Drawer, cx: &mut Context<Self>) -> impl IntoElement {
+    fn drawer(&self, d: Drawer, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        div()
+        let panel = div()
             .w(px(size::DRAWER_W))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .bg(c(p.elevated))
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_l_1()
             .border_color(c(p.hairline))
             .child(
@@ -1375,7 +2714,7 @@ impl ShellView {
                         div()
                             .id("close-drawer")
                             .cursor_pointer()
-                            .child(text(type_scale::SUB, p.text_secondary, "✕ 关闭"))
+                            .child(text(type_scale::SUB, p.text_secondary, "关闭"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.drawer = false;
                                 cx.notify();
@@ -1416,7 +2755,7 @@ impl ShellView {
                     .child(text(
                         type_scale::GROUP,
                         p.text_primary,
-                        "变更预览（即将修改 2 个文件 · 自动创建还原快照）",
+                        "变更预览（即将修改 2 个文件，并自动备份还原点）",
                     ))
                     .children(d.diff.iter().map(|(sign, line)| {
                         let (fg, bg) = match sign {
@@ -1439,7 +2778,11 @@ impl ShellView {
                     .items_center()
                     .border_t_1()
                     .border_color(c(p.hairline))
-                    .child(text(type_scale::SUB, p.text_secondary, "历史快照（回滚）▾"))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "历史备份（随时还原）",
+                    ))
                     .child(
                         div()
                             .flex()
@@ -1447,10 +2790,11 @@ impl ShellView {
                             .child(Button::new("drawer-cancel").label("取消").ghost())
                             .child(Button::new("drawer-apply").label("应用同步").primary()),
                     ),
-            )
+            );
+        animate_sheet_enter(panel, "demo-agent-drawer", self.reduce_motion)
     }
 
-    // ------------------------------------------------------------------ 模板 C：FormSettings (Demo)
+    // ------------------------------------------------------------------ Template C: FormSettings (Demo)
 
     fn form_settings(
         &self,
@@ -1554,7 +2898,7 @@ impl ShellView {
             .children(sticky)
     }
 
-    // ------------------------------------------------------------------ 模板 D：Dashboard (Demo)
+    // ------------------------------------------------------------------ Template D: Dashboard (Demo)
 
     fn dashboard(&self, title: &str, d: DashboardPage, _cx: &App) -> impl IntoElement {
         let p = self.palette();
@@ -1598,7 +2942,7 @@ impl ShellView {
                 div()
                     .flex_1()
                     .h(px((v / max * f64::from(chart_h - 8.)) as f32))
-                    .rounded_t(px(3.))
+                    .rounded_t(px(4.))
                     .bg(c(p.accent))
             }));
         self.padded()
@@ -1638,37 +2982,125 @@ impl ShellView {
             .child(text(
                 type_scale::BODY,
                 p.text_secondary,
-                "此页面使用了新版模板，请更新桌面端后查看。",
+                "此页面需要更新 ZenPie 客户端后查看。",
             ))
     }
 }
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
+        if self.theme_sync_needed {
+            self.sync_window_theme(window, cx);
+        }
+        let p = *self.palette();
         let width = f32::from(window.viewport_size().width);
-        let collapsed = sidebar_collapsed(width);
-        let _ = cx.theme();
+        let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
+        let ui_font_family = cx.theme().font_family.clone();
+
         let mut root = div()
             .id("zenpie-shell-root")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(c(p.canvas))
-            .text_color(c(p.text_primary))
+            .font_family(ui_font_family)
+            .text_color(c(p.text_primary));
+
+        // Apply solid, translucent frosted, or translucent ambient linear-gradient shell chrome.
+        if let Some(grad) = p.shell_gradient {
+            root = root.bg(linear_gradient(
+                grad.angle_deg,
+                linear_color_stop(c(grad.start_rgb).opacity(grad.start_alpha), 0.0),
+                linear_color_stop(c(grad.end_rgb).opacity(grad.end_alpha), 1.0),
+            ));
+        } else {
+            root = root.bg(c(p.sidebar).opacity(p.shell_alpha));
+        }
+
+        let page_container = animate_page_enter(
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.content(window, cx)),
+            SharedString::from(format!(
+                "page-enter-{}-{}",
+                self.page.as_key(),
+                self.page_transition_seq
+            )),
+            self.reduce_motion,
+        );
+
+        let workspace_sheet = div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .pr(px(10.))
+            .pb(px(10.))
+            .flex()
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(size::SHEET_RADIUS))
+                    .overflow_hidden()
+                    .bg(c(p.canvas).opacity(p.canvas_alpha))
+                    .border_1()
+                    .border_color(c(p.hairline).opacity(if p.is_translucent() {
+                        0.82
+                    } else {
+                        0.90
+                    }))
+                    .when(!p.is_dark(), |d| d.shadow_xs())
+                    .flex()
+                    .flex_col()
+                    .when_some(self.remote_scope_banner(cx), |d, banner| d.child(banner))
+                    .child(page_container),
+            );
+
+        root = root
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
-                let toggle_mod = if cfg!(target_os = "macos") {
+                let cmd_mod = if cfg!(target_os = "macos") {
                     ks.modifiers.platform
                 } else {
                     ks.modifiers.control
                 };
-                if toggle_mod && ks.key.eq_ignore_ascii_case("k") {
+                if cmd_mod && ks.key.eq_ignore_ascii_case("k") {
+                    this.appearance_menu_open = false;
+                    this.scope_menu_open = false;
                     this.palette_open = !this.palette_open;
                     this.palette_query.clear();
                     this.palette_selected = 0;
+                    this.overlay_epoch = this.overlay_epoch.wrapping_add(1);
                     cx.notify();
+                    return;
+                }
+                if cmd_mod
+                    && (ks.key == "=" || ks.key == "+" || ks.key_char.as_deref() == Some("+"))
+                {
+                    this.step_zoom(1, window, cx);
+                    return;
+                }
+                if cmd_mod && ks.key == "-" {
+                    this.step_zoom(-1, window, cx);
+                    return;
+                }
+                if cmd_mod && ks.key == "0" {
+                    this.set_text_scale(1.0, window, cx);
+                    return;
+                }
+                if cmd_mod && ks.key.eq_ignore_ascii_case("b") {
+                    this.toggle_sidebar_collapsed(cx);
+                    return;
+                }
+                if ks.key == "escape" && !this.palette_open {
+                    if this.appearance_menu_open || this.scope_menu_open {
+                        this.appearance_menu_open = false;
+                        this.scope_menu_open = false;
+                        cx.notify();
+                    }
                     return;
                 }
                 if !this.palette_open {
@@ -1717,28 +3149,25 @@ impl Render for ShellView {
                     }
                 }
             }))
-            .child(self.top_bar(cx))
-            .when_some(self.remote_scope_banner(cx), |d, banner| d.child(banner))
+            .child(self.top_bar(effective_collapsed, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .child(self.sidebar(collapsed, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .child(self.content(window, cx)),
-                    ),
+                    .child(self.sidebar(effective_collapsed, cx))
+                    .child(workspace_sheet),
             )
             .when(self.scope_menu_open, |d| {
                 d.child(self.scope_dropdown_overlay(cx))
             })
+            .when(self.appearance_menu_open, |d| {
+                d.child(self.appearance_popover_overlay(cx))
+            })
             .when(self.palette_open, |d| {
                 d.child(self.command_palette_overlay(cx))
             });
+
         if let Some(fh) = &self.focus_handle {
             root = root.track_focus(fh);
         }

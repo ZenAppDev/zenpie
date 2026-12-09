@@ -1441,6 +1441,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1555,8 +1564,9 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
+ "embed-resource",
  "gpui-kit",
  "keyring",
  "mimalloc",
@@ -1565,7 +1575,11 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
  "vc-ltl",
+ "windows 0.62.2",
  "zenpie-agent",
  "zenpie-api",
  "zenpie-client",
@@ -1689,6 +1703,12 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "dpi"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dunce"
@@ -4214,6 +4234,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
 
 [[package]]
+name = "keyboard-types"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
+dependencies = [
+ "bitflags 2.13.2",
+ "serde",
+]
+
+[[package]]
 name = "keyring"
 version = "4.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4649,6 +4679,26 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "muda"
+version = "0.22.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e7609cfd65ff44fcff6158e8213370778297a978c1bc0633be63a79b8900a73"
+dependencies = [
+ "block2 0.6.2",
+ "crossbeam-channel",
+ "dpi",
+ "keyboard-types",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "png",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7166,6 +7216,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "symlink"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7409,6 +7465,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -7416,6 +7473,16 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+[[package]]
+name = "time-macros"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tiny-keccak"
@@ -7685,6 +7752,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-appender"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "050686193eb999b4bb3bc2acfa891a13da00f79734704c4b8b4ef1a10b368a3c"
+dependencies = [
+ "crossbeam-channel",
+ "symlink",
+ "thiserror 2.0.21",
+ "time",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "tracing-attributes"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7732,6 +7812,24 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "tray-icon"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c4ea5f492c12baa44222dfec8412992f5f5ddec759282c5d270e52ab0211ebd"
+dependencies = [
+ "crossbeam-channel",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "png",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9588,14 +9686,14 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zenpie-abi"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "wit-parser",
 ]
 
 [[package]]
 name = "zenpie-agent"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -9614,7 +9712,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-api"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9623,7 +9721,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-client"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "reqwest",
  "rustls",
@@ -9637,11 +9735,11 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hkdf 0.12.4",
  "reqwest",
  "rustls",
@@ -9669,7 +9767,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-deps-guard"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "cargo_metadata",
  "serde_json",
@@ -9677,7 +9775,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-e2e"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "axum",
  "bytes",
@@ -9709,7 +9807,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-edit"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "jsonc-parser",
  "serde_json",
@@ -9720,7 +9818,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -9747,7 +9845,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -9755,11 +9853,10 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin-test"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "zenpie-abi",
  "zenpie-decl",
  "zenpie-plugin",
@@ -9767,7 +9864,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-preview"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -9779,7 +9876,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -9787,7 +9884,7 @@ dependencies = [
  "dunce",
  "flate2",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "reqwest",
@@ -9802,17 +9899,22 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
  "webpki-roots",
  "zip",
 ]
 
 [[package]]
 name = "zenpied"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
+ "arc-swap",
  "axum",
  "base64 0.23.1",
  "clap",
+ "embed-resource",
  "futures-util",
  "mimalloc",
  "reqwest",

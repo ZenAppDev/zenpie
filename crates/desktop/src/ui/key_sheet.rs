@@ -1,32 +1,50 @@
-//! 原生配置与凭据抽屉集合（基于 `gpui_kit` `window.open_sheet` + `Input::mask_toggle()`）：
-//! - KeyPool 新增 / 原地修改（轮换凭据 + 自动重置健康态） / 自定义池
-//! - 模型供应商 OAuth / 设备码登录（打开验证页、复制设备码、自动轮询 `finish`）
-//! - 远程 MCP 服务连接与多鉴权头编辑（支持 `Authorization: Bearer` 与 `CONTEXT7_API_KEY` 等自定义头）
-//! - 联网搜索源新增/编辑（`AnySearch` / `Tavily` / `Exa` / `Brave` / `SearXNG`）
-//! - `provider-std` 自定义上游实例（自动授予域名白名单）
-//! - `router-core` 模型路由与逻辑别名编辑器
+//! Native configuration, multi-key pool, model selection, and routing sheets in Google Material 3 style.
+//!
+//! Covers:
+//! - Unified provider keys management sheet (primary API key + arbitrary plugin-declared `extra_pools`
+//!   with zero hardcoded plugin IDs, inline add/rotate/delete, rotation strategy, OAuth entry, and privacy masking)
+//! - Per-provider model visibility selector sheet (`520px`, search, status filter, batch actions,
+//!   context window & plugin reasoning effort summary, smart `all`/`allowlist` selection)
+//! - Standalone add/edit key sheets (shared by MCP / Search flows with preserved signatures)
+//! - Provider OAuth / Device-Code login sheet
+//! - Remote MCP server edit & WebSearch source sheets (preserved signatures for `matrix.rs`)
+//! - Custom OpenAI / Anthropic / Gemini upstream interface sheet (capability-driven plugin ID)
+//! - Built-in router route & alias sheets (`RouterConfigDto` -> `Command::SaveRouterConfig`)
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zenpie_api::{
-    AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo, PoolKeyStatus, ProviderFinishRequest,
-    UpdateMcpServerRequest, UpdatePoolKeyRequest,
+    AddPoolKeyRequest, KeyPoolSpec, McpAuthHeaderInput, McpServerInfo, PoolKeyStatus, PoolStatus,
+    ProviderCapabilityInfo, ProviderFinishRequest, ProviderModelFetchStatus, ProviderModelItem,
+    ProviderModelsEntry, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+    UpdateMcpServerRequest, UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest,
 };
 
+use super::components::{
+    c, dot, mask_account, mono, scaled_rem, section_divider, text, tonal_section, weight,
+};
+use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::*;
 use crate::hub::{
     Request, Response, RouterCandidateDraft, RouterRouteDraft, SearchSourceDraft,
-    apply_router_settings, default_search_base_url, router_aliases_from_settings,
-    router_routes_from_settings,
+    apply_router_settings, default_search_base_url,
 };
 use crate::session::Command;
+
+static SHEET_ANIM_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_sheet_anim_id(prefix: &str) -> SharedString {
+    let seq = SHEET_ANIM_SEQ.fetch_add(1, Ordering::Relaxed);
+    SharedString::from(format!("{prefix}-{seq}"))
+}
 
 fn send_hub_request<V: 'static>(
     tx: UnboundedSender<Command>,
@@ -55,7 +73,7 @@ fn send_hub_request<V: 'static>(
             }
         }
         let _ = this.update_in(cx, |view, window, cx| {
-            on_done(view, Err("本机网关连接已关闭".into()), window, cx);
+            on_done(view, Err("本地服务连接已断开".into()), window, cx);
             cx.notify();
         });
     })
@@ -67,11 +85,17 @@ fn field_label(label: impl Into<SharedString>, hint: Option<&str>, cx: &App) -> 
         .items_center()
         .justify_between()
         .gap_2()
-        .child(div().text_sm().font_medium().child(label.into()))
+        .child(
+            div()
+                .text_size(scaled_rem(13.))
+                .font_weight(weight(500))
+                .text_color(cx.theme().foreground)
+                .child(label.into()),
+        )
         .when_some(hint, |d, h| {
             d.child(
                 div()
-                    .text_xs()
+                    .text_size(scaled_rem(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(h.to_string()),
             )
@@ -80,33 +104,1629 @@ fn field_label(label: impl Into<SharedString>, hint: Option<&str>, cx: &App) -> 
 
 fn sheet_error_box(err: &str, cx: &App) -> Div {
     div()
-        .p_2()
-        .rounded_md()
-        .bg(cx.theme().danger.opacity(0.12))
-        .border_1()
-        .border_color(cx.theme().danger.opacity(0.35))
-        .text_sm()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(10.))
+        .bg(cx.theme().danger.opacity(0.10))
+        .text_size(scaled_rem(13.))
         .text_color(cx.theme().danger)
         .child(err.to_string())
 }
 
 fn sheet_ok_box(msg: &str, cx: &App) -> Div {
     div()
-        .p_2()
-        .rounded_md()
-        .bg(cx.theme().success.opacity(0.12))
-        .border_1()
-        .border_color(cx.theme().success.opacity(0.35))
-        .text_sm()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(10.))
+        .bg(cx.theme().success.opacity(0.10))
+        .text_size(scaled_rem(13.))
         .text_color(cx.theme().success)
         .child(msg.to_string())
 }
 
+fn sheet_info_bar(msg: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(10.))
+        .bg(cx.theme().muted)
+        .text_size(scaled_rem(13.))
+        .text_color(cx.theme().muted_foreground)
+        .child(msg.into())
+}
+
+/// Build a compact Google Material 3 connected segmented selector for use inside sheets.
+fn sheet_segmented<V: 'static>(
+    p: &Palette,
+    id_prefix: &str,
+    options: &[&str],
+    selected: usize,
+    on_select: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Clone + 'static,
+    cx: &mut Context<V>,
+) -> Div {
+    let hover_bg = state_layer_hover(p, false);
+    let mut track = div()
+        .flex()
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded_full()
+        .bg(c(p.surface_container_high()));
+    for (idx, label) in options.iter().enumerate() {
+        let active = idx == selected;
+        let f = on_select.clone();
+        let fg = if active {
+            p.on_primary_container()
+        } else {
+            p.text_secondary
+        };
+        track = track.child(
+            div()
+                .id(SharedString::from(format!("{id_prefix}-{idx}")))
+                .h(px(28.))
+                .px(px(12.))
+                .rounded_full()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .when(active, |d| d.bg(c(p.primary_container())))
+                .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                .child(
+                    text(type_scale::SUB, fg, *label)
+                        .font_weight(weight(if active { 600 } else { 500 }))
+                        .whitespace_nowrap(),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    f(this, idx, window, cx);
+                    cx.notify();
+                })),
+        );
+    }
+    div().flex().child(track)
+}
+
 // =========================================================================
-// 1. KeyPool 新增 / 原地修改（轮换） / 自定义池抽屉
+// Shared formatting & generic multi-key-pool / model-selection pure helpers
 // =========================================================================
 
-/// 从已安装活跃供应商插件与模型凭据池自动汇总的可选目标池。
+/// Derive effective extra key pools for a provider without hardcoding any plugin ID.
+///
+/// Uses `cap.extra_pools` directly and only synthesizes a single legacy fallback when a
+/// provider declares `quota_pool` (different from `provider_id`) without `extra_pools`.
+pub(super) fn effective_extra_pools(cap: &ProviderCapabilityInfo) -> Vec<KeyPoolSpec> {
+    let mut out: Vec<KeyPoolSpec> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    seen.insert(cap.provider_id.clone());
+
+    for spec in &cap.extra_pools {
+        let pool = spec.pool.trim();
+        if pool.is_empty() || !seen.insert(pool.to_string()) {
+            continue;
+        }
+        let mut normalized = spec.clone();
+        normalized.pool = pool.to_string();
+        if normalized.label.trim().is_empty() {
+            normalized.label = pool.to_string();
+        }
+        out.push(normalized);
+    }
+
+    if let Some(qp) = cap
+        .quota_pool
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        && seen.insert(qp.to_string())
+    {
+        out.push(KeyPoolSpec {
+            pool: qp.to_string(),
+            label: "用量与配额密钥".to_string(),
+            description: Some("用于查询账户余额与订阅用量，不影响正常模型调用".to_string()),
+            purpose: Some("quota".to_string()),
+            optional: true,
+            prefixes: Vec::new(),
+            console_url: None,
+        });
+    }
+    out
+}
+
+pub(super) fn purpose_label_zh(purpose: &str) -> Option<&'static str> {
+    match purpose.trim().to_ascii_lowercase().as_str() {
+        "quota" => Some("用量/配额查询"),
+        "billing" => Some("账单与余额"),
+        "admin" | "management" => Some("管理接口"),
+        _ => None,
+    }
+}
+
+pub(super) fn format_extra_pool_subtitle(spec: &KeyPoolSpec) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if spec.optional {
+        parts.push("可选".into());
+    }
+    if let Some(p) = spec.purpose.as_deref().and_then(purpose_label_zh) {
+        parts.push(p.into());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+pub(super) fn format_context_tokens(tokens: u64) -> String {
+    match tokens {
+        1_048_576 | 1_000_000 => "1M".to_string(),
+        2_097_152 | 2_000_000 => "2M".to_string(),
+        524_288 | 512_000 => "512K".to_string(),
+        262_144 | 256_000 => "256K".to_string(),
+        200_000 => "200K".to_string(),
+        131_072 | 128_000 => "128K".to_string(),
+        65_536 | 64_000 => "64K".to_string(),
+        32_768 | 32_000 => "32K".to_string(),
+        16_384 | 16_000 => "16K".to_string(),
+        8_192 | 8_000 => "8K".to_string(),
+        v if v >= 1_000_000 => {
+            if v.is_multiple_of(1_000_000) {
+                format!("{}M", v / 1_000_000)
+            } else {
+                format!("{:.1}M", v as f64 / 1_000_000.0)
+            }
+        }
+        v if v >= 1_000 => {
+            if v.is_multiple_of(1_000) {
+                format!("{}K", v / 1_000)
+            } else {
+                format!("{}K", (v + 500) / 1_000)
+            }
+        }
+        v => v.to_string(),
+    }
+}
+
+pub(super) fn effort_label_zh(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => Some("关闭"),
+        "minimal" => Some("极浅"),
+        "low" => Some("浅"),
+        "medium" => Some("中"),
+        "high" => Some("深"),
+        "xhigh" => Some("极深"),
+        "max" => Some("最高"),
+        _ => None,
+    }
+}
+
+/// Format plugin-declared reasoning effort list into concise everyday Chinese (omitted if empty).
+pub(super) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
+    let mut labels: Vec<&'static str> = Vec::new();
+    for raw in efforts {
+        if let Some(lbl) = effort_label_zh(raw)
+            && !labels.contains(&lbl)
+        {
+            labels.push(lbl);
+        }
+    }
+    if labels.is_empty() {
+        None
+    } else {
+        Some(format!("支持思考: {}", labels.join("/")))
+    }
+}
+
+pub(super) fn format_protocol_name(proto: &str) -> &'static str {
+    match proto.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai_chat" => "OpenAI",
+        "openai_responses" => "OpenAI Responses",
+        "anthropic" => "Anthropic",
+        "gemini" => "Gemini",
+        _ => "兼容接口",
+    }
+}
+
+pub(super) fn format_protocols_line(protocols: &[String]) -> String {
+    let mut names: Vec<&'static str> = Vec::new();
+    for p in protocols {
+        let label = format_protocol_name(p);
+        if !names.contains(&label) {
+            names.push(label);
+        }
+    }
+    if names.is_empty() {
+        "OpenAI".to_string()
+    } else {
+        names.join(" · ")
+    }
+}
+
+/// Compute smart `UpdateProviderModelsSelectionRequest` for saving a provider's model toggles.
+///
+/// Switches cleanly to `mode = "allowlist"` when `prefer_allowlist` is active (e.g. after the
+/// user clicks `全部关闭` and cherry-picks a handful of models, or clicks `仅开启当前筛选结果`)
+/// or when fewer than half of a large catalog (`>= 6` models) remain enabled, so future upstream
+/// catalog refreshes won't flood the user's model list.
+pub(super) fn compute_model_selection_request(
+    plugin_id: &str,
+    provider_id: &str,
+    prefer_allowlist: bool,
+    all_model_ids: &[String],
+    enabled_set: &BTreeSet<String>,
+) -> UpdateProviderModelsSelectionRequest {
+    let total = all_model_ids.len();
+    let enabled_in_catalog: Vec<String> = all_model_ids
+        .iter()
+        .filter(|id| enabled_set.contains(*id))
+        .cloned()
+        .collect();
+    let disabled_in_catalog: Vec<String> = all_model_ids
+        .iter()
+        .filter(|id| !enabled_set.contains(*id))
+        .cloned()
+        .collect();
+
+    if !prefer_allowlist && disabled_in_catalog.is_empty() {
+        return UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "all".to_string(),
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+        };
+    }
+
+    let use_allowlist = prefer_allowlist || (total >= 6 && enabled_in_catalog.len() * 2 < total);
+    if use_allowlist {
+        UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "allowlist".to_string(),
+            enabled: enabled_in_catalog,
+            disabled: Vec::new(),
+        }
+    } else {
+        UpdateProviderModelsSelectionRequest {
+            plugin_id: plugin_id.to_string(),
+            provider_id: provider_id.to_string(),
+            mode: "all".to_string(),
+            enabled: Vec::new(),
+            disabled: disabled_in_catalog,
+        }
+    }
+}
+
+fn secret_placeholder_for_prefixes(prefixes: &[String], is_edit: bool) -> String {
+    if is_edit {
+        return "留空保留当前密钥，填入新值将替换并恢复正常状态".to_string();
+    }
+    if prefixes.is_empty() {
+        "粘贴 API 密钥（本地加密保存）".to_string()
+    } else {
+        let sample = prefixes
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" / ");
+        format!("粘贴密钥（前缀如 {sample}…，本地加密保存）")
+    }
+}
+
+// =========================================================================
+// 0. Unified Provider Keys Management Sheet (Primary + Generic Extra Pools)
+// =========================================================================
+
+#[derive(Debug, Clone)]
+enum InlinePoolForm {
+    Add { pool: String },
+    Edit { pool: String, key: PoolKeyStatus },
+}
+
+struct ProviderKeysSheetView {
+    tx: UnboundedSender<Command>,
+    shell: Entity<ShellView>,
+    _shell_sub: Subscription,
+    cap: ProviderCapabilityInfo,
+    extra_pools: Vec<KeyPoolSpec>,
+    active_form: Option<InlinePoolForm>,
+    show_advanced: bool,
+    label_input: Entity<InputState>,
+    secret_input: Entity<InputState>,
+    weight_input: Entity<InputState>,
+    priority_input: Entity<InputState>,
+    busy: bool,
+    error: Option<String>,
+    notice: Option<String>,
+    sheet_anim_id: SharedString,
+    _task: Option<Task<()>>,
+}
+
+/// Open unified Google Material 3 key management sheet for a provider.
+///
+/// Renders the provider's primary key section AND automatically iterates every `KeyPoolSpec`
+/// declared in `cap.extra_pools` (using its `label`, `description`, `optional` tag, `prefixes`
+/// placeholder, and clickable `console_url` link) with zero hardcoded plugin IDs.
+pub(super) fn open_provider_keys_sheet(
+    window: &mut Window,
+    cx: &mut App,
+    tx: UnboundedSender<Command>,
+    shell: Entity<ShellView>,
+    cap: ProviderCapabilityInfo,
+) {
+    let provider_label = if cap.name.trim().is_empty() {
+        cap.provider_id.clone()
+    } else {
+        cap.name.clone()
+    };
+    let title = format!("管理密钥 · {provider_label}");
+    let extra_pools = effective_extra_pools(&cap);
+
+    let label_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("例如：主力密钥 / 团队账号")
+            .default_value("default")
+    });
+    let secret_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .masked(true)
+            .placeholder("粘贴 API 密钥（本地加密保存）")
+    });
+    let weight_input = cx.new(|cx| InputState::new(window, cx).default_value("1"));
+    let priority_input = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+
+    // Auto-open the inline add form for the primary pool if no primary key is configured yet.
+    let primary_empty = shell
+        .read(cx)
+        .live
+        .as_ref()
+        .map(|l| {
+            !l.keypools.iter().any(|kp| {
+                kp.plugin == cap.plugin_id && kp.pool == cap.provider_id && !kp.keys.is_empty()
+            })
+        })
+        .unwrap_or(true);
+    let supports_api_key = cap.auth.is_empty() || cap.auth.iter().any(|m| m == "api_key");
+    let active_form = (primary_empty && supports_api_key).then(|| InlinePoolForm::Add {
+        pool: cap.provider_id.clone(),
+    });
+    let focus_target = active_form.as_ref().map(|_| secret_input.clone());
+    let sheet_anim_id = next_sheet_anim_id("provider-keys-sheet");
+
+    let view = cx.new(|cx| {
+        let shell_sub = cx.observe(&shell, |_, _, cx| cx.notify());
+        ProviderKeysSheetView {
+            tx,
+            shell,
+            _shell_sub: shell_sub,
+            cap,
+            extra_pools,
+            active_form,
+            show_advanced: false,
+            label_input,
+            secret_input,
+            weight_input,
+            priority_input,
+            busy: false,
+            error: None,
+            notice: None,
+            sheet_anim_id,
+            _task: None,
+        }
+    });
+
+    let first = Rc::new(std::cell::Cell::new(true));
+    window.open_sheet(cx, move |sheet, window, cx| {
+        if first.replace(false)
+            && let Some(target) = &focus_target
+        {
+            target.focus_handle(cx).focus(window, cx);
+        }
+        sheet
+            .size(px(540.))
+            .overlay_closable(true)
+            .title(title.clone())
+            .child(view.clone())
+    });
+}
+
+impl ProviderKeysSheetView {
+    fn open_add_form(
+        &mut self,
+        pool: String,
+        prefixes: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        self.notice = None;
+        self.show_advanced = false;
+        self.label_input.update(cx, |s, cx| {
+            s.set_value("default".to_string(), window, cx);
+        });
+        let placeholder = secret_placeholder_for_prefixes(prefixes, false);
+        self.secret_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(placeholder)
+        });
+        self.weight_input.update(cx, |s, cx| {
+            s.set_value("1".to_string(), window, cx);
+        });
+        self.priority_input.update(cx, |s, cx| {
+            s.set_value("0".to_string(), window, cx);
+        });
+        self.active_form = Some(InlinePoolForm::Add { pool });
+        self.secret_input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn open_edit_form(
+        &mut self,
+        pool: String,
+        key: PoolKeyStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        self.notice = None;
+        self.show_advanced = key.weight != 1 || key.priority != 0;
+        self.label_input.update(cx, |s, cx| {
+            s.set_value(key.label.clone(), window, cx);
+        });
+        let placeholder = secret_placeholder_for_prefixes(&[], true);
+        self.secret_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(placeholder)
+        });
+        self.weight_input.update(cx, |s, cx| {
+            s.set_value(key.weight.to_string(), window, cx);
+        });
+        self.priority_input.update(cx, |s, cx| {
+            s.set_value(key.priority.to_string(), window, cx);
+        });
+        self.active_form = Some(InlinePoolForm::Edit { pool, key });
+        self.secret_input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn submit_inline_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.active_form.clone() else {
+            return;
+        };
+        let label = self.label_input.read(cx).value().trim().to_string();
+        let secret = self.secret_input.read(cx).value().trim().to_string();
+        let weight = self
+            .weight_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(1)
+            .max(1);
+        let priority = self
+            .priority_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(0);
+
+        let request = match form {
+            InlinePoolForm::Add { pool } => {
+                if secret.is_empty() {
+                    self.error = Some("请粘贴 API 密钥".into());
+                    cx.notify();
+                    return;
+                }
+                Request::AddPoolKey {
+                    plugin: self.cap.plugin_id.clone(),
+                    pool,
+                    req: AddPoolKeyRequest {
+                        label: if label.is_empty() {
+                            "default".into()
+                        } else {
+                            label
+                        },
+                        secret,
+                        weight,
+                        priority,
+                    },
+                }
+            }
+            InlinePoolForm::Edit { pool, key } => Request::UpdatePoolKey {
+                plugin: self.cap.plugin_id.clone(),
+                pool,
+                key_id: key.id,
+                req: UpdatePoolKeyRequest {
+                    label: Some(if label.is_empty() { key.label } else { label }),
+                    secret: (!secret.is_empty()).then_some(secret),
+                    weight: Some(weight),
+                    priority: Some(priority),
+                },
+            },
+        };
+
+        self.busy = true;
+        self.error = None;
+        self.notice = None;
+        self._task = Some(send_hub_request(
+            self.tx.clone(),
+            request,
+            window,
+            cx,
+            |view, res, _, _| {
+                view.busy = false;
+                match res {
+                    Ok(_) => {
+                        view.active_form = None;
+                        view.notice = Some("密钥已加密保存".into());
+                    }
+                    Err(e) => view.error = Some(e),
+                }
+            },
+        ));
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_pool_section(
+        &self,
+        p: &Palette,
+        hide_accounts: bool,
+        section_idx: usize,
+        pool_name: &str,
+        title: String,
+        subtitle_tag: Option<String>,
+        description: Option<&str>,
+        prefixes: &[String],
+        console_url: Option<&str>,
+        pool_status: Option<&PoolStatus>,
+        can_add_key: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let keys: &[PoolKeyStatus] = pool_status.map_or(&[], |kp| kp.keys.as_slice());
+        let hover_bg = state_layer_hover(p, false);
+        let is_adding_here = matches!(
+            &self.active_form,
+            Some(InlinePoolForm::Add { pool }) if pool == pool_name
+        );
+        let editing_id_here = match &self.active_form {
+            Some(InlinePoolForm::Edit { pool, key }) if pool == pool_name => Some(key.id),
+            _ => None,
+        };
+
+        let mut header_left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(text(type_scale::GROUP, p.text_primary, title))
+                    .when_some(subtitle_tag, |d, tag| {
+                        d.child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("（{tag}）"),
+                        ))
+                    }),
+            );
+        if let Some(desc) = description {
+            header_left =
+                header_left.child(text(type_scale::SUB, p.text_secondary, desc.to_string()));
+        }
+
+        let pool_for_add = pool_name.to_string();
+        let prefixes_for_add = prefixes.to_vec();
+        let mut header_right = div().flex_none().flex().items_center().gap(px(6.));
+        if let Some(url) = console_url {
+            let open_target = url.to_string();
+            header_right = header_right.child(
+                Button::new(SharedString::from(format!("pk-console-{section_idx}")))
+                    .label("获取密钥")
+                    .ghost()
+                    .compact()
+                    .on_click(move |_, _, cx| {
+                        cx.open_url(&open_target);
+                    }),
+            );
+        }
+        if can_add_key {
+            header_right = header_right.child(
+                Button::new(SharedString::from(format!("pk-add-open-{section_idx}")))
+                    .label(if is_adding_here {
+                        "收起"
+                    } else {
+                        "添加密钥"
+                    })
+                    .icon(IconName::Plus)
+                    .when(keys.is_empty() && !is_adding_here, |b| b.primary())
+                    .when(!keys.is_empty() || is_adding_here, |b| b.outline())
+                    .compact()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if matches!(
+                            &this.active_form,
+                            Some(InlinePoolForm::Add { pool }) if pool == &pool_for_add
+                        ) {
+                            this.active_form = None;
+                            cx.notify();
+                        } else {
+                            this.open_add_form(pool_for_add.clone(), &prefixes_for_add, window, cx);
+                        }
+                    })),
+            );
+        }
+
+        let mut section = div().flex().flex_col().gap(px(10.)).child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(12.))
+                .child(header_left)
+                .child(header_right),
+        );
+
+        // Show rotation strategy segmented control when 2+ keys exist in this pool.
+        if let Some(kp) = pool_status
+            && kp.keys.len() >= 2
+        {
+            let strategies = ["failover", "round_robin", "random"];
+            let selected_idx = strategies
+                .iter()
+                .position(|s| *s == kp.strategy)
+                .unwrap_or(0);
+            let plugin_strat = self.cap.plugin_id.clone();
+            let pool_strat = kp.pool.clone();
+            let strat_ctrl = sheet_segmented(
+                p,
+                &format!("pk-strat-{section_idx}"),
+                &["顺次备用", "轮询", "随机"],
+                selected_idx,
+                move |this, idx, _, _| {
+                    let chosen = strategies.get(idx).copied().unwrap_or("failover");
+                    let _ = this.tx.send(Command::SetPoolStrategy {
+                        plugin: plugin_strat.clone(),
+                        pool: pool_strat.clone(),
+                        strategy: chosen.to_string(),
+                    });
+                },
+                cx,
+            );
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(text(type_scale::SUB, p.text_secondary, "多密钥使用方式"))
+                    .child(strat_ctrl),
+            );
+        }
+
+        // Stacked tonal key rows
+        if keys.is_empty() {
+            if !is_adding_here {
+                section = section.child(tonal_section(p).px(px(14.)).py(px(12.)).child(text(
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "尚未添加密钥。所有密钥均在本地加密保存。",
+                )));
+            }
+        } else {
+            let mut list_box = tonal_section(p).overflow_hidden();
+            for (row_idx, k) in keys.iter().enumerate() {
+                let st = match k.health.as_str() {
+                    "healthy" => Status::Ok,
+                    "cooldown" | "half_open" => Status::Warn,
+                    _ => Status::Error,
+                };
+                let health_text = match (k.health.as_str(), k.cooldown_secs) {
+                    ("healthy", _) => "正常".to_string(),
+                    ("cooldown", Some(sec)) => format!("冷却 {sec}s"),
+                    ("cooldown", None) => "冷却中".to_string(),
+                    ("half_open", _) => "恢复检测中".to_string(),
+                    _ => "密钥无效".to_string(),
+                };
+                let display_label = mask_account(&k.label, hide_accounts);
+                let display_masked = mask_account(&k.masked, hide_accounts);
+                let is_editing_row = editing_id_here == Some(k.id);
+                let pool_edit = pool_name.to_string();
+                let key_edit = k.clone();
+                let plugin_rm = self.cap.plugin_id.clone();
+                let pool_rm = pool_name.to_string();
+                let key_id = k.id;
+                let extra_meta = if k.weight != 1 || k.priority != 0 {
+                    Some(format!("权重 {} · 优先级 {}", k.weight, k.priority))
+                } else {
+                    None
+                };
+
+                list_box = list_box.child(
+                    div()
+                        .min_h(px(52.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .when(row_idx > 0, |d| {
+                            d.border_t_1().border_color(c(p.outline_variant()))
+                        })
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(dot(p, st))
+                                        .child(
+                                            text(type_scale::BODY, p.text_primary, display_label)
+                                                .font_weight(weight(500))
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis(),
+                                        )
+                                        .child(text(
+                                            type_scale::SUB,
+                                            status_color(p, st),
+                                            health_text,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            mono(p.text_secondary, display_masked, cx)
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis(),
+                                        )
+                                        .when_some(extra_meta, |d, m| {
+                                            d.child(text(type_scale::SUB, p.text_tertiary(), m))
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "pk-edit-{section_idx}-{key_id}"
+                                    )))
+                                    .label(if is_editing_row { "收起" } else { "修改" })
+                                    .ghost()
+                                    .compact()
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if matches!(
+                                            &this.active_form,
+                                            Some(InlinePoolForm::Edit { pool, key })
+                                                if pool == &pool_edit && key.id == key_edit.id
+                                        ) {
+                                            this.active_form = None;
+                                            cx.notify();
+                                        } else {
+                                            this.open_edit_form(
+                                                pool_edit.clone(),
+                                                key_edit.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "pk-rm-{section_idx}-{key_id}"
+                                    )))
+                                    .label("删除")
+                                    .danger()
+                                    .ghost()
+                                    .compact()
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.tx.send(Command::RemovePoolKey {
+                                            plugin: plugin_rm.clone(),
+                                            pool: pool_rm.clone(),
+                                            key_id,
+                                        });
+                                        if matches!(
+                                            &this.active_form,
+                                            Some(InlinePoolForm::Edit { key, .. }) if key.id == key_id
+                                        ) {
+                                            this.active_form = None;
+                                        }
+                                        cx.notify();
+                                    })),
+                                ),
+                        ),
+                );
+            }
+            section = section.child(list_box);
+        }
+
+        // Inline add / edit form when active for this pool
+        if is_adding_here || editing_id_here.is_some() {
+            let is_edit = editing_id_here.is_some();
+            let mut form_box = tonal_section(p)
+                .p(px(14.))
+                .gap(px(10.))
+                .child(field_label(
+                    if is_edit {
+                        "新密钥（留空保持不变）"
+                    } else {
+                        "API 密钥"
+                    },
+                    Some("点击右侧眼睛可查看输入内容"),
+                    cx,
+                ))
+                .child(Input::new(&self.secret_input).mask_toggle())
+                .child(field_label("备注名称", Some("用于区分多把密钥"), cx))
+                .child(Input::new(&self.label_input));
+
+            if self.show_advanced {
+                form_box = form_box.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(field_label("权重", Some("默认 1"), cx))
+                                .child(Input::new(&self.weight_input)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(field_label("优先级", Some("数字越小越先使用"), cx))
+                                .child(Input::new(&self.priority_input)),
+                        ),
+                );
+            }
+
+            form_box = form_box.child(
+                div()
+                    .pt(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new(SharedString::from(format!("pk-adv-{section_idx}")))
+                            .label(if self.show_advanced {
+                                "收起高级选项"
+                            } else {
+                                "权重与优先级"
+                            })
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_advanced = !this.show_advanced;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(
+                                Button::new(SharedString::from(format!("pk-cancel-{section_idx}")))
+                                    .label("取消")
+                                    .ghost()
+                                    .compact()
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_form = None;
+                                        this.error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("pk-save-{section_idx}")))
+                                    .label(if is_edit {
+                                        "保存修改"
+                                    } else {
+                                        "加密保存"
+                                    })
+                                    .primary()
+                                    .compact()
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_inline_form(window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+            section = section.child(form_box);
+        }
+
+        section
+    }
+}
+
+impl Render for ProviderKeysSheetView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (p, hide_accounts, reduce_motion, pools_snapshot) = {
+            let shell_ref = self.shell.read(cx);
+            let p = *shell_ref.palette();
+            let hide = shell_ref.hide_accounts();
+            let rm = shell_ref.reduce_motion();
+            let pools: Vec<PoolStatus> = shell_ref
+                .live
+                .as_ref()
+                .map(|l| {
+                    l.keypools
+                        .iter()
+                        .filter(|kp| kp.plugin == self.cap.plugin_id)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            (p, hide, rm, pools)
+        };
+
+        let supports_api_key =
+            self.cap.auth.is_empty() || self.cap.auth.iter().any(|m| m == "api_key");
+        let oauth_methods: Vec<String> = self
+            .cap
+            .auth
+            .iter()
+            .filter(|m| m.as_str() != "api_key")
+            .cloned()
+            .collect();
+
+        let mut summary_parts = vec![format!(
+            "支持协议：{}",
+            format_protocols_line(&self.cap.protocols)
+        )];
+        if let Some(url) = self
+            .cap
+            .default_base_url
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            summary_parts.push(url.to_string());
+        }
+
+        let mut body = div().flex().flex_col().gap(px(16.)).pb(px(16.));
+
+        // Top provider context strip + OAuth trigger when supported
+        let mut top_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(div().flex_1().min_w_0().child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                summary_parts.join(" · "),
+            )));
+        if !oauth_methods.is_empty() {
+            let tx_login = self.tx.clone();
+            let pl = self.cap.plugin_id.clone();
+            let pr = self.cap.provider_id.clone();
+            let name = if self.cap.name.trim().is_empty() {
+                self.cap.provider_id.clone()
+            } else {
+                self.cap.name.clone()
+            };
+            top_bar = top_bar.child(
+                Button::new("pk-open-oauth")
+                    .label("账号登录")
+                    .outline()
+                    .compact()
+                    .on_click(move |_, window, cx| {
+                        open_provider_login_sheet(
+                            window,
+                            cx,
+                            tx_login.clone(),
+                            pl.clone(),
+                            pr.clone(),
+                            name.clone(),
+                            oauth_methods.clone(),
+                        );
+                    }),
+            );
+        }
+        body = body.child(top_bar);
+
+        if let Some(err) = &self.error {
+            body = body.child(sheet_error_box(err, cx));
+        }
+        if let Some(ok) = &self.notice {
+            body = body.child(sheet_ok_box(ok, cx));
+        }
+
+        // Section 1: Primary inference API Key
+        let primary_pool = pools_snapshot
+            .iter()
+            .find(|kp| kp.pool == self.cap.provider_id);
+        let primary_title = if self.extra_pools.is_empty() {
+            "API 密钥".to_string()
+        } else {
+            "推理密钥".to_string()
+        };
+        let primary_desc = if supports_api_key {
+            Some("用于模型对话与补全请求")
+        } else {
+            Some("该供应商通过上方「账号登录」自动写入授权凭据")
+        };
+        body = body.child(self.render_pool_section(
+            &p,
+            hide_accounts,
+            0,
+            &self.cap.provider_id,
+            primary_title,
+            None,
+            primary_desc,
+            &[],
+            None,
+            primary_pool,
+            supports_api_key,
+            cx,
+        ));
+
+        // Sections 2..N: Generic plugin-declared extra_pools (zero plugin-ID hardcoding!)
+        for (idx, spec) in self.extra_pools.iter().enumerate() {
+            let extra_status = pools_snapshot.iter().find(|kp| kp.pool == spec.pool);
+            let sub_tag = format_extra_pool_subtitle(spec);
+            body = body
+                .child(section_divider(&p))
+                .child(self.render_pool_section(
+                    &p,
+                    hide_accounts,
+                    idx + 1,
+                    &spec.pool,
+                    spec.label.clone(),
+                    sub_tag,
+                    spec.description.as_deref(),
+                    &spec.prefixes,
+                    spec.console_url.as_deref(),
+                    extra_status,
+                    true,
+                    cx,
+                ));
+        }
+
+        body = body.child(section_divider(&p)).child(
+            div().flex().justify_end().child(
+                Button::new("pk-done-close")
+                    .label("完成")
+                    .outline()
+                    .on_click(|_, window, cx| window.close_sheet(cx)),
+            ),
+        );
+
+        animate_sheet_enter(body, self.sheet_anim_id.clone(), reduce_motion)
+    }
+}
+
+// =========================================================================
+// 0B. Per-Provider Model Enable / Disable Selector Sheet (`520px`)
+// =========================================================================
+
+struct ProviderModelsSheetView {
+    tx: UnboundedSender<Command>,
+    shell: Entity<ShellView>,
+    _shell_sub: Subscription,
+    plugin_id: String,
+    provider_id: String,
+    provider_name: String,
+    models: Vec<ProviderModelItem>,
+    enabled_set: BTreeSet<String>,
+    initial_enabled: BTreeSet<String>,
+    initial_mode: String,
+    prefer_allowlist: bool,
+    filter_tab: usize, // 0 = 全部, 1 = 已启用, 2 = 已停用
+    search_input: Entity<InputState>,
+    _search_sub: Subscription,
+    sheet_anim_id: SharedString,
+}
+
+/// Open a calm 520px Google Material 3 sheet to search, filter, batch-toggle, and save enabled
+/// models for a single provider (handles 200+ model catalogs cleanly).
+pub(super) fn open_provider_models_sheet(
+    window: &mut Window,
+    cx: &mut App,
+    tx: UnboundedSender<Command>,
+    shell: Entity<ShellView>,
+    cap: ProviderCapabilityInfo,
+    entry: Option<ProviderModelsEntry>,
+) {
+    let plugin_id = cap.plugin_id;
+    let provider_id = cap.provider_id;
+    let provider_name = if cap.name.trim().is_empty() {
+        provider_id.clone()
+    } else {
+        cap.name
+    };
+    let title = format!("管理模型 · {provider_name}");
+    let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称…"));
+    let focus_target = search_input.clone();
+    let initial_mode = entry
+        .as_ref()
+        .map(|e| e.selection_mode.clone())
+        .unwrap_or_else(|| "all".to_string());
+    let prefer_allowlist = initial_mode == "allowlist";
+    let models = entry.map(|e| e.models).unwrap_or_default();
+    let enabled_set: BTreeSet<String> = models
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| m.id.clone())
+        .collect();
+    let initial_enabled = enabled_set.clone();
+    let sheet_anim_id = next_sheet_anim_id("provider-models-sheet");
+
+    let view = cx.new(|cx| {
+        let search_sub =
+            cx.subscribe_in(&search_input, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+        let shell_sub = cx.observe(&shell, |this: &mut ProviderModelsSheetView, shell, cx| {
+            // If the catalog was refreshed while open, merge newly discovered models without
+            // losing any unsaved toggles the user already made.
+            let latest = shell.read(cx).live.as_ref().and_then(|l| {
+                l.provider_models
+                    .providers
+                    .iter()
+                    .find(|e| e.plugin_id == this.plugin_id && e.provider_id == this.provider_id)
+                    .cloned()
+            });
+            if let Some(fresh) = latest
+                && fresh.models.len() != this.models.len()
+            {
+                let dirty = this.enabled_set != this.initial_enabled
+                    || (this.prefer_allowlist != (this.initial_mode == "allowlist"));
+                if !dirty {
+                    this.enabled_set = fresh
+                        .models
+                        .iter()
+                        .filter(|m| m.enabled)
+                        .map(|m| m.id.clone())
+                        .collect();
+                    this.initial_enabled = this.enabled_set.clone();
+                    this.initial_mode = fresh.selection_mode.clone();
+                    this.prefer_allowlist = fresh.selection_mode == "allowlist";
+                }
+                this.models = fresh.models;
+            }
+            cx.notify();
+        });
+        ProviderModelsSheetView {
+            tx,
+            shell,
+            _shell_sub: shell_sub,
+            plugin_id,
+            provider_id,
+            provider_name,
+            models,
+            enabled_set,
+            initial_enabled,
+            initial_mode,
+            prefer_allowlist,
+            filter_tab: 0,
+            search_input,
+            _search_sub: search_sub,
+            sheet_anim_id,
+        }
+    });
+
+    let first = Rc::new(std::cell::Cell::new(true));
+    window.open_sheet(cx, move |sheet, window, cx| {
+        if first.replace(false) {
+            focus_target.focus_handle(cx).focus(window, cx);
+        }
+        sheet
+            .size(px(520.))
+            .overlay_closable(true)
+            .title(title.clone())
+            .child(view.clone())
+    });
+}
+
+impl ProviderModelsSheetView {
+    fn filtered_indices(&self, query: &str) -> Vec<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        self.models
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                let is_on = self.enabled_set.contains(&m.id);
+                let tab_ok = match self.filter_tab {
+                    1 => is_on,
+                    2 => !is_on,
+                    _ => true,
+                };
+                if !tab_ok {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                m.id.to_ascii_lowercase().contains(&q)
+                    || m.name.to_ascii_lowercase().contains(&q)
+                    || m.owned_by
+                        .as_deref()
+                        .is_some_and(|o| o.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    fn save(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let all_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
+        let req = compute_model_selection_request(
+            &self.plugin_id,
+            &self.provider_id,
+            self.prefer_allowlist,
+            &all_ids,
+            &self.enabled_set,
+        );
+        let _ = self.tx.send(Command::UpdateProviderModelsSelection(req));
+        window.close_sheet(cx);
+    }
+}
+
+impl Render for ProviderModelsSheetView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (p, reduce_motion, refreshing, entry_error, entry_status) = {
+            let shell_ref = self.shell.read(cx);
+            let p = *shell_ref.palette();
+            let rm = shell_ref.reduce_motion();
+            let live = shell_ref.live.as_ref();
+            let refreshing = live.is_some_and(|l| l.provider_models_refreshing);
+            let entry = live.and_then(|l| {
+                l.provider_models
+                    .providers
+                    .iter()
+                    .find(|e| e.plugin_id == self.plugin_id && e.provider_id == self.provider_id)
+            });
+            (
+                p,
+                rm,
+                refreshing,
+                entry.and_then(|e| e.error.clone()),
+                entry.map(|e| e.status),
+            )
+        };
+
+        let query = self.search_input.read(cx).value().to_string();
+        let filtered = self.filtered_indices(&query);
+        let total = self.models.len();
+        let enabled_count = self
+            .models
+            .iter()
+            .filter(|m| self.enabled_set.contains(&m.id))
+            .count();
+        let dirty = self.enabled_set != self.initial_enabled
+            || (self.prefer_allowlist != (self.initial_mode == "allowlist"));
+        let hover_bg = state_layer_hover(&p, false);
+
+        let preview_req = {
+            let all_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
+            compute_model_selection_request(
+                &self.plugin_id,
+                &self.provider_id,
+                self.prefer_allowlist,
+                &all_ids,
+                &self.enabled_set,
+            )
+        };
+        let mode_note = if preview_req.mode == "allowlist" {
+            "白名单模式：仅显示已开启模型，后续新增模型默认关闭"
+        } else {
+            "自动收录模式：后续新增模型将自动开启"
+        };
+
+        let filter_ctrl = sheet_segmented(
+            &p,
+            "pm-filter",
+            &["全部", "已启用", "已停用"],
+            self.filter_tab,
+            |this, idx, _, _| {
+                this.filter_tab = idx;
+            },
+            cx,
+        );
+
+        let filtered_ids_for_batch: Vec<String> = filtered
+            .iter()
+            .filter_map(|&idx| self.models.get(idx).map(|m| m.id.clone()))
+            .collect();
+        let has_filtered = !filtered_ids_for_batch.is_empty();
+
+        let pl_refresh = self.plugin_id.clone();
+        let pr_refresh = self.provider_id.clone();
+        let header_strip = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div().flex().items_center().gap(px(8.)).child(
+                    text(
+                        type_scale::BODY,
+                        p.text_primary,
+                        format!("已启用 {enabled_count} / 总计 {total}"),
+                    )
+                    .font_weight(weight(600)),
+                ),
+            )
+            .child(
+                Button::new("pm-refresh-one")
+                    .label(if refreshing {
+                        "刷新中…"
+                    } else {
+                        "刷新列表"
+                    })
+                    .icon(IconName::RefreshCw)
+                    .ghost()
+                    .compact()
+                    .disabled(refreshing)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.tx.send(Command::RefreshProviderModels {
+                            plugin_id: Some(pl_refresh.clone()),
+                            provider_id: Some(pr_refresh.clone()),
+                            sync_routes: true,
+                        });
+                        cx.notify();
+                    })),
+            );
+
+        let controls_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(filter_ctrl)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("pm-batch-all-on")
+                            .label("全部开启")
+                            .ghost()
+                            .compact()
+                            .disabled(total == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prefer_allowlist = false;
+                                this.enabled_set =
+                                    this.models.iter().map(|m| m.id.clone()).collect();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("pm-batch-all-off")
+                            .label("全部关闭")
+                            .ghost()
+                            .compact()
+                            .disabled(total == 0)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prefer_allowlist = true;
+                                this.enabled_set.clear();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("pm-batch-only-filtered")
+                            .label("仅开启当前筛选结果")
+                            .ghost()
+                            .compact()
+                            .disabled(!has_filtered)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prefer_allowlist = true;
+                                this.enabled_set = filtered_ids_for_batch.iter().cloned().collect();
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let mut list = div()
+            .id("provider-models-sheet-scroll")
+            .max_h(px(430.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+
+        if self.models.is_empty() {
+            let empty_msg = match entry_status {
+                Some(ProviderModelFetchStatus::Unconfigured) => {
+                    format!(
+                        "请先为 {} 添加 API 密钥或完成账号登录，之后即可自动获取模型列表。",
+                        self.provider_name
+                    )
+                }
+                Some(ProviderModelFetchStatus::Unsupported) => {
+                    "该供应商未提供在线模型清单，可在「路由与限制」中手动添加模型名称。".to_string()
+                }
+                _ => "暂无模型数据，可点击上方「刷新列表」重新拉取。".to_string(),
+            };
+            list = list.child(tonal_section(&p).p(px(20.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                empty_msg,
+            )));
+        } else if filtered.is_empty() {
+            list = list.child(tonal_section(&p).p(px(20.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "没有符合当前搜索或筛选条件的模型。",
+            )));
+        } else {
+            let mut container = tonal_section(&p).overflow_hidden();
+            for (pos, idx) in filtered.into_iter().enumerate() {
+                let Some(m) = self.models.get(idx) else {
+                    continue;
+                };
+                let is_on = self.enabled_set.contains(&m.id);
+                let model_id = m.id.clone();
+                let mut meta_parts: Vec<String> = Vec::new();
+                if let Some(ctx) = m.limit.as_ref().and_then(|l| l.context) {
+                    meta_parts.push(format!("上下文 {}", format_context_tokens(ctx)));
+                }
+                if let Some(thinking) = format_reasoning_summary(&m.reasoning_efforts) {
+                    meta_parts.push(thinking);
+                }
+                let title_color = if is_on {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                };
+                let toggle_id = model_id.clone();
+                container = container.child(
+                    div()
+                        .min_h(px(48.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .when(pos > 0, |d| {
+                            d.border_t_1().border_color(c(p.outline_variant()))
+                        })
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    mono(title_color, model_id, cx)
+                                        .font_weight(weight(if is_on { 500 } else { 400 }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                )
+                                .when(!meta_parts.is_empty(), |d| {
+                                    d.child(
+                                        text(
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            meta_parts.join(" · "),
+                                        )
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Switch::new(SharedString::from(format!("pm-sw-{idx}")))
+                                .checked(is_on)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if *checked {
+                                        this.enabled_set.insert(toggle_id.clone());
+                                    } else {
+                                        this.enabled_set.remove(&toggle_id);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            list = list.child(container);
+        }
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .pb(px(12.))
+            .child(header_strip)
+            .child(Input::new(&self.search_input))
+            .child(controls_row);
+
+        if let Some(err) = entry_error {
+            body = body.child(sheet_error_box(&err, cx));
+        }
+
+        body = body
+            .child(list)
+            .child(text(type_scale::SUB, p.text_tertiary(), mode_note))
+            .child(section_divider(&p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(text(
+                        type_scale::SUB,
+                        if dirty {
+                            p.accent_text()
+                        } else {
+                            p.text_secondary
+                        },
+                        if dirty {
+                            "有未保存更改"
+                        } else {
+                            "当前无更改"
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("pm-cancel")
+                                    .label("取消")
+                                    .ghost()
+                                    .on_click(|_, window, cx| window.close_sheet(cx)),
+                            )
+                            .child(
+                                Button::new("pm-save")
+                                    .label("保存更改")
+                                    .primary()
+                                    .disabled(total == 0)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save(window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+
+        animate_sheet_enter(body, self.sheet_anim_id.clone(), reduce_motion)
+    }
+}
+
+// =========================================================================
+// 1. Standalone Add / Edit Key Sheets (Preserved signatures for matrix.rs)
+// =========================================================================
+
+/// Selectable target pool for quick-add key flows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct KeyPoolOption {
     pub(super) plugin_id: String,
@@ -116,6 +1736,7 @@ pub(super) struct KeyPoolOption {
     pub(super) is_quota_pool: bool,
 }
 
+#[allow(dead_code)]
 fn default_keypool_option_index(options: &[KeyPoolOption]) -> Option<usize> {
     if options.is_empty() {
         return None;
@@ -136,6 +1757,7 @@ enum KeySheetMode {
         pool: String,
         key: PoolKeyStatus,
     },
+    #[allow(dead_code)]
     CustomPool,
 }
 
@@ -154,10 +1776,11 @@ struct KeyPoolSheetView {
     busy: bool,
     error: Option<String>,
     done: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
 }
 
-/// 打开「添加 Key」抽屉（用于任意供应商、MCP 服务或搜索源 KeyPool）。
+/// Open add-key sheet (shared by MCP / WebSearch and standalone pools).
 pub(super) fn open_add_key_sheet(
     window: &mut Window,
     cx: &mut App,
@@ -169,17 +1792,18 @@ pub(super) fn open_add_key_sheet(
     let title = title.into();
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("例如：主力 Key / 团队账号")
+            .placeholder("例如：主力密钥 / 团队账号")
             .default_value("default")
     });
     let secret_input = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
-            .placeholder("粘贴 API Key 或访问令牌（落盘即 AES-GCM 加密）")
+            .placeholder("粘贴 API 密钥或访问令牌（本地加密保存）")
     });
     let weight_input = cx.new(|cx| InputState::new(window, cx).default_value("1"));
     let priority_input = cx.new(|cx| InputState::new(window, cx).default_value("0"));
     let focus_target = secret_input.clone();
+    let sheet_anim_id = next_sheet_anim_id("add-key-sheet");
 
     let view = cx.new(|_| KeyPoolSheetView {
         tx,
@@ -196,6 +1820,7 @@ pub(super) fn open_add_key_sheet(
         busy: false,
         error: None,
         done: None,
+        sheet_anim_id,
         _task: None,
     });
     let first = Rc::new(std::cell::Cell::new(true));
@@ -211,7 +1836,7 @@ pub(super) fn open_add_key_sheet(
     });
 }
 
-/// 打开「修改 / 轮换 Key」抽屉：新密钥留空时仅更新备注/权重/优先级，填写新密钥时重新加密并重置健康状态。
+/// Open edit/rotate-key sheet (shared by MCP / WebSearch and standalone pools).
 pub(super) fn open_edit_key_sheet(
     window: &mut Window,
     cx: &mut App,
@@ -220,7 +1845,7 @@ pub(super) fn open_edit_key_sheet(
     pool: String,
     key: PoolKeyStatus,
 ) {
-    let title = format!("修改凭据 · {plugin} / {pool}");
+    let title = format!("修改密钥 · {pool}");
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("备注名称")
@@ -229,13 +1854,14 @@ pub(super) fn open_edit_key_sheet(
     let secret_input = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
-            .placeholder("留空则保留当前密钥；输入新密钥立即轮换并恢复健康")
+            .placeholder("留空保留原密钥，填入新值将立即替换并恢复正常")
     });
     let weight_input =
         cx.new(|cx| InputState::new(window, cx).default_value(key.weight.to_string()));
     let priority_input =
         cx.new(|cx| InputState::new(window, cx).default_value(key.priority.to_string()));
     let focus_target = secret_input.clone();
+    let sheet_anim_id = next_sheet_anim_id("edit-key-sheet");
 
     let view = cx.new(|_| KeyPoolSheetView {
         tx,
@@ -252,6 +1878,7 @@ pub(super) fn open_edit_key_sheet(
         busy: false,
         error: None,
         done: None,
+        sheet_anim_id,
         _task: None,
     });
     let first = Rc::new(std::cell::Cell::new(true));
@@ -267,7 +1894,8 @@ pub(super) fn open_edit_key_sheet(
     });
 }
 
-/// 打开「添加供应商凭据 Key」抽屉：自动根据已安装活跃供应商插件列出可点击选项，仅在需要时切换为手动输入。
+/// Open quick add-key sheet allowing selection from installed providers or manual target entry.
+#[allow(dead_code)]
 pub(super) fn open_custom_pool_key_sheet(
     window: &mut Window,
     cx: &mut App,
@@ -283,23 +1911,23 @@ pub(super) fn open_custom_pool_key_sheet(
 
     let plugin_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("例如：provider-glm / provider-zenmux / provider-std")
+            .placeholder("所属插件标识")
             .default_value(default_plugin)
     });
     let pool_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("例如：glm / zenmux / openai / minimax-cn")
+            .placeholder("密钥分组名称")
             .default_value(default_pool)
     });
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("例如：主力 Key / 团队账号")
+            .placeholder("例如：主力密钥 / 团队账号")
             .default_value("default")
     });
     let secret_input = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
-            .placeholder("粘贴 API Key 或访问令牌（落盘即 AES-GCM 加密）")
+            .placeholder("粘贴 API 密钥或访问令牌（本地加密保存）")
     });
     let weight_input = cx.new(|cx| InputState::new(window, cx).default_value("1"));
     let priority_input = cx.new(|cx| InputState::new(window, cx).default_value("0"));
@@ -308,6 +1936,7 @@ pub(super) fn open_custom_pool_key_sheet(
     } else {
         secret_input.clone()
     };
+    let sheet_anim_id = next_sheet_anim_id("custom-pool-key-sheet");
 
     let view = cx.new(|_| KeyPoolSheetView {
         tx,
@@ -324,6 +1953,7 @@ pub(super) fn open_custom_pool_key_sheet(
         busy: false,
         error: None,
         done: None,
+        sheet_anim_id,
         _task: None,
     });
     let first = Rc::new(std::cell::Cell::new(true));
@@ -334,7 +1964,7 @@ pub(super) fn open_custom_pool_key_sheet(
         sheet
             .size(px(500.))
             .overlay_closable(false)
-            .title("添加供应商凭据 Key")
+            .title("添加 API 密钥")
             .child(view.clone())
     });
 }
@@ -362,7 +1992,7 @@ impl KeyPoolSheetView {
         let request = match &self.mode {
             KeySheetMode::Add { plugin, pool } => {
                 if secret.is_empty() {
-                    self.error = Some("请填写 API Key / 访问令牌".into());
+                    self.error = Some("请填写 API 密钥或访问令牌".into());
                     cx.notify();
                     return;
                 }
@@ -416,13 +2046,12 @@ impl KeyPoolSheetView {
                     )
                 };
                 if plugin.is_empty() || pool.is_empty() {
-                    self.error =
-                        Some("请选择目标供应商插件，或填写所属插件 ID 与 KeyPool 名称".into());
+                    self.error = Some("请选择目标供应商，或填写所属插件与密钥分组名称".into());
                     cx.notify();
                     return;
                 }
                 if secret.is_empty() {
-                    self.error = Some("请填写 API Key / 访问令牌".into());
+                    self.error = Some("请填写 API 密钥或访问令牌".into());
                     cx.notify();
                     return;
                 }
@@ -481,37 +2110,13 @@ impl Render for KeyPoolSheetView {
 
         match &self.mode {
             KeySheetMode::Add { plugin, pool } => {
-                body = body.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().muted)
-                        .text_sm()
-                        .child(format!("目标凭据池：{plugin} / {pool}")),
-                );
+                body = body.child(sheet_info_bar(format!("保存位置：{plugin} · {pool}"), cx));
             }
             KeySheetMode::Edit { plugin, pool, key } => {
-                body = body.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().muted)
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child(format!("凭据 #{0} · {plugin} / {pool}", key.id)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("当前掩码：{} · 状态：{}", key.masked, key.health)),
-                        ),
-                );
+                body = body.child(sheet_info_bar(
+                    format!("当前密钥 {}（{} · {}）", key.masked, plugin, pool),
+                    cx,
+                ));
             }
             KeySheetMode::CustomPool => {
                 if !self.pool_options.is_empty() {
@@ -521,18 +2126,13 @@ impl Render for KeyPoolSheetView {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .child("选择供应商 / 凭据池（来自已安装插件）"),
-                            )
+                            .child(div().text_sm().font_medium().child("选择模型供应商"))
                             .child(
                                 Button::new("kp-toggle-manual-target")
                                     .label(if self.manual_target {
-                                        "返回插件选择"
+                                        "从列表选择"
                                     } else {
-                                        "自定义输入"
+                                        "手动填写"
                                     })
                                     .ghost()
                                     .compact()
@@ -578,37 +2178,14 @@ impl Render for KeyPoolSheetView {
                         );
                     }
                     body = body.child(chips);
-                    if !self.manual_target
-                        && let Some(opt) = self
-                            .selected_option
-                            .and_then(|idx| self.pool_options.get(idx))
-                    {
-                        body = body.child(
-                            div()
-                                .p_2()
-                                .rounded_md()
-                                .bg(cx.theme().muted)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("目标凭据池：{} / {}", opt.plugin_id, opt.pool)),
-                        );
-                    }
                 }
                 if (self.manual_target || self.pool_options.is_empty())
                     && let (Some(p_in), Some(pool_in)) = (&self.plugin_input, &self.pool_input)
                 {
                     body = body
-                        .child(field_label(
-                            "所属插件 ID",
-                            Some("如 provider-glm / provider-zenmux / provider-std"),
-                            cx,
-                        ))
+                        .child(field_label("所属插件标识", None, cx))
                         .child(Input::new(p_in))
-                        .child(field_label(
-                            "KeyPool 名称",
-                            Some("如 glm / zenmux / openai"),
-                            cx,
-                        ))
+                        .child(field_label("密钥分组名", None, cx))
                         .child(Input::new(pool_in));
                 }
             }
@@ -616,14 +2193,14 @@ impl Render for KeyPoolSheetView {
 
         let secret_label = match &self.mode {
             KeySheetMode::Edit { .. } => "新密钥（留空保留原密钥）",
-            _ => "API Key / 访问令牌",
+            _ => "API 密钥 / 访问令牌",
         };
         body = body
-            .child(field_label("备注名称", Some("便于区分多把 Key"), cx))
+            .child(field_label("备注名称", Some("便于区分多把密钥"), cx))
             .child(Input::new(&self.label_input))
             .child(field_label(
                 secret_label,
-                Some("AES-GCM 加密落盘，点击右侧眼睛切换可见"),
+                Some("本地加密保存，点击右侧眼睛切换可见"),
                 cx,
             ))
             .child(Input::new(&self.secret_input).mask_toggle())
@@ -646,7 +2223,7 @@ impl Render for KeyPoolSheetView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(field_label("优先级", Some("数字越小越优先"), cx))
+                            .child(field_label("优先级", Some("数字越小越先使用"), cx))
                             .child(Input::new(&self.priority_input)),
                     ),
             )
@@ -676,12 +2253,12 @@ impl Render for KeyPoolSheetView {
                             })),
                     ),
             );
-        body
+        animate_sheet_enter(body, self.sheet_anim_id.clone(), false)
     }
 }
 
 // =========================================================================
-// 2. 模型供应商 OAuth / Device-Code 账号登录抽屉
+// 2. Provider OAuth / Device-Code Login Sheet
 // =========================================================================
 
 struct AuthChallenge {
@@ -707,11 +2284,12 @@ struct ProviderLoginSheetView {
     status_text: Option<String>,
     error: Option<String>,
     done: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
     _poll_task: Option<Task<()>>,
 }
 
-/// 打开供应商账号登录抽屉（支持 GitHub Copilot 设备码、GLM OAuth、OpenDesign 设备码等所有插件登录协议）。
+/// Open provider account login sheet (OAuth, device code, and plugin-defined login flows).
 pub(super) fn open_provider_login_sheet(
     window: &mut Window,
     cx: &mut App,
@@ -724,12 +2302,12 @@ pub(super) fn open_provider_login_sheet(
     let title = format!("账号登录 · {provider_name}");
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("备注（如：个人账号 / 团队订阅）")
+            .placeholder("备注（例如：个人账号 / 团队订阅）")
             .default_value("subscription")
     });
-    let manual_input = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("若供应商需要回填授权码/回调参数，请粘贴到此处")
-    });
+    let manual_input =
+        cx.new(|cx| InputState::new(window, cx).placeholder("仅当网页要求手工粘贴授权码时填写"));
+    let sheet_anim_id = next_sheet_anim_id("provider-login-sheet");
     let view = cx.new(|cx| {
         let mut this = ProviderLoginSheetView {
             tx,
@@ -750,6 +2328,7 @@ pub(super) fn open_provider_login_sheet(
             status_text: None,
             error: None,
             done: None,
+            sheet_anim_id,
             _task: None,
             _poll_task: None,
         };
@@ -769,10 +2348,10 @@ pub(super) fn open_provider_login_sheet(
 
 fn login_method_label(method: &str) -> String {
     match method {
-        "device_code" => "设备码登录 (Device Code)".into(),
-        "oauth" => "浏览器 OAuth 登录".into(),
-        "bigmodel" => "智谱 BigModel 账号登录".into(),
-        "zai_cn" => "Z.ai 国内版账号登录".into(),
+        "device_code" => "设备码登录".into(),
+        "oauth" => "浏览器账号登录".into(),
+        "bigmodel" => "智谱 BigModel 账号".into(),
+        "zai_cn" => "Z.ai 国内版账号".into(),
         "team" => "团队版登录".into(),
         other => other.to_string(),
     }
@@ -792,7 +2371,7 @@ impl ProviderLoginSheetView {
         self.polling = false;
         self._poll_task = None;
         self.error = None;
-        self.status_text = Some("正在向供应商申请登录会话…".into());
+        self.status_text = Some("正在向服务商申请登录会话…".into());
         let req = Request::ProviderAuthorize {
             plugin: self.plugin_id.clone(),
             provider: self.provider_id.clone(),
@@ -814,7 +2393,7 @@ impl ProviderLoginSheetView {
                             .unwrap_or_default()
                             .to_string();
                         if auth_id.is_empty() {
-                            view.error = Some(format!("供应商未返回 auth_id：{val}"));
+                            view.error = Some(format!("服务商未返回登录编号：{val}"));
                             return;
                         }
                         let verification_uri = val
@@ -848,10 +2427,10 @@ impl ProviderLoginSheetView {
                             interval_secs,
                         });
                         view.status_text =
-                            Some("请在浏览器完成授权，抽屉将自动检测登录完成状态…".into());
+                            Some("请在浏览器完成授权，完成后这里会自动保存登录状态…".into());
                         view.start_auto_poll(window, cx);
                     }
-                    Ok(_) => view.error = Some("供应商登录响应异常".into()),
+                    Ok(_) => view.error = Some("登录响应异常，请重试".into()),
                     Err(e) => view.error = Some(e),
                 }
             },
@@ -917,7 +2496,7 @@ impl ProviderLoginSheetView {
                             view.polling = false;
                             view.done = Some(msg);
                             view.error = None;
-                            view.status_text = Some("登录成功，凭据已加密写入 KeyPool！".into());
+                            view.status_text = Some("登录成功，访问凭据已本地加密保存。".into());
                             window.close_sheet(cx);
                             cx.notify();
                         });
@@ -935,7 +2514,7 @@ impl ProviderLoginSheetView {
                         let _ = this.update_in(cx, |view, _, cx| {
                             if still_pending {
                                 view.status_text = Some(format!(
-                                    "等待浏览器确认授权…（已轮询 {attempt} 次，每 {interval}s 自动检测）"
+                                    "等待浏览器确认授权…（第 {attempt} 次检测，每 {interval} 秒自动重试）"
                                 ));
                             } else {
                                 view.polling = false;
@@ -951,7 +2530,7 @@ impl ProviderLoginSheetView {
             }
             let _ = this.update_in(cx, |view, _, cx| {
                 view.polling = false;
-                view.status_text = Some("自动轮询超时，完成浏览器授权后可点击「立即验证登录」".into());
+                view.status_text = Some("自动检测超时，完成浏览器授权后可点击「立即验证登录」".into());
                 cx.notify();
             });
         }));
@@ -998,17 +2577,10 @@ impl Render for ProviderLoginSheetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap_3().pb_4();
 
-        body = body.child(
-            div()
-                .p_2()
-                .rounded_md()
-                .bg(cx.theme().muted)
-                .text_sm()
-                .child(format!(
-                    "供应商：{}（{} / {}）",
-                    self.provider_name, self.plugin_id, self.provider_id
-                )),
-        );
+        body = body.child(sheet_info_bar(
+            format!("登录服务商：{}", self.provider_name),
+            cx,
+        ));
 
         if self.methods.len() > 1 {
             let mut pills = div().flex().flex_wrap().gap_2();
@@ -1053,10 +2625,8 @@ impl Render for ProviderLoginSheetView {
                 body = body.child(
                     div()
                         .p_3()
-                        .rounded_md()
+                        .rounded(px(12.))
                         .bg(cx.theme().muted)
-                        .border_1()
-                        .border_color(cx.theme().border)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1101,9 +2671,8 @@ impl Render for ProviderLoginSheetView {
                 body = body.child(
                     div()
                         .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
+                        .rounded(px(12.))
+                        .bg(cx.theme().muted)
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -1152,11 +2721,11 @@ impl Render for ProviderLoginSheetView {
                 body = body.child(div().text_sm().child(inst.clone()));
             }
             body = body
-                .child(field_label("凭据备注", Some("保存在 KeyPool 中的标签"), cx))
+                .child(field_label("账号备注", Some("方便区分多个账号"), cx))
                 .child(Input::new(&self.label_input))
                 .child(field_label(
-                    "可选回填码 / 回调参数",
-                    Some("仅当供应商要求手工粘贴码时填写"),
+                    "可选回填码",
+                    Some("仅当网页要求手工粘贴授权码时填写"),
                     cx,
                 ))
                 .child(Input::new(&self.manual_input));
@@ -1199,12 +2768,12 @@ impl Render for ProviderLoginSheetView {
                         })),
                 );
         }
-        body.child(footer)
+        animate_sheet_enter(body.child(footer), self.sheet_anim_id.clone(), false)
     }
 }
 
 // =========================================================================
-// 3. 远程 MCP 服务连接与多鉴权头编辑抽屉
+// 3. Remote MCP Server Edit Sheet (Preserved signature for matrix.rs)
 // =========================================================================
 
 struct HeaderRowDraft {
@@ -1224,17 +2793,18 @@ struct McpServerEditSheetView {
     confirm_delete: bool,
     busy: bool,
     error: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
 }
 
-/// 打开「编辑 MCP 服务连接与鉴权头」抽屉（支持修改端点 URL、增加/删除/轮换任意鉴权头或删除服务）。
+/// Open remote MCP server edit sheet (preserves signature for `matrix.rs`).
 pub(super) fn open_edit_mcp_server_sheet(
     window: &mut Window,
     cx: &mut App,
     tx: UnboundedSender<Command>,
     server: McpServerInfo,
 ) {
-    let title = format!("编辑 MCP 服务 · {}", server.label);
+    let title = format!("编辑 MCP 工具 · {}", server.label);
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder("服务展示名")
@@ -1253,16 +2823,16 @@ pub(super) fn open_edit_mcp_server_sheet(
             HeaderRowDraft {
                 name_input: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("请求头名，如 authorization / CONTEXT7_API_KEY")
+                        .placeholder("请求头名称，例如 authorization / x-api-key")
                         .default_value(h.name.clone())
                 }),
                 secret_input: cx.new(|cx| {
                     InputState::new(window, cx)
                         .masked(true)
                         .placeholder(if let Some(m) = &mask {
-                            format!("当前 {m}（留空保留原密钥，填写新值立即轮换）")
+                            format!("当前 {m}（留空保留原密钥，填入新值将立即替换）")
                         } else {
-                            "填写密钥（加密存入 KeyPool）".into()
+                            "填写访问密钥（本地加密保存）".into()
                         })
                 }),
                 bearer: h.bearer,
@@ -1271,6 +2841,7 @@ pub(super) fn open_edit_mcp_server_sheet(
             }
         })
         .collect();
+    let sheet_anim_id = next_sheet_anim_id("mcp-edit-sheet");
     let view = cx.new(|_| McpServerEditSheetView {
         tx,
         server,
@@ -1280,6 +2851,7 @@ pub(super) fn open_edit_mcp_server_sheet(
         confirm_delete: false,
         busy: false,
         error: None,
+        sheet_anim_id,
         _task: None,
     });
     window.open_sheet(cx, move |sheet, _window, _cx| {
@@ -1302,13 +2874,13 @@ impl McpServerEditSheetView {
         self.headers.push(HeaderRowDraft {
             name_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("请求头名，如 authorization / CONTEXT7_API_KEY / x-api-key")
+                    .placeholder("请求头名称，例如 authorization / x-api-key")
                     .default_value(default_name.to_string())
             }),
             secret_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("粘贴密钥（落盘即加密）")
+                    .placeholder("粘贴密钥（本地加密保存）")
             }),
             bearer,
             existing_pool: None,
@@ -1321,7 +2893,7 @@ impl McpServerEditSheetView {
         let label = self.label_input.read(cx).value().trim().to_string();
         let url = self.url_input.read(cx).value().trim().to_string();
         if label.is_empty() || url.is_empty() {
-            self.error = Some("服务名称与 Streamable HTTP URL 均不能为空".into());
+            self.error = Some("服务名称与接口地址均不能为空".into());
             cx.notify();
             return;
         }
@@ -1409,8 +2981,8 @@ impl Render for McpServerEditSheetView {
             .child(field_label("服务名称", Some(&self.server.id), cx))
             .child(Input::new(&self.label_input))
             .child(field_label(
-                "Streamable HTTP 端点 URL",
-                Some("修改域名时自动授权出站白名单"),
+                "远程服务地址 (URL)",
+                Some("修改域名时会自动放行网络访问"),
                 cx,
             ))
             .child(Input::new(&self.url_input))
@@ -1449,23 +3021,17 @@ impl Render for McpServerEditSheetView {
             );
 
         if self.headers.is_empty() {
-            body = body.child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("当前无鉴权请求头（匿名访问）。可点击上方添加 Bearer 令牌或自定义头（如 CONTEXT7_API_KEY）。"),
-            );
+            body = body.child(sheet_info_bar(
+                "当前无需密钥（公开访问）。如需鉴权，可点击上方添加 Bearer 令牌或自定义请求头。",
+                cx,
+            ));
         } else {
             for (idx, row) in self.headers.iter().enumerate() {
                 body = body.child(
                     div()
                         .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
+                        .rounded(px(12.))
+                        .bg(cx.theme().muted)
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -1511,10 +3077,7 @@ impl Render for McpServerEditSheetView {
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "已加密绑定 KeyPool `{}`（当前掩码 {mask}，留空保持不变）",
-                                        row.existing_pool.as_deref().unwrap_or("")
-                                    )),
+                                    .child(format!("已加密保存（当前 {mask}，留空保持不变）")),
                             )
                         }),
                 );
@@ -1549,7 +3112,7 @@ impl Render for McpServerEditSheetView {
         } else {
             div().child(
                 Button::new("mcp-edit-del")
-                    .label("删除此 MCP 服务")
+                    .label("删除此 MCP 工具")
                     .danger()
                     .ghost()
                     .compact()
@@ -1561,7 +3124,7 @@ impl Render for McpServerEditSheetView {
             )
         };
 
-        body.child(
+        let content = body.child(
             div()
                 .pt_2()
                 .flex()
@@ -1589,19 +3152,20 @@ impl Render for McpServerEditSheetView {
                                 })),
                         ),
                 ),
-        )
+        );
+        animate_sheet_enter(content, self.sheet_anim_id.clone(), false)
     }
 }
 
 // =========================================================================
-// 4. 联网搜索源新增 / 编辑抽屉（web_search / fetch）
+// 4. WebSearch Source Sheet (Preserved signature for matrix.rs)
 // =========================================================================
 
 const SEARCH_KINDS: [(&str, &str); 5] = [
-    ("anysearch", "AnySearch（支持无 Key 匿名 + extract）"),
-    ("tavily", "Tavily（支持 search + extract）"),
-    ("exa", "Exa（支持 search + extract）"),
-    ("brave", "Brave Search（仅 search）"),
+    ("anysearch", "AnySearch（支持免密钥搜索与网页抓取）"),
+    ("tavily", "Tavily（支持搜索与网页抓取）"),
+    ("exa", "Exa（支持搜索与网页抓取）"),
+    ("brave", "Brave Search（仅搜索）"),
     ("searxng", "SearXNG（自建实例）"),
 ];
 
@@ -1617,10 +3181,11 @@ struct SearchSourceSheetView {
     enabled: bool,
     busy: bool,
     error: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
 }
 
-/// 打开「新增/编辑联网搜索源」抽屉（供 `web_search` 与 `fetch` 使用）。
+/// Open add/edit WebSearch source sheet (preserves signature for `matrix.rs`).
 pub(super) fn open_search_source_sheet(
     window: &mut Window,
     cx: &mut App,
@@ -1671,7 +3236,7 @@ pub(super) fn open_search_source_sheet(
     };
     let id_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("搜索源 ID，如 anysearch / tavily / searx")
+            .placeholder("搜索源名称，如 anysearch / tavily / searx")
             .default_value(id_default)
     });
     let base_url_input = cx.new(|cx| {
@@ -1681,9 +3246,10 @@ pub(super) fn open_search_source_sheet(
     });
     let pool_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("留空表示匿名无 Key（AnySearch/SearXNG 支持）")
+            .placeholder("留空表示免密钥访问（AnySearch/SearXNG 支持）")
             .default_value(pool_default)
     });
+    let sheet_anim_id = next_sheet_anim_id("search-source-sheet");
 
     let view = cx.new(|_| SearchSourceSheetView {
         tx,
@@ -1697,6 +3263,7 @@ pub(super) fn open_search_source_sheet(
         enabled,
         busy: false,
         error: None,
+        sheet_anim_id,
         _task: None,
     });
     window.open_sheet(cx, move |sheet, _window, _cx| {
@@ -1715,12 +3282,12 @@ impl SearchSourceSheetView {
         let base_url = self.base_url_input.read(cx).value().trim().to_string();
         let pool_raw = self.pool_input.read(cx).value().trim().to_string();
         if id.is_empty() {
-            self.error = Some("搜索源 ID 不能为空".into());
+            self.error = Some("搜索源标识不能为空".into());
             cx.notify();
             return;
         }
         if kind == "searxng" && base_url.is_empty() {
-            self.error = Some("SearXNG 必须填写自建实例 Base URL".into());
+            self.error = Some("SearXNG 必须填写自建实例地址".into());
             cx.notify();
             return;
         }
@@ -1742,7 +3309,7 @@ impl SearchSourceSheetView {
             }
         } else {
             if next.iter().any(|s| s.id == id) {
-                self.error = Some(format!("搜索源 ID「{id}」已存在"));
+                self.error = Some(format!("搜索源「{id}」已存在"));
                 cx.notify();
                 return;
             }
@@ -1811,15 +3378,16 @@ impl Render for SearchSourceSheetView {
             );
         }
 
-        body.child(field_label("搜索引擎类型", None, cx))
+        let content = body
+            .child(field_label("搜索引擎类型", None, cx))
             .child(presets)
-            .child(field_label("搜索源 ID", Some("唯一标识"), cx))
+            .child(field_label("搜索源标识", Some("唯一名称"), cx))
             .child(Input::new(&self.id_input))
-            .child(field_label("端点 Base URL", Some("默认使用官方地址"), cx))
+            .child(field_label("接口地址", Some("默认使用官方地址"), cx))
             .child(Input::new(&self.base_url_input))
             .child(field_label(
-                "关联 KeyPool 池名",
-                Some("添加后可在卡片内直接添加/修改 API Key"),
+                "关联密钥分组名",
+                Some("添加后可在卡片内直接添加或修改 API 密钥"),
                 cx,
             ))
             .child(Input::new(&self.pool_input))
@@ -1854,12 +3422,13 @@ impl Render for SearchSourceSheetView {
                                 this.save(window, cx);
                             })),
                     ),
-            )
+            );
+        animate_sheet_enter(content, self.sheet_anim_id.clone(), false)
     }
 }
 
 // =========================================================================
-// 5. `provider-std` 自定义上游实例抽屉
+// 5. Custom Upstream Interface Sheet (Capability-driven plugin ID)
 // =========================================================================
 
 struct StdInstancePreset {
@@ -1915,7 +3484,7 @@ fn slugify_ascii_id(input: &str) -> String {
     out.trim_matches(['-', '_']).to_string()
 }
 
-/// 当用户未手动填写 `id` 时，自动从展示名称或 `base_url` 主机名推导合法的小写实例 ID（同步作为默认 KeyPool 名）。
+/// Automatically derive a clean lowercase instance ID from explicit ID, display name, or URL host.
 fn derive_std_instance_id(raw_id: &str, label: &str, base_url: &str) -> String {
     let explicit = raw_id.trim().to_ascii_lowercase();
     if !explicit.is_empty() {
@@ -1947,6 +3516,9 @@ fn derive_std_instance_id(raw_id: &str, label: &str, base_url: &str) -> String {
 
 struct ProviderStdInstanceSheetView {
     tx: UnboundedSender<Command>,
+    target_plugin_id: String,
+    palette: Palette,
+    reduce_motion: bool,
     is_new: bool,
     id_input: Entity<InputState>,
     label_input: Entity<InputState>,
@@ -1955,17 +3527,21 @@ struct ProviderStdInstanceSheetView {
     protocol_idx: usize,
     busy: bool,
     error: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
 }
 
 const STD_PROTOCOLS: [&str; 3] = ["openai", "anthropic", "gemini"];
 const STD_PROTOCOL_LABELS: [&str; 3] = ["OpenAI 兼容", "Anthropic", "Gemini"];
 
-/// 打开「新增/编辑 `provider-std` 自定义供应商实例」抽屉（支持模板一键填充、自动推导 KeyPool、可选同步绑定初始 API Key，并自动授权主机白名单）。
+/// Open custom OpenAI / Anthropic / Gemini upstream interface sheet.
 pub(super) fn open_provider_std_instance_sheet(
     window: &mut Window,
     cx: &mut App,
     tx: UnboundedSender<Command>,
+    target_plugin_id: String,
+    palette: Palette,
+    reduce_motion: bool,
     existing: Option<(String, String, String, String)>,
 ) {
     let is_new = existing.is_none();
@@ -1979,13 +3555,13 @@ pub(super) fn open_provider_std_instance_sheet(
     });
     let protocol_idx = STD_PROTOCOLS.iter().position(|p| *p == proto).unwrap_or(0);
     let title = if is_new {
-        "添加自定义 OpenAI / Anthropic / Gemini 实例".to_string()
+        "添加自定义接口".to_string()
     } else {
-        format!("编辑自定义供应商实例 · {id}")
+        format!("编辑自定义接口 · {id}")
     };
     let label_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("展示名称，如 DeepSeek / 公司内网 vLLM")
+            .placeholder("名称，例如 DeepSeek / 公司内网模型")
             .default_value(label)
     });
     let base_url_input = cx.new(|cx| {
@@ -1995,19 +3571,23 @@ pub(super) fn open_provider_std_instance_sheet(
     });
     let id_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("留空自动按名称或域名推导（同时作为 KeyPool 名）")
+            .placeholder("留空自动根据名称或域名生成")
             .default_value(id)
     });
     let secret_input = is_new.then(|| {
         cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("选填：填写后创建实例时直接加密写入 KeyPool")
+                .placeholder("选填：填写后创建完成即自动加密保存")
         })
     });
     let focus_target = label_input.clone();
+    let sheet_anim_id = next_sheet_anim_id("custom-iface-sheet");
     let view = cx.new(|_| ProviderStdInstanceSheetView {
         tx,
+        target_plugin_id,
+        palette,
+        reduce_motion,
         is_new,
         id_input,
         label_input,
@@ -2016,6 +3596,7 @@ pub(super) fn open_provider_std_instance_sheet(
         protocol_idx,
         busy: false,
         error: None,
+        sheet_anim_id,
         _task: None,
     });
     let first = Rc::new(std::cell::Cell::new(true));
@@ -2033,23 +3614,50 @@ pub(super) fn open_provider_std_instance_sheet(
 
 impl Render for ProviderStdInstanceSheetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_3().pb_4();
+        let p = self.palette;
+        let mut body = div().flex().flex_col().gap(px(12.)).pb(px(16.));
         if let Some(err) = &self.error {
             body = body.child(sheet_error_box(err, cx));
         }
 
         if self.is_new {
             let cur_id = self.id_input.read(cx).value().trim().to_ascii_lowercase();
-            let mut presets = div().flex().flex_wrap().gap_2();
+            let mut presets = div().flex().flex_wrap().gap(px(6.));
             for (idx, preset) in STD_PRESETS.iter().enumerate() {
                 let active = cur_id == preset.id;
+                let hover_bg = state_layer_hover(&p, active);
                 presets = presets.child(
-                    Button::new(SharedString::from(format!("std-preset-{idx}")))
-                        .label(preset.label)
-                        .when(active, |b| b.primary())
-                        .when(!active, |b| b.outline())
-                        .compact()
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                    div()
+                        .id(SharedString::from(format!("std-preset-{idx}")))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if active {
+                            c(p.primary_container())
+                        } else {
+                            c(p.surface_container_high())
+                        })
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if active {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_primary
+                                },
+                                preset.label,
+                            )
+                            .font_weight(weight(if active {
+                                600
+                            } else {
+                                500
+                            })),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.protocol_idx = preset.protocol_idx;
                             this.label_input.update(cx, |s, cx| {
                                 s.set_value(preset.label.to_string(), window, cx);
@@ -2065,78 +3673,66 @@ impl Render for ProviderStdInstanceSheetView {
                 );
             }
             body = body
-                .child(field_label("常用上游模板（一键填充）", None, cx))
+                .child(field_label("常用接口模板（点击填充）", None, cx))
                 .child(presets);
         }
 
-        let mut protos = div().flex().gap_2();
-        for (i, label) in STD_PROTOCOL_LABELS.iter().enumerate() {
-            protos = protos.child(
-                Button::new(SharedString::from(format!("std-proto-{i}")))
-                    .label(*label)
-                    .when(i == self.protocol_idx, |b| b.primary())
-                    .when(i != self.protocol_idx, |b| b.outline())
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.protocol_idx = i;
-                        cx.notify();
-                    })),
-            );
-        }
+        let proto_seg = sheet_segmented(
+            &p,
+            "std-proto",
+            &STD_PROTOCOL_LABELS,
+            self.protocol_idx,
+            |this, idx, _, _| {
+                this.protocol_idx = idx;
+            },
+            cx,
+        );
 
         let raw_id = self.id_input.read(cx).value().to_string();
         let raw_label = self.label_input.read(cx).value().to_string();
         let raw_url = self.base_url_input.read(cx).value().to_string();
         let derived_id = derive_std_instance_id(&raw_id, &raw_label, &raw_url);
-        let pool_preview = if derived_id.is_empty() {
-            "自动关联凭据池：填写名称或 Base URL 后自动推导".to_string()
+        let id_preview = if derived_id.is_empty() {
+            "填写名称或接口地址后自动生成唯一标识".to_string()
         } else {
-            format!("自动关联凭据池：provider-std / {derived_id}")
+            format!("接口标识：{derived_id}")
         };
 
         body = body
-            .child(field_label("上游协议方言", None, cx))
-            .child(protos)
+            .child(field_label("接口格式", None, cx))
+            .child(proto_seg)
             .child(field_label("展示名称", None, cx))
             .child(Input::new(&self.label_input))
             .child(field_label(
-                "Base URL",
-                Some("保存时自动将主机加入 provider-std 白名单"),
+                "接口地址 (Base URL)",
+                Some("保存时自动放行该域名访问"),
                 cx,
             ))
             .child(Input::new(&self.base_url_input))
             .child(field_label(
-                "实例 ID（选填，留空自动推导）",
-                Some("仅限小写字母、数字、-、_"),
+                "自定义标识（选填）",
+                Some("仅支持小写字母、数字、-、_"),
                 cx,
             ))
             .child(Input::new(&self.id_input))
-            .child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(pool_preview),
-            );
+            .child(sheet_info_bar(id_preview, cx));
 
         if let Some(secret_in) = &self.secret_input {
             body = body
                 .child(field_label(
-                    "初始 API Key（选填）",
-                    Some("保存实例后自动加密绑定，省去二次添加"),
+                    "初始 API 密钥（选填）",
+                    Some("保存接口后自动本地加密保存"),
                     cx,
                 ))
                 .child(Input::new(secret_in).mask_toggle());
         }
 
-        body.child(
+        let content = body.child(
             div()
-                .pt_2()
+                .pt(px(4.))
                 .flex()
                 .justify_end()
-                .gap_2()
+                .gap(px(8.))
                 .child(
                     Button::new("std-inst-cancel")
                         .label("取消")
@@ -2146,18 +3742,16 @@ impl Render for ProviderStdInstanceSheetView {
                 )
                 .child(
                     Button::new("std-inst-save")
-                        .label("保存实例")
+                        .label("保存接口")
                         .primary()
                         .disabled(self.busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let raw_id = this.id_input.read(cx).value().to_string();
                             let label = this.label_input.read(cx).value().trim().to_string();
-                            let base_url =
-                                this.base_url_input.read(cx).value().trim().to_string();
+                            let base_url = this.base_url_input.read(cx).value().trim().to_string();
                             let id = derive_std_instance_id(&raw_id, &label, &base_url);
                             if id.is_empty() {
-                                this.error =
-                                    Some("请填写展示名称、Base URL 或英文实例 ID".into());
+                                this.error = Some("请填写展示名称、接口地址或英文标识".into());
                                 cx.notify();
                                 return;
                             }
@@ -2168,6 +3762,7 @@ impl Render for ProviderStdInstanceSheetView {
                                 .map(|s| s.read(cx).value().trim().to_string())
                                 .filter(|s| !s.is_empty());
                             let pool_for_key = id.clone();
+                            let plugin_for_key = this.target_plugin_id.clone();
                             let tx_key = this.tx.clone();
                             this.busy = true;
                             this.error = None;
@@ -2187,7 +3782,7 @@ impl Render for ProviderStdInstanceSheetView {
                                             view._task = Some(send_hub_request(
                                                 tx_key,
                                                 Request::AddPoolKey {
-                                                    plugin: "provider-std".into(),
+                                                    plugin: plugin_for_key,
                                                     pool: pool_for_key,
                                                     req: AddPoolKeyRequest {
                                                         label: "default".into(),
@@ -2202,9 +3797,11 @@ impl Render for ProviderStdInstanceSheetView {
                                                     view.busy = false;
                                                     match res {
                                                         Ok(_) => window.close_sheet(cx),
-                                                        Err(e) => view.error = Some(format!(
-                                                            "实例已保存，但初始 Key 绑定失败：{e}"
-                                                        )),
+                                                        Err(e) => {
+                                                            view.error = Some(format!(
+                                                                "接口已保存，但密钥保存失败：{e}"
+                                                            ))
+                                                        }
                                                     }
                                                 },
                                             ));
@@ -2222,22 +3819,23 @@ impl Render for ProviderStdInstanceSheetView {
                             cx.notify();
                         })),
                 ),
-        )
+        );
+        animate_sheet_enter(content, self.sheet_anim_id.clone(), self.reduce_motion)
     }
 }
 
 // =========================================================================
-// 6. `router-core` 模型路由与逻辑别名编辑器抽屉
+// 6. Built-in Router Route & Alias Sheets (`RouterConfigDto` -> `SaveRouterConfig`)
 // =========================================================================
 
-/// 单个供应商已发现的上游模型选项。
+/// Discovered upstream model entry for route selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouteModelOption {
     pub(super) id: String,
     pub(super) protocols: Vec<String>,
 }
 
-/// 路由编辑器中自动识别的已安装供应商选项（含默认凭据池、多池与上游模型目录）。
+/// Installed provider option for route candidate picking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouteProviderOption {
     pub(super) plugin_id: String,
@@ -2250,7 +3848,7 @@ pub(super) struct RouteProviderOption {
     pub(super) has_keys: bool,
 }
 
-/// 路由编辑器中可选的对等节点选项。
+/// Federated remote peer option for route candidate picking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RoutePeerOption {
     pub(super) id: String,
@@ -2258,7 +3856,7 @@ pub(super) struct RoutePeerOption {
     pub(super) model_count: usize,
 }
 
-/// 路由编辑器自动汇总目录（供应商插件 + 对等节点）。
+/// Combined local provider + peer catalog for the route editor.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RouteCatalog {
     pub(super) providers: Vec<RouteProviderOption>,
@@ -2279,28 +3877,31 @@ impl RouteCatalog {
         })
     }
 
-    fn default_candidate_draft(&self) -> RouterCandidateDraft {
+    fn default_candidate_dto(&self) -> RouterCandidateDto {
         if let Some(opt) = self.providers.first() {
-            RouterCandidateDraft {
-                is_peer: false,
-                plugin: opt.plugin_id.clone(),
-                provider: opt.provider_id.clone(),
-                pool: if opt.default_pool == opt.provider_id {
-                    String::new()
+            let first_model = opt.models.first();
+            let protocols = first_model
+                .filter(|m| !m.protocols.is_empty())
+                .map(|m| m.protocols.clone())
+                .unwrap_or_else(|| opt.default_protocols.clone());
+            RouterCandidateDto {
+                target: Some("provider".to_string()),
+                plugin: Some(opt.plugin_id.clone()),
+                provider: Some(opt.provider_id.clone()),
+                pool: (opt.default_pool != opt.provider_id).then(|| opt.default_pool.clone()),
+                peer_id: None,
+                model: first_model.map(|m| m.id.clone()).unwrap_or_default(),
+                protocol: (protocols.len() == 1).then(|| protocols[0].clone()),
+                protocols: if protocols.len() > 1 {
+                    protocols
                 } else {
-                    opt.default_pool.clone()
+                    Vec::new()
                 },
-                peer_id: String::new(),
-                model: opt.models.first().map(|m| m.id.clone()).unwrap_or_default(),
-                protocols: opt
-                    .models
-                    .first()
-                    .filter(|m| !m.protocols.is_empty())
-                    .map(|m| m.protocols.clone())
-                    .unwrap_or_else(|| opt.default_protocols.clone()),
+                allow_cross_zone_fallback: None,
+                allow_protocol_translation: None,
             }
         } else {
-            RouterCandidateDraft::default()
+            RouterCandidateDto::default()
         }
     }
 }
@@ -2324,6 +3925,22 @@ fn toggle_protocol_csv(raw: &str, proto: &str) -> String {
     list.join(",")
 }
 
+const ROUTE_STRATEGIES: [(&str, &str); 3] = [
+    ("failover", "顺次备用"),
+    ("round_robin", "轮询"),
+    ("random", "随机"),
+];
+
+fn candidate_protocols_csv(c: &RouterCandidateDto) -> String {
+    if !c.protocols.is_empty() {
+        c.protocols.join(",")
+    } else if let Some(p) = &c.protocol {
+        p.clone()
+    } else {
+        "openai".to_string()
+    }
+}
+
 struct CandidateRowInputs {
     is_peer: bool,
     manual_override: bool,
@@ -2335,43 +3952,96 @@ struct CandidateRowInputs {
     protocols: Entity<InputState>,
 }
 
+pub(super) fn router_config_to_legacy_settings(
+    base_settings: &Value,
+    cfg: &RouterConfigDto,
+) -> Value {
+    let routes: Vec<RouterRouteDraft> = cfg
+        .routes
+        .iter()
+        .map(|r| RouterRouteDraft {
+            name: r.name.clone(),
+            strategy: r.strategy.clone(),
+            allow_cross_zone_fallback: r.allow_cross_zone_fallback,
+            candidates: r
+                .candidates
+                .iter()
+                .map(|c| {
+                    let is_peer = c.target.as_deref() == Some("peer")
+                        || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+                    let protocols = if !c.protocols.is_empty() {
+                        c.protocols.clone()
+                    } else if let Some(p) = &c.protocol {
+                        vec![p.clone()]
+                    } else {
+                        Vec::new()
+                    };
+                    RouterCandidateDraft {
+                        is_peer,
+                        plugin: c.plugin.clone().unwrap_or_default(),
+                        provider: c.provider.clone().unwrap_or_default(),
+                        pool: c.pool.clone().unwrap_or_default(),
+                        peer_id: c.peer_id.clone().unwrap_or_default(),
+                        model: c.model.clone(),
+                        protocols,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    apply_router_settings(
+        base_settings,
+        &routes,
+        cfg.default_route.as_deref(),
+        &cfg.aliases,
+    )
+}
+
 struct RouterRouteSheetView {
     tx: UnboundedSender<Command>,
-    router_settings: Value,
+    palette: Palette,
+    reduce_motion: bool,
+    router_config: RouterConfigDto,
+    legacy_settings: Option<Value>,
     original_name: Option<String>,
     name_input: Entity<InputState>,
-    round_robin: bool,
+    strategy_idx: usize,
     allow_cross_zone: bool,
     candidates: Vec<CandidateRowInputs>,
     catalog: RouteCatalog,
     busy: bool,
     error: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
 }
 
-/// 打开「新增/编辑 `router-core` 模型路由」抽屉（按已安装供应商插件与上游模型目录自动生成点选界面）。
+/// Open built-in model route add/edit sheet (`RouterConfigDto` -> `Command::SaveRouterConfig`,
+/// with optional legacy `router-core` fallback when connected to an older daemon).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open_router_route_sheet(
     window: &mut Window,
     cx: &mut App,
     tx: UnboundedSender<Command>,
-    router_settings: Value,
+    palette: Palette,
+    reduce_motion: bool,
+    router_config: RouterConfigDto,
+    legacy_settings: Option<Value>,
     edit_route_name: Option<String>,
-    prefill: Option<RouterRouteDraft>,
+    prefill: Option<RouterRouteDto>,
     catalog: RouteCatalog,
 ) {
-    let routes = router_routes_from_settings(&router_settings);
     let existing = edit_route_name
         .as_deref()
-        .and_then(|name| routes.iter().find(|r| r.name == name))
+        .and_then(|name| router_config.routes.iter().find(|r| r.name == name))
         .cloned()
         .or(prefill);
     let title = match &edit_route_name {
-        Some(n) => format!("编辑模型路由 · {n}"),
-        None => "新增模型路由".to_string(),
+        Some(n) => format!("编辑路线 · {n}"),
+        None => "添加模型路线".to_string(),
     };
     let name_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("对外暴露的模型名，如 glm-4.7 / gpt-4o / code-model")
+            .placeholder("对外模型名称，例如 claude-sonnet-4 / smart-code")
             .default_value(
                 existing
                     .as_ref()
@@ -2379,79 +4049,101 @@ pub(super) fn open_router_route_sheet(
                     .unwrap_or_default(),
             )
     });
-    let round_robin = existing
+    let strategy_idx = existing
         .as_ref()
-        .is_some_and(|r| r.strategy == "round_robin");
+        .and_then(|r| {
+            ROUTE_STRATEGIES
+                .iter()
+                .position(|(k, _)| *k == r.strategy.as_str())
+        })
+        .unwrap_or(0);
     let allow_cross_zone = existing
         .as_ref()
         .is_some_and(|r| r.allow_cross_zone_fallback);
     let make_cand =
-        |c: RouterCandidateDraft, catalog: &RouteCatalog, window: &mut Window, cx: &mut App| {
-            let manual_override = if c.is_peer {
+        |c: RouterCandidateDto, catalog: &RouteCatalog, window: &mut Window, cx: &mut App| {
+            let is_peer = c.target.as_deref() == Some("peer")
+                || c.plugin.as_deref() == Some("peer")
+                || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+            let plugin_str = c.plugin.clone().unwrap_or_default();
+            let provider_str = c.provider.clone().unwrap_or_default();
+            let pool_str = c.pool.clone().unwrap_or_default();
+            let peer_str = c
+                .peer_id
+                .clone()
+                .or_else(|| is_peer.then(|| provider_str.clone()))
+                .unwrap_or_default();
+            let protos_csv = candidate_protocols_csv(&c);
+            let manual_override = if is_peer {
                 false
             } else {
                 catalog.providers.is_empty()
-                    || catalog.find_provider(&c.plugin, &c.provider).is_none()
+                    || catalog.find_provider(&plugin_str, &provider_str).is_none()
             };
             CandidateRowInputs {
-                is_peer: c.is_peer,
+                is_peer,
                 manual_override,
                 plugin: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("插件 ID，如 provider-glm")
-                        .default_value(c.plugin)
+                        .placeholder("供应商插件标识")
+                        .default_value(plugin_str)
                 }),
                 provider: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("供应商 ID，如 glm")
-                        .default_value(c.provider)
+                        .placeholder("供应商标识")
+                        .default_value(provider_str)
                 }),
                 pool: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("KeyPool（留空同供应商 ID）")
-                        .default_value(c.pool)
+                        .placeholder("留空默认使用主密钥")
+                        .default_value(pool_str)
                 }),
                 peer_id: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("对等节点 ID，如 corp-gpu")
-                        .default_value(c.peer_id)
+                        .placeholder("远端节点标识")
+                        .default_value(peer_str)
                 }),
                 model: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("上游模型 ID（可直接点选上方模型或手填）")
+                        .placeholder("模型名称（可点选上方或手填）")
                         .default_value(c.model)
                 }),
                 protocols: cx.new(|cx| {
                     InputState::new(window, cx)
-                        .placeholder("openai,anthropic,gemini（留空默认 openai）")
-                        .default_value(c.protocols.join(","))
+                        .placeholder("openai,anthropic,gemini")
+                        .default_value(protos_csv)
                 }),
             }
         };
     let candidates: Vec<CandidateRowInputs> = existing
         .map(|r| r.candidates)
         .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| vec![catalog.default_candidate_draft()])
+        .unwrap_or_else(|| vec![catalog.default_candidate_dto()])
         .into_iter()
         .map(|c| make_cand(c, &catalog, window, cx))
         .collect();
 
+    let sheet_anim_id = next_sheet_anim_id("router-route-sheet");
     let view = cx.new(|_| RouterRouteSheetView {
         tx,
-        router_settings,
+        palette,
+        reduce_motion,
+        router_config,
+        legacy_settings,
         original_name: edit_route_name,
         name_input,
-        round_robin,
+        strategy_idx,
         allow_cross_zone,
         candidates,
         catalog,
         busy: false,
         error: None,
+        sheet_anim_id,
         _task: None,
     });
     window.open_sheet(cx, move |sheet, _window, _cx| {
         sheet
-            .size(px(580.))
+            .size(px(560.))
             .overlay_closable(false)
             .title(title.clone())
             .child(view.clone())
@@ -2461,51 +4153,58 @@ pub(super) fn open_router_route_sheet(
 impl RouterRouteSheetView {
     fn push_candidate(
         &mut self,
-        draft: RouterCandidateDraft,
+        c: RouterCandidateDto,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let manual_override = if draft.is_peer {
+        let is_peer = c.target.as_deref() == Some("peer")
+            || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+        let plugin_str = c.plugin.clone().unwrap_or_default();
+        let provider_str = c.provider.clone().unwrap_or_default();
+        let pool_str = c.pool.clone().unwrap_or_default();
+        let peer_str = c.peer_id.clone().unwrap_or_default();
+        let protos_csv = candidate_protocols_csv(&c);
+        let manual_override = if is_peer {
             false
         } else {
             self.catalog.providers.is_empty()
                 || self
                     .catalog
-                    .find_provider(&draft.plugin, &draft.provider)
+                    .find_provider(&plugin_str, &provider_str)
                     .is_none()
         };
         self.candidates.push(CandidateRowInputs {
-            is_peer: draft.is_peer,
+            is_peer,
             manual_override,
             plugin: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("插件 ID，如 provider-glm")
-                    .default_value(draft.plugin)
+                    .placeholder("供应商插件标识")
+                    .default_value(plugin_str)
             }),
             provider: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("供应商 ID，如 glm")
-                    .default_value(draft.provider)
+                    .placeholder("供应商标识")
+                    .default_value(provider_str)
             }),
             pool: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("KeyPool（留空同供应商 ID）")
-                    .default_value(draft.pool)
+                    .placeholder("留空默认使用主密钥")
+                    .default_value(pool_str)
             }),
             peer_id: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("对等节点 ID")
-                    .default_value(draft.peer_id)
+                    .placeholder("远端节点标识")
+                    .default_value(peer_str)
             }),
             model: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("上游模型 ID")
-                    .default_value(draft.model)
+                    .placeholder("模型名称")
+                    .default_value(c.model)
             }),
             protocols: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("openai,anthropic")
-                    .default_value(draft.protocols.join(","))
+                    .default_value(protos_csv)
             }),
         });
         cx.notify();
@@ -2582,7 +4281,7 @@ impl RouterRouteSheetView {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name_input.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.error = Some("路由模型名称不能为空".into());
+            self.error = Some("请填写对外模型名称".into());
             cx.notify();
             return;
         }
@@ -2592,15 +4291,15 @@ impl RouterRouteSheetView {
             if c.is_peer {
                 let peer_id = c.peer_id.read(cx).value().trim().to_string();
                 if peer_id.is_empty() {
-                    self.error = Some("对等节点候选必须选择或填写节点 ID".into());
+                    self.error = Some("请选择或填写远端节点标识".into());
                     cx.notify();
                     return;
                 }
-                cands.push(RouterCandidateDraft {
-                    is_peer: true,
-                    peer_id,
+                cands.push(RouterCandidateDto {
+                    target: Some("peer".to_string()),
+                    peer_id: Some(peer_id),
                     model,
-                    ..RouterCandidateDraft::default()
+                    ..RouterCandidateDto::default()
                 });
             } else {
                 let plugin = c.plugin.read(cx).value().trim().to_string();
@@ -2608,98 +4307,112 @@ impl RouterRouteSheetView {
                 let pool = c.pool.read(cx).value().trim().to_string();
                 let protocols = parse_protocol_csv(c.protocols.read(cx).value().as_ref());
                 if plugin.is_empty() || provider.is_empty() {
-                    self.error =
-                        Some("本机供应商候选必须选择已安装供应商或填写插件/供应商 ID".into());
+                    self.error = Some("请为每个目标选择本机供应商".into());
                     cx.notify();
                     return;
                 }
-                cands.push(RouterCandidateDraft {
-                    is_peer: false,
-                    plugin,
-                    provider,
-                    pool,
-                    peer_id: String::new(),
+                cands.push(RouterCandidateDto {
+                    target: Some("provider".to_string()),
+                    plugin: Some(plugin),
+                    provider: Some(provider.clone()),
+                    pool: (!pool.is_empty() && pool != provider).then_some(pool),
+                    peer_id: None,
                     model,
-                    protocols,
+                    protocol: (protocols.len() == 1).then(|| protocols[0].clone()),
+                    protocols: if protocols.len() > 1 {
+                        protocols
+                    } else {
+                        Vec::new()
+                    },
+                    allow_cross_zone_fallback: None,
+                    allow_protocol_translation: None,
                 });
             }
         }
         if cands.is_empty() {
-            self.error = Some("至少需要配置 1 个候选目标".into());
+            self.error = Some("至少需要配置 1 个模型目标".into());
             cx.notify();
             return;
         }
 
-        let mut routes = router_routes_from_settings(&self.router_settings);
-        let aliases = router_aliases_from_settings(&self.router_settings);
-        let mut default_route = self
-            .router_settings
-            .get("default_route")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let new_route = RouterRouteDraft {
+        let mut next = self.router_config.clone();
+        let strategy = ROUTE_STRATEGIES
+            .get(self.strategy_idx)
+            .map(|(k, _)| (*k).to_string())
+            .unwrap_or_else(|| "failover".to_string());
+        let new_route = RouterRouteDto {
             name: name.clone(),
-            strategy: if self.round_robin {
-                "round_robin".into()
-            } else {
-                "failover".into()
-            },
+            strategy,
             allow_cross_zone_fallback: self.allow_cross_zone,
+            allow_protocol_translation: true,
+            auto_discovered: false,
             candidates: cands,
         };
         if let Some(orig) = &self.original_name {
-            if let Some(slot) = routes.iter_mut().find(|r| r.name == *orig) {
+            if let Some(slot) = next.routes.iter_mut().find(|r| r.name == *orig) {
                 *slot = new_route;
             } else {
-                routes.push(new_route);
+                next.routes.push(new_route);
             }
-            if default_route.as_deref() == Some(orig.as_str()) {
-                default_route = Some(name);
+            if next.default_route.as_deref() == Some(orig.as_str()) {
+                next.default_route = Some(name);
             }
         } else {
-            if routes.iter().any(|r| r.name == name) {
-                self.error = Some(format!("路由名称「{name}」已存在"));
+            if next.routes.iter().any(|r| r.name == name) {
+                self.error = Some(format!("路线名称「{name}」已存在"));
                 cx.notify();
                 return;
             }
-            routes.push(new_route);
+            next.routes.push(new_route);
         }
-        let next = apply_router_settings(
-            &self.router_settings,
-            &routes,
-            default_route.as_deref(),
-            &aliases,
-        );
-        self.busy = true;
-        self.error = None;
-        self._task = Some(send_hub_request(
-            self.tx.clone(),
-            Request::SaveRouterSettings(next),
-            window,
-            cx,
-            |view, res, window, cx| {
-                view.busy = false;
-                match res {
-                    Ok(_) => window.close_sheet(cx),
-                    Err(e) => view.error = Some(e),
-                }
-            },
-        ));
-        cx.notify();
+        if let Some(legacy_base) = &self.legacy_settings {
+            let legacy_val = router_config_to_legacy_settings(legacy_base, &next);
+            self.busy = true;
+            self.error = None;
+            self._task = Some(send_hub_request(
+                self.tx.clone(),
+                Request::SaveRouterSettings(legacy_val),
+                window,
+                cx,
+                |view, res, window, cx| {
+                    view.busy = false;
+                    match res {
+                        Ok(_) => window.close_sheet(cx),
+                        Err(e) => view.error = Some(e),
+                    }
+                },
+            ));
+            cx.notify();
+        } else {
+            let _ = self.tx.send(Command::SaveRouterConfig(next));
+            window.close_sheet(cx);
+        }
     }
 }
 
 impl Render for RouterRouteSheetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_3().pb_4();
+        let p = self.palette;
+        let mut body = div().flex().flex_col().gap(px(12.)).pb(px(16.));
         if let Some(err) = &self.error {
             body = body.child(sheet_error_box(err, cx));
         }
 
+        let strat_ctrl = sheet_segmented(
+            &p,
+            "rt-strat",
+            &["顺次备用", "轮询", "随机"],
+            self.strategy_idx,
+            |this, idx, _, _| {
+                this.strategy_idx = idx;
+            },
+            cx,
+        );
+
         body = body
             .child(field_label(
-                "路由模型名",
-                Some("对外暴露给 Agent 的模型 ID（点选下方模型时会自动回填）"),
+                "对外模型名称",
+                Some("AI 工具请求时填写的模型名"),
                 cx,
             ))
             .child(Input::new(&self.name_input))
@@ -2708,37 +4421,19 @@ impl Render for RouterRouteSheetView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap(px(10.))
                     .child(
                         div()
                             .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("rt-strat-failover")
-                                    .label("故障转移 (Failover)")
-                                    .when(!self.round_robin, |b| b.primary())
-                                    .when(self.round_robin, |b| b.outline())
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.round_robin = false;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("rt-strat-rr")
-                                    .label("轮询 (Round Robin)")
-                                    .when(self.round_robin, |b| b.primary())
-                                    .when(!self.round_robin, |b| b.outline())
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.round_robin = true;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .items_center()
+                            .gap(px(8.))
+                            .child(text(type_scale::SUB, p.text_secondary, "多目标策略"))
+                            .child(strat_ctrl),
                     )
                     .child(
                         Switch::new("rt-cross-zone")
-                            .label("允许跨安全域回退")
+                            .label("允许跨网络区域备用")
                             .checked(self.allow_cross_zone)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.allow_cross_zone = *checked;
@@ -2749,65 +4444,59 @@ impl Render for RouterRouteSheetView {
 
         body = body.child(
             div()
+                .pt(px(4.))
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .child("候选目标链（按顺序回退/轮询）"),
-                )
+                .child(text(type_scale::GROUP, p.text_primary, "主用与备用目标"))
                 .child(
                     div()
                         .flex()
-                        .gap_2()
+                        .gap(px(6.))
                         .child(
                             Button::new("rt-add-provider-cand")
                                 .label("+ 本机供应商")
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    let draft = this.catalog.default_candidate_draft();
+                                    let draft = this.catalog.default_candidate_dto();
                                     this.push_candidate(draft, window, cx);
                                 })),
                         )
-                        .child(
-                            Button::new("rt-add-peer-cand")
-                                .label("+ 对等节点")
-                                .outline()
-                                .compact()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let peer_id = this
-                                        .catalog
-                                        .peers
-                                        .first()
-                                        .map(|p| p.id.clone())
-                                        .unwrap_or_default();
-                                    this.push_candidate(
-                                        RouterCandidateDraft {
-                                            is_peer: true,
-                                            peer_id,
-                                            ..RouterCandidateDraft::default()
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
+                        .when(!self.catalog.peers.is_empty(), |d| {
+                            d.child(
+                                Button::new("rt-add-peer-cand")
+                                    .label("+ 远端节点")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let peer_id =
+                                            this.catalog.peers.first().map(|pr| pr.id.clone());
+                                        this.push_candidate(
+                                            RouterCandidateDto {
+                                                target: Some("peer".into()),
+                                                peer_id,
+                                                ..RouterCandidateDto::default()
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        }),
                 ),
         );
 
         for (idx, cand) in self.candidates.iter().enumerate() {
-            let mut header_actions = div().flex().items_center().gap_1();
+            let mut header_actions = div().flex().items_center().gap(px(4.));
             if !cand.is_peer && !self.catalog.providers.is_empty() {
                 let is_manual = cand.manual_override;
                 header_actions = header_actions.child(
                     Button::new(SharedString::from(format!("rt-cand-manual-{idx}")))
                         .label(if is_manual {
-                            "收起高级"
+                            "收起手动"
                         } else {
-                            "高级 / 手动"
+                            "手动填写"
                         })
                         .ghost()
                         .compact()
@@ -2833,41 +4522,46 @@ impl Render for RouterRouteSheetView {
                     })),
             );
 
-            let mut card = div()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_xs().font_medium().child(format!(
-                            "候选 #{} · {}",
-                            idx + 1,
-                            if cand.is_peer {
-                                "对等节点 Peer"
-                            } else {
-                                "本机供应商"
-                            }
-                        )))
-                        .child(header_actions),
-                );
+            let role_label = if idx == 0 {
+                "主用目标"
+            } else {
+                "备用目标"
+            };
+            let mut card = tonal_section(&p).p(px(14.)).gap(px(10.)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            p.text_primary,
+                            format!(
+                                "{} #{} · {}",
+                                role_label,
+                                idx + 1,
+                                if cand.is_peer {
+                                    "远端节点"
+                                } else {
+                                    "本机供应商"
+                                }
+                            ),
+                        )
+                        .font_weight(weight(600)),
+                    )
+                    .child(header_actions),
+            );
 
             if cand.is_peer {
                 let cur_peer = cand.peer_id.read(cx).value().trim().to_string();
                 if !self.catalog.peers.is_empty() {
-                    let mut peer_chips = div().flex().flex_wrap().gap_1();
+                    let mut peer_chips = div().flex().flex_wrap().gap(px(6.));
                     for (p_idx, pr) in self.catalog.peers.iter().enumerate() {
                         let active = cur_peer == pr.id;
                         let pid = pr.id.clone();
                         peer_chips = peer_chips.child(
                             Button::new(SharedString::from(format!("rt-peer-{idx}-{p_idx}")))
-                                .label(format!("{} ({} 模型)", pr.name, pr.model_count))
+                                .label(format!("{} ({} 个模型)", pr.name, pr.model_count))
                                 .when(active, |b| b.primary())
                                 .when(!active, |b| b.outline())
                                 .compact()
@@ -2882,11 +4576,11 @@ impl Render for RouterRouteSheetView {
                         );
                     }
                     card = card
-                        .child(field_label("选择对等节点", None, cx))
+                        .child(field_label("选择远端节点", None, cx))
                         .child(peer_chips);
                 }
                 card = card
-                    .child(field_label("对等节点 ID", None, cx))
+                    .child(field_label("远端节点标识", None, cx))
                     .child(Input::new(&cand.peer_id))
                     .child(field_label("远端模型名", None, cx))
                     .child(Input::new(&cand.model));
@@ -2899,13 +4593,13 @@ impl Render for RouterRouteSheetView {
                 let cur_protos = parse_protocol_csv(&cur_protos_raw);
 
                 if !self.catalog.providers.is_empty() {
-                    let mut prov_chips = div().flex().flex_wrap().gap_1();
+                    let mut prov_chips = div().flex().flex_wrap().gap(px(6.));
                     for (opt_idx, opt) in self.catalog.providers.iter().enumerate() {
                         let active = cur_plugin == opt.plugin_id && cur_provider == opt.provider_id;
                         let label = if opt.has_keys {
                             opt.name.clone()
                         } else {
-                            format!("{}（未配 Key）", opt.name)
+                            format!("{}（未配密钥）", opt.name)
                         };
                         prov_chips = prov_chips.child(
                             Button::new(SharedString::from(format!("rt-prov-{idx}-{opt_idx}")))
@@ -2919,7 +4613,7 @@ impl Render for RouterRouteSheetView {
                         );
                     }
                     card = card
-                        .child(field_label("选择已安装供应商", None, cx))
+                        .child(field_label("选择模型供应商", None, cx))
                         .child(prov_chips);
                 }
 
@@ -2927,8 +4621,8 @@ impl Render for RouterRouteSheetView {
                 if let Some(opt) = matched_opt
                     && !opt.models.is_empty()
                 {
-                    let mut model_chips = div().flex().flex_wrap().gap_1();
-                    for (m_idx, m) in opt.models.iter().take(16).enumerate() {
+                    let mut model_chips = div().flex().flex_wrap().gap(px(6.));
+                    for (m_idx, m) in opt.models.iter().take(12).enumerate() {
                         let active = cur_model == m.id;
                         let mid = m.id.clone();
                         let mprotos = if m.protocols.is_empty() {
@@ -2964,72 +4658,29 @@ impl Render for RouterRouteSheetView {
                                 })),
                         );
                     }
-                    let model_hint = if opt.models.len() > 16 {
-                        format!(
-                            "展示前 16 / {} 个已发现模型，其余可在下方直接输入",
-                            opt.models.len()
-                        )
+                    let model_hint = if opt.models.len() > 12 {
+                        format!("常用前 12 / {} 个模型，其余可在下方输入", opt.models.len())
                     } else {
-                        "点选已发现模型，或在下方输入自定义模型 ID".to_string()
+                        "点选或手动输入模型名".to_string()
                     };
                     card = card
-                        .child(field_label("上游模型", Some(&model_hint), cx))
+                        .child(field_label("目标模型", Some(&model_hint), cx))
                         .child(model_chips)
                         .child(Input::new(&cand.model));
                 } else {
                     card = card
-                        .child(field_label(
-                            "上游模型 ID",
-                            Some("可先拉取上游新模型，或直接输入模型 ID"),
-                            cx,
-                        ))
+                        .child(field_label("目标模型名称", None, cx))
                         .child(Input::new(&cand.model));
                 }
 
-                if let Some(opt) = matched_opt
-                    && opt.pools.len() > 1
-                {
-                    let mut pool_chips = div().flex().flex_wrap().gap_1();
-                    for (p_idx, pool_name) in opt.pools.iter().enumerate() {
-                        let active = if cur_pool.is_empty() {
-                            *pool_name == opt.default_pool
-                        } else {
-                            cur_pool == *pool_name
-                        };
-                        let next_pool = if *pool_name == opt.provider_id {
-                            String::new()
-                        } else {
-                            pool_name.clone()
-                        };
-                        pool_chips = pool_chips.child(
-                            Button::new(SharedString::from(format!("rt-pool-{idx}-{p_idx}")))
-                                .label(pool_name.clone())
-                                .when(active, |b| b.primary())
-                                .when(!active, |b| b.outline())
-                                .compact()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(row) = this.candidates.get(idx) {
-                                        row.pool.update(cx, |s, cx| {
-                                            s.set_value(next_pool.clone(), window, cx);
-                                        });
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    card = card
-                        .child(field_label("凭据池 KeyPool", None, cx))
-                        .child(pool_chips);
-                }
-
                 if cand.manual_override {
-                    let mut proto_chips = div().flex().flex_wrap().gap_1();
+                    let mut proto_chips = div().flex().flex_wrap().gap(px(6.));
                     for (pt_idx, proto) in STD_PROTOCOLS.iter().enumerate() {
-                        let active = cur_protos.iter().any(|p| p == proto);
+                        let active = cur_protos.iter().any(|pr| pr == proto);
                         let p_str = (*proto).to_string();
                         proto_chips = proto_chips.child(
                             Button::new(SharedString::from(format!("rt-proto-{idx}-{pt_idx}")))
-                                .label(proto.to_uppercase())
+                                .label(format_protocol_name(proto))
                                 .when(active, |b| b.primary())
                                 .when(!active, |b| b.outline())
                                 .compact()
@@ -3051,14 +4702,14 @@ impl Render for RouterRouteSheetView {
                         .child(
                             div()
                                 .flex()
-                                .gap_2()
+                                .gap(px(8.))
                                 .child(
                                     div()
                                         .flex_1()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
-                                        .child(field_label("插件 ID", None, cx))
+                                        .gap(px(4.))
+                                        .child(field_label("插件标识", None, cx))
                                         .child(Input::new(&cand.plugin)),
                                 )
                                 .child(
@@ -3066,53 +4717,41 @@ impl Render for RouterRouteSheetView {
                                         .flex_1()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
-                                        .child(field_label("供应商 ID", None, cx))
+                                        .gap(px(4.))
+                                        .child(field_label("供应商标识", None, cx))
                                         .child(Input::new(&cand.provider)),
                                 ),
                         )
-                        .child(field_label("凭据池 KeyPool（留空同供应商 ID）", None, cx))
+                        .child(field_label("指定密钥分组（选填）", None, cx))
                         .child(Input::new(&cand.pool))
-                        .child(field_label("支持协议", None, cx))
-                        .child(proto_chips)
-                        .child(Input::new(&cand.protocols));
+                        .child(field_label("支持接口格式", None, cx))
+                        .child(proto_chips);
                 } else {
-                    let eff_pool = if cur_pool.is_empty() {
-                        if cur_provider.is_empty() {
-                            "-"
-                        } else {
-                            cur_provider.as_str()
-                        }
+                    let eff_protos = format_protocols_line(&cur_protos);
+                    let prov_label = matched_opt
+                        .map(|o| o.name.as_str())
+                        .unwrap_or(cur_provider.as_str());
+                    let pool_suffix = if cur_pool.is_empty() || cur_pool == cur_provider {
+                        String::new()
                     } else {
-                        cur_pool.as_str()
+                        format!(" · 密钥分组 {cur_pool}")
                     };
-                    let eff_protos = if cur_protos.is_empty() {
-                        "openai".to_string()
-                    } else {
-                        cur_protos.join(", ")
-                    };
-                    card = card.child(
-                        div()
-                            .p_2()
-                            .rounded_md()
-                            .bg(cx.theme().muted)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "自动绑定：{cur_plugin} / {cur_provider} · 凭据池 {eff_pool} · 协议 {eff_protos}"
-                            )),
-                    );
+                    card = card.child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!("将通过 {prov_label} 调用（支持 {eff_protos}{pool_suffix}）"),
+                    ));
                 }
             }
             body = body.child(card);
         }
 
-        body.child(
+        let content = body.child(
             div()
-                .pt_2()
+                .pt(px(4.))
                 .flex()
                 .justify_end()
-                .gap_2()
+                .gap(px(8.))
                 .child(
                     Button::new("rt-cancel")
                         .label("取消")
@@ -3122,61 +4761,76 @@ impl Render for RouterRouteSheetView {
                 )
                 .child(
                     Button::new("rt-save")
-                        .label("保存路由")
+                        .label("保存路线")
                         .primary()
                         .disabled(self.busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.save(window, cx);
                         })),
                 ),
-        )
+        );
+        animate_sheet_enter(content, self.sheet_anim_id.clone(), self.reduce_motion)
     }
 }
 
 struct RouterAliasSheetView {
     tx: UnboundedSender<Command>,
-    router_settings: Value,
+    reduce_motion: bool,
+    router_config: RouterConfigDto,
+    legacy_settings: Option<Value>,
+    original_alias: Option<String>,
     alias_input: Entity<InputState>,
     target_input: Entity<InputState>,
     route_names: Vec<String>,
     busy: bool,
     error: Option<String>,
+    sheet_anim_id: SharedString,
     _task: Option<Task<()>>,
 }
 
-/// 打开「新增/修改 `router-core` 逻辑别名」抽屉。
+/// Open built-in model alias add/edit sheet (`RouterConfigDto` -> `Command::SaveRouterConfig`,
+/// with optional legacy `router-core` fallback when connected to an older daemon).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open_router_alias_sheet(
     window: &mut Window,
     cx: &mut App,
     tx: UnboundedSender<Command>,
-    router_settings: Value,
+    reduce_motion: bool,
+    router_config: RouterConfigDto,
+    legacy_settings: Option<Value>,
     initial: Option<(String, String)>,
     route_names: Vec<String>,
 ) {
+    let original_alias = initial.as_ref().map(|(a, _)| a.clone());
     let (a, t) = initial.unwrap_or_default();
     let title = if a.is_empty() {
-        "新增模型逻辑别名".to_string()
+        "添加模型别名".to_string()
     } else {
-        format!("编辑逻辑别名 · {a}")
+        format!("编辑模型别名 · {a}")
     };
     let alias_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("别名，如 smart / claude-sonnet-4-5")
+            .placeholder("别名，例如 smart / fast / claude-default")
             .default_value(a)
     });
     let target_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("目标路由名，或 <peer_id>/<model>")
+            .placeholder("目标模型或路线名称")
             .default_value(t)
     });
+    let sheet_anim_id = next_sheet_anim_id("router-alias-sheet");
     let view = cx.new(|_| RouterAliasSheetView {
         tx,
-        router_settings,
+        reduce_motion,
+        router_config,
+        legacy_settings,
+        original_alias,
         alias_input,
         target_input,
         route_names,
         busy: false,
         error: None,
+        sheet_anim_id,
         _task: None,
     });
     window.open_sheet(cx, move |sheet, _window, _cx| {
@@ -3190,24 +4844,20 @@ pub(super) fn open_router_alias_sheet(
 
 impl Render for RouterAliasSheetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_3().pb_4();
+        let mut body = div().flex().flex_col().gap(px(12.)).pb(px(16.));
         if let Some(err) = &self.error {
             body = body.child(sheet_error_box(err, cx));
         }
 
         body = body
-            .child(field_label(
-                "别名名称",
-                Some("Agent 请求时使用的逻辑模型名"),
-                cx,
-            ))
+            .child(field_label("别名名称", Some("AI 工具中填写的简短名称"), cx))
             .child(Input::new(&self.alias_input))
-            .child(field_label("目标路由或对等节点模型", None, cx))
+            .child(field_label("指向的目标模型或路线", None, cx))
             .child(Input::new(&self.target_input));
 
         if !self.route_names.is_empty() {
             let cur_target = self.target_input.read(cx).value().trim().to_string();
-            let mut pills = div().flex().flex_wrap().gap_1();
+            let mut pills = div().flex().flex_wrap().gap(px(6.));
             for (i, rn) in self.route_names.iter().take(16).enumerate() {
                 let target = rn.clone();
                 let active = cur_target == *rn;
@@ -3226,16 +4876,16 @@ impl Render for RouterAliasSheetView {
                 );
             }
             body = body
-                .child(field_label("快速选择已有路由", None, cx))
+                .child(field_label("快速选择已有路线", None, cx))
                 .child(pills);
         }
 
-        body.child(
+        let content = body.child(
             div()
-                .pt_2()
+                .pt(px(4.))
                 .flex()
                 .justify_end()
-                .gap_2()
+                .gap(px(8.))
                 .child(
                     Button::new("alias-cancel")
                         .label("取消")
@@ -3252,43 +4902,44 @@ impl Render for RouterAliasSheetView {
                             let alias = this.alias_input.read(cx).value().trim().to_string();
                             let target = this.target_input.read(cx).value().trim().to_string();
                             if alias.is_empty() || target.is_empty() {
-                                this.error = Some("别名名称与目标均不能为空".into());
+                                this.error = Some("别名与目标均不能为空".into());
                                 cx.notify();
                                 return;
                             }
-                            let routes = router_routes_from_settings(&this.router_settings);
-                            let mut aliases: BTreeMap<String, String> =
-                                router_aliases_from_settings(&this.router_settings);
-                            aliases.insert(alias, target);
-                            let default_route = this
-                                .router_settings
-                                .get("default_route")
-                                .and_then(Value::as_str);
-                            let next = apply_router_settings(
-                                &this.router_settings,
-                                &routes,
-                                default_route,
-                                &aliases,
-                            );
-                            this.busy = true;
-                            this.error = None;
-                            this._task = Some(send_hub_request(
-                                this.tx.clone(),
-                                Request::SaveRouterSettings(next),
-                                window,
-                                cx,
-                                |view, res, window, cx| {
-                                    view.busy = false;
-                                    match res {
-                                        Ok(_) => window.close_sheet(cx),
-                                        Err(e) => view.error = Some(e),
-                                    }
-                                },
-                            ));
-                            cx.notify();
+                            let mut next = this.router_config.clone();
+                            if let Some(orig) = &this.original_alias
+                                && orig != &alias
+                            {
+                                next.aliases.remove(orig);
+                            }
+                            next.aliases.insert(alias, target);
+                            if let Some(legacy_base) = &this.legacy_settings {
+                                let legacy_val =
+                                    router_config_to_legacy_settings(legacy_base, &next);
+                                this.busy = true;
+                                this.error = None;
+                                this._task = Some(send_hub_request(
+                                    this.tx.clone(),
+                                    Request::SaveRouterSettings(legacy_val),
+                                    window,
+                                    cx,
+                                    |view, res, window, cx| {
+                                        view.busy = false;
+                                        match res {
+                                            Ok(_) => window.close_sheet(cx),
+                                            Err(e) => view.error = Some(e),
+                                        }
+                                    },
+                                ));
+                                cx.notify();
+                            } else {
+                                let _ = this.tx.send(Command::SaveRouterConfig(next));
+                                window.close_sheet(cx);
+                            }
                         })),
                 ),
-        )
+        );
+        animate_sheet_enter(content, self.sheet_anim_id.clone(), self.reduce_motion)
     }
 }
 
@@ -3323,7 +4974,6 @@ mod tests {
             toggle_protocol_csv("openai,anthropic", "anthropic"),
             "openai"
         );
-        // 保留至少一个协议避免清空
         assert_eq!(toggle_protocol_csv("openai", "openai"), "openai");
     }
 
@@ -3354,5 +5004,99 @@ mod tests {
         ];
         assert_eq!(default_keypool_option_index(&opts), Some(2));
         assert_eq!(default_keypool_option_index(&[]), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn effective_extra_pools_renders_arbitrary_plugin_declared_pools_without_hardcoding() {
+        let cap = ProviderCapabilityInfo {
+            plugin_id: "provider-acme".into(),
+            provider_id: "acme".into(),
+            name: "Acme AI".into(),
+            extra_pools: vec![
+                KeyPoolSpec {
+                    pool: "acme".into(), // duplicate of primary pool -> filtered out
+                    label: "Primary".into(),
+                    ..KeyPoolSpec::default()
+                },
+                KeyPoolSpec {
+                    pool: "acme-mgmt".into(),
+                    label: "Management Key".into(),
+                    description: Some("Query billing and quota".into()),
+                    purpose: Some("quota".into()),
+                    optional: true,
+                    prefixes: vec!["sk-mg-".into()],
+                    console_url: Some("https://acme.example/keys".into()),
+                },
+                KeyPoolSpec {
+                    pool: "acme-audit".into(),
+                    label: "Audit Key".into(),
+                    optional: true,
+                    ..KeyPoolSpec::default()
+                },
+            ],
+            ..ProviderCapabilityInfo::default()
+        };
+        let pools = effective_extra_pools(&cap);
+        assert_eq!(pools.len(), 2);
+        assert_eq!(pools[0].pool, "acme-mgmt");
+        assert_eq!(pools[0].label, "Management Key");
+        assert_eq!(pools[1].pool, "acme-audit");
+
+        // Legacy quota_pool fallback when extra_pools is empty
+        let legacy = ProviderCapabilityInfo {
+            plugin_id: "provider-legacy".into(),
+            provider_id: "legacy".into(),
+            quota_pool: Some("legacy-quota".into()),
+            ..ProviderCapabilityInfo::default()
+        };
+        let legacy_pools = effective_extra_pools(&legacy);
+        assert_eq!(legacy_pools.len(), 1);
+        assert_eq!(legacy_pools[0].pool, "legacy-quota");
+        assert!(legacy_pools[0].optional);
+    }
+
+    #[core::prelude::v1::test]
+    fn compute_model_selection_smartly_switches_between_all_and_allowlist() {
+        let all: Vec<String> = (1..=10).map(|i| format!("m-{i}")).collect();
+
+        // 1. All enabled without allowlist preference -> mode = "all", empty lists
+        let set_all: BTreeSet<String> = all.iter().cloned().collect();
+        let req_all = compute_model_selection_request("p", "prov", false, &all, &set_all);
+        assert_eq!(req_all.mode, "all");
+        assert!(req_all.enabled.is_empty());
+        assert!(req_all.disabled.is_empty());
+
+        // 2. Disable 2 out of 10 -> stays mode = "all", disabled = [m-9, m-10]
+        let mut set_most = set_all.clone();
+        set_most.remove("m-9");
+        set_most.remove("m-10");
+        let req_most = compute_model_selection_request("p", "prov", false, &all, &set_most);
+        assert_eq!(req_most.mode, "all");
+        assert_eq!(req_most.disabled, vec!["m-9", "m-10"]);
+
+        // 3. Disable all then cherry-pick 2 -> prefer_allowlist = true -> mode = "allowlist"
+        let set_few: BTreeSet<String> = ["m-1".into(), "m-3".into()].into_iter().collect();
+        let req_cherry = compute_model_selection_request("p", "prov", true, &all, &set_few);
+        assert_eq!(req_cherry.mode, "allowlist");
+        assert_eq!(req_cherry.enabled, vec!["m-1", "m-3"]);
+        assert!(req_cherry.disabled.is_empty());
+
+        // 4. Even without prefer_allowlist, keeping < 50% of >=6 models switches to allowlist
+        let req_auto = compute_model_selection_request("p", "prov", false, &all, &set_few);
+        assert_eq!(req_auto.mode, "allowlist");
+        assert_eq!(req_auto.enabled, vec!["m-1", "m-3"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn format_context_and_reasoning_summary_match_everyday_chinese() {
+        assert_eq!(format_context_tokens(131_072), "128K");
+        assert_eq!(format_context_tokens(200_000), "200K");
+        assert_eq!(format_context_tokens(524_288), "512K");
+        assert_eq!(format_context_tokens(1_048_576), "1M");
+        assert_eq!(format_reasoning_summary(&[]), None);
+        assert_eq!(
+            format_reasoning_summary(&["low".into(), "medium".into(), "high".into()]),
+            Some("支持思考: 浅/中/深".to_string())
+        );
     }
 }

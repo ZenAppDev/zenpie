@@ -129,14 +129,22 @@ fn log_tail(path: &Path) -> String {
     lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
-async fn spawn(opts: &DaemonOptions, dirs: &Dirs) -> Result<Child, DaemonError> {
-    std::fs::create_dir_all(&dirs.logs).map_err(io)?;
-    let log_path = dirs.logs.join("zenpied-boot.log");
+fn open_boot_log(logs_dir: &Path) -> Result<(PathBuf, std::fs::File), DaemonError> {
+    std::fs::create_dir_all(logs_dir).map_err(io)?;
+    let log_path = logs_dir.join("zenpied-boot.log");
+    // 每次拉起守护进程时截断 pre-tracing 引导日志，避免长期运行无限增长
+    // （运行期诊断日志已由 zenpied 写入按日滚动的 `zenpied-runtime.YYYY-MM-DD.log`）。
     let log = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(true)
         .open(&log_path)
         .map_err(io)?;
+    Ok((log_path, log))
+}
+
+async fn spawn(opts: &DaemonOptions, dirs: &Dirs) -> Result<Child, DaemonError> {
+    let (log_path, log) = open_boot_log(&dirs.logs)?;
     let mut cmd = Command::new(&opts.bin);
     // Windows 上桌面端为 GUI 子系统，拉起控制台形态的 zenpied 必须带 CREATE_NO_WINDOW，
     // 否则系统会弹出常驻黑色控制台窗口（01-architecture.md §2.2）。
@@ -328,5 +336,30 @@ impl DaemonCtl {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::open_boot_log;
+
+    #[test]
+    fn boot_log_truncates_previous_run_output() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let logs_dir = tmp.path().join("logs");
+
+        let (path, mut first) = open_boot_log(&logs_dir).expect("open first boot log");
+        writeln!(first, "stale boot error from previous session").expect("write first");
+        drop(first);
+
+        let (path2, mut second) = open_boot_log(&logs_dir).expect("open second boot log");
+        assert_eq!(path, path2);
+        writeln!(second, "fresh boot line").expect("write second");
+        drop(second);
+
+        let content = std::fs::read_to_string(&path).expect("read boot log");
+        assert_eq!(content.trim(), "fresh boot line");
     }
 }

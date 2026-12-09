@@ -15,7 +15,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use zenpie_decl::{Assignment, LoadMode, Targets};
+pub use zenpie_decl::{
+    ActionSpec, ActionStyle, Assignment, ConfigSchema, FieldKind, FieldSpec, LoadMode,
+    PluginUiDescribe, SelectOption, StatusItem, StatusTone, StatusView, Targets, VisibleWhen,
+};
 
 /// 管理面鉴权头（§6）。
 pub const ADMIN_HEADER: &str = "x-zenpie-admin-key";
@@ -68,8 +71,24 @@ pub mod paths {
     pub const PROVIDERS_MODELS: &str = "/api/v1/providers/models";
     /// 手动强制刷新供应商模型目录（绕过 Fresh TTL，可选增量同步路由）。
     pub const PROVIDERS_MODELS_REFRESH: &str = "/api/v1/providers/models/refresh";
+    /// 更新单个供应商的模型启用/停用选择（`All` / `Allowlist`）。
+    pub const PROVIDERS_MODELS_SELECTION: &str = "/api/v1/providers/models/selection";
+    /// 全局与按 Agent 的模型策略（上下文窗口上限、默认思考强度）。
+    pub const MODELS_POLICY: &str = "/api/v1/models/policy";
+    /// 本机网络与代理配置读写（`~/.zenpie/config/network.toml`，支持热重载）。
+    pub const NETWORK: &str = "/api/v1/network";
+    /// 本机代理连通性测试。
+    pub const NETWORK_TEST: &str = "/api/v1/network/test";
     /// 已接入的远程 MCP 服务列表与手动新增入口。
     pub const MCP_SERVERS: &str = "/api/v1/mcp/servers";
+    /// Built-in MCP Hub configuration (servers, 3D assignments, search sources).
+    pub const MCP_CONFIG: &str = "/api/v1/mcp/config";
+    /// Built-in WebSearch/Fetch source configuration.
+    pub const MCP_SEARCH: &str = "/api/v1/mcp/search";
+    /// Built-in Skills Hub configuration (`enabled`).
+    pub const SKILLS_CONFIG: &str = "/api/v1/skills/config";
+    /// Built-in Router configuration (`routes`, `aliases`, `default_route`).
+    pub const ROUTER: &str = "/api/v1/router";
     /// 订阅源。
     pub const SOURCES: &str = "/api/v1/plugins/sources";
     /// 纯本地只读索引目录（仅读本地缓存与已读基线，严禁外网请求，11 规范 §4.3）。
@@ -98,6 +117,10 @@ pub mod paths {
     pub const SHUTDOWN: &str = "/api/v1/shutdown";
     /// 最近插件与网关日志（已打码）。
     pub const LOGS: &str = "/api/v1/logs";
+    /// 磁盘诊断与审计日志文件清单（`~/.zenpie/logs/`）。
+    pub const LOGS_FILES: &str = "/api/v1/logs/files";
+    /// 读取单个日志文件的尾部内容（严格目录禁闭校验）。
+    pub const LOGS_TAIL: &str = "/api/v1/logs/tail";
     /// 管理面对等节点列表与注册（08 规范 §8.2）。
     pub const PEERS: &str = "/api/v1/peers";
     /// 推理面只读联邦自有能力目录（08 规范 §8.1）。
@@ -108,6 +131,8 @@ pub mod paths {
     pub const REQUESTS: &str = "/api/v1/requests";
     /// 中间件与观察者执行管线配置与运行态（12 规范 §5.2）。
     pub const PIPELINE: &str = "/api/v1/pipeline";
+    /// 独占 `protocol` 协议转换槽位配置与运行态（14 规范 §7.2）。
+    pub const PROTOCOL: &str = "/api/v1/protocol";
     /// 跨设备同步状态（13 规范 §8.2）。
     pub const SYNC_STATUS: &str = "/api/v1/sync/status";
     /// 跨设备同步配置读写（13 规范 §8.2）。
@@ -158,6 +183,11 @@ pub mod paths {
     /// `/api/v1/plugins/{id}/settings/{module}`。
     pub fn settings(id: &str, module: &str) -> String {
         format!("/api/v1/plugins/{id}/settings/{module}")
+    }
+
+    /// `/api/v1/plugins/{id}/ui/{method}` (`describe` / `render-view` / `invoke-action`).
+    pub fn plugin_ui(id: &str, method: &str) -> String {
+        format!("/api/v1/plugins/{id}/ui/{method}")
     }
 
     /// `/api/v1/keypools/{plugin}/{pool}/keys`。
@@ -328,6 +358,12 @@ pub struct Status {
     pub safe_mode: bool,
     /// 配置修订号：任何管理写操作都会递增，桌面端据此无感刷新。
     pub revision: u64,
+    /// Whether MCP Hub capability is currently enabled (built-in or external `Slot::Mcp` plugin).
+    #[serde(default = "default_true")]
+    pub mcp_enabled: bool,
+    /// Whether Skills Hub capability is currently enabled (built-in or external `Slot::Skills` plugin).
+    #[serde(default = "default_true")]
+    pub skills_enabled: bool,
 }
 
 /// 插件在网关里的状态。
@@ -519,6 +555,15 @@ pub struct TraceHop {
     /// 补充说明（已脱敏）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// 实际发往上游的目标协议（14 规范 §7.2；未发生转换时可为空）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_protocol: Option<String>,
+    /// 本跳是否触发了跨协议转换。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub translated: bool,
+    /// 本跳跨协议转换产生的有损降级警告摘要（`best_effort` 模式）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translation_warnings: Vec<String>,
 }
 
 /// 一次推理或 MCP 工具调用在本节点上的追踪记录（`GET /api/v1/requests`）。
@@ -572,6 +617,27 @@ pub struct RequestTrace {
     /// 本次是否触发了用户显式放行的跨安全域回退（08 规范 §4.3）。
     #[serde(default)]
     pub cross_zone_fallback: bool,
+    /// 实际发往上游的路由模型 ID（来自最终承接跳）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_model: Option<String>,
+    /// 上游响应载荷回传的实际服务模型 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_model: Option<String>,
+    /// 生效的思考强度（入站请求解析或网关按 Agent 策略注入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// 上游返回的思考/推理 Token 数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    /// 响应流中是否观测到思考/推理内容块（如 Anthropic 未单独回报 token 时的 `thinking` 增量）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reasoning_observed: bool,
+    /// 上游结束原因（如 `stop`、`end_turn`、`STOP`、`max_tokens`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    /// 请求失败或降级时的已脱敏错误摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_summary: Option<String>,
     /// 依次尝试的各跳。
     #[serde(default)]
     pub hops: Vec<TraceHop>,
@@ -631,6 +697,270 @@ pub struct ProviderDescriptorInfo {
     /// 独立配额管理 KeyPool 提示（省略时默认同 `provider_id`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_pool: Option<String>,
+}
+
+/// Additional named KeyPool declared by a provider descriptor (e.g. a separate
+/// management/quota key pool alongside the primary inference pool).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct KeyPoolSpec {
+    /// KeyPool identifier (matches `plugin.toml` `key_pools`).
+    pub pool: String,
+    /// Human-readable display label (e.g. `"Management Key"`).
+    #[serde(default)]
+    pub label: String,
+    /// Optional helper description shown in UI forms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional purpose hint (e.g. `"quota"`, `"billing"`, `"admin"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// Whether configuring this extra pool is optional for normal inference.
+    #[serde(default)]
+    pub optional: bool,
+    /// Optional expected key prefixes for UI hints (e.g. `["sk-mg-v1-"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefixes: Vec<String>,
+    /// Optional console URL where users obtain or manage this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
+}
+
+/// Extended provider descriptor with backward-compatible optional capability hints
+/// returned by `GET /api/v1/providers`.
+///
+/// Deserializers expecting [`ProviderDescriptorInfo`] silently ignore the extra fields, while
+/// callers using [`ProviderCapabilityInfo`] receive protocol & custom-instance metadata so Core
+/// never needs to hardcode `"provider-std"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderCapabilityInfo {
+    /// Owning plugin ID (e.g., `"provider-std"`, `"provider-minimax"`).
+    pub plugin_id: String,
+    /// Plugin display name.
+    #[serde(default)]
+    pub plugin_name: String,
+    /// Provider ID (also the default KeyPool name).
+    pub provider_id: String,
+    /// Provider display name.
+    #[serde(default)]
+    pub name: String,
+    /// Supported auth methods (`["api_key"]`, `["device_code"]`, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth: Vec<String>,
+    /// Whether quota query is supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_supported: Option<bool>,
+    /// Optional separate quota KeyPool hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pool: Option<String>,
+    /// Supported canonical inference protocols (e.g., `["openai_chat", "anthropic"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+    /// Whether this provider plugin supports user-defined custom upstream instances.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_custom_instances: bool,
+    /// Optional default upstream API base URL hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_base_url: Option<String>,
+    /// Optional additional KeyPools declared by the provider (e.g. separate management/quota keys).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_pools: Vec<KeyPoolSpec>,
+}
+
+impl From<ProviderCapabilityInfo> for ProviderDescriptorInfo {
+    fn from(info: ProviderCapabilityInfo) -> Self {
+        Self {
+            plugin_id: info.plugin_id,
+            plugin_name: info.plugin_name,
+            provider_id: info.provider_id,
+            name: info.name,
+            auth: info.auth,
+            quota_supported: info.quota_supported,
+            quota_pool: info.quota_pool,
+        }
+    }
+}
+
+/// Built-in router candidate DTO (`GET/PUT /api/v1/router`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RouterCandidateDto {
+    /// `"provider"` (default) or `"peer"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Local provider plugin ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    /// Provider ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// KeyPool name (defaults to `provider`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Federated peer alias ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    /// Upstream model ID.
+    #[serde(default)]
+    pub model: String,
+    /// Single protocol hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// Multi-protocol hint list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+    /// Optional cross-zone fallback override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_cross_zone_fallback: Option<bool>,
+    /// Optional cross-protocol translation override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_protocol_translation: Option<bool>,
+}
+
+/// Built-in route group DTO (`GET/PUT /api/v1/router`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouterRouteDto {
+    /// Logical model name.
+    pub name: String,
+    /// `"failover"` (default), `"round_robin"`, or `"random"`.
+    #[serde(default = "default_router_strategy")]
+    pub strategy: String,
+    /// Allow fallback across security zones (default `false`).
+    #[serde(default)]
+    pub allow_cross_zone_fallback: bool,
+    /// Allow cross-protocol translation when needed (default `true`).
+    #[serde(default = "default_true")]
+    pub allow_protocol_translation: bool,
+    /// Whether this route group was auto-generated by provider model discovery.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_discovered: bool,
+    /// Ordered candidates.
+    #[serde(default)]
+    pub candidates: Vec<RouterCandidateDto>,
+}
+
+fn default_router_strategy() -> String {
+    "failover".to_string()
+}
+
+impl Default for RouterRouteDto {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            strategy: default_router_strategy(),
+            allow_cross_zone_fallback: false,
+            allow_protocol_translation: true,
+            auto_discovered: false,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+/// Built-in router configuration DTO (`GET/PUT /api/v1/router`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RouterConfigDto {
+    /// Logical model route groups.
+    #[serde(default)]
+    pub routes: Vec<RouterRouteDto>,
+    /// Logical aliases (`alias -> route_name` or `<peer_id>/<model>`).
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    /// Optional fallback default route group name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_route: Option<String>,
+}
+
+/// Built-in WebSearch/Fetch source DTO (`GET/PUT /api/v1/mcp/search`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSourceDto {
+    /// Source ID (e.g., `"anysearch"`, `"tavily"`, `"exa"`, `"brave"`, `"searxng"`).
+    pub id: String,
+    /// Provider kind (`"anysearch"` | `"tavily"` | `"exa"` | `"brave"` | `"searxng"`).
+    #[serde(default)]
+    pub kind: String,
+    /// Optional custom base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Optional KeyPool name under `"mcp-hub"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Whether this source is enabled.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for SearchSourceDto {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: String::new(),
+            base_url: None,
+            pool: None,
+            enabled: true,
+        }
+    }
+}
+
+/// Built-in WebSearch/Fetch configuration DTO (`GET/PUT /api/v1/mcp/search`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SearchConfigDto {
+    /// Ordered search sources with automatic failover.
+    #[serde(default)]
+    pub sources: Vec<SearchSourceDto>,
+}
+
+/// Built-in MCP Hub overview DTO (`GET /api/v1/mcp/config`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpConfigDto {
+    /// Whether the built-in MCP Hub is enabled (default `true`).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Registered remote MCP servers (redacted auth headers).
+    #[serde(default)]
+    pub servers: Vec<McpServerInfo>,
+    /// Per-entry 3D assignments (`enabled` x `targets` x `load_mode`).
+    #[serde(default)]
+    pub assignments: Vec<Assignment>,
+    /// Built-in WebSearch/Fetch source configuration.
+    #[serde(default)]
+    pub search: SearchConfigDto,
+}
+
+impl Default for McpConfigDto {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            servers: Vec::new(),
+            assignments: Vec::new(),
+            search: SearchConfigDto::default(),
+        }
+    }
+}
+
+/// Partial update request for built-in MCP Hub config (`PUT /api/v1/mcp/config`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateMcpConfigRequest {
+    /// Enable or disable the built-in MCP Hub when `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Replace 3D assignments when `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignments: Option<Vec<Assignment>>,
+    /// Replace WebSearch/Fetch sources when `Some`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchConfigDto>,
+}
+
+/// Built-in Skills Hub configuration DTO (`GET/PUT /api/v1/skills/config`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsConfigDto {
+    /// Whether the built-in Skills Hub is enabled (default `true`).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for SkillsConfigDto {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// 订阅/OAuth 供应商登录第一步请求（`POST /api/v1/providers/{plugin}/{provider}/authorize`）。
@@ -969,8 +1299,12 @@ pub struct ProviderModelLimit {
     pub output: Option<u64>,
 }
 
+fn default_selection_mode_all() -> String {
+    "all".to_string()
+}
+
 /// 归一化后的单条供应商模型元数据。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelItem {
     /// 模型 ID（推理请求与路由主键）。
     pub id: String,
@@ -995,10 +1329,37 @@ pub struct ProviderModelItem {
     /// 支持的推理接口列表。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_apis: Vec<String>,
+    /// 该模型是否在当前供应商可见性规则下启用（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 有序的思考强度档位列表（按插件真源或推理模型协议兜底解析；非推理模型恒为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
+    /// 插件或模型声明的默认思考强度（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+}
+
+impl Default for ProviderModelItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            owned_by: None,
+            protocols: Vec::new(),
+            limit: None,
+            capabilities: None,
+            preferred_api: None,
+            supported_apis: Vec::new(),
+            enabled: true,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
+        }
+    }
 }
 
 /// 单个 `(plugin_id, provider_id)` 的模型目录缓存条目。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderModelsEntry {
     /// 插件 id（如 `"provider-std"`、`"provider-minimax"`）。
     pub plugin_id: String,
@@ -1037,6 +1398,250 @@ pub struct ProviderModelsEntry {
     /// 本次刷新较上次下线的模型 ID。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<String>,
+    /// 当前模型选择模式（`"all"` | `"allowlist"`）。
+    #[serde(default = "default_selection_mode_all")]
+    pub selection_mode: String,
+    /// 当前已启用的模型数量。
+    #[serde(default)]
+    pub enabled_count: usize,
+}
+
+impl Default for ProviderModelsEntry {
+    fn default() -> Self {
+        Self {
+            plugin_id: String::new(),
+            provider_id: String::new(),
+            label: String::new(),
+            pool: String::new(),
+            protocols: Vec::new(),
+            status: ProviderModelFetchStatus::default(),
+            models: Vec::new(),
+            fetched_at: 0,
+            stale: false,
+            error: None,
+            latency_ms: 0,
+            added: Vec::new(),
+            removed: Vec::new(),
+            selection_mode: default_selection_mode_all(),
+            enabled_count: 0,
+        }
+    }
+}
+
+/// `PUT /api/v1/providers/models/selection` 请求体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProviderModelsSelectionRequest {
+    /// 目标插件 ID（如 `"provider-zenmux"`）。
+    pub plugin_id: String,
+    /// 目标供应商 ID（如 `"zenmux-builder"`）。
+    pub provider_id: String,
+    /// 选择模式：`"all"`（默认全开，仅排除 `disabled`）或 `"allowlist"`（仅启用 `enabled`）。
+    #[serde(default = "default_selection_mode_all")]
+    pub mode: String,
+    /// 显式启用的模型 ID（`allowlist` 模式下生效）。
+    #[serde(default)]
+    pub enabled: Vec<String>,
+    /// 显式停用的模型 ID（`all` 模式下生效）。
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+impl Default for UpdateProviderModelsSelectionRequest {
+    fn default() -> Self {
+        Self {
+            plugin_id: String::new(),
+            provider_id: String::new(),
+            mode: default_selection_mode_all(),
+            enabled: Vec::new(),
+            disabled: Vec::new(),
+        }
+    }
+}
+
+/// 模型归属供应商元信息（附加于 `/v1/models` 条目 `providers[]`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ModelProviderOrigin {
+    /// 所属插件 ID（如 `"provider-std"`）。
+    pub plugin: String,
+    /// 供应商 ID（如 `"anthropic"`）。
+    pub provider: String,
+    /// 人类可读展示名（如 `"Anthropic"`）。
+    #[serde(default)]
+    pub label: String,
+}
+
+/// `/v1/models` 响应单条模型的富结构视图（兼容标准 OpenAI 字段与 ZenPie 增量扩展字段）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InferenceModelItem {
+    /// 路由模型 ID。
+    pub id: String,
+    /// OpenAI 兼容归属标识。
+    #[serde(default)]
+    pub owned_by: String,
+    /// 所属安全域。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// 所属环境标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// 是否经跨协议转换可达。
+    #[serde(default)]
+    pub translated: bool,
+    /// 背后承接的供应商来源列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ModelProviderOrigin>,
+    /// 支持的思考强度档位列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
+    /// 默认思考强度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+    /// 已应用全局/按 Agent 上下文上限裁剪后的模型窗口与输出上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ProviderModelLimit>,
+}
+
+/// 全局与按 Agent 模型策略 DTO（`GET/PUT /api/v1/models/policy`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ModelPolicyDto {
+    /// 全局最大上下文窗口上限（token，如 `524288`）；`None` 表示不限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_max_context_tokens: Option<u64>,
+    /// 按 Agent 覆盖的最大上下文窗口上限（`agent_id -> tokens`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_agent_max_context_tokens: BTreeMap<String, u64>,
+    /// 按 Agent 配置的默认思考强度（`agent_id -> effort`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_agent_reasoning_effort: BTreeMap<String, String>,
+}
+
+impl ModelPolicyDto {
+    /// 解析针对指定 Agent 的有效上下文窗口上限（Agent 级覆盖优先于全局上限）。
+    pub fn effective_context_cap(&self, agent: Option<&str>) -> Option<u64> {
+        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(&cap) = self.per_agent_max_context_tokens.get(a)
+            && cap > 0
+        {
+            return Some(cap);
+        }
+        self.global_max_context_tokens.filter(|&v| v > 0)
+    }
+
+    /// 将上下文上限应用到模型原生上下文窗口：`min(native, cap)`（绝不放大更小的模型，也不凭空伪造上限）。
+    pub fn cap_context(&self, agent: Option<&str>, native: Option<u64>) -> Option<u64> {
+        let native = native?;
+        match self.effective_context_cap(agent) {
+            Some(cap) => Some(native.min(cap)),
+            None => Some(native),
+        }
+    }
+
+    /// 查询指定 Agent 配置的默认思考强度。
+    pub fn reasoning_effort_for_agent(&self, agent: Option<&str>) -> Option<&str> {
+        let a = agent.map(str::trim).filter(|s| !s.is_empty())?;
+        self.per_agent_reasoning_effort
+            .get(a)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+fn default_network_mode() -> String {
+    "system".to_string()
+}
+
+/// 本机网络与代理配置 DTO（`GET/PUT /api/v1/network`，对应 `~/.zenpie/config/network.toml`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfigDto {
+    /// 代理模式：`"system"`（默认）/ `"custom"` / `"direct"`。
+    #[serde(default = "default_network_mode")]
+    pub mode: String,
+    /// 自定义 HTTP 代理 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_proxy: Option<String>,
+    /// 自定义 HTTPS 代理 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https_proxy: Option<String>,
+    /// 自定义全局代理 URL（支持 `http://` / `https://` / `socks5://` / `socks5h://`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_proxy: Option<String>,
+    /// 代理绕过规则（逗号或分号分隔）。
+    #[serde(default)]
+    pub no_proxy: String,
+    /// 只读生效来源（`"direct"` / `"custom"` / `"env"` / `"windows-wininet"` / `"macos-scutil"` / `"none"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_source: Option<String>,
+    /// 只读生效代理摘要（密码已脱敏）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_proxy: Option<String>,
+}
+
+impl Default for NetworkConfigDto {
+    fn default() -> Self {
+        Self {
+            mode: default_network_mode(),
+            http_proxy: None,
+            https_proxy: None,
+            all_proxy: None,
+            no_proxy: String::new(),
+            effective_source: None,
+            effective_proxy: None,
+        }
+    }
+}
+
+/// `POST /api/v1/network/test` 请求体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct NetworkTestRequest {
+    /// 可选待测网络配置（省略时使用当前已保存的 `network.toml`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<NetworkConfigDto>,
+    /// 探测目标 URL（省略时默认 `"https://api.github.com"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_url: Option<String>,
+}
+
+/// `POST /api/v1/network/test` 响应体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct NetworkTestResultDto {
+    /// 探测目标 URL。
+    pub test_url: String,
+    /// HTTP 响应状态码。
+    pub status: u16,
+    /// 往返耗时（毫秒）。
+    pub latency_ms: u64,
+    /// 生效模式。
+    pub mode: String,
+    /// 生效代理来源。
+    pub source: String,
+    /// 脱敏后的生效代理摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_proxy: Option<String>,
+}
+
+/// 单个持久化日志文件信息（`GET /api/v1/logs/files`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LogFileInfo {
+    /// 文件名（仅文件名，不含目录路径）。
+    pub name: String,
+    /// 文件完整路径。
+    pub path: String,
+    /// 文件大小（字节）。
+    pub size_bytes: u64,
+    /// 最近修改时间（Unix 秒）。
+    pub modified_at: u64,
+}
+
+/// 单个日志文件尾部读取结果（`GET /api/v1/logs/tail`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LogTailResponse {
+    /// 文件名。
+    pub name: String,
+    /// 实际返回行数。
+    pub lines: usize,
+    /// 尾部文本内容。
+    pub content: String,
 }
 
 /// `GET /api/v1/providers/models` 与 `POST /api/v1/providers/models/refresh` 响应。
@@ -1451,9 +2056,12 @@ impl PluginUpdateStatus {
 /// 权限增量（05 规范 §5.1）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDiff {
-    /// 新增允许访问的 HTTPS 域名。
+    /// 新增允许访问的 HTTP(S) 域名；普通插件仅 HTTPS，provider 可访问 HTTP。
     #[serde(default)]
     pub http_allow_hosts: Vec<String>,
+    /// 新允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
+    #[serde(default)]
+    pub allow_private_network: bool,
     /// 新增总线调用槽位。
     #[serde(default)]
     pub use_slots: Vec<String>,
@@ -1472,6 +2080,7 @@ impl CapabilityDiff {
     /// 是否没有任何新增权限。
     pub fn is_empty(&self) -> bool {
         self.http_allow_hosts.is_empty()
+            && !self.allow_private_network
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()
@@ -2019,6 +2628,134 @@ pub struct ObserverFlushResult {
     /// 失败原因（成功时为空）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+// ------------------------------------------------------------------ 协议转换契约（14 规范 §7.2）
+
+/// 协议转换诊断响应头常量。
+pub mod protocol_headers {
+    /// `best_effort` 模式下向客户端暴露的有损降级警告摘要头（逗号分隔短码，上限 1 KiB）。
+    pub const TRANSLATION_WARNINGS: &str = "x-zenpie-translation-warnings";
+}
+
+/// 跨协议不对称特性的降级模式（14 规范 §6.2 / D4）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtocolLossyMode {
+    /// 尽力映射核心语义，无法表达的高级字段安全丢弃并记录警告（默认）。
+    #[default]
+    BestEffort,
+    /// 遇到不可无损表达的关键特性时返回 `400 (unsupported_feature)` 明确拒绝。
+    Strict,
+}
+
+impl ProtocolLossyMode {
+    /// 规范字符串标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BestEffort => "best_effort",
+            Self::Strict => "strict",
+        }
+    }
+
+    /// 解析字符串（大小写不敏感）。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "best_effort" => Some(Self::BestEffort),
+            "strict" => Some(Self::Strict),
+            _ => None,
+        }
+    }
+}
+
+fn default_protocol_max_instances() -> usize {
+    32
+}
+
+/// 协议转换配置（`PUT /api/v1/protocol`，对应 `gateway.json` `protocol` 段）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolConfig {
+    /// 不对称特性的降级策略（默认 `best_effort`）。
+    #[serde(default)]
+    pub lossy_mode: ProtocolLossyMode,
+    /// 是否在 `best_effort` 产生告警时附加 `X-Zenpie-Translation-Warnings` 响应头（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub expose_warning_header: bool,
+    /// `protocol` 槽位并发实例池上限（默认 32，范围 1..=128）。
+    #[serde(default = "default_protocol_max_instances")]
+    pub max_instances: usize,
+}
+
+impl Default for ProtocolConfig {
+    fn default() -> Self {
+        Self {
+            lossy_mode: ProtocolLossyMode::BestEffort,
+            expose_warning_header: true,
+            max_instances: default_protocol_max_instances(),
+        }
+    }
+}
+
+/// 一条有向协议转换能力声明。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolPair {
+    /// 入站源协议（如 `openai_chat`）。
+    pub from: String,
+    /// 出站目标协议（如 `anthropic`）。
+    pub to: String,
+    /// 是否支持流式 SSE 增量转换。
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+/// 独占 `protocol` 插件通过 `capabilities()` 声明的转换矩阵。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolCapabilities {
+    /// 能力载荷 schema 版本（当前为 1）。
+    #[serde(default)]
+    pub schema_version: u32,
+    /// 支持的协议列表。
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    /// 支持的有向转换对。
+    #[serde(default)]
+    pub pairs: Vec<ProtocolPair>,
+    /// 是否支持 `strict` 降级模式。
+    #[serde(default)]
+    pub supports_strict: bool,
+}
+
+/// `GET /api/v1/protocol` 响应：返回当前激活的独占协议转换插件、能力矩阵、配置与实时运行指标。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtocolStatus {
+    /// 当前激活的独占 `protocol` 插件 id（未装或未激活时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_plugin: Option<String>,
+    /// 当前激活代版本号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    /// 已缓存的插件转换能力矩阵。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<ProtocolCapabilities>,
+    /// 当前生效的网关协议转换配置。
+    #[serde(default)]
+    pub config: ProtocolConfig,
+    /// 当前在途的跨协议转换并发调用数。
+    #[serde(default)]
+    pub active_streams: usize,
+    /// 生效的实例池并发上限。
+    #[serde(default)]
+    pub max_instances: usize,
+    /// 累计成功转换次数。
+    #[serde(default)]
+    pub translations_ok: u64,
+    /// 累计转换失败次数。
+    #[serde(default)]
+    pub translations_failed: u64,
 }
 
 // ------------------------------------------------------------------ 跨设备配置同步契约（13 规范 §8.2）
@@ -2626,5 +3363,227 @@ mod tests {
         let wire = serde_json::to_string(&full).expect("ser trace");
         let back: RequestTrace = serde_json::from_str(&wire).expect("de trace");
         assert_eq!(back, full);
+    }
+
+    #[test]
+    fn route_b_hub_and_provider_capability_dtos_roundtrip() {
+        assert_eq!(paths::ROUTER, "/api/v1/router");
+        assert_eq!(paths::MCP_CONFIG, "/api/v1/mcp/config");
+        assert_eq!(paths::MCP_SEARCH, "/api/v1/mcp/search");
+        assert_eq!(paths::SKILLS_CONFIG, "/api/v1/skills/config");
+        assert_eq!(paths::PROTOCOL, "/api/v1/protocol");
+        assert_eq!(
+            paths::plugin_ui("provider-std", "describe"),
+            "/api/v1/plugins/provider-std/ui/describe"
+        );
+
+        let cap = ProviderCapabilityInfo {
+            plugin_id: "provider-std".into(),
+            plugin_name: "Standard Providers".into(),
+            provider_id: "openai".into(),
+            name: "OpenAI".into(),
+            auth: vec!["api_key".into()],
+            quota_supported: Some(false),
+            quota_pool: None,
+            protocols: vec!["openai_chat".into(), "openai_responses".into()],
+            supports_custom_instances: true,
+            default_base_url: Some("https://api.openai.com/v1".into()),
+            extra_pools: vec![KeyPoolSpec {
+                pool: "openai-admin".into(),
+                label: "Management Key".into(),
+                description: Some("Optional quota/admin key".into()),
+                purpose: Some("quota".into()),
+                optional: true,
+                prefixes: vec!["sk-admin-".into()],
+                console_url: Some(
+                    "https://platform.openai.com/settings/organization/admin-keys".into(),
+                ),
+            }],
+        };
+        let wire = serde_json::to_string(&cap).expect("ser cap");
+        let cap_back: ProviderCapabilityInfo = serde_json::from_str(&wire).expect("de cap");
+        assert_eq!(cap_back, cap);
+        // Existing ProviderDescriptorInfo consumers still decode the same payload cleanly.
+        let legacy: ProviderDescriptorInfo = serde_json::from_str(&wire).expect("de legacy");
+        assert_eq!(legacy, ProviderDescriptorInfo::from(cap));
+
+        let router = RouterConfigDto {
+            routes: vec![RouterRouteDto {
+                name: "gpt-4o".into(),
+                candidates: vec![RouterCandidateDto {
+                    plugin: Some("provider-std".into()),
+                    provider: Some("openai".into()),
+                    model: "gpt-4o".into(),
+                    protocol: Some("openai_chat".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            aliases: BTreeMap::from([("default".into(), "gpt-4o".into())]),
+            default_route: Some("gpt-4o".into()),
+        };
+        assert_eq!(
+            serde_json::from_str::<RouterConfigDto>(
+                &serde_json::to_string(&router).expect("ser router")
+            )
+            .expect("de router"),
+            router
+        );
+
+        let search = SearchConfigDto {
+            sources: vec![SearchSourceDto {
+                id: "anysearch".into(),
+                kind: "anysearch".into(),
+                pool: Some("anysearch".into()),
+                ..Default::default()
+            }],
+        };
+        let mcp = McpConfigDto {
+            enabled: true,
+            servers: vec![],
+            assignments: vec![Assignment {
+                id: "web_search".into(),
+                load_mode: LoadMode::Dynamic,
+                ..Default::default()
+            }],
+            search,
+        };
+        assert_eq!(
+            serde_json::from_str::<McpConfigDto>(&serde_json::to_string(&mcp).expect("ser mcp"))
+                .expect("de mcp"),
+            mcp
+        );
+
+        let skills = SkillsConfigDto { enabled: false };
+        assert_eq!(
+            serde_json::from_str::<SkillsConfigDto>(
+                &serde_json::to_string(&skills).expect("ser skills")
+            )
+            .expect("de skills"),
+            skills
+        );
+        // Legacy Status JSON without mcp_enabled/skills_enabled defaults both to true.
+        let legacy_status: Status = serde_json::from_value(serde_json::json!({
+            "version": "0.4.0",
+            "inference_addr": "127.0.0.1:3625",
+            "admin_addr": "127.0.0.1:3626",
+            "uptime_secs": 1,
+            "safe_mode": false,
+            "revision": 1
+        }))
+        .expect("de legacy status");
+        assert!(legacy_status.mcp_enabled);
+        assert!(legacy_status.skills_enabled);
+    }
+
+    #[test]
+    fn wave2_model_selection_policy_trace_network_and_log_dtos_roundtrip() {
+        assert_eq!(
+            paths::PROVIDERS_MODELS_SELECTION,
+            "/api/v1/providers/models/selection"
+        );
+        assert_eq!(paths::MODELS_POLICY, "/api/v1/models/policy");
+        assert_eq!(paths::NETWORK, "/api/v1/network");
+        assert_eq!(paths::NETWORK_TEST, "/api/v1/network/test");
+        assert_eq!(paths::LOGS_FILES, "/api/v1/logs/files");
+        assert_eq!(paths::LOGS_TAIL, "/api/v1/logs/tail");
+
+        // Legacy ProviderModelItem without enabled/reasoning_efforts deserializes with enabled = true.
+        let legacy_model: ProviderModelItem =
+            serde_json::from_value(serde_json::json!({"id": "gpt-4o"})).expect("legacy model");
+        assert!(legacy_model.enabled);
+        assert!(legacy_model.reasoning_efforts.is_empty());
+        assert_eq!(legacy_model.default_reasoning_effort, None);
+        assert!(ProviderModelItem::default().enabled);
+        assert_eq!(ProviderModelsEntry::default().selection_mode, "all");
+
+        let sel = UpdateProviderModelsSelectionRequest {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux-builder".into(),
+            mode: "allowlist".into(),
+            enabled: vec!["anthropic/claude-sonnet-4-6".into()],
+            disabled: vec![],
+        };
+        assert_eq!(
+            serde_json::from_str::<UpdateProviderModelsSelectionRequest>(
+                &serde_json::to_string(&sel).expect("ser sel")
+            )
+            .expect("de sel"),
+            sel
+        );
+
+        let policy = ModelPolicyDto {
+            global_max_context_tokens: Some(524_288),
+            per_agent_max_context_tokens: BTreeMap::from([("claude".into(), 200_000)]),
+            per_agent_reasoning_effort: BTreeMap::from([("claude".into(), "high".into())]),
+        };
+        assert_eq!(policy.cap_context(None, Some(1_000_000)), Some(524_288));
+        assert_eq!(policy.cap_context(None, Some(128_000)), Some(128_000));
+        assert_eq!(
+            policy.cap_context(Some("claude"), Some(1_000_000)),
+            Some(200_000)
+        );
+        assert_eq!(
+            serde_json::from_str::<ModelPolicyDto>(
+                &serde_json::to_string(&policy).expect("ser policy")
+            )
+            .expect("de policy"),
+            policy
+        );
+
+        let trace = RequestTrace {
+            request_id: "req_detail".into(),
+            instance_id: "inst_1".into(),
+            started_at_ms: 1_700_000_000_000,
+            kind: "inference".into(),
+            status: 200,
+            total_ms: 950,
+            actual_model: Some("claude-sonnet-4-6".into()),
+            served_model: Some("claude-sonnet-4-6-20260201".into()),
+            reasoning_effort: Some("high".into()),
+            reasoning_tokens: Some(640),
+            reasoning_observed: true,
+            stop_reason: Some("end_turn".into()),
+            error_summary: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<RequestTrace>(
+                &serde_json::to_string(&trace).expect("ser trace")
+            )
+            .expect("de trace"),
+            trace
+        );
+
+        let net = NetworkConfigDto {
+            mode: "custom".into(),
+            http_proxy: Some("http://127.0.0.1:7897".into()),
+            https_proxy: Some("http://127.0.0.1:7897".into()),
+            all_proxy: None,
+            no_proxy: "localhost,127.0.0.1".into(),
+            effective_source: Some("custom".into()),
+            effective_proxy: Some("http=http://127.0.0.1:7897".into()),
+        };
+        assert_eq!(
+            serde_json::from_str::<NetworkConfigDto>(
+                &serde_json::to_string(&net).expect("ser net")
+            )
+            .expect("de net"),
+            net
+        );
+
+        let log_file = LogFileInfo {
+            name: "zenpied-runtime.2026-12-09.log".into(),
+            path: "/tmp/logs/zenpied-runtime.2026-12-09.log".into(),
+            size_bytes: 1024,
+            modified_at: 1_700_000_000,
+        };
+        assert_eq!(
+            serde_json::from_str::<LogFileInfo>(
+                &serde_json::to_string(&log_file).expect("ser log")
+            )
+            .expect("de log"),
+            log_file
+        );
     }
 }

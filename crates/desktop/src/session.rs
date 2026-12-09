@@ -1,4 +1,5 @@
 //! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,23 +8,27 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
-    AddPeerRequest, KeySummary, LogEntry, McpServerInfo, McpServerTestResult, NewKeyRequest,
-    PeerInfo, PipelineConfig, PipelineStatus, PluginState, PoolStatus, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest,
-    Status as GatewayStatus, StorageStats, SyncConfigDto, SyncGatewaySnapshot,
-    SyncResolutionChoice, SyncStatus, UpdatePeerRequest, ZoneProfile,
+    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto,
+    McpServerInfo, McpServerTestResult, ModelPolicyDto, ModelProviderOrigin, NetworkConfigDto,
+    NetworkTestRequest, NetworkTestResultDto, NewKeyRequest, PeerInfo, PipelineConfig,
+    PipelineStatus, PluginState, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelLimit,
+    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest, RouterConfigDto,
+    SearchConfigDto, SkillsConfigDto, Status as GatewayStatus, StatusView, StorageStats,
+    SyncConfigDto, SyncGatewaySnapshot, SyncResolutionChoice, SyncStatus, UpdateMcpConfigRequest,
+    UpdatePeerRequest, UpdateProviderModelsSelectionRequest, ZoneProfile,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
-use zenpie_x::autostart::{self, AutostartConfig};
+use zenpie_x::autostart;
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use crate::agent_sync::{
-    AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
+    AgentKeyStore, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
-use crate::matrix::{Matrix, MatrixRow};
+use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow};
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginCenter, PluginDrawerRequest,
     PluginDrawerResponse, PluginHost, RemoteCatalogSnapshot,
@@ -31,6 +36,7 @@ use crate::plugins::{
 use crate::prefs::DesktopPrefs;
 use crate::shell::CapabilityPlugin;
 use crate::updater::{DesktopUpdater, UpdatePreferences};
+use crate::win_install::InstallInfo;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LiveAgentRow {
@@ -221,6 +227,7 @@ pub(crate) enum Command {
     /// 保存 `router-core` 路由表、默认路由与逻辑别名。
     SaveRouterSettings(serde_json::Value),
     SavePipeline(PipelineConfig),
+    SaveProtocol(ProtocolConfig),
     FlushObserver {
         id: String,
     },
@@ -271,6 +278,57 @@ pub(crate) enum Command {
         json: String,
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
     },
+    /// Enable or disable the built-in MCP Hub (`PUT /api/v1/mcp/config`).
+    #[allow(dead_code)]
+    SetMcpEnabled(bool),
+    /// Enable or disable the built-in Skills Hub (`PUT /api/v1/skills/config` + `LocalHost`).
+    #[allow(dead_code)]
+    SetSkillsEnabled(bool),
+    /// Save built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
+    #[allow(dead_code)]
+    SaveMcpSearch(SearchConfigDto),
+    /// Save built-in Router configuration (`PUT /api/v1/router`).
+    #[allow(dead_code)]
+    SaveRouterConfig(RouterConfigDto),
+    /// Update per-provider enabled/disabled model selection (`PUT /api/v1/providers/models/selection`).
+    #[allow(dead_code)]
+    UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
+    /// Save global and per-agent context cap & reasoning effort policy (`PUT /api/v1/models/policy`).
+    #[allow(dead_code)]
+    SaveModelPolicy(ModelPolicyDto),
+    /// Reload live network/proxy configuration and effective proxy summary (`GET /api/v1/network`).
+    LoadNetworkConfig,
+    /// Save network/proxy configuration (`PUT /api/v1/network`) and refresh Desktop OTA HTTP client.
+    #[allow(dead_code)]
+    SaveNetworkConfig(NetworkConfigDto),
+    /// Probe connectivity through the provided or saved proxy config (`POST /api/v1/network/test`).
+    #[allow(dead_code)]
+    TestNetworkProxy {
+        config: Option<NetworkConfigDto>,
+        test_url: Option<String>,
+    },
+    /// List persistent diagnostic log files merged from gateway & local desktop logs directory.
+    LoadLogFiles,
+    /// Read the last `lines` lines of a persistent log file.
+    LoadLogTail {
+        file: String,
+        lines: usize,
+    },
+    /// Open `~/.zenpie/logs/` in the OS file explorer.
+    #[allow(dead_code)]
+    OpenLogsDir,
+    /// Load a third-party plugin's `zenpie-decl 1.1` describe + render-view payloads.
+    LoadPluginUi(String),
+    /// Invoke a declared `zenpie-decl 1.1` action on a gateway or local plugin.
+    #[allow(dead_code)]
+    InvokePluginAction {
+        plugin_id: String,
+        action_id: String,
+        payload: serde_json::Value,
+    },
+    /// Recreate Windows Desktop & Start Menu shortcuts pointing to `~/.zenpie/bin/zenpie-desktop.exe`.
+    #[allow(dead_code)]
+    RecreateWindowsShortcuts,
 }
 
 #[derive(Debug)]
@@ -279,13 +337,39 @@ pub(crate) enum Update {
     Overview(LiveOverview),
     KeyPools(Vec<PoolStatus>),
     Providers(Vec<ProviderDescriptorInfo>),
+    ProviderCapabilities(Vec<ProviderCapabilityInfo>),
     ProviderModels(ProviderModelsResponse),
     ProviderModelsRefreshing(bool),
     McpServers(Vec<McpServerInfo>),
     McpSettings(serde_json::Value),
+    McpConfig(McpConfigDto),
+    McpSearch(SearchConfigDto),
     McpServerTested(McpServerTestResult),
     RouterSettings(serde_json::Value),
+    RouterConfig(RouterConfigDto),
     ProviderStdSettings(serde_json::Value),
+    ModelPolicy(ModelPolicyDto),
+    DetailedModels(Vec<InferenceModelItem>),
+    NetworkConfig(NetworkConfigDto),
+    NetworkTesting(bool),
+    NetworkTestResult(Result<NetworkTestResultDto, String>),
+    LogFiles(Vec<LogFileInfo>),
+    LogTailLoading(bool),
+    LogTail {
+        file: String,
+        content: String,
+    },
+    PluginUiLoading {
+        plugin_id: String,
+        loading: bool,
+    },
+    PluginUiLoaded {
+        plugin_id: String,
+        describe: Option<PluginUiDescribe>,
+        status_view: Option<StatusView>,
+        error: Option<String>,
+    },
+    InstallInfo(InstallInfo),
     Peers(Vec<PeerInfo>),
     ApiKeys(Vec<KeySummary>),
     AdminKeys(Vec<KeySummary>),
@@ -296,6 +380,7 @@ pub(crate) enum Update {
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
     Pipeline(PipelineStatus),
+    Protocol(ProtocolStatus),
     Autostart(bool),
     Ota(OtaSnapshot),
     QuitApp,
@@ -343,11 +428,90 @@ pub(crate) fn connect() -> (UnboundedSender<Command>, UnboundedReceiver<Update>)
     (commands, updates)
 }
 
+const BUILTIN_MCP_HUB_ID: &str = "mcp-hub";
+const EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+fn normalize_effort_list(efforts: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut normalized = Vec::new();
+    for raw in efforts {
+        let lower = raw.trim().to_ascii_lowercase();
+        if !lower.is_empty() && seen.insert(lower.clone()) {
+            normalized.push(lower);
+        }
+    }
+    normalized.sort_by_key(|e| {
+        EFFORT_ORDER
+            .iter()
+            .position(|&known| known == e)
+            .unwrap_or(EFFORT_ORDER.len())
+    });
+    normalized
+}
+
+fn peer_display_pairs(peers: &[PeerInfo]) -> Vec<(String, String)> {
+    peers
+        .iter()
+        .map(|p| {
+            let name = if p.name.is_empty() {
+                p.id.clone()
+            } else {
+                p.name.clone()
+            };
+            (p.id.clone(), name)
+        })
+        .collect()
+}
+
+async fn save_builtin_mcp_assignments(
+    admin: &AdminClient,
+    assignments: &[zenpie_decl::Assignment],
+) -> Result<(), String> {
+    let current = admin
+        .settings(BUILTIN_MCP_HUB_ID, crate::matrix::MODULE)
+        .await
+        .map_err(|e| e.to_string())?;
+    let peers = peer_display_pairs(&admin.peers().await.unwrap_or_default());
+    let known =
+        crate::matrix::rows_with_peers(Capability::Mcp, BUILTIN_MCP_HUB_ID, &current, &peers);
+    let mut next = current;
+    for assignment in assignments {
+        if !known.iter().any(|r| r.assignment.id == assignment.id) {
+            return Err(format!("条目 {} 不存在", assignment.id));
+        }
+        next = crate::matrix::upsert(&next, assignment);
+    }
+    let updated = zenpie_decl::assignments_of(&next);
+    admin
+        .put_mcp_config(&UpdateMcpConfigRequest {
+            enabled: None,
+            assignments: Some(updated),
+            search: None,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn effective_skills_enabled(gateway_skills_enabled: bool, host: &LocalHost) -> bool {
+    if host.has_installed_skills_plugin() {
+        host.active_skills_plugin().is_some()
+    } else {
+        gateway_skills_enabled || host.skills_enabled()
+    }
+}
+
 async fn snapshot(
     admin: &AdminClient,
     host: &LocalHost,
     matrix: &Matrix,
 ) -> Result<Update, String> {
+    let status = admin.status().await.ok();
+    let mcp_enabled = status.as_ref().is_some_and(|s| s.mcp_enabled);
+    let skills_enabled =
+        effective_skills_enabled(status.as_ref().is_some_and(|s| s.skills_enabled), host);
     let mut caps = Vec::new();
     for plugin in admin.plugins().await.map_err(|e| e.to_string())? {
         if !matches!(plugin.state, PluginState::Active { .. }) {
@@ -365,17 +529,559 @@ async fn snapshot(
             });
         }
     }
-    if let Some(id) = host.skills_hub() {
+    if mcp_enabled && !caps.iter().any(|c| c.slot == "mcp") {
         caps.push(CapabilityPlugin {
-            label: "Skills".into(),
+            label: "MCP 工具".into(),
+            plugin_id: BUILTIN_MCP_HUB_ID.into(),
+            slot: "mcp".into(),
+            layout: PageLayout::MasterDetail,
+        });
+    }
+    if skills_enabled {
+        let id = host
+            .skills_hub()
+            .unwrap_or_else(|| zenpie_agent::BUILTIN_SKILLS_HUB_ID.to_string());
+        caps.push(CapabilityPlugin {
+            label: "技能库".into(),
             plugin_id: id,
             slot: "skills".into(),
             layout: PageLayout::MasterDetail,
         });
     }
     let agents = host.agent_ids();
-    let rows = matrix.rows().await.map_err(|e| e.to_string())?;
+    let mut rows = matrix.rows().await.map_err(|e| e.to_string())?;
+    if mcp_enabled && !rows.iter().any(|r| r.capability == Capability::Mcp) {
+        let settings = admin
+            .settings(BUILTIN_MCP_HUB_ID, crate::matrix::MODULE)
+            .await
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let peers = peer_display_pairs(&admin.peers().await.unwrap_or_default());
+        rows.extend(crate::matrix::rows_with_peers(
+            Capability::Mcp,
+            BUILTIN_MCP_HUB_ID,
+            &settings,
+            &peers,
+        ));
+    }
+    if !skills_enabled {
+        rows.retain(|r| r.capability != Capability::Skills);
+    }
     Ok(Update::Snapshot(caps, rows, agents))
+}
+
+/// Synthesize detailed `/v1/models`-equivalent model items locally when no unrestricted cached
+/// inference API key is available yet, honoring enabled filters, provider attribution,
+/// `{provider_id}/{model_id}` collision disambiguation, reasoning efforts, and global context cap.
+fn synthesize_detailed_models(
+    provider_models: &ProviderModelsResponse,
+    router_settings: &serde_json::Value,
+    model_policy: &ModelPolicyDto,
+) -> Vec<InferenceModelItem> {
+    let mut pm_by_provider_model: BTreeMap<
+        (&str, &str),
+        (&str, &str, &str, &zenpie_api::ProviderModelItem),
+    > = BTreeMap::new();
+    let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &str, &zenpie_api::ProviderModelItem)>> =
+        BTreeMap::new();
+    let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
+
+    for entry in &provider_models.providers {
+        if entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty() {
+            continue;
+        }
+        let lbl = if entry.label.trim().is_empty() {
+            entry.provider_id.as_str()
+        } else {
+            entry.label.as_str()
+        };
+        for item in &entry.models {
+            if !item.enabled || item.id.trim().is_empty() {
+                continue;
+            }
+            let mid = item.id.as_str();
+            *enabled_provider_count.entry(mid).or_insert(0) += 1;
+            pm_by_provider_model.insert(
+                (entry.provider_id.as_str(), mid),
+                (
+                    entry.plugin_id.as_str(),
+                    entry.provider_id.as_str(),
+                    lbl,
+                    item,
+                ),
+            );
+            pm_by_bare.entry(mid).or_default().push((
+                entry.plugin_id.as_str(),
+                entry.provider_id.as_str(),
+                lbl,
+                item,
+            ));
+        }
+    }
+
+    let mut route_candidates: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    if let Some(routes) = router_settings
+        .get("routes")
+        .and_then(serde_json::Value::as_array)
+    {
+        for r in routes {
+            let Some(name) = r
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+            else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let cands: Vec<(String, String, String)> = r
+                .get("candidates")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    let prov = c
+                        .get("provider")
+                        .and_then(serde_json::Value::as_str)?
+                        .trim();
+                    if prov.is_empty() {
+                        return None;
+                    }
+                    let plugin = c
+                        .get("plugin")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    let up_model = c
+                        .get("model")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    Some((plugin.to_string(), prov.to_string(), up_model.to_string()))
+                })
+                .collect();
+            if !cands.is_empty() {
+                route_candidates.insert(name.to_string(), cands);
+            }
+        }
+    }
+
+    let cap_limit = |lim: Option<&ProviderModelLimit>| -> Option<ProviderModelLimit> {
+        let lim = lim?;
+        let context = model_policy.cap_context(None, lim.context);
+        if context.is_none() && lim.output.is_none() {
+            None
+        } else {
+            Some(ProviderModelLimit {
+                context,
+                output: lim.output,
+            })
+        }
+    };
+
+    let (_, ordered_ids) =
+        crate::agent_sync::available_agent_models(router_settings, provider_models);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+
+    for id in ordered_ids {
+        let id = id.trim().to_string();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let mut providers = Vec::new();
+        let mut efforts = Vec::new();
+        let mut default_effort: Option<String> = None;
+        let mut limit: Option<ProviderModelLimit> = None;
+
+        if let Some((prefix, rest)) = id.split_once('/')
+            && let Some((plugin, prov, lbl, item)) = pm_by_provider_model.get(&(prefix, rest))
+        {
+            providers.push(ModelProviderOrigin {
+                plugin: (*plugin).to_string(),
+                provider: (*prov).to_string(),
+                label: (*lbl).to_string(),
+            });
+            efforts.extend(item.reasoning_efforts.iter().cloned());
+            default_effort = item.default_reasoning_effort.clone();
+            limit = cap_limit(item.limit.as_ref());
+        } else if let Some(cands) = route_candidates.get(&id) {
+            for (plugin, prov, up_model) in cands {
+                if let Some((pm_plugin, pm_prov, lbl, item)) =
+                    pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
+                {
+                    let origin = ModelProviderOrigin {
+                        plugin: if plugin.is_empty() {
+                            (*pm_plugin).to_string()
+                        } else {
+                            plugin.clone()
+                        },
+                        provider: (*pm_prov).to_string(),
+                        label: (*lbl).to_string(),
+                    };
+                    if !providers.contains(&origin) {
+                        providers.push(origin);
+                    }
+                    if limit.is_none() {
+                        limit = cap_limit(item.limit.as_ref());
+                    }
+                    efforts.extend(item.reasoning_efforts.iter().cloned());
+                    if default_effort.is_none() {
+                        default_effort = item.default_reasoning_effort.clone();
+                    }
+                } else {
+                    let origin = ModelProviderOrigin {
+                        plugin: plugin.clone(),
+                        provider: prov.clone(),
+                        label: prov.clone(),
+                    };
+                    if !providers.contains(&origin) {
+                        providers.push(origin);
+                    }
+                }
+            }
+        } else if let Some(matches) = pm_by_bare.get(id.as_str()) {
+            for (plugin, prov, lbl, item) in matches {
+                let origin = ModelProviderOrigin {
+                    plugin: (*plugin).to_string(),
+                    provider: (*prov).to_string(),
+                    label: (*lbl).to_string(),
+                };
+                if !providers.contains(&origin) {
+                    providers.push(origin);
+                }
+                if limit.is_none() {
+                    limit = cap_limit(item.limit.as_ref());
+                }
+                efforts.extend(item.reasoning_efforts.iter().cloned());
+                if default_effort.is_none() {
+                    default_effort = item.default_reasoning_effort.clone();
+                }
+            }
+        }
+
+        let owned_by = if providers.len() == 1 {
+            if !providers[0].label.is_empty() {
+                providers[0].label.clone()
+            } else {
+                providers[0].provider.clone()
+            }
+        } else {
+            "zenpie".to_string()
+        };
+
+        out.push(InferenceModelItem {
+            id,
+            owned_by,
+            zone: None,
+            env: None,
+            translated: false,
+            providers,
+            reasoning_efforts: normalize_effort_list(&efforts),
+            default_reasoning_effort: default_effort,
+            limit,
+        });
+    }
+
+    // Disambiguate colliding enabled models exposed by 2+ providers (`{provider_id}/{model_id}`).
+    for entry in &provider_models.providers {
+        if entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty() {
+            continue;
+        }
+        let lbl = if entry.label.trim().is_empty() {
+            entry.provider_id.clone()
+        } else {
+            entry.label.clone()
+        };
+        for item in &entry.models {
+            if !item.enabled || item.id.trim().is_empty() {
+                continue;
+            }
+            if enabled_provider_count
+                .get(item.id.as_str())
+                .copied()
+                .unwrap_or(0)
+                < 2
+            {
+                continue;
+            }
+            let qualified = format!("{}/{}", entry.provider_id, item.id);
+            if !seen.insert(qualified.clone()) {
+                continue;
+            }
+            out.push(InferenceModelItem {
+                id: qualified,
+                owned_by: lbl.clone(),
+                zone: None,
+                env: None,
+                translated: false,
+                providers: vec![ModelProviderOrigin {
+                    plugin: entry.plugin_id.clone(),
+                    provider: entry.provider_id.clone(),
+                    label: lbl.clone(),
+                }],
+                reasoning_efforts: normalize_effort_list(&item.reasoning_efforts),
+                default_reasoning_effort: item.default_reasoning_effort.clone(),
+                limit: cap_limit(item.limit.as_ref()),
+            });
+        }
+    }
+
+    out
+}
+
+/// Fetch live `/v1/models` detailed metadata using an existing cached unrestricted API key when
+/// available (without minting new keys), falling back to local synthesis from gateway snapshots.
+#[allow(clippy::too_many_arguments)]
+async fn fetch_detailed_models(
+    admin: &AdminClient,
+    host: &LocalHost,
+    data_dir: &Path,
+    inference_url: &str,
+    api_keys: &[KeySummary],
+    provider_models: &ProviderModelsResponse,
+    router_settings: &serde_json::Value,
+    model_policy: &ModelPolicyDto,
+) -> Vec<InferenceModelItem> {
+    let mut candidate_agents = vec!["desktop".to_string()];
+    for id in host.agent_ids() {
+        if !candidate_agents.contains(&id) {
+            candidate_agents.push(id);
+        }
+    }
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let keys_snapshot = api_keys.to_vec();
+    let per_agent_caps = model_policy.per_agent_max_context_tokens.clone();
+    let cached_secret = tokio::task::spawn_blocking(move || {
+        for agent_id in candidate_agents {
+            if per_agent_caps.contains_key(&agent_id) {
+                // Skip keys that carry an agent-specific context cap so global catalog isn't narrowed.
+                continue;
+            }
+            if let Ok(Some((key_id, secret))) = store.get(&agent_id)
+                && keys_snapshot.iter().any(|k| {
+                    k.id == key_id
+                        && k.allowed_zones.is_empty()
+                        && k.allowed_envs.is_empty()
+                        && k.profile.is_none()
+                })
+            {
+                return Some(secret);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(secret) = cached_secret
+        && let Ok(items) = admin
+            .inference_models_detailed(inference_url, &secret)
+            .await
+        && !items.is_empty()
+    {
+        return items;
+    }
+
+    synthesize_detailed_models(provider_models, router_settings, model_policy)
+}
+
+/// Merge gateway `/api/v1/logs/files` with local `zenpie_x::logging::list_log_files` so both
+/// `zenpied-runtime*.log` and `zenpie-desktop*.log` are listed without duplicates.
+fn merge_log_files(
+    remote: Vec<LogFileInfo>,
+    local: Vec<zenpie_x::logging::LogFileEntry>,
+) -> Vec<LogFileInfo> {
+    let mut by_name: BTreeMap<String, LogFileInfo> = BTreeMap::new();
+    for item in remote {
+        by_name.insert(item.name.clone(), item);
+    }
+    for entry in local {
+        let info = LogFileInfo {
+            name: entry.name.clone(),
+            path: entry.path.display().to_string(),
+            size_bytes: entry.size_bytes,
+            modified_at: entry.modified_at,
+        };
+        match by_name.get_mut(&entry.name) {
+            Some(existing) => {
+                if info.modified_at > existing.modified_at
+                    || (info.modified_at == existing.modified_at
+                        && info.size_bytes > existing.size_bytes)
+                {
+                    *existing = info;
+                }
+            }
+            None => {
+                by_name.insert(entry.name, info);
+            }
+        }
+    }
+    let mut out: Vec<LogFileInfo> = by_name.into_values().collect();
+    out.sort_by(|a, b| {
+        b.modified_at
+            .cmp(&a.modified_at)
+            .then_with(|| b.name.cmp(&a.name))
+    });
+    out
+}
+
+async fn load_merged_log_files(admin: &AdminClient, logs_dir: &Path) -> Vec<LogFileInfo> {
+    let remote = admin.log_files().await.unwrap_or_default();
+    let dir = logs_dir.to_path_buf();
+    let local = tokio::task::spawn_blocking(move || zenpie_x::logging::list_log_files(&dir))
+        .await
+        .unwrap_or_default();
+    merge_log_files(remote, local)
+}
+
+fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(dir);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(dir);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开目录 {}：{e}", dir.display()))
+}
+
+fn parse_status_view(raw: &serde_json::Value, fallback: Option<&StatusView>) -> Option<StatusView> {
+    if let Some(nested) = raw.get("status").filter(|v| v.is_object())
+        && let Ok(view) = serde_json::from_value::<StatusView>(nested.clone())
+        && (view.summary.is_some() || !view.items.is_empty() || !view.notices.is_empty())
+    {
+        return Some(view);
+    }
+    if let Some(obj) = raw.as_object() {
+        let looks_like_status = obj.contains_key("summary")
+            || obj.contains_key("items")
+            || obj.contains_key("notices")
+            || obj.contains_key("tone");
+        if looks_like_status && let Ok(view) = serde_json::from_value::<StatusView>(raw.clone()) {
+            return Some(view);
+        }
+    }
+    fallback.cloned()
+}
+
+fn build_plugin_action_call(action_id: &str, payload: serde_json::Value) -> serde_json::Value {
+    match payload {
+        serde_json::Value::Object(mut map) => {
+            map.insert(
+                "action".into(),
+                serde_json::Value::String(action_id.to_string()),
+            );
+            serde_json::Value::Object(map)
+        }
+        serde_json::Value::Null => serde_json::json!({ "action": action_id }),
+        other => serde_json::json!({ "action": action_id, "payload": other }),
+    }
+}
+
+async fn fetch_plugin_ui(
+    admin: &AdminClient,
+    host: &LocalHost,
+    plugin_id: &str,
+) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
+    let is_local = host.plugins().iter().any(|p| p.id == plugin_id);
+    let describe_res: Result<PluginUiDescribe, String> = if is_local {
+        match host
+            .ui_call(
+                plugin_id,
+                "describe",
+                serde_json::json!({ "module": "default" }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string()))
+        {
+            Ok(d) => Ok(d),
+            Err(local_err) => admin
+                .plugin_ui_describe(plugin_id, "default")
+                .await
+                .map_err(|_| local_err),
+        }
+    } else {
+        match admin.plugin_ui_describe(plugin_id, "default").await {
+            Ok(d) => Ok(d),
+            Err(gw_err) => host
+                .ui_call(
+                    plugin_id,
+                    "describe",
+                    serde_json::json!({ "module": "default" }),
+                )
+                .await
+                .map_err(|_| gw_err.to_string())
+                .and_then(|v| {
+                    serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
+                }),
+        }
+    };
+
+    let render_res: Result<serde_json::Value, String> = if is_local {
+        match host
+            .ui_call(
+                plugin_id,
+                "render-view",
+                serde_json::json!({ "module": "default", "query": {} }),
+            )
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(local_err) => admin
+                .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
+                .await
+                .map_err(|_| local_err.to_string()),
+        }
+    } else {
+        match admin
+            .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(gw_err) => host
+                .ui_call(
+                    plugin_id,
+                    "render-view",
+                    serde_json::json!({ "module": "default", "query": {} }),
+                )
+                .await
+                .map_err(|_| gw_err.to_string()),
+        }
+    };
+
+    let (describe, desc_err) = match describe_res {
+        Ok(d) => (Some(d), None),
+        Err(e) => (None, Some(e)),
+    };
+    let fallback_status = describe.as_ref().and_then(|d| d.status.as_ref());
+    let (status_view, render_err) = match render_res {
+        Ok(raw) => (parse_status_view(&raw, fallback_status), None),
+        Err(e) => (fallback_status.cloned(), Some(e)),
+    };
+    let error = if describe.is_none() && status_view.is_none() {
+        desc_err.or(render_err)
+    } else {
+        None
+    };
+    (describe, status_view, error)
 }
 
 fn live_agent_rows(host: &LocalHost, config_dir: &Path, data_dir: &Path) -> Vec<LiveAgentRow> {
@@ -416,6 +1122,33 @@ fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
         state: updater.state().clone(),
         topbar_hint: updater.topbar_hint(),
         auto_disabled: DesktopUpdater::auto_disabled(),
+    }
+}
+
+fn session_autostart_config(exe: &Path) -> zenpie_x::autostart::AutostartConfig {
+    crate::win_install::autostart_desktop_config(exe)
+}
+
+fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Option<Update> {
+    match state {
+        UpdateState::UpToDate => Some(Update::Notice(format!(
+            "当前已是最新版本 v{}",
+            env!("CARGO_PKG_VERSION")
+        ))),
+        UpdateState::Available(offer) => Some(Update::Notice(if auto_downloading {
+            format!("发现新版本 v{}，正在后台自动下载…", offer.version)
+        } else {
+            format!("发现新版本 v{}，可前往设置页下载更新", offer.version)
+        })),
+        UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
+        UpdateState::Ready(prep) => Some(Update::Notice(format!(
+            "更新包 v{} 已校验就绪，点击「立即重启更新」应用",
+            prep.version
+        ))),
+        UpdateState::Downloading { version } => {
+            Some(Update::Notice(format!("正在下载并校验更新 v{version}…")))
+        }
+        UpdateState::Idle | UpdateState::Checking => None,
     }
 }
 
@@ -489,7 +1222,18 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let logs = admin.logs().await.unwrap_or_default();
     let plugins = admin.plugins().await.unwrap_or_default();
     let local_plugins = host.plugins();
-    if let Ok(status) = admin.status().await {
+    let mut inference_url: Option<String> = None;
+    if let Ok(mut status) = admin.status().await {
+        status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
+        inference_url = Some(
+            if status.inference_addr.starts_with("http://")
+                || status.inference_addr.starts_with("https://")
+            {
+                status.inference_addr.clone()
+            } else {
+                format!("http://{}", status.inference_addr)
+            },
+        );
         let active_gw = plugins
             .iter()
             .filter(|p| matches!(p.state, PluginState::Active { .. }))
@@ -515,14 +1259,32 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         }));
     }
     let _ = tx.send(Update::KeyPools(pools));
-    if let Ok(providers) = admin.providers().await {
+    if let Ok(caps) = admin.provider_capabilities().await {
+        let descriptors: Vec<ProviderDescriptorInfo> = caps
+            .iter()
+            .cloned()
+            .map(ProviderDescriptorInfo::from)
+            .collect();
+        let _ = tx.send(Update::Providers(descriptors));
+        let _ = tx.send(Update::ProviderCapabilities(caps));
+    } else if let Ok(providers) = admin.providers().await {
         let _ = tx.send(Update::Providers(providers));
     }
-    if let Ok(models) = admin.provider_models().await {
-        let _ = tx.send(Update::ProviderModels(models));
-    }
+    let provider_models = match admin.provider_models().await {
+        Ok(models) => {
+            let _ = tx.send(Update::ProviderModels(models.clone()));
+            models
+        }
+        Err(_) => ProviderModelsResponse::default(),
+    };
     if let Ok(servers) = admin.mcp_servers().await {
         let _ = tx.send(Update::McpServers(servers));
+    }
+    if let Ok(mcp_cfg) = admin.mcp_config().await {
+        let _ = tx.send(Update::McpConfig(mcp_cfg));
+    }
+    if let Ok(mcp_search) = admin.mcp_search().await {
+        let _ = tx.send(Update::McpSearch(mcp_search));
     }
     let active_mcp = plugins
         .iter()
@@ -530,9 +1292,13 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
             matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
         })
         .map(|p| p.id.as_str())
-        .unwrap_or("mcp-hub");
+        .unwrap_or(BUILTIN_MCP_HUB_ID);
     if let Ok(mcp_settings) = admin.settings(active_mcp, "default").await {
         let _ = tx.send(Update::McpSettings(mcp_settings));
+    }
+    let router_cfg_opt = admin.router_config().await.ok();
+    if let Some(router_cfg) = &router_cfg_opt {
+        let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
     }
     let active_router = plugins
         .iter()
@@ -542,8 +1308,19 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         })
         .map(|p| p.id.as_str())
         .unwrap_or("router-core");
-    if let Ok(router_settings) = admin.settings(active_router, "default").await {
-        let _ = tx.send(Update::RouterSettings(router_settings));
+    let router_settings = match admin.settings(active_router, "default").await {
+        Ok(val) if val.as_object().is_some_and(|o| !o.is_empty()) => val,
+        Ok(val) => router_cfg_opt
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok())
+            .unwrap_or(val),
+        Err(_) => router_cfg_opt
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok())
+            .unwrap_or(serde_json::Value::Null),
+    };
+    if !router_settings.is_null() {
+        let _ = tx.send(Update::RouterSettings(router_settings.clone()));
     }
     if plugins.iter().any(|p| p.id == "provider-std")
         && let Ok(std_settings) = admin.settings("provider-std", "default").await
@@ -551,18 +1328,51 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         let _ = tx.send(Update::ProviderStdSettings(std_settings));
     }
     let _ = tx.send(Update::Peers(peers));
-    if let Ok(keys) = admin.api_keys().await {
-        let _ = tx.send(Update::ApiKeys(keys));
-    }
+    let api_keys = match admin.api_keys().await {
+        Ok(keys) => {
+            let _ = tx.send(Update::ApiKeys(keys.clone()));
+            keys
+        }
+        Err(_) => Vec::new(),
+    };
     if let Ok(keys) = admin.admin_keys().await {
         let _ = tx.send(Update::AdminKeys(keys));
     }
     if let Ok(profiles) = admin.zone_profiles().await {
         let _ = tx.send(Update::ZoneProfiles(profiles));
     }
+    let model_policy = match admin.model_policy().await {
+        Ok(policy) => {
+            let _ = tx.send(Update::ModelPolicy(policy.clone()));
+            policy
+        }
+        Err(_) => ModelPolicyDto::default(),
+    };
+    let detailed_models = if let Some(inf_url) = inference_url.as_deref() {
+        fetch_detailed_models(
+            admin,
+            host,
+            &host.dirs().data,
+            inf_url,
+            &api_keys,
+            &provider_models,
+            &router_settings,
+            &model_policy,
+        )
+        .await
+    } else {
+        synthesize_detailed_models(&provider_models, &router_settings, &model_policy)
+    };
+    let _ = tx.send(Update::DetailedModels(detailed_models));
+    if let Ok(net_cfg) = admin.network_config().await {
+        let _ = tx.send(Update::NetworkConfig(net_cfg));
+    }
     let _ = tx.send(Update::Logs(logs));
     if let Ok(pipeline) = admin.pipeline().await {
         let _ = tx.send(Update::Pipeline(pipeline));
+    }
+    if let Ok(protocol) = admin.protocol().await {
+        let _ = tx.send(Update::Protocol(protocol));
     }
     if let Ok(stats) = admin.storage_stats().await {
         let _ = tx.send(Update::Storage(stats));
@@ -634,7 +1444,8 @@ async fn push_monitor_views(
         federated_traces(admin, nodes),
     );
     if let Ok(pools) = pools {
-        if let Ok(status) = status {
+        if let Ok(mut status) = status {
+            status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
             let plugins = plugins.unwrap_or_default();
             let local_plugins = host.plugins();
             let active_gw = plugins
@@ -698,6 +1509,11 @@ fn classify_sse_event(event: &str) -> SseAction {
         "config.changed"
         | "keypool.changed"
         | "provider.models_updated"
+        | "models.policy_updated"
+        | "network.updated"
+        | "router.changed"
+        | "mcp.changed"
+        | "skills.changed"
         | "plugin.settings_changed"
         | "plugin.state_changed"
         | "plugin.reloaded"
@@ -712,6 +1528,7 @@ fn classify_sse_event(event: &str) -> SseAction {
         | "peer.state_changed"
         | "peer.catalog_changed"
         | "pipeline.updated"
+        | "protocol.updated"
         | "sync.status_changed" => SseAction::Full {
             refresh_traces: false,
         },
@@ -724,7 +1541,7 @@ async fn run(
     tx: &UnboundedSender<Update>,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let autostart_cfg = AutostartConfig::desktop(exe.clone());
+    let autostart_cfg = session_autostart_config(&exe);
     let _ = tx.send(Update::Autostart(
         autostart::is_enabled(&autostart_cfg).unwrap_or(false),
     ));
@@ -734,6 +1551,9 @@ async fn run(
         .await
         .map_err(|e| e.to_string())?;
     let dirs = ctl.dirs().clone();
+    let _ = tx.send(Update::InstallInfo(
+        crate::win_install::windows_install_info(&dirs),
+    ));
     let config_dir = dirs.config.clone();
     let data_dir = dirs.data.clone();
     let cache_dir = dirs.cache.clone();
@@ -777,6 +1597,9 @@ async fn run(
     }
     push_plugins_local(&plugins, false, tx).await;
     push_runtime_views(&admin, &host, tx).await;
+    let _ = tx.send(Update::LogFiles(
+        load_merged_log_files(&admin, &dirs.logs).await,
+    ));
 
     let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
 
@@ -786,8 +1609,15 @@ async fn run(
     }
 
     enum OtaBgEvent {
-        Checked(Result<Option<ReleaseOffer>, OtaError>),
-        Staged(Result<PreparedUpdate, OtaError>),
+        Checked {
+            manual: bool,
+            result: Result<Option<ReleaseOffer>, OtaError>,
+        },
+        Staged {
+            manual: bool,
+            version: String,
+            result: Result<PreparedUpdate, OtaError>,
+        },
     }
     let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel::<OtaBgEvent>();
 
@@ -806,18 +1636,29 @@ async fn run(
     {
         // 只把网络请求放到后台任务，状态迁移与后台替换器句柄一律归唯一权威 `updater` 持有，
         // 避免丢弃临时 `DesktopUpdater` 提前关闭 Windows helper 管道或导致「立即重启更新」失步。
-        let (bg_client, bg_cfg, bg_cache) = u.background_check_params();
+        let (_, bg_cfg, bg_cache) = u.background_check_params();
+        let bg_dirs = dirs.clone();
         let bg_ota_tx = ota_bg_tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            let res =
-                zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await;
-            let _ = bg_ota_tx.send(OtaBgEvent::Checked(res));
+            let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
+            let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
+                Ok(bg_client) => {
+                    zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+                manual: false,
+                result,
+            });
         });
     }
 
     let mut stream = None;
     let mut restarting_for_update = false;
+    let mut manual_check_in_flight = false;
+    let mut pending_manual_download = false;
     let quota_in_flight = Arc::new(AtomicBool::new(false));
     loop {
         if stream.is_none() {
@@ -844,18 +1685,39 @@ async fn run(
             Some(bg) = ota_bg_rx.recv() => {
                 if let Some(u) = &mut updater {
                     match bg {
-                        OtaBgEvent::Checked(res) => {
-                            let _ = u.apply_check_result(res);
+                        OtaBgEvent::Checked { manual, result } => {
+                            // 若用户已手动发起强制检查，忽略迟到的启动后台缓存检查结果，防止提前覆盖 Checking 状态。
+                            if !manual && manual_check_in_flight {
+                                continue;
+                            }
+                            if manual {
+                                manual_check_in_flight = false;
+                            }
+                            let _ = u.apply_check_result(result);
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                            if u.prefs().auto_download
+                            let auto_download_offer = if u.prefs().auto_download
                                 && let UpdateState::Available(offer) = u.state().clone()
                             {
-                                match u.begin_background_download(offer.version.clone()) {
+                                Some(offer)
+                            } else {
+                                None
+                            };
+                            if manual
+                                && let Some(feedback) = manual_ota_check_feedback(
+                                    u.state(),
+                                    auto_download_offer.is_some(),
+                                )
+                            {
+                                let _ = tx.send(feedback);
+                            }
+                            if let Some(offer) = auto_download_offer {
+                                let version = offer.version.clone();
+                                match u.begin_background_download(version.clone()) {
                                     Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
                                         let _ = tx.send(Update::Ota(ota_snapshot(u)));
                                         let bg_ota_tx = ota_bg_tx.clone();
                                         tokio::spawn(async move {
-                                            let res = zenpie_x::ota::download_and_stage(
+                                            let result = zenpie_x::ota::download_and_stage(
                                                 &dl_client,
                                                 &dl_cfg,
                                                 &offer,
@@ -863,22 +1725,65 @@ async fn run(
                                                 &dl_target,
                                             )
                                             .await;
-                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged(res));
+                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                                                manual,
+                                                version,
+                                                result,
+                                            });
                                         });
                                     }
-                                    Err(_) => {
+                                    Err(e) => {
                                         let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        if manual {
+                                            let _ = tx.send(Update::Error(format!(
+                                                "启动自动下载失败：{e}"
+                                            )));
+                                        }
                                     }
                                 }
                             }
                         }
-                        OtaBgEvent::Staged(Ok(prepared)) => {
-                            let _ = u.arm_staged(prepared);
-                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        OtaBgEvent::Staged {
+                            manual,
+                            version,
+                            result: Ok(prepared),
+                        } => {
+                            let is_manual =
+                                manual || std::mem::take(&mut pending_manual_download);
+                            match u.arm_staged(prepared) {
+                                Ok(prep) => {
+                                    let ready_ver = prep.version.clone();
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    if is_manual {
+                                        let _ = tx.send(Update::Notice(format!(
+                                            "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                                        )));
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    if is_manual {
+                                        let _ = tx.send(Update::Error(format!(
+                                            "准备更新包 v{version} 失败：{e}"
+                                        )));
+                                    }
+                                }
+                            }
                         }
-                        OtaBgEvent::Staged(Err(e)) => {
+                        OtaBgEvent::Staged {
+                            manual,
+                            version,
+                            result: Err(e),
+                        } => {
+                            let is_manual =
+                                manual || std::mem::take(&mut pending_manual_download);
                             u.apply_stage_error(&e);
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            if is_manual {
+                                let _ = tx.send(Update::Error(format!(
+                                    "下载或校验更新包 v{version} 失败：{e}"
+                                )));
+                            }
                         }
                     }
                 }
@@ -940,10 +1845,32 @@ async fn run(
                             });
                         }
                     }
-                    Command::SaveMatrix(row) => match matrix.set(row.capability, row.assignment.clone()).await {
-                        Ok(_) => { let _ = tx.send(Update::Saved(row)); }
-                        Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
-                    },
+                    Command::SaveMatrix(row) => {
+                        match matrix.set(row.capability, row.assignment.clone()).await {
+                            Ok(_) => {
+                                let _ = tx.send(Update::Saved(row));
+                            }
+                            Err(MatrixError::NoHub("mcp")) if row.capability == Capability::Mcp => {
+                                match save_builtin_mcp_assignments(
+                                    &admin,
+                                    std::slice::from_ref(&row.assignment),
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        let _ = tx.send(Update::Saved(row));
+                                        push_runtime_views(&admin, &host, tx).await;
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(Update::Error(e));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e.to_string()));
+                            }
+                        }
+                    }
                     Command::SaveMatrixBatch(rows) => {
                         if let Some(first) = rows.first() {
                             let cap = first.capability;
@@ -952,6 +1879,17 @@ async fn run(
                             match matrix.set_batch(cap, &assignments).await {
                                 Ok(_) => {
                                     let _ = tx.send(Update::SavedBatch(rows));
+                                }
+                                Err(MatrixError::NoHub("mcp")) if cap == Capability::Mcp => {
+                                    match save_builtin_mcp_assignments(&admin, &assignments).await {
+                                        Ok(()) => {
+                                            let _ = tx.send(Update::SavedBatch(rows));
+                                            push_runtime_views(&admin, &host, tx).await;
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(Update::Error(e));
+                                        }
+                                    }
                                 }
                                 Err(e) => {
                                     let _ = tx.send(Update::Error(e.to_string()));
@@ -1447,19 +2385,36 @@ async fn run(
                         }
                     },
                     Command::SaveMcpSearchSources { plugin_id, sources } => {
-                        let current = admin
-                            .settings(&plugin_id, "default")
+                        let custom_hosts = crate::hub::custom_search_hosts(&sources);
+                        match crate::hub::ensure_hosts_granted(&admin, &plugin_id, &custom_hosts)
                             .await
-                            .unwrap_or_else(|_| serde_json::json!({}));
-                        let next =
-                            crate::hub::apply_search_sources_to_settings(&current, &sources);
-                        match admin.put_settings(&plugin_id, "default", &next).await {
-                            Ok(_) => {
-                                push_runtime_views(&admin, &host, tx).await;
-                                let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
+                        {
+                            Ok(()) => {
+                                let save_res = if plugin_id == BUILTIN_MCP_HUB_ID {
+                                    let dto = crate::hub::search_sources_to_dto(&sources);
+                                    admin.put_mcp_search(&dto).await
+                                } else {
+                                    let current = admin
+                                        .settings(&plugin_id, "default")
+                                        .await
+                                        .unwrap_or_else(|_| serde_json::json!({}));
+                                    let next = crate::hub::apply_search_sources_to_settings(
+                                        &current, &sources,
+                                    );
+                                    admin.put_settings(&plugin_id, "default", &next).await
+                                };
+                                match save_res {
+                                    Ok(_) => {
+                                        push_runtime_views(&admin, &host, tx).await;
+                                        let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(Update::Error(e.to_string()));
+                                    }
+                                }
                             }
                             Err(e) => {
-                                let _ = tx.send(Update::Error(e.to_string()));
+                                let _ = tx.send(Update::Error(e));
                             }
                         }
                     }
@@ -1480,6 +2435,15 @@ async fn run(
                             Ok(status) => {
                                 let _ = tx.send(Update::Pipeline(status));
                                 let _ = tx.send(Update::Notice("请求管线配置已更新".into()));
+                            }
+                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                        }
+                    }
+                    Command::SaveProtocol(cfg) => {
+                        match admin.put_protocol(&cfg).await {
+                            Ok(status) => {
+                                let _ = tx.send(Update::Protocol(status));
+                                let _ = tx.send(Update::Notice("协议转换配置已更新".into()));
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
@@ -1691,17 +2655,84 @@ async fn run(
                     }
                     Command::OtaCheck => {
                         if let Some(u) = &mut updater {
-                            let _ = u.check_cached(true).await;
-                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            match u.begin_background_check() {
+                                Ok(Some((bg_client, bg_cfg, bg_cache))) => {
+                                    manual_check_in_flight = true;
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    let bg_ota_tx = ota_bg_tx.clone();
+                                    tokio::spawn(async move {
+                                        let result = zenpie_x::ota::check_latest_cached(
+                                            &bg_client, &bg_cfg, &bg_cache, true,
+                                        )
+                                        .await;
+                                        let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+                                            manual: true,
+                                            result,
+                                        });
+                                    });
+                                }
+                                Ok(None) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    if matches!(u.state(), UpdateState::Checking) {
+                                        manual_check_in_flight = true;
+                                    } else if let Some(feedback) =
+                                        manual_ota_check_feedback(u.state(), false)
+                                    {
+                                        let _ = tx.send(feedback);
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    let _ = tx.send(Update::Error(format!("检查更新失败：{e}")));
+                                }
+                            }
+                        } else {
+                            let _ = tx.send(Update::Error("更新器未初始化，无法检查更新".into()));
                         }
                     }
                     Command::OtaDownload(offer) => {
                         if let Some(u) = &mut updater {
-                            let res = u.download_and_arm(offer).await.map(|_| ());
-                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                            if let Err(e) = res {
-                                let _ = tx.send(Update::Error(e.to_string()));
+                            if matches!(u.state(), UpdateState::Downloading { .. }) {
+                                pending_manual_download = true;
+                                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            } else if let UpdateState::Ready(prep) = u.state() {
+                                let ready_ver = prep.version.clone();
+                                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                let _ = tx.send(Update::Notice(format!(
+                                    "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                                )));
+                            } else {
+                                let version = offer.version.clone();
+                                match u.begin_background_download(version.clone()) {
+                                    Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
+                                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        let bg_ota_tx = ota_bg_tx.clone();
+                                        tokio::spawn(async move {
+                                            let result = zenpie_x::ota::download_and_stage(
+                                                &dl_client,
+                                                &dl_cfg,
+                                                &offer,
+                                                &dl_data,
+                                                &dl_target,
+                                            )
+                                            .await;
+                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                                                manual: true,
+                                                version,
+                                                result,
+                                            });
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        let _ = tx.send(Update::Error(format!(
+                                            "无法开始下载更新：{e}"
+                                        )));
+                                    }
+                                }
                             }
+                        } else {
+                            let _ = tx.send(Update::Error("更新器未初始化，无法下载更新".into()));
                         }
                     }
                     Command::OtaRestartAndApply => {
@@ -1849,6 +2880,359 @@ async fn run(
                         };
                         let _ = reply.send(out);
                     }
+                    Command::SetMcpEnabled(enabled) => {
+                        match admin
+                            .put_mcp_config(&UpdateMcpConfigRequest {
+                                enabled: Some(enabled),
+                                assignments: None,
+                                search: None,
+                            })
+                            .await
+                        {
+                            Ok(_) => {
+                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                    let _ = tx.send(s);
+                                }
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice(if enabled {
+                                    "已启用 MCP 工具中心".into()
+                                } else {
+                                    "已停用并隐藏 MCP 工具中心".into()
+                                }));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "更新 MCP 工具开关失败：{e}"
+                                )));
+                            }
+                        }
+                    }
+                    Command::SetSkillsEnabled(enabled) => {
+                        let gw_res = admin
+                            .put_skills_config(&SkillsConfigDto { enabled })
+                            .await
+                            .map_err(|e| e.to_string());
+                        let local_res = host
+                            .set_builtin_skills_enabled(enabled)
+                            .map_err(|e| e.to_string());
+                        match (gw_res, local_res) {
+                            (Ok(_), Ok(())) => {
+                                let _ = host.refresh().await;
+                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                    let _ = tx.send(s);
+                                }
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice(if enabled {
+                                    "已启用技能库".into()
+                                } else {
+                                    "已停用并隐藏技能库".into()
+                                }));
+                            }
+                            (Err(e), _) | (_, Err(e)) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "更新技能库开关失败：{e}"
+                                )));
+                            }
+                        }
+                    }
+                    Command::SaveMcpSearch(cfg) => {
+                        let custom_hosts = crate::hub::custom_search_dto_hosts(&cfg);
+                        match crate::hub::ensure_hosts_granted(
+                            &admin,
+                            BUILTIN_MCP_HUB_ID,
+                            &custom_hosts,
+                        )
+                        .await
+                        {
+                            Ok(()) => match admin.put_mcp_search(&cfg).await {
+                                Ok(_) => {
+                                    push_runtime_views(&admin, &host, tx).await;
+                                    let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Error(format!(
+                                        "保存联网搜索源失败：{e}"
+                                    )));
+                                }
+                            },
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e));
+                            }
+                        }
+                    }
+                    Command::SaveRouterConfig(cfg) => match admin.put_router_config(&cfg).await {
+                        Ok(_) => {
+                            push_runtime_views(&admin, &host, tx).await;
+                            let _ =
+                                tx.send(Update::Notice("模型路由与默认模型配置已保存".into()));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(format!("保存模型路由配置失败：{e}")));
+                        }
+                    },
+                    Command::UpdateProviderModelsSelection(req) => {
+                        match admin.put_provider_models_selection(&req).await {
+                            Ok(resp) => {
+                                let _ = tx.send(Update::ProviderModels(resp));
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice("已更新模型开关".into()));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!("更新模型开关失败：{e}")));
+                            }
+                        }
+                    }
+                    Command::SaveModelPolicy(policy) => {
+                        match admin.put_model_policy(&policy).await {
+                            Ok(saved) => {
+                                let _ = tx.send(Update::ModelPolicy(saved));
+                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                                    let _ = tx.send(s);
+                                }
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice("已保存模型与上下文策略".into()));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "保存模型与上下文策略失败：{e}"
+                                )));
+                            }
+                        }
+                    }
+                    Command::LoadNetworkConfig => match admin.network_config().await {
+                        Ok(cfg) => {
+                            let _ = tx.send(Update::NetworkConfig(cfg));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(format!("读取网络与代理配置失败：{e}")));
+                        }
+                    },
+                    Command::SaveNetworkConfig(cfg) => {
+                        match admin.put_network_config(&cfg).await {
+                            Ok(saved) => {
+                                if let Some(u) = &mut updater
+                                    && let Err(err) = u.refresh_http_client()
+                                {
+                                    tracing::warn!(
+                                        "刷新桌面端更新器 HTTP 代理客户端失败：{err}"
+                                    );
+                                }
+                                let _ = tx.send(Update::NetworkConfig(saved));
+                                let _ = tx.send(Update::Notice(
+                                    "已保存网络与代理配置并立即生效".into(),
+                                ));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "保存网络与代理配置失败：{e}"
+                                )));
+                            }
+                        }
+                    }
+                    Command::TestNetworkProxy { config, test_url } => {
+                        let _ = tx.send(Update::NetworkTesting(true));
+                        let t_admin = admin.clone();
+                        let t_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let req = NetworkTestRequest { config, test_url };
+                            match t_admin.test_network_proxy(&req).await {
+                                Ok(res) => {
+                                    let msg = format!(
+                                        "代理连通测试成功：HTTP {}（{}ms · {}）",
+                                        res.status, res.latency_ms, res.source
+                                    );
+                                    let _ = t_tx.send(Update::NetworkTestResult(Ok(res)));
+                                    let _ = t_tx.send(Update::Notice(msg));
+                                }
+                                Err(e) => {
+                                    let msg = e.to_string();
+                                    let _ = t_tx.send(Update::NetworkTestResult(Err(msg.clone())));
+                                    let _ = t_tx.send(Update::Error(format!(
+                                        "代理连通测试失败：{msg}"
+                                    )));
+                                }
+                            }
+                            let _ = t_tx.send(Update::NetworkTesting(false));
+                        });
+                    }
+                    Command::LoadLogFiles => {
+                        let l_admin = admin.clone();
+                        let l_dir = dirs.logs.clone();
+                        let l_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let files = load_merged_log_files(&l_admin, &l_dir).await;
+                            let _ = l_tx.send(Update::LogFiles(files));
+                        });
+                    }
+                    Command::LoadLogTail { file, lines } => {
+                        let _ = tx.send(Update::LogTailLoading(true));
+                        let l_admin = admin.clone();
+                        let l_dir = dirs.logs.clone();
+                        let l_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let max_lines = if lines == 0 { 200 } else { lines.min(5000) };
+                            let content_res = match l_admin.log_tail(&file, max_lines).await {
+                                Ok(resp) => Ok(resp.content),
+                                Err(gw_err) => {
+                                    let dir = l_dir.clone();
+                                    let fname = file.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        zenpie_x::logging::read_log_tail(
+                                            &dir,
+                                            Path::new(&fname),
+                                            max_lines,
+                                        )
+                                    })
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|r| r.map_err(|_| gw_err.to_string()))
+                                }
+                            };
+                            match content_res {
+                                Ok(content) => {
+                                    let _ = l_tx.send(Update::LogTail { file, content });
+                                }
+                                Err(e) => {
+                                    let _ = l_tx.send(Update::Error(format!(
+                                        "读取日志文件「{file}」失败：{e}"
+                                    )));
+                                }
+                            }
+                            let _ = l_tx.send(Update::LogTailLoading(false));
+                        });
+                    }
+                    Command::OpenLogsDir => match open_directory_in_explorer(&dirs.logs) {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Notice(format!(
+                                "已打开日志目录：{}",
+                                dirs.logs.display()
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e));
+                        }
+                    },
+                    Command::LoadPluginUi(plugin_id) => {
+                        let _ = tx.send(Update::PluginUiLoading {
+                            plugin_id: plugin_id.clone(),
+                            loading: true,
+                        });
+                        let p_admin = admin.clone();
+                        let p_host = host.clone();
+                        let p_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let (describe, status_view, error) =
+                                fetch_plugin_ui(&p_admin, &p_host, &plugin_id).await;
+                            let _ = p_tx.send(Update::PluginUiLoaded {
+                                plugin_id: plugin_id.clone(),
+                                describe,
+                                status_view,
+                                error,
+                            });
+                            let _ = p_tx.send(Update::PluginUiLoading {
+                                plugin_id,
+                                loading: false,
+                            });
+                        });
+                    }
+                    Command::InvokePluginAction {
+                        plugin_id,
+                        action_id,
+                        payload,
+                    } => {
+                        let p_admin = admin.clone();
+                        let p_host = host.clone();
+                        let p_tx = tx.clone();
+                        tokio::spawn(async move {
+                            let call = build_plugin_action_call(&action_id, payload);
+                            let is_local = p_host.plugins().iter().any(|p| p.id == plugin_id);
+                            let invoke_res: Result<serde_json::Value, String> = if is_local {
+                                match p_host
+                                    .ui_call(
+                                        &plugin_id,
+                                        "invoke-action",
+                                        serde_json::json!({ "module": "default", "call": call }),
+                                    )
+                                    .await
+                                {
+                                    Ok(v) => Ok(v),
+                                    Err(local_err) => p_admin
+                                        .plugin_ui_invoke_action(&plugin_id, "default", &call)
+                                        .await
+                                        .map_err(|_| local_err.to_string()),
+                                }
+                            } else {
+                                match p_admin
+                                    .plugin_ui_invoke_action(&plugin_id, "default", &call)
+                                    .await
+                                {
+                                    Ok(v) => Ok(v),
+                                    Err(gw_err) => p_host
+                                        .ui_call(
+                                            &plugin_id,
+                                            "invoke-action",
+                                            serde_json::json!({
+                                                "module": "default",
+                                                "call": call,
+                                            }),
+                                        )
+                                        .await
+                                        .map_err(|_| gw_err.to_string()),
+                                }
+                            };
+                            match invoke_res {
+                                Ok(res) => {
+                                    let msg = res
+                                        .get("message")
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(ToString::to_string)
+                                        .unwrap_or_else(|| {
+                                            format!("已执行插件 {plugin_id} 操作 {action_id}")
+                                        });
+                                    let (describe, status_view, error) =
+                                        fetch_plugin_ui(&p_admin, &p_host, &plugin_id).await;
+                                    let _ = p_tx.send(Update::PluginUiLoaded {
+                                        plugin_id: plugin_id.clone(),
+                                        describe,
+                                        status_view,
+                                        error,
+                                    });
+                                    push_runtime_views(&p_admin, &p_host, &p_tx).await;
+                                    let _ = p_tx.send(Update::Notice(msg));
+                                }
+                                Err(e) => {
+                                    let _ = p_tx.send(Update::Error(format!(
+                                        "执行插件 {plugin_id} 操作 {action_id} 失败：{e}"
+                                    )));
+                                }
+                            }
+                        });
+                    }
+                    Command::RecreateWindowsShortcuts => {
+                        let s_dirs = dirs.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            crate::win_install::ensure_windows_shortcuts(&s_dirs)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r);
+                        match res {
+                            Ok(_report) => {
+                                let info = crate::win_install::windows_install_info(&dirs);
+                                let _ = tx.send(Update::InstallInfo(info));
+                                let _ = tx.send(Update::Notice(
+                                    "已重新创建桌面与开始菜单快捷方式".into(),
+                                ));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "重新创建快捷方式失败：{e}"
+                                )));
+                            }
+                        }
+                    }
                 }
             }
             ev = sse.next() => match ev {
@@ -1905,7 +3289,21 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{SseAction, classify_sse_event};
+    use std::path::{Path, PathBuf};
+
+    use serde_json::json;
+    use zenpie_api::{
+        LogFileInfo, ModelPolicyDto, ProviderModelFetchStatus, ProviderModelItem,
+        ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse, StatusItem, StatusTone,
+        StatusView,
+    };
+    use zenpie_x::logging::LogFileEntry;
+    use zenpie_x::ota::{ReleaseOffer, UpdateState};
+
+    use super::{
+        SseAction, Update, build_plugin_action_call, classify_sse_event, manual_ota_check_feedback,
+        merge_log_files, parse_status_view, session_autostart_config, synthesize_detailed_models,
+    };
 
     #[test]
     fn classify_sse_event_covers_all_gateway_events() {
@@ -1931,6 +3329,11 @@ mod tests {
             "config.changed",
             "keypool.changed",
             "provider.models_updated",
+            "models.policy_updated",
+            "network.updated",
+            "router.changed",
+            "mcp.changed",
+            "skills.changed",
             "plugin.settings_changed",
             "plugin.state_changed",
             "plugin.reloaded",
@@ -1945,6 +3348,7 @@ mod tests {
             "peer.state_changed",
             "peer.catalog_changed",
             "pipeline.updated",
+            "protocol.updated",
             "sync.status_changed",
         ] {
             assert_eq!(
@@ -1956,5 +3360,238 @@ mod tests {
             );
         }
         assert_eq!(classify_sse_event("heartbeat"), SseAction::Ignore);
+    }
+
+    #[test]
+    fn synthesize_detailed_models_applies_policy_disambiguation_and_efforts() {
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "anthropic".into(),
+                    label: "Anthropic".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    models: vec![
+                        ProviderModelItem {
+                            id: "claude-sonnet-4".into(),
+                            enabled: true,
+                            limit: Some(ProviderModelLimit {
+                                context: Some(1_000_000),
+                                output: Some(64_000),
+                            }),
+                            reasoning_efforts: vec!["high".into(), "low".into()],
+                            default_reasoning_effort: Some("medium".into()),
+                            ..ProviderModelItem::default()
+                        },
+                        ProviderModelItem {
+                            id: "disabled-model".into(),
+                            enabled: false,
+                            ..ProviderModelItem::default()
+                        },
+                    ],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-copilot".into(),
+                    provider_id: "copilot".into(),
+                    label: "GitHub Copilot".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    models: vec![
+                        ProviderModelItem {
+                            id: "claude-sonnet-4".into(),
+                            enabled: true,
+                            limit: Some(ProviderModelLimit {
+                                context: Some(200_000),
+                                output: Some(16_000),
+                            }),
+                            reasoning_efforts: vec!["medium".into()],
+                            ..ProviderModelItem::default()
+                        },
+                        ProviderModelItem {
+                            id: "gpt-4o-mini".into(),
+                            enabled: true,
+                            limit: Some(ProviderModelLimit {
+                                context: Some(128_000),
+                                output: Some(16_384),
+                            }),
+                            ..ProviderModelItem::default()
+                        },
+                    ],
+                    ..ProviderModelsEntry::default()
+                },
+            ],
+            ..ProviderModelsResponse::default()
+        };
+        let router = json!({
+            "default_route": "claude-sonnet-4",
+            "routes": [
+                {
+                    "name": "claude-sonnet-4",
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4"},
+                        {"plugin": "provider-copilot", "provider": "copilot", "model": "claude-sonnet-4"}
+                    ]
+                }
+            ]
+        });
+        let policy = ModelPolicyDto {
+            global_max_context_tokens: Some(524_288),
+            ..ModelPolicyDto::default()
+        };
+
+        let items = synthesize_detailed_models(&pm, &router, &policy);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert!(!ids.contains(&"disabled-model"));
+        assert_eq!(ids[0], "claude-sonnet-4");
+        assert!(ids.contains(&"anthropic/claude-sonnet-4"));
+        assert!(ids.contains(&"copilot/claude-sonnet-4"));
+        assert!(ids.contains(&"gpt-4o-mini"));
+
+        let bare = items
+            .iter()
+            .find(|i| i.id == "claude-sonnet-4")
+            .expect("bare");
+        assert_eq!(bare.providers.len(), 2);
+        assert_eq!(
+            bare.reasoning_efforts,
+            vec!["low".to_string(), "medium".to_string(), "high".to_string()]
+        );
+        assert_eq!(bare.limit.as_ref().and_then(|l| l.context), Some(524_288));
+
+        // Smaller native model must NOT be inflated by the 524_288 global cap.
+        let mini = items.iter().find(|i| i.id == "gpt-4o-mini").expect("mini");
+        assert_eq!(mini.limit.as_ref().and_then(|l| l.context), Some(128_000));
+        assert!(mini.reasoning_efforts.is_empty());
+    }
+
+    #[test]
+    fn merge_log_files_deduplicates_and_combines_gateway_and_desktop_logs() {
+        let remote = vec![
+            LogFileInfo {
+                name: "zenpied-runtime.2026-12-09.log".into(),
+                path: "/logs/zenpied-runtime.2026-12-09.log".into(),
+                size_bytes: 1200,
+                modified_at: 200,
+            },
+            LogFileInfo {
+                name: "zenpie-desktop.2026-12-09.log".into(),
+                path: "/logs/zenpie-desktop.2026-12-09.log".into(),
+                size_bytes: 300,
+                modified_at: 190,
+            },
+        ];
+        let local = vec![
+            LogFileEntry {
+                name: "zenpie-desktop.2026-12-09.log".into(),
+                path: PathBuf::from("/logs/zenpie-desktop.2026-12-09.log"),
+                size_bytes: 950,
+                modified_at: 210,
+            },
+            LogFileEntry {
+                name: "zenpie-desktop.2026-12-08.log".into(),
+                path: PathBuf::from("/logs/zenpie-desktop.2026-12-08.log"),
+                size_bytes: 500,
+                modified_at: 100,
+            },
+        ];
+
+        let merged = merge_log_files(remote, local);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].name, "zenpie-desktop.2026-12-09.log");
+        assert_eq!(merged[0].size_bytes, 950);
+        assert_eq!(merged[1].name, "zenpied-runtime.2026-12-09.log");
+        assert_eq!(merged[2].name, "zenpie-desktop.2026-12-08.log");
+    }
+
+    #[test]
+    fn parse_status_view_and_build_plugin_action_call_handle_v1_1_payloads() {
+        let direct = json!({
+            "summary": "Connected",
+            "tone": "ok",
+            "items": [{"label": "Endpoint", "value": "https://api.example.com", "mono": true}]
+        });
+        let parsed = parse_status_view(&direct, None).expect("direct status view");
+        assert_eq!(parsed.summary.as_deref(), Some("Connected"));
+        assert_eq!(parsed.tone, StatusTone::Ok);
+        assert_eq!(parsed.items.len(), 1);
+
+        let wrapped = json!({
+            "status": {
+                "summary": "Degraded",
+                "tone": "warn",
+                "notices": ["Rate limited"]
+            }
+        });
+        let parsed_wrapped = parse_status_view(&wrapped, None).expect("wrapped status view");
+        assert_eq!(parsed_wrapped.summary.as_deref(), Some("Degraded"));
+        assert_eq!(parsed_wrapped.notices, vec!["Rate limited".to_string()]);
+
+        let fallback = StatusView {
+            summary: Some("From describe".into()),
+            tone: StatusTone::Neutral,
+            items: vec![StatusItem {
+                label: "Mode".into(),
+                value: "auto".into(),
+                tone: StatusTone::Neutral,
+                mono: false,
+            }],
+            notices: vec![],
+        };
+        let used_fallback = parse_status_view(&json!({"nodes": []}), Some(&fallback))
+            .expect("fallback status view");
+        assert_eq!(used_fallback, fallback);
+
+        assert_eq!(
+            build_plugin_action_call("test_conn", json!({"timeout_ms": 3000})),
+            json!({"action": "test_conn", "timeout_ms": 3000})
+        );
+        assert_eq!(
+            build_plugin_action_call("reset", serde_json::Value::Null),
+            json!({"action": "reset"})
+        );
+    }
+
+    #[test]
+    fn session_autostart_config_includes_minimized_flag() {
+        let exe = Path::new(r"\\?\C:\Users\Alice\.zenpie\bin\zenpie-desktop.exe");
+        let cfg = session_autostart_config(exe);
+        assert_eq!(
+            cfg.program,
+            Path::new(r"C:\Users\Alice\.zenpie\bin\zenpie-desktop.exe")
+        );
+        assert_eq!(
+            cfg.args,
+            vec![crate::win_install::MINIMIZED_ARG.to_string()]
+        );
+        assert!(
+            zenpie_x::autostart::render_windows_command(&cfg).ends_with(" --minimized"),
+            "Windows Run 注册表命令必须包含 --minimized"
+        );
+    }
+
+    #[test]
+    fn manual_ota_check_feedback_emits_conclusive_notice_or_error() {
+        let up_to_date = manual_ota_check_feedback(&UpdateState::UpToDate, false);
+        assert!(matches!(up_to_date, Some(Update::Notice(msg)) if msg.contains("已是最新版本")));
+
+        let offer = ReleaseOffer {
+            version: "0.4.1".into(),
+            tag: "v0.4.1".into(),
+            asset_name: "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip".into(),
+            download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.4.1/zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip".into(),
+            checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.4.1/zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip.sha256".into(),
+            notes_url: None,
+            is_zip: true,
+        };
+        let available = manual_ota_check_feedback(&UpdateState::Available(offer.clone()), false);
+        assert!(matches!(available, Some(Update::Notice(msg)) if msg.contains("v0.4.1")));
+
+        let auto_dl = manual_ota_check_feedback(&UpdateState::Available(offer), true);
+        assert!(matches!(auto_dl, Some(Update::Notice(msg)) if msg.contains("自动下载")));
+
+        let failed = manual_ota_check_feedback(&UpdateState::Failed("timeout".into()), false);
+        assert!(matches!(failed, Some(Update::Error(msg)) if msg.contains("timeout")));
+
+        assert!(manual_ota_check_feedback(&UpdateState::Checking, false).is_none());
     }
 }

@@ -1,6 +1,6 @@
 # zenpie 端到端测试框架与可扩展验收规范
 
-> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
+> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的端到端（E2E）测试五层模型、M0–M4 里程碑验收场景目录（Scenario Catalog）、无外网确定性（Hermetic）工程约定、BDD 选型立场与零 C 依赖实测结论、新场景/夹具/Fake/新层扩展步骤清单、CI 集成排期及 PR 真实验证证据规范。
 
 ---
@@ -42,13 +42,13 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | **Layer D**<br>插件契约一致性 E2E | `plugin-conformance`<br>[`crates/zenpie-plugin-test`](../../crates/zenpie-plugin-test)<br>`tests/e2e/tests/conformance_*.rs` | `zenpie-plugin-test` 提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规套件（[03-plugin-abi.md §8.2](03-plugin-abi.md)）；主仓 `tests/e2e` 用同一夹具交叉跑 `FakeHost` 与真实 `zenpie-host` 防语义漂移；`ZenAppDev/zenpie-plugins` 与社区插件仓直接在 `dev-dependencies` 引入 `zenpie-plugin-test` 驱动 `.wasm` / `rust-dylib` 双产物 | `FakeHost` 纯内存沙箱（可控能力开关、虚拟 HTTP 桩、确定性 `BodyHandle` 引用计数表、只读虚拟文件树），零磁盘外溢、零真实网络 | `zenpie-plugin-test`<br>`zenpie-plugin`<br>`zenpie-abi`<br>`zenpie-decl`<br>外仓全部插件 | 主仓 `contract-package` + 三平台 `cargo test` **PR 常驻**（`<= 1 min`）；`zenpie-plugins` 仓每次插件 PR 与发版 Tag **常驻必跑** |
 | **Layer E**<br>发版打包与双进程 OTA 冒烟 | `ota-release`<br>`scripts/* --self-test`<br>`tests/e2e/tests/ota_*.rs`<br>（对接 [04-cicd-ota.md](04-cicd-ota.md)） | ① 发版脚本自测在临时裸 Git 仓验证版本仲裁、`CHANGELOG.md` 门禁与 `advance-main` 无强推重放；② OTA 冒烟将两组不同测试版本号的真实二进制装入临时目录，由本地 `axum` Fake GitHub Releases 服务提供归档与 `.sha256`，真实触发平台替换器完成排空、原子替换、重启与 3 次熔断对账 | 同文件系统临时安装目录与 `<data-dir>/update/`、`127.0.0.1:0` 本地 Fake Release Server、裸 Git 临时仓，严禁请求真实 `api.github.com` 或写入系统安装目录 | `zenpie-core`<br>`zenpie-x`<br>`zenpied`<br>`desktop`<br>`scripts/` | 脚本 `--self-test` 与协议级四重校验 E2E **PR 常驻**（`ubuntu-latest`，`< 1 min`）；三平台双二进制跨进程替换冒烟在更新器/打包变更 PR、`main` 与 `[release]` 流水线必跑（`<= 3 min`） |
 
-> **Layer D 跨仓复用边界（对齐 `tests/deps`）**：`zenpie-plugin-test` 属于独立发版至 crates.io 的公开契约套件，在 `tests/deps/src/layers.rs` 中仅允许依赖 `zenpie-abi`、`zenpie-decl`、`zenpie-plugin`，**绝不反向依赖 `zenpie-host`**。因此 `zenpie-plugins` 及任意社区插件仓库无需拉取 ZenPie 主仓源码，仅凭 `cargo test` 即可复用完整一致性检查，再衔接 `zenpied plugins pack` 与 `registry.json` 自动生成流水线（[05-plugin-discovery-update.md §2.2](05-plugin-discovery-update.md)）。
+> **Layer D 跨仓复用边界（对齐 `tests/deps`）**：`zenpie-plugin-test` 属于独立发版至 crates.io 的公开契约套件，在 `tests/deps/src/layers.rs` 中仅允许依赖 `zenpie-abi`、`zenpie-decl`、`zenpie-plugin`，**绝不反向依赖 `zenpie-host`**。因此 `zenpie-plugins` 及任意社区插件仓库无需拉取 ZenPie 主仓源码，仅凭 `cargo test` 即可复用完整一致性检查，再衔接 `zenpied plugins pack` 与 `registry.json` 自动生成流水线（[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）。
 
 ---
 
 ## 2. 场景目录（Scenario Catalog：M0–M4 逐条映射）
 
-本目录将 [01-architecture.md §10](01-architecture.md) M0–M4 每个里程碑的核心交付与完成标准（结合 [03-plugin-abi.md §7–§8](03-plugin-abi.md)、[04-cicd-ota.md §7](04-cicd-ota.md)、[05-plugin-discovery-update.md §7](05-plugin-discovery-update.md)）逐条映射为稳定场景 ID。
+本目录将 [01-architecture.md §10](01-architecture.md) M0–M4 每个里程碑的核心交付与完成标准（结合 [03-plugin-abi.md §7–§8](03-plugin-abi.md)、[04-cicd-ota.md §7](04-cicd-ota.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）逐条映射为稳定场景 ID。
 
 > **铁律**：状态为 `blocked: <原因>` 的场景**只登记在本规范目录中跟踪**，严禁在 `tests/e2e` 代码里提前编造空测试、永真桩或 `#[ignore]` 占位假用例；待对应能力落地的同一个 PR 将场景实现为真实测试并把状态翻转为 `runnable`。
 
@@ -85,7 +85,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-LOADER-009` | Stage 5 运行期越权能力拦截与 `lazy` 闲置自动回收 | Layer A (`inproc`) | 插件运行期访问未授权域名/私有 IP、未开启 `storage` 或符号链接逃逸 `agent_paths` 均被宿主拒绝；超过 `idle_reclaim_secs` 无调用自动释放 `StorePool` 实例并保留 `Arc<wasmi::Module>` | 无（`inproc_wasm.rs`） | `runnable` |
 | `E2E-LOADER-010` | Stage 6 Wasm 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存，连续多代重载无悬空崩溃（`rust-dylib` 保留句柄部分按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 随 §2.7 `E2E-LOADER-008` 跟踪） | 无（`inproc_lifecycle.rs`） | `runnable` |
 | `E2E-LOADER-011` | Stage 7 单插件初始化崩溃探针隔离与 3 次/60s 全局 Safe Mode | Layer B (`daemon`) | 初始化崩溃残留 `loading-probe.json` 时下次启动自动将该 `(id, sha256)` 标为 `Quarantined` 跳过；60s 内连续 3 次异常退出后自动进入全局 Safe Mode 并支持 `safe-mode clear` 恢复 | 无（`inproc_lifecycle.rs` + `crates/zenpied/tests/cli.rs`；常驻进程启动恢复随 M1 `zenpied serve`） | `runnable` |
-| `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/m0_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
+| `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/wasm_proxy_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
 | `E2E-DESKTOP-001` | `gpui-component` 主骨架与 4 套标准模板三平台实跑与截图 | Layer C (`desktop`) | 桌面端渲染三段式固定主骨架（仅独占进能力中心、多例聚合工作区）及 `MasterDetail`/`GridCards`/`FormSettings`/`Dashboard` 4 套模板，三平台无头/窗口冒烟产出截图 | 无（无头：`crates/desktop/tests/layout.rs`；窗口：CI `desktop-smoke` 三平台截图） | `runnable` |
 
 ### 2.3 M1 网关与首批网关插件
@@ -181,7 +181,7 @@ tests/e2e/
 | **结构化合成夹具**（`plugin.toml`、占位产物、`assets/`、`registry.json`） | `tests/e2e/src/fixture.rs` | **Builder 优先**：由 `PluginSpec` 在临时目录动态生成，让测试代码只突出当前场景关心的差异字段，不在仓库堆放冗余静态二进制文件 |
 | **真实编译夹具插件**（Stage 3+ `wasmi` / `rust-dylib` 最小测试插件） | `tests/e2e/fixtures/plugins/<name>/`（Stage 3 落地时建立） | 依赖公开 `zenpie-plugin` SDK，按需编译为 `wasm32-unknown-unknown` 与当前平台动态库供双后端共用，`publish = false` 不污染发布包 |
 | **插件侧宿主桩（`FakeHost`）** | [`crates/zenpie-plugin-test`](../../crates/zenpie-plugin-test) | 随契约 crate 独立发布至 crates.io，供 `ZenAppDev/zenpie-plugins` 与社区插件仓库直接复用（零宿主内部依赖） |
-| **网关/OTA 侧本地 Fake 上游**（Fake LLM SSE / Search / MCP / GitHub Releases） | `tests/e2e/src/fakes/`（M1 起建立） | 仅服务主仓 `zenpied` 与 OTA 端到端验收，复用工作区已批准的纯 Rust `axum`，支持请求录制与确定性错误注入 |
+| **网关/OTA 侧本地 Fake 上游**（Fake LLM SSE / Search / MCP / GitHub Releases） | `tests/e2e/src/fakes.rs` | 仅服务主仓 `zenpied` 与 OTA 端到端验收，复用工作区已批准的纯 Rust `axum`，支持请求录制与确定性错误注入 |
 
 ### 3.4 断言与代码规范
 
@@ -283,7 +283,7 @@ tests/e2e/
 1. **校验架构依赖边**：核对 [`tests/deps/src/layers.rs`](../../tests/deps/src/layers.rs) 中 `zenpie-e2e` 的 `allows` 列表；若通过子进程驱动 `zenpied` 二进制，优先经构建产物路径拉起而非直接 `lib` 链接守护进程私有内部模块，确保 `cargo test -p zenpie-deps-guard` 全绿。
 2. **封装层专属 World**：在 `tests/e2e/src/<layer>.rs` 实现该层的环境容器（如 `DaemonWorld`），统一处理随机端口就绪探活、环境变量隔离、超时强杀与失败时 stdout/stderr 转储至 `artifact.rs`。
 3. **新增场景文件与解锁目录**：在 `tests/e2e/tests/<layer>_<topic>.rs` 落地真实可跑场景，同步将本文 §2 中对应场景从 `blocked` 更新为 `runnable`。
-4. **更新 CI 拓扑**：按 §6 评估该层在三平台的运行耗时与系统依赖（如 Linux `xvfb`），接入 `.github/workflows/rust.yml` 并验证失败时 Artifact 上传生效。
+4. **更新 CI 拓扑**：按 §6 评估该层在三平台的运行耗时与系统依赖（如 Linux `xvfb`），接入 `.github/workflows/ci.yml` 并验证失败时 Artifact 上传生效。
 
 ---
 
@@ -291,7 +291,7 @@ tests/e2e/
 
 ### 6.1 本 PR 已落地部分（M0 现阶段）
 
-当前可运行的 Layer A（`inproc`）整层执行耗时 `< 1s`。若单独拆分新 GitHub Actions Job，三平台需额外冷启动 3 台 Runner 并重复编译整个依赖树（增加数分钟等待，零实际收益）。因此本 PR 在 [`.github/workflows/rust.yml`](../../.github/workflows/rust.yml) 采取**“复用三平台 `test` 矩阵缓存 + 独立具名 E2E 步骤 + 失败诊断 Artifact 自动归档”**：
+当前可运行的 Layer A（`inproc`）整层执行耗时 `< 1s`。若单独拆分新 GitHub Actions Job，三平台需额外冷启动 3 台 Runner 并重复编译整个依赖树（增加数分钟等待，零实际收益）。因此本 PR 在 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 采取**“复用三平台 `test` 矩阵缓存 + 独立具名 E2E 步骤 + 失败诊断 Artifact 自动归档”**：
 
 1. **三平台全覆盖**：在 `ubuntu-latest`、`macos-latest`、`windows-latest` 原生矩阵上常驻执行（全局 `RUSTFLAGS: -D warnings`）。
 2. **单测与 E2E 步骤物理分离（零重复编译）**：

@@ -16,7 +16,6 @@ desktop.workspace = true
 axum.workspace = true
 bytes.workspace = true
 dunce.workspace = true
-flate2.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -24,24 +23,29 @@ rustls-graviola.workspace = true
 tokio-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-tar.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 toml_edit.workspace = true
-zenpie-agent.workspace = true
-zenpie-api.workspace = true
 zenpie-client.workspace = true
-zenpie-core.workspace = true
+zenpie-core = { workspace = true, features = ["test-dns"] }
 zenpie-decl.workspace = true
 zenpie-host.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+zenpie-agent.workspace = true
+zenpie-api.workspace = true
 zenpie-plugin-test.workspace = true
 zenpie-x.workspace = true
 zip.workspace = true
 
-[dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+[[bench]]
+name = "wasm_proxy_perf"
+harness = false
 
 [[bench]]
-name = "m0_perf"
+name = "protocol_sse_perf"
 harness = false

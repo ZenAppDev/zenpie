@@ -49,6 +49,11 @@ use instance::Instance;
 /// Wasm 线性内存页大小。
 const WASM_PAGE: u64 = 64 * 1024;
 
+/// `protocol` 独占槽位并发实例池默认上限（14-protocol-translation.md §4.4 / D6）。
+pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
+/// `protocol` 独占槽位并发实例池宿主硬上限。
+pub const MAX_PROTOCOL_INSTANCES: usize = 128;
+
 /// 运行时配置（宿主硬上限；插件 `[limits]` 只能在这之内收窄或声明期望）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
@@ -68,6 +73,8 @@ pub struct RuntimeConfig {
     pub max_memory_mb: u32,
     /// 单插件最大并发实例数。
     pub max_instances: usize,
+    /// `protocol` 独占槽位最大并发实例数（默认 32，硬上限 128）。
+    pub protocol_max_instances: usize,
     /// 默认闲置回收时间（`[limits].idle_reclaim_secs` 缺省时）。
     pub default_idle_reclaim: Duration,
 }
@@ -83,6 +90,7 @@ impl Default for RuntimeConfig {
             default_memory_mb: 64,
             max_memory_mb: 256,
             max_instances: 8,
+            protocol_max_instances: DEFAULT_PROTOCOL_MAX_INSTANCES,
             default_idle_reclaim: Duration::from_secs(300),
         }
     }
@@ -180,7 +188,7 @@ impl WasmRuntime {
         &self,
         module: WasmModule,
         manifest: &Manifest,
-        services: HostServices,
+        mut services: HostServices,
     ) -> Arc<WasmPlugin> {
         let limits = &manifest.limits;
         let timeout = limits
@@ -195,20 +203,35 @@ impl WasmRuntime {
                 Duration::from_secs(u64::from(s))
             });
         let memory_limit = self.memory_limit_mb(manifest) as usize * 1024 * 1024;
+        let slots: Vec<Slot> = manifest.modules.iter().map(|m| m.slot).collect();
+        let max_permits = if slots.contains(&Slot::Protocol) {
+            self.config
+                .protocol_max_instances
+                .clamp(1, MAX_PROTOCOL_INSTANCES)
+        } else {
+            self.config.max_instances.max(1)
+        };
+        if manifest.capabilities.allow_private_network && slots.iter().all(|s| *s == Slot::Provider)
+        {
+            // 未注入内网客户端时保持 None，让 http-send 明确返回 unsupported。
+            services.http = services.http_private.clone();
+        }
         Arc::new(WasmPlugin {
             runtime: self.clone(),
             module,
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
                 caps: manifest.capabilities.clone(),
+                is_provider: slots.contains(&Slot::Provider),
                 services,
             }),
-            slots: manifest.modules.iter().map(|m| m.slot).collect(),
+            slots,
             call_timeout: timeout,
             idle_reclaim: idle,
             memory_limit,
             pool: Mutex::new(Vec::new()),
-            permits: Arc::new(Semaphore::new(self.config.max_instances)),
+            max_permits,
+            permits: Arc::new(Semaphore::new(max_permits)),
             stats: Stats::default(),
         })
     }
@@ -299,6 +322,7 @@ pub struct WasmPlugin {
     idle_reclaim: Duration,
     memory_limit: usize,
     pool: Mutex<Vec<Idle>>,
+    max_permits: usize,
     permits: Arc<Semaphore>,
     stats: Stats,
 }
@@ -375,6 +399,17 @@ impl WasmPlugin {
     /// 累计实例化次数。
     pub fn instantiations(&self) -> u64 {
         self.stats.instantiations.load(Ordering::Relaxed)
+    }
+
+    /// 实例池并发上限。
+    pub fn max_instances(&self) -> usize {
+        self.max_permits
+    }
+
+    /// 当前正在执行中的并发调用数（含提前返回后的流式任务）。
+    pub fn active_calls(&self) -> usize {
+        self.max_permits
+            .saturating_sub(self.permits.available_permits())
     }
 
     /// 累计调用次数。
@@ -623,5 +658,9 @@ impl SlotHandler for WasmSlotHandler {
             let value = out.into_result().map_err(BusError::Plugin)?;
             Ok(serde_json::to_vec(&value).unwrap_or_default())
         })
+    }
+
+    fn wasm_plugin(&self) -> Option<Arc<WasmPlugin>> {
+        Some(Arc::clone(&self.plugin))
     }
 }

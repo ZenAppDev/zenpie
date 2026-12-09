@@ -13,6 +13,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::crypto::{CryptoError, MasterKey};
+use crate::router::RouterConfig;
 use crate::strategy::Strategy;
 
 /// 当前配置格式版本。
@@ -404,6 +405,406 @@ impl PipelineConfigRecord {
     }
 }
 
+/// `protocol` 独占槽位默认并发实例数（14 规范 §4.4 / §7.1）。
+pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
+/// `protocol` 独占槽位最大并发实例数硬上限。
+pub const MAX_PROTOCOL_MAX_INSTANCES: usize = 128;
+
+fn default_lossy_mode() -> String {
+    "best_effort".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_protocol_max_instances() -> usize {
+    DEFAULT_PROTOCOL_MAX_INSTANCES
+}
+
+/// `gateway.json` 中的协议转换配置段（14 规范 §7.1）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtocolConfigRecord {
+    /// 不对称特性降级策略：`best_effort` / `strict`。
+    #[serde(default = "default_lossy_mode")]
+    pub lossy_mode: String,
+    /// `best_effort` 出现告警时是否附加 `X-Zenpie-Translation-Warnings` 响应头。
+    #[serde(default = "default_true")]
+    pub expose_warning_header: bool,
+    /// `protocol` 槽位并发实例池上限（1..=128，默认 32）。
+    #[serde(default = "default_protocol_max_instances")]
+    pub max_instances: usize,
+}
+
+impl Default for ProtocolConfigRecord {
+    fn default() -> Self {
+        Self {
+            lossy_mode: default_lossy_mode(),
+            expose_warning_header: true,
+            max_instances: default_protocol_max_instances(),
+        }
+    }
+}
+
+impl ProtocolConfigRecord {
+    /// 是否与默认值完全一致（默认时不冗余写入 `gateway.json`）。
+    pub fn is_default(&self) -> bool {
+        self.lossy_mode == "best_effort"
+            && self.expose_warning_header
+            && self.max_instances == DEFAULT_PROTOCOL_MAX_INSTANCES
+    }
+
+    /// 校验配置合法性。
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.lossy_mode.as_str(), "best_effort" | "strict") {
+            return Err(format!(
+                "无效的 protocol.lossy_mode `{}`，仅支持 best_effort 或 strict",
+                self.lossy_mode
+            ));
+        }
+        if self.max_instances == 0 || self.max_instances > MAX_PROTOCOL_MAX_INSTANCES {
+            return Err(format!(
+                "protocol.max_instances 必须在 1..={MAX_PROTOCOL_MAX_INSTANCES} 之间，当前为 {}",
+                self.max_instances
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Built-in MCP server auth header reference (secret lives encrypted in KeyPool, never plaintext).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpAuthHeaderRecord {
+    /// Lowercase HTTP header name (e.g. `"authorization"`, `"x-api-key"`).
+    pub name: String,
+    /// KeyPool name under the MCP hub namespace (`"mcp-hub"`).
+    pub pool: String,
+    /// Whether to prepend `"Bearer "` to the secret value.
+    #[serde(default)]
+    pub bearer: bool,
+}
+
+/// Built-in remote MCP server definition (`GatewayConfig::mcp.servers`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerRecord {
+    /// Server slug ID (e.g. `"context7"`).
+    pub id: String,
+    /// Display name.
+    #[serde(default)]
+    pub label: String,
+    /// Streamable HTTP endpoint URL.
+    pub url: String,
+    /// Legacy single Bearer KeyPool name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_pool: Option<String>,
+    /// Multi-header auth definitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_headers: Vec<McpAuthHeaderRecord>,
+    /// Provenance metadata (`registry` / `manual`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
+}
+
+fn default_targets_global() -> Value {
+    serde_json::json!({"mode": "global"})
+}
+
+fn default_load_mode_static() -> String {
+    "static".to_string()
+}
+
+/// Built-in 3D assignment record for an MCP server, built-in search tool, or federated peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAssignmentRecord {
+    /// Entry ID (`<server_id>`, `"web_search"`, `"fetch"`, or `"peer:<peer_id>"`).
+    pub id: String,
+    /// Display label.
+    #[serde(default)]
+    pub label: String,
+    /// Whether enabled.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Target agent filter (`{"mode": "global"}` or `{"mode": "specific", "agents": [...]}`).
+    #[serde(default = "default_targets_global")]
+    pub targets: Value,
+    /// Loading mode (`"static"` or `"dynamic"`).
+    #[serde(default = "default_load_mode_static")]
+    pub load_mode: String,
+}
+
+impl Default for McpAssignmentRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            enabled: true,
+            targets: default_targets_global(),
+            load_mode: default_load_mode_static(),
+        }
+    }
+}
+
+/// Built-in MCP Hub configuration (`GatewayConfig::mcp`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpHubConfig {
+    /// Whether the built-in MCP Hub is enabled (opt-in: defaults to `false` on fresh installs).
+    /// When `false` and no external `Slot::Mcp` plugin is active, Desktop hides the MCP page & tray tab.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Registered remote Streamable HTTP MCP servers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<McpServerRecord>,
+    /// Per-entry 3D assignments (`enabled` x `targets` x `load_mode`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignments: Vec<McpAssignmentRecord>,
+}
+
+impl McpHubConfig {
+    /// Whether no MCP servers or assignments are configured (legacy helper).
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty() && self.assignments.is_empty()
+    }
+
+    /// Whether this config matches the default (`enabled = false` and no servers/assignments).
+    pub fn is_default(&self) -> bool {
+        !self.enabled && self.servers.is_empty() && self.assignments.is_empty()
+    }
+}
+
+/// Built-in Skills Hub configuration (`GatewayConfig::skills`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SkillsHubConfig {
+    /// Whether the built-in Skills Hub is enabled (opt-in: defaults to `false` on fresh installs).
+    /// When `false` and no external `Slot::Skills` plugin is active, Desktop hides the Skills page & tray tab.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+impl SkillsHubConfig {
+    /// Whether this config matches the default (`enabled = false`).
+    pub fn is_default(&self) -> bool {
+        !self.enabled
+    }
+}
+
+/// Built-in WebSearch/Fetch source definition (`GatewayConfig::search.sources`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSourceRecord {
+    /// Source ID (e.g. `"anysearch"`, `"tavily"`, `"exa"`, `"brave"`, `"searxng"`).
+    pub id: String,
+    /// Provider kind (`"anysearch"` | `"tavily"` | `"exa"` | `"brave"` | `"searxng"`).
+    #[serde(default)]
+    pub kind: String,
+    /// Optional custom base URL (required for `"searxng"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Optional KeyPool name under `"mcp-hub"` (explicit `None` allows anonymous AnySearch/SearXNG).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Whether this source is enabled.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+impl Default for SearchSourceRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: String::new(),
+            base_url: None,
+            pool: None,
+            enabled: true,
+        }
+    }
+}
+
+/// Built-in WebSearch/Fetch Hub configuration (`GatewayConfig::search`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SearchHubConfig {
+    /// Ordered search sources (attempted in sequence with failover).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SearchSourceRecord>,
+}
+
+impl SearchHubConfig {
+    /// Whether no search sources are configured.
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+}
+
+/// Per-provider model visibility selection mode (`GatewayConfig::model_visibility`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSelectionMode {
+    /// All discovered models are enabled unless listed in `disabled` (default).
+    #[default]
+    All,
+    /// Only models explicitly listed in `enabled` are active.
+    Allowlist,
+}
+
+impl ModelSelectionMode {
+    /// Stable wire representation (`"all"` / `"allowlist"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Allowlist => "allowlist",
+        }
+    }
+
+    /// Parse from wire string (`"all"` / `"allowlist"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "allowlist" => Some(Self::Allowlist),
+            _ => None,
+        }
+    }
+}
+
+/// Per-provider model enable/disable selection persisted in `gateway.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProviderModelSelection {
+    /// Selection strategy (`all` or `allowlist`).
+    #[serde(default)]
+    pub mode: ModelSelectionMode,
+    /// Explicitly enabled model IDs (used in `allowlist` mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled: Vec<String>,
+    /// Explicitly disabled model IDs (used in `all` mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
+}
+
+fn clean_unique_strings(items: &[String]) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+impl ProviderModelSelection {
+    /// Whether this selection matches the default (all models enabled, no overrides).
+    pub fn is_default(&self) -> bool {
+        self.mode == ModelSelectionMode::All && self.enabled.is_empty() && self.disabled.is_empty()
+    }
+
+    /// Return a trimmed, deduplicated copy.
+    pub fn normalized(&self) -> Self {
+        Self {
+            mode: self.mode,
+            enabled: clean_unique_strings(&self.enabled),
+            disabled: clean_unique_strings(&self.disabled),
+        }
+    }
+
+    /// Evaluate whether `model_id` is enabled under this selection.
+    pub fn is_model_enabled(&self, model_id: &str) -> bool {
+        let id = model_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        match self.mode {
+            ModelSelectionMode::All => !self.disabled.iter().any(|m| m == id),
+            ModelSelectionMode::Allowlist => {
+                self.enabled.iter().any(|m| m == id) && !self.disabled.iter().any(|m| m == id)
+            }
+        }
+    }
+}
+
+/// Canonical lookup key in [`GatewayConfig::model_visibility`] (`"{plugin_id}/{provider_id}"`).
+pub fn model_visibility_key(plugin_id: &str, provider_id: &str) -> String {
+    format!("{}/{}", plugin_id.trim(), provider_id.trim())
+}
+
+/// Global and per-agent model policy overrides (context window cap & default reasoning effort).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ModelPolicyConfig {
+    /// Global maximum context window in tokens (e.g., `524288` for 512k). `None` means no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_max_context_tokens: Option<u64>,
+    /// Per-agent maximum context window overrides (`agent_id -> tokens`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_agent_max_context_tokens: BTreeMap<String, u64>,
+    /// Per-agent default reasoning effort overrides (`agent_id -> effort`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_agent_reasoning_effort: BTreeMap<String, String>,
+}
+
+impl ModelPolicyConfig {
+    /// Whether no global or per-agent policy overrides are set.
+    pub fn is_empty(&self) -> bool {
+        self.global_max_context_tokens.is_none()
+            && self.per_agent_max_context_tokens.is_empty()
+            && self.per_agent_reasoning_effort.is_empty()
+    }
+
+    /// Return a normalized copy (dropping zero caps and empty keys/values).
+    pub fn normalized(&self) -> Self {
+        let global_max_context_tokens = self.global_max_context_tokens.filter(|&v| v > 0);
+        let per_agent_max_context_tokens = self
+            .per_agent_max_context_tokens
+            .iter()
+            .filter_map(|(k, &v)| {
+                let key = k.trim();
+                (!key.is_empty() && v > 0).then(|| (key.to_string(), v))
+            })
+            .collect();
+        let per_agent_reasoning_effort = self
+            .per_agent_reasoning_effort
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim();
+                let val = v.trim().to_ascii_lowercase();
+                (!key.is_empty() && !val.is_empty()).then(|| (key.to_string(), val))
+            })
+            .collect();
+        Self {
+            global_max_context_tokens,
+            per_agent_max_context_tokens,
+            per_agent_reasoning_effort,
+        }
+    }
+
+    /// Resolve effective context cap for an optional `agent`:
+    /// per-agent override takes precedence over `global_max_context_tokens`.
+    pub fn effective_context_cap(&self, agent: Option<&str>) -> Option<u64> {
+        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(&cap) = self.per_agent_max_context_tokens.get(a)
+            && cap > 0
+        {
+            return Some(cap);
+        }
+        self.global_max_context_tokens.filter(|&v| v > 0)
+    }
+
+    /// Apply context cap to a model's native context limit: `min(native, cap)`.
+    /// Never inflates smaller models or fabricates a limit when `native` is `None`.
+    pub fn cap_context(&self, agent: Option<&str>, native: Option<u64>) -> Option<u64> {
+        let native = native?;
+        match self.effective_context_cap(agent) {
+            Some(cap) => Some(native.min(cap)),
+            None => Some(native),
+        }
+    }
+
+    /// Configured default reasoning effort for an optional `agent`.
+    pub fn reasoning_effort_for_agent(&self, agent: Option<&str>) -> Option<&str> {
+        let a = agent.map(str::trim).filter(|s| !s.is_empty())?;
+        self.per_agent_reasoning_effort
+            .get(a)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+}
+
 /// `gateway.json` 的全部内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayConfig {
@@ -445,6 +846,27 @@ pub struct GatewayConfig {
     /// 中间件与观察者执行管线编排（12 规范 §5.1）。
     #[serde(default, skip_serializing_if = "PipelineConfigRecord::is_empty")]
     pub pipeline: PipelineConfigRecord,
+    /// 独占 `protocol` 协议转换配置（14 规范 §7.1）。
+    #[serde(default, skip_serializing_if = "ProtocolConfigRecord::is_default")]
+    pub protocol: ProtocolConfigRecord,
+    /// Built-in model router configuration (auto-migrated from legacy `router-core`).
+    #[serde(default, skip_serializing_if = "RouterConfig::is_empty")]
+    pub router: RouterConfig,
+    /// Built-in MCP Hub configuration (auto-migrated from legacy `mcp-hub`).
+    #[serde(default, skip_serializing_if = "McpHubConfig::is_default")]
+    pub mcp: McpHubConfig,
+    /// Built-in WebSearch/Fetch configuration (auto-migrated from legacy `mcp-hub`).
+    #[serde(default, skip_serializing_if = "SearchHubConfig::is_empty")]
+    pub search: SearchHubConfig,
+    /// Built-in Skills Hub configuration.
+    #[serde(default, skip_serializing_if = "SkillsHubConfig::is_default")]
+    pub skills: SkillsHubConfig,
+    /// Per-provider model visibility (`"{plugin_id}/{provider_id}" -> selection`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_visibility: BTreeMap<String, ProviderModelSelection>,
+    /// Global and per-agent model context cap & reasoning effort policy.
+    #[serde(default, skip_serializing_if = "ModelPolicyConfig::is_empty")]
+    pub model_policy: ModelPolicyConfig,
     /// 出站网络。
     #[serde(default)]
     pub net: NetSettings,
@@ -466,6 +888,13 @@ impl Default for GatewayConfig {
             peers: Vec::new(),
             zone_profiles: Vec::new(),
             pipeline: PipelineConfigRecord::default(),
+            protocol: ProtocolConfigRecord::default(),
+            router: RouterConfig::default(),
+            mcp: McpHubConfig::default(),
+            search: SearchHubConfig::default(),
+            skills: SkillsHubConfig::default(),
+            model_visibility: BTreeMap::new(),
+            model_policy: ModelPolicyConfig::default(),
             net: NetSettings::default(),
         }
     }
@@ -580,7 +1009,7 @@ impl GatewayConfig {
                 });
             }
         };
-        let cfg: Self = serde_json::from_str(&text).map_err(|e| ConfigError::Parse {
+        let mut cfg: Self = serde_json::from_str(&text).map_err(|e| ConfigError::Parse {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;
@@ -588,6 +1017,7 @@ impl GatewayConfig {
             return Err(ConfigError::Schema(cfg.schema_version));
         }
         cfg.decrypt_all(key)?;
+        cfg.migrate_legacy_hubs();
         Ok(cfg)
     }
 
@@ -776,6 +1206,258 @@ impl GatewayConfig {
             .and_then(|m| m.get(module_id))
             .cloned()
             .unwrap_or_else(|| Value::Object(Default::default()))
+    }
+
+    /// Return the configured model selection for `(plugin_id, provider_id)` (defaults to `All`).
+    pub fn model_selection(&self, plugin_id: &str, provider_id: &str) -> ProviderModelSelection {
+        let key = model_visibility_key(plugin_id, provider_id);
+        self.model_visibility.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// Check whether `model_id` is enabled for `(plugin_id, provider_id)`.
+    pub fn is_model_enabled(&self, plugin_id: &str, provider_id: &str, model_id: &str) -> bool {
+        let key = model_visibility_key(plugin_id, provider_id);
+        match self.model_visibility.get(&key) {
+            Some(sel) => sel.is_model_enabled(model_id),
+            None => !model_id.trim().is_empty(),
+        }
+    }
+
+    /// Update per-provider model visibility selection (removes default entries to keep JSON minimal).
+    pub fn set_model_selection(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        selection: ProviderModelSelection,
+    ) {
+        let key = model_visibility_key(plugin_id, provider_id);
+        let norm = selection.normalized();
+        if norm.is_default() {
+            self.model_visibility.remove(&key);
+        } else {
+            self.model_visibility.insert(key, norm);
+        }
+    }
+
+    /// One-time lossless migration from legacy `plugin_settings["router-core"]["default"]` and
+    /// `plugin_settings["mcp-hub"]["default"]` into first-class `router` / `mcp` / `search` fields.
+    ///
+    /// Returns `true` if any field was populated from legacy plugin settings.
+    pub fn migrate_legacy_hubs(&mut self) -> bool {
+        let mut migrated = false;
+        if self.router.is_empty() {
+            let legacy = self.settings("router-core", "default");
+            let parsed = RouterConfig::from_legacy_value(&legacy);
+            if !parsed.is_empty() {
+                self.router = parsed;
+                migrated = true;
+            }
+        }
+        let mcp_legacy = self.settings("mcp-hub", "default");
+        if self.mcp.is_empty()
+            && let Some(obj) = mcp_legacy.as_object()
+        {
+            let servers: Vec<McpServerRecord> = obj
+                .get("servers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| serde_json::from_value::<McpServerRecord>(s.clone()).ok())
+                        .filter(|s| !s.id.trim().is_empty() && !s.url.trim().is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let assignments: Vec<McpAssignmentRecord> = obj
+                .get("assignments")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| {
+                            serde_json::from_value::<McpAssignmentRecord>(a.clone()).ok()
+                        })
+                        .filter(|a| !a.id.trim().is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !servers.is_empty() || !assignments.is_empty() {
+                self.mcp = McpHubConfig {
+                    enabled: true,
+                    servers,
+                    assignments,
+                };
+                migrated = true;
+            }
+        }
+        if self.search.is_empty()
+            && let Some(sources_arr) = mcp_legacy
+                .pointer("/search/sources")
+                .and_then(Value::as_array)
+        {
+            let sources: Vec<SearchSourceRecord> = sources_arr
+                .iter()
+                .filter_map(parse_search_source_value)
+                .collect();
+            if !sources.is_empty() {
+                self.search = SearchHubConfig { sources };
+                migrated = true;
+            }
+        }
+        migrated
+    }
+
+    /// Synthesize the legacy `mcp-hub` `default` settings JSON view from built-in `mcp` + `search`
+    /// config (preserving any unrecognized custom fields in `plugin_settings["mcp-hub"]["default"]`).
+    pub fn mcp_hub_settings_view(&self) -> Value {
+        let mut out = match self.settings("mcp-hub", "default") {
+            Value::Object(m) => Value::Object(m),
+            _ => serde_json::json!({}),
+        };
+        if !self.mcp.is_empty() {
+            out["servers"] =
+                serde_json::to_value(&self.mcp.servers).unwrap_or(Value::Array(vec![]));
+            out["assignments"] =
+                serde_json::to_value(&self.mcp.assignments).unwrap_or(Value::Array(vec![]));
+        }
+        if !self.search.is_empty() {
+            out["search"] = serde_json::json!({
+                "sources": self.search.sources,
+            });
+        }
+        out
+    }
+
+    /// Sync first-class `mcp` + `search` fields from a legacy `mcp-hub` `default` settings object.
+    pub fn apply_mcp_hub_settings(&mut self, value: &Value) {
+        if let Some(servers_arr) = value.get("servers").and_then(Value::as_array) {
+            self.mcp.servers = servers_arr
+                .iter()
+                .filter_map(|s| serde_json::from_value::<McpServerRecord>(s.clone()).ok())
+                .filter(|s| !s.id.trim().is_empty() && !s.url.trim().is_empty())
+                .collect();
+        }
+        if let Some(assigns_arr) = value.get("assignments").and_then(Value::as_array) {
+            self.mcp.assignments = assigns_arr
+                .iter()
+                .filter_map(|a| serde_json::from_value::<McpAssignmentRecord>(a.clone()).ok())
+                .filter(|a| !a.id.trim().is_empty())
+                .collect();
+        }
+        if let Some(sources_arr) = value.pointer("/search/sources").and_then(Value::as_array) {
+            self.search.sources = sources_arr
+                .iter()
+                .filter_map(parse_search_source_value)
+                .collect();
+        }
+    }
+
+    /// Mirror first-class `router` config back into legacy `plugin_settings["router-core"]["default"]`
+    /// so legacy callers remain consistent while migrating.
+    pub fn sync_router_legacy_mirror(&mut self) {
+        let mut base = match self.settings("router-core", "default") {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        if let Value::Object(router_obj) = self.router.to_legacy_value() {
+            for (k, v) in router_obj {
+                base.insert(k, v);
+            }
+            if self.router.default_route.is_none() {
+                base.remove("default_route");
+            }
+        }
+        self.plugin_settings
+            .entry("router-core".to_string())
+            .or_default()
+            .insert("default".to_string(), Value::Object(base));
+    }
+
+    /// Mirror first-class `mcp` + `search` config back into legacy `plugin_settings["mcp-hub"]["default"]`.
+    pub fn sync_mcp_legacy_mirror(&mut self) {
+        let mut base = match self.settings("mcp-hub", "default") {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        base.insert(
+            "servers".into(),
+            serde_json::to_value(&self.mcp.servers).unwrap_or_else(|_| serde_json::json!([])),
+        );
+        base.insert(
+            "assignments".into(),
+            serde_json::to_value(&self.mcp.assignments).unwrap_or_else(|_| serde_json::json!([])),
+        );
+        if self.search.sources.is_empty() {
+            if let Some(search_obj) = base.get_mut("search").and_then(Value::as_object_mut) {
+                search_obj.insert("sources".into(), serde_json::json!([]));
+            }
+        } else {
+            let mut search_obj = base
+                .get("search")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            search_obj.insert(
+                "sources".into(),
+                serde_json::to_value(&self.search.sources)
+                    .unwrap_or_else(|_| serde_json::json!([])),
+            );
+            base.insert("search".into(), Value::Object(search_obj));
+        }
+        self.plugin_settings
+            .entry("mcp-hub".to_string())
+            .or_default()
+            .insert("default".to_string(), Value::Object(base));
+    }
+}
+
+fn parse_search_source_value(v: &Value) -> Option<SearchSourceRecord> {
+    match v {
+        Value::String(id) => {
+            let id = id.trim();
+            (!id.is_empty()).then(|| SearchSourceRecord {
+                id: id.to_string(),
+                kind: id.to_string(),
+                base_url: None,
+                pool: (id != "searxng").then(|| id.to_string()),
+                enabled: true,
+            })
+        }
+        Value::Object(obj) => {
+            let id = obj.get("id")?.as_str()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let kind = obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_string();
+            let base_url = obj
+                .get("base_url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let pool = match obj.get("pool") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) => {
+                    let s = s.trim();
+                    (!s.is_empty()).then(|| s.to_string())
+                }
+                _ if kind == "searxng" => None,
+                _ => Some(id.to_string()),
+            };
+            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            Some(SearchSourceRecord {
+                id: id.to_string(),
+                kind,
+                base_url,
+                pool,
+                enabled,
+            })
+        }
+        _ => None,
     }
 }
 
@@ -996,5 +1678,211 @@ mod tests {
         assert!(p.validate().is_err(), "超出队列硬上限应被拒绝");
         p.observers[0].queue_capacity = 128;
         assert!(p.validate().is_ok());
+    }
+
+    #[test]
+    fn migrates_legacy_router_core_and_mcp_hub_settings_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+        let legacy = serde_json::json!({
+            "schema_version": CONFIG_SCHEMA_VERSION,
+            "plugin_settings": {
+                "router-core": {
+                    "default": {
+                        "routes": [{
+                            "name": "gpt-4o",
+                            "strategy": "failover",
+                            "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai"}]
+                        }],
+                        "aliases": {"fast": "gpt-4o"},
+                        "default_route": "gpt-4o"
+                    }
+                },
+                "mcp-hub": {
+                    "default": {
+                        "servers": [{
+                            "id": "context7",
+                            "label": "Context7",
+                            "url": "https://mcp.context7.com/mcp",
+                            "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
+                        }],
+                        "search": {
+                            "sources": [
+                                "anysearch",
+                                {"id": "tavily", "kind": "tavily", "pool": "tavily", "enabled": true}
+                            ]
+                        },
+                        "assignments": [
+                            {"id": "context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
+                        ]
+                    }
+                }
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).expect("json")).expect("write");
+
+        let loaded = GatewayConfig::load(&path, &key).expect("load with migration");
+        assert_eq!(loaded.router.routes.len(), 1);
+        assert_eq!(loaded.router.routes[0].name, "gpt-4o");
+        assert_eq!(loaded.router.default_route.as_deref(), Some("gpt-4o"));
+        assert_eq!(
+            loaded.router.aliases.get("fast").map(String::as_str),
+            Some("gpt-4o")
+        );
+
+        assert_eq!(loaded.mcp.servers.len(), 1);
+        assert_eq!(loaded.mcp.servers[0].id, "context7");
+        assert_eq!(loaded.mcp.assignments.len(), 1);
+        assert_eq!(loaded.mcp.assignments[0].load_mode, "dynamic");
+
+        assert_eq!(loaded.search.sources.len(), 2);
+        assert_eq!(loaded.search.sources[0].id, "anysearch");
+        assert_eq!(loaded.search.sources[1].pool.as_deref(), Some("tavily"));
+
+        assert!(loaded.mcp.enabled);
+        assert!(!loaded.skills.enabled);
+        assert_eq!(loaded.protocol.lossy_mode, "best_effort");
+    }
+
+    #[test]
+    fn fresh_install_hubs_default_opt_in_and_explicit_toggle_persists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+
+        let fresh = GatewayConfig::default();
+        assert!(!fresh.mcp.enabled);
+        assert!(fresh.mcp.is_default());
+        assert!(!fresh.skills.enabled);
+        assert!(fresh.skills.is_default());
+
+        fresh.save(&path).expect("save fresh");
+        let reloaded_fresh = GatewayConfig::load(&path, &key).expect("reload fresh");
+        assert!(!reloaded_fresh.mcp.enabled);
+        assert!(!reloaded_fresh.skills.enabled);
+
+        // Explicit opt-in persists across save/load even with zero servers.
+        let mut enabled_cfg = GatewayConfig::default();
+        enabled_cfg.mcp.enabled = true;
+        enabled_cfg.skills.enabled = true;
+        assert!(!enabled_cfg.mcp.is_default());
+        assert!(!enabled_cfg.skills.is_default());
+        enabled_cfg.save(&path).expect("save enabled");
+        let reloaded_enabled = GatewayConfig::load(&path, &key).expect("reload enabled");
+        assert!(reloaded_enabled.mcp.enabled);
+        assert!(reloaded_enabled.skills.enabled);
+
+        // Explicitly disabled MCP with existing servers + legacy mirror must stay disabled on load.
+        let mut disabled_with_servers = reloaded_enabled;
+        disabled_with_servers.mcp.enabled = false;
+        disabled_with_servers.mcp.servers.push(McpServerRecord {
+            id: "context7".into(),
+            label: "Context7".into(),
+            url: "https://mcp.context7.com/mcp".into(),
+            ..Default::default()
+        });
+        disabled_with_servers.sync_mcp_legacy_mirror();
+        disabled_with_servers.save(&path).expect("save disabled");
+        let reloaded_disabled = GatewayConfig::load(&path, &key).expect("reload disabled");
+        assert!(!reloaded_disabled.mcp.enabled);
+        assert_eq!(reloaded_disabled.mcp.servers.len(), 1);
+    }
+
+    #[test]
+    fn model_visibility_all_and_allowlist_modes_roundtrip() {
+        let mut cfg = GatewayConfig::default();
+        assert!(cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "anthropic/claude-4"));
+        assert!(!cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "  "));
+
+        // All mode: everything enabled except disabled list.
+        cfg.set_model_selection(
+            "provider-std",
+            "openai",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::All,
+                enabled: vec![],
+                disabled: vec!["gpt-4o-mini".into(), " gpt-4o-mini ".into()],
+            },
+        );
+        assert!(cfg.is_model_enabled("provider-std", "openai", "gpt-5"));
+        assert!(!cfg.is_model_enabled("provider-std", "openai", "gpt-4o-mini"));
+
+        // Allowlist mode: only explicitly enabled models are active.
+        cfg.set_model_selection(
+            "provider-zenmux",
+            "zenmux-builder",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: vec!["anthropic/claude-sonnet-4-6".into()],
+                disabled: vec![],
+            },
+        );
+        assert!(cfg.is_model_enabled(
+            "provider-zenmux",
+            "zenmux-builder",
+            "anthropic/claude-sonnet-4-6"
+        ));
+        assert!(!cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "openai/gpt-5"));
+
+        // Resetting back to default removes map key.
+        cfg.set_model_selection("provider-std", "openai", ProviderModelSelection::default());
+        assert!(!cfg.model_visibility.contains_key("provider-std/openai"));
+
+        // JSON roundtrip preserves visibility.
+        let wire = serde_json::to_string(&cfg).expect("ser");
+        let back: GatewayConfig = serde_json::from_str(&wire).expect("de");
+        assert_eq!(back.model_visibility, cfg.model_visibility);
+    }
+
+    #[test]
+    fn model_policy_caps_context_without_inflating_and_resolves_per_agent_overrides() {
+        let policy = ModelPolicyConfig {
+            global_max_context_tokens: Some(524_288),
+            per_agent_max_context_tokens: BTreeMap::from([
+                ("claude".into(), 200_000),
+                ("codex".into(), 1_000_000),
+            ]),
+            per_agent_reasoning_effort: BTreeMap::from([
+                ("claude".into(), "high".into()),
+                ("zed".into(), "medium".into()),
+            ]),
+        }
+        .normalized();
+
+        assert_eq!(policy.effective_context_cap(None), Some(524_288));
+        assert_eq!(
+            policy.effective_context_cap(Some("opencode")),
+            Some(524_288)
+        );
+        assert_eq!(policy.effective_context_cap(Some("claude")), Some(200_000));
+        assert_eq!(policy.effective_context_cap(Some("codex")), Some(1_000_000));
+
+        // Capping 1M model to 512k globally and 200k for claude.
+        assert_eq!(policy.cap_context(None, Some(1_048_576)), Some(524_288));
+        assert_eq!(
+            policy.cap_context(Some("claude"), Some(1_048_576)),
+            Some(200_000)
+        );
+        // Never inflates smaller models!
+        assert_eq!(policy.cap_context(None, Some(128_000)), Some(128_000));
+        assert_eq!(
+            policy.cap_context(Some("codex"), Some(128_000)),
+            Some(128_000)
+        );
+        // Never fabricates a limit for unknown native context.
+        assert_eq!(policy.cap_context(None, None), None);
+        assert_eq!(policy.cap_context(Some("claude"), None), None);
+
+        assert_eq!(
+            policy.reasoning_effort_for_agent(Some("claude")),
+            Some("high")
+        );
+        assert_eq!(
+            policy.reasoning_effort_for_agent(Some("zed")),
+            Some("medium")
+        );
+        assert_eq!(policy.reasoning_effort_for_agent(Some("pi")), None);
+        assert_eq!(policy.reasoning_effort_for_agent(None), None);
     }
 }
