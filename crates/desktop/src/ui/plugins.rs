@@ -4271,3 +4271,223 @@ mod tests {
         assert!(schema_perm_idx < schema_raw_idx);
     }
 }
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+    use gpui_kit::component::input::TextareaState;
+    use gpui_kit::component::scroll::ScrollableElement as _;
+    use gpui_kit::prelude::FluentBuilder as _;
+    use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn scroll(cx: &mut VisualTestContext, x: f32, y: f32, dy: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    fn sel_row(ix: usize, height: f32) -> Div {
+        div()
+            .h(px(height))
+            .flex_shrink_0()
+            .debug_selector(move || format!("row-{ix}"))
+    }
+
+    struct ScrollProbe {
+        kind: &'static str,
+        textarea: Option<Entity<TextareaState>>,
+    }
+
+    impl Render for ScrollProbe {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut column = plugins_scroll_column(plugin_inspector_scroll_id("probe"))
+                .px(px(20.))
+                .gap(px(10.));
+            for ix in 0..30 {
+                column = column.child(sel_row(ix, 60.));
+            }
+            if self.kind == "with-textarea" {
+                if let Some(state) = &self.textarea {
+                    column = column.child(
+                        div()
+                            .h(px(180.))
+                            .flex_shrink_0()
+                            .debug_selector(|| "probe-textarea".to_string())
+                            .child(Textarea::new(state).h(px(180.))),
+                    );
+                }
+            }
+            let mut inspector = plugin_inspector_root()
+                .child(
+                    div()
+                        .h(px(48.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "probe-header".to_string()),
+                )
+                .child(column)
+                .child(
+                    div()
+                        .h(px(48.))
+                        .flex_shrink_0()
+                        .debug_selector(|| "probe-footer".to_string()),
+                );
+            if self.kind != "no-occlude" && self.kind != "bare" {
+                inspector = inspector.occlude();
+            }
+            let panel = div()
+                .w(px(520.))
+                .flex_none()
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(inspector);
+            let left = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .debug_selector(|| "probe-left".to_string());
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .child(left)
+                .child(panel)
+        }
+    }
+
+    /// 手工驱动 `gpui::run_test`（不用 `#[gpui::test]` 宏：desktop crate 里该宏展开会撞递归上限，
+    /// shortcut: 绕开 proc macro，等上游修好后可换回）。
+    /// probe: single-layer scroll column must scroll at all.
+    #[core::prelude::v1::test]
+    fn visual_probe_baseline_single_scroll_column() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+                struct Bare;
+                impl Render for Bare {
+                    fn render(
+                        &mut self,
+                        _window: &mut Window,
+                        _cx: &mut Context<Self>,
+                    ) -> impl IntoElement {
+                        let mut column = div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scrollbar()
+                            .id("probe-bare-scroll");
+                        for ix in 0..30 {
+                            column = column.child(sel_row(ix, 60.));
+                        }
+                        div().size_full().child(column)
+                    }
+                }
+                let (_, cx) = cx.add_window_view(|_, _| Bare);
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+                let Some(first) = cx.debug_bounds("row-0") else {
+                    panic!("row-0 missing");
+                };
+                let y0 = first.origin.y;
+                scroll(cx, 260., 200., -120.);
+                let moved = cx.debug_bounds("row-0").map(|b| b.origin.y).unwrap_or(y0);
+                assert!(
+                    moved < y0,
+                    "baseline must scroll: y0={y0:?} moved={moved:?}"
+                );
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    /// 全嵌套复刻：plugins 页 sheet 面板的真实构造链（relative 根 + occlude 面板 + header +
+    /// plugins_scroll_column + footer + textarea）。kind 变体用于逐层剥离定位：
+    /// `full`（与现网一致）、`no-occlude`（去 occlude）、`no-textarea`（去输入框）。
+    fn run_full_nest_probe(kind: &'static str) {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+                let use_textarea = kind == "full";
+                let use_occlude = kind != "no-occlude";
+                let (_view, cx) = cx.add_window_view(move |window, cx| {
+                    let textarea = if use_textarea {
+                        Some(cx.new(|cx| TextareaState::new(window, cx)))
+                    } else {
+                        None
+                    };
+                    ScrollProbe {
+                        kind: if use_occlude { "full" } else { "no-occlude" },
+                        textarea,
+                    }
+                });
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+                let Some(first) = cx.debug_bounds("row-0") else {
+                    panic!("row-0 missing in kind={kind}");
+                };
+                let y0 = first.origin.y;
+                // 打点在 row-5 中心偏左（避开右缘滚动条 overlay），坐标跟随实际布局而非拍脑袋
+                let Some(row5) = cx.debug_bounds("row-5") else {
+                    panic!("row-5 missing in kind={kind}");
+                };
+                let sx: f32 = (row5.origin.x + row5.size.width / 2.0 - px(40.)).into();
+                let sy: f32 = (row5.origin.y + row5.size.height / 2.0).into();
+                scroll(cx, sx, sy, -120.);
+                let moved = cx.debug_bounds("row-0").map(|b| b.origin.y).unwrap_or(y0);
+                assert!(
+                    moved < y0,
+                    "full-nest inspector must scroll: kind={kind} y0={y0:?} moved={moved:?}"
+                );
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_probe_full_nest_with_textarea_and_occlude() {
+        run_full_nest_probe("full");
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_probe_no_occlude() {
+        run_full_nest_probe("no-occlude");
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_probe_no_textarea() {
+        run_full_nest_probe("no-textarea");
+    }
+}

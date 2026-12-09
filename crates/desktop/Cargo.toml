@@ -63,6 +63,8 @@ embed-resource = "3"
 
 [dev-dependencies]
 tempfile.workspace = true
+# 视觉回归测试（#[gpui::test] / TestAppContext / debug_bounds）需要 test-support 编译进 gpui
+gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
