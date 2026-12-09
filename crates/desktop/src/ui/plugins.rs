@@ -1,8 +1,9 @@
 //! Google Material 3 Plugins Center (`插件管理`):
 //! - Connected category sub-tabs (`全部` / `模型源` / `AI 工具` / `请求处理` / `数据统计` / `插件市场`)
 //!   with live counts, synced with `ShellView::plugin_filter_tab()` and `set_plugin_tab(...)`.
-//! - Clean stacked tonal plugin rows with enable switches, version/status metadata, and
-//!   `配置与详情` opening a smooth `animate_sheet_enter` 520px Plugin Inspector Sheet.
+//! - Clean stacked tonal plugin rows with enable switches, version/status metadata, per-tab
+//!   `overflow_y_scrollbar()` scroll containers (preventing Flexbox `overflow: hidden` collapse),
+//!   and `配置与详情` opening a smooth `animate_sheet_enter` 520px Plugin Inspector Sheet.
 //! - Generic `zenpie-decl 1.1` native renderer (`StatusView`, `ConfigSchema`, `ActionSpec`,
 //!   and read-only `DeclNode`) with encrypted `Secret { pool }` integration, native `AllowHosts`,
 //!   action confirmation flows, and a collapsible `高级 JSON 配置` escape hatch.
@@ -14,6 +15,7 @@ use std::rc::Rc;
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 use gpui_kit::component::{Icon, IconName};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
@@ -25,8 +27,8 @@ use zenpie_decl::{
 };
 
 use super::components::{
-    c, dot, empty_state_card, hairline_h, mask_account, mono, page_header_bar, scroll_column,
-    section_heading, status_pill, text, tonal_section, weight,
+    c, dot, empty_state_card, hairline_h, mask_account, mono, page_header_bar, section_heading,
+    status_pill, text, tonal_section, weight,
 };
 use super::key_sheet::{open_add_key_sheet, open_edit_key_sheet};
 use super::motion::{animate_sheet_enter, state_layer_hover};
@@ -41,6 +43,40 @@ use crate::session::Command;
 thread_local! {
     static INSPECTED_PLUGIN_ID: RefCell<Option<String>> = const { RefCell::new(None) };
     static INSPECTOR_VIEW_CACHE: RefCell<Option<WeakEntity<PluginInspectorView>>> = const { RefCell::new(None) };
+}
+
+/// Stable per-tab scroll element ID so each category tab keeps an isolated scroll position.
+fn plugin_tab_scroll_id(tab: PluginTab) -> SharedString {
+    SharedString::from(format!("live-plugins-scroll-{}", tab.as_key()))
+}
+
+/// Stable per-plugin inspector scroll element ID so switching inspected plugins resets to top.
+fn plugin_inspector_scroll_id(plugin_id: &str) -> SharedString {
+    SharedString::from(format!("plugin-inspector-scroll-{plugin_id}"))
+}
+
+/// Vertical scroll area for Plugins Center views with a themed scrollbar and non-shrinking content.
+///
+/// `overflow_y_scrollbar()` wraps content in `.flex_none().h_auto().min_h_full()`, ensuring
+/// `overflow_hidden()` tonal list containers never collapse to a `0px` automatic minimum size
+/// under CSS Flexbox / Taffy shrink rules while keeping mouse wheel and scrollbar drag smooth.
+fn plugins_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
+    div()
+        .flex_1()
+        .min_h_0()
+        .pb(px(32.))
+        .pr(px(10.))
+        .flex()
+        .flex_col()
+        .overflow_y_scrollbar()
+        .id(id)
+}
+
+/// Rounded tonal list container that clips row hover layers to the 12px radius without letting
+/// Flexbox shrink the list to fit a scroll viewport (`flex_shrink_0` overrides Taffy's `0px`
+/// automatic minimum size for `overflow: hidden` items).
+fn plugin_list_section(p: &Palette) -> Div {
+    tonal_section(p).flex_shrink_0().overflow_hidden()
 }
 
 fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
@@ -504,6 +540,7 @@ impl ShellView {
             .filter(|l| l.update_count > 0)
             .map(|local| {
                 div()
+                    .flex_shrink_0()
                     .px(px(14.))
                     .py(px(10.))
                     .rounded(px(10.))
@@ -536,11 +573,12 @@ impl ShellView {
             .padded()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .gap(px(14.))
-            .child(header)
-            .child(tabs)
+            .child(header.flex_shrink_0())
+            .child(tabs.flex_shrink_0())
             .when_some(update_banner, |col, b| col.child(b))
-            .child(scroll_column("live-plugins-scroll").child(list_content));
+            .child(plugins_scroll_column(plugin_tab_scroll_id(active_tab)).child(list_content));
 
         let inspector_sheet = inspected_row.map(|row| self.plugin_inspector_sheet(live, row, cx));
 
@@ -555,7 +593,10 @@ impl ShellView {
 
         div()
             .relative()
+            .flex_1()
+            .min_h_0()
             .size_full()
+            .overflow_hidden()
             .flex()
             .child(left_main)
             .when_some(inspector_sheet, |wrap, sheet| wrap.child(sheet))
@@ -586,6 +627,7 @@ impl ShellView {
             let status_text = if enabled { "已启用" } else { "已停用" };
 
             div()
+                .flex_shrink_0()
                 .px(px(16.))
                 .py(px(12.))
                 .when(is_second, |d| {
@@ -697,6 +739,7 @@ impl ShellView {
         );
 
         div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -706,12 +749,7 @@ impl ShellView {
                 p.text_secondary,
                 "默认预装、开箱即用；停用或移除后，侧边栏和托盘中对应界面会立即隐藏，随时可在此重新启用。",
             ))
-            .child(
-                tonal_section(p)
-                    .overflow_hidden()
-                    .child(mcp_row)
-                    .child(skills_row),
-            )
+            .child(plugin_list_section(p).child(mcp_row).child(skills_row))
             .into_any_element()
     }
 
@@ -736,6 +774,7 @@ impl ShellView {
                 None,
             );
             return div()
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .gap(px(18.))
@@ -786,13 +825,14 @@ impl ShellView {
             )
             .into_any_element()
         } else {
-            let mut list = tonal_section(p).overflow_hidden();
+            let mut list = plugin_list_section(p);
             for (idx, row) in rows.iter().enumerate() {
                 let selected = inspected_id == Some(row.id.as_str());
                 list = list.child(self.installed_plugin_row(idx, live, row, selected, cx));
             }
             if tab == PluginTab::All {
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -810,6 +850,7 @@ impl ShellView {
         };
 
         div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(18.))
@@ -1021,6 +1062,7 @@ impl ShellView {
 
         div()
             .id(SharedString::from(format!("plugin-row-{idx}-{}", row.id)))
+            .flex_shrink_0()
             .px(px(16.))
             .py(px(12.))
             .when(idx > 0, |d| {
@@ -1069,7 +1111,7 @@ impl ShellView {
         }
 
         let hover_bg = state_layer_hover(p, false);
-        let mut list = tonal_section(p).overflow_hidden();
+        let mut list = plugin_list_section(p);
 
         for (idx, item) in remote.catalog.iter().enumerate() {
             let id = item.entry.id.clone();
@@ -1153,6 +1195,7 @@ impl ShellView {
 
             list = list.child(
                 div()
+                    .flex_shrink_0()
                     .px(px(16.))
                     .py(px(12.))
                     .when(idx > 0, |d| {
@@ -1272,6 +1315,8 @@ impl ShellView {
             .w(px(520.))
             .flex_none()
             .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_l_1()
             .border_color(c(p.outline_variant()))
@@ -1297,11 +1342,17 @@ impl ShellView {
         };
 
         let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(px(10.))
+            .overflow_y_scrollbar()
+            .id("remove-plugin-modal-scroll")
             .child(
                 tonal_section(p)
+                    .flex_shrink_0()
                     .p(px(12.))
                     .gap(px(4.))
                     .child(text(
@@ -1319,11 +1370,14 @@ impl ShellView {
                         ),
                     )),
             )
-            .child(text(
-                type_scale::BODY,
-                p.text_secondary,
-                "卸载后会立即停用该插件并清理其安装目录，你已保存的密钥、技能库与 AI 工具配置备份会保留。",
-            ));
+            .child(
+                text(
+                    type_scale::BODY,
+                    p.text_secondary,
+                    "卸载后会立即停用该插件并清理其安装目录，你已保存的密钥、技能库与 AI 工具配置备份会保留。",
+                )
+                .flex_shrink_0(),
+            );
 
         if model.active {
             let active_warn = if model.host == PluginHost::Local {
@@ -1333,6 +1387,7 @@ impl ShellView {
             };
             body = body.child(
                 div()
+                    .flex_shrink_0()
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(8.))
@@ -1345,6 +1400,8 @@ impl ShellView {
             .occlude()
             .w(px(500.))
             .max_w(px(540.))
+            .max_h_full()
+            .overflow_hidden()
             .p(px(22.))
             .rounded(px(14.))
             .bg(c(p.elevated))
@@ -1356,6 +1413,7 @@ impl ShellView {
             .gap(px(14.))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1369,6 +1427,7 @@ impl ShellView {
             .child(body)
             .child(
                 div()
+                    .flex_shrink_0()
                     .pt(px(10.))
                     .border_t_1()
                     .border_color(c(p.outline_variant()))
@@ -1413,6 +1472,7 @@ impl ShellView {
             .occlude()
             .absolute()
             .inset_0()
+            .p(px(24.))
             .bg(Hsla::black().opacity(if p.is_dark() { 0.56 } else { 0.35 }))
             .flex()
             .items_center()
@@ -1430,16 +1490,18 @@ impl ShellView {
         let sha_clone = dialog.new_combined_sha256.clone();
 
         let mut body = div()
-            .id("approval-modal-scroll")
             .flex_1()
             .min_h_0()
             .max_h(px(420.))
-            .overflow_y_scroll()
+            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(px(10.))
+            .overflow_y_scrollbar()
+            .id("approval-modal-scroll")
             .child(
                 tonal_section(p)
+                    .flex_shrink_0()
                     .p(px(12.))
                     .gap(px(6.))
                     .child(
@@ -1469,6 +1531,7 @@ impl ShellView {
             .child(hairline_h(p))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1495,6 +1558,7 @@ impl ShellView {
         for line in &dialog.permission_diffs {
             body = body.child(
                 div()
+                    .flex_shrink_0()
                     .px(px(10.))
                     .py(px(6.))
                     .rounded(px(8.))
@@ -1511,6 +1575,8 @@ impl ShellView {
             .occlude()
             .w(px(580.))
             .max_w(px(620.))
+            .max_h_full()
+            .overflow_hidden()
             .p(px(22.))
             .rounded(px(14.))
             .bg(c(p.elevated))
@@ -1526,6 +1592,7 @@ impl ShellView {
             .gap(px(14.))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1539,6 +1606,7 @@ impl ShellView {
             .child(body)
             .child(
                 div()
+                    .flex_shrink_0()
                     .pt(px(10.))
                     .border_t_1()
                     .border_color(c(p.outline_variant()))
@@ -1578,6 +1646,7 @@ impl ShellView {
             .occlude()
             .absolute()
             .inset_0()
+            .p(px(24.))
             .bg(Hsla::black().opacity(if p.is_dark() { 0.56 } else { 0.35 }))
             .flex()
             .items_center()
@@ -2169,7 +2238,7 @@ impl PluginInspectorView {
     fn render_status_view(&self, sv: &StatusView, cx: &App) -> AnyElement {
         let p = &self.palette;
         let overall = status_tone_to_status(sv.tone);
-        let mut box_el = tonal_section(p).p(px(14.)).gap(px(8.));
+        let mut box_el = tonal_section(p).flex_shrink_0().p(px(14.)).gap(px(8.));
 
         if let Some(summary) = sv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
             box_el = box_el.child(
@@ -2658,6 +2727,7 @@ impl PluginInspectorView {
         let p = &self.palette;
         match node {
             DeclNode::Section { title, children } => tonal_section(p)
+                .flex_shrink_0()
                 .p(px(14.))
                 .gap(px(8.))
                 .child(text(type_scale::GROUP, p.text_primary, title.clone()))
@@ -2677,6 +2747,7 @@ impl PluginInspectorView {
                 .into_any_element(),
             DeclNode::Table { columns, rows } => {
                 let mut table = div()
+                    .flex_shrink_0()
                     .rounded(px(8.))
                     .bg(c(p.surface_container_high()))
                     .overflow_hidden()
@@ -2864,6 +2935,7 @@ impl Render for PluginInspectorView {
 
         // Top drawer header.
         let header = div()
+            .flex_shrink_0()
             .px(px(20.))
             .py(px(16.))
             .border_b_1()
@@ -2946,15 +3018,17 @@ impl Render for PluginInspectorView {
                     ),
             );
 
-        let mut body = scroll_column("plugin-inspector-scroll")
+        let mut body = plugins_scroll_column(plugin_inspector_scroll_id(&self.row.id))
             .px(px(20.))
-            .py(px(16.))
+            .pt(px(16.))
+            .pb(px(28.))
             .gap(px(14.));
 
         // Error & notice banners.
         if let Some(err) = &self.error {
             body = body.child(
                 div()
+                    .flex_shrink_0()
                     .p(px(10.))
                     .rounded(px(8.))
                     .bg(c(p.error).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
@@ -2964,6 +3038,7 @@ impl Render for PluginInspectorView {
         if let Some(msg) = &self.notice {
             body = body.child(
                 div()
+                    .flex_shrink_0()
                     .p(px(10.))
                     .rounded(px(8.))
                     .bg(c(p.ok).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
@@ -2975,7 +3050,7 @@ impl Render for PluginInspectorView {
         if let Some(sv) = &self.status_view {
             body = body.child(self.render_status_view(sv, cx));
         } else if self.ui_loading {
-            body = body.child(tonal_section(&p).p(px(12.)).child(text(
+            body = body.child(tonal_section(&p).flex_shrink_0().p(px(12.)).child(text(
                 type_scale::SUB,
                 p.text_secondary,
                 "正在加载插件配置界面…",
@@ -3010,7 +3085,7 @@ impl Render for PluginInspectorView {
                 }
             }
 
-            let mut form_box = tonal_section(&p).p(px(16.)).gap(px(14.));
+            let mut form_box = tonal_section(&p).flex_shrink_0().p(px(16.)).gap(px(14.));
             if let Some(title) = schema.title.as_deref().filter(|s| !s.trim().is_empty()) {
                 form_box =
                     form_box.child(text(type_scale::GROUP, p.text_primary, title.to_string()));
@@ -3121,6 +3196,7 @@ impl Render for PluginInspectorView {
             }
 
             let mut actions_box = tonal_section(&p)
+                .flex_shrink_0()
                 .p(px(14.))
                 .gap(px(10.))
                 .child(text(type_scale::GROUP, p.text_primary, "快捷操作"))
@@ -3240,7 +3316,7 @@ impl Render for PluginInspectorView {
 
         // 4. Read-only DeclNode views (KeyValue / Table / Meter / Link).
         if !decl_nodes.is_empty() {
-            let mut nodes_box = tonal_section(&p).p(px(14.)).gap(px(10.));
+            let mut nodes_box = tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.));
             for node in &decl_nodes {
                 nodes_box = nodes_box.child(self.render_decl_node(node, cx));
             }
@@ -3297,6 +3373,7 @@ impl Render for PluginInspectorView {
 
         // 5. Permissions overview (plain Chinese).
         let mut perm_box = tonal_section(&p)
+            .flex_shrink_0()
             .p(px(14.))
             .gap(px(6.))
             .child(text(type_scale::GROUP, p.text_primary, "权限说明"))
@@ -3320,44 +3397,48 @@ impl Render for PluginInspectorView {
         body = body.child(perm_box);
 
         // 6. Collapsible `高级 JSON 配置` disclosure (escape hatch for legacy plugins).
-        let mut raw_disclosure = tonal_section(&p).p(px(14.)).gap(px(10.)).child(
-            div()
-                .id("inspector-toggle-raw-json")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            Icon::new(if self.show_raw_json {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(14.))
-                            .text_color(c(p.text_secondary)),
-                        )
-                        .child(text(type_scale::BODY, p.text_primary, "高级 JSON 配置")),
-                )
-                .child(text(
-                    type_scale::SUB,
-                    p.text_tertiary(),
-                    if has_schema_fields {
-                        "仅排查或兼容旧配置时使用"
-                    } else {
-                        "该插件使用通用配置格式"
-                    },
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.raw_json_toggled_by_user = true;
-                    this.show_raw_json = !this.show_raw_json;
-                    cx.notify();
-                })),
-        );
+        let mut raw_disclosure = tonal_section(&p)
+            .flex_shrink_0()
+            .p(px(14.))
+            .gap(px(10.))
+            .child(
+                div()
+                    .id("inspector-toggle-raw-json")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                Icon::new(if self.show_raw_json {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(14.))
+                                .text_color(c(p.text_secondary)),
+                            )
+                            .child(text(type_scale::BODY, p.text_primary, "高级 JSON 配置")),
+                    )
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_tertiary(),
+                        if has_schema_fields {
+                            "仅排查或兼容旧配置时使用"
+                        } else {
+                            "该插件使用通用配置格式"
+                        },
+                    ))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.raw_json_toggled_by_user = true;
+                        this.show_raw_json = !this.show_raw_json;
+                        cx.notify();
+                    })),
+            );
 
         if self.show_raw_json {
             if is_gateway
@@ -3448,6 +3529,7 @@ impl Render for PluginInspectorView {
         };
 
         let footer = div()
+            .flex_shrink_0()
             .px(px(20.))
             .py(px(12.))
             .border_t_1()
@@ -3531,6 +3613,8 @@ impl Render for PluginInspectorView {
 
         div()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(header)
@@ -3658,7 +3742,7 @@ impl SourcesDrawerView {
 
 impl Render for SourcesDrawerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut source_list = div().flex().flex_col().gap(px(8.));
+        let mut source_list = div().flex_shrink_0().flex().flex_col().gap(px(8.));
         if self.sources.is_empty() && !self.busy {
             source_list = source_list.child(
                 div()
@@ -3671,6 +3755,7 @@ impl Render for SourcesDrawerView {
             let rm_id = src.id.clone();
             source_list = source_list.child(
                 div()
+                    .flex_shrink_0()
                     .p(px(12.))
                     .rounded(px(10.))
                     .bg(cx.theme().muted)
@@ -3722,10 +3807,12 @@ impl Render for SourcesDrawerView {
         }
 
         div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .gap(px(16.))
             .pb(px(16.))
+            .pr(px(6.))
             .when_some(self.error.clone(), |d, err| {
                 d.child(
                     div()
@@ -3983,5 +4070,43 @@ mod tests {
         )
         .expect_err("out of bounds must fail");
         assert!(err.contains("不能大于 5"));
+    }
+
+    #[core::prelude::v1::test]
+    fn plugin_scroll_ids_isolate_each_tab_and_inspected_plugin() {
+        let tab_ids: BTreeSet<String> = PluginTab::ALL
+            .iter()
+            .map(|&tab| plugin_tab_scroll_id(tab).to_string())
+            .collect();
+        assert_eq!(
+            tab_ids.len(),
+            PluginTab::ALL.len(),
+            "every Plugins category tab must have its own scroll container ID"
+        );
+        assert!(tab_ids.contains("live-plugins-scroll-catalog"));
+        assert!(tab_ids.contains("live-plugins-scroll-all"));
+
+        let a = plugin_inspector_scroll_id("provider-glm");
+        let b = plugin_inspector_scroll_id("provider-zenmux");
+        assert_ne!(a, b);
+    }
+
+    #[core::prelude::v1::test]
+    fn plugin_list_section_disables_flex_shrink_to_prevent_overflow_hidden_scroll_collapse() {
+        // Regression test: an `overflow_hidden()` flex item with default `flex_shrink = 1.0`
+        // gets `resolved_minimum_main_size = 0px` in Taffy/CSS Flexbox §4.5, causing it to
+        // shrink to viewport height inside a flex scroll column and collapse `max_offset` to 0.
+        let mut section = plugin_list_section(&crate::tokens::LIGHT);
+        let style = section.style();
+        assert_eq!(style.flex_shrink, Some(0.0));
+        assert_eq!(style.overflow.x, Some(Overflow::Hidden));
+        assert_eq!(style.overflow.y, Some(Overflow::Hidden));
+
+        let mut scroll = plugins_scroll_column(plugin_tab_scroll_id(PluginTab::Catalog));
+        let scroll_style = scroll.style();
+        assert_eq!(scroll_style.flex_grow, Some(1.0));
+        assert_eq!(scroll_style.flex_shrink, Some(1.0));
+        assert_eq!(scroll_style.min_size.height, Some(px(0.).into()));
+        assert_eq!(scroll_style.flex_direction, Some(FlexDirection::Column));
     }
 }
