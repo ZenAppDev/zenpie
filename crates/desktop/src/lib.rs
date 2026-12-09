@@ -9,6 +9,7 @@ pub mod diff_util;
 pub mod federation;
 mod hub;
 pub mod matrix;
+pub mod orrery;
 pub mod plugins;
 pub mod prefs;
 mod session;
