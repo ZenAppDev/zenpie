@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-09
+
 - 修复桌面端「插件中心」独占能力槽位漏展示 `protocol` 的问题：在「独占能力槽位」页补齐 `protocol`（网关）槽位的当前状态、停用与候选切换入口，并在「全部已安装」页统一走原子切换激活与独占槽位卸载风险提示；同步补齐 `zenpie-plugin-test` 独占槽位互斥校验与跨 crate 一致性测试。
 - 优化发布流水线与官方 Docker 镜像：关闭镜像构建 provenance attestation，并将主 CI 工作流规范命名为 `.github/workflows/ci.yml`。
 
@@ -63,7 +65,7 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...HEAD
 [0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
@@ -71,3 +73,4 @@
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.1.0
+[0.4.3]: https://github.com/ZenAppDev/zenpie/compare/v0.4.2...v0.4.3
