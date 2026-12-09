@@ -786,32 +786,22 @@ async fn run(
                         }
                     }
                     Command::PlanAgentSync { plugin_id } => {
-                        let agent_id = plugin_id
-                            .strip_prefix("agent-")
-                            .unwrap_or(&plugin_id)
-                            .to_string();
-                        let mut input = serde_json::json!({
-                            "gateway_url": inference_url,
-                            "mcp_url": format!("{inference_url}/mcp"),
-                        });
-                        if host.skills_hub().is_some() {
-                            match host.call_skills("list-index", serde_json::json!({"scope": {"agent": agent_id}})).await {
-                                Ok(index) => {
-                                    input["skills"] = serde_json::Value::Array(index["skills"].as_array().into_iter().flatten()
-                                        .filter(|skill| skill["load_mode"] == "static" && skill["files"].as_object().is_some_and(|files| !files.is_empty()))
-                                        .cloned().collect());
-                                }
-                                Err(error) => {
-                                    let _ = tx.send(Update::Error(error.to_string()));
-                                    continue;
-                                }
-                            }
-                        }
-                        match host.plan_sync(&plugin_id, &agent_id, input).await {
+                        match crate::agent_sync::plan_agent_sync(
+                            &admin,
+                            &host,
+                            &config_dir,
+                            &data_dir,
+                            &inference_url,
+                            &plugin_id,
+                        )
+                        .await
+                        {
                             Ok(preview) => {
                                 let _ = tx.send(Update::AgentPreview { plugin_id, preview });
                             }
-                            Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(e));
+                            }
                         }
                     }
                     Command::ApplyAgentSync { plugin_id, preview } => {
