@@ -20,7 +20,7 @@ serde_json = "1"
 # 本地加载器变体：额外实现 agent-plugin（导入 host-local-probe）
 local = []
 # 协议转换变体（ABI 1.1）：实现 protocol-plugin
-protocol = ["zenpie-plugin/abi-1-1"]
+protocol = []
 
 [profile.release]
 opt-level = "s"

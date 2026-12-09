@@ -22,9 +22,19 @@ fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
 
 // ---------------------------------------------------------------- ui-decl（所有 world 共用）
 
+#[cfg(not(feature = "protocol"))]
 zenpie_plugin::export!("ui-decl", "describe", describe);
+#[cfg(not(feature = "protocol"))]
 zenpie_plugin::export!("ui-decl", "render-view", describe);
+#[cfg(not(feature = "protocol"))]
 zenpie_plugin::export!("ui-decl", "invoke-action", unsupported);
+
+#[cfg(feature = "protocol")]
+zenpie_plugin::export_1_1!("ui-decl", "describe", describe);
+#[cfg(feature = "protocol")]
+zenpie_plugin::export_1_1!("ui-decl", "render-view", describe);
+#[cfg(feature = "protocol")]
+zenpie_plugin::export_1_1!("ui-decl", "invoke-action", unsupported);
 
 fn describe(_: Value) -> Option<Value> {
     result(Ok(json!({

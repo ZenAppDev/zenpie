@@ -8,12 +8,12 @@ use serde_json::{Map, Value, json};
 use zenpie_plugin::{PluginError, result};
 
 #[cfg(target_arch = "wasm32")]
-use zenpie_plugin::guest::host;
+use zenpie_plugin::guest::v1_1::host;
 
-zenpie_plugin::abi_section!("protocol-plugin");
-zenpie_plugin::export!("protocol", "capabilities", capabilities);
-zenpie_plugin::export!("protocol", "translate-request", translate_request);
-zenpie_plugin::export!("protocol", "translate-response", translate_response);
+zenpie_plugin::abi_section_1_1!("protocol-plugin");
+zenpie_plugin::export_1_1!("protocol", "capabilities", capabilities);
+zenpie_plugin::export_1_1!("protocol", "translate-request", translate_request);
+zenpie_plugin::export_1_1!("protocol", "translate-response", translate_response);
 
 const PROTOCOLS: [&str; 4] = ["openai_chat", "openai_responses", "anthropic", "gemini"];
 
