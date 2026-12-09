@@ -67,6 +67,10 @@ Official adapters cover **OpenCode, Claude Code, Codex, Pi, DSH, and Zed**. Adap
 
 Manage local and remote `zenpied` instances from the desktop app, with security zones governing single-hop peer access. Configure machine-local proxy settings in `~/.zenpie/config/network.toml` (excluded from Git sync), and inspect daily rolling runtime logs in `~/.zenpie/logs/` (7-file retention).
 
+### Material 3 workspace and system tray
+
+The desktop app uses a Google Material 3 tonal shell with 6 themes (solid, frosted glass, and translucent gradients), 7 WCAG AA accents, custom UI/mono fonts with `90–125%` text scaling, and a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed). On Windows and macOS, ZenPie runs in the system tray with a `440px` frosted quick-status popover, a `248px` GPUI right-click menu with separate UI-only and full quit actions, close-to-tray, and `--minimized` login autostart. [Layout and UI guide](docs/architecture/02-layout.md)
+
 ## Architecture
 
 <a href="https://zenappdev.github.io/zenpie/zenpie-architecture.html">

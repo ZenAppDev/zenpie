@@ -14,7 +14,7 @@ created: 2026-12-09
 
 采用 Route B 架构演进，将高频核心中枢内置进宿主，同时保留插件覆写通道与 `1.x` 契约兼容：
 
-1. **内置四大核心中枢与四协议兜底**：网关内置纯 Rust 路由（`crates/zenpie-core/src/router.rs`）、MCP 与 5 种搜索源（`crates/zenpied/src/gateway/mcp_hub.rs`）及四协议 12 组兜底转换（`crates/zenpied/src/gateway/protocol_codec.rs`）。本机 `zenpie-agent` 内置 Skills Hub（`crates/zenpie-agent/src/host.rs`、`skills_library.rs`）。外部独占插件显式激活时仍优先接管；禁用内置 MCP 或 Skills 时经 `Status.mcp_enabled` / `skills_enabled` 收起界面入口。
+1. **内置四大核心中枢与四协议兜底**：网关内置纯 Rust 路由（`crates/zenpie-core/src/router.rs`）、MCP 与 5 种搜索源（`crates/zenpied/src/gateway/mcp_hub.rs`）及四协议 12 组兜底转换（`crates/zenpied/src/gateway/protocol_codec.rs`）。本机 `zenpie-agent` 内置 Skills Hub（`crates/zenpie-agent/src/host.rs`、`skills_library.rs`）。外部独占插件显式激活时仍优先接管；全新安装默认关闭内置 MCP 与 Skills（保留旧数据迁移、安装外部独占插件或在「插件管理 / 设置」中一键开启的启用路径），未启用时经 `Status.mcp_enabled` / `skills_enabled` 严格收起侧栏与托盘入口。
 2. **Skills 相对路径与防膨胀隔离**：`agent-settings.json` 严禁内联 `skills[].files`，启动时自动压缩迁移旧数据；路径统一为 POSIX 相对路径，隔离 `origin: "remote"`（`<id>`，`skills-lock.json` 追踪）与自建 `origin: "local"`（`local/<id>`）。
 3. **第三方插件收敛与 `zenpie-decl 1.1`**：日常插件扩展聚焦 `provider`、`agent`、`middleware`、`observer` 多例槽位；`crates/zenpie-decl/src/schema.rs` 以加法形式新增 `1.1` 类型化 `ConfigSchema`、`ActionSpec` 与 `StatusView`，兼容 `1.0` JSON 并替代 `invoke-action` 绕路。
 4. **Windows `~/.zenpie/bin/` 自安装**：`crates/desktop/src/win_install.rs` 在发布版首次启动时原子安装到 `~/.zenpie/bin/` 并嵌入 PE 图标。桌面与开始菜单快捷方式经纯 Rust Win32 COM 创建，登录自启默认带 `--minimized`，支持 `ZENPIE_NO_INSTALL=1` 便携豁免。

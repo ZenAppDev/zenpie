@@ -67,6 +67,10 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 从桌面端管理本地或远端 `zenpied` 实例，按安全域控制单跳对等节点访问。本机网络代理统一配置在 `~/.zenpie/config/network.toml`（不进入 Git 同步），按日滚动运行日志落盘至 `~/.zenpie/logs/`（默认保留 7 个文件）。
 
+### Material 3 工作台与系统托盘
+
+桌面端采用 Google Material 3 色调框架与日常中文文案，内置 6 套主题（实体双色、原生磨砂与半透明渐变）、7 种通过 WCAG AA 校验的强调色、自定义 UI/等宽字体与 `90–125%` 文本缩放，以及可折叠二级侧栏（全新安装默认隐藏 MCP 与技能库，启用或安装对应插件后显示）。Windows 与 macOS 常驻系统托盘，提供左键 `440px` 磨砂快捷浮层、右键 `248px` 自绘磨砂菜单（区分「仅退出界面」与「全部退出」）、关闭最小化到托盘与 `--minimized` 静默自启。[界面与布局指南](docs/architecture/02-layout.md)
+
 ## 总体架构
 
 <a href="https://zenappdev.github.io/zenpie/zenpie-architecture.html">
