@@ -124,6 +124,8 @@ impl SearchSourceDraft {
 /// `router-core` 路由候选项草稿模型（本机 `provider` 或单跳 `peer`）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RouterCandidateDraft {
+    pub(crate) id: Option<String>,
+    pub(crate) description: Option<String>,
     /// `false` = 本机 provider 插件，`true` = 对等节点 `peer`。
     pub(crate) is_peer: bool,
     pub(crate) plugin: String,
@@ -141,6 +143,7 @@ pub(crate) struct RouterRouteDraft {
     pub(crate) name: String,
     pub(crate) strategy: String,
     pub(crate) allow_cross_zone_fallback: bool,
+    pub(crate) decision: Option<Value>,
     pub(crate) candidates: Vec<RouterCandidateDraft>,
 }
 
@@ -1078,6 +1081,11 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                                         protocols.push(p.to_string());
                                     }
                                     RouterCandidateDraft {
+                                        id: c.get("id").and_then(Value::as_str).map(str::to_string),
+                                        description: c
+                                            .get("description")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
                                         is_peer,
                                         plugin: c
                                             .get("plugin")
@@ -1117,10 +1125,12 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let decision = r.get("decision").filter(|v| !v.is_null()).cloned();
                     Some(RouterRouteDraft {
                         name,
                         strategy,
                         allow_cross_zone_fallback,
+                        decision,
                         candidates,
                     })
                 })
@@ -1162,6 +1172,12 @@ pub(crate) fn apply_router_settings(
                 .iter()
                 .map(|c| {
                     let mut obj = Map::new();
+                    if let Some(id) = &c.id {
+                        obj.insert("id".into(), json!(id));
+                    }
+                    if let Some(desc) = &c.description {
+                        obj.insert("description".into(), json!(desc));
+                    }
                     if c.is_peer {
                         obj.insert("target".into(), json!("peer"));
                         obj.insert("peer_id".into(), json!(c.peer_id.trim()));
@@ -1198,6 +1214,9 @@ pub(crate) fn apply_router_settings(
             );
             if r.allow_cross_zone_fallback {
                 obj.insert("allow_cross_zone_fallback".into(), json!(true));
+            }
+            if let Some(decision) = &r.decision {
+                obj.insert("decision".into(), decision.clone());
             }
             obj.insert("candidates".into(), Value::Array(cands));
             Value::Object(obj)
@@ -1588,12 +1607,25 @@ mod tests {
         assert_eq!(next["servers"], initial["servers"]);
         assert_eq!(search_sources_from_settings(&next), list);
 
+        let decision_cfg = json!({
+            "enabled": true,
+            "kind": "systemone",
+            "model": "jev-latest",
+            "min_confidence": 0.6
+        });
         let r0 = json!({
             "routes": [
                 {
                     "name": "MiniMax-M4",
                     "strategy": "failover",
-                    "candidates": [{"plugin": "provider-minimax", "provider": "minimax-cn", "model": "MiniMax-M4"}]
+                    "decision": decision_cfg,
+                    "candidates": [{
+                        "id": "mm-primary",
+                        "description": "Primary MiniMax candidate",
+                        "plugin": "provider-minimax",
+                        "provider": "minimax-cn",
+                        "model": "MiniMax-M4"
+                    }]
                 }
             ],
             "aliases": {"fast": "MiniMax-M4"},
@@ -1602,9 +1634,21 @@ mod tests {
         let routes = router_routes_from_settings(&r0);
         let aliases = router_aliases_from_settings(&r0);
         assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].decision.as_ref(), Some(&decision_cfg));
+        assert_eq!(routes[0].candidates[0].id.as_deref(), Some("mm-primary"));
+        assert_eq!(
+            routes[0].candidates[0].description.as_deref(),
+            Some("Primary MiniMax candidate")
+        );
         assert_eq!(aliases.get("fast").map(String::as_str), Some("MiniMax-M4"));
         let r1 = apply_router_settings(&r0, &routes, Some("MiniMax-M4"), &aliases);
         assert_eq!(router_routes_from_settings(&r1), routes);
+        assert_eq!(r1["routes"][0]["decision"], decision_cfg);
+        assert_eq!(r1["routes"][0]["candidates"][0]["id"], "mm-primary");
+        assert_eq!(
+            r1["routes"][0]["candidates"][0]["description"],
+            "Primary MiniMax candidate"
+        );
         assert_eq!(r1["default_route"], "MiniMax-M4");
     }
 

@@ -1892,10 +1892,13 @@ fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
                 allow_cross_zone_fallback: r.allow_cross_zone_fallback,
                 allow_protocol_translation: r.allow_protocol_translation,
                 auto_discovered: r.auto_discovered,
+                decision: r.decision.clone(),
                 candidates: r
                     .candidates
                     .iter()
                     .map(|c| RouterCandidateDto {
+                        id: c.id.clone(),
+                        description: c.description.clone(),
                         target: c.target.clone(),
                         plugin: c.plugin.clone(),
                         provider: c.provider.clone(),
@@ -1926,10 +1929,13 @@ fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                 allow_cross_zone_fallback: r.allow_cross_zone_fallback,
                 allow_protocol_translation: r.allow_protocol_translation,
                 auto_discovered: r.auto_discovered,
+                decision: r.decision,
                 candidates: r
                     .candidates
                     .into_iter()
                     .map(|c| RouteCandidateConfig {
+                        id: c.id,
+                        description: c.description,
                         target: c.target,
                         plugin: c.plugin,
                         provider: c.provider,
@@ -2475,5 +2481,68 @@ mod tests {
             }
         );
         assert!(descs[1].extra_pools.is_empty());
+    }
+
+    #[test]
+    fn router_dto_conversion_preserves_decision_and_candidate_metadata() {
+        let decision_cfg = json!({
+            "enabled": true,
+            "kind": "systemone",
+            "model": "jev-latest",
+            "timeout_ms": 800,
+            "min_confidence": 0.6
+        });
+        let initial = RouterConfig::from_legacy_value(&json!({
+            "routes": [
+                {
+                    "name": "smart-coding",
+                    "strategy": "failover",
+                    "decision": decision_cfg,
+                    "candidates": [
+                        {
+                            "id": "sonnet-default",
+                            "description": "Routine development",
+                            "plugin": "provider-std",
+                            "provider": "anthropic",
+                            "model": "claude-sonnet-4-5",
+                            "protocol": "anthropic"
+                        }
+                    ]
+                },
+                {
+                    "name": "plain",
+                    "strategy": "failover",
+                    "candidates": [
+                        {
+                            "plugin": "provider-std",
+                            "provider": "openai",
+                            "model": "gpt-4o",
+                            "protocol": "openai"
+                        }
+                    ]
+                }
+            ]
+        }));
+
+        let dto = router_to_dto(&initial);
+        let wire = serde_json::to_value(&dto).expect("serialize dto");
+        let decoded_dto: RouterConfigDto = serde_json::from_value(wire).expect("deserialize dto");
+        let roundtripped = router_from_dto(decoded_dto);
+        assert_eq!(roundtripped, initial);
+        assert_eq!(
+            roundtripped.routes[0].decision.as_ref(),
+            Some(&decision_cfg)
+        );
+        assert_eq!(
+            roundtripped.routes[0].candidates[0].id.as_deref(),
+            Some("sonnet-default")
+        );
+        assert_eq!(
+            roundtripped.routes[0].candidates[0].description.as_deref(),
+            Some("Routine development")
+        );
+        assert_eq!(roundtripped.routes[1].decision, None);
+        assert_eq!(roundtripped.routes[1].candidates[0].id, None);
+        assert_eq!(roundtripped.routes[1].candidates[0].description, None);
     }
 }

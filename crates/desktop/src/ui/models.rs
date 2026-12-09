@@ -1241,10 +1241,13 @@ fn effective_router_config(
             allow_cross_zone_fallback: r.allow_cross_zone_fallback,
             allow_protocol_translation: true,
             auto_discovered: false,
+            decision: r.decision,
             candidates: r
                 .candidates
                 .into_iter()
                 .map(|c| RouterCandidateDto {
+                    id: c.id,
+                    description: c.description,
                     target: Some(if c.is_peer { "peer" } else { "provider" }.into()),
                     plugin: (!c.is_peer && !c.plugin.is_empty()).then_some(c.plugin),
                     provider: (!c.is_peer && !c.provider.is_empty()).then_some(c.provider),
@@ -4877,8 +4880,24 @@ mod tests {
             default_route: Some("smart".into()),
             ..RouterConfigDto::default()
         };
+        let decision_cfg = serde_json::json!({
+            "enabled": true,
+            "kind": "systemone",
+            "model": "jev-latest"
+        });
         let legacy = serde_json::json!({
-            "routes": [{"name": "old", "strategy": "failover", "candidates": []}],
+            "routes": [{
+                "name": "old",
+                "strategy": "failover",
+                "decision": decision_cfg,
+                "candidates": [{
+                    "id": "old-cand",
+                    "description": "Legacy candidate",
+                    "plugin": "provider-std",
+                    "provider": "openai",
+                    "model": "gpt-4o"
+                }]
+            }],
             "default_route": "old"
         });
         assert_eq!(
@@ -4890,6 +4909,15 @@ mod tests {
         let fallback = effective_router_config(&RouterConfigDto::default(), &legacy);
         assert_eq!(fallback.default_route.as_deref(), Some("old"));
         assert_eq!(fallback.routes.len(), 1);
+        assert_eq!(fallback.routes[0].decision.as_ref(), Some(&decision_cfg));
+        assert_eq!(
+            fallback.routes[0].candidates[0].id.as_deref(),
+            Some("old-cand")
+        );
+        assert_eq!(
+            fallback.routes[0].candidates[0].description.as_deref(),
+            Some("Legacy candidate")
+        );
     }
 
     #[core::prelude::v1::test]
