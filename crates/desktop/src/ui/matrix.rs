@@ -29,7 +29,9 @@ use super::motion::state_layer_hover;
 use super::state::{LiveMatrix, row_key};
 use super::*;
 use crate::hub::{
-    SearchSourceDraft, default_search_base_url, search_sources_from_settings, search_sources_to_dto,
+    SEARCH_KIND_SPECS, SearchSourceDraft, apply_search_sources_to_settings,
+    default_search_base_url, next_unique_search_source_id, search_kind_spec,
+    search_sources_from_settings, search_sources_to_dto,
 };
 use crate::matrix::{Capability, MatrixRow};
 use crate::session::Command;
@@ -456,6 +458,10 @@ fn drafts_from_search_config(cfg: &SearchConfigDto) -> Vec<SearchSourceDraft> {
 
 fn effective_search_sources(live: &LiveMatrix, plugin_id: &str) -> Vec<SearchSourceDraft> {
     if plugin_id == BUILTIN_MCP_HUB_ID {
+        if live.mcp_search_loaded {
+            // Authoritative typed snapshot: honor empty list when user removes the last source.
+            return drafts_from_search_config(&live.mcp_search);
+        }
         let from_live = drafts_from_search_config(&live.mcp_search);
         if !from_live.is_empty() {
             return from_live;
@@ -468,11 +474,20 @@ fn effective_search_sources(live: &LiveMatrix, plugin_id: &str) -> Vec<SearchSou
     search_sources_from_settings(&live.mcp_settings)
 }
 
-fn send_save_search_sources(live: &LiveMatrix, plugin_id: &str, sources: Vec<SearchSourceDraft>) {
+fn send_save_search_sources(
+    live: &mut LiveMatrix,
+    plugin_id: &str,
+    sources: Vec<SearchSourceDraft>,
+) {
+    let dto = search_sources_to_dto(&sources);
     if plugin_id == BUILTIN_MCP_HUB_ID {
-        let dto = search_sources_to_dto(&sources);
+        live.mcp_search_loaded = true;
+        live.mcp_search = dto.clone();
+        live.mcp_config.search = dto.clone();
+        live.mcp_settings = apply_search_sources_to_settings(&live.mcp_settings, &sources);
         let _ = live.tx.send(Command::SaveMcpSearch(dto));
     } else {
+        live.mcp_settings = apply_search_sources_to_settings(&live.mcp_settings, &sources);
         let _ = live.tx.send(Command::SaveMcpSearchSources {
             plugin_id: plugin_id.to_string(),
             sources,
@@ -552,14 +567,47 @@ fn edit_matrix_row(
     id: &str,
     change: impl FnOnce(&mut MatrixRow),
 ) {
-    if let Some(saved) = live
+    let saved = live
         .rows
         .iter()
         .find(|r| r.plugin_id == plugin && r.assignment.id == id)
         .cloned()
-    {
+        .or_else(|| {
+            (plugin == BUILTIN_MCP_HUB_ID)
+                .then(|| {
+                    synthesize_builtin_mcp_rows(live, plugin)
+                        .into_iter()
+                        .find(|r| r.assignment.id == id)
+                })
+                .flatten()
+        });
+    if let Some(saved) = saved {
         let draft = live.drafts.entry(row_key(&saved)).or_insert(saved);
         change(draft);
+    }
+}
+
+fn edit_current_matrix_row(
+    live: &mut LiveMatrix,
+    plugin: &str,
+    fallback_id: &str,
+    change: impl FnOnce(&mut MatrixRow),
+) {
+    let target_id = live
+        .selected
+        .get(plugin)
+        .cloned()
+        .unwrap_or_else(|| fallback_id.to_string());
+    if live
+        .rows
+        .iter()
+        .any(|r| r.plugin_id == plugin && r.assignment.id == target_id)
+    {
+        edit_matrix_row(live, plugin, &target_id, change);
+    } else if live.current(plugin).is_some() {
+        live.edit(plugin, change);
+    } else {
+        edit_matrix_row(live, plugin, fallback_id, change);
     }
 }
 
@@ -831,14 +879,26 @@ impl ShellView {
                     Capability::Mcp => "hub-toggle-mcp-enabled",
                     Capability::Skills => "hub-toggle-skills-enabled",
                 })
+                .cursor_pointer()
                 .checked(enabled)
                 .label(if enabled { "已启用" } else { "已关闭" })
                 .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     if let Some(live) = &mut this.live {
-                        let cmd = match cap {
-                            Capability::Mcp => Command::SetMcpEnabled(*checked),
-                            Capability::Skills => Command::SetSkillsEnabled(*checked),
+                        let (cmd, progress) = match (cap, *checked) {
+                            (Capability::Mcp, true) => {
+                                (Command::SetMcpEnabled(true), "正在启用 MCP 工具中心…")
+                            }
+                            (Capability::Mcp, false) => {
+                                (Command::SetMcpEnabled(false), "正在停用 MCP 工具中心…")
+                            }
+                            (Capability::Skills, true) => {
+                                (Command::SetSkillsEnabled(true), "正在启用技能库…")
+                            }
+                            (Capability::Skills, false) => {
+                                (Command::SetSkillsEnabled(false), "正在停用技能库…")
+                            }
                         };
+                        live.message = Some(progress.into());
                         let _ = live.tx.send(cmd);
                     }
                     cx.notify();
@@ -848,6 +908,7 @@ impl ShellView {
 
         let top_header = div()
             .w_full()
+            .flex_shrink_0()
             .px(px(24.))
             .py(px(16.))
             .border_b_1()
@@ -1391,8 +1452,18 @@ impl ShellView {
             assignment_summary(a)
         };
         let pid_enable = plugin.to_owned();
+        let entry_id_enable = a.id.clone();
+        let entry_switch_id = SharedString::from(format!(
+            "matrix-entry-enabled-{plugin}-{}",
+            if is_websearch_group {
+                "websearch"
+            } else {
+                a.id.as_str()
+            }
+        ));
 
         let detail_header = div()
+            .flex_shrink_0()
             .px(px(28.))
             .py(px(18.))
             .border_b_1()
@@ -1456,7 +1527,8 @@ impl ShellView {
             )
             .child(
                 div().flex_none().child(
-                    Switch::new("enabled")
+                    Switch::new(entry_switch_id)
+                        .cursor_pointer()
                         .label("启用")
                         .checked(header_enabled)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
@@ -1466,7 +1538,12 @@ impl ShellView {
                                         r.assignment.enabled = *checked;
                                     });
                                 } else {
-                                    live.edit(&pid_enable, |r| r.assignment.enabled = *checked);
+                                    edit_current_matrix_row(
+                                        live,
+                                        &pid_enable,
+                                        &entry_id_enable,
+                                        |r| r.assignment.enabled = *checked,
+                                    );
                                 }
                             }
                             cx.notify();
@@ -1476,6 +1553,7 @@ impl ShellView {
 
         let specific = matches!(a.targets, Targets::Specific { .. });
         let pid_scope = plugin.to_owned();
+        let entry_id_scope = a.id.clone();
         let mut detail_scroll = scroll_column("hub-matrix-detail")
             .px(px(28.))
             .pt(px(20.))
@@ -1542,7 +1620,12 @@ impl ShellView {
                             if is_websearch_group {
                                 edit_websearch_group(live, &pid_scope, apply_scope);
                             } else {
-                                live.edit(&pid_scope, apply_scope);
+                                edit_current_matrix_row(
+                                    live,
+                                    &pid_scope,
+                                    &entry_id_scope,
+                                    apply_scope,
+                                );
                             }
                         }
                     },
@@ -1558,11 +1641,14 @@ impl ShellView {
             let all_agents = available.clone();
             let pid_all = plugin.to_owned();
             let pid_none = plugin.to_owned();
+            let entry_id_all = a.id.clone();
+            let entry_id_none = a.id.clone();
 
             let mut pills = div().flex().flex_wrap().items_center().gap(px(8.));
             for name in available {
                 let is_on = agents.contains(&name);
                 let pid_pill = plugin.to_owned();
+                let entry_id_pill = a.id.clone();
                 let hover_bg = state_layer_hover(p, is_on);
                 let display = friendly_tool_label(&name);
 
@@ -1617,7 +1703,12 @@ impl ShellView {
                                 if is_websearch_group {
                                     edit_websearch_group(live, &pid_pill, apply_agent);
                                 } else {
-                                    live.edit(&pid_pill, apply_agent);
+                                    edit_current_matrix_row(
+                                        live,
+                                        &pid_pill,
+                                        &entry_id_pill,
+                                        apply_agent,
+                                    );
                                 }
                             }
                             cx.notify();
@@ -1658,7 +1749,12 @@ impl ShellView {
                                                 if is_websearch_group {
                                                     edit_websearch_group(live, &pid_all, apply_all);
                                                 } else {
-                                                    live.edit(&pid_all, apply_all);
+                                                    edit_current_matrix_row(
+                                                        live,
+                                                        &pid_all,
+                                                        &entry_id_all,
+                                                        apply_all,
+                                                    );
                                                 }
                                             }
                                             cx.notify();
@@ -1682,7 +1778,12 @@ impl ShellView {
                                                         apply_clear,
                                                     );
                                                 } else {
-                                                    live.edit(&pid_none, apply_clear);
+                                                    edit_current_matrix_row(
+                                                        live,
+                                                        &pid_none,
+                                                        &entry_id_none,
+                                                        apply_clear,
+                                                    );
                                                 }
                                             }
                                             cx.notify();
@@ -1701,6 +1802,7 @@ impl ShellView {
 
         // Section: Connected segmented toggle for 常驻加载 vs 按需加载
         let pid_mode = plugin.to_owned();
+        let entry_id_mode = a.id.clone();
         let mode_hint = match (
             capability,
             is_websearch_group,
@@ -1750,7 +1852,9 @@ impl ShellView {
                                         r.assignment.load_mode = next_mode;
                                     });
                                 } else {
-                                    live.edit(&pid_mode, |r| r.assignment.load_mode = next_mode);
+                                    edit_current_matrix_row(live, &pid_mode, &entry_id_mode, |r| {
+                                        r.assignment.load_mode = next_mode
+                                    });
                                 }
                             }
                         },
@@ -1895,6 +1999,7 @@ impl ShellView {
         let detail_pane = div()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .flex()
             .flex_col()
@@ -2397,6 +2502,7 @@ impl ShellView {
                     )
                     .child(
                         Switch::new("ws-toggle-web-search")
+                            .cursor_pointer()
                             .checked(search_enabled)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 if let Some(live) = &mut this.live {
@@ -2441,6 +2547,7 @@ impl ShellView {
                     )
                     .child(
                         Switch::new("ws-toggle-fetch")
+                            .cursor_pointer()
                             .checked(fetch_enabled)
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 if let Some(live) = &mut this.live {
@@ -2538,6 +2645,7 @@ impl ShellView {
         }
 
         for (idx, src) in sources.iter().enumerate() {
+            let src_key = src.id.clone();
             let pid_toggle = plugin_id.to_string();
             let mut toggled_on = sources.clone();
             toggled_on[idx].enabled = true;
@@ -2558,12 +2666,12 @@ impl ShellView {
                 let mut moved = sources.clone();
                 moved.swap(idx - 1, idx);
                 row_actions = row_actions.child(
-                    Button::new(SharedString::from(format!("src-up-{idx}")))
+                    Button::new(SharedString::from(format!("src-up-{src_key}")))
                         .label("优先")
                         .ghost()
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &self_live_ref(this) {
+                            if let Some(live) = &mut this.live {
                                 send_save_search_sources(live, &pid_up, moved.clone());
                             }
                             cx.notify();
@@ -2572,10 +2680,11 @@ impl ShellView {
             }
             row_actions = row_actions
                 .child(
-                    Switch::new(SharedString::from(format!("src-en-{idx}")))
+                    Switch::new(SharedString::from(format!("src-en-{src_key}")))
+                        .cursor_pointer()
                         .checked(src.enabled)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Some(live) = &self_live_ref(this) {
+                            if let Some(live) = &mut this.live {
                                 send_save_search_sources(
                                     live,
                                     &pid_toggle,
@@ -2590,7 +2699,7 @@ impl ShellView {
                         })),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("src-edit-{idx}")))
+                    Button::new(SharedString::from(format!("src-edit-{src_key}")))
                         .label("编辑")
                         .outline()
                         .compact()
@@ -2607,23 +2716,26 @@ impl ShellView {
                         }),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("src-del-{idx}")))
+                    Button::new(SharedString::from(format!("src-del-{src_key}")))
                         .label("移除")
                         .danger()
                         .ghost()
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &self_live_ref(this) {
+                            if let Some(live) = &mut this.live {
                                 send_save_search_sources(live, &pid_del, after_del.clone());
                             }
                             cx.notify();
                         })),
                 );
 
+            let display_name = search_kind_spec(&src.kind)
+                .map(|s| s.display_name)
+                .unwrap_or(src.kind.as_str());
             let subtitle = if src.supports_extract() {
-                format!("{} · 支持网页抓取 · {}", src.kind, src.base_url)
+                format!("{display_name} · 支持网页抓取 · {}", src.base_url)
             } else {
-                format!("{} · {}", src.kind, src.base_url)
+                format!("{display_name} · {}", src.base_url)
             };
 
             let mut src_block = div().flex().flex_col().gap(px(8.)).child(
@@ -2653,7 +2765,7 @@ impl ShellView {
                     .child(row_actions),
             );
 
-            if let Some(pool_name) = src.effective_pool() {
+            if let Some(pool_name) = src.required_or_effective_pool() {
                 let keys = live
                     .keypools
                     .iter()
@@ -2689,7 +2801,7 @@ impl ShellView {
                             },
                         ))
                         .child(
-                            Button::new(SharedString::from(format!("src-add-key-{idx}")))
+                            Button::new(SharedString::from(format!("src-add-key-{src_key}")))
                                 .label("添加密钥")
                                 .outline()
                                 .compact()
@@ -2747,7 +2859,7 @@ impl ShellView {
                                         .gap(px(6.))
                                         .child(
                                             Button::new(SharedString::from(format!(
-                                                "src-key-edit-{idx}-{kid}"
+                                                "src-key-edit-{src_key}-{kid}"
                                             )))
                                             .label("修改")
                                             .outline()
@@ -2765,7 +2877,7 @@ impl ShellView {
                                         )
                                         .child(
                                             Button::new(SharedString::from(format!(
-                                                "src-key-del-{idx}-{kid}"
+                                                "src-key-del-{src_key}-{kid}"
                                             )))
                                             .label("删除")
                                             .danger()
@@ -2793,20 +2905,13 @@ impl ShellView {
             section = section.child(hairline_h(p)).child(src_block);
         }
 
-        // Quick-add remaining built-in search engines
-        const BUILTIN_SEARCH_CATALOG: [(&str, &str, bool, bool); 5] = [
-            ("anysearch", "AnySearch", true, true),
-            ("tavily", "Tavily", true, false),
-            ("exa", "Exa", true, false),
-            ("brave", "Brave Search", false, false),
-            ("searxng", "SearXNG（自建）", false, true),
-        ];
-        let missing_builtins: Vec<_> = BUILTIN_SEARCH_CATALOG
+        // Quick-add remaining built-in search engines (reuses authoritative SEARCH_KIND_SPECS)
+        let missing_builtins: Vec<_> = SEARCH_KIND_SPECS
             .iter()
-            .filter(|(kind, _, _, _)| {
-                !sources
-                    .iter()
-                    .any(|s| s.kind.eq_ignore_ascii_case(kind) || s.id.eq_ignore_ascii_case(kind))
+            .filter(|spec| {
+                !sources.iter().any(|s| {
+                    s.kind.eq_ignore_ascii_case(spec.kind) || s.id.eq_ignore_ascii_case(spec.kind)
+                })
             })
             .copied()
             .collect();
@@ -2817,7 +2922,15 @@ impl ShellView {
                 p.text_secondary,
                 "更多内置搜索引擎",
             ));
-            for (kind, display, supports_extract, allows_anon) in missing_builtins {
+            for spec in missing_builtins {
+                let kind = spec.kind;
+                let display = if kind == "searxng" {
+                    "SearXNG（自建）"
+                } else {
+                    spec.display_name
+                };
+                let supports_extract = spec.supports_extract;
+                let allows_anon = spec.allows_anonymous;
                 let existing_key_count = live
                     .keypools
                     .iter()
@@ -2846,18 +2959,20 @@ impl ShellView {
                             }),
                     );
                 } else {
+                    let new_id = next_unique_search_source_id(&sources, kind);
                     let mut with_new = sources.clone();
                     with_new.push(SearchSourceDraft {
-                        id: kind.to_string(),
+                        id: new_id.clone(),
                         kind: kind.to_string(),
                         base_url: default_search_base_url(kind).to_string(),
-                        pool: Some(kind.to_string()),
+                        pool: Some(new_id.clone()),
                         enabled: true,
                     });
                     let pid_add_only = plugin_id.to_string();
                     let sources_add_only = with_new.clone();
                     let tx_key = live.tx.clone();
                     let pid_key = plugin_id.to_string();
+                    let pool_key = new_id;
                     let sources_with_key = with_new;
                     let key_title = format!("绑定搜索引擎密钥 · {display}");
 
@@ -2868,7 +2983,7 @@ impl ShellView {
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(live) = &self_live_ref(this) {
+                                    if let Some(live) = &mut this.live {
                                         send_save_search_sources(
                                             live,
                                             &pid_add_only,
@@ -2889,7 +3004,7 @@ impl ShellView {
                             .outline()
                             .compact()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(live) = &self_live_ref(this) {
+                                if let Some(live) = &mut this.live {
                                     send_save_search_sources(
                                         live,
                                         &pid_key,
@@ -2901,7 +3016,7 @@ impl ShellView {
                                     cx,
                                     tx_key.clone(),
                                     pid_key.clone(),
-                                    kind.to_string(),
+                                    pool_key.clone(),
                                     key_title.clone(),
                                 );
                                 cx.notify();
@@ -3097,15 +3212,153 @@ impl ShellView {
     }
 }
 
-fn self_live_ref(this: &ShellView) -> Option<&LiveMatrix> {
-    this.live.as_ref()
-}
-
 #[cfg(test)]
 mod tests {
+    use zenpie_api::{McpConfigDto, SearchConfigDto, SearchSourceDto};
     use zenpie_decl::Assignment;
 
     use super::*;
+
+    fn test_live_matrix() -> (LiveMatrix, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let live = LiveMatrix {
+            tx,
+            rows: vec![],
+            agents: vec![],
+            selected: BTreeMap::new(),
+            drafts: BTreeMap::new(),
+            skills_checked: BTreeSet::new(),
+            overview: None,
+            keypools: vec![],
+            providers: vec![],
+            provider_capabilities: vec![],
+            provider_models: Default::default(),
+            model_policy: Default::default(),
+            detailed_models: vec![],
+            provider_models_refreshing: false,
+            models_tab: 0,
+            mcp_servers: vec![],
+            mcp_settings: serde_json::Value::Null,
+            mcp_config: McpConfigDto::default(),
+            mcp_search: SearchConfigDto::default(),
+            mcp_search_loaded: false,
+            mcp_test_results: BTreeMap::new(),
+            pending_delete_mcp: None,
+            router_settings: serde_json::Value::Null,
+            router_config: Default::default(),
+            provider_std_settings: serde_json::Value::Null,
+            peers: vec![],
+            api_keys: vec![],
+            admin_keys: vec![],
+            zone_profiles: vec![],
+            issued_key: None,
+            logs: vec![],
+            log_files: vec![],
+            selected_log_file: None,
+            log_tail_content: String::new(),
+            log_tail_loading: false,
+            traces: vec![],
+            selected_trace_id: None,
+            network_config: Default::default(),
+            network_test_result: None,
+            network_testing: false,
+            provider_quotas: None,
+            provider_quotas_loading: false,
+            sse_connected: false,
+            usage_last_refreshed: None,
+            pipeline: Default::default(),
+            protocol: Default::default(),
+            log_filter: 0,
+            autostart: false,
+            ota: None,
+            local_plugins: None,
+            remote_catalog: None,
+            catalog_syncing: false,
+            storage: None,
+            sync: None,
+            generated_sync_key: None,
+            prefs: Default::default(),
+            plugin_tab: 0,
+            selected_plugin_tab: PluginTab::All,
+            mcp_enabled: true,
+            skills_enabled: false,
+            plugin_ui_cache: BTreeMap::new(),
+            plugin_status_views: BTreeMap::new(),
+            plugin_ui_loading: BTreeSet::new(),
+            plugin_ui_errors: BTreeMap::new(),
+            install_info: crate::win_install::InstallInfo {
+                bin_dir: std::path::PathBuf::new(),
+                installed_exe: std::path::PathBuf::new(),
+                current_exe: None,
+                running_from_install_dir: false,
+                installed_exe_exists: false,
+                installed_daemon_exists: false,
+                desktop_shortcut: None,
+                desktop_shortcut_exists: false,
+                start_menu_shortcut: None,
+                start_menu_shortcut_exists: false,
+                portable_override: false,
+            },
+            approval: None,
+            pending_remove: None,
+            agent_rows: vec![],
+            global_rules: Default::default(),
+            agent_preview: None,
+            status: Status::Ok,
+            message: None,
+        };
+        (live, rx)
+    }
+
+    #[core::prelude::v1::test]
+    fn edit_websearch_group_works_on_synthesized_fallback_rows() {
+        let (mut live, _rx) = test_live_matrix();
+        assert!(live.rows.is_empty());
+
+        // Toggling WebSearch when live.rows hasn't populated yet must draft both built-in tools.
+        edit_websearch_group(&mut live, BUILTIN_MCP_HUB_ID, |r| {
+            r.assignment.enabled = true;
+        });
+        assert!(
+            live.drafts
+                .get(&(BUILTIN_MCP_HUB_ID.into(), WEBSEARCH_PRIMARY_ID.into()))
+                .is_some_and(|r| r.assignment.enabled)
+        );
+        assert!(
+            live.drafts
+                .get(&(BUILTIN_MCP_HUB_ID.into(), WEBSEARCH_FETCH_ID.into()))
+                .is_some_and(|r| r.assignment.enabled)
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn effective_search_sources_honors_empty_list_after_deleting_last_source() {
+        let (mut live, mut rx) = test_live_matrix();
+        live.mcp_settings = serde_json::json!({
+            "search": { "sources": [{ "id": "anysearch", "kind": "anysearch", "enabled": true }] }
+        });
+        live.mcp_config.search = SearchConfigDto {
+            sources: vec![SearchSourceDto {
+                id: "anysearch".into(),
+                kind: "anysearch".into(),
+                base_url: None,
+                pool: Some("anysearch".into()),
+                enabled: true,
+            }],
+        };
+
+        // Before mcp_search_loaded, falls back to mcp_config.search.
+        assert_eq!(effective_search_sources(&live, BUILTIN_MCP_HUB_ID).len(), 1);
+
+        // Removing the last source optimistically clears state and does not resurrect stale settings.
+        send_save_search_sources(&mut live, BUILTIN_MCP_HUB_ID, vec![]);
+        assert!(live.mcp_search_loaded);
+        assert!(effective_search_sources(&live, BUILTIN_MCP_HUB_ID).is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::SaveMcpSearch(cfg)) if cfg.sources.is_empty()
+        ));
+    }
 
     fn row(id: &str, enabled: bool, load_mode: LoadMode) -> MatrixRow {
         MatrixRow {

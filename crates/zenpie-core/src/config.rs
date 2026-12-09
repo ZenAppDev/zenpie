@@ -1320,7 +1320,7 @@ impl GatewayConfig {
         }
         if !self.search.is_empty() {
             out["search"] = serde_json::json!({
-                "sources": self.search.sources,
+                "sources": search_sources_to_legacy_json(&self.search.sources),
             });
         }
         out
@@ -1397,8 +1397,7 @@ impl GatewayConfig {
                 .unwrap_or_default();
             search_obj.insert(
                 "sources".into(),
-                serde_json::to_value(&self.search.sources)
-                    .unwrap_or_else(|_| serde_json::json!([])),
+                Value::Array(search_sources_to_legacy_json(&self.search.sources)),
             );
             base.insert("search".into(), Value::Object(search_obj));
         }
@@ -1407,6 +1406,32 @@ impl GatewayConfig {
             .or_default()
             .insert("default".to_string(), Value::Object(base));
     }
+}
+
+/// Serialize `SearchSourceRecord` entries with explicit `"pool": null` when `pool` is `None`,
+/// so `mcp_hub` respects explicit anonymous mode (e.g. AnySearch without a key pool) instead of
+/// falling back to `Some(id)` on missing keys.
+fn search_sources_to_legacy_json(sources: &[SearchSourceRecord]) -> Vec<Value> {
+    sources
+        .iter()
+        .map(|src| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), Value::String(src.id.clone()));
+            obj.insert("kind".into(), Value::String(src.kind.clone()));
+            if let Some(base_url) = &src.base_url {
+                obj.insert("base_url".into(), Value::String(base_url.clone()));
+            }
+            obj.insert(
+                "pool".into(),
+                src.pool
+                    .as_ref()
+                    .map(|p| Value::String(p.clone()))
+                    .unwrap_or(Value::Null),
+            );
+            obj.insert("enabled".into(), Value::Bool(src.enabled));
+            Value::Object(obj)
+        })
+        .collect()
 }
 
 fn parse_search_source_value(v: &Value) -> Option<SearchSourceRecord> {
@@ -1787,6 +1812,20 @@ mod tests {
         let reloaded_disabled = GatewayConfig::load(&path, &key).expect("reload disabled");
         assert!(!reloaded_disabled.mcp.enabled);
         assert_eq!(reloaded_disabled.mcp.servers.len(), 1);
+
+        // Explicit anonymous `pool: None` serializes as JSON `null` in `mcp_hub_settings_view`
+        // so built-in `mcp_hub` never falls back to `Some(id)` on missing keys.
+        let mut anon_cfg = GatewayConfig::default();
+        anon_cfg.search.sources.push(SearchSourceRecord {
+            id: "anysearch".into(),
+            kind: "anysearch".into(),
+            base_url: None,
+            pool: None,
+            enabled: true,
+        });
+        let view = anon_cfg.mcp_hub_settings_view();
+        let src0 = &view["search"]["sources"][0];
+        assert!(src0.get("pool").is_some_and(Value::is_null));
     }
 
     #[test]

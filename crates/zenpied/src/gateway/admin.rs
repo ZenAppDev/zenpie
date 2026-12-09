@@ -681,21 +681,36 @@ async fn remove_pool_key(
     State(s): State<Arc<Shared>>,
     Path((plugin, pool, key)): Path<(String, String, u64)>,
 ) -> AdminResult<Value> {
-    s.mutate_config("keypool.changed", |cfg| {
-        let keys = &mut cfg
-            .keypools
-            .get_mut(&plugin)
-            .and_then(|p| p.get_mut(&pool))
-            .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?
-            .keys;
-        let before = keys.len();
-        keys.retain(|k| k.id != key);
-        if keys.len() == before {
-            return Err(GatewayError::NotFound(format!("Key {key}")));
+    let pool_emptied = s.mutate_config("keypool.changed", |cfg| {
+        let is_empty = {
+            let keys = &mut cfg
+                .keypools
+                .get_mut(&plugin)
+                .and_then(|p| p.get_mut(&pool))
+                .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?
+                .keys;
+            let before = keys.len();
+            keys.retain(|k| k.id != key);
+            if keys.len() == before {
+                return Err(GatewayError::NotFound(format!("Key {key}")));
+            }
+            keys.is_empty()
+        };
+        if is_empty {
+            super::provider_models::prune_unconfigured_pool_routes(cfg, &plugin, &pool);
         }
-        Ok(())
+        Ok(is_empty)
     })?;
     s.rebuild_keypools()?;
+    if pool_emptied {
+        let evicted = s.provider_models.remove_pool(&plugin, &pool);
+        if evicted > 0 {
+            s.emit(
+                "provider.models_updated",
+                json!({"plugin_id": plugin, "pool": pool, "evicted": evicted}),
+            );
+        }
+    }
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
     Ok(Json(json!({"ok": true})))
 }
@@ -1979,19 +1994,32 @@ fn search_to_dto(cfg: &zenpie_core::config::SearchHubConfig) -> SearchConfigDto 
 }
 
 fn search_from_dto(dto: SearchConfigDto) -> Vec<SearchSourceRecord> {
+    let mut seen_ids = std::collections::BTreeSet::new();
     dto.sources
         .into_iter()
-        .filter(|src| !src.id.trim().is_empty())
-        .map(|src| SearchSourceRecord {
-            kind: if src.kind.trim().is_empty() {
-                src.id.trim().to_string()
+        .filter_map(|src| {
+            let id = src.id.trim().to_string();
+            if id.is_empty() || !seen_ids.insert(id.to_ascii_lowercase()) {
+                return None;
+            }
+            let kind = if src.kind.trim().is_empty() {
+                id.to_ascii_lowercase()
             } else {
-                src.kind.trim().to_string()
-            },
-            id: src.id.trim().to_string(),
-            base_url: src.base_url.filter(|u| !u.trim().is_empty()),
-            pool: src.pool.filter(|p| !p.trim().is_empty()),
-            enabled: src.enabled,
+                src.kind.trim().to_ascii_lowercase()
+            };
+            Some(SearchSourceRecord {
+                id,
+                kind,
+                base_url: src
+                    .base_url
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty()),
+                pool: src
+                    .pool
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty()),
+                enabled: src.enabled,
+            })
         })
         .collect()
 }
@@ -2028,9 +2056,34 @@ async fn put_mcp_config(
     State(s): State<Arc<Shared>>,
     Json(req): Json<UpdateMcpConfigRequest>,
 ) -> AdminResult<Value> {
+    // When turning MCP Hub off, also deactivate any active external `Slot::Mcp` plugin so
+    // `Status.mcp_enabled` (`bus.active(Slot::Mcp).is_some() || cfg.mcp.enabled`) flips cleanly.
+    let external_mcp_ids: Vec<String> = if req.enabled == Some(false) {
+        super::lock(&s.plugins)
+            .iter()
+            .filter_map(|(id, rec)| {
+                let is_mcp = rec.candidate.as_ref().is_some_and(|c| {
+                    c.manifest
+                        .modules
+                        .iter()
+                        .any(|m| m.slot == zenpie_host::Slot::Mcp)
+                });
+                is_mcp.then(|| id.clone())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut deactivated_external = false;
     s.mutate_config("mcp.config_updated", |cfg| {
         if let Some(enabled) = req.enabled {
             cfg.mcp.enabled = enabled;
+            if !enabled && !external_mcp_ids.is_empty() {
+                let before = cfg.active_plugins.len();
+                cfg.active_plugins
+                    .retain(|id| !external_mcp_ids.iter().any(|ext| ext == id));
+                deactivated_external = cfg.active_plugins.len() != before;
+            }
         }
         if let Some(assignments) = req.assignments {
             cfg.mcp.assignments = assignments_to_records(assignments);
@@ -2041,6 +2094,11 @@ async fn put_mcp_config(
         cfg.sync_mcp_legacy_mirror();
         Ok(())
     })?;
+    if deactivated_external
+        || (req.enabled == Some(false) && s.bus.active(zenpie_host::Slot::Mcp).is_some())
+    {
+        s.refresh_plugins().await?;
+    }
     s.emit("mcp.changed", json!({"source": "admin"}));
     s.emit(
         "plugin.settings_changed",

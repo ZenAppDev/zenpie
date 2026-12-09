@@ -584,14 +584,11 @@ impl LocalHost {
         })
     }
 
-    /// 当前上线的 `skills` 总控 id：优先使用显式启用的外部 `skills` 插件；未装外部 `skills` 插件且
+    /// 当前上线的 `skills` 总控 id：优先使用显式启用的外部 `skills` 插件；外部插件未启用且
     /// 内置开关开启时返回内置 `skills-hub`；关闭时返回 `None`（桌面端据此严格隐藏 Skills 页面与托盘）。
     pub fn skills_hub(&self) -> Option<String> {
         if let Some(ext) = self.active_skills_plugin() {
             return Some(ext);
-        }
-        if self.has_installed_skills_plugin() {
-            return None;
         }
         self.builtin_skills_enabled()
             .then(|| BUILTIN_SKILLS_HUB_ID.to_string())
@@ -1950,5 +1947,26 @@ cardinality = "{cardinality}"
         host_ext.set_enabled(ext_id, true).await.expect("enable");
         assert!(host_ext.skills_enabled());
         assert_eq!(host_ext.skills_hub().as_deref(), Some(ext_id));
+
+        // Disabling the external plugin turns `skills_enabled()` off, and opting back into built-in
+        // Skills Hub works cleanly even while the external plugin remains installed on disk.
+        host_ext
+            .set_enabled(ext_id, false)
+            .await
+            .expect("disable ext");
+        host_ext
+            .set_builtin_skills_enabled(false)
+            .expect("disable builtin");
+        assert!(!host_ext.skills_enabled());
+        assert!(host_ext.skills_hub().is_none());
+
+        host_ext
+            .set_builtin_skills_enabled(true)
+            .expect("enable builtin");
+        assert!(host_ext.skills_enabled());
+        assert_eq!(
+            host_ext.skills_hub().as_deref(),
+            Some(BUILTIN_SKILLS_HUB_ID)
+        );
     }
 }

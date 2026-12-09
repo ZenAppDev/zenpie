@@ -11,6 +11,9 @@ pub enum WindowBackdrop {
     /// Solid opaque surface.
     #[default]
     Opaque,
+    /// Per-pixel transparent window surface where GPUI paints its own rounded card directly
+    /// (used for Windows tray popups so DirectComposition alpha clips cleanly without DWM corner artifacts).
+    Transparent,
     /// Windows 11 Mica backdrop (falls back to `Blurred` on macOS/Linux).
     Mica,
     /// Windows 11 Mica Alt backdrop (falls back to `Blurred` on macOS/Linux).

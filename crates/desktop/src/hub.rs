@@ -15,6 +15,74 @@ use zenpie_api::{
 };
 use zenpie_client::AdminClient;
 
+/// Built-in WebSearch engine catalog metadata (shared by `matrix.rs` and `key_sheet.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SearchKindSpec {
+    pub(crate) kind: &'static str,
+    pub(crate) display_name: &'static str,
+    pub(crate) option_label: &'static str,
+    pub(crate) default_base_url: &'static str,
+    pub(crate) supports_extract: bool,
+    pub(crate) allows_anonymous: bool,
+    /// Whether users commonly add multiple independent instances of this engine (e.g. self-hosted SearXNG).
+    pub(crate) multi_instance: bool,
+}
+
+/// Authoritative list of WebSearch engine kinds supported by built-in `mcp-hub`.
+pub(crate) const SEARCH_KIND_SPECS: [SearchKindSpec; 5] = [
+    SearchKindSpec {
+        kind: "anysearch",
+        display_name: "AnySearch",
+        option_label: "AnySearch（支持免密钥搜索与网页抓取）",
+        default_base_url: "https://api.anysearch.com",
+        supports_extract: true,
+        allows_anonymous: true,
+        multi_instance: false,
+    },
+    SearchKindSpec {
+        kind: "tavily",
+        display_name: "Tavily",
+        option_label: "Tavily（支持搜索与网页抓取）",
+        default_base_url: "https://api.tavily.com",
+        supports_extract: true,
+        allows_anonymous: false,
+        multi_instance: false,
+    },
+    SearchKindSpec {
+        kind: "exa",
+        display_name: "Exa",
+        option_label: "Exa（支持搜索与网页抓取）",
+        default_base_url: "https://api.exa.ai",
+        supports_extract: true,
+        allows_anonymous: false,
+        multi_instance: false,
+    },
+    SearchKindSpec {
+        kind: "brave",
+        display_name: "Brave Search",
+        option_label: "Brave Search（仅搜索）",
+        default_base_url: "https://api.search.brave.com",
+        supports_extract: false,
+        allows_anonymous: false,
+        multi_instance: false,
+    },
+    SearchKindSpec {
+        kind: "searxng",
+        display_name: "SearXNG",
+        option_label: "SearXNG（自建实例）",
+        default_base_url: "",
+        supports_extract: false,
+        allows_anonymous: true,
+        multi_instance: true,
+    },
+];
+
+pub(crate) fn search_kind_spec(kind: &str) -> Option<&'static SearchKindSpec> {
+    SEARCH_KIND_SPECS
+        .iter()
+        .find(|spec| spec.kind.eq_ignore_ascii_case(kind.trim()))
+}
+
 /// `mcp-hub` 联网搜索源的可编辑草稿模型（映射至 `settings.search.sources[]`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SearchSourceDraft {
@@ -27,11 +95,11 @@ pub(crate) struct SearchSourceDraft {
 
 impl SearchSourceDraft {
     pub(crate) fn supports_extract(&self) -> bool {
-        matches!(self.kind.as_str(), "anysearch" | "tavily" | "exa")
+        search_kind_spec(&self.kind).is_some_and(|s| s.supports_extract)
     }
 
     pub(crate) fn allows_anonymous(&self) -> bool {
-        matches!(self.kind.as_str(), "anysearch" | "searxng")
+        search_kind_spec(&self.kind).is_some_and(|s| s.allows_anonymous)
     }
 
     pub(crate) fn effective_pool(&self) -> Option<&str> {
@@ -39,6 +107,17 @@ impl SearchSourceDraft {
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty())
+    }
+
+    /// KeyPool name to display & bind keys against: preserves explicit `None` only for engines that
+    /// support anonymous access (`anysearch` / `searxng`), falling back to `self.id` for key-required
+    /// engines so cards never falsely report anonymous mode or hide the Add Key action.
+    pub(crate) fn required_or_effective_pool(&self) -> Option<&str> {
+        self.effective_pool().or_else(|| {
+            (!self.allows_anonymous())
+                .then_some(self.id.trim())
+                .filter(|s| !s.is_empty())
+        })
     }
 }
 
@@ -108,10 +187,12 @@ pub(crate) enum Request {
         provider: String,
         req: ProviderFinishRequest,
     },
-    /// 保存 `mcp-hub` 联网搜索源配置（并自动授予自定义域名白名单）。
+    /// 保存 `mcp-hub` 联网搜索源配置（并自动授予自定义域名白名单，可选顺带写入首把 API 密钥）。
     SaveSearchSources {
         plugin_id: String,
         sources: Vec<SearchSourceDraft>,
+        /// Optional `(pool_name, key_label, secret)` to store in the engine's KeyPool right after saving.
+        initial_api_key: Option<(String, String, String)>,
     },
     /// 添加或更新 `provider-std` 自定义 OpenAI/Anthropic/Gemini 实例（并自动授予主机白名单）。
     SaveProviderStdInstance {
@@ -474,13 +555,229 @@ pub(crate) fn parse_mcp_servers_json(
 
 /// 默认联网搜索源基础地址。
 pub(crate) fn default_search_base_url(kind: &str) -> &'static str {
-    match kind {
-        "anysearch" => "https://api.anysearch.com",
-        "tavily" => "https://api.tavily.com",
-        "brave" => "https://api.search.brave.com",
-        "exa" => "https://api.exa.ai",
-        _ => "",
+    search_kind_spec(kind).map_or("", |s| s.default_base_url)
+}
+
+/// Whether `kind` is already configured in `existing` (optionally ignoring `ignore_index` when editing).
+pub(crate) fn is_search_kind_added(
+    existing: &[SearchSourceDraft],
+    kind: &str,
+    ignore_index: Option<usize>,
+) -> bool {
+    existing.iter().enumerate().any(|(i, s)| {
+        ignore_index != Some(i)
+            && (s.kind.eq_ignore_ascii_case(kind) || s.id.eq_ignore_ascii_case(kind))
+    })
+}
+
+/// Indices into [`SEARCH_KIND_SPECS`] that may be selected in Add (`edit_index = None`) or Edit mode.
+///
+/// Already-added single-instance cloud engines (`anysearch`, `tavily`, `exa`, `brave`) are excluded
+/// in Add mode so users never see already-added engines presented as fresh defaults; multi-instance
+/// engines (`searxng`) remain selectable with an auto-suffixed unique ID.
+pub(crate) fn selectable_search_kinds(
+    existing: &[SearchSourceDraft],
+    edit_index: Option<usize>,
+) -> Vec<usize> {
+    let editing_kind = edit_index
+        .and_then(|i| existing.get(i))
+        .map(|s| s.kind.as_str());
+    SEARCH_KIND_SPECS
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, spec)| {
+            let is_current = editing_kind.is_some_and(|k| k.eq_ignore_ascii_case(spec.kind));
+            if is_current
+                || spec.multi_instance
+                || !is_search_kind_added(existing, spec.kind, edit_index)
+            {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Display names of single-instance built-in engines that are already present in `existing`.
+pub(crate) fn already_added_single_instance_names(
+    existing: &[SearchSourceDraft],
+    ignore_index: Option<usize>,
+) -> Vec<&'static str> {
+    SEARCH_KIND_SPECS
+        .iter()
+        .filter(|spec| {
+            !spec.multi_instance && is_search_kind_added(existing, spec.kind, ignore_index)
+        })
+        .map(|spec| spec.display_name)
+        .collect()
+}
+
+/// Choose the initial `SEARCH_KIND_SPECS` index when opening the Add Search Source sheet.
+///
+/// Honors `preset_kind` only when it is selectable; otherwise picks the first unadded built-in
+/// engine, falling back to `searxng` once all single-instance cloud engines are already added.
+pub(crate) fn default_add_search_kind_index(
+    existing: &[SearchSourceDraft],
+    preset_kind: Option<&str>,
+) -> usize {
+    let selectable = selectable_search_kinds(existing, None);
+    if let Some(pk) = preset_kind
+        && let Some(idx) = SEARCH_KIND_SPECS
+            .iter()
+            .position(|s| s.kind.eq_ignore_ascii_case(pk))
+        && selectable.contains(&idx)
+    {
+        return idx;
     }
+    selectable
+        .first()
+        .copied()
+        .unwrap_or(SEARCH_KIND_SPECS.len() - 1)
+}
+
+/// Generate a guaranteed non-colliding lowercase source ID (e.g. `tavily`, `searxng`, `searxng-2`).
+pub(crate) fn next_unique_search_source_id(existing: &[SearchSourceDraft], kind: &str) -> String {
+    let base = kind.trim().to_ascii_lowercase();
+    let base = if base.is_empty() {
+        "search".to_string()
+    } else {
+        base
+    };
+    if !existing.iter().any(|s| s.id.eq_ignore_ascii_case(&base)) {
+        return base;
+    }
+    for n in 2usize..=999 {
+        let candidate = format!("{base}-{n}");
+        if !existing
+            .iter()
+            .any(|s| s.id.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    format!("{base}-custom")
+}
+
+/// Default KeyPool name for a newly selected search engine kind & ID.
+pub(crate) fn default_search_pool_for(kind: &str, id: &str) -> String {
+    if kind.eq_ignore_ascii_case("searxng") {
+        String::new()
+    } else {
+        id.trim().to_string()
+    }
+}
+
+/// Validate form inputs and build a normalized [`SearchSourceDraft`] for Add or Edit mode.
+///
+/// Enforces non-empty whitespace-free IDs, case-insensitive ID uniqueness across both Add and Edit,
+/// duplicate single-instance engine protection, required SearXNG URL, valid `http(s)://` URL host,
+/// and non-empty KeyPool defaults for key-required engines (`tavily` / `exa` / `brave`).
+pub(crate) fn validate_and_build_search_source(
+    existing: &[SearchSourceDraft],
+    edit_index: Option<usize>,
+    raw_kind: &str,
+    raw_id: &str,
+    raw_base_url: &str,
+    raw_pool: &str,
+    enabled: bool,
+) -> Result<SearchSourceDraft, String> {
+    let kind = raw_kind.trim().to_ascii_lowercase();
+    let id = raw_id.trim().to_string();
+    let base_url_trimmed = raw_base_url.trim().to_string();
+    let pool_trimmed = raw_pool.trim().to_string();
+
+    if id.is_empty() {
+        return Err("搜索源标识不能为空".into());
+    }
+    if id.chars().any(char::is_whitespace) {
+        return Err("搜索源标识不能包含空格".into());
+    }
+    if existing
+        .iter()
+        .enumerate()
+        .any(|(i, s)| edit_index != Some(i) && s.id.eq_ignore_ascii_case(&id))
+    {
+        return Err(format!("搜索源标识「{id}」已存在，请更换唯一名称"));
+    }
+
+    if let Some(spec) = search_kind_spec(&kind)
+        && !spec.multi_instance
+        && is_search_kind_added(existing, spec.kind, edit_index)
+    {
+        return Err(format!(
+            "内置引擎「{}」已添加，请在列表中直接编辑该引擎",
+            spec.display_name
+        ));
+    }
+
+    if kind == "searxng" && base_url_trimmed.is_empty() {
+        return Err("SearXNG 必须填写自建实例地址".into());
+    }
+
+    let base_url = if base_url_trimmed.is_empty() {
+        default_search_base_url(&kind).to_string()
+    } else if let Some(rest) = base_url_trimmed
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("https://"))
+        .map(|_| &base_url_trimmed[8..])
+    {
+        format!("https://{rest}")
+    } else if let Some(rest) = base_url_trimmed
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("http://"))
+        .map(|_| &base_url_trimmed[7..])
+    {
+        format!("http://{rest}")
+    } else {
+        base_url_trimmed
+    };
+    if base_url.chars().any(char::is_whitespace) || host_from_url(&base_url).is_none() {
+        return Err("接口地址必须以 http:// 或 https:// 开头并包含有效主机名".into());
+    }
+
+    let allows_anon = search_kind_spec(&kind).is_some_and(|s| s.allows_anonymous);
+    let pool = if !pool_trimmed.is_empty() {
+        Some(pool_trimmed)
+    } else if allows_anon {
+        None
+    } else {
+        // Key-required engines (Tavily / Exa / Brave) always stay bound to a KeyPool so users can add keys.
+        Some(id.clone())
+    };
+
+    Ok(SearchSourceDraft {
+        id,
+        kind,
+        base_url,
+        pool,
+        enabled,
+    })
+}
+
+/// Bind an optional initial API key when adding a non-SearXNG search source.
+///
+/// If the user entered an API key for an anonymous-capable cloud engine (such as AnySearch) while
+/// leaving the KeyPool input empty, automatically binds `draft.pool` to `draft.id` so the pasted
+/// key is persisted instead of silently dropped.
+pub(crate) fn prepare_search_source_with_initial_key(
+    mut draft: SearchSourceDraft,
+    is_add: bool,
+    raw_secret: Option<&str>,
+) -> (SearchSourceDraft, Option<(String, String, String)>) {
+    if !is_add || draft.kind.eq_ignore_ascii_case("searxng") {
+        return (draft, None);
+    }
+    let Some(secret) = raw_secret.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (draft, None);
+    };
+    let pool = draft
+        .required_or_effective_pool()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| draft.id.clone());
+    draft.pool = Some(pool.clone());
+    let label = format!("{} 默认密钥", draft.id);
+    (draft, Some((pool, label, secret.to_string())))
 }
 
 /// 从 `mcp-hub` 设置解析联网搜索源草稿列表（保留已停用项以便界面开关）。
@@ -1081,28 +1378,54 @@ pub(crate) async fn run(
             .await
             .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并加密保存凭据")))
             .map_err(|e| e.to_string()),
-        Request::SaveSearchSources { plugin_id, sources } => {
+        Request::SaveSearchSources {
+            plugin_id,
+            sources,
+            initial_api_key,
+        } => {
             let custom_hosts = custom_search_hosts(&sources);
             match ensure_hosts_granted(admin, &plugin_id, &custom_hosts).await {
                 Ok(()) => {
-                    if plugin_id == "mcp-hub" {
+                    let save_res = if plugin_id == "mcp-hub" {
                         let dto = search_sources_to_dto(&sources);
-                        admin
-                            .put_mcp_search(&dto)
-                            .await
-                            .map(|_| Response::Added("联网搜索源配置已保存".into()))
-                            .map_err(|e| e.to_string())
+                        admin.put_mcp_search(&dto).await
                     } else {
                         let current = admin
                             .settings(&plugin_id, "default")
                             .await
                             .unwrap_or_else(|_| json!({}));
                         let next = apply_search_sources_to_settings(&current, &sources);
-                        admin
-                            .put_settings(&plugin_id, "default", &next)
-                            .await
-                            .map(|_| Response::Added("联网搜索源配置已保存".into()))
-                            .map_err(|e| e.to_string())
+                        admin.put_settings(&plugin_id, "default", &next).await
+                    };
+                    match save_res {
+                        Ok(_) => {
+                            if let Some((pool, label, secret)) = initial_api_key
+                                && !pool.trim().is_empty()
+                                && !secret.trim().is_empty()
+                            {
+                                let req = AddPoolKeyRequest {
+                                    label: if label.trim().is_empty() {
+                                        pool.trim().to_string()
+                                    } else {
+                                        label.trim().to_string()
+                                    },
+                                    secret: secret.trim().to_string(),
+                                    weight: 1,
+                                    priority: 0,
+                                };
+                                match admin.add_pool_key(&plugin_id, pool.trim(), &req).await {
+                                    Ok(_) => {
+                                        Ok(Response::Added("联网搜索源与 API 密钥已保存".into()))
+                                    }
+                                    Err(e) => Err(format!(
+                                        "搜索源已保存，但写入 API 密钥失败（可在卡片内重试）：{e}"
+                                    )),
+                                }
+                            } else {
+                                Ok(Response::Added("联网搜索源配置已保存".into()))
+                            }
+                        }
+                        Err(e) => Err(e.to_string()),
                     }
                 }
                 Err(e) => Err(e),
@@ -1399,5 +1722,183 @@ mod tests {
             custom_search_dto_hosts(&dto),
             vec!["search.corp.example".to_string()]
         );
+    }
+
+    #[test]
+    fn selectable_search_kinds_hides_added_single_instance_engines_and_dedups_ids() {
+        let mk = |id: &str, kind: &str| SearchSourceDraft {
+            id: id.into(),
+            kind: kind.into(),
+            base_url: default_search_base_url(kind).into(),
+            pool: Some(id.into()),
+            enabled: true,
+        };
+
+        // Empty: all 5 kinds selectable, defaults to anysearch.
+        assert_eq!(selectable_search_kinds(&[], None), vec![0, 1, 2, 3, 4]);
+        assert_eq!(default_add_search_kind_index(&[], None), 0);
+        assert!(already_added_single_instance_names(&[], None).is_empty());
+
+        // AnySearch + Tavily already added: only Exa, Brave, SearXNG remain selectable.
+        let partial = vec![mk("anysearch", "anysearch"), mk("tavily", "tavily")];
+        assert_eq!(selectable_search_kinds(&partial, None), vec![2, 3, 4]);
+        assert_eq!(default_add_search_kind_index(&partial, None), 2);
+        // Preset for already-added single-instance engine is ignored in Add mode.
+        assert_eq!(default_add_search_kind_index(&partial, Some("tavily")), 2);
+        assert_eq!(
+            already_added_single_instance_names(&partial, None),
+            vec!["AnySearch", "Tavily"]
+        );
+
+        // Edit mode for Tavily (index 1): keeps Tavily selectable while excluding AnySearch.
+        assert_eq!(selectable_search_kinds(&partial, Some(1)), vec![1, 2, 3, 4]);
+
+        // All 4 single-instance cloud engines + 1 SearXNG already added:
+        // only SearXNG remains selectable, and next unique ID auto-increments to `searxng-2`.
+        let all_five = vec![
+            mk("anysearch", "anysearch"),
+            mk("tavily", "tavily"),
+            mk("exa", "exa"),
+            mk("brave", "brave"),
+            SearchSourceDraft {
+                id: "searxng".into(),
+                kind: "searxng".into(),
+                base_url: "https://searx.example.com".into(),
+                pool: None,
+                enabled: true,
+            },
+        ];
+        assert_eq!(selectable_search_kinds(&all_five, None), vec![4]);
+        assert_eq!(default_add_search_kind_index(&all_five, None), 4);
+        assert_eq!(
+            next_unique_search_source_id(&all_five, "searxng"),
+            "searxng-2"
+        );
+    }
+
+    #[test]
+    fn validate_and_build_search_source_enforces_uniqueness_urls_and_required_pool() {
+        let existing = vec![
+            SearchSourceDraft {
+                id: "tavily".into(),
+                kind: "tavily".into(),
+                base_url: "https://api.tavily.com".into(),
+                pool: Some("tavily".into()),
+                enabled: true,
+            },
+            SearchSourceDraft {
+                id: "searxng".into(),
+                kind: "searxng".into(),
+                base_url: "https://searx.example.com".into(),
+                pool: None,
+                enabled: true,
+            },
+        ];
+
+        // Case-insensitive duplicate ID rejected on Add.
+        assert!(
+            validate_and_build_search_source(
+                &existing,
+                None,
+                "searxng",
+                "Tavily",
+                "https://searx2.example.com",
+                "",
+                true
+            )
+            .is_err()
+        );
+        // Case-insensitive duplicate ID rejected on Edit (renaming index 1 to "TAVILY").
+        assert!(
+            validate_and_build_search_source(
+                &existing,
+                Some(1),
+                "searxng",
+                "TAVILY",
+                "https://searx.example.com",
+                "",
+                true
+            )
+            .is_err()
+        );
+        // Duplicate single-instance built-in rejected on Add.
+        assert!(
+            validate_and_build_search_source(
+                &existing,
+                None,
+                "tavily",
+                "tavily-2",
+                "https://api.tavily.com",
+                "tavily-2",
+                true
+            )
+            .is_err()
+        );
+        // Invalid URL rejected.
+        assert!(
+            validate_and_build_search_source(
+                &existing,
+                None,
+                "searxng",
+                "searxng-2",
+                "not-a-url",
+                "",
+                true
+            )
+            .is_err()
+        );
+        // Additional SearXNG instance with unique ID succeeds and keeps anonymous `pool: None`.
+        let searx2 = validate_and_build_search_source(
+            &existing,
+            None,
+            "searxng",
+            "searxng-2",
+            "https://searx2.example.com",
+            "",
+            true,
+        )
+        .expect("second searxng valid");
+        assert_eq!(searx2.id, "searxng-2");
+        assert_eq!(searx2.pool, None);
+
+        // Key-required engine (`exa`) with blank pool defaults pool to its ID so Add Key stays available.
+        let exa = validate_and_build_search_source(&existing, None, "exa", "exa", "", "", true)
+            .expect("exa valid");
+        assert_eq!(exa.base_url, "https://api.exa.ai");
+        assert_eq!(exa.pool.as_deref(), Some("exa"));
+        assert_eq!(exa.required_or_effective_pool(), Some("exa"));
+
+        // Anonymous engine (`anysearch`) with blank pool stays `None` when no key is pasted.
+        let anon = validate_and_build_search_source(
+            &existing,
+            None,
+            "anysearch",
+            "anysearch",
+            "",
+            "",
+            true,
+        )
+        .expect("anysearch valid");
+        assert_eq!(anon.pool, None);
+        assert_eq!(anon.required_or_effective_pool(), None);
+
+        // Pasting an initial API key on AnySearch automatically binds its KeyPool instead of dropping the key.
+        let (bound_anysearch, key_binding) =
+            prepare_search_source_with_initial_key(anon, true, Some("  as-live-secret  "));
+        assert_eq!(bound_anysearch.pool.as_deref(), Some("anysearch"));
+        assert_eq!(
+            key_binding,
+            Some((
+                "anysearch".to_string(),
+                "anysearch 默认密钥".to_string(),
+                "as-live-secret".to_string()
+            ))
+        );
+
+        // Switching to SearXNG never submits a hidden initial API key.
+        let (searx_unchanged, searx_key) =
+            prepare_search_source_with_initial_key(searx2, true, Some("stray-secret"));
+        assert_eq!(searx_unchanged.pool, None);
+        assert_eq!(searx_key, None);
     }
 }

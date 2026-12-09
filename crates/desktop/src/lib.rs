@@ -5,7 +5,8 @@
 //! - [`pages`]：4 套标准模板的视图模型与 M0 原型数据；
 //! - [`ui`]：gpui-kit 渲染层；
 //! - [`daemonctl`]：托管本机 `zenpied`（无 GUI 依赖，可无头测试）；
-//! - [`matrix`]：能力中心三维矩阵控制器（同步到 `zenpied` 与内嵌 `zenpie-agent`）。
+//! - [`matrix`]：能力中心三维矩阵控制器（同步到 `zenpied` 与内嵌 `zenpie-agent`）；
+//! - [`tray_memory`]：托盘空闲窗口生命周期、GPU 分离/恢复协调、SSE 刷新节流与安全内存回收钩子。
 //!
 //! M0 交付主骨架与 4 套模板的原型；接入管理 API、`zenpie-agent` 落盘与插件声明渲染在 M2。
 
@@ -23,6 +24,7 @@ mod session;
 pub mod shell;
 pub mod tokens;
 pub mod tray;
+pub mod tray_memory;
 pub mod tray_popover;
 pub mod ui;
 pub mod updater;

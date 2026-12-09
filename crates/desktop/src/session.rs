@@ -329,6 +329,10 @@ pub(crate) enum Command {
     /// Recreate Windows Desktop & Start Menu shortcuts pointing to `~/.zenpie/bin/zenpie-desktop.exe`.
     #[allow(dead_code)]
     RecreateWindowsShortcuts,
+    /// Gracefully tear down the main-window session worker when closing to system tray:
+    /// leaves local `zenpied` running untouched and cancels any armed exit-only OTA helper
+    /// so it does not trigger while the process stays resident in the tray.
+    CloseForTray,
 }
 
 #[derive(Debug)]
@@ -424,6 +428,8 @@ pub(crate) fn connect() -> (UnboundedSender<Command>, UnboundedReceiver<Update>)
         if let Err(message) = result {
             let _ = events.send(Update::Error(message));
         }
+        // Promptly return freed session/LocalHost/Tokio allocations to the OS on thread teardown.
+        crate::tray_memory::collect_allocator_memory();
     });
     (commands, updates)
 }
@@ -496,11 +502,7 @@ async fn save_builtin_mcp_assignments(
 }
 
 fn effective_skills_enabled(gateway_skills_enabled: bool, host: &LocalHost) -> bool {
-    if host.has_installed_skills_plugin() {
-        host.active_skills_plugin().is_some()
-    } else {
-        gateway_skills_enabled || host.skills_enabled()
-    }
+    host.skills_enabled() || (!host.has_installed_skills_plugin() && gateway_skills_enabled)
 }
 
 async fn snapshot(
@@ -584,9 +586,12 @@ fn synthesize_detailed_models(
     let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &str, &zenpie_api::ProviderModelItem)>> =
         BTreeMap::new();
     let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
+    let has_catalog = !provider_models.providers.is_empty();
 
     for entry in &provider_models.providers {
-        if entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty() {
+        if entry.status == ProviderModelFetchStatus::Unconfigured
+            || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
+        {
             continue;
         }
         let lbl = if entry.label.trim().is_empty() {
@@ -730,7 +735,7 @@ fn synthesize_detailed_models(
                     if default_effort.is_none() {
                         default_effort = item.default_reasoning_effort.clone();
                     }
-                } else {
+                } else if !has_catalog {
                     let origin = ModelProviderOrigin {
                         plugin: plugin.clone(),
                         provider: prov.clone(),
@@ -740,6 +745,9 @@ fn synthesize_detailed_models(
                         providers.push(origin);
                     }
                 }
+            }
+            if has_catalog && providers.is_empty() {
+                continue;
             }
         } else if let Some(matches) = pm_by_bare.get(id.as_str()) {
             for (plugin, prov, lbl, item) in matches {
@@ -786,7 +794,9 @@ fn synthesize_detailed_models(
 
     // Disambiguate colliding enabled models exposed by 2+ providers (`{provider_id}/{model_id}`).
     for entry in &provider_models.providers {
-        if entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty() {
+        if entry.status == ProviderModelFetchStatus::Unconfigured
+            || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
+        {
             continue;
         }
         let lbl = if entry.label.trim().is_empty() {
@@ -880,7 +890,6 @@ async fn fetch_detailed_models(
         && let Ok(items) = admin
             .inference_models_detailed(inference_url, &secret)
             .await
-        && !items.is_empty()
     {
         return items;
     }
@@ -1657,6 +1666,7 @@ async fn run(
 
     let mut stream = None;
     let mut restarting_for_update = false;
+    let mut closing_for_tray = false;
     let mut manual_check_in_flight = false;
     let mut pending_manual_download = false;
     let quota_in_flight = Arc::new(AtomicBool::new(false));
@@ -2881,7 +2891,8 @@ async fn run(
                         let _ = reply.send(out);
                     }
                     Command::SetMcpEnabled(enabled) => {
-                        match admin
+                        let mut first_err: Option<String> = None;
+                        if let Err(e) = admin
                             .put_mcp_config(&UpdateMcpConfigRequest {
                                 enabled: Some(enabled),
                                 assignments: None,
@@ -2889,7 +2900,30 @@ async fn run(
                             })
                             .await
                         {
-                            Ok(_) => {
+                            first_err = Some(e.to_string());
+                        }
+                        if !enabled
+                            && first_err.is_none()
+                            && let Ok(gw_plugins) = admin.plugins().await
+                        {
+                            // Ensure any active external `Slot::Mcp` plugin is also disabled so
+                            // `Status.mcp_enabled` (`bus.active(Slot::Mcp).is_some() || cfg.mcp.enabled`)
+                            // genuinely turns off even on upgrades from external `mcp-hub.wasm`.
+                            for p in gw_plugins {
+                                let is_mcp_slot = p.slots.iter().any(|s| s.slot == "mcp");
+                                let is_active = p.enabled
+                                    || matches!(p.state, PluginState::Active { .. });
+                                if is_mcp_slot
+                                    && is_active
+                                    && let Err(e) = admin.disable(&p.id).await
+                                {
+                                    first_err = Some(e.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        match first_err {
+                            None => {
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
                                 }
@@ -2900,7 +2934,7 @@ async fn run(
                                     "已停用并隐藏 MCP 工具中心".into()
                                 }));
                             }
-                            Err(e) => {
+                            Some(e) => {
                                 let _ = tx.send(Update::Error(format!(
                                     "更新 MCP 工具开关失败：{e}"
                                 )));
@@ -2908,6 +2942,14 @@ async fn run(
                         }
                     }
                     Command::SetSkillsEnabled(enabled) => {
+                        let mut ext_err: Option<String> = None;
+                        if !enabled && let Some(ext_id) = host.active_skills_plugin() {
+                            // Disable any active external `Slot::Skills` plugin so turning off
+                            // Skills genuinely hides the hub instead of staying pinned ON.
+                            if let Err(e) = host.set_enabled(&ext_id, false).await {
+                                ext_err = Some(e.to_string());
+                            }
+                        }
                         let gw_res = admin
                             .put_skills_config(&SkillsConfigDto { enabled })
                             .await
@@ -2915,8 +2957,8 @@ async fn run(
                         let local_res = host
                             .set_builtin_skills_enabled(enabled)
                             .map_err(|e| e.to_string());
-                        match (gw_res, local_res) {
-                            (Ok(_), Ok(())) => {
+                        match (ext_err, gw_res, local_res) {
+                            (None, Ok(_), Ok(())) => {
                                 let _ = host.refresh().await;
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
@@ -2928,7 +2970,7 @@ async fn run(
                                     "已停用并隐藏技能库".into()
                                 }));
                             }
-                            (Err(e), _) | (_, Err(e)) => {
+                            (Some(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                                 let _ = tx.send(Update::Error(format!(
                                     "更新技能库开关失败：{e}"
                                 )));
@@ -2946,6 +2988,7 @@ async fn run(
                         {
                             Ok(()) => match admin.put_mcp_search(&cfg).await {
                                 Ok(_) => {
+                                    let _ = tx.send(Update::McpSearch(cfg));
                                     push_runtime_views(&admin, &host, tx).await;
                                     let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
                                 }
@@ -3233,6 +3276,13 @@ async fn run(
                             }
                         }
                     }
+                    Command::CloseForTray => {
+                        closing_for_tray = true;
+                        if let Some(u) = &mut updater {
+                            u.cancel_armed_background();
+                        }
+                        break;
+                    }
                 }
             }
             ev = sse.next() => match ev {
@@ -3275,7 +3325,9 @@ async fn run(
 
     // 04-cicd-ota.md §5.5.1：用户正常关闭窗口退出时若已有下载就绪的 OTA 更新，
     // 先排空本机 zenpied 释放 Windows 映像锁，再将后台替换器管道交由 OS 在进程退出时唤醒。
+    // 隐藏到托盘（`closing_for_tray`）时进程并未退出，严禁提前停止 zenpied 或触发后台替换器。
     if !restarting_for_update
+        && !closing_for_tray
         && let Some(u) = &mut updater
         && u.is_ready()
     {
@@ -3593,5 +3645,112 @@ mod tests {
         assert!(matches!(failed, Some(Update::Error(msg)) if msg.contains("timeout")));
 
         assert!(manual_ota_check_feedback(&UpdateState::Checking, false).is_none());
+    }
+
+    #[test]
+    fn synthesize_detailed_models_excludes_disabled_legacy_routes_and_unconfigured_providers() {
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel-coding".into(),
+                    label: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        ProviderModelItem {
+                            id: "glm-5.4".into(),
+                            enabled: true,
+                            ..ProviderModelItem::default()
+                        },
+                        ProviderModelItem {
+                            id: "glm-4.5".into(),
+                            enabled: false,
+                            ..ProviderModelItem::default()
+                        },
+                    ],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel".into(),
+                    label: "Zhipu GLM Pay As You Go (CN · BigModel)".into(),
+                    status: ProviderModelFetchStatus::Unconfigured,
+                    models: vec![ProviderModelItem {
+                        id: "glm-5.4".into(),
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux-builder".into(),
+                    label: "ZenMux Builder Plan".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        ProviderModelItem {
+                            id: "anthropic/claude-sonnet-4".into(),
+                            enabled: true,
+                            ..ProviderModelItem::default()
+                        },
+                        ProviderModelItem {
+                            id: "baidu/ernie-x1".into(),
+                            enabled: false,
+                            ..ProviderModelItem::default()
+                        },
+                    ],
+                    ..ProviderModelsEntry::default()
+                },
+            ],
+            ..ProviderModelsResponse::default()
+        };
+        let router = json!({
+            "routes": [
+                {
+                    "name": "glm-5.4",
+                    "candidates": [
+                        {"plugin": "provider-glm", "provider": "glm-bigmodel", "model": "glm-5.4"},
+                        {"plugin": "provider-glm", "provider": "glm-bigmodel-coding", "model": "glm-5.4"}
+                    ]
+                },
+                {
+                    "name": "baidu/ernie-x1",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "baidu/ernie-x1"}
+                    ]
+                }
+            ]
+        });
+
+        let items = synthesize_detailed_models(&pm, &router, &ModelPolicyDto::default());
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["glm-5.4", "anthropic/claude-sonnet-4"]);
+        assert!(
+            !ids.contains(&"glm-bigmodel-coding/glm-5.4"),
+            "single configured GLM provider must not duplicate into bare + qualified"
+        );
+        let glm = items.iter().find(|i| i.id == "glm-5.4").expect("glm-5.4");
+        assert_eq!(glm.providers.len(), 1);
+        assert_eq!(glm.providers[0].provider, "glm-bigmodel-coding");
+    }
+
+    #[test]
+    fn effective_skills_enabled_tracks_builtin_and_disabled_external_plugin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = zenpie_x::dirs::Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+        let host = zenpie_agent::LocalHost::open_for_current_user_dirs(dirs).expect("open host");
+
+        // Fresh install: disabled unless explicitly opted in.
+        assert!(!super::effective_skills_enabled(false, &host));
+        assert!(super::effective_skills_enabled(true, &host));
+
+        // Explicit local enable flips effective state ON; explicit disable flips it OFF.
+        host.set_builtin_skills_enabled(true).expect("enable");
+        assert!(super::effective_skills_enabled(false, &host));
+        host.set_builtin_skills_enabled(false).expect("disable");
+        assert!(!super::effective_skills_enabled(false, &host));
     }
 }

@@ -240,6 +240,8 @@ pub(super) struct LiveMatrix {
     /// Built-in WebSearch/Fetch typed source configuration (`GET /api/v1/mcp/search`).
     #[allow(dead_code)]
     pub(super) mcp_search: SearchConfigDto,
+    /// Whether `mcp_search` has been authoritatively hydrated (distinguishes "not loaded yet" from "user deleted all sources").
+    pub(super) mcp_search_loaded: bool,
     /// 各 MCP 服务的最近一次连通性测试结果。
     pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     /// 待二次确认删除的 MCP 服务 id。
@@ -563,6 +565,7 @@ impl ShellView {
             mcp_settings: serde_json::Value::Null,
             mcp_config: McpConfigDto::default(),
             mcp_search: SearchConfigDto::default(),
+            mcp_search_loaded: false,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,
@@ -664,10 +667,15 @@ impl ShellView {
                                 live.mcp_settings = settings;
                             }
                             Update::McpConfig(cfg) => {
+                                if !live.mcp_search_loaded {
+                                    live.mcp_search = cfg.search.clone();
+                                }
                                 live.mcp_config = cfg;
                             }
                             Update::McpSearch(search) => {
-                                live.mcp_search = search;
+                                live.mcp_search_loaded = true;
+                                live.mcp_search = search.clone();
+                                live.mcp_config.search = search;
                             }
                             Update::McpServerTested(res) => {
                                 live.mcp_test_results.insert(res.id.clone(), res);
@@ -805,6 +813,8 @@ impl ShellView {
                                 if let Some(saved) = live.rows.iter_mut().find(|r| row_key(r) == id)
                                 {
                                     *saved = row;
+                                } else {
+                                    live.rows.push(row);
                                 }
                                 live.message = Some("分配已保存".into());
                             }
@@ -817,6 +827,8 @@ impl ShellView {
                                         live.rows.iter_mut().find(|r| row_key(r) == id)
                                     {
                                         *saved = row;
+                                    } else {
+                                        live.rows.push(row);
                                     }
                                 }
                                 live.message = Some(format!("已批量更新 {count} 项配置"));
@@ -938,6 +950,43 @@ impl ShellView {
             }
         })
         .detach();
+    }
+
+    /// Return the currently displayed page (used to preserve navigation state across hide-to-tray).
+    pub fn current_page(&self) -> PageId {
+        self.page.clone()
+    }
+
+    /// Flush window bounds + preferences and cleanly stop the main-window background session
+    /// before destroying the main GPUI window to enter low-memory tray-idle mode.
+    pub fn prepare_hide_to_tray(&mut self, window: &Window) -> PageId {
+        let wb = window.window_bounds();
+        let (bounds, maximized) = match wb {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let w = f32::from(bounds.size.width).max(size::MIN_WINDOW.0);
+        let h = f32::from(bounds.size.height).max(size::MIN_WINDOW.1);
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+
+        self.bounds_save_task = None;
+        if let Some(live) = &mut self.live {
+            live.prefs.window.maximized = maximized;
+            if !maximized {
+                live.prefs.window.width = w;
+                live.prefs.window.height = h;
+                live.prefs.window.x = Some(x);
+                live.prefs.window.y = Some(y);
+            }
+        }
+        // Enqueue prefs save BEFORE CloseForTray so FIFO ordering flushes desktop.json cleanly.
+        self.persist_prefs();
+        if let Some(live) = &self.live {
+            let _ = live.tx.send(Command::CloseForTray);
+        }
+        self.page.clone()
     }
 
     /// 将当前主题、字体、缩放、侧栏、隐私、页面与窗口几何异步写入 `config/desktop.json`（不阻塞渲染帧）。

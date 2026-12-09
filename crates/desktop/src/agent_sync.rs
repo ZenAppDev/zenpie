@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
 use zenpie_api::{
-    InferenceModelItem, ModelPolicyDto, NewKeyRequest, PluginState, ProviderModelsResponse,
+    InferenceModelItem, ModelPolicyDto, NewKeyRequest, PluginState, PoolStatus,
+    ProviderModelFetchStatus, ProviderModelsEntry, ProviderModelsResponse,
 };
 use zenpie_client::AdminClient;
 
@@ -825,10 +826,36 @@ pub fn extract_static_skills(index: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// 判断某条 `ProviderModelsEntry` 是否属于当前已配置凭据的供应商。
+///
+/// - `ProviderModelFetchStatus::Unconfigured` 一律视为未配置；
+/// - 若传入了实时 `keypools` 快照，则必须存在至少一把密钥的非空 KeyPool。
+pub(crate) fn is_provider_entry_configured(
+    entry: &ProviderModelsEntry,
+    keypools: Option<&[PoolStatus]>,
+) -> bool {
+    if entry.status == ProviderModelFetchStatus::Unconfigured {
+        return false;
+    }
+    let Some(pools) = keypools else {
+        return true;
+    };
+    let eff_pool = if entry.pool.trim().is_empty() {
+        entry.provider_id.as_str()
+    } else {
+        entry.pool.trim()
+    };
+    pools.iter().any(|kp| {
+        kp.plugin == entry.plugin_id
+            && (kp.pool == eff_pool || kp.pool == entry.provider_id)
+            && !kp.keys.is_empty()
+    })
+}
+
 /// 合并运行中网关 `/v1/models` 列表与活跃路由设置，输出去重且确定有序的 `gateway.models`。
 ///
-/// - 若 `router_settings` 声明了 `default_route`，会将其置顶（`agent-claude` / `agent-codex` / `agent-opencode` / `agent-pi`
-///   以首项作为默认模型）；
+/// - 若 `router_settings` 声明了 `default_route`，仅当其仍存在于活跃模型列表（或离线回退列表）时将其置顶
+///   （绝不把已被停用的 `default_route` 重新塞回 `gateway.models`）；
 /// - 自动剔除指向已有本地路由组名的冗余短别名（如 `aliases.default -> MiniMax-M4`、`aliases.minimax -> MiniMax-M4`），
 ///   避免把网关侧兼容别名当作假模型污染 Agent 模型选择器；指向远端联邦节点（`<peer_id>/<model>`）或独立目标的别名仍原样保留；
 /// - 当 `/v1/models` 为空时，自动回退读取 `routes[].name`、非冗余 `aliases` 键与 `models[]`。
@@ -902,9 +929,8 @@ pub fn merge_gateway_models(
     }
 
     if let Some(def) = default_route
-        && (live_models.is_empty()
-            || live_models.iter().any(|m| m.trim() == def)
-            || fallback.iter().any(|m| m == def))
+        && ((live_models.is_empty() && (fallback.is_empty() || fallback.iter().any(|m| m == def)))
+            || live_models.iter().any(|m| m.trim() == def))
     {
         push(def);
     }
@@ -924,6 +950,26 @@ pub fn merge_gateway_models(
     }
 
     out
+}
+
+/// 合并实时 `/v1/models` 结果（区分明确成功返回空列表 vs 网络/未鉴权回退）与过滤后的路由/供应商目录。
+pub(crate) fn merge_live_or_fallback_models(
+    live_models: Option<&[String]>,
+    router_settings: Option<&Value>,
+    provider_models: Option<&ProviderModelsResponse>,
+) -> Vec<String> {
+    if let Some(live) = live_models {
+        if live.is_empty() {
+            return Vec::new();
+        }
+        return merge_gateway_models(live, router_settings);
+    }
+    if let Some(pm) = provider_models {
+        let empty = Value::Null;
+        let (_, filtered) = available_agent_models(router_settings.unwrap_or(&empty), pm);
+        return filtered;
+    }
+    merge_gateway_models(&[], router_settings)
 }
 
 /// 应用单个 Agent 指定的默认模型：若已配置非空 `default_model`，将其置顶到模型列表第 0 项
@@ -949,18 +995,216 @@ pub fn apply_agent_default_model(
 
 /// 聚合可供桌面端「Agent 接入」选择的 ZenPie 模型列表，返回 `(网关默认模型, 去重有序候选模型列表)`。
 ///
-/// 排序优先级：`router-core` 的 `default_route` > `routes[].name` > 非冗余别名（如对等联邦节点别名）
-/// > 供应商模型目录已发现模型，同时过滤指向本机既有路由的冗余别名（如 `default`、`minimax`）。
+/// 排序优先级：`router-core` 的 `default_route` > 活跃 `routes[].name` > 非冗余别名（如对等联邦节点别名）
+/// > 已配置供应商目录中已启用的模型；严格剔除已停用模型、未配置供应商对应的陈旧路由以及指向本机既有路由的冗余别名。
 pub fn available_agent_models(
     router_settings: &Value,
     provider_models: &ProviderModelsResponse,
 ) -> (Option<String>, Vec<String>) {
-    let gateway_default = router_settings
+    available_agent_models_with_keypools(router_settings, provider_models, None)
+}
+
+/// 与 [`available_agent_models`] 相同，支持附加实时 `keypools` 快照进一步拦截未配置凭据的供应商。
+pub(crate) fn available_agent_models_with_keypools(
+    router_settings: &Value,
+    provider_models: &ProviderModelsResponse,
+    keypools: Option<&[PoolStatus]>,
+) -> (Option<String>, Vec<String>) {
+    let raw_default = router_settings
         .get("default_route")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+
+    let has_catalog = !provider_models.providers.is_empty();
+    let mut entries_by_pair: BTreeMap<(&str, &str), &ProviderModelsEntry> = BTreeMap::new();
+    let mut entries_by_provider: BTreeMap<&str, Vec<&ProviderModelsEntry>> = BTreeMap::new();
+    let mut known_model_enabled: BTreeMap<&str, bool> = BTreeMap::new();
+
+    for entry in &provider_models.providers {
+        entries_by_pair.insert(
+            (entry.plugin_id.as_str(), entry.provider_id.as_str()),
+            entry,
+        );
+        entries_by_provider
+            .entry(entry.provider_id.as_str())
+            .or_default()
+            .push(entry);
+        let configured = is_provider_entry_configured(entry, keypools);
+        for item in &entry.models {
+            let id = item.id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let active = configured && item.enabled;
+            let slot = known_model_enabled.entry(id).or_insert(false);
+            if active {
+                *slot = true;
+            }
+        }
+    }
+
+    let candidate_is_active = |cand: &Value, route_name: &str, auto_discovered: bool| -> bool {
+        let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
+            || cand.get("plugin").and_then(Value::as_str) == Some("peer");
+        if is_peer {
+            return true;
+        }
+        let plugin = cand
+            .get("plugin")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let provider = cand
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        if provider.is_empty() {
+            return false;
+        }
+        let up_model = cand
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(route_name);
+
+        let matched_entry: Option<&ProviderModelsEntry> = if !plugin.is_empty() {
+            entries_by_pair.get(&(plugin, provider)).copied()
+        } else {
+            entries_by_provider
+                .get(provider)
+                .and_then(|list| list.first().copied())
+        };
+
+        if let Some(entry) = matched_entry {
+            if !is_provider_entry_configured(entry, keypools) {
+                return false;
+            }
+            if let Some(item) = entry.models.iter().find(|m| m.id.trim() == up_model) {
+                return item.enabled;
+            }
+            if entry.selection_mode.eq_ignore_ascii_case("allowlist") {
+                return false;
+            }
+            if auto_discovered
+                && entry.status == ProviderModelFetchStatus::Ok
+                && !entry.models.is_empty()
+            {
+                return false;
+            }
+            return true;
+        }
+
+        if has_catalog {
+            // Gateway already provided configured provider catalogs; a local candidate whose
+            // provider is absent from the configured catalog belongs to an unconfigured provider.
+            return false;
+        }
+        if let Some(pools) = keypools
+            && !plugin.is_empty()
+        {
+            let pool = cand
+                .get("pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider);
+            return pools.iter().any(|kp| {
+                kp.plugin == plugin
+                    && (kp.pool == pool || kp.pool == provider)
+                    && !kp.keys.is_empty()
+            });
+        }
+        true
+    };
+
+    let mut all_route_names = BTreeSet::new();
+    let mut active_route_names = BTreeSet::new();
+    let mut active_routes = Vec::new();
+    let mut redundant_aliases = BTreeSet::new();
+    let mut active_aliases = Vec::new();
+
+    if let Some(obj) = router_settings.as_object() {
+        for route in obj
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = route.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            all_route_names.insert(name.to_string());
+            let auto_discovered = route
+                .get("auto_discovered")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_active = match route.get("candidates").and_then(Value::as_array) {
+                Some(cands) if !cands.is_empty() => cands
+                    .iter()
+                    .any(|c| candidate_is_active(c, name, auto_discovered)),
+                _ => known_model_enabled.get(name).copied().unwrap_or(true),
+            };
+            if is_active {
+                active_route_names.insert(name.to_string());
+                active_routes.push(name.to_string());
+            }
+        }
+        if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
+            let mut pairs: Vec<(&str, Option<&str>)> = aliases
+                .iter()
+                .filter_map(|(k, v)| {
+                    let alias = k.trim();
+                    (!alias.is_empty()).then_some((alias, v.as_str().map(str::trim)))
+                })
+                .collect();
+            pairs.sort_unstable_by_key(|(k, _)| *k);
+            for (alias, target) in pairs {
+                let target_is_local_route = target.is_some_and(|t| all_route_names.contains(t));
+                if target_is_local_route {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
+                let target_disabled = target
+                    .and_then(|t| known_model_enabled.get(t).copied())
+                    .is_some_and(|enabled| !enabled);
+                if target_disabled {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
+                active_aliases.push(alias.to_string());
+            }
+        }
+    }
+
+    let default_is_active = |def: &str| -> bool {
+        if all_route_names.contains(def) {
+            return active_route_names.contains(def);
+        }
+        if let Some(&enabled) = known_model_enabled.get(def) {
+            return enabled;
+        }
+        if let Some((prefix, rest)) = def.split_once('/')
+            && let Some(entries) = entries_by_provider.get(prefix)
+        {
+            return entries.iter().any(|entry| {
+                is_provider_entry_configured(entry, keypools)
+                    && entry
+                        .models
+                        .iter()
+                        .any(|m| m.id.trim() == rest && m.enabled)
+            });
+        }
+        !has_catalog || active_aliases.iter().any(|a| a == def)
+    };
+
+    let gateway_default = raw_default.filter(|def| default_is_active(def));
 
     let mut seen = BTreeSet::new();
     let mut models = Vec::new();
@@ -974,40 +1218,17 @@ pub fn available_agent_models(
     if let Some(def) = gateway_default.as_deref() {
         push(def);
     }
-
-    let mut route_names = BTreeSet::new();
-    let mut redundant_aliases = BTreeSet::new();
-    if let Some(obj) = router_settings.as_object() {
-        for route in obj
-            .get("routes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = route.get("name").and_then(Value::as_str).map(str::trim)
-                && !name.is_empty()
-            {
-                route_names.insert(name.to_string());
-                push(name);
-            }
-        }
-        if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
-            for (alias, target) in aliases {
-                let alias = alias.trim();
-                let target_is_local = target
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|t| route_names.contains(t));
-                if target_is_local {
-                    redundant_aliases.insert(alias.to_string());
-                } else {
-                    push(alias);
-                }
-            }
-        }
+    for name in &active_routes {
+        push(name);
+    }
+    for alias in &active_aliases {
+        push(alias);
     }
 
     for entry in &provider_models.providers {
+        if !is_provider_entry_configured(entry, keypools) {
+            continue;
+        }
         for item in &entry.models {
             if !item.enabled {
                 continue;
@@ -1064,6 +1285,9 @@ pub fn build_agent_model_details(
         BTreeMap::new();
     if let Some(pm) = provider_models {
         for entry in &pm.providers {
+            if entry.status == ProviderModelFetchStatus::Unconfigured {
+                continue;
+            }
             let lbl = if entry.label.trim().is_empty() {
                 entry.provider_id.clone()
             } else {
@@ -1725,16 +1949,23 @@ pub async fn plan_agent_sync_with_store_policy(
         let router_settings = load_router_settings(admin).await;
         let provider_models = admin.provider_models().await.ok();
         let model_policy = admin.model_policy().await.ok();
-        let live_detailed = match api_key.as_deref() {
+        let live_detailed_res = match api_key.as_deref() {
             Some(key) => admin
                 .inference_models_detailed(inference_url, key)
                 .await
-                .unwrap_or_default(),
-            None => Vec::new(),
+                .ok(),
+            None => None,
         };
-        let live_ids: Vec<String> = live_detailed.iter().map(|m| m.id.clone()).collect();
-        let merged = merge_gateway_models(&live_ids, router_settings.as_ref());
+        let live_ids: Option<Vec<String>> = live_detailed_res
+            .as_ref()
+            .map(|items| items.iter().map(|m| m.id.clone()).collect());
+        let merged = merge_live_or_fallback_models(
+            live_ids.as_deref(),
+            router_settings.as_ref(),
+            provider_models.as_ref(),
+        );
         let ordered = apply_agent_default_model(merged, policy.default_model.as_deref());
+        let live_detailed = live_detailed_res.unwrap_or_default();
         let details = build_agent_model_details(
             &ordered,
             &live_detailed,
@@ -2393,5 +2624,128 @@ mod tests {
         };
         let (_, avail) = available_agent_models(&json!({}), &pm);
         assert_eq!(avail, vec!["gpt-5".to_string()]);
+    }
+
+    #[test]
+    fn available_and_merged_models_filter_disabled_legacy_routes_and_unconfigured_providers() {
+        // Legacy routes (without `auto_discovered: true`) pointing to disabled ZenMux models
+        // and an unconfigured GLM Pay-As-You-Go variant MUST be filtered out.
+        let router = json!({
+            "default_route": "baidu/ernie-x1",
+            "routes": [
+                {
+                    "name": "glm-5.4",
+                    "candidates": [{"plugin": "provider-glm", "provider": "glm-bigmodel", "model": "glm-5.4"}]
+                },
+                {
+                    "name": "glm-coding-5.4",
+                    "candidates": [{"plugin": "provider-glm", "provider": "glm-bigmodel-coding", "model": "glm-5.4"}]
+                },
+                {
+                    "name": "anthropic/claude-sonnet-4",
+                    "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "anthropic/claude-sonnet-4"}]
+                },
+                {
+                    "name": "baidu/ernie-x1",
+                    "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "baidu/ernie-x1"}]
+                },
+                {
+                    "name": "deepseek/deepseek-r1",
+                    "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "deepseek/deepseek-r1"}]
+                }
+            ],
+            "aliases": {
+                "baidu-alias": "baidu/ernie-x1",
+                "remote-peer": "office-gpu/llama-4"
+            }
+        });
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel-coding".into(),
+                    label: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                    pool: "glm-bigmodel-coding".into(),
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        zenpie_api::ProviderModelItem {
+                            id: "glm-5.4".into(),
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        zenpie_api::ProviderModelItem {
+                            id: "glm-4.5".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel".into(),
+                    label: "Zhipu GLM Pay As You Go (CN · BigModel)".into(),
+                    pool: "glm-bigmodel".into(),
+                    status: ProviderModelFetchStatus::Unconfigured,
+                    models: vec![zenpie_api::ProviderModelItem {
+                        id: "glm-5.4".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux-builder".into(),
+                    label: "ZenMux Builder Plan".into(),
+                    pool: "zenmux-builder".into(),
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        zenpie_api::ProviderModelItem {
+                            id: "anthropic/claude-sonnet-4".into(),
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        zenpie_api::ProviderModelItem {
+                            id: "baidu/ernie-x1".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                        zenpie_api::ProviderModelItem {
+                            id: "deepseek/deepseek-r1".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let (gw_default, avail) = available_agent_models(&router, &pm);
+        // Disabled default_route is cleared instead of resurrected.
+        assert_eq!(gw_default, None);
+        assert!(avail.contains(&"glm-coding-5.4".to_string()));
+        assert!(avail.contains(&"glm-5.4".to_string()));
+        assert!(avail.contains(&"anthropic/claude-sonnet-4".to_string()));
+        assert!(avail.contains(&"remote-peer".to_string()));
+        assert!(!avail.contains(&"baidu/ernie-x1".to_string()));
+        assert!(!avail.contains(&"deepseek/deepseek-r1".to_string()));
+        assert!(!avail.contains(&"baidu-alias".to_string()));
+        assert!(!avail.contains(&"glm-4.5".to_string()));
+
+        // `merge_gateway_models` must NOT resurrect disabled `default_route` when live /v1/models omitted it.
+        let merged = merge_gateway_models(&["glm-5.4".into()], Some(&router));
+        assert_eq!(merged, vec!["glm-5.4".to_string()]);
+
+        // Explicit empty live `/v1/models` (0 enabled models) must stay empty instead of falling back.
+        let empty_live = merge_live_or_fallback_models(Some(&[]), Some(&router), Some(&pm));
+        assert!(empty_live.is_empty());
+
+        // Offline fallback (live = None) uses filtered `available_agent_models`.
+        let fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
+        assert!(!fallback.contains(&"baidu/ernie-x1".to_string()));
+        assert!(!fallback.contains(&"deepseek/deepseek-r1".to_string()));
     }
 }

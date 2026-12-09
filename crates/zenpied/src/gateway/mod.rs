@@ -1183,4 +1183,572 @@ mod tests {
         gw.shutdown();
         gw.wait().await;
     }
+
+    #[tokio::test]
+    async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints() {
+        use serde_json::Value;
+        use zenpie_api::{
+            ADMIN_HEADER, AddPoolKeyRequest, NewKeyRequest, NewKeyResponse, ProviderModelItem,
+            ProviderModelsResponse, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+            UpdateProviderModelsSelectionRequest, paths,
+        };
+
+        async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+            let bytes = resp.bytes().await.expect("resp bytes");
+            serde_json::from_slice(&bytes).expect("resp json")
+        }
+
+        fn with_json<T: serde::Serialize>(
+            req: reqwest::RequestBuilder,
+            body: &T,
+        ) -> reqwest::RequestBuilder {
+            req.header("content-type", "application/json")
+                .body(serde_json::to_vec(body).expect("ser json"))
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        let mut opts = GatewayOptions::local(dirs);
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.http_policy = HttpPolicy::permissive_for_tests();
+        opts.bootstrap_admin_key = Some("zpa_test_filter_admin".into());
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gw");
+        let shared = Arc::clone(&gw.shared);
+        let admin_base = format!("http://{}", gw.admin_addr);
+        let inf_base = format!("http://{}", gw.inference_addr);
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        // Add keys for glm-bigmodel-coding and zenmux-builder.
+        let glm_key: Value = read_json(
+            with_json(
+                client
+                    .post(format!(
+                        "{admin_base}{}",
+                        paths::pool_keys("provider-glm", "glm-bigmodel-coding")
+                    ))
+                    .header(ADMIN_HEADER, "zpa_test_filter_admin"),
+                &AddPoolKeyRequest {
+                    label: "glm".into(),
+                    secret: "sk-glm-1".into(),
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .send()
+            .await
+            .expect("add glm key"),
+        )
+        .await;
+        let glm_key_id = glm_key["id"].as_u64().expect("glm key id");
+
+        let _zen_key: Value = read_json(
+            with_json(
+                client
+                    .post(format!(
+                        "{admin_base}{}",
+                        paths::pool_keys("provider-zenmux", "zenmux-builder")
+                    ))
+                    .header(ADMIN_HEADER, "zpa_test_filter_admin"),
+                &AddPoolKeyRequest {
+                    label: "zenmux".into(),
+                    secret: "sk-zen-1".into(),
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .send()
+            .await
+            .expect("add zenmux key"),
+        )
+        .await;
+
+        shared.provider_models.record_result(
+            provider_models::ProviderMeta {
+                plugin_id: "provider-glm",
+                provider_id: "glm-bigmodel-coding",
+                label: "Zhipu GLM Coding Plan (CN · BigModel)",
+                pool: "glm-bigmodel-coding",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![
+                ProviderModelItem {
+                    id: "glm-5.4".into(),
+                    name: "GLM 5.4".into(),
+                    protocols: vec!["openai".into()],
+                    ..Default::default()
+                },
+                ProviderModelItem {
+                    id: "glm-4.5".into(),
+                    name: "GLM 4.5".into(),
+                    protocols: vec!["openai".into()],
+                    ..Default::default()
+                },
+            ]),
+            10,
+            1_700_000_000,
+        );
+        shared.provider_models.record_result(
+            provider_models::ProviderMeta {
+                plugin_id: "provider-zenmux",
+                provider_id: "zenmux-builder",
+                label: "ZenMux Builder Plan",
+                pool: "zenmux-builder",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![
+                ProviderModelItem {
+                    id: "anthropic/claude-sonnet-4".into(),
+                    name: "Claude Sonnet 4".into(),
+                    protocols: vec!["openai".into()],
+                    ..Default::default()
+                },
+                ProviderModelItem {
+                    id: "baidu/ernie-x1".into(),
+                    name: "ERNIE X1".into(),
+                    protocols: vec!["openai".into()],
+                    ..Default::default()
+                },
+                ProviderModelItem {
+                    id: "qwen/qwen3-coder".into(),
+                    name: "Qwen3 Coder".into(),
+                    protocols: vec!["openai".into()],
+                    ..Default::default()
+                },
+            ]),
+            10,
+            1_700_000_000,
+        );
+
+        // Seed legacy non-auto_discovered routes for ALL models (simulating v0.4.3 upgrade).
+        let put_router = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::ROUTER))
+                .header(ADMIN_HEADER, "zpa_test_filter_admin"),
+            &RouterConfigDto {
+                routes: vec![
+                    RouterRouteDto {
+                        name: "glm-5.4".into(),
+                        auto_discovered: true,
+                        candidates: vec![RouterCandidateDto {
+                            plugin: Some("provider-glm".into()),
+                            provider: Some("glm-bigmodel-coding".into()),
+                            pool: Some("glm-bigmodel-coding".into()),
+                            model: "glm-5.4".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    RouterRouteDto {
+                        name: "glm-4.5".into(),
+                        auto_discovered: false,
+                        candidates: vec![RouterCandidateDto {
+                            plugin: Some("provider-glm".into()),
+                            provider: Some("glm-bigmodel-coding".into()),
+                            pool: Some("glm-bigmodel-coding".into()),
+                            model: "glm-4.5".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    RouterRouteDto {
+                        name: "anthropic/claude-sonnet-4".into(),
+                        auto_discovered: false,
+                        candidates: vec![RouterCandidateDto {
+                            plugin: Some("provider-zenmux".into()),
+                            provider: Some("zenmux-builder".into()),
+                            pool: Some("zenmux-builder".into()),
+                            model: "anthropic/claude-sonnet-4".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    RouterRouteDto {
+                        name: "baidu/ernie-x1".into(),
+                        auto_discovered: false,
+                        candidates: vec![RouterCandidateDto {
+                            plugin: Some("provider-zenmux".into()),
+                            provider: Some("zenmux-builder".into()),
+                            pool: Some("zenmux-builder".into()),
+                            model: "baidu/ernie-x1".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    RouterRouteDto {
+                        name: "qwen/qwen3-coder".into(),
+                        auto_discovered: false,
+                        candidates: vec![RouterCandidateDto {
+                            plugin: Some("provider-zenmux".into()),
+                            provider: Some("zenmux-builder".into()),
+                            pool: Some("zenmux-builder".into()),
+                            model: "qwen/qwen3-coder".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                aliases: Default::default(),
+                default_route: Some("glm-5.4".into()),
+            },
+        )
+        .send()
+        .await
+        .expect("put router");
+        assert_eq!(put_router.status(), 200);
+
+        // Allowlist ONLY 1 model per provider: `glm-5.4` and `anthropic/claude-sonnet-4`.
+        for (plugin_id, provider_id, enabled) in [
+            ("provider-glm", "glm-bigmodel-coding", "glm-5.4"),
+            (
+                "provider-zenmux",
+                "zenmux-builder",
+                "anthropic/claude-sonnet-4",
+            ),
+        ] {
+            let resp = with_json(
+                client
+                    .put(format!("{admin_base}{}", paths::PROVIDERS_MODELS_SELECTION))
+                    .header(ADMIN_HEADER, "zpa_test_filter_admin"),
+                &UpdateProviderModelsSelectionRequest {
+                    plugin_id: plugin_id.into(),
+                    provider_id: provider_id.into(),
+                    mode: "allowlist".into(),
+                    enabled: vec![enabled.into()],
+                    disabled: vec![],
+                },
+            )
+            .send()
+            .await
+            .expect("put selection");
+            assert_eq!(resp.status(), 200);
+        }
+
+        let api_key: NewKeyResponse = read_json(
+            with_json(
+                client
+                    .post(format!("{admin_base}{}", paths::API_KEYS))
+                    .header(ADMIN_HEADER, "zpa_test_filter_admin"),
+                &NewKeyRequest {
+                    label: "filter-check".into(),
+                    ..Default::default()
+                },
+            )
+            .send()
+            .await
+            .expect("api key"),
+        )
+        .await;
+
+        let models_json: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", api_key.secret))
+                .send()
+                .await
+                .expect("/v1/models"),
+        )
+        .await;
+        let ids: Vec<&str> = models_json["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["glm-5.4", "anthropic/claude-sonnet-4"]);
+        assert!(
+            !ids.contains(&"glm-bigmodel-coding/glm-5.4"),
+            "single configured GLM provider must not duplicate into bare + prefixed entries"
+        );
+        assert!(!ids.contains(&"baidu/ernie-x1"));
+        assert!(!ids.contains(&"qwen/qwen3-coder"));
+        assert!(!ids.contains(&"glm-4.5"));
+
+        // Deleting the last key of `glm-bigmodel-coding` immediately evicts its cached models & auto route.
+        let del_resp = client
+            .delete(format!(
+                "{admin_base}{}",
+                paths::pool_key("provider-glm", "glm-bigmodel-coding", glm_key_id)
+            ))
+            .header(ADMIN_HEADER, "zpa_test_filter_admin")
+            .send()
+            .await
+            .expect("delete glm key");
+        assert_eq!(del_resp.status(), 200);
+
+        let pm_after: ProviderModelsResponse = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::PROVIDERS_MODELS))
+                .header(ADMIN_HEADER, "zpa_test_filter_admin")
+                .send()
+                .await
+                .expect("provider models after delete"),
+        )
+        .await;
+        assert!(
+            !pm_after
+                .providers
+                .iter()
+                .any(|p| p.provider_id == "glm-bigmodel-coding"),
+            "emptied pool must be evicted from provider_models cache"
+        );
+
+        let models_after: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", api_key.secret))
+                .send()
+                .await
+                .expect("/v1/models after delete"),
+        )
+        .await;
+        let ids_after: Vec<&str> = models_after["data"]
+            .as_array()
+            .expect("data after")
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(ids_after, vec!["anthropic/claude-sonnet-4"]);
+
+        gw.shutdown();
+        gw.wait().await;
+    }
+
+    #[tokio::test]
+    async fn put_mcp_config_disable_deactivates_external_mcp_plugin_and_dedups_search_sources() {
+        use zenpie_api::{
+            ADMIN_HEADER, SearchConfigDto, SearchSourceDto, Status, UpdateMcpConfigRequest, paths,
+        };
+
+        async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+            let bytes = resp.bytes().await.expect("resp bytes");
+            serde_json::from_slice(&bytes).expect("resp json")
+        }
+
+        fn with_json<T: serde::Serialize>(
+            req: reqwest::RequestBuilder,
+            body: &T,
+        ) -> reqwest::RequestBuilder {
+            req.header("content-type", "application/json")
+                .body(serde_json::to_vec(body).expect("ser json"))
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+
+        // Install a declarative external `Slot::Mcp` plugin so we can verify turning MCP off
+        // via `PUT /api/v1/mcp/config { enabled: false }` genuinely deactivates it.
+        let ext_dir = dirs.plugins().join("mcp-ext-test");
+        std::fs::create_dir_all(&ext_dir).expect("mkdir ext mcp");
+        std::fs::write(
+            ext_dir.join("plugin.toml"),
+            r#"
+schema_version = 1
+id = "mcp-ext-test"
+name = "External MCP Test"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/mcp-ext-test"
+description = "test external mcp plugin"
+
+[[modules]]
+name = "default"
+slot = "mcp"
+cardinality = "exclusive"
+"#,
+        )
+        .expect("write plugin.toml");
+
+        let mut opts = GatewayOptions::local(dirs);
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.http_policy = HttpPolicy::permissive_for_tests();
+        opts.bootstrap_admin_key = Some("zpa_test_mcp_toggle".into());
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gateway");
+        let admin_base = format!("http://{}", gw.admin_addr);
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        // Confirm and activate external `Slot::Mcp` plugin, plus opt into built-in MCP.
+        let plugins: Vec<zenpie_api::PluginInfo> = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::PLUGINS))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle")
+                .send()
+                .await
+                .expect("list plugins"),
+        )
+        .await;
+        let sha = plugins
+            .iter()
+            .find(|p| p.id == "mcp-ext-test")
+            .and_then(|p| p.sha256.clone())
+            .expect("ext sha256");
+        let confirm_resp = with_json(
+            client
+                .post(format!(
+                    "{admin_base}{}",
+                    paths::plugin("mcp-ext-test", "confirm")
+                ))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
+            &zenpie_api::ConfirmRequest {
+                expected_sha256: sha,
+            },
+        )
+        .send()
+        .await
+        .expect("confirm ext");
+        assert_eq!(confirm_resp.status(), 200);
+        let enable_resp = with_json(
+            client
+                .post(format!(
+                    "{admin_base}{}",
+                    paths::plugin("mcp-ext-test", "enable")
+                ))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
+            &serde_json::json!({}),
+        )
+        .send()
+        .await
+        .expect("enable ext");
+        assert_eq!(enable_resp.status(), 200);
+        let enable_builtin = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
+            &UpdateMcpConfigRequest {
+                enabled: Some(true),
+                assignments: None,
+                search: None,
+            },
+        )
+        .send()
+        .await
+        .expect("enable builtin mcp");
+        assert_eq!(enable_builtin.status(), 200);
+
+        let status_on: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle")
+                .send()
+                .await
+                .expect("status on"),
+        )
+        .await;
+        assert!(status_on.mcp_enabled);
+
+        // Disabling via `PUT /api/v1/mcp/config { enabled: false }` must flip `Status.mcp_enabled`
+        // to `false` AND remove any active external `Slot::Mcp` plugin from `active_plugins`.
+        let disable_resp = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
+            &UpdateMcpConfigRequest {
+                enabled: Some(false),
+                assignments: None,
+                search: None,
+            },
+        )
+        .send()
+        .await
+        .expect("disable mcp");
+        assert_eq!(disable_resp.status(), 200);
+
+        let status_off: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle")
+                .send()
+                .await
+                .expect("status off"),
+        )
+        .await;
+        assert!(
+            !status_off.mcp_enabled,
+            "disabling MCP config must also deactivate active external Slot::Mcp plugin"
+        );
+
+        let plugins_after: Vec<zenpie_api::PluginInfo> = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::PLUGINS))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle")
+                .send()
+                .await
+                .expect("plugins after"),
+        )
+        .await;
+        let ext_after = plugins_after
+            .iter()
+            .find(|p| p.id == "mcp-ext-test")
+            .expect("ext present");
+        assert!(!ext_after.enabled);
+
+        // `PUT /api/v1/mcp/search` deduplicates case-insensitively and preserves explicit `pool: None`.
+        let put_search = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_SEARCH))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
+            &SearchConfigDto {
+                sources: vec![
+                    SearchSourceDto {
+                        id: "anysearch".into(),
+                        kind: "anysearch".into(),
+                        base_url: None,
+                        pool: None,
+                        enabled: true,
+                    },
+                    SearchSourceDto {
+                        id: "AnySearch".into(),
+                        kind: "anysearch".into(),
+                        base_url: None,
+                        pool: Some("dup".into()),
+                        enabled: true,
+                    },
+                    SearchSourceDto {
+                        id: "tavily".into(),
+                        kind: "tavily".into(),
+                        base_url: None,
+                        pool: Some("tavily".into()),
+                        enabled: true,
+                    },
+                ],
+            },
+        )
+        .send()
+        .await
+        .expect("put search");
+        assert_eq!(put_search.status(), 200);
+
+        let got_search: SearchConfigDto = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::MCP_SEARCH))
+                .header(ADMIN_HEADER, "zpa_test_mcp_toggle")
+                .send()
+                .await
+                .expect("get search"),
+        )
+        .await;
+        assert_eq!(got_search.sources.len(), 2);
+        assert_eq!(got_search.sources[0].id, "anysearch");
+        assert_eq!(got_search.sources[0].pool, None);
+        assert_eq!(got_search.sources[1].id, "tavily");
+
+        gw.shutdown();
+        gw.wait().await;
+    }
 }

@@ -475,16 +475,30 @@ impl ProviderModelsStore {
         }
     }
 
-    /// 零阻塞读取缓存快照，并叠加 `GatewayConfig::model_visibility` 计算每条模型的 `enabled`、
-    /// `selection_mode` 与 `enabled_count`。
-    pub(crate) fn snapshot_with_config(
+    /// 零阻塞读取缓存快照，同时剔除已激活 provider 插件中未配置 KeyPool 的陈旧缓存条目，
+    /// 并叠加 `GatewayConfig::model_visibility` 计算每条模型的 `enabled`、`selection_mode` 与 `enabled_count`。
+    pub(crate) fn snapshot_for_active_plugins(
         &self,
         now: u64,
         cfg: &GatewayConfig,
+        active_plugins: &BTreeSet<String>,
     ) -> ProviderModelsResponse {
         let mut resp = self.snapshot(now);
-        apply_visibility_to_response(&mut resp, cfg);
+        apply_visibility_and_configured_state(&mut resp, cfg, active_plugins);
         resp
+    }
+
+    /// 按 `provider_id` 反查所属 `plugin_id`（用于兼容缺省 `plugin` 字段的旧路由候选）。
+    pub(crate) fn resolve_plugin_for_provider(&self, provider_id: &str) -> Option<String> {
+        let trimmed = provider_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let entries = self.lock_entries();
+        entries
+            .values()
+            .find(|e| e.provider_id == trimmed)
+            .map(|e| e.plugin_id.clone())
     }
 
     /// 按 `(plugin_id, provider_id, model_id)` 查找模型元数据及所属供应商展示名。
@@ -515,9 +529,20 @@ impl ProviderModelsStore {
 
     /// 解析 provider-qualified 模型标识（`{provider_id}/{model_id}` 或 `{plugin_id}/{provider_id}/{model_id}`），
     /// 仅匹配当前已启用的供应商模型。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn find_by_provider_qualified(
         &self,
         cfg: &GatewayConfig,
+        requested: &str,
+    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+        self.find_by_provider_qualified_for_active_plugins(cfg, &BTreeSet::new(), requested)
+    }
+
+    /// 解析 provider-qualified 模型标识，同时拒绝未配置 KeyPool 的活跃 provider 插件条目。
+    pub(crate) fn find_by_provider_qualified_for_active_plugins(
+        &self,
+        cfg: &GatewayConfig,
+        active_plugins: &BTreeSet<String>,
         requested: &str,
     ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
         let (first, rest) = requested.trim().split_once('/')?;
@@ -525,9 +550,14 @@ impl ProviderModelsStore {
             return None;
         }
         let entries = self.lock_entries();
+        let is_entry_active = |entry: &ProviderModelsEntry| -> bool {
+            entry.status == ProviderModelFetchStatus::Ok
+                && !(active_plugins.contains(&entry.plugin_id)
+                    && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry)))
+        };
         // 1. Primary unambiguous match: `{provider_id}/{model_id}` (works even when `model_id` contains `/`)
         for entry in entries.values() {
-            if entry.status != ProviderModelFetchStatus::Ok {
+            if !is_entry_active(entry) {
                 continue;
             }
             if (entry.provider_id == first || entry.pool == first)
@@ -544,7 +574,7 @@ impl ProviderModelsStore {
             && !provider_id.is_empty()
             && !model_id.is_empty()
             && let Some(entry) = entries.get(&(first.to_string(), provider_id.to_string()))
-            && entry.status == ProviderModelFetchStatus::Ok
+            && is_entry_active(entry)
             && let Some(model) = entry.models.iter().find(|m| m.id == model_id)
             && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
         {
@@ -577,6 +607,37 @@ impl ProviderModelsStore {
         if changed {
             self.persist(now_secs());
         }
+    }
+
+    /// 移除指定 `(plugin_id, provider_id)` 的陈旧缓存条目（例如该供应商已清空 KeyPool）。
+    pub(crate) fn remove_entry(&self, plugin_id: &str, provider_id: &str) -> bool {
+        let changed = {
+            let mut entries = self.lock_entries();
+            entries
+                .remove(&(plugin_id.to_string(), provider_id.to_string()))
+                .is_some()
+        };
+        if changed {
+            self.persist(now_secs());
+        }
+        changed
+    }
+
+    /// 移除绑定指定 `(plugin_id, pool)` 的全部缓存条目（KeyPool 清空时调用，避免未配置供应商残留模型）。
+    pub(crate) fn remove_pool(&self, plugin_id: &str, pool: &str) -> usize {
+        let removed = {
+            let mut entries = self.lock_entries();
+            let before = entries.len();
+            entries.retain(|_, entry| {
+                !(entry.plugin_id == plugin_id
+                    && (effective_entry_pool(entry) == pool || entry.provider_id == pool))
+            });
+            before.saturating_sub(entries.len())
+        };
+        if removed > 0 {
+            self.persist(now_secs());
+        }
+        removed
     }
 
     /// 写入一次拉取结果（失败时保留最近一次成功目录，计算 `added`/`removed` 差异并原子落盘）。
@@ -1040,22 +1101,59 @@ fn router_settings_view(cfg: &zenpie_core::config::GatewayConfig) -> Value {
     Value::Object(base)
 }
 
-fn apply_visibility_to_response(resp: &mut ProviderModelsResponse, cfg: &GatewayConfig) {
-    for entry in &mut resp.providers {
+pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
+    let pool = entry.pool.trim();
+    if pool.is_empty() {
+        entry.provider_id.as_str()
+    } else {
+        pool
+    }
+}
+
+pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
+    s.plugin_infos()
+        .into_iter()
+        .filter(|info| {
+            matches!(info.state, PluginState::Active { .. })
+                && info.slots.iter().any(|sl| sl.slot == "provider")
+        })
+        .map(|info| info.id)
+        .collect()
+}
+
+fn apply_visibility_and_configured_state(
+    resp: &mut ProviderModelsResponse,
+    cfg: &GatewayConfig,
+    active_plugins: &BTreeSet<String>,
+) {
+    resp.providers.retain_mut(|entry| {
+        if entry.status == ProviderModelFetchStatus::Unconfigured {
+            entry.models.clear();
+            entry.enabled_count = 0;
+            return true;
+        }
+        if active_plugins.contains(&entry.plugin_id)
+            && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
+        {
+            return false;
+        }
         let sel = cfg.model_selection(&entry.plugin_id, &entry.provider_id);
         entry.selection_mode = sel.mode.as_str().to_string();
         for m in &mut entry.models {
             m.enabled = sel.is_model_enabled(&m.id);
         }
         entry.enabled_count = entry.models.iter().filter(|m| m.enabled).count();
-    }
+        true
+    });
 }
 
 /// Remove stale `auto_discovered == true` route candidates/entries whose provider model is now
-/// disabled in `GatewayConfig::model_visibility`. Never touches user-created routes!
-pub(crate) fn prune_disabled_auto_discovered_routes(
+/// disabled in `GatewayConfig::model_visibility` or whose active provider plugin has no configured
+/// keys. Never touches user-created routes!
+pub(crate) fn prune_disabled_auto_discovered_routes_for_plugins(
     router_settings: &mut Value,
     cfg: &GatewayConfig,
+    active_plugins: &BTreeSet<String>,
 ) -> usize {
     let Some(routes) = router_settings
         .as_object_mut()
@@ -1092,6 +1190,12 @@ pub(crate) fn prune_disabled_auto_discovered_routes(
                 .get("provider")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            let pool = c
+                .get("pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider);
             let model = c
                 .get("model")
                 .and_then(Value::as_str)
@@ -1099,6 +1203,9 @@ pub(crate) fn prune_disabled_auto_discovered_routes(
                 .unwrap_or(&route_name);
             if plugin.is_empty() || provider.is_empty() {
                 return true;
+            }
+            if active_plugins.contains(plugin) && !has_configured_key(cfg, plugin, pool) {
+                return false;
             }
             cfg.is_model_enabled(plugin, provider, model)
         });
@@ -1112,17 +1219,90 @@ pub(crate) fn prune_disabled_auto_discovered_routes(
     removed
 }
 
+/// 当某个供应商 KeyPool 清空最后一把密钥时，立即清理仅由自动发现生成的该池路由候选（不触碰用户手建路由）。
+pub(crate) fn prune_unconfigured_pool_routes(
+    cfg: &mut GatewayConfig,
+    plugin_id: &str,
+    pool_id: &str,
+) -> usize {
+    let mut settings = router_settings_view(cfg);
+    let Some(routes) = settings
+        .as_object_mut()
+        .and_then(|o| o.get_mut("routes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    routes.retain_mut(|route| {
+        let is_auto = route
+            .get("auto_discovered")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !is_auto {
+            return true;
+        }
+        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before_cands = cands.len();
+        cands.retain(|c| {
+            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
+            let provider = c
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let pool = c
+                .get("pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider);
+            !(plugin == plugin_id && (pool == pool_id || provider == pool_id))
+        });
+        if cands.is_empty() {
+            removed += 1;
+            false
+        } else {
+            if cands.len() != before_cands {
+                removed += 1;
+            }
+            true
+        }
+    });
+    if removed > 0 {
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        cfg.plugin_settings
+            .entry(ROUTER_CORE_ID.to_string())
+            .or_default()
+            .insert("default".to_string(), settings);
+    }
+    removed
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn sync_routes_with_config(
     cfg: &mut GatewayConfig,
     entries: &[ProviderModelsEntry],
 ) -> (Vec<String>, usize) {
+    sync_routes_with_config_for_plugins(cfg, entries, &BTreeSet::new())
+}
+
+fn sync_routes_with_config_for_plugins(
+    cfg: &mut GatewayConfig,
+    entries: &[ProviderModelsEntry],
+    active_plugins: &BTreeSet<String>,
+) -> (Vec<String>, usize) {
     let mut settings = router_settings_view(cfg);
-    let pruned = prune_disabled_auto_discovered_routes(&mut settings, cfg);
+    let pruned =
+        prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
     let mut added = Vec::new();
-    for entry in entries
-        .iter()
-        .filter(|e| e.status == ProviderModelFetchStatus::Ok && !e.models.is_empty())
-    {
+    for entry in entries.iter().filter(|e| {
+        e.status == ProviderModelFetchStatus::Ok
+            && !e.models.is_empty()
+            && !(active_plugins.contains(&e.plugin_id)
+                && !has_configured_key(cfg, &e.plugin_id, effective_entry_pool(e)))
+    }) {
         let enabled_models: Vec<ProviderModelItem> = entry
             .models
             .iter()
@@ -1155,19 +1335,21 @@ fn sync_routes_with_config(
 fn sync_routes_for_entries(
     s: &Shared,
     entries: &[ProviderModelsEntry],
+    active_plugins: &BTreeSet<String>,
 ) -> Result<Vec<String>, GatewayError> {
     let mut preview_cfg = s.config();
-    let (preview_added, preview_pruned) = sync_routes_with_config(&mut preview_cfg, entries);
+    let (preview_added, preview_pruned) =
+        sync_routes_with_config_for_plugins(&mut preview_cfg, entries, active_plugins);
     if preview_added.is_empty() && preview_pruned == 0 {
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
-        let (added, _) = sync_routes_with_config(cfg, entries);
+        let (added, _) = sync_routes_with_config_for_plugins(cfg, entries, active_plugins);
         Ok(added)
     })
 }
 
-fn has_configured_key(
+pub(crate) fn has_configured_key(
     cfg: &zenpie_core::config::GatewayConfig,
     plugin_id: &str,
     pool: &str,
@@ -1247,6 +1429,7 @@ pub(crate) async fn refresh_models(
             }
             let configured = has_configured_key(&cfg, &plugin_id, &desc.pool);
             if !configured && !explicit_target {
+                store.remove_entry(&plugin_id, &desc.id);
                 continue;
             }
             if !filter.force && !store.is_stale(&plugin_id, &desc.id, now) {
@@ -1326,9 +1509,9 @@ pub(crate) async fn refresh_models(
 
     futures_util::future::join_all(tasks).await;
 
-    let mut snap = store.snapshot_with_config(now_secs(), &s.config());
+    let mut snap = store.snapshot_for_active_plugins(now_secs(), &s.config(), &active_set);
     if filter.sync_routes {
-        match sync_routes_for_entries(s, &snap.providers) {
+        match sync_routes_for_entries(s, &snap.providers, &active_set) {
             Ok(added) if !added.is_empty() => {
                 snap.routes_added = added;
             }
@@ -1387,9 +1570,10 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
 }
 
 async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModelsResponse> {
+    let active_plugins = active_provider_plugins(&s);
     Json(
         s.provider_models
-            .snapshot_with_config(now_secs(), &s.config()),
+            .snapshot_for_active_plugins(now_secs(), &s.config(), &active_plugins),
     )
 }
 
@@ -1433,15 +1617,16 @@ async fn update_provider_models_selection(
         disabled: req.disabled,
     }
     .normalized();
+    let active_plugins = active_provider_plugins(&s);
     let entries = s.provider_models.snapshot(now_secs()).providers;
     let added = s.mutate_config("provider.models_selection_updated", |cfg| {
         cfg.set_model_selection(&plugin_id, &provider_id, selection.clone());
-        let (added, _) = sync_routes_with_config(cfg, &entries);
+        let (added, _) = sync_routes_with_config_for_plugins(cfg, &entries, &active_plugins);
         Ok(added)
     })?;
-    let mut snap = s
-        .provider_models
-        .snapshot_with_config(now_secs(), &s.config());
+    let mut snap =
+        s.provider_models
+            .snapshot_for_active_plugins(now_secs(), &s.config(), &active_plugins);
     snap.routes_added = added;
     let enabled_count = snap
         .providers
@@ -1868,6 +2053,111 @@ mod tests {
             store
                 .find_by_provider_qualified(&cfg, "copilot/claude-sonnet-4")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProviderModelsStore::open(dir.path());
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-glm",
+                provider_id: "glm-bigmodel",
+                label: "Zhipu GLM Pay As You Go (CN · BigModel)",
+                pool: "glm-bigmodel",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![item("glm-5.4", &["openai"])]),
+            15,
+            1000,
+        );
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-glm",
+                provider_id: "glm-bigmodel-coding",
+                label: "Zhipu GLM Coding Plan (CN · BigModel)",
+                pool: "glm-bigmodel-coding",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![
+                item("glm-5.4", &["openai"]),
+                item("glm-4.5", &["openai"]),
+            ]),
+            15,
+            1000,
+        );
+
+        let mut cfg = GatewayConfig::default();
+        let master = zenpie_core::crypto::MasterKey::generate().expect("master key");
+        cfg.add_pool_key(
+            &master,
+            "provider-glm",
+            "glm-bigmodel-coding",
+            zenpie_core::config::NewPoolKey {
+                label: "coding",
+                secret: "sk-coding-test",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add coding key");
+        cfg.set_model_selection(
+            "provider-glm",
+            "glm-bigmodel-coding",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: vec!["glm-5.4".into()],
+                disabled: vec![],
+            },
+        );
+        let active_plugins = BTreeSet::from(["provider-glm".to_string()]);
+
+        // Unconfigured sibling `glm-bigmodel` is stripped from snapshot AND rejected by qualified lookup.
+        let snap = store.snapshot_for_active_plugins(1000, &cfg, &active_plugins);
+        assert_eq!(snap.providers.len(), 1);
+        assert_eq!(snap.providers[0].provider_id, "glm-bigmodel-coding");
+        assert_eq!(snap.providers[0].enabled_count, 1);
+        assert!(
+            store
+                .find_by_provider_qualified_for_active_plugins(
+                    &cfg,
+                    &active_plugins,
+                    "glm-bigmodel/glm-5.4"
+                )
+                .is_none()
+        );
+        assert!(
+            store
+                .find_by_provider_qualified_for_active_plugins(
+                    &cfg,
+                    &active_plugins,
+                    "glm-bigmodel-coding/glm-5.4"
+                )
+                .is_some()
+        );
+
+        // Route sync only adds enabled models for configured providers, and pool removal prunes auto routes.
+        let (added, _) =
+            sync_routes_with_config_for_plugins(&mut cfg, &snap.providers, &active_plugins);
+        assert_eq!(added, vec!["glm-5.4"]);
+        assert_eq!(cfg.router.routes.len(), 1);
+        assert_eq!(
+            cfg.router.routes[0].candidates[0].provider.as_deref(),
+            Some("glm-bigmodel-coding")
+        );
+
+        // Removing the last key from `glm-bigmodel-coding` evicts cache + auto routes cleanly.
+        let removed_routes =
+            prune_unconfigured_pool_routes(&mut cfg, "provider-glm", "glm-bigmodel-coding");
+        assert_eq!(removed_routes, 1);
+        assert!(cfg.router.routes.is_empty());
+        assert_eq!(store.remove_pool("provider-glm", "glm-bigmodel-coding"), 1);
+        assert!(
+            store
+                .snapshot_for_active_plugins(1000, &cfg, &active_plugins)
+                .providers
+                .is_empty()
         );
     }
 }

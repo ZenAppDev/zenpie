@@ -37,6 +37,7 @@ use crate::tokens::{
 
 mod agents;
 mod components;
+mod flow_canvas;
 mod hub_drawer;
 mod key_sheet;
 mod matrix;
@@ -44,6 +45,7 @@ mod models;
 mod overlays;
 mod overview;
 mod plugins;
+mod protocol;
 mod settings;
 mod state;
 mod usage;
@@ -77,6 +79,7 @@ const BRAND_ICON_DARK_PNG: &[u8] =
 pub fn window_background_appearance(backdrop: WindowBackdrop) -> WindowBackgroundAppearance {
     match backdrop {
         WindowBackdrop::Opaque => WindowBackgroundAppearance::Opaque,
+        WindowBackdrop::Transparent => WindowBackgroundAppearance::Transparent,
         WindowBackdrop::Mica => {
             #[cfg(windows)]
             {

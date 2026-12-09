@@ -22,10 +22,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(windows, target_env = "msvc"))]
 extern crate vc_ltl as _;
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::cell::{Cell, RefCell};
 use std::process::ExitCode;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +39,12 @@ use desktop::tray::{CloseAction, CloseDecisionInput, decide_window_close};
 use desktop::tray::{
     QuitScope, RectF, TrayAnchor, TrayEvent, TraySnapshot, TrayStore, TraySyncHandle,
     compute_popover_placement, compute_quick_menu_placement, infer_anchor_edge, resolve_anchor,
-    spawn_tray_sync_worker,
+    spawn_tray_sync_worker_with_options,
+};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use desktop::tray_memory::{
+    GPU_DETACH_DELAY, MEMORY_RECLAIM_DELAY, TrayWindowLifecycle, reclaim_tray_idle_memory,
+    should_start_tray_headless,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::tray_popover::{
@@ -82,6 +85,7 @@ mod win_console {
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
     const FILE_TYPE_UNKNOWN: u32 = 0x0000;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
     const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
     #[link(name = "kernel32")]
@@ -90,6 +94,17 @@ mod win_console {
         fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
         fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
         fn GetFileType(h_file: *mut c_void) -> u32;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    /// 清除标准句柄的 `HANDLE_FLAG_INHERIT`，防止脱离 OTA helper 或重拉起进程继承调用方管道导致挂起。
+    pub(super) fn clear_std_handle_inheritance() {
+        for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = unsafe { GetStdHandle(kind) };
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+            }
+        }
     }
 
     fn valid_std_handle(kind: u32) -> Option<*mut c_void> {
@@ -129,6 +144,49 @@ mod win_console {
     }
 }
 
+#[allow(
+    unsafe_code,
+    reason = "Invokes linked mimalloc mi_collect(true) and Win32 SetProcessWorkingSetSize to return freed pages to the OS when idle in the system tray"
+)]
+mod process_memory {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(
+            h_process: *mut std::ffi::c_void,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+        ) -> i32;
+    }
+
+    fn collect_allocator() {
+        // SAFETY: `mimalloc::MiMalloc` is this binary's `#[global_allocator]` and
+        // `libmimalloc-sys` compiles `mi_collect` unconditionally in `static.c`.
+        unsafe { mi_collect(true) };
+    }
+
+    fn trim_working_set() {
+        #[cfg(windows)]
+        unsafe {
+            // Passing `usize::MAX` (-1) for both min/max asks Windows to trim unreferenced
+            // resident pages from the process working set without lowering any hard limit.
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+
+    pub(super) fn register_hooks() {
+        desktop::tray_memory::register_memory_hooks(desktop::tray_memory::MemoryHooks {
+            collect_allocator,
+            trim_working_set,
+        });
+    }
+}
+
 #[cfg(windows)]
 #[allow(
     unsafe_code,
@@ -136,6 +194,7 @@ mod win_console {
 )]
 mod win_icon {
     use std::ffi::c_void;
+    use std::sync::OnceLock;
 
     const WM_SETICON: u32 = 0x0080;
     const ICON_SMALL: usize = 0;
@@ -223,24 +282,30 @@ mod win_icon {
         1
     }
 
+    static CACHED_ICONS: OnceLock<(isize, isize)> = OnceLock::new();
+
     /// 为当前进程的所有顶层窗口应用 ZenPie 品牌大小图标（任务栏、Alt-Tab 与窗口标题栏）。
+    /// 复用已创建的 `HICON` 句柄，避免托盘反复重建主窗口时泄漏 USER 图标对象。
     pub(super) fn apply_process_window_icons() {
-        let create = |target: u32| -> isize {
-            let Some((slice, dim)) = pick_ico_frame(APP_ICO, target) else {
-                return 0;
+        let &(big, small) = CACHED_ICONS.get_or_init(|| {
+            let create = |target: u32| -> isize {
+                let Some((slice, dim)) = pick_ico_frame(APP_ICO, target) else {
+                    return 0;
+                };
+                let Ok(len) = u32::try_from(slice.len()) else {
+                    return 0;
+                };
+                let h = unsafe {
+                    CreateIconFromResourceEx(slice.as_ptr(), len, 1, ICON_VERSION, dim, dim, 0)
+                };
+                h as isize
             };
-            let Ok(len) = u32::try_from(slice.len()) else {
-                return 0;
-            };
-            let h = unsafe {
-                CreateIconFromResourceEx(slice.as_ptr(), len, 1, ICON_VERSION, dim, dim, 0)
-            };
-            h as isize
-        };
+            (create(256), create(32))
+        });
         let state = IconHandles {
             pid: unsafe { GetCurrentProcessId() },
-            big: create(256),
-            small: create(32),
+            big,
+            small,
         };
         if state.big != 0 || state.small != 0 {
             unsafe { EnumWindows(enum_cb, (&raw const state) as isize) };
@@ -427,16 +492,109 @@ mod win_shell {
 #[cfg(windows)]
 #[allow(
     unsafe_code,
-    reason = "Windows 托盘弹窗锚点定位需调用 user32/gdi/shcore 的 GetCursorPos、MonitorFromPoint、GetMonitorInfoW 与 GetDpiForMonitor 计算逻辑工作区"
+    reason = "Windows 托盘弹窗锚点定位与无边框 WS_POPUP 样式需调用 user32/gdi/shcore 的 GetCursorPos、MonitorFromPoint、GetMonitorInfoW、GetDpiForMonitor 及 EnumWindows/SetWindowLongW/SetWindowPos"
 )]
 mod win_tray_anchor {
-    use desktop::tray::{RectF, TrayAnchor, infer_anchor_edge};
-    use windows::Win32::Foundation::POINT;
+    use desktop::tray::{
+        RectF, TrayAnchor, infer_anchor_edge, is_gpui_popup_ex_style, popup_client_screen_rect,
+        strip_popup_frame_style,
+    };
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect, GetCursorPos,
+        GetWindowLongW, GetWindowThreadProcessId, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos,
+    };
+    use windows::core::BOOL;
+
+    /// Strip the implicit `WS_CAPTION` non-client frame from GPUI `WindowKind::PopUp` HWNDs
+    /// (`Zed::Window` + `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) and convert them into borderless
+    /// `WS_POPUP` windows at the exact same screen-space client rect.
+    ///
+    /// Without this, Win32 promotes `dwstyle = 0` (`WS_OVERLAPPED`) to `WS_CAPTION`, causing
+    /// Windows DWM to paint an 8px/square non-client frame shadow behind GPUI's `16px`/`14px`
+    /// rounded DirectComposition surfaces.
+    fn configure_popup_windows() {
+        struct EnumState {
+            pid: u32,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let state = unsafe { &*(lparam.0 as *const EnumState) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != state.pid {
+                return BOOL(1);
+            }
+            let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if !is_gpui_popup_ex_style(ex_style) {
+                return BOOL(1);
+            }
+            let mut class_buf = [0u16; 64];
+            let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+            if len <= 0 || String::from_utf16_lossy(&class_buf[..len as usize]) != "Zed::Window" {
+                return BOOL(1);
+            }
+
+            let cur_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+            let next_style = strip_popup_frame_style(cur_style);
+            if next_style == cur_style {
+                return BOOL(1);
+            }
+
+            let mut client = RECT::default();
+            let has_client = unsafe { GetClientRect(hwnd, &mut client) }.is_ok();
+            let mut origin = POINT {
+                x: client.left,
+                y: client.top,
+            };
+            let mapped = has_client && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool();
+
+            unsafe {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+            }
+            if mapped
+                && let Some((x, y, w, h)) = popup_client_screen_rect(
+                    (origin.x, origin.y),
+                    (client.right - client.left, client.bottom - client.top),
+                )
+            {
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                };
+            } else {
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                };
+            }
+            BOOL(1)
+        }
+
+        let state = EnumState {
+            pid: std::process::id(),
+        };
+        let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&raw const state) as isize)) };
+    }
 
     pub(super) fn probe_anchor(
         raw_physical_rect: Option<(f64, f64, f64, f64)>,
@@ -518,6 +676,7 @@ mod win_tray_anchor {
 
     pub(super) fn register_probe() {
         desktop::tray::register_anchor_probe(probe_anchor);
+        desktop::tray::register_popup_window_configurator(configure_popup_windows);
     }
 }
 
@@ -695,7 +854,7 @@ mod win_window {
     )]
     mod platform {
         use std::ffi::c_void;
-        use std::sync::atomic::{AtomicIsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
         use desktop::win_install::WindowCommand;
         use windows::Win32::Foundation::{HWND, LPARAM};
@@ -708,11 +867,19 @@ mod win_window {
         use windows::core::BOOL;
 
         static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-        static FIRST_SHOWN: std::sync::atomic::AtomicBool =
-            std::sync::atomic::AtomicBool::new(true);
+        static FIRST_SHOWN: AtomicBool = AtomicBool::new(true);
+        static TRAY_DESTROYS_MAIN: AtomicBool = AtomicBool::new(false);
 
         pub(super) fn set_initial_visible(visible: bool) {
             FIRST_SHOWN.store(visible, Ordering::SeqCst);
+        }
+
+        pub(super) fn set_tray_destroys_main(enabled: bool) {
+            TRAY_DESTROYS_MAIN.store(enabled, Ordering::SeqCst);
+        }
+
+        pub(super) fn clear_main_hwnd() {
+            MAIN_HWND.store(0, Ordering::SeqCst);
         }
 
         struct SearchState {
@@ -806,10 +973,21 @@ mod win_window {
             }
         }
 
-        /// Returns `(handled_natively, optional_gpui_followup)` so `ToggleVisible` never double-toggles.
+        pub(super) fn bring_main_to_foreground() {
+            if let Some(hwnd) = resolve_main_hwnd() {
+                restore_and_foreground(hwnd);
+            }
+        }
+
+        /// Returns `(handled_natively, optional_gpui_followup)` so `ToggleVisible` never double-toggles
+        /// and destroyed tray-idle main windows are cleanly recreated on the GPUI main thread.
         pub(super) fn apply_native_command(cmd: WindowCommand) -> (bool, Option<WindowCommand>) {
             let Some(hwnd) = resolve_main_hwnd() else {
-                return (false, Some(cmd));
+                let followup = match cmd {
+                    WindowCommand::ToggleVisible => WindowCommand::Focus,
+                    other => other,
+                };
+                return (false, Some(followup));
             };
             match cmd {
                 WindowCommand::Focus => {
@@ -829,7 +1007,10 @@ mod win_window {
                     unsafe {
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
-                    (true, None)
+                    let followup = TRAY_DESTROYS_MAIN
+                        .load(Ordering::SeqCst)
+                        .then_some(WindowCommand::Hide);
+                    (true, followup)
                 }
                 WindowCommand::ToggleVisible => {
                     let shown =
@@ -839,7 +1020,10 @@ mod win_window {
                         unsafe {
                             let _ = ShowWindow(hwnd, SW_HIDE);
                         }
-                        (true, None)
+                        let followup = TRAY_DESTROYS_MAIN
+                            .load(Ordering::SeqCst)
+                            .then_some(WindowCommand::Hide);
+                        (true, followup)
                     } else {
                         if FIRST_SHOWN.swap(true, Ordering::SeqCst) {
                             restore_and_foreground(hwnd);
@@ -858,6 +1042,26 @@ mod win_window {
     #[cfg(windows)]
     pub(super) fn capture_main_hwnd() {
         platform::capture_main_hwnd();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn clear_main_hwnd() {
+        platform::clear_main_hwnd();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn bring_main_to_foreground() {
+        platform::bring_main_to_foreground();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_tray_destroys_main(enabled: bool) {
+        platform::set_tray_destroys_main(enabled);
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn set_non_win_visible(visible: bool) {
+        NON_WIN_VISIBLE.store(visible, Ordering::SeqCst);
     }
 
     #[cfg(windows)]
@@ -1252,6 +1456,349 @@ fn resolve_popover_anchor(
     }
 }
 
+#[derive(Clone)]
+struct MainWindowLauncher {
+    dirs: Option<zenpie_x::dirs::Dirs>,
+    initial_window: desktop::prefs::WindowPrefs,
+    explicit_size: bool,
+    initial_theme: ThemeMode,
+    initial_page: PageId,
+    initial_drawer: bool,
+    demo: bool,
+    has_exit_after: bool,
+    daemon_preexisting: bool,
+    first_open: Rc<Cell<bool>>,
+    applied_notice: Rc<RefCell<Option<String>>>,
+    resume_page: Rc<RefCell<Option<PageId>>>,
+    pending_open_page: Rc<RefCell<Option<PageId>>>,
+    main_window_handle: Rc<Cell<Option<AnyWindowHandle>>>,
+    main_window_opening: Rc<Cell<bool>>,
+    main_scale_hint: Rc<Cell<f32>>,
+    explicit_quit: Arc<AtomicBool>,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    main_shell: Rc<RefCell<Option<WeakEntity<ShellView>>>>,
+}
+
+impl MainWindowLauncher {
+    fn compute_window_options(
+        &self,
+        win_prefs_src: &desktop::prefs::WindowPrefs,
+        respect_explicit_size: bool,
+        show: bool,
+        cx: &App,
+    ) -> WindowOptions {
+        let mut win_prefs = win_prefs_src.clone();
+        if !respect_explicit_size {
+            let mut rects = Vec::new();
+            if let Some(primary) = cx.primary_display() {
+                let b = primary.visible_bounds();
+                rects.push((
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                ));
+            }
+            for d in cx.displays() {
+                let b = d.visible_bounds();
+                let rect = (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                );
+                if !rects.contains(&rect) {
+                    rects.push(rect);
+                }
+            }
+            win_prefs.clamp_to_displays(&rects);
+        }
+        let win_size = gpui_kit::size(px(win_prefs.width), px(win_prefs.height));
+        let bounds = match (win_prefs.x, win_prefs.y) {
+            (Some(x), Some(y)) => Bounds::new(point(px(x), px(y)), win_size),
+            _ => Bounds::centered(None, win_size, cx),
+        };
+        let window_bounds = if win_prefs.maximized && !respect_explicit_size {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        };
+        // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
+        // macOS 红绿灯垂直居中于 44px 顶部栏
+        WindowOptions {
+            window_bounds: Some(window_bounds),
+            window_min_size: Some(gpui_kit::size(
+                px(size::MIN_WINDOW.0),
+                px(size::MIN_WINDOW.1),
+            )),
+            app_id: Some("dev.zenpie.desktop".into()),
+            show,
+            focus: show,
+            titlebar: Some(TitlebarOptions {
+                title: Some("ZenPie".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(12.), px(15.))),
+            }),
+            ..TitleBar::window_options()
+        }
+    }
+
+    fn open_or_focus(
+        &self,
+        target_page: Option<PageId>,
+        show: bool,
+        #[cfg(any(target_os = "windows", target_os = "macos"))] tray_coord: Option<TrayCoordinator>,
+        cx: &mut App,
+    ) {
+        // Fast path: main window is already open — just focus/restore and navigate if requested.
+        if let Some(handle) = self.main_window_handle.get() {
+            if handle
+                .update(cx, |_, window, _| {
+                    if show {
+                        window.activate_window();
+                    }
+                })
+                .is_ok()
+            {
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                if let Some(page) = target_page
+                    && let Some(entity) = self
+                        .main_shell
+                        .borrow()
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade)
+                {
+                    entity.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                }
+                if show {
+                    #[cfg(windows)]
+                    win_window::bring_main_to_foreground();
+                    #[cfg(target_os = "macos")]
+                    cx.activate(true);
+                }
+                return;
+            }
+            self.main_window_handle.set(None);
+        }
+
+        // Prevent duplicate main windows on rapid tray double-clicks or concurrent IPC wakes.
+        if self.main_window_opening.get() {
+            if let Some(page) = target_page {
+                *self.pending_open_page.borrow_mut() = Some(page);
+            }
+            return;
+        }
+
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if let Some(coord) = &tray_coord {
+            coord.close_popup(cx);
+            coord.lifecycle.borrow_mut().on_main_window_opening();
+            coord.sync.set_idle(false);
+            coord.ensure_windowed_for_open(true, cx);
+        }
+
+        let is_first = self.first_open.replace(false);
+        let loaded_prefs = if !self.demo
+            && let Some(dirs) = self.dirs.as_ref()
+        {
+            Some(DesktopPrefs::load(&dirs.config).0)
+        } else {
+            None
+        };
+        let (win_prefs, respect_explicit_size, theme, page, drawer) = if is_first {
+            let page = target_page
+                .or_else(|| self.resume_page.borrow().clone())
+                .unwrap_or_else(|| self.initial_page.clone());
+            (
+                self.initial_window.clone(),
+                self.explicit_size,
+                self.initial_theme,
+                page,
+                self.initial_drawer,
+            )
+        } else {
+            let prefs = loaded_prefs.unwrap_or_default();
+            let page = target_page
+                .or_else(|| self.resume_page.borrow().clone())
+                .unwrap_or_else(|| prefs.resolve_page(&[]));
+            let theme = prefs.theme_mode();
+            (prefs.window, false, theme, page, false)
+        };
+
+        apply_theme(theme, None, cx);
+        let options = self.compute_window_options(&win_prefs, respect_explicit_size, show, cx);
+
+        self.main_window_opening.set(true);
+        let main_handle_open = self.main_window_handle.clone();
+        let main_opening_open = self.main_window_opening.clone();
+        let main_opening_done = self.main_window_opening.clone();
+        let scale_for_open = self.main_scale_hint.clone();
+        let close_explicit_quit = self.explicit_quit.clone();
+        let close_dirs = self.dirs.clone();
+        let demo = self.demo;
+        let has_exit_after = self.has_exit_after;
+        let daemon_preexisting = self.daemon_preexisting;
+        let notice = self.applied_notice.borrow_mut().take();
+        let pending_page = self.pending_open_page.clone();
+        let resume_page_close = self.resume_page.clone();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let close_tray_coord = tray_coord.clone();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let done_tray_coord = tray_coord;
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let shell_for_open = self.main_shell.clone();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let shell_for_close = self.main_shell.clone();
+
+        let task = gpui_kit::open_window(options, cx, move |window, cx| {
+            main_opening_open.set(false);
+            main_handle_open.set(Some(window.window_handle()));
+            scale_for_open.set(window.scale_factor());
+            #[cfg(windows)]
+            {
+                win_window::capture_main_hwnd();
+                win_icon::apply_process_window_icons();
+            }
+            #[cfg(not(windows))]
+            win_window::set_non_win_visible(show);
+
+            // Wire main-window close interception: destroy the main GPUI window on hide-to-tray
+            // (freeing D3D11Renderer, swapchain, atlases, ShellView, and session worker) while
+            // keeping the app + system tray alive; cleanly exit and shut down owned daemon otherwise.
+            window.on_window_should_close(cx, move |window, cx| {
+                let close_to_tray_pref = close_dirs
+                    .as_ref()
+                    .map(|d| DesktopPrefs::load(&d.config).0.close_to_tray)
+                    .unwrap_or(false);
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                let supports_tray = close_tray_coord
+                    .as_ref()
+                    .is_some_and(|c| c.native_tray.borrow().is_some());
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                let supports_tray = false;
+
+                let action = decide_window_close(CloseDecisionInput {
+                    supports_tray,
+                    close_to_tray_pref,
+                    explicit_quit: close_explicit_quit.load(Ordering::SeqCst),
+                    demo_mode: demo,
+                    has_exit_after,
+                });
+                match action {
+                    CloseAction::HideToTray => {
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        if let Some(entity) = shell_for_close
+                            .borrow()
+                            .as_ref()
+                            .and_then(WeakEntity::upgrade)
+                        {
+                            let saved_page =
+                                entity.update(cx, |shell, _| shell.prepare_hide_to_tray(window));
+                            *resume_page_close.borrow_mut() = Some(saved_page);
+                        }
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                        let _ = (&window, &resume_page_close);
+                        true
+                    }
+                    CloseAction::AllowClose => {
+                        if demo || has_exit_after {
+                            cx.quit();
+                            return true;
+                        }
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        if let Some(coord) = &close_tray_coord {
+                            if coord.quit_started.get() {
+                                return true;
+                            }
+                            coord.begin_graceful_quit(QuitScope::OwnedOnly, cx);
+                            return false;
+                        }
+                        let pending_ota = close_dirs.as_ref().is_some_and(|d| {
+                            desktop::updater::has_pending_update(&d.data, env!("CARGO_PKG_VERSION"))
+                        });
+                        if (!daemon_preexisting || pending_ota)
+                            && let Some(dirs) = close_dirs.clone()
+                        {
+                            let _ = win_install::hide_main_window();
+                            let runtime = dirs.runtime;
+                            let daemon_bin = desktop::daemonctl::DaemonCtl::sibling_binary();
+                            cx.spawn(async move |cx| {
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if pending_ota {
+                                            desktop::updater::drain_local_daemon_blocking(
+                                                &runtime,
+                                                daemon_bin.as_deref(),
+                                                Duration::from_secs(10),
+                                            );
+                                        } else {
+                                            stop_owned_daemon_blocking(&runtime);
+                                        }
+                                    })
+                                    .await;
+                                cx.update(|cx| cx.quit());
+                            })
+                            .detach();
+                            false
+                        } else {
+                            cx.quit();
+                            true
+                        }
+                    }
+                }
+            });
+
+            let view = cx.new(|cx| {
+                let effective_page = pending_page.borrow_mut().take().unwrap_or(page);
+                let mut view = ShellView::new(effective_page, theme, drawer).with_focus(cx);
+                if let Some(ver) = notice {
+                    view.set_ota_hint(Some(format!("已更新到 v{ver}")));
+                }
+                if !demo {
+                    view.connect_local(cx);
+                }
+                view.observe_window(window, cx);
+                view
+            });
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                *shell_for_open.borrow_mut() = Some(view.downgrade());
+            }
+            view
+        });
+
+        cx.spawn(async move |cx| {
+            let res = task.await;
+            cx.update(|cx| {
+                main_opening_done.set(false);
+                match res {
+                    Ok((handle, _)) => {
+                        if show {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                            #[cfg(windows)]
+                            {
+                                win_window::capture_main_hwnd();
+                                win_window::bring_main_to_foreground();
+                            }
+                            #[cfg(target_os = "macos")]
+                            cx.activate(true);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!("打开主窗口失败：{err:#}");
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        if let Some(coord) = &done_tray_coord {
+                            coord.lifecycle.borrow_mut().on_main_window_closed();
+                            coord.schedule_idle_cleanup_if_needed(cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayPopupKind {
@@ -1266,7 +1813,7 @@ enum TrayPopupKind {
 struct TrayCoordinator {
     store: TrayStore,
     sync: Arc<TraySyncHandle>,
-    config_dir: std::path::PathBuf,
+    dirs: zenpie_x::dirs::Dirs,
     event_tx: tokio::sync::mpsc::UnboundedSender<TrayEvent>,
     active_popup: Rc<Cell<Option<(TrayPopupKind, AnyWindowHandle)>>>,
     popup_dismissed: Rc<Cell<Option<(TrayPopupKind, Instant)>>>,
@@ -1274,15 +1821,98 @@ struct TrayCoordinator {
     popup_epoch: Rc<Cell<u64>>,
     native_tray: Rc<RefCell<Option<native_tray::NativeTray>>>,
     main_shell: Rc<RefCell<Option<WeakEntity<ShellView>>>>,
+    launcher: MainWindowLauncher,
+    lifecycle: Rc<RefCell<TrayWindowLifecycle>>,
     explicit_quit: Arc<AtomicBool>,
     quit_started: Rc<Cell<bool>>,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl TrayCoordinator {
+    fn ensure_windowed_for_open(&self, opening_main: bool, cx: &mut App) {
+        let needs_attach = self
+            .lifecycle
+            .borrow()
+            .needs_attach_gpu_before_open(cfg!(windows), opening_main)
+            || (cfg!(windows) && cx.graphical_environment().is_none());
+        if !needs_attach {
+            return;
+        }
+        if cx.graphical_environment().is_some() {
+            self.lifecycle.borrow_mut().set_gpu_attached(true);
+            return;
+        }
+        if !cx.windows().is_empty() {
+            return;
+        }
+        cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
+            .detach();
+        if cx.graphical_environment().is_some() {
+            self.lifecycle.borrow_mut().set_gpu_attached(true);
+        }
+    }
+
+    fn schedule_idle_cleanup_if_needed(&self, cx: &mut App) {
+        if self.quit_started.get() || !self.lifecycle.borrow().is_tray_idle() {
+            return;
+        }
+        let expected_gen = self.lifecycle.borrow().idle_generation();
+        let coord = self.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(GPU_DETACH_DELAY).await;
+            let should_continue = cx.update(|cx| {
+                if coord.quit_started.get() || !cx.windows().is_empty() {
+                    return false;
+                }
+                if !coord.lifecycle.borrow().should_reclaim_memory(expected_gen) {
+                    return false;
+                }
+                coord.sync.set_idle(true);
+                if coord.lifecycle.borrow().should_detach_gpu(expected_gen)
+                    && cx.graphical_environment().is_some()
+                {
+                    cx.request_windowing(WindowingRequest::Headless).detach();
+                    if cx.graphical_environment().is_none() {
+                        coord.lifecycle.borrow_mut().set_gpu_attached(false);
+                    }
+                }
+                true
+            });
+            if !should_continue {
+                return;
+            }
+            cx.background_executor().timer(MEMORY_RECLAIM_DELAY).await;
+            cx.update(|cx| {
+                if coord.quit_started.get() || !cx.windows().is_empty() {
+                    return;
+                }
+                if coord.lifecycle.borrow().should_reclaim_memory(expected_gen) {
+                    reclaim_tray_idle_memory();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn hide_main_window_to_tray(&self, cx: &mut App) {
+        let Some(handle) = self.launcher.main_window_handle.get() else {
+            return;
+        };
+        let shell_ref = self.main_shell.clone();
+        let resume_ref = self.launcher.resume_page.clone();
+        let _ = handle.update(cx, |_, window, cx| {
+            if let Some(entity) = shell_ref.borrow().as_ref().and_then(WeakEntity::upgrade) {
+                let saved_page = entity.update(cx, |shell, _| shell.prepare_hide_to_tray(window));
+                *resume_ref.borrow_mut() = Some(saved_page);
+            }
+            window.remove_window();
+        });
+    }
+
     fn close_popup(&self, cx: &mut App) {
         if let Some((kind, h)) = self.active_popup.take() {
             self.popup_dismissed.set(Some((kind, Instant::now())));
+            self.lifecycle.borrow_mut().on_popup_closed();
             let _ = h.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -1319,10 +1949,12 @@ impl TrayCoordinator {
 
     fn toggle_popup(&self, kind: TrayPopupKind, anchor: TrayAnchor, cx: &mut App) {
         if let Some((existing_kind, handle)) = self.active_popup.take() {
+            self.lifecycle.borrow_mut().on_popup_closed();
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             if existing_kind == kind {
                 self.popup_dismissed
                     .set(Some((existing_kind, Instant::now())));
+                self.schedule_idle_cleanup_if_needed(cx);
                 return;
             }
             // Switching between left-click popover and right-click quick menu: open the new one immediately.
@@ -1337,8 +1969,11 @@ impl TrayCoordinator {
             return;
         }
 
+        self.lifecycle.borrow_mut().on_popup_opening();
+        self.sync.set_idle(false);
+        self.ensure_windowed_for_open(false, cx);
         self.sync.refresh_all();
-        let prefs = DesktopPrefs::load(&self.config_dir).0;
+        let prefs = DesktopPrefs::load(&self.dirs.config).0;
         let snap = self.store.snapshot();
         let placed = match kind {
             TrayPopupKind::MiniPopover => {
@@ -1385,10 +2020,11 @@ impl TrayCoordinator {
         let dismiss_flag = self.popup_dismiss_flag.clone();
         dismiss_flag.store(false, Ordering::SeqCst);
         let edge = placed.edge;
+        let coord_fail = self.clone();
 
         match kind {
             TrayPopupKind::MiniPopover => {
-                gpui_kit::open_window(options, cx, move |window, cx| {
+                let task = gpui_kit::open_window(options, cx, move |window, cx| {
                     handle_slot.set(Some((TrayPopupKind::MiniPopover, window.window_handle())));
                     let on_event: Arc<dyn Fn(TrayEvent) + Send + Sync> = Arc::new(move |ev| {
                         let _ = event_tx.send(ev);
@@ -1403,11 +2039,20 @@ impl TrayCoordinator {
                         view.observe_window(window, cx);
                         view
                     })
+                });
+                cx.spawn(async move |cx| {
+                    if let Err(err) = task.await {
+                        tracing::error!("打开托盘小窗失败：{err:#}");
+                        cx.update(|cx| {
+                            coord_fail.lifecycle.borrow_mut().on_popup_closed();
+                            coord_fail.schedule_idle_cleanup_if_needed(cx);
+                        });
+                    }
                 })
-                .detach_and_log_err(cx);
+                .detach();
             }
             TrayPopupKind::QuickMenu => {
-                gpui_kit::open_window(options, cx, move |window, cx| {
+                let task = gpui_kit::open_window(options, cx, move |window, cx| {
                     handle_slot.set(Some((TrayPopupKind::QuickMenu, window.window_handle())));
                     let on_event: Arc<dyn Fn(TrayEvent) + Send + Sync> = Arc::new(move |ev| {
                         let _ = event_tx.send(ev);
@@ -1421,8 +2066,17 @@ impl TrayCoordinator {
                         view.observe_window(window, cx);
                         view
                     })
+                });
+                cx.spawn(async move |cx| {
+                    if let Err(err) = task.await {
+                        tracing::error!("打开托盘右键菜单失败：{err:#}");
+                        cx.update(|cx| {
+                            coord_fail.lifecycle.borrow_mut().on_popup_closed();
+                            coord_fail.schedule_idle_cleanup_if_needed(cx);
+                        });
+                    }
                 })
-                .detach_and_log_err(cx);
+                .detach();
             }
         }
     }
@@ -1437,10 +2091,26 @@ impl TrayCoordinator {
         // Drop native tray immediately so Windows removes the notification icon cleanly.
         let _ = self.native_tray.borrow_mut().take();
         let sync = self.sync.clone();
+        let dirs = self.dirs.clone();
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .spawn(async move {
-                    sync.shutdown_for_quit(scope, Duration::from_secs(4));
+                    let pending_ota = scope != QuitScope::UiOnly
+                        && desktop::updater::has_pending_update(
+                            &dirs.data,
+                            env!("CARGO_PKG_VERSION"),
+                        );
+                    if pending_ota || scope == QuitScope::All {
+                        let daemon_bin = desktop::daemonctl::DaemonCtl::sibling_binary();
+                        desktop::updater::drain_local_daemon_blocking(
+                            &dirs.runtime,
+                            daemon_bin.as_deref(),
+                            Duration::from_secs(10),
+                        );
+                        sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(2));
+                    } else {
+                        sync.shutdown_for_quit(scope, Duration::from_secs(4));
+                    }
                 })
                 .await;
             cx.update(|cx| cx.quit());
@@ -1461,17 +2131,8 @@ impl TrayCoordinator {
                 self.toggle_popup(TrayPopupKind::QuickMenu, anchor, cx);
             }
             TrayEvent::OpenMainWindow(target_page) => {
-                self.close_popup(cx);
-                if let Some(page) = target_page
-                    && let Some(entity) = self
-                        .main_shell
-                        .borrow()
-                        .as_ref()
-                        .and_then(WeakEntity::upgrade)
-                {
-                    entity.update(cx, |shell, cx| shell.navigate_to(page, cx));
-                }
-                let _ = win_install::show_main_window();
+                self.launcher
+                    .open_or_focus(target_page, true, Some(self.clone()), cx);
             }
             TrayEvent::ToggleGateway => {
                 self.sync.toggle_gateway();
@@ -1497,9 +2158,21 @@ impl TrayCoordinator {
 
 fn main() -> ExitCode {
     // 04-cicd-ota.md §5.5.4 第 1 步：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
-    match zenpie_x::ota::replace::parse_apply_args(std::env::args()) {
+    match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
-            return match zenpie_x::ota::replace::run_apply_helper(&apply, cfg!(windows)) {
+            #[cfg(windows)]
+            win_console::clear_std_handle_inheritance();
+            // On Windows, wait for parent zenpie-desktop stdin pipe EOF first (anti-PID-reuse
+            // barrier), then if relaunching, ensure any lingering local zenpied is fully drained
+            // before atomic replacement swaps `zenpied.exe`.
+            if cfg!(windows) {
+                let mut sink = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+            }
+            if apply.relaunch {
+                desktop::updater::drain_daemon_for_manifest(&apply.manifest);
+            }
+            return match zenpie_x::ota::replace::run_apply_helper(&apply, false) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("zenpie-desktop: {e}");
@@ -1545,6 +2218,9 @@ fn main() -> ExitCode {
     if std::env::var_os("CARGO").is_some() {
         win_console::attach_parent_console();
     }
+
+    // 注册跨平台托盘空闲内存回收钩子（mimalloc `mi_collect(true)` + Windows working-set trim）
+    process_memory::register_hooks();
 
     // 注册 Windows COM 快捷方式、已知目录与托盘锚点定位后端（供自安装、Settings UI 与托盘小窗共用）
     #[cfg(windows)]
@@ -1653,6 +2329,32 @@ fn main() -> ExitCode {
                 zenpie_x::ota::PendingUpdate::None => {}
             }
         }
+        // If an older local `zenpied` survived OTA or manual upgrade (e.g. background QuitUiOnly
+        // or Windows rename-aside), drain it before tray sync starts so Desktop spawns the new
+        // sibling `zenpied` binary cleanly and immediately cleans up unlocked `.zenpie-previous*`.
+        if let Some(daemon_bin) = desktop::daemonctl::DaemonCtl::sibling_binary() {
+            match desktop::daemonctl::align_running_daemon_version_blocking(
+                dirs,
+                &daemon_bin,
+                env!("CARGO_PKG_VERSION"),
+                desktop::daemonctl::DEFAULT_STOP_TIMEOUT,
+            ) {
+                Ok(desktop::daemonctl::AlignOutcome::DrainedStale {
+                    from_version,
+                    to_version,
+                }) => {
+                    tracing::info!(
+                        from = %from_version,
+                        to = %to_version,
+                        "drained stale local zenpied on startup for automatic upgrade"
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("启动期对齐本机 zenpied 版本失败（将由会话层重试）：{e}");
+                }
+            }
+        }
     }
     let daemon_preexisting = if !args.demo
         && args.exit_after.is_none()
@@ -1668,92 +2370,69 @@ fn main() -> ExitCode {
         && resolved_dirs.is_some();
     let has_exit_after = args.exit_after.is_some();
     let dirs_for_app = resolved_dirs.clone();
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let start_tray_headless =
+        should_start_tray_headless(true, tray_runtime_enabled, args.minimized);
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let start_tray_headless = false;
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         minimized = args.minimized,
         demo = args.demo,
         tray_enabled = tray_runtime_enabled,
+        start_tray_headless,
         "zenpie-desktop starting"
     );
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            apply_theme(initial_theme, None, cx);
-            let mut win_prefs = initial_window.clone();
-            if !explicit_size {
-                let mut rects = Vec::new();
-                if let Some(primary) = cx.primary_display() {
-                    let b = primary.visible_bounds();
-                    rects.push((
-                        f32::from(b.origin.x),
-                        f32::from(b.origin.y),
-                        f32::from(b.size.width),
-                        f32::from(b.size.height),
-                    ));
-                }
-                for d in cx.displays() {
-                    let b = d.visible_bounds();
-                    let rect = (
-                        f32::from(b.origin.x),
-                        f32::from(b.origin.y),
-                        f32::from(b.size.width),
-                        f32::from(b.size.height),
-                    );
-                    if !rects.contains(&rect) {
-                        rects.push(rect);
-                    }
-                }
-                win_prefs.clamp_to_displays(&rects);
-            }
-            let win_size = gpui_kit::size(px(win_prefs.width), px(win_prefs.height));
-            let bounds = match (win_prefs.x, win_prefs.y) {
-                (Some(x), Some(y)) => Bounds::new(point(px(x), px(y)), win_size),
-                _ => Bounds::centered(None, win_size, cx),
-            };
-            let window_bounds = if win_prefs.maximized && !explicit_size {
-                WindowBounds::Maximized(bounds)
-            } else {
-                WindowBounds::Windowed(bounds)
-            };
-            // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
-            // macOS 红绿灯垂直居中于 44px 顶部栏
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                window_min_size: Some(gpui_kit::size(
-                    px(size::MIN_WINDOW.0),
-                    px(size::MIN_WINDOW.1),
-                )),
-                app_id: Some("dev.zenpie.desktop".into()),
-                show: !args.minimized,
-                focus: !args.minimized,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("ZenPie".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.), px(15.))),
-                }),
-                ..TitleBar::window_options()
-            };
-            let (page, theme, drawer) = (initial_page.clone(), initial_theme, args.drawer);
-            let demo = args.demo;
-            let notice = applied_notice.clone();
-            let explicit_quit = Arc::new(AtomicBool::new(false));
-            let main_window_handle: std::rc::Rc<std::cell::Cell<Option<AnyWindowHandle>>> =
-                std::rc::Rc::new(std::cell::Cell::new(None));
-            let main_scale_hint: std::rc::Rc<std::cell::Cell<f32>> =
-                std::rc::Rc::new(std::cell::Cell::new(1.0));
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let main_shell_entity: Rc<RefCell<Option<WeakEntity<ShellView>>>> =
-                Rc::new(RefCell::new(None));
+    let mut app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    if tray_runtime_enabled {
+        app = app.with_quit_mode(QuitMode::Explicit);
+    }
+    if start_tray_headless {
+        app = app.with_windowing(WindowingRequest::Headless);
+    }
+    app.on_reopen(|_cx| {
+        let _ = win_install::show_main_window();
+    });
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        apply_theme(initial_theme, None, cx);
 
-            // Windows & macOS: initialize always-on System Tray + GPUI frosted mini popover (left-click)
-            // + GPUI frosted quick menu (right-click) coordinator.
-            // `--demo` and `--exit-after-ms` intentionally skip tray creation so headless/smoke runs never hang.
+        let explicit_quit = Arc::new(AtomicBool::new(false));
+        let main_window_handle: Rc<Cell<Option<AnyWindowHandle>>> = Rc::new(Cell::new(None));
+        let main_scale_hint: Rc<Cell<f32>> = Rc::new(Cell::new(1.0));
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let main_shell_entity: Rc<RefCell<Option<WeakEntity<ShellView>>>> =
+            Rc::new(RefCell::new(None));
+
+        let launcher = MainWindowLauncher {
+            dirs: dirs_for_app.clone(),
+            initial_window: initial_window.clone(),
+            explicit_size,
+            initial_theme,
+            initial_page: initial_page.clone(),
+            initial_drawer: args.drawer,
+            demo: args.demo,
+            has_exit_after,
+            daemon_preexisting,
+            first_open: Rc::new(Cell::new(true)),
+            applied_notice: Rc::new(RefCell::new(applied_notice.clone())),
+            resume_page: Rc::new(RefCell::new(None)),
+            pending_open_page: Rc::new(RefCell::new(None)),
+            main_window_handle: main_window_handle.clone(),
+            main_window_opening: Rc::new(Cell::new(false)),
+            main_scale_hint: main_scale_hint.clone(),
+            explicit_quit: explicit_quit.clone(),
             #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let tray_coordinator: Option<TrayCoordinator> = if tray_runtime_enabled
-                && let Some(dirs) = dirs_for_app.clone()
-            {
+            main_shell: main_shell_entity.clone(),
+        };
+
+        // Windows & macOS: initialize always-on System Tray + GPUI frosted mini popover (left-click)
+        // + GPUI frosted quick menu (right-click) coordinator.
+        // `--demo` and `--exit-after-ms` intentionally skip tray creation so headless/smoke runs never hang.
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let tray_coordinator: Option<TrayCoordinator> =
+            if tray_runtime_enabled && let Some(dirs) = dirs_for_app.clone() {
                 let initial_snap = TraySnapshot::default();
                 let store = TrayStore::new(initial_snap.clone());
                 let (raw_tx, mut raw_rx) =
@@ -1761,10 +2440,12 @@ fn main() -> ExitCode {
                 let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
 
                 let notify_tx = raw_tx.clone();
-                let sync = Arc::new(spawn_tray_sync_worker(
+                let sync = Arc::new(spawn_tray_sync_worker_with_options(
                     store.clone(),
                     dirs.clone(),
                     daemon_preexisting,
+                    start_tray_headless,
+                    start_tray_headless,
                     Arc::new(move || {
                         let _ = notify_tx.send(native_tray::RawTraySignal::SnapshotUpdated);
                     }),
@@ -1772,10 +2453,16 @@ fn main() -> ExitCode {
 
                 match native_tray::NativeTray::create(&initial_snap, raw_tx, cx) {
                     Ok(native) => {
+                        #[cfg(windows)]
+                        win_window::set_tray_destroys_main(true);
+                        let lifecycle = Rc::new(RefCell::new(TrayWindowLifecycle::new(
+                            !start_tray_headless,
+                            !start_tray_headless,
+                        )));
                         let coord = TrayCoordinator {
                             store,
                             sync,
-                            config_dir: dirs.config.clone(),
+                            dirs: dirs.clone(),
                             event_tx,
                             active_popup: Rc::new(Cell::new(None)),
                             popup_dismissed: Rc::new(Cell::new(None)),
@@ -1783,13 +2470,16 @@ fn main() -> ExitCode {
                             popup_epoch: Rc::new(Cell::new(0)),
                             native_tray: Rc::new(RefCell::new(Some(native))),
                             main_shell: main_shell_entity.clone(),
+                            launcher: launcher.clone(),
+                            lifecycle,
                             explicit_quit: explicit_quit.clone(),
                             quit_started: Rc::new(Cell::new(false)),
                         };
-                        // Register a single global window-closed observer to clear `active_popup`
-                        // and record blur-dismiss timestamps without leaking per-open listeners.
+                        // Register a single global window-closed observer to clear popup/main handles
+                        // and schedule deferred GPU detach + memory reclamation when entering tray-idle.
                         let coord_closed = coord.clone();
-                        cx.on_window_closed(move |_cx, closed_id| {
+                        cx.on_window_closed(move |cx, closed_id| {
+                            let mut state_changed = false;
                             if let Some((kind, handle)) = coord_closed.active_popup.get()
                                 && handle.window_id() == closed_id
                             {
@@ -1802,6 +2492,24 @@ fn main() -> ExitCode {
                                         .popup_dismissed
                                         .set(Some((kind, Instant::now())));
                                 }
+                                coord_closed.lifecycle.borrow_mut().on_popup_closed();
+                                state_changed = true;
+                            }
+                            if let Some(handle) = coord_closed.launcher.main_window_handle.get()
+                                && handle.window_id() == closed_id
+                            {
+                                coord_closed.launcher.main_window_handle.set(None);
+                                coord_closed.launcher.main_window_opening.set(false);
+                                *coord_closed.main_shell.borrow_mut() = None;
+                                #[cfg(windows)]
+                                win_window::clear_main_hwnd();
+                                #[cfg(not(windows))]
+                                win_window::set_non_win_visible(false);
+                                coord_closed.lifecycle.borrow_mut().on_main_window_closed();
+                                state_changed = true;
+                            }
+                            if state_changed {
+                                coord_closed.schedule_idle_cleanup_if_needed(cx);
                             }
                         })
                         .detach();
@@ -1846,7 +2554,8 @@ fn main() -> ExitCode {
                         .detach();
 
                         // Ensure OS-level quit (Cmd+Q / OTA QuitApp) also removes the tray icon
-                        // immediately and drains any owned daemon cleanly.
+                        // immediately and drains any owned daemon (or any local daemon when an
+                        // OTA update is staged to swap binaries on exit).
                         let coord_quit = coord.clone();
                         cx.on_app_quit(move |cx| {
                             let already = coord_quit.quit_started.replace(true);
@@ -1854,14 +2563,33 @@ fn main() -> ExitCode {
                             coord_quit.close_popup(cx);
                             let _ = coord_quit.native_tray.borrow_mut().take();
                             let sync = coord_quit.sync.clone();
+                            let dirs = coord_quit.dirs.clone();
                             let bg = cx.background_executor().clone();
                             async move {
                                 if !already {
                                     bg.spawn(async move {
-                                        sync.shutdown_for_quit(
-                                            QuitScope::OwnedOnly,
-                                            Duration::from_secs(3),
+                                        let pending_ota = desktop::updater::has_pending_update(
+                                            &dirs.data,
+                                            env!("CARGO_PKG_VERSION"),
                                         );
+                                        if pending_ota {
+                                            let daemon_bin =
+                                                desktop::daemonctl::DaemonCtl::sibling_binary();
+                                            desktop::updater::drain_local_daemon_blocking(
+                                                &dirs.runtime,
+                                                daemon_bin.as_deref(),
+                                                Duration::from_secs(10),
+                                            );
+                                            sync.shutdown_for_quit(
+                                                QuitScope::UiOnly,
+                                                Duration::from_secs(2),
+                                            );
+                                        } else {
+                                            sync.shutdown_for_quit(
+                                                QuitScope::OwnedOnly,
+                                                Duration::from_secs(3),
+                                            );
+                                        }
                                     })
                                     .await;
                                 }
@@ -1873,6 +2601,13 @@ fn main() -> ExitCode {
                     }
                     Err(err) => {
                         tracing::warn!("系统托盘初始化失败（将降级为直接关闭退出）：{err}");
+                        cx.set_quit_mode(QuitMode::Default);
+                        if start_tray_headless && cx.graphical_environment().is_none() {
+                            cx.request_windowing(WindowingRequest::Windowed(
+                                GraphicalEnvironment::detect(),
+                            ))
+                            .detach();
+                        }
                         None
                     }
                 }
@@ -1880,149 +2615,72 @@ fn main() -> ExitCode {
                 None
             };
 
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            let _ = tray_runtime_enabled;
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let _ = (tray_runtime_enabled, start_tray_headless);
 
-            let main_handle_open = main_window_handle.clone();
-            let scale_for_open = main_scale_hint.clone();
-            let close_explicit_quit = explicit_quit.clone();
-            let close_dirs = dirs_for_app.clone();
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let close_tray_coord = tray_coordinator.clone();
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let shell_for_open = main_shell_entity.clone();
+        // Open the main window immediately unless booted headless into system tray (`--minimized`).
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if start_tray_headless && let Some(coord) = &tray_coordinator {
+            coord.schedule_idle_cleanup_if_needed(cx);
+        } else {
+            launcher.open_or_focus(None, !args.minimized, tray_coordinator.clone(), cx);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        launcher.open_or_focus(None, !args.minimized, cx);
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                main_handle_open.set(Some(window.window_handle()));
-                scale_for_open.set(window.scale_factor());
-                #[cfg(windows)]
-                {
-                    win_window::capture_main_hwnd();
-                    win_icon::apply_process_window_icons();
-                }
-
-                // Wire main-window close interception: hide to tray on Windows/macOS when
-                // `close_to_tray` is enabled; cleanly exit and shut down owned daemon otherwise.
-                window.on_window_should_close(cx, move |_window, cx| {
-                    let close_to_tray_pref = close_dirs
-                        .as_ref()
-                        .map(|d| DesktopPrefs::load(&d.config).0.close_to_tray)
-                        .unwrap_or(false);
-                    #[cfg(any(target_os = "windows", target_os = "macos"))]
-                    let supports_tray = close_tray_coord
-                        .as_ref()
-                        .is_some_and(|c| c.native_tray.borrow().is_some());
-                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                    let supports_tray = false;
-
-                    let action = decide_window_close(CloseDecisionInput {
-                        supports_tray,
-                        close_to_tray_pref,
-                        explicit_quit: close_explicit_quit.load(Ordering::SeqCst),
-                        demo_mode: demo,
-                        has_exit_after,
-                    });
-                    match action {
-                        CloseAction::HideToTray => {
-                            let _ = win_install::hide_main_window();
-                            false
-                        }
-                        CloseAction::AllowClose => {
-                            if demo || has_exit_after {
-                                cx.quit();
-                                return true;
-                            }
-                            #[cfg(any(target_os = "windows", target_os = "macos"))]
-                            if let Some(coord) = &close_tray_coord {
-                                if coord.quit_started.get() {
-                                    return true;
-                                }
-                                coord.begin_graceful_quit(QuitScope::OwnedOnly, cx);
-                                return false;
-                            }
-                            if !daemon_preexisting && let Some(dirs) = close_dirs.clone() {
-                                let _ = win_install::hide_main_window();
-                                let runtime = dirs.runtime;
-                                cx.spawn(async move |cx| {
-                                    cx.background_executor()
-                                        .spawn(async move {
-                                            stop_owned_daemon_blocking(&runtime);
-                                        })
-                                        .await;
-                                    cx.update(|cx| cx.quit());
-                                })
-                                .detach();
-                                false
-                            } else {
-                                cx.quit();
-                                true
-                            }
-                        }
-                    }
-                });
-
-                let view = cx.new(|cx| {
-                    let mut view = ShellView::new(page, theme, drawer).with_focus(cx);
-                    if let Some(ver) = notice {
-                        view.set_ota_hint(Some(format!("已更新到 v{ver}")));
-                    }
-                    if !demo {
-                        view.connect_local(cx);
-                    }
-                    view.observe_window(window, cx);
-                    view
-                });
+        let cmd_launcher = launcher.clone();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let cmd_tray_coord = tray_coordinator.clone();
+        cx.spawn(async move |cx| {
+            while let Some(cmd) = window_cmd_rx.recv().await {
+                let l = cmd_launcher.clone();
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
-                {
-                    *shell_for_open.borrow_mut() = Some(view.downgrade());
-                }
-                view
-            })
-            .detach_and_log_err(cx);
-            cx.spawn(async move |cx| {
-                while let Some(cmd) = window_cmd_rx.recv().await {
-                    let handle_ref = main_window_handle.clone();
-                    cx.update(|cx| {
-                        let target = handle_ref.get().or_else(|| cx.windows().into_iter().next());
-                        match cmd {
-                            WindowCommand::Focus | WindowCommand::Show => {
-                                #[cfg(target_os = "macos")]
-                                cx.activate(true);
-                                if let Some(h) = target
-                                    && h.update(cx, |_, window, _| window.activate_window())
-                                        .is_err()
-                                    && let Some(fallback) = cx.windows().into_iter().next()
-                                {
-                                    handle_ref.set(Some(fallback));
-                                    let _ = fallback.update(cx, |_, window, _| {
-                                        window.activate_window();
-                                    });
-                                }
-                            }
-                            WindowCommand::Hide => {
+                let tc = cmd_tray_coord.clone();
+                cx.update(|cx| match cmd {
+                    WindowCommand::Focus | WindowCommand::Show => {
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        l.open_or_focus(None, true, tc, cx);
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                        l.open_or_focus(None, true, cx);
+                    }
+                    WindowCommand::Hide =>
+                    {
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        if let Some(coord) = &tc {
+                            coord.hide_main_window_to_tray(cx);
+                        } else {
+                            #[cfg(target_os = "macos")]
+                            cx.hide();
+                        }
+                    }
+                    WindowCommand::ToggleVisible => {
+                        if l.main_window_handle.get().is_some() {
+                            #[cfg(any(target_os = "windows", target_os = "macos"))]
+                            if let Some(coord) = &tc {
+                                coord.hide_main_window_to_tray(cx);
+                            } else {
                                 #[cfg(target_os = "macos")]
                                 cx.hide();
                             }
-                            WindowCommand::ToggleVisible => {
-                                #[cfg(target_os = "macos")]
-                                cx.activate(true);
-                                if let Some(h) = target {
-                                    let _ = h.update(cx, |_, window, _| window.activate_window());
-                                }
-                            }
+                        } else {
+                            #[cfg(any(target_os = "windows", target_os = "macos"))]
+                            l.open_or_focus(None, true, tc, cx);
+                            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                            l.open_or_focus(None, true, cx);
                         }
-                    });
-                }
+                    }
+                });
+            }
+        })
+        .detach();
+        if let Some(after) = args.exit_after {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(after).await;
+                cx.update(|cx| cx.quit());
             })
             .detach();
-            if let Some(after) = args.exit_after {
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(after).await;
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
-            }
-        });
+        }
+    });
     ExitCode::SUCCESS
 }
 
@@ -2070,6 +2728,17 @@ mod tests {
             })
         );
         assert!(parse_args(["--unknown"]).is_err());
+    }
+
+    #[test]
+    fn process_memory_hooks_collect_and_trim_safely() {
+        super::process_memory::register_hooks();
+        // Allocate and drop a sizable temporary buffer so mimalloc actually has pages to collect.
+        let mut buf = vec![0xA5u8; 4 * 1024 * 1024];
+        std::hint::black_box(buf.as_mut_ptr());
+        drop(buf);
+        desktop::tray_memory::collect_allocator_memory();
+        desktop::tray_memory::reclaim_tray_idle_memory();
     }
 
     #[test]
