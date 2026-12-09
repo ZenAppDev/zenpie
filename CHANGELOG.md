@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
 - 正式退役 ABI 0.1（ADR-0011）：宿主统一执行 Core Wasm ABI `1.0`，不再加载 `0.1` 过渡期插件；官方插件仓同步发布 15 个 `1.0.0` 正式插件包。
 - 桌面端界面与工作流全面重构：升级应用主骨架与主题视觉、双宿主插件中心、供应商与 KeyPool 抽屉、逐 Agent 接管与维度开关（支持合并/全量接管及 Zed 钥匙串同步）以及完整的跨设备 Git 同步设置页。
 - 供应商模型自动发现与 MCP 服务管理：新增上游 `/models` 自动与手动发现引擎（30 分钟磁盘 SWR 缓存、SingleFlight 去重与增量路由同步），以及内置精选 MCP 目录、自定义 HTTP/stdio MCP 服务 CRUD 与连通性测试。
@@ -52,7 +54,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.2.0
