@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-09
+
 - **桌面端 Google Material 3 全面改版与系统托盘**：重构全部桌面端页面（总览、模型与供应商、Agent 接入、MCP、技能库、用量与请求详情、运行日志、插件管理、网关节点与通用设置）与可折叠二级侧栏，新增 6 套主题（实体双色、原生磨砂与半透明渐变）、7 种 WCAG AA 强调色、自定义 UI/等宽字体与 `90–125%` 文本缩放；Windows 与 macOS 新增系统托盘、关闭最小化到托盘、左键 `440px` 磨砂快捷浮层与右键 `248px` 自绘磨砂菜单（区分「仅退出界面」与「全部退出」）。
 - **内置四大核心中枢与 `zenpie-decl 1.1`（ADR-0014）**：`zenpied` 内置纯 Rust 路由引擎、MCP 与联网搜索 Hub 及 OpenAI Chat / OpenAI Responses / Anthropic / Gemini 四协议 12 组兜底转换，`zenpie-agent` 内置 Skills Hub（POSIX 相对路径分离远端锁入与本机技能，自动迁移压缩旧内联数据）；全新安装默认关闭内置 MCP 与技能库入口（按需一键启用，外部独占插件显式激活时仍优先接管）；`zenpie-decl` 以加法兼容方式新增 `1.1` 类型化配置、动作与状态 Schema。
 - **网关模型治理与观测增强**：新增供应商模型可见性开关、模型级上下文窗口上限与推理强度配置、通用多 Key 池与路由策略配置、请求详情追踪及网络代理/日志管理 API。
@@ -71,7 +73,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...v0.4.4
 [0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.4.0
