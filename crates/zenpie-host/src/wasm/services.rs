@@ -84,7 +84,7 @@ impl HttpPolicy {
         self.check_inner(url, caps, granted, false)
     }
 
-    /// 核验 provider 插件 URL：额外允许白名单内的公网明文 HTTP，私有 IP 策略保持不变。
+    /// 核验 provider 插件 URL：额外允许白名单内的 HTTP；仅声明 `allow_private_network` 时放行内网。
     pub fn check_provider(
         &self,
         url: &str,
@@ -101,6 +101,7 @@ impl HttpPolicy {
         granted: &[String],
         provider: bool,
     ) -> Result<(), PluginError> {
+        let allow_private = self.allow_private_ip || provider && caps.allow_private_network;
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
@@ -118,11 +119,11 @@ impl HttpPolicy {
         let host = match parsed.host() {
             Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
             Some(url::Host::Ipv4(ip)) => {
-                self.check_ip(IpAddr::V4(ip))?;
+                self.check_ip(IpAddr::V4(ip), allow_private)?;
                 ip.to_string()
             }
             Some(url::Host::Ipv6(ip)) => {
-                self.check_ip(IpAddr::V6(ip))?;
+                self.check_ip(IpAddr::V6(ip), allow_private)?;
                 ip.to_string()
             }
             None => return Err(PluginError::invalid_input("URL 缺少主机名")),
@@ -141,8 +142,8 @@ impl HttpPolicy {
         }
     }
 
-    fn check_ip(&self, ip: IpAddr) -> Result<(), PluginError> {
-        if self.allow_private_ip {
+    fn check_ip(&self, ip: IpAddr, allow_private: bool) -> Result<(), PluginError> {
+        if allow_private {
             return Ok(());
         }
         if !zenpie_core::net::public_destination(ip) {
@@ -1017,8 +1018,10 @@ impl LocalProbe for FsLocalProbe {
 /// 一个插件运行时可用的全部宿主服务。缺省的服务对应导入一律返回 `unsupported`。
 #[derive(Clone, Default)]
 pub struct HostServices {
-    /// 出站 HTTP。
+    /// 默认出站 HTTP；直连时只解析公网地址。
     pub http: Option<Arc<dyn HttpTransport>>,
+    /// 声明 `allow_private_network` 的 provider 使用的出站 HTTP。
+    pub http_private: Option<Arc<dyn HttpTransport>>,
     /// 出站策略。
     pub http_policy: HttpPolicy,
     /// 用户运行期授权的额外主机。
@@ -1043,6 +1046,7 @@ impl fmt::Debug for HostServices {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostServices")
             .field("http", &self.http.is_some())
+            .field("http_private", &self.http_private.is_some())
             .field("http_policy", &self.http_policy)
             .field("host_grants", &self.host_grants.is_some())
             .field("settings", &self.settings.is_some())
@@ -1141,7 +1145,21 @@ mod tests {
             strict
                 .check_provider("http://127.0.0.1:11434/v1/chat", &c, &[])
                 .is_err(),
-            "provider HTTP 不得绕过私有 IP 防护"
+            "未声明能力时不得绕过私有 IP 防护"
+        );
+        let mut private = c;
+        private.allow_private_network = true;
+        assert!(
+            strict
+                .check_provider("http://127.0.0.1:11434/v1/chat", &private, &[])
+                .is_ok(),
+            "显式声明后允许 provider 访问白名单内网地址"
+        );
+        assert!(
+            strict
+                .check("https://127.0.0.1:11434/v1/chat", &private, &[])
+                .is_err(),
+            "非 provider 不得复用内网能力"
         );
     }
 

@@ -199,8 +199,16 @@ impl Shared {
         let transport = zenpie_core::net::plugin_http_client(&net, !http_policy.allow_private_ip)
             .map(ReqwestTransport::new)
             .map_err(|e| GatewayError::Config(e.to_string()))?;
+        let private_transport = if http_policy.allow_private_ip {
+            transport.clone()
+        } else {
+            zenpie_core::net::plugin_http_client(&net, false)
+                .map(ReqwestTransport::new)
+                .map_err(|e| GatewayError::Config(e.to_string()))?
+        };
         let services = HostServices {
             http: Some(Arc::new(transport)),
+            http_private: Some(Arc::new(private_transport)),
             http_policy,
             host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
             settings: Some(Arc::new(ConfigSettings(Arc::clone(&config)))),

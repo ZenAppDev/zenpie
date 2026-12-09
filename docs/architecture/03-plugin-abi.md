@@ -216,7 +216,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 
 ### Stage 5：隔离执行与闲置回收
 
-- 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）及 `host-local-probe`（核验规范化真实路径位于 `agent_paths` 白名单内，防符号链接逃逸）均在宿主侧强制守门。
+- 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略；仅用户确认 `allow_private_network = true` 的纯 provider 插件可使用不滤私网的独立客户端，DNS 解析结果同样放行）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）及 `host-local-probe`（核验规范化真实路径位于 `agent_paths` 白名单内，防符号链接逃逸）均在宿主侧强制守门。
 - 每次调用同时受 Fuel 指令预算与宿主 `tokio::time::timeout` 约束，指令耗尽在解释器边界安全中止。
 - **闲置回收**：`lazy` 插件连续 `idle_reclaim_secs` 无调用后自动释放 `StorePool` 实例（及 `mcp-hub` 懒启动的 stdio 子进程），保留内存中的 `Arc<wasmi::Module>` 以便下次瞬时恢复。
 

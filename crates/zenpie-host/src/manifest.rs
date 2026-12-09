@@ -92,8 +92,10 @@ pub struct ModuleDecl {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Capabilities {
-    /// 主机白名单，只写主机名；普通插件仅 HTTPS，provider 可访问公网 HTTP。
+    /// 主机白名单，只写主机名；普通插件仅 HTTPS，provider 可访问 HTTP。
     pub http_allow_hosts: Vec<String>,
+    /// 是否允许 provider 访问私有、回环与链路本地地址（含 DNS 解析结果）。
+    pub allow_private_network: bool,
     /// 可经能力总线调用的槽位。
     pub use_slots: Vec<Slot>,
     /// 是否开放 `data/` 隔离 KV。
@@ -108,6 +110,7 @@ impl Capabilities {
     /// 该声明是否为空（用于判断「权限是否扩张」）。
     pub fn is_empty(&self) -> bool {
         self.http_allow_hosts.is_empty()
+            && !self.allow_private_network
             && self.use_slots.is_empty()
             && !self.storage
             && self.agent_paths.is_empty()
@@ -324,6 +327,16 @@ impl Manifest {
             if !valid_allow_host(host) {
                 return Err(ManifestError::InvalidAllowHost { host: host.clone() });
             }
+        }
+
+        if self.capabilities.allow_private_network
+            && let Some(slot) = slots.iter().find(|s| **s != Slot::Provider)
+        {
+            return Err(ManifestError::CapabilityNotAllowedForSlot {
+                capability: "allow_private_network".to_string(),
+                slot: slot.as_str().to_string(),
+                allowed: vec![Slot::Provider.as_str().to_string()],
+            });
         }
 
         if !has_local_slot {
