@@ -21,7 +21,7 @@
 
 修改这些文件之前，先打开对应的 ADR。
 
-- `.github/workflows/rust.yml`：ADR-0012
+- `.github/workflows/ci.yml`：ADR-0012
 - `assets/brand/**`：ADR-0008
 - ``
   - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0012

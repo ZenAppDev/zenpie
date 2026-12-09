@@ -21,7 +21,7 @@ disable-model-invocation: true
 1. **调整架构。** 让每份状态只有一个所有者，让每件事只有一种做法。把内部实现设为私有，让错误的引用无法编译。删除会被照抄的旧写法和死代码。
 2. **用类型或检查拦截。** 让错误的状态无法用类型表达。类型做不到时，添加检查，并在报错信息里写明应该改用哪个文件、类型或函数。本仓库的检查位于：
    - crate 分层和依赖方向：`tests/deps/tests/workspace.rs`
-   - 依赖许可和零 C 依赖：`deny.toml`、`.github/workflows/rust.yml`
+   - 依赖许可和零 C 依赖：`deny.toml`、`.github/workflows/ci.yml`
    - 文档和 agent 上下文：`scripts/context-lint.mjs`，每条新规则都在 `scripts/context-lint.test.mjs` 中配一条测试
    - ADR 和 `docs/` 目录结构：`docstrata check`
 3. **补充行为测试。** 修改两类无效测试：行为出错时仍然通过的测试，以及只改内部实现就失败的测试。

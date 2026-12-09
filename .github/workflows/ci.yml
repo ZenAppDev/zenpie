@@ -1,4 +1,4 @@
-name: Rust
+name: CI
 
 on:
   pull_request:
@@ -26,7 +26,7 @@ permissions:
 
 # 同一分支 / PR 的新推送取消旧运行，避免 Runner 积压
 concurrency:
-  group: rust-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -354,6 +354,8 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
+          provenance: false
           labels: |
             org.opencontainers.image.title=zenpied
             org.opencontainers.image.description=ZenPie headless gateway daemon
