@@ -26,6 +26,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # 04-cicd-ota.md §3.6：无头 zenpied 官方镜像（GHCR 仓库名必须小写）
+  IMAGE: ghcr.io/zenappdev/zenpie/zenpied
 
 jobs:
   classify-push:
@@ -347,8 +349,64 @@ jobs:
         if: always() && runner.os == 'macOS'
         run: python3 scripts/release/macos_sign.py cleanup
 
+  release-image:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true'
+    # 04-cicd-ota.md §3.6：两种架构各在原生 Runner 上构建（不走 QEMU 模拟编译），
+    # 只按摘要推送、不挂任何标签；Release 创建成功后才由 release-image-tags 挂上 vX.Y.Z
+    name: Release Image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.title=zenpied
+            org.opencontainers.image.description=ZenPie headless gateway daemon
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.release-plan.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=zenpied-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=zenpied-${{ matrix.arch }}
+      - env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digests/$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
   release-publish:
-    needs: [release-plan, release-build, fmt, deps, gateway-zero-c, publishable, test, desktop-smoke, check-release]
+    needs: [release-plan, release-build, release-image, fmt, deps, gateway-zero-c, publishable, test, desktop-smoke, check-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -378,9 +436,60 @@ jobs:
           gh release create "$TAG" dist/* --target "$SHA" --prerelease --title "ZenPie $TAG" --notes-file release-notes.md
           python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
 
+  release-image-tags:
+    # 独立成作业：挂标签失败时可单独「Re-run failed jobs」，不会重跑已成功的 gh release create
+    needs: [release-plan, release-publish]
+    name: Release Image Tags
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag multi-arch image
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sources=()
+          for arch in amd64 arm64; do
+            digest=$(cat "$RUNNER_TEMP/digests/$arch")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sources+=("$IMAGE@$digest")
+          done
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=ZenPie headless gateway daemon" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$SHA" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            -t "$IMAGE:$TAG" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+
+  release-image-latest:
+    # 本次 Release 恰好是 GitHub 上的 Latest 时才把 :latest 指过来；预发布不动 :latest
+    needs: release-image-tags
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-latest.yml
+
   release-cleanup:
     if: always() && needs.release-plan.outputs.cleanup_ref != ''
-    needs: [release-plan, release-build, release-publish]
+    needs: [release-plan, release-build, release-image, release-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
