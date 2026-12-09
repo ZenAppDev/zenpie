@@ -502,11 +502,7 @@ async fn save_builtin_mcp_assignments(
 }
 
 fn effective_skills_enabled(gateway_skills_enabled: bool, host: &LocalHost) -> bool {
-    if host.has_installed_skills_plugin() {
-        host.active_skills_plugin().is_some()
-    } else {
-        gateway_skills_enabled || host.skills_enabled()
-    }
+    host.skills_enabled() || (!host.has_installed_skills_plugin() && gateway_skills_enabled)
 }
 
 async fn snapshot(
@@ -2895,7 +2891,8 @@ async fn run(
                         let _ = reply.send(out);
                     }
                     Command::SetMcpEnabled(enabled) => {
-                        match admin
+                        let mut first_err: Option<String> = None;
+                        if let Err(e) = admin
                             .put_mcp_config(&UpdateMcpConfigRequest {
                                 enabled: Some(enabled),
                                 assignments: None,
@@ -2903,7 +2900,30 @@ async fn run(
                             })
                             .await
                         {
-                            Ok(_) => {
+                            first_err = Some(e.to_string());
+                        }
+                        if !enabled
+                            && first_err.is_none()
+                            && let Ok(gw_plugins) = admin.plugins().await
+                        {
+                            // Ensure any active external `Slot::Mcp` plugin is also disabled so
+                            // `Status.mcp_enabled` (`bus.active(Slot::Mcp).is_some() || cfg.mcp.enabled`)
+                            // genuinely turns off even on upgrades from external `mcp-hub.wasm`.
+                            for p in gw_plugins {
+                                let is_mcp_slot = p.slots.iter().any(|s| s.slot == "mcp");
+                                let is_active = p.enabled
+                                    || matches!(p.state, PluginState::Active { .. });
+                                if is_mcp_slot
+                                    && is_active
+                                    && let Err(e) = admin.disable(&p.id).await
+                                {
+                                    first_err = Some(e.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        match first_err {
+                            None => {
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
                                 }
@@ -2914,7 +2934,7 @@ async fn run(
                                     "已停用并隐藏 MCP 工具中心".into()
                                 }));
                             }
-                            Err(e) => {
+                            Some(e) => {
                                 let _ = tx.send(Update::Error(format!(
                                     "更新 MCP 工具开关失败：{e}"
                                 )));
@@ -2922,6 +2942,14 @@ async fn run(
                         }
                     }
                     Command::SetSkillsEnabled(enabled) => {
+                        let mut ext_err: Option<String> = None;
+                        if !enabled && let Some(ext_id) = host.active_skills_plugin() {
+                            // Disable any active external `Slot::Skills` plugin so turning off
+                            // Skills genuinely hides the hub instead of staying pinned ON.
+                            if let Err(e) = host.set_enabled(&ext_id, false).await {
+                                ext_err = Some(e.to_string());
+                            }
+                        }
                         let gw_res = admin
                             .put_skills_config(&SkillsConfigDto { enabled })
                             .await
@@ -2929,8 +2957,8 @@ async fn run(
                         let local_res = host
                             .set_builtin_skills_enabled(enabled)
                             .map_err(|e| e.to_string());
-                        match (gw_res, local_res) {
-                            (Ok(_), Ok(())) => {
+                        match (ext_err, gw_res, local_res) {
+                            (None, Ok(_), Ok(())) => {
                                 let _ = host.refresh().await;
                                 if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                     let _ = tx.send(s);
@@ -2942,7 +2970,7 @@ async fn run(
                                     "已停用并隐藏技能库".into()
                                 }));
                             }
-                            (Err(e), _) | (_, Err(e)) => {
+                            (Some(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                                 let _ = tx.send(Update::Error(format!(
                                     "更新技能库开关失败：{e}"
                                 )));
@@ -2960,6 +2988,7 @@ async fn run(
                         {
                             Ok(()) => match admin.put_mcp_search(&cfg).await {
                                 Ok(_) => {
+                                    let _ = tx.send(Update::McpSearch(cfg));
                                     push_runtime_views(&admin, &host, tx).await;
                                     let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
                                 }
@@ -3705,5 +3734,23 @@ mod tests {
         let glm = items.iter().find(|i| i.id == "glm-5.4").expect("glm-5.4");
         assert_eq!(glm.providers.len(), 1);
         assert_eq!(glm.providers[0].provider, "glm-bigmodel-coding");
+    }
+
+    #[test]
+    fn effective_skills_enabled_tracks_builtin_and_disabled_external_plugin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = zenpie_x::dirs::Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+        let host = zenpie_agent::LocalHost::open_for_current_user_dirs(dirs).expect("open host");
+
+        // Fresh install: disabled unless explicitly opted in.
+        assert!(!super::effective_skills_enabled(false, &host));
+        assert!(super::effective_skills_enabled(true, &host));
+
+        // Explicit local enable flips effective state ON; explicit disable flips it OFF.
+        host.set_builtin_skills_enabled(true).expect("enable");
+        assert!(super::effective_skills_enabled(false, &host));
+        host.set_builtin_skills_enabled(false).expect("disable");
+        assert!(!super::effective_skills_enabled(false, &host));
     }
 }

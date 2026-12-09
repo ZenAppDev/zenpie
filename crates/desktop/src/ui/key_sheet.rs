@@ -3488,14 +3488,6 @@ impl Render for McpServerEditSheetView {
 // 4. WebSearch Source Sheet (Preserved signature for matrix.rs)
 // =========================================================================
 
-const SEARCH_KINDS: [(&str, &str); 5] = [
-    ("anysearch", "AnySearch（支持免密钥搜索与网页抓取）"),
-    ("tavily", "Tavily（支持搜索与网页抓取）"),
-    ("exa", "Exa（支持搜索与网页抓取）"),
-    ("brave", "Brave Search（仅搜索）"),
-    ("searxng", "SearXNG（自建实例）"),
-];
-
 struct SearchSourceSheetView {
     tx: UnboundedSender<Command>,
     plugin_id: String,
@@ -3505,6 +3497,7 @@ struct SearchSourceSheetView {
     id_input: Entity<InputState>,
     base_url_input: Entity<InputState>,
     pool_input: Entity<InputState>,
+    api_key_input: Option<Entity<InputState>>,
     enabled: bool,
     busy: bool,
     error: Option<String>,
@@ -3522,38 +3515,29 @@ pub(super) fn open_search_source_sheet(
     edit_index: Option<usize>,
     preset_kind: Option<&str>,
 ) {
+    let specs = &crate::hub::SEARCH_KIND_SPECS;
     let cur = edit_index.and_then(|i| existing.get(i)).cloned();
     let kind_idx = cur
         .as_ref()
-        .and_then(|c| SEARCH_KINDS.iter().position(|(k, _)| *k == c.kind))
-        .or_else(|| preset_kind.and_then(|pk| SEARCH_KINDS.iter().position(|(k, _)| *k == pk)))
-        .or_else(|| {
-            SEARCH_KINDS.iter().position(|(k, _)| {
-                !existing
-                    .iter()
-                    .any(|s| s.kind.eq_ignore_ascii_case(k) || s.id.eq_ignore_ascii_case(k))
-            })
+        .and_then(|c| {
+            specs
+                .iter()
+                .position(|s| s.kind.eq_ignore_ascii_case(&c.kind))
         })
-        .unwrap_or(0);
-    let default_kind = SEARCH_KINDS[kind_idx].0;
+        .unwrap_or_else(|| crate::hub::default_add_search_kind_index(&existing, preset_kind));
+    let default_kind = specs[kind_idx].kind;
     let id_default = cur
         .as_ref()
         .map(|c| c.id.clone())
-        .unwrap_or_else(|| default_kind.to_string());
+        .unwrap_or_else(|| crate::hub::next_unique_search_source_id(&existing, default_kind));
     let base_default = cur
         .as_ref()
         .map(|c| c.base_url.clone())
         .unwrap_or_else(|| default_search_base_url(default_kind).to_string());
     let pool_default = cur
         .as_ref()
-        .and_then(|c| c.pool.clone())
-        .unwrap_or_else(|| {
-            if default_kind == "searxng" {
-                String::new()
-            } else {
-                default_kind.to_string()
-            }
-        });
+        .map(|c| c.pool.clone().unwrap_or_default())
+        .unwrap_or_else(|| crate::hub::default_search_pool_for(default_kind, &id_default));
     let enabled = cur.as_ref().is_none_or(|c| c.enabled);
 
     let title = if edit_index.is_some() {
@@ -3563,18 +3547,25 @@ pub(super) fn open_search_source_sheet(
     };
     let id_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("搜索源名称，如 anysearch / tavily / searx")
+            .placeholder("搜索源唯一名称，如 tavily / searxng-2")
             .default_value(id_default)
     });
     let base_url_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("https://api.anysearch.com")
+            .placeholder("https://api.tavily.com 或自建 SearXNG 地址")
             .default_value(base_default)
     });
     let pool_input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("留空表示免密钥访问（AnySearch/SearXNG 支持）")
+            .placeholder("留空表示免密钥访问（仅 AnySearch / SearXNG 支持）")
             .default_value(pool_default)
+    });
+    let api_key_input = edit_index.is_none().then(|| {
+        cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("可选，立即绑定一把 API 密钥（留空可保存后在卡片内填写）")
+        })
     });
     let sheet_anim_id = next_sheet_anim_id("search-source-sheet");
 
@@ -3587,6 +3578,7 @@ pub(super) fn open_search_source_sheet(
         id_input,
         base_url_input,
         pool_input,
+        api_key_input,
         enabled,
         busy: false,
         error: None,
@@ -3604,42 +3596,43 @@ pub(super) fn open_search_source_sheet(
 
 impl SearchSourceSheetView {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = SEARCH_KINDS[self.kind_idx].0.to_string();
-        let id = self.id_input.read(cx).value().trim().to_string();
-        let base_url = self.base_url_input.read(cx).value().trim().to_string();
-        let pool_raw = self.pool_input.read(cx).value().trim().to_string();
-        if id.is_empty() {
-            self.error = Some("搜索源标识不能为空".into());
-            cx.notify();
-            return;
-        }
-        if kind == "searxng" && base_url.is_empty() {
-            self.error = Some("SearXNG 必须填写自建实例地址".into());
-            cx.notify();
-            return;
-        }
-        let draft = SearchSourceDraft {
-            id: id.clone(),
-            kind: kind.clone(),
-            base_url: if base_url.is_empty() {
-                default_search_base_url(&kind).to_string()
-            } else {
-                base_url
-            },
-            pool: (!pool_raw.is_empty()).then_some(pool_raw),
-            enabled: self.enabled,
+        let spec = crate::hub::SEARCH_KIND_SPECS[self.kind_idx];
+        let id = self.id_input.read(cx).value().to_string();
+        let base_url = self.base_url_input.read(cx).value().to_string();
+        let pool_raw = self.pool_input.read(cx).value().to_string();
+        let draft = match crate::hub::validate_and_build_search_source(
+            &self.existing,
+            self.edit_index,
+            spec.kind,
+            &id,
+            &base_url,
+            &pool_raw,
+            self.enabled,
+        ) {
+            Ok(d) => d,
+            Err(msg) => {
+                self.error = Some(msg);
+                cx.notify();
+                return;
+            }
         };
+
+        let raw_secret = self
+            .api_key_input
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string());
+        let (draft, initial_api_key) = crate::hub::prepare_search_source_with_initial_key(
+            draft,
+            self.edit_index.is_none(),
+            raw_secret.as_deref(),
+        );
+
         let mut next = self.existing.clone();
         if let Some(idx) = self.edit_index {
             if idx < next.len() {
                 next[idx] = draft;
             }
         } else {
-            if next.iter().any(|s| s.id == id) {
-                self.error = Some(format!("搜索源「{id}」已存在"));
-                cx.notify();
-                return;
-            }
             next.push(draft);
         }
 
@@ -3648,6 +3641,7 @@ impl SearchSourceSheetView {
         let req = Request::SaveSearchSources {
             plugin_id: self.plugin_id.clone(),
             sources: next,
+            initial_api_key,
         };
         self._task = Some(send_hub_request(
             self.tx.clone(),
@@ -3668,58 +3662,156 @@ impl SearchSourceSheetView {
 
 impl Render for SearchSourceSheetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let specs = &crate::hub::SEARCH_KIND_SPECS;
+        let is_edit = self.edit_index.is_some();
+        let active_spec = specs[self.kind_idx];
+        let selectable = crate::hub::selectable_search_kinds(&self.existing, self.edit_index);
+        let added_cloud_names =
+            crate::hub::already_added_single_instance_names(&self.existing, self.edit_index);
+        let has_existing_searxng =
+            crate::hub::is_search_kind_added(&self.existing, "searxng", self.edit_index);
+
         let mut body = div().flex().flex_col().gap_3().pb_4();
         if let Some(err) = &self.error {
             body = body.child(sheet_error_box(err, cx));
         }
 
         let mut presets = div().flex().flex_wrap().gap_2();
-        for (i, (kind, label)) in SEARCH_KINDS.iter().enumerate() {
-            let k = (*kind).to_string();
+        for (i, spec) in specs.iter().enumerate() {
+            let is_selectable = selectable.contains(&i);
+            // In Add mode, hide already-added single-instance cloud engines so users only see
+            // genuinely addable engines (plus multi-instance SearXNG).
+            if !is_edit && !is_selectable {
+                continue;
+            }
+            let chip_label: String = if !is_selectable {
+                format!("{}（已添加）", spec.display_name)
+            } else if spec.kind == "searxng" && !is_edit && has_existing_searxng {
+                "SearXNG（新增自建实例）".to_string()
+            } else {
+                spec.option_label.to_string()
+            };
+            let new_kind = spec.kind.to_string();
+            let new_default_url = spec.default_base_url.to_string();
+            let new_allows_anon = spec.allows_anonymous;
+
             presets = presets.child(
                 Button::new(SharedString::from(format!("search-kind-{i}")))
-                    .label(*label)
+                    .label(chip_label)
                     .when(i == self.kind_idx, |b| b.primary())
                     .when(i != self.kind_idx, |b| b.outline())
+                    .disabled(!is_selectable || self.busy)
                     .compact()
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let prev_kind = crate::hub::SEARCH_KIND_SPECS[this.kind_idx].kind;
                         this.kind_idx = i;
+                        this.error = None;
                         if this.edit_index.is_none() {
+                            let next_id =
+                                crate::hub::next_unique_search_source_id(&this.existing, &new_kind);
+                            let next_pool =
+                                crate::hub::default_search_pool_for(&new_kind, &next_id);
                             this.id_input.update(cx, |s, cx| {
-                                s.set_value(k.clone(), window, cx);
+                                s.set_value(next_id, window, cx);
                             });
                             this.base_url_input.update(cx, |s, cx| {
-                                s.set_value(default_search_base_url(&k).to_string(), window, cx);
+                                s.set_value(new_default_url.clone(), window, cx);
                             });
                             this.pool_input.update(cx, |s, cx| {
-                                let p = if k == "searxng" {
-                                    String::new()
-                                } else {
-                                    k.clone()
-                                };
-                                s.set_value(p, window, cx);
+                                s.set_value(next_pool, window, cx);
                             });
+                        } else {
+                            // In Edit mode, keep custom URLs intact, but update if the URL was empty
+                            // or still matched the previous engine's official default endpoint.
+                            let prev_default_url = default_search_base_url(prev_kind);
+                            let cur_url = this.base_url_input.read(cx).value().trim().to_string();
+                            if cur_url.is_empty()
+                                || (!prev_default_url.is_empty() && cur_url == prev_default_url)
+                            {
+                                this.base_url_input.update(cx, |s, cx| {
+                                    s.set_value(new_default_url.clone(), window, cx);
+                                });
+                            }
+                            let cur_pool = this.pool_input.read(cx).value().trim().to_string();
+                            let cur_id = this.id_input.read(cx).value().trim().to_string();
+                            if (cur_pool.is_empty() && !new_allows_anon)
+                                || cur_pool.eq_ignore_ascii_case(prev_kind)
+                            {
+                                let next_pool = crate::hub::default_search_pool_for(
+                                    &new_kind,
+                                    if cur_id.is_empty() {
+                                        &new_kind
+                                    } else {
+                                        &cur_id
+                                    },
+                                );
+                                this.pool_input.update(cx, |s, cx| {
+                                    s.set_value(next_pool, window, cx);
+                                });
+                            }
                         }
                         cx.notify();
                     })),
             );
         }
 
+        let already_added_note = (!is_edit && !added_cloud_names.is_empty()).then(|| {
+            let all_cloud_added = added_cloud_names.len()
+                == specs.iter().filter(|s| !s.multi_instance).count();
+            if all_cloud_added {
+                format!(
+                    "内置云端引擎已全部添加（{}），可继续添加自建 SearXNG 实例，或在列表中点击「编辑」修改已有配置。",
+                    added_cloud_names.join("、")
+                )
+            } else {
+                format!(
+                    "已添加的内置引擎：{}（如需调整请在列表中点击「编辑」）",
+                    added_cloud_names.join("、")
+                )
+            }
+        });
+
+        let url_hint = if active_spec.kind == "searxng" {
+            "必填，填写自建实例地址（如 https://searx.example.com）"
+        } else {
+            "默认使用官方地址，也可改为自建代理"
+        };
+        let pool_hint = match active_spec.kind {
+            "searxng" => "可选，留空表示免密钥访问",
+            "anysearch" => "可留空免密钥使用，填分组名可在卡片内添加密钥提升额度",
+            _ => "用于绑定该引擎的 API 密钥分组（留空默认同标识）",
+        };
+        let show_api_key_field = !is_edit && active_spec.kind != "searxng";
+
         let content = body
             .child(field_label("搜索引擎类型", None, cx))
             .child(presets)
-            .child(field_label("搜索源标识", Some("唯一名称"), cx))
-            .child(Input::new(&self.id_input))
-            .child(field_label("接口地址", Some("默认使用官方地址"), cx))
-            .child(Input::new(&self.base_url_input))
+            .when_some(already_added_note, |d, note| {
+                d.child(sheet_info_bar(note, cx))
+            })
             .child(field_label(
-                "关联密钥分组名",
-                Some("添加后可在卡片内直接添加或修改 API 密钥"),
+                "搜索源标识",
+                Some("唯一名称，不可与已有源重复"),
                 cx,
             ))
+            .child(Input::new(&self.id_input))
+            .child(field_label("接口地址", Some(url_hint), cx))
+            .child(Input::new(&self.base_url_input))
+            .child(field_label("关联密钥分组名", Some(pool_hint), cx))
             .child(Input::new(&self.pool_input))
+            .when(show_api_key_field, |d| {
+                d.when_some(self.api_key_input.as_ref(), |d, key_input| {
+                    d.child(field_label(
+                        "API 密钥",
+                        Some("可选，留空可保存后在卡片内随时添加或管理多把密钥"),
+                        cx,
+                    ))
+                    .child(Input::new(key_input))
+                })
+            })
             .child(
                 Switch::new("search-source-enabled")
+                    .cursor_pointer()
                     .label("启用此搜索源")
                     .checked(self.enabled)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
