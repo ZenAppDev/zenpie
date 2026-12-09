@@ -1,17 +1,18 @@
 # zenpie MCP Hub 架构规范
 
-> 定位：记录独占 `mcp` 总控插件（`mcp-hub`）的职责边界与**待落地设计契约**；已落地的远程 HTTP CRUD、Official Registry 检索确认、去重与抽屉交互以源码为准。
+> 定位：记录 `mcp` 内置中枢与可选外部独占插件（`mcp-hub`）的职责边界与**待落地设计契约**；已落地的内置 MCP + WebSearch Hub、远程 HTTP CRUD、Official Registry 检索确认、去重与抽屉交互以源码为准（Route B 见 [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs)、[06-e2e-testing.md](06-e2e-testing.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[10-skills-hub.md](10-skills-hub.md)。
 
 ## 1. 职责边界与已落地实现
 
-- **独占 `mcp` 槽位（D2 / D5）**：运行在 `zenpied` 网关侧，对外提供 `/mcp` 与 `zenpied mcp` stdio 桥接；内置 `web_search` 与 `fetch` 归入 `mcp-hub`。
+- **内置开箱可用 + 独占 `mcp` 槽位覆写（D2 / D5 / [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：`zenpied` 内置纯 Rust MCP 与联网搜索中枢（[mcp_hub.rs](../../crates/zenpied/src/gateway/mcp_hub.rs)），零外部插件即可对外提供 `/mcp`、`zenpied mcp` stdio 桥接及内置 5 种搜索/抓取源（`anysearch`/`tavily`/`exa`/`brave`/`searxng` + SSRF 防护），并经直接管理端点 `GET/PUT /api/v1/mcp/config`、`GET/PUT /api/v1/mcp/search` 读写（替代历史 `ui-decl#invoke-action` 绕路）。显式安装激活外部 `Slot::Mcp` 插件时由外部插件优先接管；关闭内置 MCP 时 `Status.mcp_enabled = false`，桌面端同步隐藏对应导航与快捷入口。
 - **只读索引、零静默执行**：外部目录只拉取元数据，不自动安装或运行任何 MCP 服务，也不下载 Node.js、Python、`uv` 或 Docker。
 - **全 GUI 闭环与服务端强隔离**：日常增删改查与三维分配在桌面端原生完成（零手调 API 空状态，见 [02-layout.md §2.2](02-layout.md)）；新条目不自动放宽受限 Agent 白名单，权限裁剪由 `zenpied` 强制执行。
 - **目录收拢**：配置、凭据密文与黄页缓存默认位于 `~/.zenpie/config/mcp-registries.toml`、`~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`（支持 `ZENPIE_HOME` 覆写）。
 
 | 已落地能力 | 源码真源 |
 | --- | --- |
+| 内置纯 Rust MCP Hub、5 种内置搜索/抓取源与 `/api/v1/mcp/config` / `search` 端点 | [mcp_hub.rs](../../crates/zenpied/src/gateway/mcp_hub.rs)、[admin.rs](../../crates/zenpied/src/gateway/admin.rs) |
 | Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与探活 | [mcp_servers.rs](../../crates/zenpied/src/gateway/mcp_servers.rs) |
 | Official MCP Registry 检索、预览与确认（`stdio` 当前标为不可用） | [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
 | 桌面端 `MCP` 列表、3-Tab 抽屉与三维矩阵 | [hub_drawer.rs](../../crates/desktop/src/ui/hub_drawer.rs)、[hub.rs](../../crates/desktop/src/hub.rs)、[matrix.rs](../../crates/desktop/src/ui/matrix.rs) |

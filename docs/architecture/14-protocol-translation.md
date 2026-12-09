@@ -1,6 +1,6 @@
 # zenpie M×N 协议转换架构规范（独占 `protocol` 槽位）
 
-> 状态：草案 v1（2026-12-09，方案共识已对齐 D1–D7，核心选型见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）。
+> 状态：v1（2026-12-09，已落地 ABI `1.1` 与内置四协议兜底转换，核心选型见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）。
 > 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，本地优先持久化与多层缓存见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)，Core Wasm ABI 细节见 [core-wasm-abi.md](../specs/core-wasm-abi.md)。
 > 适用范围：定义 ZenPie 网关侧独占槽位 `protocol`（M×N 推理协议转换）的职责边界、Core Wasm ABI `1.1` 次版本契约、`wasmi` 并发与热切换排空语义、候选级异构回退、多实例对等联邦协作、有损特性降级规则、桌面端归位及 E2E 验收锚点。
 
@@ -10,9 +10,9 @@
 
 | # | 决策 |
 | --- | --- |
-| D1 | **槽位命名与首批 4 协议全量互转**：新增网关侧独占槽位 **`protocol`**（`cardinality = "exclusive"`，world `protocol-plugin`，官方首批参考插件 `protocol-hub`）；首批覆盖 **`openai_chat`**（`/v1/chat/completions`，兼容别名 `openai`）、**`openai_responses`**（`/v1/responses`）、**`anthropic`**（`/v1/messages`）与 **`gemini`**（`/v1beta/models/{m}:(stream)GenerateContent`）四套公开协议全量互转；同步在 `zenpied` 补齐 `/v1/responses` 原生入站入口 |
-| D2 | **同协议优先 + 激活即启用跨协议**：同协议候选始终排在最前并走 `BodyHandle` 零拷贝直通；安装并激活 `protocol` 插件后，路由默认允许同协议优先 + 异协议次选，同时在路由组/候选级提供 `allow_protocol_translation: bool`（缺省 `true`）用于显式禁转；`/v1/models` 与 `/v1beta/models` 同步按能力矩阵暴露可经转换到达的模型 |
-| D3 | **ABI `1.1` 黑盒契约 + IR 封装在插件内部**：WIT 包次版本升至 `zenpie:plugin@1.1.0`（宿主 `GENERATIONS` 保留 `1.0` 与 `0.1` 兼容代，存量插件零重编）；WIT 仅暴露 `capabilities`、`translate-request`、`translate-response`，规范中间表示（Canonical IR）完全封装在插件内部不锁死 ABI；对最终返回给客户端的非 2xx 上游错误体亦经 `translate-response` 转回入站协议格式（Failover 判定仍基于原始状态码） |
+| D1 | **槽位命名、内置兜底与首批 4 协议全量互转**：新增网关侧独占槽位 **`protocol`**（`cardinality = "exclusive"`，world `protocol-plugin`，官方外部插件 `protocol-hub`）；首批覆盖 **`openai_chat`**（`/v1/chat/completions`，兼容别名 `openai`）、**`openai_responses`**（`/v1/responses`）、**`anthropic`**（`/v1/messages`）与 **`gemini`**（`/v1beta/models/{m}:(stream)GenerateContent`）四套公开协议 12 组有向互转。磁盘未安装外部 `protocol` 插件时，宿主自动激活纯 Rust 内置兜底编解码器（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)，`active_plugin = Some("builtin")`）；安装外部插件后外部插件保持完全优先权（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)） |
+| D2 | **同协议优先 + 激活即启用跨协议**：同协议候选始终排在最前并走 `BodyHandle` 零拷贝直通；内置兜底或外部 `protocol` 插件生效时，路由默认允许同协议优先 + 异协议次选，同时在路由组/候选级提供 `allow_protocol_translation: bool`（缺省 `true`）用于显式禁转；`/v1/models` 与 `/v1beta/models` 同步按能力矩阵暴露可经转换到达的模型 |
+| D3 | **ABI `1.1` 黑盒契约 + IR 封装在转换层内部**：WIT 包次版本升至 `zenpie:plugin@1.1.0`（宿主 `GENERATIONS` 保留 `1.1` 与 `1.0` 兼容代，预发布 `0.1` 已按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 退役，存量 `1.0` 插件零重编）；WIT 仅暴露 `capabilities`、`translate-request`、`translate-response`，规范中间表示（Canonical IR）不锁死 ABI；对最终返回给客户端的非 2xx 上游错误体亦经 `translate-response` 转回入站协议格式（Failover 判定仍基于原始状态码） |
 | D4 | **双档有损降级（默认 `best_effort` + 可选 `strict`）**：默认 `best_effort` 尽力映射核心语义、安全丢弃不可表达字段并在 `RequestTrace` 与可选诊断头记录有损警告；开启 `strict` 时遇到不可无损表达的关键特性返回 `400 (unsupported_feature)` 明确拒绝 |
 | D5 | **多实例对等联邦入口兜底转换**：若目标 Peer 目录声明该模型原生支持入站协议 `M`，继续同协议单跳透传；若 Peer 仅支持 `N` 且入口节点激活了 `protocol` 插件，则由入口节点在发出前完成 `M → N`、收到响应后完成 `N → M`，严格保持单跳非传递与安全域隔离 |
 | D6 | **高并发实例池、独占流式排空与候选级故障降级**：为 `Slot::Protocol` 提供独立高并发实例池配额（默认 `max_instances = 32`，可配置）与流式无进展超时（`stream_idle_timeout = 60s`）；宿主补齐独占槽位数据面 `Arc<WasmPlugin>` 原子获取与在途排空守卫；转换插件在请求阶段或响应头未发出前异常时，若有下一候选则视为候选失败继续 Failover（否则返回 `502 translation_failed`），响应头已发出时以流错误中止并回收句柄 |
@@ -28,7 +28,7 @@ ZenPie 推理面默认奉行 **“同协议零拷贝直通”**，但在多 Agen
 
 - **不放入 `middleware.*`**：`middleware.on-request` 在 `router.select-candidates` **之前**执行（[12-middleware-and-observer.md §2](12-middleware-and-observer.md)），此时尚未确定命中的候选及其上游协议 `N`，且无法在主候选 `429/5xx` 触发跨源 Failover 到另一协议备候选时基于原始请求 `M` 重新转换。
 - **不散落在各 `provider.*` 插件**：避免 `provider-std`、`provider-zenmux`、`provider-minimax`、`provider-glm`、`provider-opendesign`、`provider-copilot` 及社区插件重复维护 M×N 编解码，保持 provider 聚焦鉴权、KeyPool、端点映射、额度与极少量上游 quirk 修补。
-- **不硬编码进 `zenpied` 微内核**：对照 [PRODUCT.md](../../PRODUCT.md)（Core 负责底座与安全边界，Plugin 负责可替换业务能力，卸载即零残留），以网关侧独占槽位 `protocol` 承载 M×N 转换——未安装时零内存/CPU/路由开销，官方 `protocol-hub` 与社区替代插件共用同一公开 ABI，无内核特权。
+- **保留独占 `protocol` 插件覆写与内置兜底双轨（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：在未安装外部 `protocol` 插件时，宿主内置的 [`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs) 自动提供四协议 12 组有向流式/非流式兜底转换；一旦用户在磁盘安装外部 `protocol` 插件（如官方 `protocol-hub` 或社区替代插件），外部插件立即取得优先权（启用或显式禁用均以外部插件状态为准）。
 
 ### 1.2 六条硬原则
 
@@ -144,50 +144,24 @@ Agent / Client（入站协议 M ∈ {openai_chat, openai_responses, anthropic, g
 
 ## 4. WIT 契约、Core Wasm ABI `1.1` 与宿主运行时
 
-### 4.1 Core Wasm ABI `1.1` 次版本演进（兼容 `1.0` / `0.1`）
+### 4.1 Core Wasm ABI `1.1` 次版本演进（兼容 `1.0`）
 
 遵循 [core-wasm-abi.md §11](../specs/core-wasm-abi.md) 与 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)：
 - `wit/zenpie-plugin.wit` 包版本由 `zenpie:plugin@1.0.0` 升至 **`zenpie:plugin@1.1.0`**，只做加法，不修改任何现有接口或函数签名；
 - `crates/zenpie-abi/src/core.rs` 中：
   - `ABI_VERSION = "1.1"`、`WIT_PACKAGE = "zenpie:plugin@1.1.0"`、`ABI_MODULE = "zenpie:abi@1.1"`；
-  - `GENERATIONS` 登记三代：`&[CURRENT (1.1), LEGACY_1_0 (1.0), LEGACY_0_1 (0.1)]`；
-  - 宿主通过 `wasmi::Linker::alias_module` 将同一套宿主导入实现并行挂到 `1.1`、`1.0`、`0.1` 三组模块名下；现有已发布的 `1.0` 与 `0.1` 插件**无需重新编译即可无感加载**；
+  - `GENERATIONS` 登记两代：`&[CURRENT (1.1), LEGACY_1_0 (1.0)]`（预发布 `0.1` 已按 ADR-0011 退役）；
+  - 宿主通过 `wasmi::Linker::alias_module` 将同一套宿主导入实现并行挂到 `1.1` 与 `1.0` 两组模块名下；现有已发布的 `1.0` 插件**无需重新编译即可无感加载**；
   - `plugin.toml` 中仅使用 `protocol` 新槽位的插件需声明 `abi_version = "1.1"`。
 
-### 4.2 WIT 接口定义（新增片段）
+### 4.2 WIT 接口契约（`wit/zenpie-plugin.wit`）
 
-```wit
-package zenpie:plugin@1.1.0;
+完整接口与类型签名以 [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（`package zenpie:plugin@1.1.0;` 中的 `interface protocol` 与 `world protocol-plugin`）及 [`crates/zenpie-abi/src/core.rs`](../../crates/zenpie-abi/src/core.rs) 为唯一真源，遵守以下不变量：
 
-interface protocol {
-    use types.{json-bytes, http-request, http-response, plugin-error};
-
-    record translate-request-outcome {
-        req: http-request,
-        meta: option<json-bytes>,
-        warnings: list<string>,
-    }
-
-    record translate-response-outcome {
-        resp: http-response,
-        warnings: list<string>,
-    }
-
-    // 声明本插件支持的协议集合、有向转换对及可选特性开关
-    capabilities:       func() -> result<json-bytes, plugin-error>;
-
-    // 将入站协议 M 的 http-request 转换为上游协议 N 的 http-request
-    translate-request:  func(ctx: json-bytes, req: http-request) -> result<translate-request-outcome, plugin-error>;
-
-    // 将上游协议 N 的 http-response（含流式 SSE BodyHandle）转换为入站协议 M 的 http-response
-    translate-response: func(ctx: json-bytes, resp: http-response) -> result<translate-response-outcome, plugin-error>;
-}
-
-world protocol-plugin {
-    include gateway-base;
-    export protocol;
-}
-```
+- `world protocol-plugin` 继承 `gateway-base` 并导出 `protocol` 接口。
+- `capabilities() -> result<json-bytes, plugin-error>` 声明支持的协议集合、有向转换对及 `supports_strict`。
+- `translate-request(ctx, req) -> result<translate-request-outcome, plugin-error>` 返回转换后的上游 `http-request`、可选透传 `meta`（上限 `64 KiB`）与有损 `warnings`。
+- `translate-response(ctx, resp) -> result<translate-response-outcome, plugin-error>` 返回转换后的入站 `http-response`（流式经 `BodyHandle` 管道 + `zenpie:abi@1.1#return` 提前交出响应头）与 `warnings`。
 
 ### 4.3 控制面载荷 Schema（字段名 JSON，忽略未知字段）
 
