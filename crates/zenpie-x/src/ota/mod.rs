@@ -198,6 +198,8 @@ pub struct OtaConfig {
     pub os: String,
     /// CPU 架构标识（默认 `std::env::consts::ARCH`）。
     pub arch: String,
+    /// 是否包含 GitHub 标记为 `prerelease` 的版本（`0.x` 阶段默认开启，`1.0+` 默认关闭）。
+    pub include_prereleases: bool,
     /// 单归档体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
     pub max_archive_bytes: u64,
     /// 单解压二进制体积硬上限（默认 256 MiB，测试可调小验炸弹拦截）。
@@ -209,13 +211,16 @@ pub struct OtaConfig {
 impl OtaConfig {
     /// 官方默认配置。
     pub fn official(family: AssetFamily, current_version: impl Into<String>) -> Self {
+        let current_version = current_version.into();
+        let include_prereleases = SemVer::parse(&current_version).is_some_and(|v| v.major == 0);
         Self {
             api_base: DEFAULT_API_BASE.into(),
             download_base: DEFAULT_DOWNLOAD_BASE.into(),
-            current_version: current_version.into(),
+            current_version,
             family,
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
+            include_prereleases,
             max_archive_bytes: MAX_ARCHIVE_BYTES,
             max_binary_bytes: MAX_BINARY_BYTES,
             allow_http_for_tests: false,
@@ -342,13 +347,22 @@ pub enum PendingUpdate {
 /// 纯 Rust HTTP 客户端类型别名（供桌面端与守护进程复用，无需各自声明 reqwest 依赖）。
 pub type HttpClient = reqwest::Client;
 
-/// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，§1 / §5.2）。
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端（零 C 编译，§1 / §5.2），遵循 `~/.zenpie/config/network.toml`。
 pub fn http_client() -> Result<HttpClient, OtaError> {
     http_client_with_extra_roots(&[])
 }
 
-/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并追加自定义/企业 CA PEM 根证书。
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并追加自定义/企业 CA PEM 根证书与默认实例网络代理配置。
 pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
+    let net_cfg = crate::proxy::load_default_network_config();
+    http_client_with_network_config(extra_roots_pem, &net_cfg)
+}
+
+/// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并显式应用指定 [`crate::proxy::NetworkConfig`] 与企业 CA PEM 根证书。
+pub fn http_client_with_network_config(
+    extra_roots_pem: &[PathBuf],
+    network_cfg: &crate::proxy::NetworkConfig,
+) -> Result<HttpClient, OtaError> {
     let mut extra_pems = Vec::with_capacity(extra_roots_pem.len());
     for path in extra_roots_pem {
         let bytes = fs::read(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
@@ -361,7 +375,9 @@ pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpC
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
         .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
-    let (builder, _) = crate::proxy::apply_windows_system_proxy_if_needed(builder);
+    let resolved = crate::proxy::resolve_proxy(network_cfg, None);
+    let (builder, _) = crate::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     builder
         .build()
         .map_err(|e| OtaError::Http(brief(&e.to_string())))
@@ -379,16 +395,20 @@ fn brief(msg: &str) -> String {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     html_url: Option<String>,
     #[serde(default)]
     assets: Vec<GithubAsset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
     name: String,
     browser_download_url: String,
@@ -431,9 +451,14 @@ pub fn validate_download_url(
 
 /// OTA Release 检查默认 Fresh TTL：6 小时（11-persistence-and-caching.md §4.2）。
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
+/// OTA 缓存结构版本：v2 起支持 `/releases?per_page=20` 预发布列表回退；
+/// 低于此版本的旧缓存（含旧版 404 留下的 `not_found: true`）会在读取时自动失效。
+const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
+    #[serde(default)]
+    schema_version: u32,
     #[serde(default)]
     etag: Option<String>,
     #[serde(default)]
@@ -442,18 +467,24 @@ struct OtaLatestCache {
     body: String,
     #[serde(default)]
     not_found: bool,
+    #[serde(default)]
+    is_list: bool,
 }
 
-fn parse_release_offer(
-    body: &[u8],
+fn release_eligible_version(release: &GithubRelease, cfg: &OtaConfig) -> Option<SemVer> {
+    if release.draft || (release.prerelease && !cfg.include_prereleases) {
+        return None;
+    }
+    SemVer::parse(&release.tag_name)
+}
+
+fn release_to_offer(
+    release: GithubRelease,
     cfg: &OtaConfig,
     current: SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let release: GithubRelease = serde_json::from_slice(body)
-        .map_err(|e| OtaError::Http(brief(&format!("解析 Release JSON 失败：{e}"))))?;
-
     // 版本门禁优先于资产查找（§5.2 第 3 条）
-    let Some(latest) = SemVer::parse(&release.tag_name) else {
+    let Some(latest) = release_eligible_version(&release, cfg) else {
         return Ok(None);
     };
     if latest <= current {
@@ -494,7 +525,66 @@ fn parse_release_offer(
     }))
 }
 
+fn select_best_from_list(
+    releases: Vec<GithubRelease>,
+    cfg: &OtaConfig,
+    current: SemVer,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let best = releases
+        .into_iter()
+        .filter_map(|r| {
+            let ver = release_eligible_version(&r, cfg)?;
+            (ver > current).then_some((ver, r))
+        })
+        .max_by_key(|(ver, _)| *ver)
+        .map(|(_, r)| r);
+    match best {
+        Some(release) => release_to_offer(release, cfg, current),
+        None => Ok(None),
+    }
+}
+
+fn parse_release_list_offer(
+    body: &[u8],
+    cfg: &OtaConfig,
+    current: SemVer,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    let releases: Vec<GithubRelease> = serde_json::from_slice(body)
+        .map_err(|e| OtaError::Http(brief(&format!("解析 Release 列表 JSON 失败：{e}"))))?;
+    select_best_from_list(releases, cfg, current)
+}
+
+fn parse_single_release(body: &[u8]) -> Result<GithubRelease, OtaError> {
+    serde_json::from_slice(body)
+        .map_err(|e| OtaError::Http(brief(&format!("解析 Release JSON 失败：{e}"))))
+}
+
+fn parse_cached_offer(
+    cache: &OtaLatestCache,
+    cfg: &OtaConfig,
+    current: SemVer,
+) -> Result<Option<ReleaseOffer>, OtaError> {
+    if cache.not_found {
+        return Ok(None);
+    }
+    if cache.is_list {
+        parse_release_list_offer(cache.body.as_bytes(), cfg, current)
+    } else {
+        let release = parse_single_release(cache.body.as_bytes())?;
+        release_to_offer(release, cfg, current)
+    }
+}
+
+fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
+    if let Ok(bytes) = serde_json::to_vec(cache) {
+        let _ = crate::atomic_write(cache_path, &bytes);
+    }
+}
+
 /// 检查最新版本（只读 HTTPS，零遥测，§5.2）。
+///
+/// 先查询 `GET {api_base}/releases/latest`；若返回 `404` 或（允许预发布且返回版本 `<= current`），
+/// 则回退查询 `GET {api_base}/releases?per_page=20` 过滤草稿与预发布标记后挑选最高可用版本。
 pub async fn check_latest(
     client: &reqwest::Client,
     cfg: &OtaConfig,
@@ -502,9 +592,10 @@ pub async fn check_latest(
     let current = SemVer::parse(&cfg.current_version)
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
 
-    let url = format!("{}/releases/latest", cfg.api_base.trim_end_matches('/'));
+    let api_base = cfg.api_base.trim_end_matches('/');
+    let latest_url = format!("{api_base}/releases/latest");
     let resp = client
-        .get(&url)
+        .get(&latest_url)
         .header("accept", "application/vnd.github+json")
         .timeout(DOWNLOAD_IDLE_TIMEOUT)
         .send()
@@ -512,18 +603,49 @@ pub async fn check_latest(
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
 
     let status = resp.status().as_u16();
-    if status == 404 {
-        return Ok(None);
-    }
-    if !(200..300).contains(&status) {
+    let should_fallback = if status == 404 {
+        true
+    } else if !(200..300).contains(&status) {
         let body = resp.text().await.unwrap_or_default();
         return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+    } else {
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+        let release = parse_single_release(&body)?;
+        let newer = release_eligible_version(&release, cfg).is_some_and(|v| v > current);
+        if newer {
+            return release_to_offer(release, cfg, current);
+        }
+        cfg.include_prereleases
+    };
+
+    if !should_fallback {
+        return Ok(None);
     }
-    let body = resp
+
+    let list_url = format!("{api_base}/releases?per_page=20");
+    let list_resp = client
+        .get(&list_url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let list_status = list_resp.status().as_u16();
+    if list_status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&list_status) {
+        let body = list_resp.text().await.unwrap_or_default();
+        return Err(OtaError::Http(brief(&format!("HTTP {list_status} {body}"))));
+    }
+    let body = list_resp
         .bytes()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    parse_release_offer(&body, cfg, current)
+    parse_release_list_offer(&body, cfg, current)
 }
 
 /// 带本地持久化缓存（Fresh TTL 6 小时 + `ETag` / `If-None-Match` + 离线回落）的版本检查（11-persistence-and-caching.md §4.2）。
@@ -537,85 +659,145 @@ pub async fn check_latest_cached(
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
     let now = crate::now_unix_secs();
     let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
-
-    let has_cached = cache.not_found || !cache.body.is_empty();
-    if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
-        return if cache.not_found {
-            Ok(None)
-        } else {
-            parse_release_offer(cache.body.as_bytes(), cfg, current)
-        };
+    if cache.schema_version < OTA_CACHE_SCHEMA_VERSION {
+        // 旧版缓存（无 schema_version 或 < 2，常见为 0.x 阶段缓存的 404 not_found）立即自动失效
+        cache = OtaLatestCache::default();
     }
 
-    let url = format!("{}/releases/latest", cfg.api_base.trim_end_matches('/'));
+    let has_cached = cache.schema_version >= OTA_CACHE_SCHEMA_VERSION
+        && (cache.not_found || !cache.body.is_empty());
+    if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
+        return parse_cached_offer(&cache, cfg, current);
+    }
+
+    let api_base = cfg.api_base.trim_end_matches('/');
+    let latest_url = format!("{api_base}/releases/latest");
     let mut req = client
-        .get(&url)
+        .get(&latest_url)
         .header("accept", "application/vnd.github+json")
         .timeout(DOWNLOAD_IDLE_TIMEOUT);
-    if let Some(etag) = cache.etag.as_deref().filter(|_| !cache.body.is_empty()) {
+    if !cache.is_list
+        && !cache.body.is_empty()
+        && let Some(etag) = cache.etag.as_deref()
+    {
         req = req.header("if-none-match", etag);
     }
 
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(e) if has_cached => {
-            let _ = e;
-            return if cache.not_found {
-                Ok(None)
-            } else {
-                parse_release_offer(cache.body.as_bytes(), cfg, current)
-            };
-        }
+        Err(_) if has_cached => return parse_cached_offer(&cache, cfg, current),
         Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
     };
 
     let status = resp.status().as_u16();
-    if status == 304 && !cache.body.is_empty() {
-        cache.fetched_at = now;
-        if let Ok(bytes) = serde_json::to_vec(&cache) {
-            let _ = crate::atomic_write(cache_path, &bytes);
+    let fallback_to_list = if status == 304 && !cache.is_list && !cache.body.is_empty() {
+        let cached_release = parse_single_release(cache.body.as_bytes())?;
+        let newer = release_eligible_version(&cached_release, cfg).is_some_and(|v| v > current);
+        if newer || !cfg.include_prereleases {
+            cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+            cache.fetched_at = now;
+            persist_ota_cache(cache_path, &cache);
+            return release_to_offer(cached_release, cfg, current);
         }
-        return parse_release_offer(cache.body.as_bytes(), cfg, current);
-    }
-    if status == 404 {
-        cache.not_found = true;
-        cache.body.clear();
-        cache.etag = None;
-        cache.fetched_at = now;
-        if let Ok(bytes) = serde_json::to_vec(&cache) {
-            let _ = crate::atomic_write(cache_path, &bytes);
-        }
-        return Ok(None);
-    }
-    if !(200..300).contains(&status) {
+        true
+    } else if status == 404 {
+        true
+    } else if !(200..300).contains(&status) {
         if has_cached {
-            return if cache.not_found {
-                Ok(None)
-            } else {
-                parse_release_offer(cache.body.as_bytes(), cfg, current)
-            };
+            return parse_cached_offer(&cache, cfg, current);
         }
         let body = resp.text().await.unwrap_or_default();
         return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+    } else {
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+        let release = parse_single_release(&body)?;
+        let newer = release_eligible_version(&release, cfg).is_some_and(|v| v > current);
+        if newer || !cfg.include_prereleases {
+            let offer = release_to_offer(release, cfg, current)?;
+            cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+            cache.etag = etag;
+            cache.not_found = false;
+            cache.is_list = false;
+            cache.body = String::from_utf8_lossy(&body).into_owned();
+            cache.fetched_at = now;
+            persist_ota_cache(cache_path, &cache);
+            return Ok(offer);
+        }
+        true
+    };
+
+    if !fallback_to_list {
+        return Ok(None);
     }
 
-    let etag = resp
+    let list_url = format!("{api_base}/releases?per_page=20");
+    let mut list_req = client
+        .get(&list_url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT);
+    if cache.is_list
+        && !cache.body.is_empty()
+        && let Some(etag) = cache.etag.as_deref()
+    {
+        list_req = list_req.header("if-none-match", etag);
+    }
+
+    let list_resp = match list_req.send().await {
+        Ok(r) => r,
+        Err(_) if has_cached => return parse_cached_offer(&cache, cfg, current),
+        Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
+    };
+
+    let list_status = list_resp.status().as_u16();
+    if list_status == 304 && cache.is_list && !cache.body.is_empty() {
+        cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+        cache.fetched_at = now;
+        persist_ota_cache(cache_path, &cache);
+        return parse_cached_offer(&cache, cfg, current);
+    }
+    if list_status == 404 {
+        cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+        cache.not_found = true;
+        cache.is_list = true;
+        cache.body.clear();
+        cache.etag = None;
+        cache.fetched_at = now;
+        persist_ota_cache(cache_path, &cache);
+        return Ok(None);
+    }
+    if !(200..300).contains(&list_status) {
+        if has_cached {
+            return parse_cached_offer(&cache, cfg, current);
+        }
+        let body = list_resp.text().await.unwrap_or_default();
+        return Err(OtaError::Http(brief(&format!("HTTP {list_status} {body}"))));
+    }
+
+    let etag = list_resp
         .headers()
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = resp
+    let body = list_resp
         .bytes()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let offer = parse_release_offer(&body, cfg, current)?;
+    let offer = parse_release_list_offer(&body, cfg, current)?;
+    cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
     cache.etag = etag;
     cache.not_found = false;
+    cache.is_list = true;
     cache.body = String::from_utf8_lossy(&body).into_owned();
     cache.fetched_at = now;
-    if let Ok(bytes) = serde_json::to_vec(&cache) {
-        let _ = crate::atomic_write(cache_path, &bytes);
-    }
+    persist_ota_cache(cache_path, &cache);
     Ok(offer)
 }
 
@@ -1574,5 +1756,287 @@ mod tests {
             PendingUpdate::Applied("0.2.0".into())
         );
         assert!(!update_dir.join("manifest.json").exists());
+    }
+
+    async fn spawn_mock_http_server<F>(
+        handler: F,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>)
+    where
+        F: Fn(&str, Option<&str>) -> (u16, Option<&'static str>, String) + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = std::sync::Arc::clone(&hits);
+        let handler = std::sync::Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_req = std::sync::Arc::clone(&hits_bg);
+                let handler_req = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    hits_req.fetch_add(1, Ordering::SeqCst);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let if_none_match = req.lines().skip(1).find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("if-none-match")
+                            .then(|| v.trim().to_string())
+                    });
+                    let (status, etag, body) = handler_req(path, if_none_match.as_deref());
+                    let reason = match status {
+                        200 => "OK",
+                        304 => "Not Modified",
+                        404 => "Not Found",
+                        _ => "Error",
+                    };
+                    let mut resp = format!("HTTP/1.1 {status} {reason}\r\n");
+                    if let Some(tag) = etag {
+                        resp.push_str(&format!("ETag: {tag}\r\n"));
+                    }
+                    resp.push_str(&format!(
+                        "Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    ));
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), hits)
+    }
+
+    fn direct_ota_client() -> reqwest::Client {
+        let cfg = crate::proxy::NetworkConfig {
+            mode: crate::proxy::ProxyMode::Direct,
+            ..crate::proxy::NetworkConfig::default()
+        };
+        http_client_with_network_config(&[], &cfg).expect("direct client")
+    }
+
+    fn make_release_json(
+        base: &str,
+        tag: &str,
+        draft: bool,
+        prerelease: bool,
+        asset_name: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "tag_name": tag,
+            "draft": draft,
+            "prerelease": prerelease,
+            "html_url": format!("{base}/releases/tag/{tag}"),
+            "assets": [{
+                "name": asset_name,
+                "browser_download_url": format!("{base}/releases/download/{tag}/{asset_name}")
+            }]
+        })
+    }
+
+    #[tokio::test]
+    async fn releases_latest_404_falls_back_to_list_and_picks_v041_skipping_draft() {
+        let asset_041 = "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip";
+        let asset_050 = "zenpie-desktop-v0.5.0-x86_64-pc-windows-msvc.zip";
+        let asset_040 = "zenpie-desktop-v0.4.0-x86_64-pc-windows-msvc.zip";
+        let (base, _) = spawn_mock_http_server(move |path, _| {
+            if path.ends_with("/releases/latest") {
+                return (404, None, r#"{"message":"Not Found"}"#.into());
+            }
+            if path.ends_with("/releases?per_page=20") {
+                let dl_base = "http://downloads.local/ZenAppDev/zenpie";
+                let payload = serde_json::json!([
+                    make_release_json(dl_base, "v0.5.0", true, true, asset_050),
+                    make_release_json(dl_base, "v0.4.2-rc.1", false, true, asset_041),
+                    make_release_json(dl_base, "v0.4.0", false, true, asset_040),
+                    make_release_json(dl_base, "v0.4.1", false, true, asset_041),
+                ]);
+                return (200, None, payload.to_string());
+            }
+            (404, None, "{}".into())
+        })
+        .await;
+
+        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.0");
+        assert!(cfg.include_prereleases, "0.x 默认开启预发布探测");
+        cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
+        cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
+        cfg.os = "windows".into();
+        cfg.arch = "x86_64".into();
+        cfg.allow_http_for_tests = true;
+
+        let offer = check_latest(&direct_ota_client(), &cfg)
+            .await
+            .expect("check ok")
+            .expect("must detect v0.4.1");
+        assert_eq!(offer.version, "0.4.1");
+        assert_eq!(offer.tag, "v0.4.1");
+        assert_eq!(offer.asset_name, asset_041);
+    }
+
+    #[tokio::test]
+    async fn releases_latest_equal_to_current_falls_back_to_prerelease_list_for_0x() {
+        let asset_040 = "zenpie-desktop-v0.4.0-x86_64-pc-windows-msvc.zip";
+        let asset_041 = "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip";
+        let (base, _) = spawn_mock_http_server(move |path, _| {
+            let dl_base = "http://downloads.local/ZenAppDev/zenpie";
+            if path.ends_with("/releases/latest") {
+                return (
+                    200,
+                    None,
+                    make_release_json(dl_base, "v0.4.0", false, false, asset_040).to_string(),
+                );
+            }
+            if path.ends_with("/releases?per_page=20") {
+                let payload = serde_json::json!([
+                    make_release_json(dl_base, "v0.4.1", false, true, asset_041),
+                    make_release_json(dl_base, "v0.4.0", false, false, asset_040),
+                ]);
+                return (200, None, payload.to_string());
+            }
+            (404, None, "{}".into())
+        })
+        .await;
+
+        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.0");
+        cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
+        cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
+        cfg.os = "windows".into();
+        cfg.arch = "x86_64".into();
+        cfg.allow_http_for_tests = true;
+
+        let offer = check_latest(&direct_ota_client(), &cfg)
+            .await
+            .expect("check ok")
+            .expect("must fall back and pick v0.4.1");
+        assert_eq!(offer.version, "0.4.1");
+    }
+
+    #[tokio::test]
+    async fn stable_1x_ignores_prereleases_by_default_and_honors_opt_in() {
+        let asset_101 = "zenpie-desktop-v1.0.1-x86_64-pc-windows-msvc.zip";
+        let (base, _) = spawn_mock_http_server(move |path, _| {
+            if path.ends_with("/releases/latest") {
+                return (404, None, r#"{"message":"Not Found"}"#.into());
+            }
+            if path.ends_with("/releases?per_page=20") {
+                let dl_base = "http://downloads.local/ZenAppDev/zenpie";
+                let payload = serde_json::json!([make_release_json(
+                    dl_base, "v1.0.1", false, true, asset_101
+                )]);
+                return (200, None, payload.to_string());
+            }
+            (404, None, "{}".into())
+        })
+        .await;
+
+        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "1.0.0");
+        assert!(!cfg.include_prereleases, "1.0+ 默认忽略预发布");
+        cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
+        cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
+        cfg.os = "windows".into();
+        cfg.arch = "x86_64".into();
+        cfg.allow_http_for_tests = true;
+
+        let client = direct_ota_client();
+        assert_eq!(
+            check_latest(&client, &cfg).await.expect("check ok"),
+            None,
+            "1.0.0 默认不得接收 prerelease"
+        );
+
+        cfg.include_prereleases = true;
+        let opted = check_latest(&client, &cfg)
+            .await
+            .expect("opt-in ok")
+            .expect("opt-in must see v1.0.1");
+        assert_eq!(opted.version, "1.0.1");
+    }
+
+    #[tokio::test]
+    async fn legacy_not_found_cache_auto_invalidates_and_revalidates_with_etag() {
+        let asset_041 = "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip";
+        let (base, hits) = spawn_mock_http_server(move |path, if_none_match| {
+            if path.ends_with("/releases/latest") {
+                return (404, None, r#"{"message":"Not Found"}"#.into());
+            }
+            if path.ends_with("/releases?per_page=20") {
+                if if_none_match == Some("\"etag-v041\"") {
+                    return (304, Some("\"etag-v041\""), String::new());
+                }
+                let dl_base = "http://downloads.local/ZenAppDev/zenpie";
+                let payload = serde_json::json!([make_release_json(
+                    dl_base, "v0.4.1", false, true, asset_041
+                )]);
+                return (200, Some("\"etag-v041\""), payload.to_string());
+            }
+            (404, None, "{}".into())
+        })
+        .await;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache_path = tmp.path().join("ota-latest.json");
+        // 写入旧版 0.4.0 留下的无 schema_version 的 not_found 缓存（TTL 未过期）
+        let legacy_json = serde_json::json!({
+            "etag": null,
+            "fetched_at": crate::now_unix_secs(),
+            "body": "",
+            "not_found": true
+        });
+        fs::write(&cache_path, legacy_json.to_string()).expect("write legacy cache");
+
+        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.0");
+        cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
+        cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
+        cfg.os = "windows".into();
+        cfg.arch = "x86_64".into();
+        cfg.allow_http_for_tests = true;
+
+        let client = direct_ota_client();
+        // 即使 force = false，旧版缓存也必须自动失效并检出 v0.4.1
+        let offer = check_latest_cached(&client, &cfg, &cache_path, false)
+            .await
+            .expect("cached check")
+            .expect("must invalidate legacy cache and detect v0.4.1");
+        assert_eq!(offer.version, "0.4.1");
+        let hits_after_first = hits.load(Ordering::SeqCst);
+        assert_eq!(hits_after_first, 2);
+
+        // 验证已升级为 schema_version = 2 且 is_list = true
+        let saved: OtaLatestCache = crate::load_cache_json(&cache_path).expect("v2 cache written");
+        assert_eq!(saved.schema_version, OTA_CACHE_SCHEMA_VERSION);
+        assert!(saved.is_list);
+        assert!(!saved.not_found);
+
+        // 6 小时 TTL 内再次非强制检查直接命中缓存（0 网络请求）
+        let cached_again = check_latest_cached(&client, &cfg, &cache_path, false)
+            .await
+            .expect("fresh hit")
+            .expect("offer from cache");
+        assert_eq!(cached_again.version, "0.4.1");
+        assert_eq!(hits.load(Ordering::SeqCst), hits_after_first);
+
+        // 强制检查携带 If-None-Match 收到 304 后仍能返回 v0.4.1
+        let revalidated = check_latest_cached(&client, &cfg, &cache_path, true)
+            .await
+            .expect("304 revalidate")
+            .expect("offer after 304");
+        assert_eq!(revalidated.version, "0.4.1");
+        assert_eq!(hits.load(Ordering::SeqCst), hits_after_first + 2);
     }
 }

@@ -31,6 +31,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 # gpui + gpui-component + 默认图标资源；版本锁定理由见 docs/guides/dev-environment.md
 gpui-kit = { workspace = true }
 # 各节点 Admin Key 存系统安全存储（ADR-0005）：macOS Keychain / Windows Credential Manager /
