@@ -25,9 +25,21 @@ def main():
         home = root / 'home'
         home.mkdir()
         env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM='1', PYTHONDONTWRITEBYTECODE='1')
-        for key in ('GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_OUTPUT'):
+        for key in (
+            'GH_TOKEN',
+            'GITHUB_TOKEN',
+            'GITHUB_OUTPUT',
+            'GITHUB_ENV',
+            'APPLE_CERTIFICATE',
+            'APPLE_CERTIFICATE_PASSWORD',
+            'APPLE_ID',
+            'APPLE_TEAM_ID',
+            'APPLE_APP_SPECIFIC_PASSWORD',
+            'APPLE_SIGNING_IDENTITY',
+            'APPLE_KEYCHAIN_PATH',
+        ):
             env.pop(key, None)
-        for script in ('release_plan', 'advance_main', 'release_notes', 'cargo_release_build', 'package'):
+        for script in ('release_plan', 'advance_main', 'release_notes', 'cargo_release_build', 'package', 'macos_sign'):
             subprocess.run([sys.executable, SCRIPTS / (script + '.py'), '--self-test'], env=env, check=True)
         bins = root / 'bin'
         bins.mkdir()

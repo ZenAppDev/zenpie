@@ -56,9 +56,21 @@ PY
 sips -z 512 768 -s format tiff "$background" --out "$work/background-1x.tiff" >/dev/null
 sips -s format tiff "$background" --out "$work/background-2x.tiff" >/dev/null
 tiffutil -cathidpicheck "$work/background-1x.tiff" "$work/background-2x.tiff" -out "$app/Contents/Resources/installer-background.tiff" >/dev/null
-codesign --force --sign - "$app/Contents/MacOS/zenpied"
-codesign --force --deep --sign - "$app"
-codesign --verify --strict --deep "$app"
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]] && ! $self_test; then
+  sign_args=(--force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY")
+  dmg_sign_args=(--force --timestamp --sign "$APPLE_SIGNING_IDENTITY")
+  if [[ -n "${APPLE_KEYCHAIN_PATH:-}" ]]; then
+    sign_args+=(--keychain "$APPLE_KEYCHAIN_PATH")
+    dmg_sign_args+=(--keychain "$APPLE_KEYCHAIN_PATH")
+  fi
+  codesign "${sign_args[@]}" "$app/Contents/MacOS/zenpied"
+  codesign "${sign_args[@]}" "$app"
+  codesign --verify --strict --deep --verbose=2 "$app"
+else
+  codesign --force --sign - "$app/Contents/MacOS/zenpied"
+  codesign --force --deep --sign - "$app"
+  codesign --verify --strict --deep "$app"
+fi
 kb=$(du -sk "$app" | awk '{print $1}')
 hdiutil create -quiet -fs HFS+ -volname ZenPie -size "$((2 * kb / 1024 + 129))m" "$work/rw.dmg"
 hdiutil attach -quiet -nobrowse -mountpoint "$mountpoint" "$work/rw.dmg"
@@ -68,6 +80,13 @@ python3 "$scripts/configure_dmg.py" "$mountpoint"
 hdiutil detach -quiet "$mountpoint"
 mkdir -p "$mountpoint"
 hdiutil convert -quiet "$work/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$out/$name"
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]] && ! $self_test; then
+  codesign "${dmg_sign_args[@]}" "$out/$name"
+  codesign --verify --verbose=2 "$out/$name"
+  if [[ -n "${APPLE_ID:-}" || -n "${APPLE_TEAM_ID:-}" || -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+    python3 "$scripts/macos_sign.py" notarize "$out/$name" --staple
+  fi
+fi
 (cd "$out" && shasum -a 256 "$name" > "$name.sha256")
 if $self_test; then
   (cd "$out" && shasum -a 256 -c "$name.sha256")
