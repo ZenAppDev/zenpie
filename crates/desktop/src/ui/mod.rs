@@ -6,7 +6,9 @@ pub mod gallery;
 pub mod orrery_hero;
 pub mod shell;
 pub mod state;
+pub mod sync_modal;
 pub mod system_drawer;
+pub mod workbench;
 
 pub use capabilities::{CapabilitiesView, CapabilityFilter, bind_capabilities_keys};
 pub use components::{
@@ -17,4 +19,6 @@ pub use components::{
 };
 pub use gallery::GalleryView;
 pub use shell::{AppShell, AppShellOptions, NavBadges, NavTab, bind_shell_keys};
+pub use sync_modal::SyncDiffModal;
 pub use system_drawer::SystemDrawerView;
+pub use workbench::{ToolCategoryFilter, WorkbenchView};
