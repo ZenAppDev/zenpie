@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-x"
-description = "三平台系统原语（原子写、目录、IPC、钥匙串封装）"
+description = "三平台系统原语（原子写、目录、IPC、代理、TLS、归档、OTA 与跨设备同步）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,13 +28,13 @@ subtle.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "fs", "sync", "time", "rt"] }
+tokio = { workspace = true, features = ["io-util"] }
 toml_edit.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
 webpki-roots.workspace = true
 zip.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

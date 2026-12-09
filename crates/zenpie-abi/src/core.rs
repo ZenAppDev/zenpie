@@ -12,27 +12,27 @@
 
 /// 本规范版本（`zenpie:abi` 自定义段里的 `abi` 字段，§2）。
 ///
-/// `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1、ADR-0006）：次版本只允许 WIT 新增可选接口/方法与
+/// `1.0` 起按 SemVer 演进（03-plugin-abi.md §8.1、ADR-0006、ADR-0010）：次版本只允许 WIT 新增可选接口/方法与
 /// record 尾部可选字段，删改已有签名必须升主版本。
-pub const ABI_VERSION: &str = "1.0";
+pub const ABI_VERSION: &str = "1.1";
 
 /// 对应的 WIT 包标识（§2 的 `wit` 字段）。
-pub const WIT_PACKAGE: &str = "zenpie:plugin@1.0.0";
+pub const WIT_PACKAGE: &str = "zenpie:plugin@1.1.0";
 
 /// WIT 包版本，拼进 Core 模块名（§3）。
-pub const WIT_VERSION: &str = "1.0.0";
+pub const WIT_VERSION: &str = "1.1.0";
 
 /// 自定义段名（§2）。
 pub const CUSTOM_SECTION: &str = "zenpie:abi";
 
 /// ABI 运行时导入模块（§3，不在 WIT 内）：`take` 与 `return`。
-pub const ABI_MODULE: &str = "zenpie:abi@1.0";
+pub const ABI_MODULE: &str = "zenpie:abi@1.1";
 
-/// 宿主导入模块：`zenpie:plugin/host@1.0.0`。
-pub const HOST_MODULE: &str = "zenpie:plugin/host@1.0.0";
+/// 宿主导入模块：`zenpie:plugin/host@1.1.0`。
+pub const HOST_MODULE: &str = "zenpie:plugin/host@1.1.0";
 
-/// 本地只读探测导入模块：`zenpie:plugin/host-local-probe@1.0.0`（仅 `local-base` 系列 world）。
-pub const LOCAL_PROBE_MODULE: &str = "zenpie:plugin/host-local-probe@1.0.0";
+/// 本地只读探测导入模块：`zenpie:plugin/host-local-probe@1.1.0`（仅 `local-base` 系列 world）。
+pub const LOCAL_PROBE_MODULE: &str = "zenpie:plugin/host-local-probe@1.1.0";
 
 /// 宿主兼容的一个 ABI 版本：同一张函数表在 Core 层的全部命名（core-wasm-abi.md §8 第 4 条）。
 ///
@@ -80,7 +80,7 @@ impl AbiGeneration {
     }
 }
 
-/// 当前代（`1.0`）：新 SDK 产出的插件。
+/// 当前代（`1.1`）：新增 `protocol` 独占槽位的次版本演进（ADR-0010）。
 pub const CURRENT: AbiGeneration = AbiGeneration {
     abi: ABI_VERSION,
     wit_package: WIT_PACKAGE,
@@ -90,10 +90,22 @@ pub const CURRENT: AbiGeneration = AbiGeneration {
     local_probe_module: LOCAL_PROBE_MODULE,
 };
 
+/// `1.0` 稳定代：v0.3.x / v0.4.x 时期发布的插件。
+///
+/// 与 `1.1` 共享全部宿主导入实现，存量插件无需重编即可加载。
+pub const LEGACY_1_0: AbiGeneration = AbiGeneration {
+    abi: "1.0",
+    wit_package: "zenpie:plugin@1.0.0",
+    wit_version: "1.0.0",
+    abi_module: "zenpie:abi@1.0",
+    host_module: "zenpie:plugin/host@1.0.0",
+    local_probe_module: "zenpie:plugin/host-local-probe@1.0.0",
+};
+
 /// 宿主当前支持的全部 ABI 代，当前代在前。
 ///
-/// 预发布 `0.1` 兼容代已退役，宿主仅支持 `1.0` 起按 SemVer 演进的代。
-pub const GENERATIONS: &[AbiGeneration] = &[CURRENT];
+/// 预发布 `0.1` 兼容代已退役（ADR-0011），宿主仅支持 `1.0` 起按 SemVer 演进的代。
+pub const GENERATIONS: &[AbiGeneration] = &[CURRENT, LEGACY_1_0];
 
 /// 按 `zenpie:abi` 段的 `abi` / `wit` 字段找到对应的代（两者都精确匹配）。
 ///
@@ -306,10 +318,15 @@ pub const OBSERVER: ExportInterface = ExportInterface {
     name: "observer",
     functions: &["on-event", "flush"],
 };
+/// `protocol`（`1.1` 新增：网关独占 M×N 协议转换槽位，ADR-0010）
+pub const PROTOCOL: ExportInterface = ExportInterface {
+    name: "protocol",
+    functions: &["capabilities", "translate-request", "translate-response"],
+};
 
 /// 全部可导出接口。
 pub const EXPORT_INTERFACES: &[ExportInterface] = &[
-    UI_DECL, PROVIDER, ROUTER, MCP_HUB, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER,
+    UI_DECL, PROVIDER, ROUTER, MCP_HUB, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER, PROTOCOL,
 ];
 
 /// 一个 world：导入哪些宿主接口、导出哪些槽位接口。
@@ -325,7 +342,7 @@ pub struct World {
     pub exports: &'static [ExportInterface],
 }
 
-/// 7 个槽位 world（WIT 末尾的 `world *-plugin` 声明）。
+/// 8 个槽位 world（WIT 末尾的 `world *-plugin` 声明）。
 pub const WORLDS: &[World] = &[
     World {
         name: "provider-plugin",
@@ -358,6 +375,12 @@ pub const WORLDS: &[World] = &[
         exports: &[UI_DECL, OBSERVER],
     },
     World {
+        name: "protocol-plugin",
+        slot: "protocol",
+        local: false,
+        exports: &[UI_DECL, PROTOCOL],
+    },
+    World {
         name: "skills-hub-plugin",
         slot: "skills",
         local: true,
@@ -370,6 +393,15 @@ pub const WORLDS: &[World] = &[
         exports: &[UI_DECL, AGENT],
     },
 ];
+
+/// 判断指定 ABI 代是否允许实现该 world（`protocol-plugin` 为 `1.1` 新增）。
+pub fn world_supported_in_generation(world_name: &str, generation: &AbiGeneration) -> bool {
+    if world_name == "protocol-plugin" {
+        generation.abi == "1.1"
+    } else {
+        true
+    }
+}
 
 /// 按 world 名查表。
 pub fn world(name: &str) -> Option<&'static World> {
@@ -437,7 +469,7 @@ mod tests {
     #[test]
     fn export_name_roundtrip() {
         let name = export_name("mcp-hub", "call-tool");
-        assert_eq!(name, "zenpie:plugin/mcp-hub@1.0.0#call-tool");
+        assert_eq!(name, "zenpie:plugin/mcp-hub@1.1.0#call-tool");
         assert_eq!(parse_export_name(&name), Some(("mcp-hub", "call-tool")));
         assert_eq!(
             parse_export_name("zenpie:plugin/mcp-hub@9.9.9#call-tool"),
@@ -459,6 +491,7 @@ mod tests {
             "router",
             "mcp",
             "skills",
+            "protocol",
             "provider",
             "agent",
             "middleware",
@@ -471,6 +504,11 @@ mod tests {
             );
             assert!(slot_interface(slot).is_some());
         }
+        assert!(world_supported_in_generation("protocol-plugin", &CURRENT));
+        assert!(!world_supported_in_generation(
+            "protocol-plugin",
+            &LEGACY_1_0
+        ));
     }
 
     #[test]
@@ -489,7 +527,7 @@ mod tests {
 
     #[test]
     fn generations_share_one_function_table() {
-        assert_eq!(GENERATIONS, &[CURRENT]);
+        assert_eq!(GENERATIONS, &[CURRENT, LEGACY_1_0]);
         for g in GENERATIONS {
             assert_eq!(
                 g.import(g.host_module, "http-send").map(|f| f.sig),
@@ -501,17 +539,23 @@ mod tests {
         }
         assert_eq!(
             CURRENT.export_name("mcp-hub", "call-tool"),
+            "zenpie:plugin/mcp-hub@1.1.0#call-tool"
+        );
+        assert_eq!(
+            LEGACY_1_0.export_name("mcp-hub", "call-tool"),
             "zenpie:plugin/mcp-hub@1.0.0#call-tool"
         );
+        assert!(CURRENT.import(LEGACY_1_0.host_module, "log").is_none());
         assert!(CURRENT.import("zenpie:plugin/host@0.1.0", "log").is_none());
     }
 
     #[test]
     fn generation_lookup_is_exact() {
         let cur = |abi| generation(abi, WIT_PACKAGE);
-        assert_eq!(cur("1.0"), Some(&CURRENT));
+        assert_eq!(cur("1.1"), Some(&CURRENT));
         assert_eq!(cur("1.9"), None, "插件要求的次版本高于宿主");
         assert_eq!(cur("2.0"), None);
+        assert_eq!(generation("1.0", "zenpie:plugin@1.0.0"), Some(&LEGACY_1_0));
         assert_eq!(
             generation("0.1", "zenpie:plugin@0.1.0"),
             None,
@@ -519,7 +563,7 @@ mod tests {
         );
         assert_eq!(generation("0.2", "zenpie:plugin@0.1.0"), None);
         assert_eq!(
-            generation("1.0", "zenpie:plugin@0.1.0"),
+            generation("1.1", "zenpie:plugin@1.0.0"),
             None,
             "abi 与 wit 必须同代"
         );

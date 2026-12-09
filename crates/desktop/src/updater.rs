@@ -12,11 +12,14 @@ use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable
 use zenpie_x::ota::{
     AssetFamily, HttpClient, OtaConfig, OtaError, PendingUpdate, PreparedUpdate, ReleaseOffer,
     UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
-    cleanup_stale_stages, download_and_stage, http_client, is_update_disabled,
+    cleanup_stale_stages, download_and_stage, http_client_with_network_config, is_update_disabled,
     reconcile_pending_update,
 };
+use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
-use crate::daemonctl::DaemonCtl;
+use crate::daemonctl::{
+    DEFAULT_STOP_TIMEOUT, DaemonCtl, stop_local_daemon_blocking, stop_running_daemon,
+};
 
 const PREFS_FILE: &str = "update-prefs.json";
 
@@ -74,9 +77,7 @@ impl UpdatePreferences {
 #[derive(Debug)]
 pub struct DesktopUpdater {
     config: OtaConfig,
-    config_dir: PathBuf,
-    data_dir: PathBuf,
-    cache_dir: PathBuf,
+    dirs: Dirs,
     current_exe: PathBuf,
     client: HttpClient,
     prefs: UpdatePreferences,
@@ -109,6 +110,12 @@ impl DesktopUpdater {
         Self::new_with_dirs(config, dirs, current_exe)
     }
 
+    fn build_http_client(dirs: &Dirs) -> Result<HttpClient, OtaError> {
+        let net_cfg = load_network_config(dirs)
+            .map_err(|e| OtaError::Http(format!("读取网络代理配置失败：{e}")))?;
+        http_client_with_network_config(&[], &net_cfg)
+    }
+
     /// 使用完整 `~/.zenpie/` 目录布局构建控制器（偏好写 `config/`，缓存写 `cache/`，暂存写 `data/update/`）。
     pub fn new_with_dirs(
         config: OtaConfig,
@@ -116,12 +123,13 @@ impl DesktopUpdater {
         current_exe: PathBuf,
     ) -> Result<Self, OtaError> {
         let prefs = UpdatePreferences::load_from_dirs(&dirs);
-        let client = http_client()?;
+        let client = Self::build_http_client(&dirs).or_else(|err| {
+            tracing::warn!("初始化 OTA HTTP 客户端读取 network.toml 失败，回退默认系统代理：{err}");
+            http_client_with_network_config(&[], &NetworkConfig::default())
+        })?;
         Ok(Self {
             config,
-            config_dir: dirs.config,
-            data_dir: dirs.data,
-            cache_dir: dirs.cache,
+            dirs,
             current_exe,
             client,
             prefs,
@@ -161,13 +169,38 @@ impl DesktopUpdater {
         matches!(self.state, UpdateState::Ready(_))
     }
 
+    /// 重新从 `<config>/network.toml` 加载代理配置并重建 HTTP 客户端，
+    /// 使新保存的网络代理无需重启桌面端即刻在检查与下载更新时生效。
+    pub fn refresh_http_client(&mut self) -> Result<&HttpClient, OtaError> {
+        let client = Self::build_http_client(&self.dirs)?;
+        self.client = client;
+        Ok(&self.client)
+    }
+
     /// 获取供后台异步检查复用的只读参数（避免构造丢弃态 `DesktopUpdater` 导致主状态机失步）。
     pub fn background_check_params(&self) -> (HttpClient, OtaConfig, PathBuf) {
         (
             self.client.clone(),
             self.config.clone(),
-            self.cache_dir.join("ota-latest.json"),
+            self.dirs.ota_cache_path(),
         )
+    }
+
+    /// 刷新网络代理配置并切换至 `Checking` 状态，返回供后台异步检查复用的参数。
+    ///
+    /// 防重入：若已处于 `Checking` / `Downloading` / `Ready` 则返回 `Ok(None)`。
+    pub fn begin_background_check(
+        &mut self,
+    ) -> Result<Option<(HttpClient, OtaConfig, PathBuf)>, OtaError> {
+        if self.state.is_busy_or_ready() {
+            return Ok(None);
+        }
+        if let Err(e) = self.refresh_http_client() {
+            self.state = UpdateState::Failed(e.to_string());
+            return Err(e);
+        }
+        self.state = UpdateState::Checking;
+        Ok(Some(self.background_check_params()))
     }
 
     /// 合并后台异步检查结果到唯一权威状态机（处于 `Downloading`/`Ready` 时忽略旧检查结果）。
@@ -195,7 +228,7 @@ impl DesktopUpdater {
         &self.state
     }
 
-    /// 校验目标安装目录可写并切换至 `Downloading` 状态，返回后台异步下载所需参数。
+    /// 校验目标安装目录可写、刷新网络代理并切换至 `Downloading` 状态，返回后台异步下载所需参数。
     pub fn begin_background_download(
         &mut self,
         version: String,
@@ -209,11 +242,15 @@ impl DesktopUpdater {
             self.state = UpdateState::Failed(e.to_string());
             return Err(e);
         }
+        if let Err(e) = self.refresh_http_client() {
+            self.state = UpdateState::Failed(e.to_string());
+            return Err(e);
+        }
         self.state = UpdateState::Downloading { version };
         Ok((
             self.client.clone(),
             self.config.clone(),
-            self.data_dir.clone(),
+            self.dirs.data.clone(),
             target_dir,
         ))
     }
@@ -226,7 +263,7 @@ impl DesktopUpdater {
             old.cancel();
         }
         let armed = match arm_replacer(
-            &self.data_dir,
+            &self.dirs.data,
             &prepared.manifest_path,
             &self.current_exe,
             false,
@@ -272,7 +309,7 @@ impl DesktopUpdater {
 
     /// 修改并持久化偏好设置至 `<config>/update-prefs.json`。
     pub fn set_prefs(&mut self, prefs: UpdatePreferences) -> Result<(), OtaError> {
-        prefs.save(&self.config_dir)?;
+        prefs.save(&self.dirs.config)?;
         self.prefs = prefs;
         Ok(())
     }
@@ -312,15 +349,20 @@ impl DesktopUpdater {
         current_exe: &Path,
     ) -> PendingUpdate {
         let _ = cleanup_stale_stages(&std::env::temp_dir());
+        let daemon_bin = companion_daemon_path(current_exe);
         let mut targets = vec![current_exe.to_path_buf()];
-        if let Some(parent) = current_exe.parent() {
-            targets.push(parent.join(format!("zenpied{}", std::env::consts::EXE_SUFFIX)));
+        if let Some(bin) = &daemon_bin {
+            targets.push(bin.clone());
         }
         cleanup_previous_binaries(data_dir, &targets);
         reconcile_pending_update(data_dir, current_version, |manifest_path, _| {
-            // 若上次异常退出后仍有本机 zenpied 在后台驻留，装弹前先尽最大努力排空释放 Windows 文件锁
+            // 若上次异常退出后仍有本机 zenpied 在后台驻留，装弹前先彻底排空并等待端口与 Windows 映像锁释放
             if let Some(runtime_dir) = data_dir.parent().map(|p| p.join("run")) {
-                best_effort_drain_daemon(&runtime_dir);
+                drain_local_daemon_blocking(
+                    &runtime_dir,
+                    daemon_bin.as_deref(),
+                    DEFAULT_STOP_TIMEOUT,
+                );
             }
             let armed = arm_replacer(data_dir, manifest_path, current_exe, true)?;
             // 启动对账返回 Armed 后宿主立刻退出，交由操作系统进程终止时释放管道唤醒替换器
@@ -331,43 +373,20 @@ impl DesktopUpdater {
 
     /// 带本地 6 小时 Fresh TTL + `ETag` 缓存的检查更新（`force = true` 用于用户手动点击「检查更新」）。
     pub async fn check_cached(&mut self, force: bool) -> &UpdateState {
-        if self.state.is_busy_or_ready() {
+        let Ok(Some((client, config, cache_path))) = self.begin_background_check() else {
             return &self.state;
-        }
-        self.state = UpdateState::Checking;
-        let cache_path = self.cache_dir.join("ota-latest.json");
-        match check_latest_cached(&self.client, &self.config, &cache_path, force).await {
-            Ok(Some(offer)) => {
-                self.state = UpdateState::Available(offer);
-            }
-            Ok(None) => {
-                self.state = UpdateState::UpToDate;
-            }
-            Err(e) => {
-                self.state = UpdateState::Failed(e.to_string());
-            }
-        }
-        &self.state
+        };
+        let res = check_latest_cached(&client, &config, &cache_path, force).await;
+        self.apply_check_result(res)
     }
 
     /// 手动或自动检查更新（防重入：处于 `Checking`/`Downloading`/`Ready` 时直接返回当前状态）。
     pub async fn check(&mut self) -> &UpdateState {
-        if self.state.is_busy_or_ready() {
+        let Ok(Some((client, config, _))) = self.begin_background_check() else {
             return &self.state;
-        }
-        self.state = UpdateState::Checking;
-        match check_latest(&self.client, &self.config).await {
-            Ok(Some(offer)) => {
-                self.state = UpdateState::Available(offer);
-            }
-            Ok(None) => {
-                self.state = UpdateState::UpToDate;
-            }
-            Err(e) => {
-                self.state = UpdateState::Failed(e.to_string());
-            }
-        }
-        &self.state
+        };
+        let res = check_latest(&client, &config).await;
+        self.apply_check_result(res)
     }
 
     /// 下载、四重校验、持久化暂存至 `<data-dir>/update/`，并立即以 `relaunch = false` 装弹替换器。
@@ -388,8 +407,11 @@ impl DesktopUpdater {
         self.arm_staged(prepared)
     }
 
-    /// 点击「立即重启更新」：先经 `daemonctl` 排空停止本机 `zenpied`，取消冗余后台替换器，
-    /// 再以 `relaunch = true` 装弹替换器。
+    /// 点击「立即重启更新」：先经 `daemonctl` 排空停止本机 `zenpied` 并等待端口与映像锁释放，
+    /// 取消冗余后台替换器，再以 `relaunch = true` 装弹替换器。
+    ///
+    /// 即使调用方传入 `daemon = None`（例如此前经托盘重启或停止过网关），仍会经 `self.dirs.runtime`
+    /// 探测并排空任何运行中的本机 `zenpied`；若网关已处于停止状态则静默放行，不阻断更新。
     ///
     /// 调用方在返回 `Ok` 后应调用 [`ArmedReplacer::keep_until_exit`] 并立即优雅退出进程。
     pub async fn restart_to_apply(
@@ -404,17 +426,26 @@ impl DesktopUpdater {
                 ));
             }
         };
+        let daemon_bin = companion_daemon_path(&self.current_exe);
         if let Some(ctl) = daemon {
-            ctl.stop()
+            ctl.stop_for_update()
                 .await
                 .map_err(|e| OtaError::Replace(format!("排空本机 zenpied 失败：{e}")))?;
+        } else {
+            stop_running_daemon(
+                &self.dirs.runtime,
+                daemon_bin.as_deref(),
+                DEFAULT_STOP_TIMEOUT,
+            )
+            .await
+            .map_err(|e| OtaError::Replace(format!("排空本机 zenpied 失败：{e}")))?;
         }
         // 先终止并清理此前的 relaunch=false 后台 helper，避免 Windows 上双 helper 竞态
         // 且避免后续 session 线程退出 Drop `DesktopUpdater` 时提前唤醒旧 helper
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
-        arm_replacer(&self.data_dir, &manifest_path, &self.current_exe, true)
+        arm_replacer(&self.dirs.data, &manifest_path, &self.current_exe, true)
     }
 
     /// 当前运行是否处于自动豁免环境（开发调试构建或 `ZENPIE_NO_UPDATE=1`）。
@@ -423,36 +454,72 @@ impl DesktopUpdater {
     }
 }
 
-/// 启动对账即将重新装弹替换前，尽最大努力向同实例 `zenpied` 发送 IPC `stop` 并短暂等待排空，
-/// 防止残留旧 `zenpied.exe` 持续持有 Windows 映像锁。
-fn best_effort_drain_daemon(runtime_dir: &Path) {
-    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return;
+fn companion_daemon_path(desktop_exe: &Path) -> Option<PathBuf> {
+    desktop_exe
+        .parent()
+        .map(|p| p.join(format!("zenpied{}", std::env::consts::EXE_SUFFIX)))
+}
+
+/// Return `true` if `<data_dir>/update/manifest.json` holds a valid staged OTA update strictly
+/// newer than `current_version` (meaning an armed replacer will swap binaries upon exit).
+pub fn has_pending_update(data_dir: &Path, current_version: &str) -> bool {
+    let manifest_path = data_dir.join("update").join("manifest.json");
+    let Ok(raw) = std::fs::read(&manifest_path) else {
+        return false;
     };
-    rt.block_on(async move {
-        if zenpie_x::ipc::call(&endpoint, br#"{"cmd":"stop"}"#)
-            .await
-            .is_err()
-        {
-            return;
-        }
-        let started = tokio::time::Instant::now();
-        let deadline = Duration::from_secs(5);
-        while started.elapsed() < deadline {
-            if zenpie_x::ipc::call(&endpoint, br#"{"cmd":"status"}"#)
-                .await
-                .is_err()
-            {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    });
+    let Ok(manifest) = serde_json::from_slice::<zenpie_x::ota::PendingManifest>(&raw) else {
+        return false;
+    };
+    let (Some(cur), Some(target)) = (
+        zenpie_x::ota::SemVer::parse(current_version),
+        zenpie_x::ota::SemVer::parse(&manifest.version),
+    ) else {
+        return false;
+    };
+    target > cur && !manifest.entries.is_empty()
+}
+
+/// Best-effort synchronous drain of the local `zenpied` daemon (waiting for IPC, TCP ports, and
+/// Windows executable image release) before exiting into an OTA binary replacement.
+pub fn drain_local_daemon_blocking(
+    runtime_dir: &Path,
+    daemon_bin: Option<&Path>,
+    deadline: Duration,
+) {
+    if let Err(err) = stop_local_daemon_blocking(runtime_dir, daemon_bin, deadline) {
+        tracing::warn!(
+            runtime = %runtime_dir.display(),
+            "best-effort local zenpied drain did not complete cleanly before OTA swap: {err}"
+        );
+    }
+}
+
+/// Derive the instance `<root>/run` directory and companion `zenpied` target binary from
+/// `<root>/data/update/manifest.json` for `--zenpie-apply-update` defense-in-depth draining.
+pub fn manifest_daemon_drain_targets(manifest_path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    let update_dir = manifest_path.parent()?;
+    let data_dir = update_dir.parent()?;
+    let root_dir = data_dir.parent()?;
+    let runtime_dir = root_dir.join("run");
+    let daemon_name = format!("zenpied{}", std::env::consts::EXE_SUFFIX);
+    let daemon_target = std::fs::read(manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<zenpie_x::ota::PendingManifest>(&raw).ok())
+        .and_then(|m| {
+            m.entries
+                .into_iter()
+                .find(|e| e.name == daemon_name)
+                .map(|e| e.target_path)
+        });
+    Some((runtime_dir, daemon_target))
+}
+
+/// Best-effort drain of any lingering local `zenpied` right before `--zenpie-apply-update` swaps
+/// binaries and relaunches the new desktop binary.
+pub fn drain_daemon_for_manifest(manifest_path: &Path) {
+    if let Some((runtime_dir, daemon_target)) = manifest_daemon_drain_targets(manifest_path) {
+        drain_local_daemon_blocking(&runtime_dir, daemon_target.as_deref(), DEFAULT_STOP_TIMEOUT);
+    }
 }
 
 #[cfg(test)]
@@ -514,5 +581,255 @@ mod tests {
             "失败后不能停留在 Downloading 阻塞后续重试"
         );
         assert!(!updater.state().is_busy_or_ready());
+    }
+
+    #[test]
+    fn begin_background_check_refreshes_network_config_and_guards_reentrancy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        std::fs::create_dir_all(&dirs.config).expect("mkdir config");
+        let exe = dir.path().join("bin/zenpie-desktop.exe");
+        let mut updater = DesktopUpdater::new_with_dirs(
+            OtaConfig::official(AssetFamily::Desktop, "0.4.0"),
+            dirs.clone(),
+            exe,
+        )
+        .expect("updater");
+
+        // 新写入的自定义代理配置无需重启即可生效
+        zenpie_x::proxy::save_network_config(
+            &dirs,
+            &NetworkConfig {
+                mode: zenpie_x::proxy::ProxyMode::Custom,
+                http_proxy: None,
+                https_proxy: Some("http://127.0.0.1:7897".into()),
+                all_proxy: None,
+                no_proxy: zenpie_x::proxy::DEFAULT_NO_PROXY.into(),
+            },
+        )
+        .expect("save network.toml");
+
+        let started = updater
+            .begin_background_check()
+            .expect("begin check with valid custom proxy");
+        assert!(started.is_some());
+        assert_eq!(updater.state(), &UpdateState::Checking);
+
+        // Checking 期间防重入
+        let duplicate = updater
+            .begin_background_check()
+            .expect("re-entrant check returns None");
+        assert!(duplicate.is_none());
+
+        // 结束后动态损坏 network.toml，再次检查必须立刻读取到最新文件并转入 Failed
+        updater.apply_check_result(Ok(None));
+        assert_eq!(updater.state(), &UpdateState::UpToDate);
+        std::fs::write(dirs.network_config_path(), "mode = [invalid toml")
+            .expect("write corrupt network.toml");
+
+        let err = updater
+            .begin_background_check()
+            .expect_err("corrupt network.toml must be observed on refresh");
+        assert!(matches!(err, OtaError::Http(_)));
+        assert!(matches!(updater.state(), UpdateState::Failed(_)));
+    }
+
+    #[test]
+    fn has_pending_update_and_manifest_drain_targets_validate_staged_manifest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+        let update_dir = dirs.data.join("update");
+        std::fs::create_dir_all(&update_dir).expect("mkdir update");
+        let manifest_path = update_dir.join("manifest.json");
+
+        assert!(!has_pending_update(&dirs.data, "0.4.3"));
+
+        let daemon_name = format!("zenpied{}", std::env::consts::EXE_SUFFIX);
+        let desktop_name = format!("zenpie-desktop{}", std::env::consts::EXE_SUFFIX);
+        let bin_dir = dir.path().join("bin");
+        let daemon_target = bin_dir.join(&daemon_name);
+        let desktop_target = bin_dir.join(&desktop_name);
+
+        let write_manifest = |version: &str, entries: Vec<zenpie_x::ota::PendingBinary>| {
+            let manifest = zenpie_x::ota::PendingManifest {
+                version: version.into(),
+                family: AssetFamily::Desktop,
+                entries,
+                relaunch_target: Some(desktop_target.clone()),
+                relaunch_args: Vec::new(),
+            };
+            std::fs::write(
+                &manifest_path,
+                serde_json::to_vec(&manifest).expect("serialize manifest"),
+            )
+            .expect("write manifest");
+        };
+
+        let sample_entries = vec![
+            zenpie_x::ota::PendingBinary {
+                name: desktop_name,
+                pending_file: "zenpie-desktop.pending".into(),
+                target_path: desktop_target.clone(),
+                sha256: "a".repeat(64),
+            },
+            zenpie_x::ota::PendingBinary {
+                name: daemon_name,
+                pending_file: "zenpied.pending".into(),
+                target_path: daemon_target.clone(),
+                sha256: "b".repeat(64),
+            },
+        ];
+
+        // Same version or empty entries -> not pending.
+        write_manifest("0.4.3", sample_entries.clone());
+        assert!(!has_pending_update(&dirs.data, "0.4.3"));
+        write_manifest("0.4.4", Vec::new());
+        assert!(!has_pending_update(&dirs.data, "0.4.3"));
+
+        // Strictly newer version with valid entries -> pending + resolves runtime & daemon path.
+        write_manifest("0.4.4", sample_entries);
+        assert!(has_pending_update(&dirs.data, "0.4.3"));
+        let (runtime, target) =
+            manifest_daemon_drain_targets(&manifest_path).expect("drain targets");
+        assert_eq!(runtime, dirs.runtime);
+        assert_eq!(target, Some(daemon_target));
+    }
+
+    #[tokio::test]
+    async fn restart_to_apply_drains_running_local_daemon_even_when_ctl_is_none() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use zenpie_x::ipc::{Endpoint, IpcServer};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        let current_exe = bin_dir.join(format!("zenpie-desktop{}", std::env::consts::EXE_SUFFIX));
+        let daemon_exe = bin_dir.join(format!("zenpied{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&current_exe, b"desktop-v1").expect("write desktop");
+        std::fs::write(&daemon_exe, b"daemon-v1").expect("write daemon");
+
+        // Stage a valid manifest and put updater in Ready state without leaving helper running.
+        let update_dir = dirs.data.join("update");
+        std::fs::create_dir_all(&update_dir).expect("mkdir update");
+        let manifest_path = update_dir.join("manifest.json");
+        let manifest = zenpie_x::ota::PendingManifest {
+            version: "0.4.4".into(),
+            family: AssetFamily::Desktop,
+            entries: vec![
+                zenpie_x::ota::PendingBinary {
+                    name: format!("zenpie-desktop{}", std::env::consts::EXE_SUFFIX),
+                    pending_file: "zenpie-desktop.pending".into(),
+                    target_path: current_exe.clone(),
+                    sha256: "a".repeat(64),
+                },
+                zenpie_x::ota::PendingBinary {
+                    name: format!("zenpied{}", std::env::consts::EXE_SUFFIX),
+                    pending_file: "zenpied.pending".into(),
+                    target_path: daemon_exe.clone(),
+                    sha256: "b".repeat(64),
+                },
+            ],
+            relaunch_target: Some(current_exe.clone()),
+            relaunch_args: Vec::new(),
+        };
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("serialize manifest"),
+        )
+        .expect("write manifest");
+
+        let mut updater = DesktopUpdater::new_with_dirs(
+            OtaConfig::official(AssetFamily::Desktop, "0.4.3"),
+            dirs.clone(),
+            // Use the real current test binary on Windows so `arm_windows_helper` can copy a valid
+            // executable, while manifest targets live inside temp `bin_dir`.
+            if cfg!(windows) {
+                std::env::current_exe().expect("current_exe")
+            } else {
+                current_exe.clone()
+            },
+        )
+        .expect("updater");
+        updater.state = UpdateState::Ready(PreparedUpdate {
+            version: "0.4.4".into(),
+            manifest_path: manifest_path.clone(),
+            manifest,
+        });
+
+        // Start a mock local zenpied IPC + TCP listener at `dirs.runtime`.
+        let ep = Endpoint::for_runtime(&dirs.runtime);
+        let ipc_server = IpcServer::bind(&ep).await.expect("bind ipc");
+        let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind tcp");
+        let tcp_addr = tcp_listener.local_addr().expect("local addr");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_c = Arc::clone(&stopped);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let stop_tx = Arc::new(std::sync::Mutex::new(Some(stop_tx)));
+        let addr_str = tcp_addr.to_string();
+        let server_task = tokio::spawn(async move {
+            let _ = ipc_server
+                .serve(
+                    move |req| {
+                        let addr_str = addr_str.clone();
+                        let stop_tx = Arc::clone(&stop_tx);
+                        let stopped_c = Arc::clone(&stopped_c);
+                        async move {
+                            let v: serde_json::Value =
+                                serde_json::from_slice(&req).unwrap_or_default();
+                            match v.get("cmd").and_then(serde_json::Value::as_str) {
+                                Some("status") => serde_json::to_vec(&serde_json::json!({
+                                    "ok": {
+                                        "version": "0.4.3",
+                                        "inference_addr": addr_str,
+                                        "admin_addr": addr_str,
+                                    }
+                                }))
+                                .unwrap_or_default(),
+                                Some("stop") => {
+                                    stopped_c.store(true, Ordering::SeqCst);
+                                    if let Some(tx) = stop_tx
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .take()
+                                    {
+                                        let _ = tx.send(());
+                                    }
+                                    br#"{"ok":"stopping"}"#.to_vec()
+                                }
+                                _ => br#"{"err":"unknown"}"#.to_vec(),
+                            }
+                        }
+                    },
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(tcp_listener);
+        });
+
+        let armed = updater
+            .restart_to_apply(None)
+            .await
+            .expect("restart_to_apply must drain running daemon even with ctl=None");
+        // Immediately cancel the test helper so it never mutates files after test exit.
+        armed.cancel();
+
+        assert!(
+            stopped.load(Ordering::SeqCst),
+            "restart_to_apply(None) must still stop the running local zenpied via runtime IPC"
+        );
+        let rebound = tokio::net::TcpListener::bind(tcp_addr)
+            .await
+            .expect("TCP port must already be released when restart_to_apply returns");
+        drop(rebound);
+        let _ = server_task.await;
     }
 }

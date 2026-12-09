@@ -1,231 +1,88 @@
-# zenpie Skills Hub 架构规范：开放技能标准、`skills.sh` 一键发现与渐进加载
+# zenpie Skills Hub 架构规范
 
-> 状态：草案 v1（2026-12-08）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 反射规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
-> 适用范围：将官方独占 `skills` 总控插件（`skills-hub`）的技能标准模型、四种来源接入（含 `skills.sh` 一键发现、GitHub 导入、本地纳管与 GUI 手动新建）、安全审查门禁、三层渐进加载（L1/L2/L3）与安全落盘规范从总览文档中独立成篇。
+> 定位：记录本机内置 Skills Hub 与可选外部独占插件（`skills-hub`）的宿主边界与**待落地设计契约**；已落地的内置 Skills Hub、`skills.sh`/GitHub 发现、`SKILL.md` 安全扫描、相对路径与远端/本地隔离、防膨胀存储及拷贝同步以源码为准（Route B 见 [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）。
+> 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[DESIGN.md](../../DESIGN.md)、[03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs)、[06-e2e-testing.md](06-e2e-testing.md)、[09-mcp-hub.md](09-mcp-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
+
+## 1. 宿主边界与已落地实现
+
+- **内置开箱可用 + 独占 `skills` 槽位覆写，宿主为本机 `zenpie-agent`（D2 / D5 / [ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：`zenpie-agent` 内置 Skills Hub（[host.rs](../../crates/zenpie-agent/src/host.rs)），空插件目录即可工作；显式安装外部 `Slot::Skills` 插件时外部插件优先接管，禁用内置 Skills 时经 `GET/PUT /api/v1/skills/config` 与 `Status.skills_enabled` 收起界面入口。所有落盘仍经本机 `Plan-Only` Diff 审批执行，远端无头 `zenpied` 永不触碰本地文件。
+- **POSIX 相对路径、远端/本地隔离与防膨胀存储**：技能路径统一由 `normalize_skill_rel_path` 归一化为 POSIX 相对路径（拒绝绝对路径、反斜杠与 `..` 穿越）并按需惰性读取磁盘正文；远端锁入技能（`origin: "remote"`，`path: "<id>"`，登记于 `~/.zenpie/data/skills-lock.json`）与用户私有本地技能（`origin: "local"`，`path: "local/<id>"`）物理隔离，远端安装不得覆盖本地技能。`~/.zenpie/data/agent-settings.json` 严禁内联写入 `skills[].files` 正文，启动与保存时自动压缩迁移旧膨胀数据（将本地内联文件外置至 `data/skills/local/<id>/` 并剥离远端正文）。
+- **纯 Rust、零 Node.js 依赖（D6）**：兼容 `agentskills.io` / `skills.sh` 开放结构，真源库位于 `~/.zenpie/data/skills/`（支持 `ZENPIE_HOME` 覆写），不下载外部运行时。
+- **零静默执行与用户手改优先**：ZenPie 永不自动执行技能 `scripts/`；外部手改受管文件触发 SHA-256 漂移暂停；停用、解绑或卸载仅清理锁文件登记项，不误删用户手写同名技能。
+
+| 已落地能力 | 源码与测试真源 |
+| --- | --- |
+| 本机内置 Skills Hub、零插件开箱运行与旧 `agent-settings.json` 自动压缩迁移 | [host.rs](../../crates/zenpie-agent/src/host.rs)、[skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
+| 纯 Rust `skills.sh` / GitHub Monorepo 发现、commit SHA 锁定、限流解压与静态风险扫描 | [skills_discovery.rs](../../crates/zenpie-agent/src/skills_discovery.rs) |
+| `~/.zenpie/data/skills/`（远端 `<id>/` 与本地 `local/<id>/`）、POSIX 相对路径与 `skills-lock.json` 原子入库 | [skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
+| 拷贝模式 `SyncSkill`、`.zenpie-managed.json` 漂移检测与快照回滚 | [sync.rs](../../crates/zenpie-agent/src/sync.rs)、[sync_executor.rs](../../crates/zenpie-agent/tests/sync_executor.rs) |
+| 桌面端无头目录服务与端到端同步测试 | [hub.rs](../../crates/desktop/src/hub.rs)、[inproc_agent.rs](../../tests/e2e/tests/inproc_agent.rs)、[desktop_agent_sync.rs](../../tests/e2e/tests/desktop_agent_sync.rs) |
 
 ---
 
-## 1. 定位、宿主边界与核心原则
+## 2. 待落地契约一：本机目录纳管与 GUI 手动编辑
 
-### 1.1 为什么将 `Skills Hub` 独立于 `MCP Hub` 成篇
+当前仅支持 `skills.sh` 搜索与 GitHub URL 导入，尚未落地以下两条本地入口：
 
-虽然 `MCP` 和 `Skills` 在桌面端共用同一套三维分配心智（加载什么 · 给哪个 Agent · `static` / `dynamic`），但两者的运行宿主、数据形态与安全威胁截然不同：
+1. **单目录纳管**：通过原生文件夹选择器导入含 `SKILL.md` 的本机目录，支持二选一：
+   - **引用模式（`link`）**：保留原路径继续用任意编辑器修改，仅纳入分配矩阵与跨 Agent 同步；
+   - **受管导入（`copy`）**：复制入 `~/.zenpie/data/skills/<skill-id>/` 统一托管与备份。
+2. **存量生态只读导入**：仅在用户显式触发导入时读取指定的 `.agents/skills/`、`skills-lock.json` 或某个 Agent 目录（如 `~/.claude/skills/`）做只读清单预览并勾选纳管，绝不后台静默扫描。
+3. **GUI 手动新建与编辑**：填写小写 slug ID（校验唯一性）、展示名、触发摘要（写入 frontmatter `description`）、等宽 `SKILL.md` 正文及可选 `references/` 附件；保存即写入真源库并可立即分发同步。
 
-| 维度 | `mcp-hub`（[09-mcp-hub.md](09-mcp-hub.md)） | `skills-hub`（本文） |
+---
+
+## 3. 待落地契约二：放置冲突保护、链接物化与 `dynamic` 披露
+
+### 3.1 放置位置（Placement Scope）与冲突保护
+
+支持全局默认与按技能 / 按 Agent 覆写：
+
+| 策略 | 落盘目标 | 可见性边界 |
 | --- | --- | --- |
-| **运行宿主（D5 硬边界）** | `zenpied` 网关进程（可无头跑远端/Docker） | 桌面端内嵌的 **`zenpie-agent` 本地加载器**（绝不放进远端无头 `zenpied`） |
-| **资产形态** | 远程 HTTP 服务、受控 `stdio` 子进程、反射 WebSearch 工具 | 遵循 `SKILL.md` 开放标准的本地目录（指令文档 + `references/` + `scripts/` + `assets/`） |
-| **主要生态黄页** | Official MCP Registry (`registry.modelcontextprotocol.io`)、Glama、Smithery、PulseMCP | **`skills.sh`**（`agentskills.io` 生态）、任意 GitHub 技能仓库、本机已有目录 |
-| **核心风险面** | SSRF、凭据泄露、任意命令执行、子进程泄漏 | **提示词注入（Prompt Injection）**、隐蔽恶意脚本（`scripts/`）、越界写盘、覆写用户手改文件 |
-| **分发到 Agent 的方式** | 经 `/mcp`（或 `zenpied mcp` stdio 桥接）动态服务 | 经独立 `agent.*` 插件产出 `SyncPlan::SyncSkill`，由宿主三平台映射器安全落盘（`symlink` / NTFS Junction / 哈希受管副本）或按 L1/L2/L3 渐进暴露 |
+| `global_agents` | `~/.agents/skills/<skill-id>/`（项目级 `./.agents/skills/<skill-id>/`） | 支持 `.agents/skills/` 约定的 Agent（Codex、OpenCode、Pi 等）一处共享发现 |
+| `per_agent` | 各 `agent.*` 插件声明的白名单技能目录 | 按 Agent 精确可见或隐藏；未勾选 Agent 目录下物理上不存在该技能 |
 
-### 1.2 核心原则与非目标（对齐 [PRODUCT.md](../../PRODUCT.md)）
+**冲突保护**：若某技能对任意支持 `.agents/skills/` 的 Agent 设为隐藏，桌面端必须提示冲突并建议切为 `per_agent`，防止落盘至全局目录后被隐藏目标绕过发现。
 
-- **独占 `skills` 槽位、本机单写者（D2 / D5）**：同一时刻本机只激活 1 个 `skills` 总控插件，社区可整块替换；所有落盘操作都经由本机 `zenpie-agent` + `Plan-Only` Diff 审批执行，远端无头 `zenpied` 永不触碰用户本地文件。
-- **全 GUI 原生掌控（零手调 API / 零强依赖命令行）**：装完 `skills-hub` 后，搜 `skills.sh` 一键安装、粘 GitHub 链接导入、纳管本地目录、手动新建/编辑 `SKILL.md`、分配给 6 家 Agent 与一键更新回滚，**全部在桌面端 GUI 内原生完成**。
-- **纯 Rust 原生拉取，零 Node.js / `npx` 强制依赖（D6）**：兼容 `skills.sh` 与 `agentskills.io` 开放规范及 `.agents/skills/`、`skills-lock.json` 目录习惯，但底层全部由宿主纯 Rust `reqwest` + `rustls` + `tar`/`flate2` 只读拉取，**无需用户预装 Node.js，也绝不在后台下载额外运行时**。
-- **用户手改优先与干净还原**：任何外部手动修改过的技能文件都会触发 SHA-256 漂移暂停保护，由用户逐项选择保留或覆盖；停用、解绑或卸载后，各 Agent 原生技能目录可一键还原、零残留。
-- **绝不静默执行技能脚本**：ZenPie 只负责管理、审查与按授权同步技能文件，**自身永不自动执行技能包内的 `scripts/`**。
+### 3.2 物化方式（Materialization Mode）
 
----
+- **`link`（默认）**：macOS / Linux 同卷使用 `symlink`，Windows 优先使用免管理员提权的 **NTFS Junction**，指向 `~/.zenpie/data/skills/<skill-id>/`；跨卷或权限受限时确定性降级为带 SHA-256 记录的受管副本并在界面标注。
+- **`copy`**：完整拷贝并在 `skills-lock.json` 登记文件级 SHA-256（基础路径见 [sync.rs](../../crates/zenpie-agent/src/sync.rs)）。
 
-## 2. 开放 `SKILL.md` 资产模型与 `~/.zenpie/` 目录结构
+### 3.3 `dynamic` 模式的 L1 / L2 / L3 渐进披露
 
-三平台配置与受管技能真源统一默认收拢在当前用户主目录下的 **`~/.zenpie/`**（macOS / Linux 为 `~/.zenpie/`，Windows 为 `%USERPROFILE%\.zenpie\`，支持 `ZENPIE_HOME` 覆写），直观易找且零跨平台路径分裂。
-
-ZenPie 原生对齐 **`agentskills.io` / `skills.sh` 开放技能规范**，不对标准技能做私有魔改，确保一个技能包写一次即可跨 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed` 等全部 Agent 复用：
-
-```text
-~/.zenpie/data/skills/<skill-id>/            # ZenPie 本机受管技能真源库（唯一编辑与同步源）
-├── SKILL.md                                 # 必填：YAML frontmatter (name, description, ...) + 正文指令
-├── references/                              # 可选：L3 参考资料与规范文档
-├── scripts/                                 # 可选：L3 辅助脚本（导入时高亮审计，ZenPie 不自动执行）
-└── assets/                                  # 可选：模板、样式、静态资源
-
-~/.zenpie/data/skills-lock.json              # 来源仓库、pinned commit SHA、内容 SHA-256 与各 Agent 映射记录
-~/.zenpie/cache/skills-registries/           # skills.sh / 自定义技能目录 ETag 缓存
-```
-
-`SKILL.md` 最小合法结构：
-
-```markdown
----
-name: rust-zero-c-audit
-description: Audit Cargo dependency trees for unintended C/C++ build scripts or native crates.
-license: MIT
----
-
-# Rust Zero-C Dependency Audit
-...
-```
-
-- **L1（轻索引元数据）**：仅提取 `name`、`description` 与可选触发关键词（通常 `< 60 tokens`/条），用于桌面端检索与 `dynamic` 渐进模式的首屏暴露。
-- **L2（正文指令）**：完整 `SKILL.md` 正文，在 `static` 模式下直接落盘，在 `dynamic` 模式下命中该技能后按需加载。
-- **L3（附属资源与脚本）**：`references/`、`assets/` 与 `scripts/`，仅在正文显式引用且任务需要时由目标 Agent 按需读取。
+- **三层拆分**：L1 为轻索引元数据（`name`、`description` 与可选触发关键词，单条通常低于 60 tokens）；L2 为完整 `SKILL.md` 正文；L3 为 `references/`、`assets/` 与 `scripts/`，仅在正文显式引用且任务需要时由 Agent 按需读取。
+- **双通道协同**：
+  1. **统一 `zenpie` 单入口**：本机 `zenpie-agent` 经受控本机 IPC 向本机 `zenpied` 暴露只读 Skills 索引（见 [09-mcp-hub.md §3](09-mcp-hub.md)），Agent 看到授权给自己的 L1 摘要后调用 `zenpie_load_skill` 按需展开 L2 正文与 L3 资源清单。
+  2. **原生轻索引落盘**：对自带渐进加载器的 Agent，支持在受管索引块中仅写 L1 摘要并指向真源目录。
 
 ---
 
-## 3. 四种添加方式
+## 4. 待落地契约三：单技能更新 Diff、自定义索引与本机 CLI
 
-激活 `skills-hub` 后，支持四种添加途径：
-
-### 3.1 方式一：从 `skills.sh` 及社区技能索引搜索添加
-
-| 索引源 | 角色与默认状态 | 获取方式（100% 纯 Rust，无需 `npx`） | 说明 |
-| --- | --- | --- | --- |
-| **`skills.sh` 目录**（`vercel-labs/skills` / `agentskills.io` 生态） | **默认开启主源** | 只读 HTTPS 查询公开搜索/目录接口（带本地 `ETag`/TTL 缓存），解析对应开源 GitHub `owner/repo` 及技能子路径，再经 GitHub Archive / Contents 只读拉取指定 commit 文件 | 支持关键词搜索、热门榜单浏览与来源仓库/审计信号查看；彻底摆脱 Node.js / `npx` 强依赖 |
-| **自定义 / 团队 Git 技能索引** | 用户自行订阅 | 静态 `skills-index.json`（或指定团队 GitHub 仓库的 `skills/` 目录） | 团队沉淀内部规范与领域技能，与 `skills.sh` 享有完全一致的搜索与版本更新能力 |
-
-**`skills.sh` 添加安全闭环：**
-
-1. **搜索与筛选**：按关键词搜索 `skills.sh` 与已订阅团队目录，返回技能名、触发说明、来源 `owner/repo`、是否含可执行 `scripts/` 标记及安全信号。
-2. **只读拉取至隔离暂存区**：在临时隔离目录下载该技能对应 **固定 commit SHA** 的归档（流式限流 `<= 16 MiB`、防路径穿越/符号链接越界、最多 256 个文件），**零代码执行**。
-3. **强制静态安全审计与确认**：
-   - 呈现来源仓库 URL、锁定 commit SHA、文件树完整清单与 `SKILL.md` 原文；
-   - **静态风险扫描**（纯 Rust 本地规则，零外发）：标出 `scripts/` 或 `.sh`/`.ps1`/`.bat`/`.py`/`.js` 可执行文件，以及隐藏零宽字符/双向控制符、外链下载执行模式（如 `curl ... | sh`）或敏感路径引用（`~/.ssh`、`~/.aws` 等）。
-4. **确认入库与锁版本**：确认后原子移入 `~/.zenpie/data/skills/<skill-id>/`，将 `source_repo`、`subpath`、`commit_sha` 与目录联合 SHA-256 写入 `~/.zenpie/data/skills-lock.json`；新装技能仅对选定目标 Agent 生效，**绝不自动放宽既有受限 Agent 白名单**。
-
-### 3.2 方式二：粘贴任意 GitHub / Git 仓库 URL 直接添加
-
-支持以下任意格式：
-
-- `owner/repo`（如 `anthropics/skills`）
-- `https://github.com/<owner>/<repo>`
-- `https://github.com/<owner>/<repo>/tree/<branch-or-sha>/<subpath>`
-
-若仓库根目录或 `skills/` 下包含多个技能（Monorepo），列出全部包含 `SKILL.md` 的候选子目录供选择导入，并走与 `skills.sh` 完全一致的静态安全审计与 commit SHA 锁定流程。
-
-### 3.3 方式三：纳管本机已有目录或导入现有生态目录
-
-- **单目录纳管**：选中本机含 `SKILL.md` 的目录，提供两种模式：
-  - **引用模式（Link）**：保留在用户原路径，ZenPie 仅将其纳入三维分配矩阵与跨 Agent 同步；
-  - **受管导入（Copy）**：复制一份进入 `~/.zenpie/data/skills/` 由 ZenPie 统一管理与备份。
-- **存量生态只读导入（用户显式触发，绝不静默扫描）**：可主动选择本机 `.agents/skills/`、`skills-lock.json` 或某个 Agent 目录（如 `~/.claude/skills/`）做只读清单预览，由用户选择纳管条目。
-
-### 3.4 方式四：手动新建与编辑
-
-支持直接创建与编辑技能：
-
-- 技能 ID（小写 slug，自动校验唯一性）、展示名、触发摘要（写入 YAML frontmatter `description`）；
-- `SKILL.md` 正文与可选只读参考文件（`references/`）；
-- 保存即落盘至 `~/.zenpie/data/skills/<id>/SKILL.md`，纳入分配矩阵与 Diff 同步。
+- **单技能更新与回滚**：比对远端最新 commit SHA 与本地 `skills-lock.json`；发现变更后拉取至隔离暂存区，强制展示 `SKILL.md` 与 `scripts/` 行级 Diff 及静态风险复查，确认后原子替换并保留上一版本快照支持一键回滚。
+- **手改漂移二选一**：除「以真源库覆盖」外，支持「保留手改（反向吸收入库或脱离托管）」，不提供一键全部覆盖。
+- **自定义索引**：支持订阅静态 `skills-index.json` 或团队 GitHub 仓库 `skills/` 目录，使用 `ETag`/TTL 缓存在 `~/.zenpie/cache/skills-registries/`，离线时回退本地缓存并注明同步时间。
+- **本机 `zenpie skills` CLI**（走纯 Rust `reqwest` + `rustls`，未经 `--review` 确认不写盘）：
+  - `zenpie skills list [--json]`
+  - `zenpie skills search <query> [--source skills-sh|<custom>]`
+  - `zenpie skills add <owner/repo[/subpath]> | --from-skills-sh <slug> [--review]`
+  - `zenpie skills adopt <local-dir> [--mode link|copy]`
+  - `zenpie skills check-updates | update [<skill-id>] [--review]`
+  - `zenpie skills rollback <skill-id> | remove <skill-id>`
 
 ---
 
-## 4. 三维分配矩阵、渐进加载与安全落盘
+## 5. 待补齐 E2E 验收锚点
 
-### 4.1 条目配置与三维分配（`zenpie-agent` 本地持久化）
+纳入 [06-e2e-testing.md](06-e2e-testing.md)（基于本地 Hermetic Fake 索引与压缩包夹具，零外网与零 Node.js）：
 
-沿用与 `mcp-hub` 一致的 `assignments` 模型（`zenpie_decl::Assignment`），在桌面端内嵌 `zenpie-agent` 中持久化，彻底不经过远端网关：
-
-```json
-{
-  "skills": [
-    {
-      "id": "rust-zero-c-audit",
-      "name": "Rust Zero-C Audit",
-      "description": "Audit Cargo trees for C/C++ build scripts or native crates.",
-      "source": {
-        "kind": "skills_sh",
-        "repository": "https://github.com/example/rust-skills",
-        "subpath": "skills/rust-zero-c-audit",
-        "commit_sha": "9f2a4c1e...",
-        "has_scripts": false
-      },
-      "content_sha256": "e3b0c442..."
-    }
-  ],
-  "assignments": [
-    {
-      "id": "rust-zero-c-audit",
-      "label": "Rust Zero-C Audit",
-      "enabled": true,
-      "targets": { "mode": "specific", "agents": ["claude", "codex", "opencode"] },
-      "load_mode": "dynamic"
-    }
-  ]
-}
-```
-
-### 4.2 放置位置（全局 `.agents` vs 各自 Agent 独立目录）与落盘方式（软链 vs 副本拷贝）
-
-为兼顾「极简一处共享」与「按 Agent 精确发现/隐藏」，桌面端将**放置位置**与**落盘物化方式**全部开放为用户可选项（全局默认 + 按技能/按 Agent 覆写）：
-
-1. **放置位置（Placement Scope）二选一**：
-
-| 放置策略 | 落盘目标路径 | 适用场景与可见性控制 |
+| 锚点 | 层级 | 待补齐重点 |
 | --- | --- | --- |
-| **全局共享目录（`global_agents`）** | `~/.agents/skills/<skill-id>/`（项目级 `./.agents/skills/<skill-id>/`） | 适合支持 `.agents/skills/` 开放约定的 Agent（如 Codex、OpenCode、Pi 等），一处落盘即可被全部支持的 Agent 共同发现，目录最干净 |
-| **各自 Agent 独立目录（`per_agent`，精细隔离推荐）** | 各家原生技能目录（如 `~/.claude/skills/`、`~/.codex/skills/`、`~/.config/opencode/skills/`、`~/.pi/agent/skills/` 等，由对应 `agent.*` 插件声明白名单路径） | **支持针对单个 Agent 精准控制「发现或隐藏」**：只把勾选分配给该 Agent 的技能落盘到它的目录；未勾选的 Agent 目录下物理上不存在该技能，彻底隔离 |
-
-> **全局共享与单 Agent 隐藏的冲突保护**：若某技能同时被配置为“对某个支持 `.agents` 的 Agent 隐藏”，桌面端会自动提示并建议将该技能切为 **各自 Agent 独立目录（`per_agent`）** 模式，防止因放入全局 `~/.agents/skills/` 而被隐藏目标绕过发现。
-
-2. **落盘物化方式（Materialization Mode）二选一**：
-
-| 方式 | 跨平台实现 | 特点与适用场景 |
-| --- | --- | --- |
-| **软链接 / 目录联接（`link`，默认）** | macOS / Linux 用 `symlink`；Windows 用免管理员提权的 **NTFS Junction**，指向 `~/.zenpie/data/skills/<skill-id>/` | 零冗余磁盘占用，编辑真源即时同步；跨磁盘卷或权限受限时自动回退为受管副本并在界面标注 |
-| **直接 Copy 受管副本（`copy`）** | 完整拷贝技能目录并在 `skills-lock.json` 登记文件级 SHA-256 | 完全不依赖符号链接支持（适配容器挂载、特殊文件系统、防误改原件），同样享有手改漂移保护与解绑一键清理 |
-
-### 4.3 `static` 直出 vs `dynamic` 渐进式披露（含统一 `zenpie` 单入口）
-
-| 模式 | 同步与运行时行为 | 上下文 Token 开销 | 适用场景 |
-| --- | --- | --- | --- |
-| **`static`（静态直出）** | 通过各目标 `agent.*` 插件生成 `SyncPlan::SyncSkill`，按 §4.2 所选放置位置（全局 `~/.agents/skills/` 或各自 Agent 独立目录）与物化方式（`link` 或 `copy`）直接落盘，由 Agent 原生加载 | 随启用技能数增长（每个 Agent 直接发现并加载） | 高频核心工作流、少量必用团队规范、无需依赖 MCP 入口的纯文件同步 |
-| **`dynamic`（渐进式披露 · L1/L2/L3，推荐）** | 支持两条协同通道：<br>1. **统一 `zenpie` 单入口聚合披露（类 Magpie 模式，见 [09-mcp-hub.md §4.3](09-mcp-hub.md)）**：Agent 仅需可见 **1 个 `zenpie` 入口**，入口描述动态列出本机已安装且授权给当前 Agent 的全部 **Skills + MCP（含 `web_search`/`fetch`）** 一句话轻目录（**L1**）；命中后再通过 `zenpie_load_skill` 按需展开 **L2 `SKILL.md` 正文**与 **L3 `references/`/`scripts/` 清单**；<br>2. **原生轻索引落盘**：对自带渐进技能加载器的 Agent，亦可在受管索引块中只写入 L1 摘要，按需读取 `~/.zenpie/data/skills/<id>/` | 极低（首屏数十个 Skills + MCP 仅占数百 Tokens） | 安装了数十个领域技能、希望统一管理按 Agent 可见/隐藏且保持上下文极简的开发者 |
-
-### 4.4 与 6 家 Agent 的协同、漂移保护与无残留还原
-
-1. **`Plan-Only` 审批落盘**：修改 Skills 分配后生成结构化 `SyncPlan`，展示涉及的每一个新增/更新/移除技能路径与逐行 Diff，并自动创建还原快照。
-2. **用户手改优先（零暴力覆盖）**：`zenpie-agent` 比对落盘副本的 SHA-256 与 `skills-lock.json` 记录——一旦发现用户在 Agent 原生目录里手动改过某个技能文件，立即暂停该条目同步并提示配置漂移，由用户逐条选择「保留手改（反向吸收入库或脱离托管）」还是「以真源库覆盖」，绝不提供一键全部覆盖。
-3. **来源更新与 Diff 升级**：对于来自 `skills.sh` 或 GitHub 仓库的技能，用户点击「检查技能更新」时，宿主比对远端最新 commit SHA 与本地 `skills-lock.json`；发现变更后拉取至暂存区，**强制展示 `SKILL.md` 与 `scripts/` 的完整行级 Diff 和静态风险复查**，经确认后原子更新并保留上一版本快照一键回退。
-4. **干净解绑与零残留**：停用某条 Skill、将其从某 Agent 取消勾选、或卸载 `skills-hub` 时，仅移除 ZenPie 自己创建并登记在锁文件中的映射/受管副本，绝不误删用户自己在 Agent 目录下手写的同名技能，一键还原至接入前状态。
-
----
-
-## 5. 桌面端交互
-
-桌面端界面与交互形态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。
-
----
-
-## 6. 本地控制器与 CLI 对等接口
-
-因为 `skills-hub` 运行在桌面端内嵌 `zenpie-agent`（不进远端 `zenpied`），桌面端直接通过本机异步命令通道调用 `zenpie-agent` 执行所有操作；同时保留面向终端爱好者的本机 CLI 能力：
-
-```text
-zenpie skills list [--json]
-zenpie skills search <query> [--source skills-sh|<custom>]
-zenpie skills add <owner/repo[/subpath]> | --from-skills-sh <slug> [--review]
-zenpie skills adopt <local-dir> [--mode link|copy]
-zenpie skills check-updates | update [<skill-id>] [--review]
-zenpie skills rollback <skill-id> | remove <skill-id>
-```
-
-> 所有涉及外部网络下载的操作均走宿主纯 Rust `reqwest` + `rustls`，支持系统代理与企业 CA，且在无 `--review` 交互确认前绝不把下载内容写入 `~/.zenpie/data/skills/` 或任何 Agent 目录。
-
----
-
-## 7. 安全边界与失败行为
-
-- **防提示词注入与隐藏字符审计**：`SKILL.md` 导入与更新前强制执行静态检查，识别零宽/双向控制字符、可疑远程脚本管道指令与敏感目录访问，在原生确认弹窗中显性标出，绝不静默放行。
-- **归档安全解压**：纯 Rust `tar` + `flate2` 解压，严格拦截 `..` 路径穿越、绝对路径、盘符前缀、越界软链及超大归档（文件数 `<= 256`、实际写入字节 `<= 16 MiB`）。
-- **绝不静默执行与零特权**：ZenPie 自身不执行技能 `scripts/`；纯声明式技能或社区 `skills` 替代插件无法绕过宿主 `Plan-Only` 路径白名单直接写盘。
-- **三平台映射降级确定性**：Windows 优先免提权 NTFS Junction，跨卷或权限受限时自动降级为带 SHA-256 记录的受管副本并在界面清晰标注；macOS/Linux 同卷使用 `symlink`，跨卷或需转换时走受管副本。
-- **离线可用性与缓存优先**：遵循 [11-persistence-and-caching.md §4–§5](11-persistence-and-caching.md) 的本地优先 + SWR 策略，打开 `Skills` 页第一时间渲染本地已装技能与缓存目录；无外网时，本地已装技能管理、手动新建、本机目录纳管、Agent 分配同步与快照回滚 100% 离线可用，索引搜索优雅回退到本地缓存并注明上次同步时间。
-
----
-
-## 8. E2E 验收锚点
-
-纳入 [06-e2e-testing.md](06-e2e-testing.md) 体系（全链路基于本地 Hermetic Fake `skills.sh` 索引与本地压缩包夹具，零外网依赖）：
-
-| 锚点 | 所属层 | 验收重点 |
-| --- | --- | --- |
-| `E2E-SKILLSHUB-001` | Layer C (`desktop` / `zenpie-agent`) | 纯 Rust 对接本地 Fake `skills.sh` 索引完成关键词搜索、归档拉取、静态风险审计弹窗与一键安装（全程零 Node.js/`npx` 依赖） |
-| `E2E-SKILLSHUB-002` | Layer C (`desktop` / `zenpie-agent`) | 粘贴多技能 Monorepo GitHub 夹具 URL，勾选子技能导入并记录 commit SHA 至 `skills-lock.json` |
-| `E2E-SKILLSHUB-003` | Layer C (`desktop` / `zenpie-agent`) | 含 `scripts/`、隐藏零宽字符或路径穿越的恶意技能包被准确高亮拦截或拒绝解压，未确认前磁盘零改动 |
-| `E2E-SKILLSHUB-004` | Layer C (`desktop` / `zenpie-agent`) | 全局 `~/.agents/skills/` 与各自 Agent 独立目录（精准可见/隐藏）、`link`/`copy` 物化切换，以及 `dynamic` 统一 `zenpie` 单入口 L1→L2→L3 渐进披露与按 Agent 裁剪全通 |
-| `E2E-SKILLSHUB-005` | Layer C (`desktop` / `zenpie-agent`) | 外部手动修改目标 Agent 技能文件触发漂移保护暂停覆盖；解绑/卸载后一键还原零残留且不误删用户手写同名技能 |
-| `E2E-SKILLSHUB-006` | Layer C (`desktop`) | 桌面端「能力中心 → `Skills`」全 GUI 完成手动新建、本地目录纳管、`skills.sh` 搜索添加与 Diff 更新回滚 |
+| `E2E-SKILLSHUB-001` | Layer C | 纯 Rust 对接 Fake `skills.sh` 索引完成检索、拉取、静态安全审计确认与安装 |
+| `E2E-SKILLSHUB-002` | Layer C | 多技能 Monorepo URL 勾选导入并记录 commit SHA 至 `skills-lock.json` |
+| `E2E-SKILLSHUB-003` | Layer C | 含 `scripts/`、隐藏零宽字符或路径穿越的恶意包被拦截，确认前磁盘零改动 |
+| `E2E-SKILLSHUB-004` | Layer C | `global_agents` / `per_agent` 冲突保护、`link`（含 Junction 降级）/`copy` 切换与 `dynamic` L1→L2→L3 披露 |
+| `E2E-SKILLSHUB-005` | Layer C | 手改触发漂移暂停（保留或覆盖）；解绑/卸载零残留且不误删手写同名技能 |
+| `E2E-SKILLSHUB-006` | Layer C | 桌面端全 GUI 完成手动新建、本地纳管、`skills.sh` 添加与单技能 Diff 更新回滚 |

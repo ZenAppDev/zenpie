@@ -1,7 +1,7 @@
 # zenpie 多实例对等联邦与集成管理规范
 
 > 状态：v1（2026-12-08，M3 阶段一、阶段二已落地；§11 已定案）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端规范见 [DESIGN.md](../../DESIGN.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：定义 ZenPie 跨多台机器的**对等无中心多节点联邦（“无序”互联、默认单跳非传递汇聚）**与**本地桌面端零黑盒透明直管**规范，作为 M3 多实例能力的设计真源。
 
 ---
@@ -231,7 +231,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 
 ## 6. 桌面端多节点交互
 
-桌面端如何呈现多节点联邦状态、单节点明细与高危操作作用域确认，由 [02-layout.md](02-layout.md) 统一定义，不在本文预设界面形态。
+桌面端如何呈现多节点联邦状态、单节点明细与高危操作作用域确认，由 [DESIGN.md](../../DESIGN.md) 统一定义，不在本文预设界面形态。
 
 ---
 
@@ -358,7 +358,7 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 | `zenpie-core` | `GatewayConfig` 增加 `instance_id`、`zone` 与 `peers`；复用 `enc:v1:` 与纯 Rust `net::http_client` | 核心与宿主零 C 编译（ADR-0012） |
 | `zenpied` | 实现 `GET /v1/federation/catalog`（仅导出自有能力）、Peer 健康状态机、`/v1/*` 与 `/mcp` 单跳非传递转发（含防自连/防反代环路/防重试风暴）及 `/api/v1/peers*` | 绝不引入图形依赖或 `zenpie-agent` |
 | `zenpie-client` | 新增 `InstanceManager`：并行管理多个平等节点的 `AdminClient`、独立 SSE 重连与 `revision` 对账 | 仅依赖 `zenpie-api` 与纯 Rust `reqwest` + `rustls-graviola` |
-| `desktop` | 多节点联邦管理与单节点透明控制面（界面形态见 [02-layout.md](02-layout.md)）；系统安全存储存各节点 Admin Key（ADR-0005） | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
+| `desktop` | 多节点联邦管理与单节点透明控制面（界面形态见 [DESIGN.md](../../DESIGN.md)）；系统安全存储存各节点 Admin Key（ADR-0005） | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
 | `zenpie-plugins`（外仓 `router-core` ≥ 0.2.0 / `mcp-hub` ≥ 0.3.0） | `router-core` 支持编排 `target = "peer"` 候选、逻辑别名（`aliases`）与安全域防外泄开关（路由组或候选级 `allow_cross_zone_fallback`）；`mcp-hub` 经 `ctx.peers` 接入各 Peer 自有 MCP 目录并复用三维矩阵（`peer:<peer_id>`，默认不可见） | 与社区插件共用同一公开 ABI，零内核特权 |
 
 ---

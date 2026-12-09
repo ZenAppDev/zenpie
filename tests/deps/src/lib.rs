@@ -51,11 +51,25 @@ pub struct AuditedCc {
 ///
 /// 仅对 `zenpied` 生效：[`CORE_ZERO_C_ROOTS`]（`zenpie-host` / `zenpie-core`）严禁任何构建工具使用者，
 /// 不看任何白名单。全仓硬封禁清单（[`BANNED_FFI_CRATES`]）在 `zenpied` 上同样零豁免。
-pub const GATEWAY_AUDITED_CC_CONSUMERS: &[AuditedCc] = &[AuditedCc {
-    name: "libmimalloc-sys",
-    os: &["windows", "macos", "linux"],
-    reason: "zenpied 可执行入口经 mimalloc 启用微软高性能全局分配器（MIT），编译 mimalloc v3 static.c；仅限可执行入口，core/host 严禁引入",
-}];
+pub const GATEWAY_AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
+    AuditedCc {
+        name: "libmimalloc-sys",
+        os: &["windows", "macos", "linux"],
+        reason: "zenpied 可执行入口经 mimalloc 启用微软高性能全局分配器（MIT），编译 mimalloc v3 static.c；仅限可执行入口，core/host 严禁引入",
+    },
+    AuditedCc {
+        name: "embed-resource",
+        // build-dependency 按**构建主机**解析：在 Windows 主机上为任何目标解析依赖树都会出现
+        os: &["windows", "macos", "linux"],
+        reason: "zenpied 的 Windows build-dependency：只在 Windows 用 rc.exe 嵌入品牌 .ico 资源，不编译 C；仅限可执行入口，非 Windows 为空操作",
+    },
+    AuditedCc {
+        name: "vswhom-sys",
+        // build-dependency 按**构建主机**解析：在 Windows 主机上为任何目标解析依赖树都会出现
+        os: &["windows", "macos", "linux"],
+        reason: "embed-resource 的构建脚本依赖：仅当构建主机是 Windows MSVC 时编译一个定位 Visual Studio 的 C++ 小文件",
+    },
+];
 
 /// 允许间接引入 `cc` 的第三方 crate 与审计结论（ADR-0012 全工作区白名单）。
 ///
@@ -69,7 +83,7 @@ pub const AUDITED_CC_CONSUMERS: &[AuditedCc] = &[
     AuditedCc {
         name: "embed-resource",
         os: &["windows", "macos", "linux"],
-        reason: "gpui-pre 的 build-dependency：只在 Windows 用 rc.exe 编译 .rc 应用清单，不编译 C；其他平台为空操作",
+        reason: "desktop / zenpied 与 gpui-pre 的 build-dependency：只在 Windows 用 rc.exe 编译 .rc 资源，不编译 C；其他平台为空操作",
     },
     AuditedCc {
         name: "vswhom-sys",
@@ -405,7 +419,7 @@ pub fn check_daemon_is_headless(metadata: &Metadata) -> Vec<Violation> {
 /// 规则 4：网关与核心/宿主根的 C 依赖红线（ADR-0012）。
 ///
 /// - [`CORE_ZERO_C_ROOTS`]（`zenpie-host` / `zenpie-core`）：真·零 C、零豁免，`CC=/bin/false` 可构建；
-/// - `zenpied`：严禁 [`BANNED_FFI_CRATES`] 与任何未登记的 `cc` 使用者，仅豁免 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`）。
+/// - `zenpied`：严禁 [`BANNED_FFI_CRATES`] 与任何未登记的 `cc` 使用者，仅豁免 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`、`embed-resource`、`vswhom-sys`）。
 pub fn check_gateway_zero_c(metadata: &Metadata) -> Vec<Violation> {
     let graph = active_graph(metadata);
     let by_id: BTreeMap<&PackageId, &Package> =
@@ -690,7 +704,10 @@ mod tests {
             .iter()
             .map(|a| a.name)
             .collect();
-        assert_eq!(gw_names, ["libmimalloc-sys"]);
+        assert_eq!(
+            gw_names,
+            ["libmimalloc-sys", "embed-resource", "vswhom-sys"]
+        );
         let names: Vec<&str> = AUDITED_CC_CONSUMERS.iter().map(|a| a.name).collect();
         assert_eq!(
             names,
@@ -721,7 +738,7 @@ mod tests {
         assert_eq!(check_banned_crates_for(&md, None).len(), 1);
     }
 
-    /// 网关根可达的桌面构建工具使用者必须失败；`libmimalloc-sys` 仅允许在 `zenpied` 可达，
+    /// 网关根可达的桌面专属构建工具使用者必须失败；`GATEWAY_AUDITED_CC_CONSUMERS` 仅允许在 `zenpied` 可达，
     /// `zenpie-host` / `zenpie-core` 零豁免。
     #[test]
     fn gateway_tree_enforces_adr_0012_boundary() {
@@ -729,63 +746,69 @@ mod tests {
             &format!(
                 "{},{},{}",
                 package("zenpied", "zenpied"),
-                package("embed-resource", "embed-resource"),
+                package("wayland-backend", "wayland-backend"),
                 package("cc", "cc")
             ),
             &format!(
                 "{},{},{}",
-                node("zenpied", &["embed-resource"]),
-                node("embed-resource", &["cc"]),
+                node("zenpied", &["wayland-backend"]),
+                node("wayland-backend", &["cc"]),
                 node("cc", &[])
             ),
             r#""zenpied""#,
         );
         assert!(
-            check_cc_consumers_for(&md_desktop_cc, Some("windows")).is_empty(),
-            "全工作区白名单放行桌面使用"
+            check_cc_consumers_for(&md_desktop_cc, Some("linux")).is_empty(),
+            "全工作区白名单放行桌面 Linux 使用"
         );
         let v = check_gateway_zero_c(&md_desktop_cc);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].rule, "gateway-zero-c");
 
-        let md_mimalloc_in_daemon = metadata(
-            &format!(
-                "{},{},{}",
-                package("zenpied", "zenpied"),
-                package("libmimalloc-sys", "libmimalloc-sys"),
-                package("cc", "cc")
-            ),
-            &format!(
-                "{},{},{}",
-                node("zenpied", &["libmimalloc-sys"]),
-                node("libmimalloc-sys", &["cc"]),
-                node("cc", &[])
-            ),
-            r#""zenpied""#,
-        );
-        assert!(
-            check_gateway_zero_c(&md_mimalloc_in_daemon).is_empty(),
-            "ADR-0012 允许 zenpied 经白名单引入 libmimalloc-sys"
-        );
+        for allowed in ["libmimalloc-sys", "embed-resource", "vswhom-sys"] {
+            let md_in_daemon = metadata(
+                &format!(
+                    "{},{},{}",
+                    package("zenpied", "zenpied"),
+                    package(allowed, allowed),
+                    package("cc", "cc")
+                ),
+                &format!(
+                    "{},{},{}",
+                    node("zenpied", &[allowed]),
+                    node(allowed, &["cc"]),
+                    node("cc", &[])
+                ),
+                r#""zenpied""#,
+            );
+            assert!(
+                check_gateway_zero_c(&md_in_daemon).is_empty(),
+                "ADR-0012 允许 zenpied 经白名单引入 {allowed}"
+            );
 
-        let md_mimalloc_in_host = metadata(
-            &format!(
-                "{},{},{}",
-                package("zenpie-host", "zenpie-host"),
-                package("libmimalloc-sys", "libmimalloc-sys"),
-                package("cc", "cc")
-            ),
-            &format!(
-                "{},{},{}",
-                node("zenpie-host", &["libmimalloc-sys"]),
-                node("libmimalloc-sys", &["cc"]),
-                node("cc", &[])
-            ),
-            r#""zenpie-host""#,
-        );
-        let v_host = check_gateway_zero_c(&md_mimalloc_in_host);
-        assert_eq!(v_host.len(), 1, "{v_host:?}");
-        assert_eq!(v_host[0].rule, "gateway-zero-c");
+            let md_in_host = metadata(
+                &format!(
+                    "{},{},{}",
+                    package("zenpie-host", "zenpie-host"),
+                    package(allowed, allowed),
+                    package("cc", "cc")
+                ),
+                &format!(
+                    "{},{},{}",
+                    node("zenpie-host", &[allowed]),
+                    node(allowed, &["cc"]),
+                    node("cc", &[])
+                ),
+                r#""zenpie-host""#,
+            );
+            let v_host = check_gateway_zero_c(&md_in_host);
+            assert_eq!(
+                v_host.len(),
+                1,
+                "{allowed} 在 zenpie-host 中必须被拦截: {v_host:?}"
+            );
+            assert_eq!(v_host[0].rule, "gateway-zero-c");
+        }
     }
 
     #[test]

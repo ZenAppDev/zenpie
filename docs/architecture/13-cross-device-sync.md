@@ -1,7 +1,7 @@
 # zenpie 跨设备配置与四维 Profile 安全同步规范（M4 · 私有 Git 仓库方案）
 
-> 状态：草案 v1（2026-12-08，M4 立项规范，核心选型见 [ADR-0007](../adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md)）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，本地优先持久化与多层缓存见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)。
+> 状态：v1（2026-12-09，已在 `v0.4.0` 落地，核心选型见 [ADR-0007](../adr/0007-Use-a-private-Git-repo-via-system-git-CLI-for-de.md)）。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [DESIGN.md](../../DESIGN.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，本地优先持久化与多层缓存见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)。
 > 适用范围：定义 ZenPie 跨多台设备（macOS / Windows / Linux 混合办公）同步核心配置、四维 Profile、MCP/Skills 分配矩阵、中间件管线与可选端到端加密凭据的**用户自有私有 Git 仓库同步协议**、单写者边界、跨 OS 路径解耦、三方哈希漂移冲突保护及 E2E 验收锚点。
 
 ---
@@ -96,6 +96,7 @@
 
 | 排除资产 | 禁止同步原因 |
 | --- | --- |
+| `config/network.toml`（本机代理配置） | 每台机器所在网络环境、代理地址与代理认证各异，由 [`crates/zenpie-x/src/sync/paths.rs`](../../crates/zenpie-x/src/sync/paths.rs) `is_hard_excluded` 硬排除，绝不进入 Git 仓库 |
 | `data/instance.json`（`instance_id`） | 每台机器的不可变联邦身份，同步会导致对等节点误判自环（[08-multi-instance-federation.md §3.2](08-multi-instance-federation.md)） |
 | `data/trust-ledger.toml`、`data/agent-trust-ledger.toml` | 本机安全授权账本；新设备通过同步获知 `plugins-desired.json` 后，必须重新走 Stage 2 SHA-256 与权限清单人工确认（`PendingConfirmation`），绝不跳过审批自动执行代码 |
 | `data/master.key` | 本机本地存储主密钥，各设备独立生成与轮换 |
@@ -214,7 +215,7 @@
    ```
    同时强制环境变量 `GIT_TERMINAL_PROMPT=0` 与 `LC_ALL=C`（确保输出可解析且永不因等待密码卡死）。
 2. **凭据零命令行暴露**：优先复用用户已配好的 SSH（`ssh-agent`）或系统 Git Credential Helper；若用户在 GUI 输入 HTTPS PAT，令牌存入本机系统钥匙串（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)），仅在执行 `git fetch/push` 期间经短生命周期 `GIT_ASKPASS` 受控回调提供，绝不拼进远程 URL、`.git/config`、命令行参数或日志。
-3. **代理继承**：按 `config/sync.toml` 的 `proxy`（`inherit` / `direct` / 显式代理 URL）向 `git` 子进程注入 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`，复用用户网络配置。
+3. **代理继承**：当 `config/sync.toml` 的 `proxy = "inherit"` 时，[`crates/zenpie-x/src/sync/git.rs`](../../crates/zenpie-x/src/sync/git.rs) 优先读取当前实例的 `~/.zenpie/config/network.toml`（回退默认实例与系统/环境变量代理，见 [`crates/zenpie-x/src/proxy.rs`](../../crates/zenpie-x/src/proxy.rs)），经 `apply_proxy_to_git_cmd` 向 `git` 子进程注入 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`；亦可显式设为 `direct` 或具体代理 URL。
 4. **优雅降级**：启动期不强制依赖 `git`；仅当用户启用同步且本机缺少 `git` 可执行文件时，在设置页与 CLI 清晰提示“未检测到 `git` 命令，请安装后使用跨设备同步”。
 
 ---
@@ -254,7 +255,7 @@ proxy = "inherit"             # "inherit" | "direct" | "http://..." | "socks5h:/
 
 ### 8.3 桌面端交互
 
-桌面端同步配置与三方冲突裁决的界面形态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。
+桌面端同步配置与三方冲突裁决的界面形态由 [DESIGN.md](../../DESIGN.md) 统一定义，不在本文预设。
 
 ---
 

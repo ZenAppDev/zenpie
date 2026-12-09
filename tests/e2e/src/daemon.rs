@@ -160,6 +160,37 @@ impl Daemon {
         format!("http://{}", self.inference)
     }
 
+    /// 直接调用本实例的本机安全 IPC，返回 `{"ok": ...}` 的载荷或 `{"err": ...}` 错误说明。
+    pub async fn ipc_call(&self, req: &Value) -> Result<Value, String> {
+        let dirs = zenpie_x::dirs::Dirs::under(&self.home);
+        let ep = zenpie_x::ipc::Endpoint::for_runtime(&dirs.runtime);
+        let raw = zenpie_x::ipc::call(&ep, &serde_json::to_vec(req).expect("ipc req"))
+            .await
+            .map_err(|e| e.to_string())?;
+        let resp: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        if let Some(ok) = resp.get("ok") {
+            Ok(ok.clone())
+        } else {
+            Err(resp
+                .get("err")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown ipc error")
+                .to_string())
+        }
+    }
+
+    /// 开发测试模式下经本机 IPC 推进网关时钟偏移，返回推进后的 `now_ms`。
+    pub async fn advance_clock(&self, delta: Duration) -> u64 {
+        let ok = self
+            .ipc_call(&serde_json::json!({
+                "cmd": "dev.advance-clock",
+                "ms": delta.as_millis().min(u128::from(u64::MAX)) as u64,
+            }))
+            .await
+            .expect("dev.advance-clock 失败");
+        ok["now_ms"].as_u64().expect("now_ms")
+    }
+
     /// 以 CLI 运行 `zenpied --home <home> <args>`（经 IPC 委托）。
     pub fn cli(&self, args: &[&str]) -> (bool, String) {
         let out = Command::new(zenpied_bin())

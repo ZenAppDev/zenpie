@@ -19,19 +19,266 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::State;
-use axum::routing::{get, post};
+use axum::http::StatusCode;
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use zenpie_api::{
     PluginState, ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit,
-    ProviderModelsEntry, ProviderModelsResponse, RefreshProviderModelsRequest, paths,
+    ProviderModelsEntry, ProviderModelsResponse, RefreshProviderModelsRequest,
+    UpdateProviderModelsSelectionRequest, paths,
 };
+use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelection};
 use zenpie_host::bus::CallContext;
 
+use super::admin::{AdminError, AdminResult};
 use super::pipeline::redact_observer_text;
 use super::{GatewayError, Shared, shutdown_signal};
+
+/// Canonical reasoning effort ladder ordered from lowest to highest intensity (Magpie + OpenCode).
+pub(crate) const EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// Whether `raw` is a valid canonical reasoning effort level.
+pub(crate) fn is_canonical_effort(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase();
+    EFFORT_ORDER.contains(&norm.as_str())
+}
+
+fn effort_rank(level: &str) -> Option<usize> {
+    EFFORT_ORDER.iter().position(|&e| e == level)
+}
+
+/// Normalize, deduplicate, and sort a reasoning effort list according to [`EFFORT_ORDER`].
+/// Strips empty values and `"default"` (which represents unset/provider default).
+pub(crate) fn normalize_effort_list(raw: &[String]) -> Vec<String> {
+    let mut canonical: Vec<(usize, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if norm.is_empty() || norm == "default" {
+            continue;
+        }
+        if let Some(rank) = effort_rank(&norm)
+            && seen.insert(norm.clone())
+        {
+            canonical.push((rank, norm));
+        }
+    }
+    canonical.sort_by_key(|(rank, _)| *rank);
+    canonical.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Clamp `desired` effort onto the closest level supported in `supported`.
+/// On ties, prefers the lower (safer) effort level.
+pub(crate) fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
+    if supported.is_empty() {
+        return None;
+    }
+    let norm = desired.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "default" {
+        return None;
+    }
+    if supported.iter().any(|s| s == &norm) {
+        return Some(norm);
+    }
+    if norm == "off" && supported.iter().any(|s| s == "none") {
+        return Some("none".to_string());
+    }
+    if norm == "none" && supported.iter().any(|s| s == "off") {
+        return Some("off".to_string());
+    }
+    let want_rank = effort_rank(&norm)?;
+    let mut best: Option<(usize, usize, &str)> = None;
+    for candidate in supported {
+        let Some(rank) = effort_rank(candidate) else {
+            continue;
+        };
+        let dist = want_rank.abs_diff(rank);
+        match best {
+            None => best = Some((dist, rank, candidate.as_str())),
+            Some((best_dist, best_rank, _))
+                if dist < best_dist || (dist == best_dist && rank < best_rank) =>
+            {
+                best = Some((dist, rank, candidate.as_str()));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, _, s)| s.to_string())
+}
+
+pub(crate) fn capabilities_has_reasoning(capabilities: &Option<Value>) -> bool {
+    capabilities
+        .as_ref()
+        .and_then(|c| c.get("reasoning"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+fn bare_model_id(model_id: &str) -> String {
+    model_id
+        .trim()
+        .rsplit_once('/')
+        .map_or(model_id.trim(), |(_, tail)| tail)
+        .to_ascii_lowercase()
+}
+
+fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
+    if !bare.contains("claude") {
+        return None;
+    }
+    let tokens: Vec<&str> = bare.split(['-', '_']).filter(|t| !t.is_empty()).collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if let Some((maj_s, min_s)) = tok.split_once('.')
+            && let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>())
+            && (3..=9).contains(&maj)
+            && min <= 99
+        {
+            return Some((maj, min));
+        }
+        if tok.len() == 1
+            && let Ok(maj) = tok.parse::<u32>()
+            && (3..=9).contains(&maj)
+        {
+            if let Some(next) = tokens.get(idx + 1)
+                && next.len() <= 2
+                && let Ok(min) = next.parse::<u32>()
+            {
+                return Some((maj, min));
+            }
+            return Some((maj, 0));
+        }
+    }
+    None
+}
+
+/// Whether `model_id` supports Gemini 3+ `thinkingLevel` rather than 2.x `thinkingBudget`.
+pub(crate) fn is_gemini_3_or_newer(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    let Some(rest) = bare.strip_prefix("gemini-") else {
+        return false;
+    };
+    let num_token: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    num_token.parse::<u32>().is_ok_and(|major| major >= 3)
+}
+
+/// Whether `model_id` uses Anthropic adaptive thinking (`thinking: {type: "adaptive"}` + `output_config.effort`)
+/// rather than legacy fixed `budget_tokens`.
+pub(crate) fn is_anthropic_adaptive_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    if let Some((maj, min)) = parse_claude_version(&bare) {
+        return maj >= 5 || (maj == 4 && min >= 6);
+    }
+    if let Some(rest) = bare.strip_prefix("glm-") {
+        let mut parts = rest.split(['.', '-']);
+        if let (Some(maj_s), Some(min_s)) = (parts.next(), parts.next())
+            && let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>())
+            && (maj > 5 || (maj == 5 && min >= 2))
+        {
+            return true;
+        }
+    }
+    if let Some(rest) = bare.strip_prefix("minimax-m") {
+        let mut parts = rest.split(['.', '-']);
+        if let Some(maj_s) = parts.next()
+            && let Ok(maj) = maj_s.parse::<u32>()
+        {
+            if maj >= 4 {
+                return true;
+            }
+            if maj == 3
+                && let Some(min_s) = parts.next()
+                && let Ok(min) = min_s.parse::<u32>()
+                && min >= 1
+            {
+                return true;
+            }
+        }
+    }
+    is_gemini_3_or_newer(&bare)
+}
+
+fn is_openai_o_series(bare: &str) -> bool {
+    let bytes = bare.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'o' || !bytes[1].is_ascii_digit() {
+        return false;
+    }
+    bytes.len() == 2 || matches!(bytes[2], b'-' | b'.' | b'_')
+}
+
+/// Tier 2 protocol-dialect fallback reasoning effort ladder.
+///
+/// Triggered **ONLY** when `capabilities.reasoning == true` AND the provider plugin returned an
+/// empty `reasoning_efforts` array. Non-reasoning models ALWAYS return `Vec::new()`.
+pub(crate) fn fallback_reasoning_efforts(
+    model_id: &str,
+    protocols: &[String],
+    preferred_api: Option<&str>,
+    supported_apis: &[String],
+    capabilities: &Option<Value>,
+) -> Vec<String> {
+    if !capabilities_has_reasoning(capabilities) {
+        return Vec::new();
+    }
+    let bare = bare_model_id(model_id);
+    if let Some((maj, min)) = parse_claude_version(&bare) {
+        if maj >= 5 || (maj == 4 && min >= 7) {
+            return ["low", "medium", "high", "xhigh", "max"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+        }
+        if maj == 4 && min == 6 {
+            return ["low", "medium", "high", "max"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+        }
+        if (maj == 3 && min >= 7) || (maj == 4 && min <= 5) {
+            return ["high", "max"].into_iter().map(str::to_string).collect();
+        }
+    }
+    let supports_responses = protocols
+        .iter()
+        .any(|p| matches!(p.as_str(), "openai_responses" | "responses"))
+        || supported_apis
+            .iter()
+            .any(|a| matches!(a.as_str(), "responses" | "openai_responses"))
+        || matches!(preferred_api, Some("responses" | "openai_responses"));
+    if supports_responses && (bare.starts_with("gpt-5") || is_openai_o_series(&bare)) {
+        return ["low", "medium", "high", "xhigh"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    }
+    ["low", "medium", "high"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+fn ensure_item_reasoning_efforts(item: &mut ProviderModelItem, fallback_protocols: &[String]) {
+    if item.reasoning_efforts.is_empty() {
+        let protos = if item.protocols.is_empty() {
+            fallback_protocols
+        } else {
+            &item.protocols
+        };
+        item.reasoning_efforts = fallback_reasoning_efforts(
+            &item.id,
+            protos,
+            item.preferred_api.as_deref(),
+            &item.supported_apis,
+            &item.capabilities,
+        );
+    } else {
+        item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+    }
+}
 
 /// 模型目录缓存的 Fresh TTL（30 分钟）。
 pub(crate) const PROVIDER_MODELS_TTL_SECS: u64 = 30 * 60;
@@ -200,7 +447,7 @@ impl ProviderModelsStore {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 零阻塞读取当前磁盘/内存缓存快照，并实时计算 `stale` 标记。
+    /// 零阻塞读取当前磁盘/内存缓存快照，实时计算 `stale` 标记，并应用 Tier 2 推理档位兜底。
     pub(crate) fn snapshot(&self, now: u64) -> ProviderModelsResponse {
         let entries = self.lock_entries();
         let mut updated_at = 0u64;
@@ -212,6 +459,11 @@ impl ProviderModelsStore {
                 e.stale = e.status == ProviderModelFetchStatus::Error
                     || e.fetched_at == 0
                     || now.saturating_sub(e.fetched_at) >= self.ttl_secs;
+                let entry_protocols = e.protocols.clone();
+                for m in &mut e.models {
+                    ensure_item_reasoning_efforts(m, &entry_protocols);
+                }
+                e.enabled_count = e.models.iter().filter(|m| m.enabled).count();
                 e
             })
             .collect();
@@ -221,6 +473,116 @@ impl ProviderModelsStore {
             providers,
             routes_added: Vec::new(),
         }
+    }
+
+    /// 零阻塞读取缓存快照，同时剔除已激活 provider 插件中未配置 KeyPool 的陈旧缓存条目，
+    /// 并叠加 `GatewayConfig::model_visibility` 计算每条模型的 `enabled`、`selection_mode` 与 `enabled_count`。
+    pub(crate) fn snapshot_for_active_plugins(
+        &self,
+        now: u64,
+        cfg: &GatewayConfig,
+        active_plugins: &BTreeSet<String>,
+    ) -> ProviderModelsResponse {
+        let mut resp = self.snapshot(now);
+        apply_visibility_and_configured_state(&mut resp, cfg, active_plugins);
+        resp
+    }
+
+    /// 按 `provider_id` 反查所属 `plugin_id`（用于兼容缺省 `plugin` 字段的旧路由候选）。
+    pub(crate) fn resolve_plugin_for_provider(&self, provider_id: &str) -> Option<String> {
+        let trimmed = provider_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let entries = self.lock_entries();
+        entries
+            .values()
+            .find(|e| e.provider_id == trimmed)
+            .map(|e| e.plugin_id.clone())
+    }
+
+    /// 按 `(plugin_id, provider_id, model_id)` 查找模型元数据及所属供应商展示名。
+    pub(crate) fn find_model(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Option<(String, ProviderModelItem)> {
+        let entries = self.lock_entries();
+        let entry = entries
+            .get(&(plugin_id.to_string(), provider_id.to_string()))
+            .or_else(|| {
+                entries.values().find(|e| {
+                    e.provider_id == provider_id
+                        && (plugin_id.is_empty() || e.plugin_id == plugin_id)
+                })
+            })?;
+        let mut item = entry.models.iter().find(|m| m.id == model_id)?.clone();
+        ensure_item_reasoning_efforts(&mut item, &entry.protocols);
+        let label = if entry.label.trim().is_empty() {
+            entry.provider_id.clone()
+        } else {
+            entry.label.clone()
+        };
+        Some((label, item))
+    }
+
+    /// 解析 provider-qualified 模型标识（`{provider_id}/{model_id}` 或 `{plugin_id}/{provider_id}/{model_id}`），
+    /// 仅匹配当前已启用的供应商模型。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn find_by_provider_qualified(
+        &self,
+        cfg: &GatewayConfig,
+        requested: &str,
+    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+        self.find_by_provider_qualified_for_active_plugins(cfg, &BTreeSet::new(), requested)
+    }
+
+    /// 解析 provider-qualified 模型标识，同时拒绝未配置 KeyPool 的活跃 provider 插件条目。
+    pub(crate) fn find_by_provider_qualified_for_active_plugins(
+        &self,
+        cfg: &GatewayConfig,
+        active_plugins: &BTreeSet<String>,
+        requested: &str,
+    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+        let (first, rest) = requested.trim().split_once('/')?;
+        if first.is_empty() || rest.is_empty() {
+            return None;
+        }
+        let entries = self.lock_entries();
+        let is_entry_active = |entry: &ProviderModelsEntry| -> bool {
+            entry.status == ProviderModelFetchStatus::Ok
+                && !(active_plugins.contains(&entry.plugin_id)
+                    && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry)))
+        };
+        // 1. Primary unambiguous match: `{provider_id}/{model_id}` (works even when `model_id` contains `/`)
+        for entry in entries.values() {
+            if !is_entry_active(entry) {
+                continue;
+            }
+            if (entry.provider_id == first || entry.pool == first)
+                && let Some(model) = entry.models.iter().find(|m| m.id == rest)
+                && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
+            {
+                let mut m = model.clone();
+                ensure_item_reasoning_efforts(&mut m, &entry.protocols);
+                return Some((entry.clone(), m));
+            }
+        }
+        // 2. Secondary explicit match: `{plugin_id}/{provider_id}/{model_id}`
+        if let Some((provider_id, model_id)) = rest.split_once('/')
+            && !provider_id.is_empty()
+            && !model_id.is_empty()
+            && let Some(entry) = entries.get(&(first.to_string(), provider_id.to_string()))
+            && is_entry_active(entry)
+            && let Some(model) = entry.models.iter().find(|m| m.id == model_id)
+            && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
+        {
+            let mut m = model.clone();
+            ensure_item_reasoning_efforts(&mut m, &entry.protocols);
+            return Some((entry.clone(), m));
+        }
+        None
     }
 
     /// 判断某供应商条目是否已缺失或超过 Fresh TTL。
@@ -245,6 +607,37 @@ impl ProviderModelsStore {
         if changed {
             self.persist(now_secs());
         }
+    }
+
+    /// 移除指定 `(plugin_id, provider_id)` 的陈旧缓存条目（例如该供应商已清空 KeyPool）。
+    pub(crate) fn remove_entry(&self, plugin_id: &str, provider_id: &str) -> bool {
+        let changed = {
+            let mut entries = self.lock_entries();
+            entries
+                .remove(&(plugin_id.to_string(), provider_id.to_string()))
+                .is_some()
+        };
+        if changed {
+            self.persist(now_secs());
+        }
+        changed
+    }
+
+    /// 移除绑定指定 `(plugin_id, pool)` 的全部缓存条目（KeyPool 清空时调用，避免未配置供应商残留模型）。
+    pub(crate) fn remove_pool(&self, plugin_id: &str, pool: &str) -> usize {
+        let removed = {
+            let mut entries = self.lock_entries();
+            let before = entries.len();
+            entries.retain(|_, entry| {
+                !(entry.plugin_id == plugin_id
+                    && (effective_entry_pool(entry) == pool || entry.provider_id == pool))
+            });
+            before.saturating_sub(entries.len())
+        };
+        if removed > 0 {
+            self.persist(now_secs());
+        }
+        removed
     }
 
     /// 写入一次拉取结果（失败时保留最近一次成功目录，计算 `added`/`removed` 差异并原子落盘）。
@@ -274,6 +667,7 @@ impl ProviderModelsStore {
                         || prev
                             .as_ref()
                             .is_none_or(|p| p.status != ProviderModelFetchStatus::Ok);
+                    let enabled_count = models.iter().filter(|m| m.enabled).count();
                     (
                         ProviderModelsEntry {
                             plugin_id: meta.plugin_id.to_string(),
@@ -289,6 +683,8 @@ impl ProviderModelsStore {
                             latency_ms,
                             added,
                             removed,
+                            selection_mode: "all".into(),
+                            enabled_count,
                         },
                         changed,
                     )
@@ -297,6 +693,7 @@ impl ProviderModelsStore {
                     let preserved_models =
                         prev.as_ref().map(|p| p.models.clone()).unwrap_or_default();
                     let preserved_at = prev.as_ref().map_or(0, |p| p.fetched_at);
+                    let enabled_count = preserved_models.iter().filter(|m| m.enabled).count();
                     (
                         ProviderModelsEntry {
                             plugin_id: meta.plugin_id.to_string(),
@@ -312,6 +709,11 @@ impl ProviderModelsStore {
                             latency_ms,
                             added: Vec::new(),
                             removed: Vec::new(),
+                            selection_mode: prev
+                                .as_ref()
+                                .map(|p| p.selection_mode.clone())
+                                .unwrap_or_else(|| "all".into()),
+                            enabled_count,
                         },
                         false,
                     )
@@ -515,7 +917,7 @@ pub(crate) fn normalize_provider_models(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let supported_apis = obj
+        let supported_apis: Vec<String> = obj
             .get("supported_apis")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -527,6 +929,39 @@ pub(crate) fn normalize_provider_models(
                     .collect()
             })
             .unwrap_or_default();
+        // Tier 1: plugin-reported reasoning_efforts (obj["reasoning_efforts"] / obj["efforts"] / capabilities.reasoning_efforts)
+        let raw_efforts: Vec<String> = obj
+            .get("reasoning_efforts")
+            .or_else(|| obj.get("efforts"))
+            .or_else(|| {
+                obj.get("capabilities")
+                    .and_then(|c| c.get("reasoning_efforts"))
+            })
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
+        // Tier 2: ONLY when capabilities.reasoning == true AND plugin returned empty reasoning_efforts
+        if reasoning_efforts.is_empty() {
+            reasoning_efforts = fallback_reasoning_efforts(
+                id,
+                &protocols,
+                preferred_api.as_deref(),
+                &supported_apis,
+                &capabilities,
+            );
+        }
+        let default_reasoning_effort = obj
+            .get("default_reasoning_effort")
+            .or_else(|| obj.get("default_effort"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "default" && is_canonical_effort(s));
         out.push(ProviderModelItem {
             id: id.to_string(),
             name,
@@ -536,6 +971,9 @@ pub(crate) fn normalize_provider_models(
             capabilities,
             preferred_api,
             supported_apis,
+            enabled: true,
+            reasoning_efforts,
+            default_reasoning_effort,
         });
     }
     out
@@ -608,7 +1046,7 @@ pub(crate) fn merge_discovered_models_into_router_settings(
     let mut added = Vec::new();
     let mut new_routes = Vec::new();
     for m in models {
-        if m.id.trim().is_empty() || !existing.insert(m.id.clone()) {
+        if !m.enabled || m.id.trim().is_empty() || !existing.insert(m.id.clone()) {
             continue;
         }
         let protocols = if !m.protocols.is_empty() {
@@ -648,65 +1086,270 @@ pub(crate) fn merge_discovered_models_into_router_settings(
     added
 }
 
-fn sync_routes_for_entries(
-    s: &Shared,
+fn router_settings_view(cfg: &zenpie_core::config::GatewayConfig) -> Value {
+    let mut base = match cfg.settings(ROUTER_CORE_ID, "default") {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    if !cfg.router.is_empty()
+        && let Value::Object(router_obj) = cfg.router.to_legacy_value()
+    {
+        for (k, v) in router_obj {
+            base.insert(k, v);
+        }
+    }
+    Value::Object(base)
+}
+
+pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
+    let pool = entry.pool.trim();
+    if pool.is_empty() {
+        entry.provider_id.as_str()
+    } else {
+        pool
+    }
+}
+
+pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
+    s.plugin_infos()
+        .into_iter()
+        .filter(|info| {
+            matches!(info.state, PluginState::Active { .. })
+                && info.slots.iter().any(|sl| sl.slot == "provider")
+        })
+        .map(|info| info.id)
+        .collect()
+}
+
+fn apply_visibility_and_configured_state(
+    resp: &mut ProviderModelsResponse,
+    cfg: &GatewayConfig,
+    active_plugins: &BTreeSet<String>,
+) {
+    resp.providers.retain_mut(|entry| {
+        if entry.status == ProviderModelFetchStatus::Unconfigured {
+            entry.models.clear();
+            entry.enabled_count = 0;
+            return true;
+        }
+        if active_plugins.contains(&entry.plugin_id)
+            && !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
+        {
+            return false;
+        }
+        let sel = cfg.model_selection(&entry.plugin_id, &entry.provider_id);
+        entry.selection_mode = sel.mode.as_str().to_string();
+        for m in &mut entry.models {
+            m.enabled = sel.is_model_enabled(&m.id);
+        }
+        entry.enabled_count = entry.models.iter().filter(|m| m.enabled).count();
+        true
+    });
+}
+
+/// Remove stale `auto_discovered == true` route candidates/entries whose provider model is now
+/// disabled in `GatewayConfig::model_visibility` or whose active provider plugin has no configured
+/// keys. Never touches user-created routes!
+pub(crate) fn prune_disabled_auto_discovered_routes_for_plugins(
+    router_settings: &mut Value,
+    cfg: &GatewayConfig,
+    active_plugins: &BTreeSet<String>,
+) -> usize {
+    let Some(routes) = router_settings
+        .as_object_mut()
+        .and_then(|o| o.get_mut("routes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    routes.retain_mut(|route| {
+        let is_auto = route
+            .get("auto_discovered")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !is_auto {
+            return true;
+        }
+        let route_name = route
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        cands.retain(|c| {
+            let is_peer = c.get("target").and_then(Value::as_str) == Some("peer")
+                || c.get("plugin").and_then(Value::as_str) == Some("peer");
+            if is_peer {
+                return true;
+            }
+            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
+            let provider = c
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let pool = c
+                .get("pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider);
+            let model = c
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&route_name);
+            if plugin.is_empty() || provider.is_empty() {
+                return true;
+            }
+            if active_plugins.contains(plugin) && !has_configured_key(cfg, plugin, pool) {
+                return false;
+            }
+            cfg.is_model_enabled(plugin, provider, model)
+        });
+        if cands.is_empty() {
+            removed += 1;
+            false
+        } else {
+            true
+        }
+    });
+    removed
+}
+
+/// 当某个供应商 KeyPool 清空最后一把密钥时，立即清理仅由自动发现生成的该池路由候选（不触碰用户手建路由）。
+pub(crate) fn prune_unconfigured_pool_routes(
+    cfg: &mut GatewayConfig,
+    plugin_id: &str,
+    pool_id: &str,
+) -> usize {
+    let mut settings = router_settings_view(cfg);
+    let Some(routes) = settings
+        .as_object_mut()
+        .and_then(|o| o.get_mut("routes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    routes.retain_mut(|route| {
+        let is_auto = route
+            .get("auto_discovered")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !is_auto {
+            return true;
+        }
+        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before_cands = cands.len();
+        cands.retain(|c| {
+            let plugin = c.get("plugin").and_then(Value::as_str).unwrap_or_default();
+            let provider = c
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let pool = c
+                .get("pool")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider);
+            !(plugin == plugin_id && (pool == pool_id || provider == pool_id))
+        });
+        if cands.is_empty() {
+            removed += 1;
+            false
+        } else {
+            if cands.len() != before_cands {
+                removed += 1;
+            }
+            true
+        }
+    });
+    if removed > 0 {
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        cfg.plugin_settings
+            .entry(ROUTER_CORE_ID.to_string())
+            .or_default()
+            .insert("default".to_string(), settings);
+    }
+    removed
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn sync_routes_with_config(
+    cfg: &mut GatewayConfig,
     entries: &[ProviderModelsEntry],
-) -> Result<Vec<String>, GatewayError> {
-    let has_router_core = s
-        .plugin_infos()
-        .iter()
-        .any(|info| info.id == ROUTER_CORE_ID)
-        || s.config().plugin_settings.contains_key(ROUTER_CORE_ID);
-    if !has_router_core {
-        return Ok(Vec::new());
-    }
-    let ok_entries: Vec<&ProviderModelsEntry> = entries
-        .iter()
-        .filter(|e| e.status == ProviderModelFetchStatus::Ok && !e.models.is_empty())
-        .collect();
-    if ok_entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    // 预演一次，若没有任何新增模型则跳过写盘，避免产生无意义的配置版本递增
-    let mut preview = s.config().settings(ROUTER_CORE_ID, "default");
-    let mut preview_added = Vec::new();
-    for entry in &ok_entries {
-        preview_added.extend(merge_discovered_models_into_router_settings(
-            &mut preview,
+) -> (Vec<String>, usize) {
+    sync_routes_with_config_for_plugins(cfg, entries, &BTreeSet::new())
+}
+
+fn sync_routes_with_config_for_plugins(
+    cfg: &mut GatewayConfig,
+    entries: &[ProviderModelsEntry],
+    active_plugins: &BTreeSet<String>,
+) -> (Vec<String>, usize) {
+    let mut settings = router_settings_view(cfg);
+    let pruned =
+        prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
+    let mut added = Vec::new();
+    for entry in entries.iter().filter(|e| {
+        e.status == ProviderModelFetchStatus::Ok
+            && !e.models.is_empty()
+            && !(active_plugins.contains(&e.plugin_id)
+                && !has_configured_key(cfg, &e.plugin_id, effective_entry_pool(e)))
+    }) {
+        let enabled_models: Vec<ProviderModelItem> = entry
+            .models
+            .iter()
+            .filter(|m| cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &m.id))
+            .cloned()
+            .map(|mut m| {
+                m.enabled = true;
+                m
+            })
+            .collect();
+        added.extend(merge_discovered_models_into_router_settings(
+            &mut settings,
             &entry.plugin_id,
             &entry.provider_id,
             &entry.pool,
             &entry.protocols,
-            &entry.models,
+            &enabled_models,
         ));
     }
-    if preview_added.is_empty() {
+    if pruned > 0 || !added.is_empty() {
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        cfg.plugin_settings
+            .entry(ROUTER_CORE_ID.to_string())
+            .or_default()
+            .insert("default".to_string(), settings);
+    }
+    (added, pruned)
+}
+
+fn sync_routes_for_entries(
+    s: &Shared,
+    entries: &[ProviderModelsEntry],
+    active_plugins: &BTreeSet<String>,
+) -> Result<Vec<String>, GatewayError> {
+    let mut preview_cfg = s.config();
+    let (preview_added, preview_pruned) =
+        sync_routes_with_config_for_plugins(&mut preview_cfg, entries, active_plugins);
+    if preview_added.is_empty() && preview_pruned == 0 {
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
-        let mut settings = cfg.settings(ROUTER_CORE_ID, "default");
-        let mut added = Vec::new();
-        for entry in &ok_entries {
-            added.extend(merge_discovered_models_into_router_settings(
-                &mut settings,
-                &entry.plugin_id,
-                &entry.provider_id,
-                &entry.pool,
-                &entry.protocols,
-                &entry.models,
-            ));
-        }
-        if !added.is_empty() {
-            cfg.plugin_settings
-                .entry(ROUTER_CORE_ID.to_string())
-                .or_default()
-                .insert("default".to_string(), settings);
-        }
+        let (added, _) = sync_routes_with_config_for_plugins(cfg, entries, active_plugins);
         Ok(added)
     })
 }
 
-fn has_configured_key(
+pub(crate) fn has_configured_key(
     cfg: &zenpie_core::config::GatewayConfig,
     plugin_id: &str,
     pool: &str,
@@ -786,6 +1429,7 @@ pub(crate) async fn refresh_models(
             }
             let configured = has_configured_key(&cfg, &plugin_id, &desc.pool);
             if !configured && !explicit_target {
+                store.remove_entry(&plugin_id, &desc.id);
                 continue;
             }
             if !filter.force && !store.is_stale(&plugin_id, &desc.id, now) {
@@ -865,9 +1509,9 @@ pub(crate) async fn refresh_models(
 
     futures_util::future::join_all(tasks).await;
 
-    let mut snap = store.snapshot(now_secs());
+    let mut snap = store.snapshot_for_active_plugins(now_secs(), &s.config(), &active_set);
     if filter.sync_routes {
-        match sync_routes_for_entries(s, &snap.providers) {
+        match sync_routes_for_entries(s, &snap.providers, &active_set) {
             Ok(added) if !added.is_empty() => {
                 snap.routes_added = added;
             }
@@ -910,7 +1554,8 @@ pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsS
     }
 }
 
-/// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）与 `POST /api/v1/providers/models/refresh`（手动强刷）。
+/// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）、`POST /api/v1/providers/models/refresh`（手动强刷）
+/// 与 `PUT /api/v1/providers/models/selection`（按供应商启用/停用模型并同步内置路由）。
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
         .route(paths::PROVIDERS_MODELS, get(get_provider_models))
@@ -918,10 +1563,18 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
             paths::PROVIDERS_MODELS_REFRESH,
             post(refresh_provider_models),
         )
+        .route(
+            paths::PROVIDERS_MODELS_SELECTION,
+            put(update_provider_models_selection),
+        )
 }
 
 async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModelsResponse> {
-    Json(s.provider_models.snapshot(now_secs()))
+    let active_plugins = active_provider_plugins(&s);
+    Json(
+        s.provider_models
+            .snapshot_for_active_plugins(now_secs(), &s.config(), &active_plugins),
+    )
 }
 
 async fn refresh_provider_models(
@@ -936,6 +1589,60 @@ async fn refresh_provider_models(
         force: true,
     };
     Json(refresh_models(&s, &s.provider_models, filter).await)
+}
+
+async fn update_provider_models_selection(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<UpdateProviderModelsSelectionRequest>,
+) -> AdminResult<ProviderModelsResponse> {
+    let plugin_id = req.plugin_id.trim().to_string();
+    let provider_id = req.provider_id.trim().to_string();
+    if plugin_id.is_empty() || provider_id.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "plugin_id 与 provider_id 不能为空",
+        ));
+    }
+    let Some(mode) = ModelSelectionMode::parse(&req.mode) else {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("无效的 mode `{}`，仅支持 all 或 allowlist", req.mode),
+        ));
+    };
+    let selection = ProviderModelSelection {
+        mode,
+        enabled: req.enabled,
+        disabled: req.disabled,
+    }
+    .normalized();
+    let active_plugins = active_provider_plugins(&s);
+    let entries = s.provider_models.snapshot(now_secs()).providers;
+    let added = s.mutate_config("provider.models_selection_updated", |cfg| {
+        cfg.set_model_selection(&plugin_id, &provider_id, selection.clone());
+        let (added, _) = sync_routes_with_config_for_plugins(cfg, &entries, &active_plugins);
+        Ok(added)
+    })?;
+    let mut snap =
+        s.provider_models
+            .snapshot_for_active_plugins(now_secs(), &s.config(), &active_plugins);
+    snap.routes_added = added;
+    let enabled_count = snap
+        .providers
+        .iter()
+        .find(|e| e.plugin_id == plugin_id && e.provider_id == provider_id)
+        .map_or(0, |e| e.enabled_count);
+    s.emit(
+        "provider.models_updated",
+        json!({
+            "plugin_id": plugin_id,
+            "provider_id": provider_id,
+            "selection_mode": selection.mode.as_str(),
+            "enabled_count": enabled_count,
+        }),
+    );
+    Ok(Json(snap))
 }
 
 #[cfg(test)]
@@ -1121,5 +1828,430 @@ mod tests {
         assert_eq!(r1, Ok(42));
         assert_eq!(r2, Ok(42));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn four_tier_reasoning_effort_tier1_plugin_truth_tier2_fallback_and_clamping() {
+        let raw = json!([
+            // Tier 1: plugin explicitly reports reasoning_efforts (unordered + default_effort)
+            {
+                "id": "glm-5.4",
+                "reasoning_efforts": ["max", "low", "high", "low"],
+                "default_reasoning_effort": "high",
+                "capabilities": {"reasoning": true}
+            },
+            // Tier 1 fallback key: capabilities.reasoning_efforts
+            {
+                "id": "custom-think",
+                "capabilities": {"reasoning": true, "reasoning_efforts": ["xhigh", "medium"]}
+            },
+            // Tier 2: Claude 3.7 / 4.0..4.5 -> ["high", "max"]
+            {"id": "claude-3-7-sonnet-20250219", "capabilities": {"reasoning": true}},
+            {"id": "claude-sonnet-4-20250514", "capabilities": {"reasoning": true}},
+            {"id": "claude-opus-4-5", "capabilities": {"reasoning": true}},
+            // Tier 2: Claude 4.6 -> ["low", "medium", "high", "max"]
+            {"id": "anthropic/claude-sonnet-4-6", "capabilities": {"reasoning": true}},
+            // Tier 2: Claude 4.7+ / 5+ -> ["low", "medium", "high", "xhigh", "max"]
+            {"id": "claude-opus-4-7", "capabilities": {"reasoning": true}},
+            {"id": "claude-5-sonnet", "capabilities": {"reasoning": true}},
+            // Tier 2: OpenAI Responses gpt-5* / o* -> ["low", "medium", "high", "xhigh"]
+            {
+                "id": "gpt-5",
+                "protocols": ["openai", "openai_responses"],
+                "capabilities": {"reasoning": true}
+            },
+            {
+                "id": "o3-mini",
+                "supported_apis": ["responses"],
+                "capabilities": {"reasoning": true}
+            },
+            // Tier 2: Generic reasoning model -> ["low", "medium", "high"]
+            {"id": "deepseek-r1", "capabilities": {"reasoning": true}},
+            // Non-reasoning model ALWAYS stays []
+            {"id": "gpt-4o", "capabilities": {"reasoning": false}},
+            {"id": "plain-chat"}
+        ]);
+
+        let list = normalize_provider_models(&raw, &["openai".into()]);
+        let by_id: BTreeMap<&str, &ProviderModelItem> =
+            list.iter().map(|m| (m.id.as_str(), m)).collect();
+
+        assert_eq!(
+            by_id["glm-5.4"].reasoning_efforts,
+            vec!["low", "high", "max"]
+        );
+        assert_eq!(
+            by_id["glm-5.4"].default_reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            by_id["custom-think"].reasoning_efforts,
+            vec!["medium", "xhigh"]
+        );
+        assert_eq!(
+            by_id["claude-3-7-sonnet-20250219"].reasoning_efforts,
+            vec!["high", "max"]
+        );
+        assert_eq!(
+            by_id["claude-sonnet-4-20250514"].reasoning_efforts,
+            vec!["high", "max"]
+        );
+        assert_eq!(
+            by_id["claude-opus-4-5"].reasoning_efforts,
+            vec!["high", "max"]
+        );
+        assert_eq!(
+            by_id["anthropic/claude-sonnet-4-6"].reasoning_efforts,
+            vec!["low", "medium", "high", "max"]
+        );
+        assert_eq!(
+            by_id["claude-opus-4-7"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            by_id["claude-5-sonnet"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            by_id["gpt-5"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            by_id["o3-mini"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            by_id["deepseek-r1"].reasoning_efforts,
+            vec!["low", "medium", "high"]
+        );
+        assert!(by_id["gpt-4o"].reasoning_efforts.is_empty());
+        assert!(by_id["plain-chat"].reasoning_efforts.is_empty());
+
+        // Clamping checks
+        let glm = &by_id["glm-5.4"].reasoning_efforts;
+        assert_eq!(clamp_effort("medium", glm).as_deref(), Some("low"));
+        assert_eq!(clamp_effort("xhigh", glm).as_deref(), Some("high"));
+        assert_eq!(clamp_effort("max", glm).as_deref(), Some("max"));
+        assert_eq!(
+            clamp_effort("off", &["none".into(), "high".into()]).as_deref(),
+            Some("none")
+        );
+        assert_eq!(clamp_effort("high", &[]), None);
+    }
+
+    #[test]
+    fn route_sync_prunes_disabled_auto_discovered_routes_but_preserves_user_routes() {
+        let mut cfg = GatewayConfig::default();
+        let initial_router = json!({
+            "routes": [
+                {
+                    "name": "user-custom-model",
+                    "strategy": "failover",
+                    "auto_discovered": false,
+                    "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "user-custom-model"}]
+                },
+                {
+                    "name": "gpt-4o-mini",
+                    "strategy": "failover",
+                    "auto_discovered": true,
+                    "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-4o-mini"}]
+                }
+            ]
+        });
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
+        cfg.sync_router_legacy_mirror();
+
+        let entries = vec![ProviderModelsEntry {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            label: "OpenAI".into(),
+            pool: "openai".into(),
+            protocols: vec!["openai".into()],
+            status: ProviderModelFetchStatus::Ok,
+            models: vec![
+                item("user-custom-model", &["openai"]),
+                item("gpt-4o-mini", &["openai"]),
+                item("gpt-5", &["openai"]),
+            ],
+            ..ProviderModelsEntry::default()
+        }];
+
+        // Allowlist only gpt-5 (disables both user-custom-model and gpt-4o-mini).
+        cfg.set_model_selection(
+            "provider-std",
+            "openai",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: vec!["gpt-5".into()],
+                disabled: vec![],
+            },
+        );
+        let (added, pruned) = sync_routes_with_config(&mut cfg, &entries);
+        assert_eq!(added, vec!["gpt-5"]);
+        assert_eq!(pruned, 1);
+
+        let names: Vec<&str> = cfg.router.routes.iter().map(|r| r.name.as_str()).collect();
+        // User-created route MUST NEVER be deleted, while auto_discovered gpt-4o-mini WAS pruned!
+        assert!(names.contains(&"user-custom-model"));
+        assert!(!names.contains(&"gpt-4o-mini"));
+        assert!(names.contains(&"gpt-5"));
+    }
+
+    #[test]
+    fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
+        let mut cfg = GatewayConfig::default();
+        let decision_cfg = json!({
+            "enabled": true,
+            "kind": "systemone",
+            "base_url": "https://decision.example.com/v1",
+            "model": "jev-latest",
+            "pool": "jev-main",
+            "timeout_ms": 800,
+            "min_confidence": 0.6
+        });
+        let initial_router = json!({
+            "routes": [
+                {
+                    "name": "smart-coding",
+                    "strategy": "failover",
+                    "auto_discovered": false,
+                    "decision": decision_cfg,
+                    "candidates": [
+                        {
+                            "id": "sonnet-default",
+                            "description": "Routine feature work",
+                            "plugin": "provider-std",
+                            "provider": "openai",
+                            "model": "gpt-4o",
+                            "protocol": "openai"
+                        }
+                    ]
+                }
+            ]
+        });
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
+        cfg.sync_router_legacy_mirror();
+
+        let entries = vec![ProviderModelsEntry {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            label: "OpenAI".into(),
+            pool: "openai".into(),
+            protocols: vec!["openai".into()],
+            status: ProviderModelFetchStatus::Ok,
+            models: vec![item("gpt-4o", &["openai"]), item("gpt-5", &["openai"])],
+            ..ProviderModelsEntry::default()
+        }];
+
+        let (added, pruned) = sync_routes_with_config(&mut cfg, &entries);
+        assert_eq!(added, vec!["gpt-4o", "gpt-5"]);
+        assert_eq!(pruned, 0);
+
+        let smart = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "smart-coding")
+            .expect("smart-coding preserved");
+        assert_eq!(smart.decision.as_ref(), Some(&decision_cfg));
+        assert_eq!(smart.candidates[0].id.as_deref(), Some("sonnet-default"));
+        assert_eq!(
+            smart.candidates[0].description.as_deref(),
+            Some("Routine feature work")
+        );
+
+        let auto_gpt5 = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "gpt-5")
+            .expect("gpt-5 auto-discovered");
+        assert_eq!(auto_gpt5.decision, None);
+        assert_eq!(auto_gpt5.candidates[0].id, None);
+        assert_eq!(auto_gpt5.candidates[0].description, None);
+
+        let legacy = cfg.settings(ROUTER_CORE_ID, "default");
+        let legacy_routes = legacy["routes"].as_array().expect("routes array");
+        let legacy_smart = legacy_routes
+            .iter()
+            .find(|r| r["name"] == "smart-coding")
+            .expect("legacy smart-coding");
+        assert_eq!(legacy_smart["decision"], decision_cfg);
+        assert_eq!(legacy_smart["candidates"][0]["id"], "sonnet-default");
+        assert_eq!(
+            legacy_smart["candidates"][0]["description"],
+            "Routine feature work"
+        );
+        let legacy_auto = legacy_routes
+            .iter()
+            .find(|r| r["name"] == "gpt-5")
+            .expect("legacy gpt-5");
+        assert!(legacy_auto.get("decision").is_none());
+        assert!(legacy_auto["candidates"][0].get("id").is_none());
+        assert!(legacy_auto["candidates"][0].get("description").is_none());
+    }
+
+    #[test]
+    fn provider_qualified_store_lookup_disambiguates_colliding_models_and_respects_visibility() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProviderModelsStore::open(dir.path());
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-zenmux",
+                provider_id: "zenmux-builder",
+                label: "ZenMux Builder",
+                pool: "zenmux-builder",
+                protocols: &["anthropic".into()],
+            },
+            Ok(vec![item("anthropic/claude-sonnet-4", &["anthropic"])]),
+            10,
+            1000,
+        );
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-copilot",
+                provider_id: "copilot",
+                label: "GitHub Copilot",
+                pool: "copilot",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![item("claude-sonnet-4", &["openai"])]),
+            10,
+            1000,
+        );
+
+        let mut cfg = GatewayConfig::default();
+        let (entry, m) = store
+            .find_by_provider_qualified(&cfg, "zenmux-builder/anthropic/claude-sonnet-4")
+            .expect("zenmux qualified");
+        assert_eq!(entry.provider_id, "zenmux-builder");
+        assert_eq!(m.id, "anthropic/claude-sonnet-4");
+
+        let (entry2, m2) = store
+            .find_by_provider_qualified(&cfg, "copilot/claude-sonnet-4")
+            .expect("copilot qualified");
+        assert_eq!(entry2.provider_id, "copilot");
+        assert_eq!(m2.id, "claude-sonnet-4");
+
+        // Disabling model hides it from provider-qualified resolution.
+        cfg.set_model_selection(
+            "provider-copilot",
+            "copilot",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::All,
+                enabled: vec![],
+                disabled: vec!["claude-sonnet-4".into()],
+            },
+        );
+        assert!(
+            store
+                .find_by_provider_qualified(&cfg, "copilot/claude-sonnet-4")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn active_plugin_snapshot_and_pool_removal_exclude_unconfigured_providers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProviderModelsStore::open(dir.path());
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-glm",
+                provider_id: "glm-bigmodel",
+                label: "Zhipu GLM Pay As You Go (CN · BigModel)",
+                pool: "glm-bigmodel",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![item("glm-5.4", &["openai"])]),
+            15,
+            1000,
+        );
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-glm",
+                provider_id: "glm-bigmodel-coding",
+                label: "Zhipu GLM Coding Plan (CN · BigModel)",
+                pool: "glm-bigmodel-coding",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![
+                item("glm-5.4", &["openai"]),
+                item("glm-4.5", &["openai"]),
+            ]),
+            15,
+            1000,
+        );
+
+        let mut cfg = GatewayConfig::default();
+        let master = zenpie_core::crypto::MasterKey::generate().expect("master key");
+        cfg.add_pool_key(
+            &master,
+            "provider-glm",
+            "glm-bigmodel-coding",
+            zenpie_core::config::NewPoolKey {
+                label: "coding",
+                secret: "sk-coding-test",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add coding key");
+        cfg.set_model_selection(
+            "provider-glm",
+            "glm-bigmodel-coding",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: vec!["glm-5.4".into()],
+                disabled: vec![],
+            },
+        );
+        let active_plugins = BTreeSet::from(["provider-glm".to_string()]);
+
+        // Unconfigured sibling `glm-bigmodel` is stripped from snapshot AND rejected by qualified lookup.
+        let snap = store.snapshot_for_active_plugins(1000, &cfg, &active_plugins);
+        assert_eq!(snap.providers.len(), 1);
+        assert_eq!(snap.providers[0].provider_id, "glm-bigmodel-coding");
+        assert_eq!(snap.providers[0].enabled_count, 1);
+        assert!(
+            store
+                .find_by_provider_qualified_for_active_plugins(
+                    &cfg,
+                    &active_plugins,
+                    "glm-bigmodel/glm-5.4"
+                )
+                .is_none()
+        );
+        assert!(
+            store
+                .find_by_provider_qualified_for_active_plugins(
+                    &cfg,
+                    &active_plugins,
+                    "glm-bigmodel-coding/glm-5.4"
+                )
+                .is_some()
+        );
+
+        // Route sync only adds enabled models for configured providers, and pool removal prunes auto routes.
+        let (added, _) =
+            sync_routes_with_config_for_plugins(&mut cfg, &snap.providers, &active_plugins);
+        assert_eq!(added, vec!["glm-5.4"]);
+        assert_eq!(cfg.router.routes.len(), 1);
+        assert_eq!(
+            cfg.router.routes[0].candidates[0].provider.as_deref(),
+            Some("glm-bigmodel-coding")
+        );
+
+        // Removing the last key from `glm-bigmodel-coding` evicts cache + auto routes cleanly.
+        let removed_routes =
+            prune_unconfigured_pool_routes(&mut cfg, "provider-glm", "glm-bigmodel-coding");
+        assert_eq!(removed_routes, 1);
+        assert!(cfg.router.routes.is_empty());
+        assert_eq!(store.remove_pool("provider-glm", "glm-bigmodel-coding"), 1);
+        assert!(
+            store
+                .snapshot_for_active_plugins(1000, &cfg, &active_plugins)
+                .providers
+                .is_empty()
+        );
     }
 }

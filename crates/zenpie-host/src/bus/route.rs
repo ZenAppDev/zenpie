@@ -27,6 +27,71 @@ pub trait SlotHandler: Send + Sync {
         method: &'a str,
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>>;
+
+    /// 若底层为 Track A Wasm 插件，返回其句柄供数据面 `BodyHandle` 流式调用（如 `Slot::Protocol`）。
+    fn wasm_plugin(&self) -> Option<Arc<crate::wasm::WasmPlugin>> {
+        None
+    }
+}
+
+/// 独占槽位数据面租约（14-protocol-translation.md §4.4）。
+///
+/// 持有该代路由的在途计数守卫（与 [`Retired::drain`] 共享）：调用方在整条流式响应（含 `BodyHandle`
+/// 管道生命周期）期间持有本租约，确保热切换或停用会等待在途流排空后再释放旧代实例池。
+pub struct ExclusiveLease {
+    slot: Slot,
+    plugin_id: String,
+    generation: u64,
+    handler: Arc<dyn SlotHandler>,
+    _guard: InflightGuard,
+}
+
+impl fmt::Debug for ExclusiveLease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExclusiveLease")
+            .field("slot", &self.slot)
+            .field("plugin_id", &self.plugin_id)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ExclusiveLease {
+    pub(crate) fn new(
+        slot: Slot,
+        plugin_id: String,
+        generation: u64,
+        handler: Arc<dyn SlotHandler>,
+        guard: InflightGuard,
+    ) -> Self {
+        Self {
+            slot,
+            plugin_id,
+            generation,
+            handler,
+            _guard: guard,
+        }
+    }
+
+    /// 租约所属槽位。
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    /// 当前激活代插件 ID。
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    /// 当前激活代版本号。
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 底层 Wasm 插件句柄（Track A 后端返回 `Some`）。
+    pub fn wasm_plugin(&self) -> Option<Arc<crate::wasm::WasmPlugin>> {
+        self.handler.wasm_plugin()
+    }
 }
 
 /// 懒加载插件的实例化函数（Stage 3 的 `Dormant` → 首次命中实例化）。

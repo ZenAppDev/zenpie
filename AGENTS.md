@@ -15,7 +15,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 | --- | --- |
 | 改动只能通过 PR 合入 `main`，只允许 Squash merge | GitHub ruleset `protect-main` 和仓库合并设置 |
 | PR 标题使用 Conventional Commits 英文前缀 | `.github/workflows/harness.yml` |
-| `zenpie-host` 和 `zenpie-core` 不依赖 C 编译器 | `.github/workflows/rust.yml` 中的 `gateway-zero-c`、`tests/deps/tests/workspace.rs`、`deny.toml` |
+| `zenpie-host` 和 `zenpie-core` 不依赖 C 编译器 | `.github/workflows/ci.yml` 中的 `gateway-zero-c`、`tests/deps/tests/workspace.rs`、`deny.toml` |
 | crate 分层和依赖方向 | `tests/deps/tests/workspace.rs` |
 | `docs/` 目录、英文文件名、ADR 格式和失效链接 | `npm run context:check` 中的 `docstrata check` |
 | 常驻上下文大小、失效的路径引用、文档抄写源码、skill 按需加载 | `npm run context:check` 中的 `scripts/context-lint.mjs` |
@@ -58,7 +58,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 
 `docs/` 下的文档放进这些子目录：`adr/`、`specs/`、`guides/`、`architecture/`、`knowledge/`、`archive/`。文档使用英文/ASCII 文件名，例外文件可在 `.docstrata/config.json` 的 `keepOriginalNames` 中配置。提交前运行 `docstrata check`。
 
-### ADR 清单（9 条）
+### ADR 清单（12 条）
 
 全文在 `docs/adr/` 下，文件名以编号开头。
 
@@ -71,5 +71,8 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0010 Add exclusive protocol slot with ABI 1.1 for MxN translation · `docs/architecture/14-protocol-translation.md` +4
 - ADR-0011 Version contract crates at 1.0 and retire ABI 0.1 · `crates/zenpie-abi/**` +5
 - ADR-0012 Allow mimalloc and vc-ltl with core zero-C guard · `crates/**` +5
+- ADR-0013 Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2
+- ADR-0014 Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · `PRODUCT.md` +8
+- ADR-0015 Redact then restore values in middleware-redact · `docs/architecture/12-middleware-and-observer.md` +1
 
 <!-- docstrata:end -->

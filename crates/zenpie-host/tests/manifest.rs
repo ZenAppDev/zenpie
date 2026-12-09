@@ -112,7 +112,7 @@ fn parses_local_agent_example() {
 
 #[test]
 fn slot_cardinality_is_a_host_rule() {
-    for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills] {
+    for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills, Slot::Protocol] {
         assert_eq!(exclusive.cardinality(), Cardinality::Exclusive);
     }
     for multi in [
@@ -140,6 +140,7 @@ fn local_slots_do_not_run_in_gateway() {
     assert!(!Slot::Agent.runs_in_gateway());
     assert!(Slot::Provider.runs_in_gateway());
     assert!(Slot::Mcp.runs_in_gateway());
+    assert!(Slot::Protocol.runs_in_gateway());
 }
 
 // ---------- 版本兼容 ----------
@@ -164,17 +165,20 @@ fn with_abi(abi: &str) -> Manifest {
 }
 
 #[test]
-fn accepts_current_abi_only() {
-    with_abi("1.0")
-        .validate(&HostPolicy::default())
-        .expect("1.0 应兼容");
+fn accepts_current_and_legacy_1_0_abi() {
+    // 1.1 是当前代，1.0 是同主版本兼容代；预发布 0.1 已退役（ADR-0011）。
+    for abi in ["1.1", "1.0"] {
+        with_abi(abi)
+            .validate(&HostPolicy::default())
+            .unwrap_or_else(|e| panic!("{abi} 应兼容：{e}"));
+    }
 }
 
 #[test]
 fn rejects_unsupported_abi() {
     // 预发布 0.1 已退役；1.x 次版本高于宿主、主版本不同、格式不对：一律拒绝
     for abi in [
-        "0.1", "0.0.1", "1.1", "2.0", "0.9", "0.2", "1.0.0", "x.y", "",
+        "0.1", "0.0.1", "1.2", "2.0", "0.9", "0.2", "1.0.0", "x.y", "",
     ] {
         let err = with_abi(abi)
             .validate(&HostPolicy::default())
@@ -375,6 +379,33 @@ fn non_local_slot_cannot_claim_agent_paths() {
     assert!(matches!(
         err,
         ManifestError::CapabilityNotAllowedForSlot { capability, .. } if capability == "agent_paths"
+    ));
+}
+
+#[test]
+fn private_network_capability_is_provider_only() {
+    let provider = AGENT_CODEX
+        .replace("slot = \"agent\"", "slot = \"provider\"")
+        .replace(
+            "agent_paths = [\"$HOME/.codex/**\"]",
+            "agent_paths = []\nallow_private_network = true",
+        )
+        .replace("probe_binaries = [\"codex\"]", "probe_binaries = []");
+    let m = parse_ok(&provider);
+    assert!(m.capabilities.allow_private_network);
+
+    let observer = MCP_HUB.replace(
+        "storage = true",
+        "storage = true\nallow_private_network = true",
+    );
+    let m = Manifest::parse(&observer).expect("语法合法");
+    let err = m
+        .validate(&HostPolicy::default())
+        .expect_err("非 provider 不得声明内网能力");
+    assert!(matches!(
+        err,
+        ManifestError::CapabilityNotAllowedForSlot { capability, .. }
+            if capability == "allow_private_network"
     ));
 }
 

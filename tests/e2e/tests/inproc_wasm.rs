@@ -14,8 +14,8 @@ use zenpie_core::{KeyId, KeySlot, ManualClock, PoolConfig, Strategy};
 use zenpie_e2e::{FakeHttp, FakeResponse, GuestVariant, PluginSpec, guest_wasm};
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError, SlotBus};
 use zenpie_host::wasm::{
-    CallError, DirStorage, HostKeyPools, HostServices, HttpPolicy, LoadError, MemorySink,
-    RuntimeConfig, WasmPlugin, WasmRuntime,
+    CallError, DirStorage, HostGrants, HostKeyPools, HostServices, HttpPolicy, LoadError,
+    MemorySink, RuntimeConfig, WasmPlugin, WasmRuntime,
 };
 use zenpie_host::{Manifest, Slot};
 
@@ -60,11 +60,22 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
     let module = rt.compile(wasm, &spec.to_manifest()).expect("compile");
     assert_eq!(
         module.abi().abi,
-        zenpie_host::ABI_VERSION,
-        "新 SDK 产出当前代插件"
+        "1.0",
+        "默认 SDK 宏保持产出 ABI 1.0 兼容存量插件"
     );
-    assert_eq!(module.abi().abi, "1.0");
     assert!(module.abi().worlds.iter().any(|w| w == "observer-plugin"));
+    let proto_spec = PluginSpec::new("fixture-protocol", Slot::Protocol);
+    let proto_mod = rt
+        .compile(
+            guest_wasm(GuestVariant::Protocol),
+            &proto_spec.to_manifest(),
+        )
+        .expect("compile protocol 1.1");
+    assert_eq!(
+        proto_mod.abi().abi,
+        zenpie_host::ABI_VERSION,
+        "1.1 显式 SDK 宏产出当前代 ABI 1.1 插件"
+    );
     let plugin = rt.plugin(module, &spec.to_manifest(), HostServices::default());
 
     // When / Then：导出往返
@@ -93,7 +104,7 @@ async fn e2e_loader_007_static_validation_and_export_roundtrip() {
             Err(LoadError::AbiIncompatible { .. })
         ));
     }
-    assert_eq!(rt.compiles(), 5, "每次 compile 都只调用一次 Module::new");
+    assert_eq!(rt.compiles(), 6, "每次 compile 都只调用一次 Module::new");
 }
 
 /// E2E-LOADER-007: 死循环被 fuel 分片 + 墙钟超时安全中止；内存暴涨被 ResourceLimiter 拦截；
@@ -289,6 +300,87 @@ async fn e2e_loader_007_body_handle_passthrough_and_streaming_rewrite() {
         String::from_utf8_lossy(&body),
         "data: t0!\n\ndata: t1!\n\ndata: t2!\n\n"
     );
+}
+
+/// provider 可使用运行期授权主机的公网明文 HTTP；请求仍经过真实 Wasm ABI 与宿主守门。
+#[tokio::test]
+async fn e2e_loader_007_provider_plain_http_with_host_grant() {
+    struct Grants;
+    impl HostGrants for Grants {
+        fn granted_hosts(&self, _plugin_id: &str) -> Vec<String> {
+            vec!["plain.example.com".to_string()]
+        }
+    }
+
+    let rt = runtime();
+    let http = FakeHttp::new();
+    let url = "http://plain.example.com/v1/chat/completions";
+    http.respond_always(url, FakeResponse::ok("plain-http-ok"));
+    let plugin = load(
+        &rt,
+        &PluginSpec::new("fixture-http-provider", Slot::Provider),
+        GuestVariant::Gateway,
+        HostServices {
+            http: Some(http.transport()),
+            host_grants: Some(Arc::new(Grants)),
+            ..HostServices::default()
+        },
+    );
+    let args = serde_json::to_vec(&json!({
+        "provider-id": "passthrough",
+        "cred": {},
+        "req": {"method": "POST", "url": url, "headers": [], "body": null, "timeout-ms": 5000},
+    }))
+    .expect("json");
+    let out = plugin
+        .call(&CallContext::host(), "provider", "call", args)
+        .await
+        .expect("provider HTTP call");
+    assert_eq!(out.value.as_ref().expect("value")["ok"]["status"], 200);
+    let handle = out.value.as_ref().expect("value")["ok"]["body"]
+        .as_u64()
+        .expect("body handle") as u32;
+    let body = out
+        .take_body(handle)
+        .expect("body")
+        .collect()
+        .await
+        .expect("collect");
+    assert_eq!(body, b"plain-http-ok");
+    assert_eq!(http.recorded()[0].url, url);
+}
+
+/// 声明内网能力但嵌入方未注入内网客户端时，不得静默退回公网客户端。
+#[tokio::test]
+async fn e2e_loader_007_provider_private_network_requires_transport() {
+    let rt = runtime();
+    let http = FakeHttp::new();
+    let mut spec = PluginSpec::new("fixture-missing-private-transport", Slot::Provider)
+        .allow_hosts(&["10.0.0.8"]);
+    spec.capabilities.allow_private_network = true;
+    let plugin = load(
+        &rt,
+        &spec,
+        GuestVariant::Gateway,
+        HostServices {
+            http: Some(http.transport()),
+            ..HostServices::default()
+        },
+    );
+    let args = serde_json::to_vec(&json!({
+        "provider-id": "passthrough",
+        "cred": {},
+        "req": {"method": "GET", "url": "http://10.0.0.8/v1", "headers": [], "body": null},
+    }))
+    .expect("json");
+    let err = plugin
+        .call(&CallContext::host(), "provider", "call", args)
+        .await
+        .expect("call")
+        .into_result()
+        .expect_err("缺少内网客户端必须失败");
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err}");
+    assert!(http.recorded().is_empty(), "不得退回默认客户端");
 }
 
 /// E2E-LOADER-009: 运行期越权拦截——未授权域名、私有 IP、未开启 storage、非法存储键、
@@ -742,4 +834,105 @@ fn call_error_maps_to_wit_codes() {
         ErrorCode::Internal
     );
     let _ = HttpPolicy::default();
+}
+
+/// 宿主 `Op::Http` 成功响应信封附带向后兼容可选字段 `elapsed-ms`，不改动 `.wit`。
+#[tokio::test]
+async fn wasm_http_send_populates_elapsed_ms_field() {
+    struct DelayedHttp(Duration);
+    impl zenpie_host::wasm::HttpTransport for DelayedHttp {
+        fn send(
+            &self,
+            _req: zenpie_host::wasm::OutboundRequest,
+        ) -> zenpie_host::bus::BoxFuture<
+            'static,
+            Result<zenpie_host::wasm::InboundResponse, zenpie_host::bus::PluginError>,
+        > {
+            let d = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(d).await;
+                Ok(zenpie_host::wasm::InboundResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: zenpie_host::wasm::Body::from_bytes(b"{\"ok\":true}".to_vec()),
+                })
+            })
+        }
+    }
+
+    let rt = runtime();
+    let spec = observer("fixture-elapsed").allow_hosts(&["decision.example.com"]);
+    let plugin = load(
+        &rt,
+        &spec,
+        GuestVariant::Gateway,
+        HostServices {
+            http: Some(Arc::new(DelayedHttp(Duration::from_millis(60)))),
+            ..HostServices::default()
+        },
+    );
+    let out = event(
+        &plugin,
+        "http-full",
+        json!({"req": {"method": "POST", "url": "https://decision.example.com/systemone", "headers": []}}),
+    )
+    .await
+    .expect("http-full");
+    assert_eq!(out["status"], 200);
+    let elapsed = out["elapsed-ms"].as_u64().expect("elapsed-ms");
+    assert!(elapsed >= 50, "elapsed-ms 应反映宿主实测耗时：{elapsed}");
+}
+
+/// 未声明 `capabilities.storage = true` 的 Wasm 插件读写 `mem.*` 易失键同样被拒绝。
+#[tokio::test]
+async fn wasm_mem_storage_enforces_storage_capability() {
+    let rt = runtime();
+    let dir = tempfile::tempdir().expect("dir");
+    let storage = Arc::new(zenpie_host::wasm::DirStorage::new(dir.path()));
+    let denied = load(
+        &rt,
+        &observer("fixture-no-storage"),
+        GuestVariant::Gateway,
+        HostServices {
+            storage: Some(storage.clone()),
+            ..HostServices::default()
+        },
+    );
+    let err = event(
+        &denied,
+        "storage",
+        json!({"op": "write", "key": "mem.aff.00", "value": "x"}),
+    )
+    .await
+    .expect_err("未声明 storage 必须拒绝 mem.*");
+    assert_eq!(err.code, ErrorCode::CapabilityDenied);
+
+    let allowed = load(
+        &rt,
+        &observer("fixture-with-storage").with_storage(true),
+        GuestVariant::Gateway,
+        HostServices {
+            storage: Some(storage),
+            ..HostServices::default()
+        },
+    );
+    event(
+        &allowed,
+        "storage",
+        json!({"op": "write", "key": "mem.aff.00", "value": "ok"}),
+    )
+    .await
+    .expect("声明 storage 允许写 mem.*");
+    let got = event(
+        &allowed,
+        "storage",
+        json!({"op": "read", "key": "mem.aff.00"}),
+    )
+    .await
+    .expect("read mem.*");
+    assert_eq!(got, json!("ok"));
+    assert!(
+        !dir.path().join("fixture-with-storage/data").exists(),
+        "Wasm 写 mem.* 不得创建磁盘 data 目录"
+    );
 }

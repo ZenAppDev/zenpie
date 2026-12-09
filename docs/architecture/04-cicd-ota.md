@@ -1,6 +1,6 @@
 # zenpie CI/CD 发版计划与 OTA 自更新规范
 
-> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端规范见 [DESIGN.md](../../DESIGN.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的三平台 CI 质量门禁、人工克制触发的自动化发版流水线、产物矩阵与分阶段代码签名策略、双进程（`zenpie-desktop` + `zenpied`）纯 Rust OTA 自更新状态机，以及契约 crate 与独立插件仓库 `ZenAppDev/zenpie-plugins` 的发版协同。
 
 ---
@@ -190,7 +190,7 @@
 
 早期采用透明可控的原生打包脚本（替代重型黑盒打包器，降低跨平台工具链脆弱性；仅在 M3 需要 `.msi` / `.deb` / `.rpm` 系统安装器时按需评估 `cargo-packager`）：
 
-- **macOS `.dmg`（`scripts/make_dmg.sh`）**：
+- **macOS `.dmg`（`scripts/release/make_dmg.sh`）**：
   - 生成 `ZenPie.app` 包结构（`Contents/MacOS/zenpie-desktop`、`Contents/MacOS/zenpied`、`Contents/Resources/icon.icns`、`Contents/Info.plist`）。正式版 Bundle ID 为 `com.zenappdev.zenpie`，开发版为 `com.zenappdev.zenpie.dev`。设置 `NSHighResolutionCapable = true` 和 `LSMinimumSystemVersion = 11.0`。
   - 使用两段式 `hdiutil` 构建：按 stage 目录实际体积的 `2x + 128 MiB` 创建临时可写 HFS+ 镜像，挂载后通过 `ditto` 复制 `ZenPie.app` 与 `/Applications` 软链（规避 `hdiutil -srcfolder` 自动估算过小导致 `No space left on device`），卸载后转为 `UDZO`（`zlib-level=9`）最终镜像并输出 `.dmg.sha256`；退出 `trap` 安全检查挂载点，未成功 `detach` 绝不递归删除工作目录。
 - **Windows / Linux 归档**：构建脚本将 `zenpie-desktop[.exe]`、`zenpied[.exe]`、`README.md`、`LICENSE`（Linux 附 `.desktop` 与 SVG 图标）整理到 `<family>-v<ver>-<target>/` 后生成 `.zip` / `.tar.gz` 及 `.sha256`。
@@ -244,9 +244,12 @@ OTA 核心模块沉淀在纯 Rust 公共层（`zenpie-core` / `zenpie-x` 复用�
 
 ### 5.2 版本发现与严格安全校验（Check）
 
-1. **查询端点**：`GET https://api.github.com/repos/ZenAppDev/zenpie/releases/latest`（`Accept: application/vnd.github+json`，30s 请求超时，走 `zenpie-client` 统一代理与纯 Rust `rustls-graviola` 公开 HTTPS 通道）。
+1. **查询端点与 `0.x` 预发布回退**（实现见 [`crates/zenpie-x/src/ota/mod.rs`](../../crates/zenpie-x/src/ota/mod.rs)）：
+   - 先请求 `GET https://api.github.com/repos/ZenAppDev/zenpie/releases/latest`（`Accept: application/vnd.github+json`，30s 超时，走 [`crates/zenpie-x/src/proxy.rs`](../../crates/zenpie-x/src/proxy.rs) 统一代理配置 `~/.zenpie/config/network.toml` 与纯 Rust `rustls-graviola`）。
+   - `OtaConfig.include_prereleases` 在 `0.x` 版本（`major == 0`）默认开启；当 `/releases/latest` 返回 `404`，或开启预发布检查且正式最新版 `<= current_version()` 时，自动回退查询 `/releases?per_page=20`（跳过 `draft` 草稿，挑选最高合法 SemVer Release）。
+   - 本地检查缓存 `~/.zenpie/cache/ota-latest.json` 使用 `schema_version = 2`（记录 `is_list` 标记），自动失效旧版 `not_found: true` 缓存，避免持续误判无更新。
 2. **HTTP 状态语义**：
-   - `404`（仓库尚无正式 Release）→ `Ok(None)`，静默保持当前版本。
+   - 仅当最终无可用 Release（含回退列表为空）时返回 `Ok(None)`，静默保持当前版本。
    - 其他非 `2xx`（如 `403` 限流、`5xx` 服务端故障）→ 返回 `Err(brief)`（截断首行 `<= 160` 字符防撑爆界面提示），**绝不伪报“已是最新版本”**。
 3. **版本门禁优先于资产查找**：
    - 先用 `semver::Version` 比较 `tag > current_version()`；非合法 SemVer 或不高于当前版本直接 `Ok(None)`（避免当前版本恰缺某个归档时向已是最新版本的用户误报错误）。
@@ -323,23 +326,24 @@ Windows 运行中的 `.exe` 处于文件锁状态，且批处理脚本存在路�
 
 主程序 `main()` 必须严格按以下顺序执行，杜绝多实例与替换器互相误删文件：
 
-1. **辅助模式拦截**：优先解析 `--zenpie-apply-update`，命中即执行替换器逻辑并直接 `exit(code)`，绝不触碰单实例锁或清理函数。
-2. **早退查询参数**：处理 `--version` / `--help`（Windows `windows_subsystem = "windows"` 场景自动 `AttachConsole(ATTACH_PARENT_PROCESS)` 输出至父终端）。
-3. **抢占单实例锁**：通过 [01-architecture.md §2.2](01-architecture.md) 的 Unix Domain Socket / Named Pipe 声明单实例归属；若已有实例运行则直接唤醒已有窗口并退出，防止第二个进程误删活跃实例正在下载的临时目录。
-4. **安全清扫残留**：
+1. **辅助模式拦截**：优先解析 `--zenpie-apply-update`，命中即执行替换器逻辑并直接 `exit(code)`，绝不触碰自安装、单实例锁或清理函数。
+2. **早退查询参数与滚动日志初始化**：处理 `--version` / `--help`（Windows `windows_subsystem = "windows"` 场景自动 `AttachConsole(ATTACH_PARENT_PROCESS)` 输出至父终端），随后初始化 `~/.zenpie/logs/zenpie-desktop.YYYY-MM-DD.log` 按日滚动日志（[`crates/zenpie-x/src/logging.rs`](../../crates/zenpie-x/src/logging.rs)）。
+3. **Windows 自安装落盘（仅发布版非便携启动）**：在单实例锁之前执行 `desktop::win_install`（[`crates/desktop/src/win_install.rs`](../../crates/desktop/src/win_install.rs)）；若从 `~/.zenpie/bin/` 之外启动，原子安装并脱离重拉起后直接退出。
+4. **抢占单实例锁**：通过 [01-architecture.md §2.2](01-architecture.md) 的 Unix Domain Socket / Named Pipe 声明单实例归属；若已有实例运行则发送聚焦指令唤醒主窗口（Windows 先调用 `AllowSetForegroundWindow`）并退出，防止第二个进程误删活跃实例正在下载的临时目录。
+5. **安全清扫残留**：
    - `cleanup_stale_stages()`：扫描系统临时目录的 `zenpie-update-<pid>-*`，仅在确认 `<pid>` 非当前进程且 OS 探活已退出（Unix `kill(pid, 0)` / Windows `WaitForSingleObject(0)`）后才删除。
    - `cleanup_previous_binary()`：Windows 先对 `<exe>.zenpie-update-lock` 执行非阻塞 `try_lock`，锁被占用（说明替换器正在运行）立即跳过，绝不阻塞启动或误删活跃替换器的 `.incoming`/`.previous`。
-5. **启动对账**：执行 `reconcile_pending_update()`；返回 `Armed` 时立即退出交由新版本拉起，返回 `Applied(ver)` 时记录待展示的一次性升级通知。
-6. **正常启动 UI 与 `daemonctl`**。
+6. **启动对账**：执行 `reconcile_pending_update()`；返回 `Armed` 时立即退出交由新版本拉起，返回 `Applied(ver)` 时记录待展示的一次性升级通知。
+7. **正常启动 UI 与 `daemonctl`**（传入 `--minimized` 时拉起本地 `zenpied` 但保持主窗口隐藏，等待托盘或单实例唤醒）。
 
-#### 5. 开发环境、包管理器豁免与 Windows 便携安装
+#### 5. 开发环境、包管理器豁免与 Windows `~/.zenpie/bin/` 自安装
 
-- **自动豁免（Opt-Out）**：`cfg!(debug_assertions)`（本地 `cargo run`）、环境变量 `ZENPIE_NO_UPDATE=1`、容器环境镜像以及未来 Homebrew / Scoop / Nix / AUR 打包编译开关一律跳过自更新与自搬移，避免覆写开发产物或与系统包管理器冲突。
-- **Windows 免 UAC 用户级落盘（可选便捷路径）**：当用户直接双击从下载目录解压的 `zenpie-desktop.exe` 时，在默认非便携模式下可自动复制套件至 `%LOCALAPPDATA%\ZenPie\bin\`（写入用户级 `HKCU\Environment\Path` 并广播 `WM_SETTINGCHANGE`，首次记录单次快捷方式标记文件——若用户主动删除桌面快捷方式则不再重建），设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
+- **自动豁免（Opt-Out）**：`cfg!(debug_assertions)`（本地 `cargo run`）、`--demo`、`--exit-after-ms`、环境变量 `ZENPIE_NO_UPDATE=1` / `ZENPIE_NO_INSTALL=1`、容器环境镜像以及未来 Homebrew / Scoop / Nix / AUR 打包编译开关一律跳过自更新或自搬移，避免覆写开发产物或与系统包管理器冲突。
+- **Windows 免 UAC 自安装（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：发布版 `zenpie-desktop.exe`（由 [`crates/desktop/build.rs`](../../crates/desktop/build.rs) 嵌入 `1 ICON` 品牌 PE 图标）首次从 `~/.zenpie/bin/` 之外启动时，自动以临时文件 + 原子重命名将自身与同目录 `zenpied.exe` 安装至 **`~/.zenpie/bin/`**（`%USERPROFILE%\.zenpie\bin\`，遵循 `ZENPIE_HOME`），通过纯 Rust Win32 COM（`IShellLinkW` + `IPersistFile` + `SHGetKnownFolderPath`，零 `cc`、零 PowerShell）创建桌面与开始菜单 `ZenPie.lnk` 快捷方式；若已开启登录自启则同步目标路径并默认携带 `--minimized`（桌面与开始菜单快捷方式不带 `--minimized`），随后以 `ZENPIE_RELAUNCHED=1` 脱离重拉起。设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
 
 ### 5.6 更新入口（无头 `zenpied` 与桌面端）
 
-- **桌面端交互**：见 [02-layout.md](02-layout.md)（重设计中；后台检查与自动下载须遵循 [PRODUCT.md](../../PRODUCT.md) 默认不越界原则）。
+- **桌面端交互**：遵循 [DESIGN.md](../../DESIGN.md) 与 [PRODUCT.md](../../PRODUCT.md) 默认不越界原则。
 - **无头 / 远端 `zenpied` 更新**：
   - **本机 / Linux 服务器二进制**：提供 `zenpied update check [--json]` 与 `zenpied update apply [--yes]`，复用同一套 URL 白名单 + 四重 SHA-256 校验 + 平台替换器；配合 `systemd --user` / `LaunchAgent` 优雅停服替换重启。
   - **Docker 远端部署**：官方镜像默认注入 `ZENPIE_NO_UPDATE=1` 禁用容器内二进制自覆盖，升级通过拉取新版不可变镜像标签（`ghcr.io/zenappdev/zenpie/zenpied:vX.Y.Z`）重建容器完成，挂载数据卷保持配置与插件零丢失。
@@ -354,9 +358,9 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 | --- | --- | --- | --- | --- |
 | **微内核运行时**<br>（`zenpie-desktop` + `zenpied`） | `ZenAppDev/zenpie` | 工作区统一 SemVer，Tag `vX.Y.Z` | GitHub Releases（归档 + `.dmg` + `.sha256`）+ GHCR 镜像 | 内建纯 Rust OTA / `zenpied update` / Docker tag |
 | **5 个公开契约 Crate**<br>（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`） | `ZenAppDev/zenpie` | 遵循 [03-plugin-abi.md §8.1](03-plugin-abi.md) 三维版本演进，自 `1.0.0` 起 crate 版本独立于宿主工作区版本（宿主 `[release]` 只改写与工作区同版本的内部 crate），独立于桌面端 UI 补丁发版（如 `sdk-vX.Y.Z`） | crates.io（PR 期由 `contract-package` 强制守护独立打包） | 插件作者按 SemVer 升级依赖；微内核补丁发布不迫使插件重编 |
-| **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `revision`、`sha256`、`abi_version`、`min_host_version`） | 基于 `registry.json` 索引自发现与权限 Diff 热更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） |
+| **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `revision`、`sha256`、`abi_version`、`min_host_version`） | 基于 `registry.json` 索引自发现与权限 Diff 热更新（[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)） |
 
-> **插件仓 CI 流水线要点**：每个插件变更时自动编译 Core Wasm（`wasm32-unknown-unknown`，及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并自动重建校验 `registry.json`（详见 [05-plugin-discovery-update.md §2](05-plugin-discovery-update.md)）。
+> **插件仓 CI 流水线要点**：每个插件变更时自动编译 Core Wasm（`wasm32-unknown-unknown`，及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并自动重建校验 `registry.json`（详见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）。
 
 ---
 

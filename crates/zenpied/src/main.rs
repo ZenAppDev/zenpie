@@ -846,17 +846,11 @@ fn serve(
     env_label: Option<String>,
     dev_allow_private_network: bool,
 ) -> ExitCode {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("ZENPIE_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .try_init();
     let d = match dirs(home) {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
+    let _log_guard = zenpie_x::logging::init_file_logging(&d.logs, "zenpied-runtime", true);
     if !zenpie_x::ota::is_update_disabled()
         && let Ok(exe) = std::env::current_exe()
     {
@@ -967,7 +961,11 @@ fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
         cfg
     };
 
-    let client = match zenpie_x::ota::http_client() {
+    let net_cfg = dirs(home)
+        .ok()
+        .and_then(|d| zenpie_x::proxy::load_network_config(&d).ok())
+        .unwrap_or_else(zenpie_x::proxy::load_default_network_config);
+    let client = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
         Ok(c) => c,
         Err(e) => return fail(e),
     };

@@ -217,3 +217,293 @@ fn sync_plan_accepts_legacy_minimal_operations() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn sync_op_keychain_roundtrips_and_has_stable_kind() {
+    let op = zenpie_decl::SyncOp::Keychain {
+        service: "http://127.0.0.1:3625".into(),
+        account: "zenpie-api-key".into(),
+        env_key: Some("OPENAI_API_KEY".into()),
+        value: Some("zpk_test".into()),
+    };
+    assert_eq!(op.kind_str(), "keychain");
+    let raw = serde_json::to_value(&op).expect("serialize keychain op");
+    assert_eq!(raw["kind"], "keychain");
+    assert_eq!(raw["service"], "http://127.0.0.1:3625");
+    assert_eq!(raw["account"], "zenpie-api-key");
+    let back: zenpie_decl::SyncOp = serde_json::from_value(raw).expect("deserialize");
+    assert_eq!(back, op);
+
+    // Minimal unset payload (unbind/delete) omits optional fields cleanly.
+    let del: zenpie_decl::SyncOp = serde_json::from_value(serde_json::json!({
+        "kind": "keychain",
+        "service": "zed-zenpie"
+    }))
+    .expect("parse minimal keychain delete");
+    assert_eq!(del.kind_str(), "keychain");
+}
+
+#[test]
+fn config_schema_action_and_status_roundtrip_and_forward_compat() {
+    use zenpie_decl::{
+        ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe,
+        SelectOption, StatusItem, StatusTone, StatusView, VisibleWhen, validate_config_schema,
+        validate_status_view,
+    };
+
+    let schema = ConfigSchema {
+        title: Some("Rate Limiter".into()),
+        description: Some("Configure request throttling".into()),
+        module: Some("default".into()),
+        fields: vec![
+            FieldSpec {
+                key: "enabled".into(),
+                label: "Enable".into(),
+                kind: FieldKind::Bool,
+                default: Some(serde_json::json!(true)),
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "rpm".into(),
+                label: "Requests / min".into(),
+                kind: FieldKind::Integer {
+                    min: Some(1),
+                    max: Some(10_000),
+                },
+                required: true,
+                visible_when: Some(VisibleWhen {
+                    field: "enabled".into(),
+                    equals: serde_json::json!(true),
+                }),
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "burst_ratio".into(),
+                label: "Burst ratio".into(),
+                kind: FieldKind::Number {
+                    min: Some(1.0),
+                    max: Some(5.0),
+                },
+                advanced: true,
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "mode".into(),
+                label: "Mode".into(),
+                kind: FieldKind::Select {
+                    options: vec![
+                        SelectOption {
+                            value: "sliding".into(),
+                            label: "Sliding Window".into(),
+                            ..Default::default()
+                        },
+                        SelectOption {
+                            value: "fixed".into(),
+                            label: "Fixed Window".into(),
+                            ..Default::default()
+                        },
+                    ],
+                },
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "api_key".into(),
+                label: "API Key".into(),
+                kind: FieldKind::Secret {
+                    pool: "upstream-main".into(),
+                },
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "hosts".into(),
+                label: "Extra hosts".into(),
+                kind: FieldKind::AllowHosts,
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "tags".into(),
+                label: "Tags".into(),
+                kind: FieldKind::StringList,
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "extra".into(),
+                label: "Extra".into(),
+                kind: FieldKind::JsonObject,
+                ..Default::default()
+            },
+        ],
+        actions: vec![ActionSpec {
+            id: "test-connection".into(),
+            label: "Test Connection".into(),
+            style: ActionStyle::Primary,
+            confirm: None,
+            inputs: vec![FieldSpec {
+                key: "model".into(),
+                label: "Model".into(),
+                kind: FieldKind::Text,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    };
+    validate_config_schema(&schema).expect("valid config schema");
+
+    let status = StatusView {
+        summary: Some("Healthy · 12 req/min".into()),
+        tone: StatusTone::Ok,
+        items: vec![StatusItem {
+            label: "Latency".into(),
+            value: "42 ms".into(),
+            tone: StatusTone::Neutral,
+            mono: true,
+        }],
+        notices: vec![],
+    };
+    validate_status_view(&status).expect("valid status view");
+
+    let desc = PluginUiDescribe {
+        layout: Some(PageLayout::FormSettings),
+        config_schema: Some(schema),
+        status: Some(status),
+        ..Default::default()
+    };
+    let wire = serde_json::to_string(&desc).expect("serialize PluginUiDescribe");
+    let back: PluginUiDescribe = serde_json::from_str(&wire).expect("deserialize");
+    assert_eq!(back, desc);
+
+    // 1.0 payload still parses cleanly into PluginUiDescribe.
+    let v1_json = r#"{"layout":"form_settings","nodes":[{"type":"key_value","label":"Host","value":"api.example.com"}]}"#;
+    let v1: PluginUiDescribe = serde_json::from_str(v1_json).expect("parse 1.0 describe");
+    assert_eq!(v1.layout, Some(PageLayout::FormSettings));
+    assert_eq!(v1.nodes.len(), 1);
+    assert!(v1.config_schema.is_none());
+
+    // Future unknown variants degrade cleanly.
+    let future_kind: FieldKind =
+        serde_json::from_str(r#"{"type":"color_picker_v9","alpha":true}"#).expect("unknown kind");
+    assert_eq!(future_kind, FieldKind::Unknown);
+    let future_style: ActionStyle =
+        serde_json::from_str(r#""floating_fab""#).expect("unknown action style");
+    assert_eq!(future_style, ActionStyle::Unknown);
+    let future_tone: StatusTone =
+        serde_json::from_str(r#""neon_pulse""#).expect("unknown status tone");
+    assert_eq!(future_tone, StatusTone::Unknown);
+}
+
+#[test]
+fn config_schema_validation_rejects_invalid_inputs() {
+    use zenpie_decl::{
+        ActionSpec, ConfigSchema, FieldKind, FieldSpec, MAX_ACTIONS, MAX_CONFIG_FIELDS,
+        MAX_STATUS_ITEMS, StatusItem, StatusView, UiDeclError, validate_actions,
+        validate_config_schema, validate_status_view,
+    };
+
+    // Duplicate field key.
+    let dup = ConfigSchema {
+        fields: vec![
+            FieldSpec {
+                key: "url".into(),
+                ..Default::default()
+            },
+            FieldSpec {
+                key: "url".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_config_schema(&dup),
+        Err(UiDeclError::DuplicateKey { .. })
+    ));
+
+    // Unsafe pool name.
+    let bad_pool = ConfigSchema {
+        fields: vec![FieldSpec {
+            key: "secret".into(),
+            kind: FieldKind::Secret {
+                pool: "../escape".into(),
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_config_schema(&bad_pool),
+        Err(UiDeclError::InvalidIdentifier { .. })
+    ));
+
+    // Inverted integer bounds.
+    let bad_bounds = ConfigSchema {
+        fields: vec![FieldSpec {
+            key: "timeout".into(),
+            kind: FieldKind::Integer {
+                min: Some(100),
+                max: Some(10),
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_config_schema(&bad_bounds),
+        Err(UiDeclError::InvalidBounds { .. })
+    ));
+
+    // Empty select options.
+    let empty_select = ConfigSchema {
+        fields: vec![FieldSpec {
+            key: "mode".into(),
+            kind: FieldKind::Select { options: vec![] },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_config_schema(&empty_select),
+        Err(UiDeclError::InvalidBounds { .. })
+    ));
+
+    // Too many fields.
+    let too_many_fields = ConfigSchema {
+        fields: (0..=MAX_CONFIG_FIELDS)
+            .map(|i| FieldSpec {
+                key: format!("f{i}"),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_config_schema(&too_many_fields),
+        Err(UiDeclError::TooManyFields { .. })
+    ));
+
+    // Too many actions.
+    let too_many_actions: Vec<ActionSpec> = (0..=MAX_ACTIONS)
+        .map(|i| ActionSpec {
+            id: format!("act-{i}"),
+            ..Default::default()
+        })
+        .collect();
+    assert!(matches!(
+        validate_actions(&too_many_actions),
+        Err(UiDeclError::TooManyActions { .. })
+    ));
+
+    // Too many status items.
+    let too_many_status = StatusView {
+        items: (0..=MAX_STATUS_ITEMS)
+            .map(|i| StatusItem {
+                label: format!("k{i}"),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        validate_status_view(&too_many_status),
+        Err(UiDeclError::TooManyStatusItems { .. })
+    ));
+}

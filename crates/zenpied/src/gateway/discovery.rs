@@ -280,9 +280,10 @@ impl Shared {
                 continue;
             }
             let force = mode == CacheMode::ForceRefresh;
+            let http = self.http_client();
             match self
                 .sync_coord
-                .sync_source(&self.http, &src, &self.dirs.cache, now, ttl, force)
+                .sync_source(&http, &src, &self.dirs.cache, now, ttl, force)
                 .await
             {
                 Ok(f) => {
@@ -618,10 +619,11 @@ impl Shared {
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("订阅源 {source_id}")))?;
         // 用户显式触发暂存预览：走 Single-Flight + ETag 条件刷新（未变则 304 复用，离线自动回落缓存）
+        let http = self.http_client();
         let fetched = self
             .sync_coord
             .sync_source(
-                &self.http,
+                &http,
                 &src,
                 &self.dirs.cache,
                 zenpie_x::now_unix_secs(),
@@ -648,14 +650,10 @@ impl Shared {
         }
         discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
             .map_err(de)?;
-        let (archive, _) = discovery::download_cached(
-            &self.http,
-            &entry.download_url,
-            &entry.sha256,
-            &self.dirs.cache,
-        )
-        .await
-        .map_err(de)?;
+        let (archive, _) =
+            discovery::download_cached(&http, &entry.download_url, &entry.sha256, &self.dirs.cache)
+                .await
+                .map_err(de)?;
         let current_sha = state
             .as_ref()
             .map(|s| s.combined_sha256.clone())
@@ -730,12 +728,13 @@ impl Shared {
                 "仓库地址 {repo} 必须是 https 地址"
             )));
         }
+        let http = self.http_client();
         let (tag, download_url, expected_sha) =
-            discovery::resolve_standalone_release(&self.http, repo, release_api_url)
+            discovery::resolve_standalone_release(&http, repo, release_api_url)
                 .await
                 .map_err(de)?;
         let (archive, _) =
-            discovery::download_cached(&self.http, &download_url, &expected_sha, &self.dirs.cache)
+            discovery::download_cached(&http, &download_url, &expected_sha, &self.dirs.cache)
                 .await
                 .map_err(de)?;
         let staged = discovery::stage_standalone_archive(

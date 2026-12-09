@@ -282,6 +282,8 @@ pub fn is_hard_excluded(rel_path: &str) -> bool {
         "sync.key",
         "gateway.json",
         "data/gateway.json",
+        "config/network.toml",
+        "network.toml",
     ];
     if forbidden_exact.contains(&lower.as_str()) {
         return true;
@@ -408,6 +410,9 @@ mod tests {
         assert!(is_hard_excluded("data/instance.json"));
         assert!(is_hard_excluded("data/trust-ledger.toml"));
         assert!(is_hard_excluded("data/master.key"));
+        assert!(is_hard_excluded("config/network.toml"));
+        assert!(is_hard_excluded("network.toml"));
+        assert!(is_hard_excluded(r"config\network.toml"));
         assert!(is_hard_excluded("gateway/evil.wasm"));
         assert!(is_hard_excluded("../escape.json"));
         assert!(!is_hard_excluded("gateway/router.json"));

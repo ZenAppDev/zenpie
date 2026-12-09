@@ -1,7 +1,7 @@
 # zenpie WebSearch 架构设计：反射为 MCP 工具与配置
 
 > 状态：草案 v1（2026-12-08）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端规范见 [DESIGN.md](../../DESIGN.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 
 ---
 
@@ -20,7 +20,7 @@ ZenPie 的定位是**路由与配置工作台**，不是 Agent 本身。它负�
 
 - **不是独立微内核槽位**：内核不设 `websearch` 槽位，不参与独占槽位计数与切换。
 - **不是独立官方核心插件**：官方核心独占插件固定为 **3 个**——`router-core`（`router`）、`mcp-hub`（`mcp`）、`skills-hub`（`skills`）；模型供应商（`provider`）与 Agent 适配器（`agent`）继续作为多例插件。
-- **不是独立侧栏或独立能力中心页面**：搜索源、KeyPool 与分配配置统一归入「能力中心 → MCP」详情页。
+- **不单设独立能力页或 Profile 维度**：搜索源、KeyPool 与分配配置统一归入 `mcp` 能力域。
 - **不是独立 Agent Profile 维度**：属于 MCP 工具授权与静/动态加载配置的一部分。
 - **不是内置 Agent**：ZenPie 不内置聊天窗口，不代替外部 Agent 发起搜索决策或执行多步推理。
 
@@ -117,7 +117,7 @@ Global Profile 提供默认配置，Project Profile 覆盖项目级设置，Agen
 }
 ```
 
-桌面端界面呈现见 [02-layout.md](02-layout.md)，不在本文预设。
+桌面端界面呈现见 [DESIGN.md](../../DESIGN.md)，不在本文预设。
 
 ---
 
@@ -133,7 +133,7 @@ Global Profile 提供默认配置，Project Profile 覆盖项目级设置，Agen
 - **复用宿主通用 `KeyPool` 原语**：微内核继续提供统一的加密存储（`enc:v1:`）、多凭据调度、冷却与日志脱敏能力，供模型 `provider` 与 `mcp-hub` 搜索工具共同调用。
 - **健康状态机**：`429`、额度耗尽、`5xx` 与超时按 `Retry-After` 或指数退避进入冷却，到期后半开探活恢复；`401` / `403` 立即标记 Key 失效并摘除跳过。
 - **凭据隔离边界**：API Key 明文只留在宿主与 `mcp-hub` 受控调用链内，绝不进入 Agent 可见的工具参数、返回结果、日志或观测事件。
-- **原生 UI 组件复用**：`SettingType::KeyPool`（`ui::KeyPoolEditor`）在 `MCP` 详情页的搜索工具配置与「模型与路由」供应商配置间复用。
+- **配置契约复用**：搜索源凭据与模型供应商共用 `SettingType::KeyPool` 凭据池模型。
 
 ---
 
@@ -185,4 +185,4 @@ Global Profile 提供默认配置，Project Profile 覆盖项目级设置，Agen
 | `E2E-WEBSEARCH-005` | Layer B (`daemon`) | 私网/回环、危险重定向、超大响应、超时与全源失败均被安全拒绝或明确报错，不拖垮其他 MCP 工具 |
 | `E2E-WEBSEARCH-006` | Layer B (`daemon`) | `zenpied mcp` stdio 桥接完整复用 `/mcp` 的 Profile、鉴权与工具可见性，不产生第二套权限配置 |
 
-桌面端同步验收（Layer C `desktop`）：WebSearch 源与 KeyPool 配置归入 `mcp-hub` 能力域管理，Agent 同步不引入独立 WebSearch 维度（具体界面形态见 [02-layout.md](02-layout.md)）。
+桌面端同步验收（Layer C `desktop`）：WebSearch 源与 KeyPool 配置归入 `mcp-hub` 能力域管理，Agent 同步不引入独立 WebSearch 维度（具体界面形态见 [DESIGN.md](../../DESIGN.md)）。

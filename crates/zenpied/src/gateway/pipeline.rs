@@ -242,13 +242,15 @@ pub(crate) struct PipelineRequest {
     pub(crate) body: Bytes,
 }
 
-/// 流经中间件 `on-response` 链的响应载体（保留 `Body` 流与必要 `CallOutput` 生命周期）。
+/// 流经中间件 `on-response` 链的响应载体（保留 `Body` 流、`CallOutput` 与独占租约生命周期）。
 pub(crate) struct PipelineResponse {
     pub(crate) status: StatusCode,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Body,
     /// 维持上游 provider 或流式改写中间件的 `BodyTable` 生命周期，直到响应流结束或被取消。
     pub(crate) hold: Vec<CallOutput>,
+    /// 维持独占槽位（如 `Slot::Protocol`）的数据面租约，直到流式响应完全结束再释放给 `Retired::drain`。
+    pub(crate) leases: Vec<zenpie_host::bus::ExclusiveLease>,
 }
 
 impl PipelineResponse {
@@ -279,6 +281,7 @@ impl PipelineResponse {
             headers: parts.headers,
             body,
             hold: Vec::new(),
+            leases: Vec::new(),
         }
     }
 
@@ -289,6 +292,7 @@ impl PipelineResponse {
             headers,
             body: Body::from_bytes(bytes),
             hold: Vec::new(),
+            leases: Vec::new(),
         }
     }
 
@@ -304,14 +308,18 @@ impl PipelineResponse {
             }
             builder = builder.header(k.clone(), v.clone());
         }
-        let stream =
-            futures_util::stream::unfold((self.body, self.hold), |(mut body, hold)| async move {
+        let stream = futures_util::stream::unfold(
+            (self.body, self.hold, self.leases),
+            |(mut body, hold, leases)| async move {
                 match body.next_chunk().await {
-                    Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), (body, hold))),
-                    Some(Err(e)) => Some((Err(std::io::Error::other(e.message)), (body, hold))),
+                    Some(Ok(chunk)) => Some((Ok::<_, std::io::Error>(chunk), (body, hold, leases))),
+                    Some(Err(e)) => {
+                        Some((Err(std::io::Error::other(e.message)), (body, hold, leases)))
+                    }
                     None => None,
                 }
-            });
+            },
+        );
         builder.body(AxumBody::from_stream(stream)).unwrap_or_else(|_| {
             (
                 StatusCode::BAD_GATEWAY,
@@ -791,6 +799,7 @@ impl PipelineManager {
                         headers: sc_headers,
                         body: sc_body,
                         hold,
+                        leases: Vec::new(),
                     },
                     ctx,
                     passed,

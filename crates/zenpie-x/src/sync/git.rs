@@ -94,6 +94,7 @@ impl Drop for AskpassGuard {
 pub struct GitRunner {
     empty_hooks_dir: PathBuf,
     proxy: String,
+    network_config: Option<crate::proxy::NetworkConfig>,
     askpass_token: Option<String>,
 }
 
@@ -104,8 +105,16 @@ impl GitRunner {
         Ok(Self {
             empty_hooks_dir,
             proxy: proxy.into(),
+            network_config: None,
             askpass_token: None,
         })
+    }
+
+    /// 显式绑定本机 [`crate::proxy::NetworkConfig`]（用于 `"inherit"` 模式，优先于默认目录探测）。
+    #[must_use]
+    pub fn with_network_config(mut self, config: crate::proxy::NetworkConfig) -> Self {
+        self.network_config = Some(config);
+        self
     }
 
     /// 注入短生命周期 HTTPS PAT（仅通过 `GIT_ASKPASS` 传递，绝不写入 URL 或日志）。
@@ -146,28 +155,9 @@ impl GitRunner {
         }
         cmd.env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("LC_ALL", "C");
-        // 代理继承策略（13 规范 §7 第 3 条）
-        match self.proxy.trim() {
-            "" | "inherit" => {}
-            "direct" => {
-                for k in [
-                    "HTTP_PROXY",
-                    "HTTPS_PROXY",
-                    "ALL_PROXY",
-                    "http_proxy",
-                    "https_proxy",
-                    "all_proxy",
-                ] {
-                    cmd.env_remove(k);
-                }
-            }
-            explicit => {
-                cmd.env("HTTP_PROXY", explicit);
-                cmd.env("HTTPS_PROXY", explicit);
-                cmd.env("http_proxy", explicit);
-                cmd.env("https_proxy", explicit);
-            }
-        }
+        // 代理继承策略（13 规范 §7 第 3 条）：`"inherit"` 统一读取本机 `config/network.toml` 并解析系统代理
+        let resolved_proxy = self.resolve_git_proxy();
+        crate::proxy::apply_proxy_to_git_cmd(&mut cmd, &resolved_proxy);
         let _askpass = if let Some(tok) = &self.askpass_token {
             let parent = self
                 .empty_hooks_dir
@@ -200,6 +190,42 @@ impl GitRunner {
             });
         }
         Ok(output.stdout)
+    }
+
+    fn resolve_git_proxy(&self) -> crate::proxy::ResolvedProxy {
+        match self.proxy.trim() {
+            "" | "inherit" => {
+                let net_cfg = self.network_config.clone().unwrap_or_else(|| {
+                    self.load_sibling_network_config()
+                        .unwrap_or_else(crate::proxy::load_default_network_config)
+                });
+                crate::proxy::resolve_proxy(&net_cfg, None)
+            }
+            "direct" => crate::proxy::ResolvedProxy::direct(),
+            explicit => crate::proxy::ResolvedProxy {
+                mode: crate::proxy::ProxyMode::Custom,
+                source: "sync-explicit".into(),
+                http: None,
+                https: None,
+                all: Some(explicit.to_string()),
+                no_proxy: None,
+            },
+        }
+    }
+
+    /// 若 `empty_hooks_dir` 位于 `<root>/run/empty-hooks`，优先读取同实例的 `<root>/config/network.toml`。
+    fn load_sibling_network_config(&self) -> Option<crate::proxy::NetworkConfig> {
+        let run_dir = self.empty_hooks_dir.parent()?;
+        if run_dir.file_name().and_then(|n| n.to_str()) != Some("run") {
+            return None;
+        }
+        let root = run_dir.parent()?;
+        let path = crate::dirs::Dirs::under(root).network_config_path();
+        if path.is_file() {
+            crate::proxy::load_network_config_from_path(&path).ok()
+        } else {
+            None
+        }
     }
 
     /// 初始化或打开工作副本并绑定 `origin` 远端 URL（URL 严禁含内联凭据）。
@@ -458,5 +484,35 @@ mod tests {
             !pwn_marker.exists(),
             "受控 git 强制 core.hooksPath=<empty> 后绝不可执行恶意钩子"
         );
+    }
+
+    #[test]
+    fn inherit_mode_uses_instance_network_config_and_override() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = crate::dirs::Dirs::under(tmp.path());
+        dirs.ensure().expect("ensure");
+
+        let custom = crate::proxy::NetworkConfig {
+            mode: crate::proxy::ProxyMode::Custom,
+            http_proxy: Some("http://127.0.0.1:7897".into()),
+            https_proxy: Some("http://127.0.0.1:7897".into()),
+            all_proxy: None,
+            no_proxy: "localhost,127.0.0.1".into(),
+        };
+        crate::proxy::save_network_config(&dirs, &custom).expect("save net");
+
+        // inherit 模式自动读取同实例 `<root>/config/network.toml`
+        let runner = GitRunner::new(dirs.sync_empty_hooks_dir(), "inherit").expect("runner");
+        let resolved = runner.resolve_git_proxy();
+        assert_eq!(resolved.mode, crate::proxy::ProxyMode::Custom);
+        assert_eq!(resolved.http.as_deref(), Some("http://127.0.0.1:7897"));
+        assert_eq!(resolved.no_proxy.as_deref(), Some("localhost,127.0.0.1"));
+
+        // 显式 with_network_config(Direct) 压过磁盘配置
+        let direct_runner = runner.with_network_config(crate::proxy::NetworkConfig {
+            mode: crate::proxy::ProxyMode::Direct,
+            ..crate::proxy::NetworkConfig::default()
+        });
+        assert!(direct_runner.resolve_git_proxy().is_direct());
     }
 }

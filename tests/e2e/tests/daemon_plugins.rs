@@ -1012,6 +1012,7 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
             ),
         ],
         delay: Duration::from_millis(30),
+        head_delay: Duration::ZERO,
     };
     up.once(
         "POST",

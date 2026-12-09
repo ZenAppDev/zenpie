@@ -557,3 +557,43 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
 
     ctl.stop().await.expect("stop");
 }
+
+#[test]
+fn exclusive_slots_stay_in_sync_across_host_desktop_and_plugin_test() {
+    use std::collections::BTreeSet;
+    use zenpie_host::Cardinality;
+
+    let host_exclusive: BTreeSet<&str> = Slot::ALL
+        .into_iter()
+        .filter(|s| s.cardinality() == Cardinality::Exclusive)
+        .map(Slot::as_str)
+        .collect();
+    let desktop_exclusive: BTreeSet<&str> =
+        desktop::plugins::EXCLUSIVE_SLOTS.iter().copied().collect();
+    let test_kit_exclusive: BTreeSet<&str> = zenpie_plugin_test::EXCLUSIVE_SLOTS
+        .iter()
+        .copied()
+        .collect();
+
+    assert_eq!(
+        desktop_exclusive, host_exclusive,
+        "desktop::plugins::EXCLUSIVE_SLOTS 与 zenpie_host::Slot 独占槽位定义漂移"
+    );
+    assert_eq!(
+        test_kit_exclusive, host_exclusive,
+        "zenpie_plugin_test::EXCLUSIVE_SLOTS 与 zenpie_host::Slot 独占槽位定义漂移"
+    );
+    for slot in Slot::ALL {
+        let expected_host = if slot.runs_in_gateway() {
+            PluginHost::Gateway
+        } else {
+            PluginHost::Local
+        };
+        assert_eq!(
+            PluginHost::for_slots(&[slot.as_str().to_string()]),
+            expected_host,
+            "槽位 `{}` 的桌面端宿主归属与 zenpie_host::Slot::runs_in_gateway 不一致",
+            slot.as_str()
+        );
+    }
+}

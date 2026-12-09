@@ -72,7 +72,7 @@ impl HttpPolicy {
         }
     }
 
-    /// 核验 URL：scheme、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
+    /// 核验普通插件 URL：HTTPS、`http_allow_hosts` 白名单（含用户运行期授权的主机 `granted`）与私有 IP 策略。
     ///
     /// 字面量在此复核，网关直连的域名由出站客户端在建立连接前复核。
     pub fn check(
@@ -81,11 +81,32 @@ impl HttpPolicy {
         caps: &Capabilities,
         granted: &[String],
     ) -> Result<(), PluginError> {
+        self.check_inner(url, caps, granted, false)
+    }
+
+    /// 核验 provider 插件 URL：额外允许白名单内的 HTTP；仅声明 `allow_private_network` 时放行内网。
+    pub fn check_provider(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+    ) -> Result<(), PluginError> {
+        self.check_inner(url, caps, granted, true)
+    }
+
+    fn check_inner(
+        &self,
+        url: &str,
+        caps: &Capabilities,
+        granted: &[String],
+        provider: bool,
+    ) -> Result<(), PluginError> {
+        let allow_private = provider && caps.allow_private_network;
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
             "https" => {}
-            "http" if self.allow_plain_http => {}
+            "http" if self.allow_plain_http || provider => {}
             other => {
                 return Err(PluginError::capability_denied(format!(
                     "只允许 https，当前为 `{other}`"
@@ -98,11 +119,11 @@ impl HttpPolicy {
         let host = match parsed.host() {
             Some(url::Host::Domain(d)) => d.to_ascii_lowercase(),
             Some(url::Host::Ipv4(ip)) => {
-                self.check_ip(IpAddr::V4(ip))?;
+                self.check_ip(IpAddr::V4(ip), allow_private)?;
                 ip.to_string()
             }
             Some(url::Host::Ipv6(ip)) => {
-                self.check_ip(IpAddr::V6(ip))?;
+                self.check_ip(IpAddr::V6(ip), allow_private)?;
                 ip.to_string()
             }
             None => return Err(PluginError::invalid_input("URL 缺少主机名")),
@@ -121,16 +142,16 @@ impl HttpPolicy {
         }
     }
 
-    fn check_ip(&self, ip: IpAddr) -> Result<(), PluginError> {
-        if self.allow_private_ip {
-            return Ok(());
-        }
-        if !zenpie_core::net::public_destination(ip) {
-            Err(PluginError::capability_denied(format!(
-                "不允许访问私有或回环地址 `{ip}`"
-            )))
-        } else {
+    fn check_ip(&self, ip: IpAddr, allow_private: bool) -> Result<(), PluginError> {
+        let allowed = self.allow_private_ip
+            || zenpie_core::net::public_destination(ip)
+            || allow_private && zenpie_core::net::private_network_destination(ip);
+        if allowed {
             Ok(())
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "目标地址 `{ip}` 不在允许的网络范围内"
+            )))
         }
     }
 }
@@ -269,6 +290,21 @@ impl EventSink for MemorySink {
 
 // ------------------------------------------------------------------ 存储
 
+/// 易失内存存储键前缀：仅存于宿主进程内存，绝不落盘至 `data/`（03-plugin-abi.md §6.1）。
+pub const VOLATILE_KEY_PREFIX: &str = "mem.";
+
+/// 可选原子版本比较（CAS）帧魔数（8 字节，首字节 `0x00` 不会与合法 UTF-8 / JSON 冲突）。
+pub const VOLATILE_CAS_MAGIC: &[u8; 8] = b"\x00ZPCAS01";
+
+/// 单条易失键值大小上限（1 MiB）。
+pub const MAX_VOLATILE_VALUE_BYTES: usize = 1 << 20;
+
+/// 单插件易失键数量上限（4,096 个）。
+pub const MAX_VOLATILE_KEYS_PER_PLUGIN: usize = 4_096;
+
+/// 单插件易失存储总字节上限（16 MiB）。
+pub const MAX_VOLATILE_BYTES_PER_PLUGIN: usize = 16 << 20;
+
 /// 插件隔离 KV 存储（`capabilities.storage = true` 时开放）。
 pub trait PluginStorage: Send + Sync + 'static {
     /// 读；键不存在返回 `None`。
@@ -277,6 +313,8 @@ pub trait PluginStorage: Send + Sync + 'static {
     fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError>;
     /// 删除；键不存在视为成功。
     fn delete(&self, plugin_id: &str, key: &str) -> Result<(), PluginError>;
+    /// 清空指定插件的全部 `mem.*` 易失内存键；持久化键不受影响。
+    fn clear_volatile(&self, _plugin_id: &str) {}
 }
 
 /// 键名约束：1–128 字节，只允许 `[A-Za-z0-9._-]`，不允许以 `.` 开头（防 `..` 与隐藏文件）。
@@ -296,10 +334,26 @@ pub fn validate_storage_key(key: &str) -> Result<(), PluginError> {
     }
 }
 
+#[derive(Debug, Default)]
+struct VolatileEntry {
+    version: u64,
+    cas_framed: bool,
+    payload: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+struct PluginVolatileStore {
+    entries: BTreeMap<String, VolatileEntry>,
+    total_bytes: usize,
+}
+
 /// 落在 `<plugins-dir>/<id>/data/` 下的文件存储（03-plugin-abi.md §6.1）；每个键一个文件，原子写入。
+///
+/// 以 `mem.` 开头的键直接读写宿主进程内的隔离内存表（跨并发实例共享，绝不落盘，支持可选 `\x00ZPCAS01` 乐观 CAS 帧）。
 #[derive(Debug, Clone)]
 pub struct DirStorage {
     plugins_dir: PathBuf,
+    volatile: Arc<Mutex<BTreeMap<String, PluginVolatileStore>>>,
 }
 
 impl DirStorage {
@@ -307,11 +361,109 @@ impl DirStorage {
     pub fn new(plugins_dir: impl Into<PathBuf>) -> Self {
         Self {
             plugins_dir: plugins_dir.into(),
+            volatile: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
     fn path(&self, plugin_id: &str, key: &str) -> PathBuf {
         self.plugins_dir.join(plugin_id).join("data").join(key)
+    }
+
+    fn is_volatile(key: &str) -> bool {
+        key.starts_with(VOLATILE_KEY_PREFIX)
+    }
+
+    fn read_volatile(&self, plugin_id: &str, key: &str) -> Option<Vec<u8>> {
+        let map = self.volatile.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = map.get(plugin_id)?.entries.get(key)?;
+        if entry.cas_framed {
+            let mut framed = Vec::with_capacity(16 + entry.payload.len());
+            framed.extend_from_slice(VOLATILE_CAS_MAGIC);
+            framed.extend_from_slice(&entry.version.to_le_bytes());
+            framed.extend_from_slice(&entry.payload);
+            Some(framed)
+        } else {
+            Some(entry.payload.clone())
+        }
+    }
+
+    fn write_volatile(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
+        let (expected_ver, cas_framed, payload) =
+            if data.len() >= VOLATILE_CAS_MAGIC.len() && &data[..8] == VOLATILE_CAS_MAGIC {
+                if data.len() < 16 {
+                    return Err(PluginError::invalid_input(
+                        "易失存储 CAS 帧长度不足 16 字节",
+                    ));
+                }
+                let mut ver_bytes = [0u8; 8];
+                ver_bytes.copy_from_slice(&data[8..16]);
+                (Some(u64::from_le_bytes(ver_bytes)), true, &data[16..])
+            } else {
+                (None, false, data)
+            };
+
+        if payload.len() > MAX_VOLATILE_VALUE_BYTES {
+            return Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单个 mem.* 值超过 {MAX_VOLATILE_VALUE_BYTES} 字节上限"),
+            ));
+        }
+
+        let mut map = self.volatile.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = map.entry(plugin_id.to_string()).or_default();
+        let (actual_ver, old_len, existed) = match store.entries.get(key) {
+            Some(e) => (e.version, e.payload.len(), true),
+            None => (0, 0, false),
+        };
+        if let Some(expected) = expected_ver
+            && actual_ver != expected
+        {
+            return Err(PluginError::new(
+                ErrorCode::StateMismatch,
+                "易失存储键并发版本冲突",
+            ));
+        }
+        if !existed && store.entries.len() >= MAX_VOLATILE_KEYS_PER_PLUGIN {
+            return Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单插件 mem.* 键数超过 {MAX_VOLATILE_KEYS_PER_PLUGIN} 上限"),
+            ));
+        }
+        let new_total = store
+            .total_bytes
+            .saturating_sub(old_len)
+            .saturating_add(payload.len());
+        if new_total > MAX_VOLATILE_BYTES_PER_PLUGIN {
+            return Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单插件 mem.* 总字节超过 {MAX_VOLATILE_BYTES_PER_PLUGIN} 上限"),
+            ));
+        }
+        store.entries.insert(
+            key.to_string(),
+            VolatileEntry {
+                version: actual_ver.wrapping_add(1),
+                cas_framed,
+                payload: payload.to_vec(),
+            },
+        );
+        store.total_bytes = new_total;
+        Ok(())
+    }
+
+    fn delete_volatile(&self, plugin_id: &str, key: &str) {
+        let mut map = self.volatile.lock().unwrap_or_else(PoisonError::into_inner);
+        let remove_plugin = if let Some(store) = map.get_mut(plugin_id) {
+            if let Some(old) = store.entries.remove(key) {
+                store.total_bytes = store.total_bytes.saturating_sub(old.payload.len());
+            }
+            store.entries.is_empty()
+        } else {
+            false
+        };
+        if remove_plugin {
+            map.remove(plugin_id);
+        }
     }
 }
 
@@ -321,6 +473,10 @@ fn io_err(e: &std::io::Error) -> PluginError {
 
 impl PluginStorage for DirStorage {
     fn read(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        validate_storage_key(key)?;
+        if Self::is_volatile(key) {
+            return Ok(self.read_volatile(plugin_id, key));
+        }
         match std::fs::read(self.path(plugin_id, key)) {
             Ok(v) => Ok(Some(v)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -329,11 +485,27 @@ impl PluginStorage for DirStorage {
     }
 
     fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
+        validate_storage_key(key)?;
+        if Self::is_volatile(key) {
+            return self.write_volatile(plugin_id, key, data);
+        }
         zenpie_x::atomic_write(&self.path(plugin_id, key), data).map_err(|e| io_err(&e))
     }
 
     fn delete(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
+        validate_storage_key(key)?;
+        if Self::is_volatile(key) {
+            self.delete_volatile(plugin_id, key);
+            return Ok(());
+        }
         zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))
+    }
+
+    fn clear_volatile(&self, plugin_id: &str) {
+        self.volatile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin_id);
     }
 }
 
@@ -997,8 +1169,10 @@ impl LocalProbe for FsLocalProbe {
 /// 一个插件运行时可用的全部宿主服务。缺省的服务对应导入一律返回 `unsupported`。
 #[derive(Clone, Default)]
 pub struct HostServices {
-    /// 出站 HTTP。
+    /// 默认出站 HTTP；直连时只解析公网地址。
     pub http: Option<Arc<dyn HttpTransport>>,
+    /// 声明 `allow_private_network` 的 provider 使用的出站 HTTP，仅额外放行 RFC1918 与 IPv6 ULA。
+    pub http_private: Option<Arc<dyn HttpTransport>>,
     /// 出站策略。
     pub http_policy: HttpPolicy,
     /// 用户运行期授权的额外主机。
@@ -1023,6 +1197,7 @@ impl fmt::Debug for HostServices {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HostServices")
             .field("http", &self.http.is_some())
+            .field("http_private", &self.http_private.is_some())
             .field("http_policy", &self.http_policy)
             .field("host_grants", &self.host_grants.is_some())
             .field("settings", &self.settings.is_some())
@@ -1086,6 +1261,84 @@ mod tests {
             HttpPolicy::permissive_for_tests()
                 .check("http://127.0.0.1:8080/x", &c, &[])
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn provider_http_keeps_allowlist_and_private_ip_guards() {
+        let strict = HttpPolicy::default();
+        let c = caps(&["plain.example.com", "127.0.0.1"]);
+        let granted = vec!["granted.example.com".to_string()];
+
+        assert!(
+            strict
+                .check_provider("http://plain.example.com/v1/chat", &c, &[])
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check_provider("http://granted.example.com/v1/chat", &c, &granted)
+                .is_ok()
+        );
+        assert!(
+            strict
+                .check("http://plain.example.com/v1/chat", &c, &[])
+                .is_err(),
+            "普通插件仍只允许 HTTPS"
+        );
+        assert!(
+            strict
+                .check_provider("http://evil.example.com/v1/chat", &c, &granted)
+                .is_err(),
+            "provider 仍受主机白名单约束"
+        );
+        assert!(
+            strict
+                .check_provider("http://127.0.0.1:11434/v1/chat", &c, &[])
+                .is_err(),
+            "未声明能力时不得绕过私有 IP 防护"
+        );
+        let mut private = c;
+        private.allow_private_network = true;
+        private.http_allow_hosts.extend(
+            [
+                "10.58.131.197",
+                "172.16.1.10",
+                "192.168.1.10",
+                "fd12:3456::1",
+                "169.254.169.254",
+                "::1",
+                "fe80::1",
+            ]
+            .map(str::to_string),
+        );
+        for url in [
+            "http://10.58.131.197/v1/chat",
+            "http://172.16.1.10/v1/chat",
+            "http://192.168.1.10/v1/chat",
+            "http://[fd12:3456::1]/v1/chat",
+        ] {
+            assert!(
+                strict.check_provider(url, &private, &[]).is_ok(),
+                "显式声明后允许白名单 RFC1918/ULA：{url}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:11434/v1/chat",
+            "http://[::1]:11434/v1/chat",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fe80::1]/v1/chat",
+        ] {
+            assert!(
+                strict.check_provider(url, &private, &[]).is_err(),
+                "回环和链路本地地址必须继续拒绝：{url}"
+            );
+        }
+        assert!(
+            strict
+                .check("https://10.58.131.197/v1/chat", &private, &[])
+                .is_err(),
+            "非 provider 不得复用内网能力"
         );
     }
 
@@ -1303,5 +1556,234 @@ mod virtual_root_tests {
         assert!(pools.remove("provider-minimax", "minimax-cn"));
         assert!(!pools.remove("provider-minimax", "minimax-cn"));
         assert!(pools.snapshot("provider-minimax", "minimax-cn").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod volatile_storage_tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    fn cas_frame(expected_ver: u64, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + payload.len());
+        out.extend_from_slice(VOLATILE_CAS_MAGIC);
+        out.extend_from_slice(&expected_ver.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn parse_cas_frame(raw: &[u8]) -> (u64, &[u8]) {
+        assert!(raw.len() >= 16 && &raw[..8] == VOLATILE_CAS_MAGIC);
+        let mut ver = [0u8; 8];
+        ver.copy_from_slice(&raw[8..16]);
+        (u64::from_le_bytes(ver), &raw[16..])
+    }
+
+    #[test]
+    fn dir_storage_mem_prefix_never_touches_disk_and_isolates_plugins() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let storage = DirStorage::new(root.path());
+        let cloned = storage.clone();
+
+        storage
+            .write("plugin-a", "mem.aff.00", b"alpha")
+            .expect("write a");
+        storage
+            .write("plugin-a", "mem.empty", b"")
+            .expect("write empty");
+        storage
+            .write("plugin-b", "mem.aff.00", b"beta")
+            .expect("write b");
+
+        assert_eq!(
+            cloned.read("plugin-a", "mem.aff.00").expect("read a"),
+            Some(b"alpha".to_vec())
+        );
+        assert_eq!(
+            cloned.read("plugin-a", "mem.empty").expect("read empty"),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            cloned.read("plugin-b", "mem.aff.00").expect("read b"),
+            Some(b"beta".to_vec())
+        );
+        assert!(
+            !root.path().join("plugin-a/data").exists(),
+            "mem.* 绝不创建磁盘 data 目录"
+        );
+        assert!(!root.path().join("plugin-b/data").exists());
+
+        storage
+            .write("plugin-a", "state.json", b"{}")
+            .expect("disk write");
+        assert!(root.path().join("plugin-a/data/state.json").is_file());
+
+        storage.clear_volatile("plugin-a");
+        assert_eq!(
+            storage.read("plugin-a", "mem.aff.00").expect("cleared"),
+            None
+        );
+        assert_eq!(
+            storage.read("plugin-b", "mem.aff.00").expect("b intact"),
+            Some(b"beta".to_vec())
+        );
+        assert_eq!(
+            storage.read("plugin-a", "state.json").expect("disk intact"),
+            Some(b"{}".to_vec())
+        );
+
+        storage.delete("plugin-b", "mem.aff.00").expect("delete b");
+        assert_eq!(
+            storage.read("plugin-b", "mem.aff.00").expect("deleted"),
+            None
+        );
+    }
+
+    #[test]
+    fn dir_storage_mem_enforces_key_validation_and_quotas() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let storage = DirStorage::new(root.path());
+
+        assert_eq!(
+            storage
+                .write("p", "mem./bad", b"x")
+                .expect_err("slash")
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            storage
+                .write("p", "../mem.x", b"x")
+                .expect_err("dotdot")
+                .code,
+            ErrorCode::InvalidInput
+        );
+        let too_long = format!("mem.{}", "a".repeat(125));
+        assert_eq!(
+            storage
+                .write("p", &too_long, b"x")
+                .expect_err("len > 128")
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            storage
+                .write("p", "mem.cas", b"\x00ZPCAS01short")
+                .expect_err("short cas frame")
+                .code,
+            ErrorCode::InvalidInput
+        );
+
+        // 单值超过 1 MiB 被拒绝
+        let huge = vec![1u8; MAX_VOLATILE_VALUE_BYTES + 1];
+        assert_eq!(
+            storage
+                .write("p", "mem.big", &huge)
+                .expect_err("value > 1 MiB")
+                .code,
+            ErrorCode::QuotaExhausted
+        );
+
+        // 单插件总字节超过 16 MiB 被拒绝，覆盖写回收旧配额不虚增
+        let one_mib = vec![7u8; MAX_VOLATILE_VALUE_BYTES];
+        for i in 0..16 {
+            storage
+                .write("p", &format!("mem.k{i:02}"), &one_mib)
+                .expect("within 16 MiB");
+        }
+        // 覆盖已有键：16 - 1 + 1 == 16 MiB，允许
+        storage
+            .write("p", "mem.k00", &one_mib)
+            .expect("overwrite reclaims old len");
+        // 再新增第 17 个键超出 16 MiB
+        assert_eq!(
+            storage
+                .write("p", "mem.overflow", b"x")
+                .expect_err("total > 16 MiB")
+                .code,
+            ErrorCode::QuotaExhausted
+        );
+        storage.delete("p", "mem.k00").expect("delete frees quota");
+        storage
+            .write("p", "mem.overflow", b"ok")
+            .expect("quota reclaimed");
+    }
+
+    #[test]
+    fn dir_storage_mem_cas_barrier_prevents_lost_updates() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let storage = Arc::new(DirStorage::new(root.path()));
+        let threads = 8usize;
+        let start_barrier = Arc::new(Barrier::new(threads));
+
+        // 第一阶段：8 线程同时以 expected_version = 0 写同一键，严格只有 1 个成功、7 个 StateMismatch
+        let mut first_round = Vec::new();
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for tid in 0..threads {
+                let st = Arc::clone(&storage);
+                let bar = Arc::clone(&start_barrier);
+                handles.push(s.spawn(move || {
+                    bar.wait();
+                    st.write(
+                        "router-core",
+                        "mem.aff.00",
+                        &cas_frame(0, format!("[{tid}]").as_bytes()),
+                    )
+                }));
+            }
+            for h in handles {
+                first_round.push(h.join().expect("join"));
+            }
+        });
+        let ok_count = first_round.iter().filter(|r| r.is_ok()).count();
+        let mismatch_count = first_round
+            .iter()
+            .filter(|r| matches!(r, Err(e) if e.code == ErrorCode::StateMismatch))
+            .count();
+        assert_eq!(ok_count, 1, "同版本并发 CAS 只能有 1 个胜出");
+        assert_eq!(mismatch_count, threads - 1);
+
+        // 第二阶段：8 线程并发通过 CAS 重试循环各自追加 50 个唯一 ID，最终总数严格 400 零丢失
+        storage.delete("router-core", "mem.aff.00").expect("reset");
+        let append_barrier = Arc::new(Barrier::new(threads));
+        std::thread::scope(|s| {
+            for tid in 0..threads {
+                let st = Arc::clone(&storage);
+                let bar = Arc::clone(&append_barrier);
+                s.spawn(move || {
+                    bar.wait();
+                    for seq in 0..50usize {
+                        let item = format!("t{tid}-s{seq}");
+                        loop {
+                            let (ver, mut list): (u64, Vec<String>) =
+                                match st.read("router-core", "mem.aff.00").expect("read") {
+                                    None => (0, Vec::new()),
+                                    Some(raw) => {
+                                        let (v, body) = parse_cas_frame(&raw);
+                                        (v, serde_json::from_slice(body).expect("json"))
+                                    }
+                                };
+                            list.push(item.clone());
+                            let payload = serde_json::to_vec(&list).expect("ser");
+                            match st.write("router-core", "mem.aff.00", &cas_frame(ver, &payload)) {
+                                Ok(()) => break,
+                                Err(e) if e.code == ErrorCode::StateMismatch => continue,
+                                Err(e) => panic!("unexpected err: {e}"),
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let raw = storage
+            .read("router-core", "mem.aff.00")
+            .expect("final read")
+            .expect("present");
+        let (final_ver, body) = parse_cas_frame(&raw);
+        let list: Vec<String> = serde_json::from_slice(body).expect("final json");
+        assert_eq!(list.len(), 400, "400 条并发写入必须零丢失");
+        assert_eq!(final_ver, 400);
     }
 }
