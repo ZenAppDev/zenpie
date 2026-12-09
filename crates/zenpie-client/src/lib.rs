@@ -21,15 +21,17 @@ use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ApiError,
     ApplyUpdateResult, CacheMode, ClearCacheResult, ConfirmRequest, DiscoverResponse, Event,
-    KeySummary, LogEntry, McpServerInfo, McpServerTestResult, NewKeyRequest, NewKeyResponse,
-    ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
-    PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus,
-    PoolStatus, ProtocolConfig, ProtocolStatus, ProviderAuthorizeRequest, ProviderDescriptorInfo,
+    KeySummary, LogEntry, McpConfigDto, McpServerInfo, McpServerTestResult, NewKeyRequest,
+    NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
+    PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUiDescribe,
+    PluginUpdateDiff, PluginUpdateStatus, PoolStatus, ProtocolConfig, ProtocolStatus,
+    ProviderAuthorizeRequest, ProviderCapabilityInfo, ProviderDescriptorInfo,
     ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
-    RefreshProviderModelsRequest, RequestTrace, RollbackResult, SourceInfo, SourcesList, Status,
-    StorageStats, SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, UpdateMcpServerRequest, UpdatePeerRequest,
+    RefreshProviderModelsRequest, RequestTrace, RollbackResult, RouterConfigDto, SearchConfigDto,
+    SkillsConfigDto, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
+    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
+    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
+    SyncStatus, UpdateMcpConfigRequest, UpdateMcpServerRequest, UpdatePeerRequest,
     UpdatePoolKeyRequest, ZoneProfile, paths,
 };
 
@@ -258,6 +260,59 @@ impl AdminClient {
         self.post(&paths::plugin(id, "reload"), &json!({})).await
     }
 
+    /// Invoke a plugin's declarative UI method (`POST /api/v1/plugins/{id}/ui/{method}`):
+    /// `describe`, `render-view`, or `invoke-action`.
+    pub async fn plugin_ui_call(
+        &self,
+        id: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, ClientError> {
+        self.post(&paths::plugin_ui(id, method), args).await
+    }
+
+    /// Fetch a plugin's declarative UI / `ConfigSchema` / `ActionSpec` description (`ui-decl#describe`).
+    pub async fn plugin_ui_describe(
+        &self,
+        id: &str,
+        module: &str,
+    ) -> Result<PluginUiDescribe, ClientError> {
+        let raw = self
+            .plugin_ui_call(id, "describe", &json!({ "module": module }))
+            .await?;
+        serde_json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    /// Fetch a plugin's live status or declarative view (`ui-decl#render-view`).
+    pub async fn plugin_ui_render_view(
+        &self,
+        id: &str,
+        module: &str,
+        query: &Value,
+    ) -> Result<Value, ClientError> {
+        self.plugin_ui_call(
+            id,
+            "render-view",
+            &json!({ "module": module, "query": query }),
+        )
+        .await
+    }
+
+    /// Execute a declared plugin action (`ui-decl#invoke-action`).
+    pub async fn plugin_ui_invoke_action(
+        &self,
+        id: &str,
+        module: &str,
+        call: &Value,
+    ) -> Result<Value, ClientError> {
+        self.plugin_ui_call(
+            id,
+            "invoke-action",
+            &json!({ "module": module, "call": call }),
+        )
+        .await
+    }
+
     /// 读插件模块设置。
     pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
         self.get(&paths::settings(id, module)).await
@@ -387,6 +442,52 @@ impl AdminClient {
     /// 列出全部活跃模型供应商插件声明的供应商（不触发上游配额查询）。
     pub async fn providers(&self) -> Result<Vec<ProviderDescriptorInfo>, ClientError> {
         self.get(paths::PROVIDERS).await
+    }
+
+    /// List active providers with extended capability hints (`protocols`, `supports_custom_instances`,
+    /// `default_base_url`) from `GET /api/v1/providers`.
+    pub async fn provider_capabilities(&self) -> Result<Vec<ProviderCapabilityInfo>, ClientError> {
+        self.get(paths::PROVIDERS).await
+    }
+
+    /// Read the built-in Router configuration (`GET /api/v1/router`).
+    pub async fn router_config(&self) -> Result<RouterConfigDto, ClientError> {
+        self.get(paths::ROUTER).await
+    }
+
+    /// Replace the built-in Router configuration (`PUT /api/v1/router`).
+    pub async fn put_router_config(&self, cfg: &RouterConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::ROUTER, cfg).await
+    }
+
+    /// Read the built-in MCP Hub overview (`GET /api/v1/mcp/config`).
+    pub async fn mcp_config(&self) -> Result<McpConfigDto, ClientError> {
+        self.get(paths::MCP_CONFIG).await
+    }
+
+    /// Update built-in MCP assignments and/or search sources (`PUT /api/v1/mcp/config`).
+    pub async fn put_mcp_config(&self, req: &UpdateMcpConfigRequest) -> Result<Value, ClientError> {
+        self.put(paths::MCP_CONFIG, req).await
+    }
+
+    /// Read the built-in WebSearch/Fetch source configuration (`GET /api/v1/mcp/search`).
+    pub async fn mcp_search(&self) -> Result<SearchConfigDto, ClientError> {
+        self.get(paths::MCP_SEARCH).await
+    }
+
+    /// Update the built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
+    pub async fn put_mcp_search(&self, cfg: &SearchConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::MCP_SEARCH, cfg).await
+    }
+
+    /// Read the built-in Skills Hub configuration (`GET /api/v1/skills/config`).
+    pub async fn skills_config(&self) -> Result<SkillsConfigDto, ClientError> {
+        self.get(paths::SKILLS_CONFIG).await
+    }
+
+    /// Update the built-in Skills Hub configuration (`PUT /api/v1/skills/config`).
+    pub async fn put_skills_config(&self, cfg: &SkillsConfigDto) -> Result<Value, ClientError> {
+        self.put(paths::SKILLS_CONFIG, cfg).await
     }
 
     /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。

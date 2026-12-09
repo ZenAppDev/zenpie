@@ -79,6 +79,20 @@ pub enum SyncOp {
         #[serde(default)]
         content: Option<String>,
     },
+    /// 写入或清理平台系统钥匙串条目（如 Agent 客户端的网关 API Key，避免硬编码特定插件 ID）。
+    Keychain {
+        /// 系统钥匙串服务名（如网关 URL 或客户端凭据服务标识）。
+        service: String,
+        /// 账号或条目标识（如 `"api_key"` / 用户名）。
+        #[serde(default)]
+        account: String,
+        /// 可选环境变量名提示（如 `"OPENAI_API_KEY"`），供无系统钥匙串环境展示说明。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env_key: Option<String>,
+        /// 凭据值；`None` 表示解绑并删除该钥匙串条目。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
 }
 
 impl SyncOp {
@@ -89,6 +103,7 @@ impl SyncOp {
             SyncOp::EditManagedMarkdown { .. } => "edit_managed_markdown",
             SyncOp::SyncSkill { .. } => "sync_skill",
             SyncOp::ManageOwnedFile { .. } => "manage_owned_file",
+            SyncOp::Keychain { .. } => "keychain",
         }
     }
 }

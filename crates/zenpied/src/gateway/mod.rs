@@ -15,10 +15,12 @@ pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
 pub(crate) mod logs;
+pub(crate) mod mcp_hub;
 mod mcp_registry;
 mod mcp_servers;
 pub(crate) mod pipeline;
 pub(crate) mod protocol;
+pub(crate) mod protocol_codec;
 pub(crate) mod provider_models;
 mod state;
 pub(crate) mod sync;
@@ -413,5 +415,291 @@ mod tests {
 
         gw.shutdown();
         gw.wait().await;
+    }
+
+    #[tokio::test]
+    async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        use zenpie_api::{
+            ADMIN_HEADER, AddMcpServerRequest, McpConfigDto, McpServerTestResult, NewKeyRequest,
+            NewKeyResponse, ProtocolStatus, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+            SkillsConfigDto, Status, UpdateMcpConfigRequest, paths,
+        };
+
+        // Start a tiny mock Streamable HTTP MCP server on loopback.
+        let mcp_app = Router::new().route(
+            "/mcp",
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(json!(1));
+                let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+                let body = match method {
+                    "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-03-26", "capabilities": {}}}),
+                    "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
+                        {"name": "echo", "description": "Echo back", "inputSchema": {"type": "object"}}
+                    ]}}),
+                    "tools/call" => json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "pong"}], "isError": false}}),
+                    _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+                };
+                Json(body)
+            }),
+        );
+        let mcp_listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("bind mock mcp");
+        let mcp_addr = mcp_listener.local_addr().expect("mcp local addr");
+        let mcp_task = tokio::spawn(async move {
+            let _ = axum::serve(mcp_listener, mcp_app).await;
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.http_policy = HttpPolicy::permissive_for_tests();
+        opts.bootstrap_admin_key = Some("zpa_test_builtin_admin".into());
+        opts.ipc = false;
+
+        let gw = start(opts).await.expect("start gateway");
+        let admin_base = format!("http://{}", gw.admin_addr);
+        let inf_base = format!("http://{}", gw.inference_addr);
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+            let bytes = resp.bytes().await.expect("resp bytes");
+            serde_json::from_slice(&bytes).expect("resp json")
+        }
+
+        fn with_json<T: serde::Serialize>(
+            req: reqwest::RequestBuilder,
+            body: &T,
+        ) -> reqwest::RequestBuilder {
+            req.header("content-type", "application/json")
+                .body(serde_json::to_vec(body).expect("ser json"))
+        }
+
+        // 1. Default status: built-in MCP and Skills both enabled out-of-the-box.
+        let status: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("status"),
+        )
+        .await;
+        assert!(status.mcp_enabled);
+        assert!(status.skills_enabled);
+
+        // 2. Built-in 4-protocol codec is active automatically with all 12 directed pairs.
+        let proto: ProtocolStatus = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::PROTOCOL))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("protocol"),
+        )
+        .await;
+        assert_eq!(proto.active_plugin.as_deref(), Some("builtin"));
+        assert_eq!(proto.capabilities.as_ref().expect("caps").pairs.len(), 12);
+
+        // 3. Built-in Router config roundtrips and serves /v1/models + /v1beta/models with zero router-core.wasm.
+        let router_cfg = RouterConfigDto {
+            routes: vec![RouterRouteDto {
+                name: "claude-sonnet".into(),
+                candidates: vec![RouterCandidateDto {
+                    plugin: Some("provider-std".into()),
+                    provider: Some("anthropic".into()),
+                    model: "claude-sonnet-4".into(),
+                    protocol: Some("anthropic".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            aliases: Default::default(),
+            default_route: Some("claude-sonnet".into()),
+        };
+        let put_r = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::ROUTER))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &router_cfg,
+        )
+        .send()
+        .await
+        .expect("put router");
+        assert_eq!(put_r.status(), 200);
+
+        let api_key: NewKeyResponse = read_json(
+            with_json(
+                client
+                    .post(format!("{admin_base}{}", paths::API_KEYS))
+                    .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+                &NewKeyRequest {
+                    label: "builtin-test".into(),
+                    ..Default::default()
+                },
+            )
+            .send()
+            .await
+            .expect("add api key"),
+        )
+        .await;
+
+        let models_json: Value = read_json(
+            client
+                .get(format!("{inf_base}/v1/models"))
+                .header("authorization", format!("Bearer {}", api_key.secret))
+                .send()
+                .await
+                .expect("v1 models"),
+        )
+        .await;
+        let claude = models_json["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .find(|m| m["id"] == "claude-sonnet")
+            .expect("claude-sonnet visible via built-in router");
+        assert_eq!(claude["translated"], true);
+
+        // 4. Built-in MCP Hub: add remote MCP server, test connectivity natively (no ui-decl backdoor), and call tool via /mcp.
+        let added_resp = with_json(
+            client
+                .post(format!("{admin_base}{}", paths::MCP_SERVERS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &AddMcpServerRequest {
+                id: Some("mock-mcp".into()),
+                label: "Mock MCP".into(),
+                url: format!("http://{mcp_addr}/mcp"),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("add mcp server");
+        assert_eq!(added_resp.status(), 200);
+
+        let test_res: McpServerTestResult = read_json(
+            with_json(
+                client
+                    .post(format!(
+                        "{admin_base}{}",
+                        paths::mcp_server_test("mock-mcp")
+                    ))
+                    .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+                &json!({}),
+            )
+            .send()
+            .await
+            .expect("test mcp server"),
+        )
+        .await;
+        assert!(
+            test_res.ok,
+            "built-in MCP test failed: {:?}",
+            test_res.message
+        );
+        assert_eq!(test_res.tool_count, Some(1));
+
+        // Ensure /mcp finds & executes the dynamic tool via zenpie_find_tools + zenpie_call_tool.
+        let find_res: Value = read_json(
+            with_json(
+                client
+                    .post(format!("{inf_base}/mcp"))
+                    .header("authorization", format!("Bearer {}", api_key.secret)),
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "zenpie_find_tools", "arguments": {"query": "echo"}}
+                }),
+            )
+            .send()
+            .await
+            .expect("mcp find"),
+        )
+        .await;
+        assert!(
+            find_res.to_string().contains("mock-mcp__echo"),
+            "{find_res}"
+        );
+
+        let call_res: Value = read_json(
+            with_json(
+                client
+                    .post(format!("{inf_base}/mcp"))
+                    .header("authorization", format!("Bearer {}", api_key.secret)),
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "zenpie_call_tool", "arguments": {"name": "mock-mcp__echo", "arguments": {}}}
+                }),
+            )
+            .send()
+            .await
+            .expect("mcp call"),
+        )
+        .await;
+        assert!(call_res.to_string().contains("pong"), "{call_res}");
+
+        // 5. Disabling built-in MCP & Skills flips Status flags immediately so Desktop hides those pages.
+        let disable_mcp = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &UpdateMcpConfigRequest {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("disable mcp");
+        assert_eq!(disable_mcp.status(), 200);
+        let disable_skills = with_json(
+            client
+                .put(format!("{admin_base}{}", paths::SKILLS_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &SkillsConfigDto { enabled: false },
+        )
+        .send()
+        .await
+        .expect("disable skills");
+        assert_eq!(disable_skills.status(), 200);
+
+        let status_after: Status = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::STATUS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("status after"),
+        )
+        .await;
+        assert!(!status_after.mcp_enabled);
+        assert!(!status_after.skills_enabled);
+
+        let mcp_cfg: McpConfigDto = read_json(
+            client
+                .get(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
+                .send()
+                .await
+                .expect("get mcp config"),
+        )
+        .await;
+        assert!(!mcp_cfg.enabled);
+        assert_eq!(mcp_cfg.servers.len(), 1);
+
+        gw.shutdown();
+        gw.wait().await;
+        mcp_task.abort();
     }
 }

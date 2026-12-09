@@ -104,6 +104,8 @@ pub struct Shared {
     pub(crate) pipeline: super::pipeline::PipelineManager,
     /// 独占 `protocol` 协议转换槽位协调器（14 规范）。
     pub(crate) protocol: super::protocol::ProtocolManager,
+    /// Built-in pure-Rust model router state (round-robin cursors + 3-failure circuit breaker).
+    pub(crate) router_engine: Mutex<zenpie_core::router::RouterEngine>,
     pub(crate) ledger: Mutex<TrustLedger>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
@@ -117,6 +119,8 @@ pub struct Shared {
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
     /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置）。
     pub(crate) http: reqwest::Client,
+    /// Built-in MCP + WebSearch/Fetch outbound HTTP client (shares exact proxy/TLS/SSRF policy).
+    pub(crate) mcp_http: reqwest::Client,
     /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     pub(crate) mcp_catalog: CatalogCache,
@@ -155,12 +159,13 @@ impl Shared {
         dirs: Dirs,
         instance_id: String,
         key: MasterKey,
-        config: GatewayConfig,
+        mut config: GatewayConfig,
         host_policy: HostPolicy,
         http_policy: HttpPolicy,
         guard: Arc<CrashGuard>,
         safe_mode: bool,
     ) -> Result<Arc<Self>, GatewayError> {
+        config.migrate_legacy_hubs();
         let config = Arc::new(RwLock::new(config));
         let bus = Arc::new(SlotBus::new());
         let keypools = Arc::new(HostKeyPools::default());
@@ -198,6 +203,8 @@ impl Shared {
             .map_err(|e| GatewayError::Config(e.to_string()))?;
         let transport = zenpie_core::net::plugin_http_client(&net, !http_policy.allow_private_ip)
             .map(ReqwestTransport::new)
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
+        let mcp_http = zenpie_core::net::plugin_http_client(&net, !http_policy.allow_private_ip)
             .map_err(|e| GatewayError::Config(e.to_string()))?;
         let services = HostServices {
             http: Some(Arc::new(transport)),
@@ -249,6 +256,7 @@ impl Shared {
             traces: super::trace::TraceStore::default(),
             pipeline: super::pipeline::PipelineManager::default(),
             protocol: super::protocol::ProtocolManager::default(),
+            router_engine: Mutex::new(zenpie_core::router::RouterEngine::default()),
             ledger: Mutex::new(ledger),
             plugins: Mutex::new(BTreeMap::new()),
             guard,
@@ -261,6 +269,7 @@ impl Shared {
             admin_addr: Mutex::new(String::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             http: discovery_http,
+            mcp_http,
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
             keypool_health_dirty,
             staged: Mutex::new(staged),
@@ -402,6 +411,33 @@ impl Shared {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Whether any installed plugin on disk declares `slot`.
+    pub(crate) fn has_installed_slot(&self, slot: Slot) -> bool {
+        lock(&self.plugins).values().any(|rec| {
+            rec.candidate
+                .as_ref()
+                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == slot))
+        })
+    }
+
+    /// Whether the built-in MCP Hub is serving requests (no external `Slot::Mcp` plugin installed
+    /// and `GatewayConfig::mcp.enabled` is true).
+    pub(crate) fn uses_builtin_mcp(&self) -> bool {
+        self.bus.active(Slot::Mcp).is_none()
+            && !self.has_installed_slot(Slot::Mcp)
+            && self.config().mcp.enabled
+    }
+
+    /// Whether MCP Hub capability is effectively enabled (external `Slot::Mcp` plugin or built-in).
+    pub(crate) fn mcp_enabled(&self) -> bool {
+        self.bus.active(Slot::Mcp).is_some() || self.uses_builtin_mcp()
+    }
+
+    /// Whether the built-in Skills Hub toggle in gateway config is enabled.
+    pub(crate) fn skills_enabled(&self) -> bool {
+        self.config().skills.enabled
     }
 
     /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。

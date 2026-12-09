@@ -44,6 +44,8 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 uptime_secs: s.started.elapsed().as_secs(),
                 safe_mode: s.safe_mode,
                 revision: s.revision(),
+                mcp_enabled: s.mcp_enabled(),
+                skills_enabled: s.skills_enabled(),
             })
             .unwrap_or(Value::Null)),
             "stop" => {

@@ -31,7 +31,7 @@ use zenpie_host::{
 use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
-use crate::skills_library::LocalSettings;
+use crate::skills_library::{BUILTIN_SKILLS_HUB_ID, LocalSettings};
 use crate::sync::{Preview, SyncError, SyncExecutor};
 
 const LEDGER_FILE: &str = "agent-trust-ledger.toml";
@@ -358,12 +358,31 @@ impl LocalHost {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings = Arc::new(LocalSettings::new(data_dir.clone()));
-        // 能力中心同步过来的本机插件设置：`plugin_id → module_id → JSON`，重启后仍生效
-        let saved: BTreeMap<String, BTreeMap<String, Value>> =
+        settings.set_active_skills(Some(BUILTIN_SKILLS_HUB_ID.to_string()));
+        // 能力中心同步过来的本机插件设置：`plugin_id → module_id → JSON`，重启后仍生效；
+        // 启动时自动清理并外置历史上被内联进 `agent-settings.json` 的技能 `files` 大对象。
+        let mut saved: BTreeMap<String, BTreeMap<String, Value>> =
             std::fs::read(data_dir.join(SETTINGS_FILE))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+        let mut compacted_any = false;
+        for (plugin, modules) in &mut saved {
+            for (module, value) in modules.iter_mut() {
+                if module == "default"
+                    && (plugin == BUILTIN_SKILLS_HUB_ID
+                        || value.get("skills").is_some_and(Value::is_array))
+                    && settings
+                        .compact_for_persistence(plugin, module, value)
+                        .unwrap_or(false)
+                {
+                    compacted_any = true;
+                }
+            }
+        }
+        if compacted_any && let Ok(bytes) = serde_json::to_vec_pretty(&saved) {
+            let _ = zenpie_x::atomic_write_restricted(&data_dir.join(SETTINGS_FILE), &bytes);
+        }
         for (plugin, modules) in &saved {
             for (module, value) in modules {
                 settings.memory.set(plugin, module, value.clone());
@@ -417,9 +436,9 @@ impl LocalHost {
     ) -> Result<(), HostError> {
         zenpie_host::discovery::check_plugin_id(plugin_id)
             .map_err(|e| HostError::NotFound(e.to_string()))?;
-        if self.skills_hub().as_deref() == Some(plugin_id) {
+        if self.skills_hub().as_deref() == Some(plugin_id) || plugin_id == BUILTIN_SKILLS_HUB_ID {
             self.settings
-                .strip_view_entries(plugin_id, module_id, &mut value)?;
+                .compact_for_persistence(plugin_id, module_id, &mut value)?;
         }
         let mut saved = lock(&self.saved_settings);
         let mut next = saved.clone();
@@ -492,8 +511,45 @@ impl LocalHost {
         self.settings.install(plugin, review, agents)
     }
 
-    /// 当前上线的 `skills` 独占插件 id。
-    pub fn skills_hub(&self) -> Option<String> {
+    /// Whether any external `skills` slot plugin is installed on disk.
+    pub fn has_installed_skills_plugin(&self) -> bool {
+        lock(&self.records).values().any(|r| {
+            r.candidate
+                .as_ref()
+                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
+        })
+    }
+
+    /// Whether the built-in Skills Hub is enabled (defaults to `true` for out-of-the-box readiness).
+    pub fn builtin_skills_enabled(&self) -> bool {
+        lock(&self.saved_settings)
+            .get(BUILTIN_SKILLS_HUB_ID)
+            .and_then(|mods| mods.get("default"))
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    /// Enable or disable the built-in Skills Hub (persisted in `agent-settings.json`).
+    pub fn set_builtin_skills_enabled(&self, enabled: bool) -> Result<(), HostError> {
+        let mut current = self.settings(BUILTIN_SKILLS_HUB_ID, "default");
+        if !current.is_object() {
+            current = json!({});
+        }
+        if let Some(obj) = current.as_object_mut() {
+            obj.insert("enabled".into(), Value::Bool(enabled));
+        }
+        self.set_settings(BUILTIN_SKILLS_HUB_ID, "default", current)
+    }
+
+    /// Whether Skills capability is effectively enabled (either an external active `skills` plugin
+    /// or the built-in Skills Hub when no external `skills` plugin overrides it).
+    pub fn skills_enabled(&self) -> bool {
+        self.skills_hub().is_some()
+    }
+
+    /// External active `skills` slot plugin ID, if one is explicitly installed and enabled.
+    pub fn active_skills_plugin(&self) -> Option<String> {
         lock(&self.records).iter().find_map(|(id, r)| {
             let c = r.candidate.as_ref()?;
             (r.state == LocalState::Active
@@ -502,20 +558,62 @@ impl LocalHost {
         })
     }
 
-    /// 调用 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）。
+    /// 当前上线的 `skills` 总控 id：优先使用显式启用的外部 `skills` 插件；未装外部 `skills` 插件且
+    /// 内置开关开启时返回内置 `skills-hub`；关闭时返回 `None`（桌面端据此严格隐藏 Skills 页面与托盘）。
+    pub fn skills_hub(&self) -> Option<String> {
+        if let Some(ext) = self.active_skills_plugin() {
+            return Some(ext);
+        }
+        if self.has_installed_skills_plugin() {
+            return None;
+        }
+        self.builtin_skills_enabled()
+            .then(|| BUILTIN_SKILLS_HUB_ID.to_string())
+    }
+
+    /// 调用 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）：
+    /// 若已启用外部 `skills` 插件则委派给它，否则直接在宿主内运行内置 Skills Hub（零插件开箱即用）。
     pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
-        let id = self
-            .skills_hub()
-            .ok_or_else(|| HostError::NotFound("skills-hub".into()))?;
-        self.settings.view(&id, "default", true)?;
+        if let Some(id) = self.active_skills_plugin() {
+            self.settings.view(&id, "default", true)?;
+            let plugin = self
+                .loader
+                .plugin(&id)
+                .await
+                .map_err(|e| HostError::Plugin(e.to_string()))?;
+            let bytes = serde_json::to_vec(&args).map_err(io)?;
+            return plugin
+                .call(&CallContext::host(), "skills-hub", function, bytes)
+                .await
+                .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
+                .into_result()
+                .map_err(|e| HostError::Plugin(e.to_string()));
+        }
+        if !self.skills_enabled() {
+            return Err(HostError::Skill("Skills 功能未启用".into()));
+        }
+        self.settings
+            .builtin_call(BUILTIN_SKILLS_HUB_ID, function, &args)
+    }
+
+    /// Invoke a local plugin's `ui-decl` export (`describe` / `render-view` / `invoke-action`).
+    pub async fn ui_call(
+        &self,
+        plugin_id: &str,
+        method: &str,
+        args: Value,
+    ) -> Result<Value, HostError> {
+        if !["describe", "render-view", "invoke-action"].contains(&method) {
+            return Err(HostError::Plugin(format!("未知界面方法 `{method}`")));
+        }
         let plugin = self
             .loader
-            .plugin(&id)
+            .plugin(plugin_id)
             .await
             .map_err(|e| HostError::Plugin(e.to_string()))?;
         let bytes = serde_json::to_vec(&args).map_err(io)?;
         plugin
-            .call(&CallContext::host(), "skills-hub", function, bytes)
+            .call(&CallContext::host(), "ui-decl", method, bytes)
             .await
             .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
             .into_result()
@@ -1427,9 +1525,11 @@ cardinality = "{cardinality}"
         )
         .expect("write manifest");
 
-        let host =
-            LocalHost::open_with_dirs(dirs, FsLocalProbe::new(sandbox.path()).with_path_env(None))
-                .expect("open LocalHost");
+        let host = LocalHost::open_with_dirs(
+            dirs.clone(),
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open LocalHost");
         host.refresh().await.expect("refresh");
 
         let err = host
@@ -1443,6 +1543,280 @@ cardinality = "{cardinality}"
         assert!(
             gw_dir.join("plugin.toml").is_file(),
             "拒绝卸载网关插件时不得删除其目录"
+        );
+    }
+
+    #[tokio::test]
+    async fn builtin_skills_hub_works_out_of_the_box_with_empty_plugin_dir() {
+        let root = tempfile::tempdir().expect("root");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
+
+        let host = LocalHost::open_with_dirs(
+            dirs.clone(),
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open LocalHost");
+        host.refresh().await.expect("refresh empty plugins");
+
+        assert!(host.plugins().is_empty());
+        assert_eq!(host.active_skills_plugin(), None);
+        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
+
+        host.set_settings(
+            BUILTIN_SKILLS_HUB_ID,
+            "default",
+            json!({
+                "skills": [
+                    {
+                        "id": "pdf",
+                        "name": "PDF Helper",
+                        "summary": "Read and edit PDFs",
+                        "files": {
+                            "SKILL.md": "# PDF\nUse pdftotext.",
+                            "scripts/run.sh": "echo hi"
+                        }
+                    },
+                    {
+                        "id": "web",
+                        "name": "Web Research",
+                        "summary": "Dynamic web skill",
+                        "files": {
+                            "SKILL.md": "# Web\nSearch docs."
+                        }
+                    }
+                ],
+                "assignments": [
+                    {"id": "pdf", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
+                    {"id": "web", "targets": {"mode": "global"}, "load_mode": "dynamic"}
+                ]
+            }),
+        )
+        .expect("set builtin skills settings");
+
+        // Claude sees both pdf (static with files) and web (dynamic without files).
+        let claude = host
+            .call_skills("list-index", json!({"scope": {"agent": "claude"}}))
+            .await
+            .expect("list-index claude");
+        let items = claude["skills"].as_array().expect("skills array");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], "pdf");
+        assert_eq!(items[0]["files"]["scripts/run.sh"], "echo hi");
+        assert_eq!(items[1]["id"], "web");
+        assert!(items[1].get("files").is_none());
+
+        // Codex only sees global dynamic web skill.
+        let codex = host
+            .call_skills("list-index", json!({"scope": {"agent": "codex"}}))
+            .await
+            .expect("list-index codex");
+        let codex_items = codex["skills"].as_array().expect("codex skills");
+        assert_eq!(codex_items.len(), 1);
+        assert_eq!(codex_items[0]["id"], "web");
+
+        // L2 load-skill returns SKILL.md body.
+        let loaded = host
+            .call_skills("load-skill", json!({"skill-id": "pdf"}))
+            .await
+            .expect("load-skill");
+        assert_eq!(loaded["body"], "# PDF\nUse pdftotext.");
+
+        // L3 load-asset returns standard Base64 ("echo hi" -> "ZWNobyBoaQ==").
+        let asset = host
+            .call_skills(
+                "load-asset",
+                json!({"skill-id": "pdf", "rel-path": "scripts/run.sh"}),
+            )
+            .await
+            .expect("load-asset");
+        assert_eq!(asset, json!("ZWNobyBoaQ=="));
+
+        // Disabling built-in Skills hides the hub cleanly and blocks call_skills.
+        host.set_builtin_skills_enabled(false)
+            .expect("disable builtin skills");
+        assert!(!host.skills_enabled());
+        assert_eq!(host.skills_hub(), None);
+        assert!(host.call_skills("list-index", json!({})).await.is_err());
+
+        // Re-enabling restores out-of-the-box functionality immediately.
+        host.set_builtin_skills_enabled(true)
+            .expect("re-enable builtin skills");
+        assert!(host.skills_enabled());
+        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
+
+        // Persistence check (#36/#38/#40): agent-settings.json MUST NOT contain inline file contents,
+        // local skills live on disk under data/skills/local/<id>/ with normalized POSIX relative paths.
+        let persisted_raw =
+            std::fs::read_to_string(dirs.data.join(SETTINGS_FILE)).expect("read agent-settings");
+        assert!(
+            !persisted_raw.contains("Use pdftotext"),
+            "agent-settings.json must never persist inline SKILL.md content"
+        );
+        assert!(
+            !persisted_raw.contains("\"files\""),
+            "agent-settings.json must never contain inline files blobs"
+        );
+        assert!(dirs.data.join("skills/local/pdf/SKILL.md").is_file());
+        assert!(dirs.data.join("skills/local/pdf/scripts/run.sh").is_file());
+        let view = host.settings(BUILTIN_SKILLS_HUB_ID, "default");
+        let pdf_meta = view["skills"]
+            .as_array()
+            .expect("skills meta")
+            .iter()
+            .find(|s| s["id"] == "pdf")
+            .expect("pdf meta");
+        assert_eq!(pdf_meta["origin"], "local");
+        assert_eq!(pdf_meta["path"], "local/pdf");
+        assert_eq!(pdf_meta["source"]["kind"], "local");
+        assert!(pdf_meta.get("files").is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_bloated_agent_settings_is_auto_compacted_on_open_and_separates_remote_vs_local()
+    {
+        let root = tempfile::tempdir().expect("root");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
+
+        // Simulate a bloated legacy agent-settings.json (~100 KB inline file blob) + a locked remote skill.
+        let big_body = format!("# Custom Local Skill\n{}", "A".repeat(64 * 1024));
+        let remote_dir = dirs.data.join("skills/remote-docs");
+        std::fs::create_dir_all(&remote_dir).expect("mkdir remote");
+        let remote_md = "# Remote Docs\nSynced from GitHub.";
+        std::fs::write(remote_dir.join("SKILL.md"), remote_md).expect("write remote md");
+        let remote_hash = zenpie_host::package::sha256_hex(remote_md.as_bytes());
+        let mut hashes = BTreeMap::new();
+        hashes.insert("SKILL.md".to_string(), remote_hash);
+        let content_sha = crate::skills_discovery::directory_digest(&hashes);
+
+        // Legacy skills-lock.json WITHOUT `path` field must migrate/load losslessly.
+        let legacy_lock = json!({
+            "schema_version": 1,
+            "skills": {
+                "remote-docs": {
+                    "plugin": "skills-hub",
+                    "initial_assignment": {
+                        "id": "remote-docs",
+                        "label": "remote-docs",
+                        "enabled": true,
+                        "targets": {"mode": "global"},
+                        "load_mode": "static"
+                    },
+                    "name": "remote-docs",
+                    "summary": "Remote GitHub skill",
+                    "repository": "https://github.com/example/skills",
+                    "subpath": "remote-docs",
+                    "commit_sha": "deadbeef",
+                    "from_skills_sh": false,
+                    "content_sha256": content_sha,
+                    "file_hashes": hashes
+                }
+            }
+        });
+        std::fs::write(
+            dirs.data.join("skills-lock.json"),
+            serde_json::to_vec_pretty(&legacy_lock).expect("lock json"),
+        )
+        .expect("write lock");
+
+        let bloated = json!({
+            "skills-hub": {
+                "default": {
+                    "skills": [
+                        {
+                            "id": "remote-docs",
+                            "name": "remote-docs",
+                            "summary": "Remote GitHub skill",
+                            "files": { "SKILL.md": remote_md, "extra.txt": "X".repeat(64 * 1024) }
+                        },
+                        {
+                            "id": "my-private",
+                            "name": "My Private Skill",
+                            "summary": "Private local workflow",
+                            "files": { "SKILL.md": big_body }
+                        }
+                    ],
+                    "assignments": [
+                        {"id": "remote-docs", "targets": {"mode": "global"}, "load_mode": "dynamic"},
+                        {"id": "my-private", "targets": {"mode": "global"}, "load_mode": "static"}
+                    ]
+                }
+            }
+        });
+        let settings_path = dirs.data.join(SETTINGS_FILE);
+        std::fs::write(
+            &settings_path,
+            serde_json::to_vec_pretty(&bloated).expect("bloated json"),
+        )
+        .expect("write bloated");
+        assert!(std::fs::metadata(&settings_path).expect("meta").len() > 100_000);
+
+        // Opening LocalHost immediately compacts agent-settings.json on disk and externalizes local files.
+        let host = LocalHost::open_with_dirs(
+            dirs.clone(),
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open LocalHost");
+        let after_size = std::fs::metadata(&settings_path).expect("meta after").len();
+        assert!(
+            after_size < 2048,
+            "compacted agent-settings.json should shrink from >100KB to <2KB, got {after_size}"
+        );
+        let persisted = std::fs::read_to_string(&settings_path).expect("read compacted");
+        assert!(!persisted.contains("\"files\""));
+        assert!(!persisted.contains("AAAA"));
+
+        // Local private skill files were safely preserved on disk under data/skills/local/my-private/
+        assert!(dirs.data.join("skills/local/my-private/SKILL.md").is_file());
+        // Verify clear separation between remote (path="remote-docs", origin="remote") and local (path="local/my-private", origin="local").
+        let idx = host
+            .call_skills("list-index", json!({"scope": {}}))
+            .await
+            .expect("list-index");
+        let items = idx["skills"].as_array().expect("items");
+        assert_eq!(items.len(), 2);
+        let local_item = items
+            .iter()
+            .find(|i| i["id"] == "my-private")
+            .expect("local item");
+        assert_eq!(local_item["origin"], "local");
+        assert_eq!(local_item["path"], "local/my-private");
+        assert!(
+            local_item["files"]["SKILL.md"]
+                .as_str()
+                .expect("static local body")
+                .starts_with("# Custom Local Skill")
+        );
+        let remote_item = items
+            .iter()
+            .find(|i| i["id"] == "remote-docs")
+            .expect("remote item");
+        assert_eq!(remote_item["origin"], "remote");
+        assert_eq!(remote_item["path"], "remote-docs");
+        assert_eq!(remote_item["source"]["kind"], "github");
+        assert!(
+            remote_item.get("files").is_none(),
+            "dynamic skill must not read files in list-index"
+        );
+
+        // On-demand load-skill reads remote skill directly from disk with SHA-256 verification.
+        let remote_loaded = host
+            .call_skills("load-skill", json!({"skill-id": "remote-docs"}))
+            .await
+            .expect("load remote skill");
+        assert_eq!(remote_loaded["body"], remote_md);
+        assert_eq!(remote_loaded["path"], "remote-docs");
+
+        // Relative path validator rejects OS-specific absolute paths and traversal.
+        assert!(crate::skills_library::normalize_skill_rel_path(r"C:\Users\me\skills\a").is_err());
+        assert!(crate::skills_library::normalize_skill_rel_path("/etc/passwd").is_err());
+        assert!(crate::skills_library::normalize_skill_rel_path("../escape").is_err());
+        assert_eq!(
+            crate::skills_library::normalize_skill_rel_path("local/my-skill").expect("valid"),
+            "local/my-skill"
         );
     }
 }

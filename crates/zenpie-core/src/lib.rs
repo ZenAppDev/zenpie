@@ -17,8 +17,13 @@ pub mod config;
 pub mod crypto;
 pub mod net;
 mod pool;
+pub mod router;
 mod strategy;
 
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use pool::{AcquireError, Health, KeyId, KeyPool, KeyReport, KeySlot, PoolConfig};
+pub use router::{
+    BREAKER_THRESHOLD, RouteCandidateConfig, RouteGroupConfig, RouteOutcome, RoutedModel,
+    RouterConfig, RouterEngine, STANDARD_PROTOCOLS, SelectedCandidate,
+};
 pub use strategy::{Report, Strategy};

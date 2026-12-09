@@ -1,0 +1,761 @@
+//! Built-in pure-Rust inference router engine (Route B).
+//!
+//! Replaces the external `router-core.wasm` dependency so ZenPie routes models out-of-the-box
+//! while preserving full compatibility with legacy `router-core` settings (`routes`, `aliases`,
+//! `default_route`, `failover` / `round_robin` / `random`, 3-failure circuit breaker, and
+//! two-tier same-protocol-first + translatable-protocol fallback).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Consecutive failures before a candidate is demoted to the tail of its tier.
+pub const BREAKER_THRESHOLD: u64 = 3;
+
+/// Canonical inference protocols supported natively by the gateway.
+pub const STANDARD_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
+
+/// Normalize protocol names into canonical IDs (`openai` -> `openai_chat`, `responses` -> `openai_responses`).
+pub fn normalize_protocol(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai_chat" | "openai-chat" | "chat" => "openai_chat".to_string(),
+        "responses" | "openai_responses" | "openai-responses" => "openai_responses".to_string(),
+        "anthropic" | "claude" => "anthropic".to_string(),
+        "gemini" | "google" => "gemini".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Convert canonical protocol ID to legacy short protocol label (`openai_chat` -> `openai`) when needed.
+pub fn legacy_protocol_alias(canonical: &str) -> &str {
+    match canonical {
+        "openai_chat" => "openai",
+        other => other,
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_strategy() -> String {
+    "failover".to_string()
+}
+
+/// Single candidate entry in a route group (either a local `provider` or a single-hop `peer`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RouteCandidateConfig {
+    /// Target kind: `"provider"` (default) or `"peer"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Local provider plugin ID (e.g., `"provider-std"`). Legacy `"peer"` value is also accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    /// Provider ID inside the plugin (or legacy peer ID when `plugin == "peer"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// KeyPool name inside the provider plugin (defaults to `provider`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Federated peer alias ID when `target == "peer"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    /// Upstream model ID.
+    #[serde(default)]
+    pub model: String,
+    /// Single protocol hint (e.g. `"openai"`, `"openai_chat"`, `"openai_responses"`, `"anthropic"`, `"gemini"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// Multi-protocol hint list (takes precedence over `protocol` when non-empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+    /// Optional per-candidate override for cross-zone fallback (defaults to route group setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_cross_zone_fallback: Option<bool>,
+    /// Optional per-candidate override for cross-protocol translation (defaults to route group setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_protocol_translation: Option<bool>,
+}
+
+impl RouteCandidateConfig {
+    /// Whether this candidate targets a federated peer rather than a local provider plugin.
+    pub fn is_peer(&self) -> bool {
+        self.target.as_deref() == Some("peer") || self.plugin.as_deref() == Some("peer")
+    }
+
+    /// Effective peer ID (supporting both `peer_id` and legacy `plugin = "peer"` + `provider`).
+    pub fn resolved_peer_id(&self) -> Option<&str> {
+        self.peer_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                (self.plugin.as_deref() == Some("peer"))
+                    .then(|| self.provider.as_deref().filter(|s| !s.trim().is_empty()))
+                    .flatten()
+            })
+    }
+
+    /// Declared canonical protocols (empty if none explicitly declared).
+    pub fn declared_protocols(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for item in &self.protocols {
+            let norm = normalize_protocol(item);
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        if out.is_empty()
+            && let Some(p) = self.protocol.as_deref()
+        {
+            let norm = normalize_protocol(p);
+            if !norm.is_empty() {
+                out.push(norm);
+            }
+        }
+        out
+    }
+
+    /// Effective supported canonical protocols for this candidate.
+    pub fn effective_protocols(&self) -> Vec<String> {
+        let declared = self.declared_protocols();
+        if !declared.is_empty() {
+            return declared;
+        }
+        if self.is_peer() {
+            STANDARD_PROTOCOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        } else {
+            vec!["openai_chat".to_string()]
+        }
+    }
+
+    /// Stable circuit-breaker key (`plugin/provider/model` or `peer:<peer_id>/model`).
+    pub fn breaker_key(&self) -> String {
+        if self.is_peer() {
+            format!(
+                "peer:{}/{}",
+                self.resolved_peer_id().unwrap_or_default(),
+                self.model
+            )
+        } else {
+            format!(
+                "{}/{}/{}",
+                self.plugin.as_deref().unwrap_or_default(),
+                self.provider.as_deref().unwrap_or_default(),
+                self.model
+            )
+        }
+    }
+}
+
+/// Named logical model route group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteGroupConfig {
+    /// Logical model name requested by clients/agents.
+    pub name: String,
+    /// Scheduling strategy: `"failover"` (default), `"round_robin"`, or `"random"`.
+    #[serde(default = "default_strategy")]
+    pub strategy: String,
+    /// Allow fallback across security zones (default `false` — fail-closed).
+    #[serde(default)]
+    pub allow_cross_zone_fallback: bool,
+    /// Allow cross-protocol translation when no same-protocol candidate succeeds (default `true`).
+    #[serde(default = "yes")]
+    pub allow_protocol_translation: bool,
+    /// Ordered candidate chain.
+    #[serde(default)]
+    pub candidates: Vec<RouteCandidateConfig>,
+}
+
+impl Default for RouteGroupConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            strategy: default_strategy(),
+            allow_cross_zone_fallback: false,
+            allow_protocol_translation: true,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+impl RouteGroupConfig {
+    /// Aggregated canonical protocols natively supported across all candidates in this route group.
+    pub fn native_protocols(&self) -> Vec<String> {
+        let mut collected = Vec::new();
+        for c in &self.candidates {
+            for p in c.effective_protocols() {
+                if !collected.contains(&p) {
+                    collected.push(p);
+                }
+            }
+        }
+        let mut ordered = Vec::with_capacity(collected.len());
+        for std_p in STANDARD_PROTOCOLS {
+            if collected.iter().any(|p| p == std_p) {
+                ordered.push((*std_p).to_string());
+            }
+        }
+        for p in collected {
+            if !ordered.contains(&p) {
+                ordered.push(p);
+            }
+        }
+        ordered
+    }
+}
+
+/// First-class built-in router configuration stored in `GatewayConfig::router`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RouterConfig {
+    /// Logical model route groups.
+    #[serde(default)]
+    pub routes: Vec<RouteGroupConfig>,
+    /// Logical aliases (`alias -> route_name` or `alias -> <peer_id>/<remote_model>`).
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    /// Optional fallback route group name when requested model matches neither a route nor an alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_route: Option<String>,
+}
+
+impl RouterConfig {
+    /// Whether this router config contains no routes, aliases, or default route.
+    pub fn is_empty(&self) -> bool {
+        self.routes.is_empty() && self.aliases.is_empty() && self.default_route.is_none()
+    }
+
+    /// Parse legacy `router-core` plugin settings JSON (`routes[]`, `aliases{}`, `default_route`).
+    pub fn from_legacy_value(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let routes = obj
+            .get("routes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|r| serde_json::from_value::<RouteGroupConfig>(r.clone()).ok())
+                    .filter(|r| !r.name.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let aliases = obj
+            .get("aliases")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| {
+                        let k = k.trim();
+                        let target = v.as_str()?.trim();
+                        (!k.is_empty() && !target.is_empty())
+                            .then(|| (k.to_string(), target.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let default_route = obj
+            .get("default_route")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Self {
+            routes,
+            aliases,
+            default_route,
+        }
+    }
+
+    /// Serialize into the legacy `router-core` JSON layout for backward-compatible readers.
+    pub fn to_legacy_value(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert(
+            "routes".into(),
+            serde_json::to_value(&self.routes).unwrap_or_else(|_| json!([])),
+        );
+        obj.insert(
+            "aliases".into(),
+            serde_json::to_value(&self.aliases).unwrap_or_else(|_| json!({})),
+        );
+        if let Some(def) = &self.default_route {
+            obj.insert("default_route".into(), json!(def));
+        }
+        Value::Object(obj)
+    }
+
+    fn find_route(&self, name: &str) -> Option<&RouteGroupConfig> {
+        self.routes.iter().find(|r| r.name == name)
+    }
+
+    fn resolve_route(&self, model: &str) -> Option<RouteGroupConfig> {
+        if let Some(r) = self.find_route(model) {
+            return Some(r.clone());
+        }
+        if let Some(target) = self.aliases.get(model) {
+            if let Some(r) = self.find_route(target) {
+                let mut cloned = r.clone();
+                cloned.name = model.to_string();
+                return Some(cloned);
+            }
+            if let Some((peer, remote)) = target.split_once('/')
+                && !peer.is_empty()
+                && !remote.is_empty()
+            {
+                return Some(RouteGroupConfig {
+                    name: model.to_string(),
+                    strategy: default_strategy(),
+                    allow_cross_zone_fallback: false,
+                    allow_protocol_translation: true,
+                    candidates: vec![RouteCandidateConfig {
+                        target: Some("peer".to_string()),
+                        peer_id: Some(peer.to_string()),
+                        model: remote.to_string(),
+                        ..Default::default()
+                    }],
+                });
+            }
+        }
+        let default_name = self.default_route.as_deref()?;
+        self.find_route(default_name).cloned()
+    }
+}
+
+/// Ordered candidate returned by [`RouterEngine::select_candidates`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedCandidate {
+    /// `"provider"` or `"peer"`.
+    pub target: String,
+    /// Provider plugin ID (when `target == "provider"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    /// Provider ID (when `target == "provider"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// KeyPool name (when `target == "provider"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// Peer alias ID (when `target == "peer"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    /// Upstream model ID.
+    pub model: String,
+    /// Selected canonical upstream protocol (e.g., `"openai_chat"`, `"anthropic"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// Whether this candidate allows cross-zone fallback.
+    #[serde(default)]
+    pub allow_cross_zone_fallback: bool,
+    /// Whether dispatching to this candidate requires cross-protocol translation (`protocol != inbound`).
+    #[serde(default)]
+    pub translated: bool,
+}
+
+/// Model directory entry produced by [`RouterEngine::list_models`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutedModel {
+    /// Logical model ID (route name or alias).
+    pub id: String,
+    /// Canonical protocols natively supported by at least one candidate.
+    pub protocols: Vec<String>,
+    /// Whether this route allows cross-protocol translation.
+    pub allow_protocol_translation: bool,
+}
+
+/// Execution outcome fed back to [`RouterEngine::record_outcome`] to drive circuit breakers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteOutcome {
+    /// `"provider"` or `"peer"`.
+    pub target: String,
+    /// Provider plugin ID (for `target == "provider"`).
+    pub plugin: Option<String>,
+    /// Provider ID (for `target == "provider"`).
+    pub provider: Option<String>,
+    /// Peer ID (for `target == "peer"`).
+    pub peer_id: Option<String>,
+    /// Upstream model ID.
+    pub model: String,
+    /// Whether the upstream attempt succeeded.
+    pub ok: bool,
+}
+
+impl RouteOutcome {
+    fn breaker_key(&self) -> String {
+        if self.target == "peer" || self.plugin.as_deref() == Some("peer") {
+            let peer = self
+                .peer_id
+                .as_deref()
+                .or(self.provider.as_deref())
+                .unwrap_or_default();
+            format!("peer:{peer}/{}", self.model)
+        } else {
+            format!(
+                "{}/{}/{}",
+                self.plugin.as_deref().unwrap_or_default(),
+                self.provider.as_deref().unwrap_or_default(),
+                self.model
+            )
+        }
+    }
+}
+
+/// Stateful in-memory built-in router (round-robin cursors + 3-failure circuit breaker).
+#[derive(Debug, Clone, Default)]
+pub struct RouterEngine {
+    cursor: BTreeMap<String, u64>,
+    failures: BTreeMap<String, u64>,
+}
+
+impl RouterEngine {
+    /// Create a fresh router engine with zero cursors and clean breaker state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// List all configured logical models (routes + aliases) with their native canonical protocols.
+    pub fn list_models(config: &RouterConfig) -> Vec<RoutedModel> {
+        let mut items = Vec::new();
+        let mut seen = Vec::new();
+        for r in &config.routes {
+            if r.name.trim().is_empty() {
+                continue;
+            }
+            seen.push(r.name.clone());
+            items.push(RoutedModel {
+                id: r.name.clone(),
+                protocols: r.native_protocols(),
+                allow_protocol_translation: r.allow_protocol_translation,
+            });
+        }
+        for (alias, target) in &config.aliases {
+            if seen.contains(alias) {
+                continue;
+            }
+            seen.push(alias.clone());
+            let (protocols, allow_translation) = if let Some(r) = config.find_route(target) {
+                (r.native_protocols(), r.allow_protocol_translation)
+            } else if let Some((peer, remote)) = target.split_once('/')
+                && !peer.is_empty()
+                && !remote.is_empty()
+            {
+                (
+                    STANDARD_PROTOCOLS
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                    true,
+                )
+            } else {
+                (Vec::new(), true)
+            };
+            items.push(RoutedModel {
+                id: alias.clone(),
+                protocols,
+                allow_protocol_translation: allow_translation,
+            });
+        }
+        items
+    }
+
+    /// Select ordered candidates for `model` and `inbound_protocol`.
+    ///
+    /// - **Tier 1 (same protocol)**: always placed first for zero-copy passthrough.
+    /// - **Tier 2 (cross-protocol)**: appended only when `translatable_protocols` is non-empty and
+    ///   translation is permitted on the route & candidate.
+    /// - Within each tier, `strategy` (`failover` / `round_robin` / `random`) and the 3-failure
+    ///   circuit breaker determine ordering.
+    pub fn select_candidates(
+        &mut self,
+        config: &RouterConfig,
+        model: &str,
+        inbound_protocol: &str,
+        translatable_protocols: &[String],
+    ) -> Vec<SelectedCandidate> {
+        let Some(route) = config.resolve_route(model) else {
+            return Vec::new();
+        };
+        let inbound = normalize_protocol(inbound_protocol);
+        let translatable: Vec<String> = translatable_protocols
+            .iter()
+            .map(|p| normalize_protocol(p))
+            .filter(|p| !p.is_empty() && *p != inbound)
+            .collect();
+
+        let mut tier1: Vec<(&RouteCandidateConfig, String)> = Vec::new();
+        let mut tier2: Vec<(&RouteCandidateConfig, String)> = Vec::new();
+
+        for c in &route.candidates {
+            if c.is_peer() && c.resolved_peer_id().is_none() {
+                continue;
+            }
+            let protos = c.effective_protocols();
+            if protos.iter().any(|p| p == &inbound) {
+                tier1.push((c, inbound.clone()));
+            } else {
+                let allow_trans = c
+                    .allow_protocol_translation
+                    .unwrap_or(route.allow_protocol_translation);
+                if allow_trans
+                    && let Some(target_proto) = translatable
+                        .iter()
+                        .find(|tp| protos.iter().any(|cp| cp == *tp))
+                {
+                    tier2.push((c, target_proto.clone()));
+                }
+            }
+        }
+
+        if tier1.is_empty() && tier2.is_empty() {
+            return Vec::new();
+        }
+
+        self.order_tier(&route.name, &route.strategy, &mut tier1);
+        if !tier2.is_empty() {
+            let t2_key = format!("{}::translated", route.name);
+            self.order_tier(&t2_key, &route.strategy, &mut tier2);
+        }
+
+        let mut out = Vec::with_capacity(tier1.len() + tier2.len());
+        for (c, proto) in tier1 {
+            out.push(emit_candidate(c, &route, proto, false));
+        }
+        for (c, proto) in tier2 {
+            out.push(emit_candidate(c, &route, proto, true));
+        }
+        out
+    }
+
+    fn order_tier(
+        &mut self,
+        cursor_key: &str,
+        strategy: &str,
+        tier: &mut [(&RouteCandidateConfig, String)],
+    ) {
+        if tier.len() <= 1 {
+            return;
+        }
+        let tick = self.cursor.get(cursor_key).copied().unwrap_or(0);
+        match strategy {
+            "round_robin" => {
+                let n = tier.len();
+                tier.rotate_left((tick as usize) % n);
+                self.cursor.insert(cursor_key.to_string(), tick + 1);
+            }
+            "random" => {
+                let mut x = tick
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                for i in (1..tier.len()).rev() {
+                    x ^= x >> 33;
+                    x = x.wrapping_mul(0xff51afd7ed558ccd);
+                    tier.swap(i, (x % (i as u64 + 1)) as usize);
+                }
+                self.cursor.insert(cursor_key.to_string(), tick + 1);
+            }
+            _ => {}
+        }
+        tier.sort_by_key(|(c, _)| {
+            self.failures.get(&c.breaker_key()).copied().unwrap_or(0) >= BREAKER_THRESHOLD
+        });
+    }
+
+    /// Record candidate success or failure for the 3-failure circuit breaker.
+    pub fn record_outcome(&mut self, outcome: &RouteOutcome) {
+        let key = outcome.breaker_key();
+        if outcome.ok {
+            self.failures.remove(&key);
+        } else {
+            let next = self.failures.get(&key).copied().unwrap_or(0) + 1;
+            self.failures.insert(key, next);
+        }
+    }
+
+    /// Current consecutive failure count for a breaker key (diagnostics/tests).
+    pub fn failure_count(&self, key: &str) -> u64 {
+        self.failures.get(key).copied().unwrap_or(0)
+    }
+}
+
+fn emit_candidate(
+    c: &RouteCandidateConfig,
+    route: &RouteGroupConfig,
+    protocol: String,
+    translated: bool,
+) -> SelectedCandidate {
+    let allow_cross_zone = c
+        .allow_cross_zone_fallback
+        .unwrap_or(route.allow_cross_zone_fallback);
+    if c.is_peer() {
+        SelectedCandidate {
+            target: "peer".to_string(),
+            plugin: None,
+            provider: None,
+            pool: None,
+            peer_id: c.resolved_peer_id().map(str::to_string),
+            model: c.model.clone(),
+            protocol: Some(protocol),
+            allow_cross_zone_fallback: allow_cross_zone,
+            translated,
+        }
+    } else {
+        SelectedCandidate {
+            target: "provider".to_string(),
+            plugin: c.plugin.clone(),
+            provider: c.provider.clone(),
+            pool: c.pool.clone().or_else(|| c.provider.clone()),
+            peer_id: None,
+            model: c.model.clone(),
+            protocol: Some(protocol),
+            allow_cross_zone_fallback: allow_cross_zone,
+            translated,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_config() -> RouterConfig {
+        RouterConfig::from_legacy_value(&json!({
+            "routes": [
+                {
+                    "name": "gpt-4o",
+                    "strategy": "round_robin",
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai"},
+                        {"plugin": "provider-std", "provider": "deepseek", "model": "deepseek-chat", "protocol": "openai"},
+                        {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4", "protocol": "anthropic"}
+                    ]
+                },
+                {
+                    "name": "strict-anthropic",
+                    "strategy": "failover",
+                    "allow_protocol_translation": false,
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "anthropic", "model": "claude-sonnet-4", "protocol": "anthropic"}
+                    ]
+                }
+            ],
+            "aliases": {
+                "smart": "gpt-4o",
+                "remote-code": "corp-gpu/deepseek-r1"
+            },
+            "default_route": "gpt-4o"
+        }))
+    }
+
+    #[test]
+    fn resolves_routes_aliases_default_and_two_tier_translation() {
+        let cfg = sample_config();
+        let mut engine = RouterEngine::new();
+        let trans = vec![
+            "anthropic".into(),
+            "gemini".into(),
+            "openai_responses".into(),
+        ];
+
+        // Round-robin rotates Tier 1 same-protocol candidates while keeping Tier 2 translated candidate last.
+        let r1 = engine.select_candidates(&cfg, "gpt-4o", "openai", &trans);
+        assert_eq!(r1.len(), 3);
+        assert_eq!(r1[0].provider.as_deref(), Some("openai"));
+        assert!(!r1[0].translated);
+        assert_eq!(r1[1].provider.as_deref(), Some("deepseek"));
+        assert!(!r1[1].translated);
+        assert_eq!(r1[2].provider.as_deref(), Some("anthropic"));
+        assert!(r1[2].translated);
+        assert_eq!(r1[2].protocol.as_deref(), Some("anthropic"));
+
+        let r2 = engine.select_candidates(&cfg, "gpt-4o", "openai_chat", &trans);
+        assert_eq!(r2[0].provider.as_deref(), Some("deepseek"));
+        assert_eq!(r2[1].provider.as_deref(), Some("openai"));
+        assert_eq!(r2[2].provider.as_deref(), Some("anthropic"));
+
+        // Alias to peer synthesizes a peer candidate.
+        let peer = engine.select_candidates(&cfg, "remote-code", "anthropic", &[]);
+        assert_eq!(peer.len(), 1);
+        assert_eq!(peer[0].target, "peer");
+        assert_eq!(peer[0].peer_id.as_deref(), Some("corp-gpu"));
+        assert_eq!(peer[0].model, "deepseek-r1");
+
+        // Route with allow_protocol_translation = false refuses cross-protocol fallback.
+        let strict = engine.select_candidates(&cfg, "strict-anthropic", "openai_chat", &trans);
+        assert!(strict.is_empty());
+
+        // Unknown model falls back to default_route.
+        let fallback = engine.select_candidates(&cfg, "nonexistent", "openai", &[]);
+        assert_eq!(fallback.len(), 2);
+    }
+
+    #[test]
+    fn circuit_breaker_demotes_after_three_failures_and_recovers_on_success() {
+        let cfg = RouterConfig::from_legacy_value(&json!({
+            "routes": [{
+                "name": "m",
+                "strategy": "failover",
+                "candidates": [
+                    {"plugin": "p", "provider": "a", "model": "m1", "protocol": "openai"},
+                    {"plugin": "p", "provider": "b", "model": "m2", "protocol": "openai"}
+                ]
+            }]
+        }));
+        let mut engine = RouterEngine::new();
+        let fail_a = RouteOutcome {
+            target: "provider".into(),
+            plugin: Some("p".into()),
+            provider: Some("a".into()),
+            peer_id: None,
+            model: "m1".into(),
+            ok: false,
+        };
+        engine.record_outcome(&fail_a);
+        engine.record_outcome(&fail_a);
+        assert_eq!(
+            engine.select_candidates(&cfg, "m", "openai", &[])[0]
+                .provider
+                .as_deref(),
+            Some("a")
+        );
+
+        engine.record_outcome(&fail_a);
+        let after_trip = engine.select_candidates(&cfg, "m", "openai", &[]);
+        assert_eq!(after_trip[0].provider.as_deref(), Some("b"));
+        assert_eq!(after_trip[1].provider.as_deref(), Some("a"));
+
+        engine.record_outcome(&RouteOutcome { ok: true, ..fail_a });
+        let recovered = engine.select_candidates(&cfg, "m", "openai", &[]);
+        assert_eq!(recovered[0].provider.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn random_strategy_is_deterministic_and_list_models_aggregates_protocols() {
+        let cfg = RouterConfig::from_legacy_value(&json!({
+            "routes": [{
+                "name": "rand-m",
+                "strategy": "random",
+                "candidates": [
+                    {"plugin": "p", "provider": "a", "model": "m1", "protocols": ["openai", "openai_responses"]},
+                    {"plugin": "p", "provider": "b", "model": "m2", "protocol": "gemini"}
+                ]
+            }],
+            "aliases": {"r": "rand-m"}
+        }));
+        let models = RouterEngine::list_models(&cfg);
+        assert_eq!(models.len(), 2);
+        assert_eq!(
+            models[0].protocols,
+            vec!["openai_chat", "openai_responses", "gemini"]
+        );
+        assert_eq!(models[1].id, "r");
+
+        let mut engine = RouterEngine::new();
+        let got = engine.select_candidates(&cfg, "rand-m", "openai_chat", &["gemini".to_string()]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].provider.as_deref(), Some("a"));
+        assert_eq!(got[1].provider.as_deref(), Some("b"));
+        assert!(got[1].translated);
+    }
+}

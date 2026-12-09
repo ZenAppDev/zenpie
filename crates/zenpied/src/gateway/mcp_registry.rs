@@ -818,34 +818,46 @@ async fn confirm(
     {
         return Err(invalid(format!("请填写 {}", field.name)));
     }
-    if !s.plugin_infos().iter().any(|p| {
+    if req.plugin_id.trim().is_empty() {
+        req.plugin_id = super::mcp_hub::BUILTIN_MCP_HUB_ID.to_string();
+    }
+    let external_active = s.plugin_infos().iter().any(|p| {
         p.id == req.plugin_id
             && matches!(p.state, PluginState::Active { .. })
             && p.slots.iter().any(|s| s.slot == "mcp")
-    }) {
+    });
+    let use_builtin = !external_active
+        && req.plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID
+        && s.uses_builtin_mcp();
+    if !external_active && !use_builtin {
         return Err(invalid("MCP 总控插件已切换，请重新打开黄页"));
     }
-    let plugin = s
-        .loader
-        .plugin(&req.plugin_id)
-        .await
-        .map_err(|_| invalid("MCP 总控插件当前不可用"))?;
-    let capabilities = plugin
-        .call(
-            &CallContext::host().with_budget(Duration::from_secs(5)),
-            "ui-decl",
-            "invoke-action",
-            br#"{"action":"registry-capabilities"}"#.to_vec(),
-        )
-        .await
-        .ok()
-        .and_then(|out| unwrap_result(out.value.unwrap_or(Value::Null)).ok());
-    let supports_registry = capabilities
-        .as_ref()
-        .is_some_and(|value| value["registry_http"] == true);
-    if !supports_registry && !req.headers.is_empty() {
-        return Err(invalid("请更新 MCP Hub，以使用黄页声明的请求头"));
-    }
+    let (external_plugin, supports_registry) = if use_builtin {
+        (None, true)
+    } else {
+        let plugin = s
+            .loader
+            .plugin(&req.plugin_id)
+            .await
+            .map_err(|_| invalid("MCP 总控插件当前不可用"))?;
+        let capabilities = plugin
+            .call(
+                &CallContext::host().with_budget(Duration::from_secs(5)),
+                "ui-decl",
+                "invoke-action",
+                br#"{"action":"registry-capabilities"}"#.to_vec(),
+            )
+            .await
+            .ok()
+            .and_then(|out| unwrap_result(out.value.unwrap_or(Value::Null)).ok());
+        let supports = capabilities
+            .as_ref()
+            .is_some_and(|value| value["registry_http"] == true);
+        if !supports && !req.headers.is_empty() {
+            return Err(invalid("请更新 MCP Hub，以使用黄页声明的请求头"));
+        }
+        (Some(plugin), supports)
+    };
     let mut conflict: Option<String> = None;
     let id = s
         .mutate_config("mcp.registry_added", |cfg| {
@@ -873,7 +885,11 @@ async fn confirm(
         "plugin.settings_changed",
         json!({"id": req.plugin_id, "module": MODULE}),
     );
-    let tool_count = if supports_registry {
+    let tool_count = if use_builtin {
+        super::mcp_hub::test_server(&s, &id).await.ok()
+    } else if let Some(plugin) = external_plugin
+        && supports_registry
+    {
         plugin
             .call(
                 &CallContext::host().with_budget(Duration::from_secs(10)),
@@ -905,10 +921,15 @@ fn add_server(
     reviewed: &api::Preview,
     endpoint: &api::Endpoint,
 ) -> Result<String, super::mcp_servers::McpMutateError> {
-    if !cfg.active_plugins.contains(&req.plugin_id) {
+    let is_builtin = req.plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID && cfg.mcp.enabled;
+    if !cfg.active_plugins.contains(&req.plugin_id) && !is_builtin {
         return Err(GatewayError::Invalid("MCP 总控插件已切换".into()).into());
     }
-    let mut settings = cfg.settings(&req.plugin_id, MODULE);
+    let mut settings = if req.plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
+        cfg.mcp_hub_settings_view()
+    } else {
+        cfg.settings(&req.plugin_id, MODULE)
+    };
     if !settings.is_object() {
         return Err(GatewayError::Invalid("MCP 设置必须是 JSON 对象".into()).into());
     }
@@ -992,6 +1013,9 @@ fn add_server(
         .any(|host| host.eq_ignore_ascii_case(&endpoint.host))
     {
         hosts.push(endpoint.host.clone());
+    }
+    if req.plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
+        cfg.apply_mcp_hub_settings(&settings);
     }
     cfg.plugin_settings
         .entry(req.plugin_id.clone())

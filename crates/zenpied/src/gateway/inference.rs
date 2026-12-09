@@ -643,19 +643,70 @@ impl RouteCandidate {
 }
 
 async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
-    let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
-    let out = s
-        .bus
-        .invoke(
-            &CallContext::host().with_budget(CONTROL_BUDGET),
-            Slot::Router,
-            "select-candidates",
-            &payload,
+    if s.bus.active(Slot::Router).is_some() {
+        let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
+        let out = s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Router,
+                "select-candidates",
+                &payload,
+            )
+            .await
+            .map_err(|e| e.into_plugin_error())?;
+        return serde_json::from_slice(&out)
+            .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")));
+    }
+    let cfg = s.config();
+    let router_cfg = if !cfg.router.is_empty() {
+        cfg.router
+    } else {
+        zenpie_core::router::RouterConfig::from_legacy_value(
+            &cfg.settings("router-core", "default"),
         )
-        .await
-        .map_err(|e| e.into_plugin_error())?;
-    serde_json::from_slice(&out)
-        .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
+    };
+    let op = ctx.get("op").and_then(Value::as_str).unwrap_or("route");
+    if op == "list-models" {
+        let models = zenpie_core::router::RouterEngine::list_models(&router_cfg);
+        return serde_json::to_value(models)
+            .map_err(|e| PluginError::internal(format!("内置 router 序列化模型列表失败：{e}")));
+    }
+    let model = ctx.get("model").and_then(Value::as_str).unwrap_or_default();
+    let proto = ctx
+        .get("canonical_protocol")
+        .or_else(|| ctx.get("protocol"))
+        .and_then(Value::as_str)
+        .unwrap_or("openai_chat");
+    let translatable: Vec<String> = ctx
+        .get("translatable_protocols")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let selected = {
+        let mut engine = super::lock(&s.router_engine);
+        engine.select_candidates(&router_cfg, model, proto, &translatable)
+    };
+    if selected.is_empty()
+        && let Some(target) = router_cfg.aliases.get(model)
+        && let Some((peer_id, remote_model)) = target.split_once('/')
+        && cfg.peers.iter().any(|p| p.id == peer_id)
+    {
+        return Ok(json!([{
+            "target": "peer",
+            "peer_id": peer_id,
+            "model": remote_model,
+            "allow_protocol_translation": true,
+            "allow_cross_zone_fallback": false,
+        }]));
+    }
+    serde_json::to_value(selected)
+        .map_err(|e| PluginError::internal(format!("内置 router 序列化候选失败：{e}")))
 }
 
 /// 路由返回的一条本节点自有模型及其支持的协议列表。
@@ -1180,26 +1231,42 @@ fn retryable(code: ErrorCode) -> bool {
 }
 
 async fn report_outcome(s: &Shared, candidate: &RouteCandidate, ok: bool, detail: &str) {
-    let payload = if candidate.is_peer() {
-        json!({"outcome": {
-            "target": "peer", "peer_id": candidate.resolved_peer_id(), "model": candidate.model,
-            "ok": ok, "detail": detail,
-        }})
-    } else {
-        json!({"outcome": {
-            "target": "provider", "plugin": candidate.plugin, "provider": candidate.provider,
-            "model": candidate.model, "ok": ok, "detail": detail,
-        }})
+    if s.bus.active(Slot::Router).is_some() {
+        let payload = if candidate.is_peer() {
+            json!({"outcome": {
+                "target": "peer", "peer_id": candidate.resolved_peer_id(), "model": candidate.model,
+                "ok": ok, "detail": detail,
+            }})
+        } else {
+            json!({"outcome": {
+                "target": "provider", "plugin": candidate.plugin, "provider": candidate.provider,
+                "model": candidate.model, "ok": ok, "detail": detail,
+            }})
+        };
+        let _ = s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(Duration::from_secs(5)),
+                Slot::Router,
+                "on-outcome",
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+            .await;
+        return;
+    }
+    let outcome = zenpie_core::router::RouteOutcome {
+        target: if candidate.is_peer() {
+            "peer".into()
+        } else {
+            "provider".into()
+        },
+        plugin: (!candidate.plugin.is_empty()).then(|| candidate.plugin.clone()),
+        provider: (!candidate.provider.is_empty()).then(|| candidate.provider.clone()),
+        peer_id: candidate.resolved_peer_id().map(str::to_string),
+        model: candidate.model.clone().unwrap_or_default(),
+        ok,
     };
-    let _ = s
-        .bus
-        .invoke(
-            &CallContext::host().with_budget(Duration::from_secs(5)),
-            Slot::Router,
-            "on-outcome",
-            &serde_json::to_vec(&payload).unwrap_or_default(),
-        )
-        .await;
+    super::lock(&s.router_engine).record_outcome(&outcome);
 }
 
 fn peer_hop(peer_id: &str, model: Option<&str>, outcome: &str, detail: Option<String>) -> TraceHop {
@@ -2657,8 +2724,8 @@ async fn proxy_dispatch(
                                             .unwrap_or(StatusCode::BAD_GATEWAY),
                                         headers: tr.headers,
                                         body: tr.body,
-                                        hold: vec![tr.hold_output],
-                                        leases: vec![tr.hold_lease],
+                                        hold: tr.hold_output.into_iter().collect(),
+                                        leases: tr.hold_lease.into_iter().collect(),
                                     },
                                     DispatchMeta {
                                         target_type: "peer",
@@ -3051,14 +3118,18 @@ async fn proxy_dispatch(
                             None,
                         )
                     });
+                    let mut hold = vec![out];
+                    if let Some(h) = tr.hold_output {
+                        hold.push(h);
+                    }
                     return (
                         PipelineResponse {
                             status: StatusCode::from_u16(tr.status)
                                 .unwrap_or(StatusCode::BAD_GATEWAY),
                             headers: tr.headers,
                             body: tr.body,
-                            hold: vec![out, tr.hold_output],
-                            leases: vec![tr.hold_lease],
+                            hold,
+                            leases: tr.hold_lease.into_iter().collect(),
                         },
                         DispatchMeta {
                             target_type: "provider",
@@ -3193,8 +3264,7 @@ async fn local_mcp_catalog(
     include_dynamic: bool,
     peers: Value,
 ) -> Result<Vec<CatalogEntry>, PluginError> {
-    let mut out = Vec::new();
-    if s.bus.active(Slot::Mcp).is_some() {
+    let raw_items: Vec<Value> = if s.bus.active(Slot::Mcp).is_some() {
         let payload = serde_json::to_vec(
             &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic, "peers": peers}}),
         )
@@ -3210,39 +3280,44 @@ async fn local_mcp_catalog(
             .await
             .map_err(|e| e.into_plugin_error())?;
         let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
-        for t in items.as_array().cloned().unwrap_or_default() {
-            let Some(id) = t.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            out.push(CatalogEntry {
-                id: id.to_string(),
-                name: t
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .to_string(),
-                description: t
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                load_mode: serde_json::from_value(
-                    t.get("load_mode").cloned().unwrap_or(Value::Null),
-                )
+        items.as_array().cloned().unwrap_or_default()
+    } else if s.uses_builtin_mcp() {
+        super::mcp_hub::discover_catalog(s, agent, include_dynamic, &peers).await
+    } else {
+        Vec::new()
+    };
+
+    let mut out = Vec::new();
+    for t in raw_items {
+        let Some(id) = t.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        out.push(CatalogEntry {
+            id: id.to_string(),
+            name: t
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string(),
+            description: t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            load_mode: serde_json::from_value(t.get("load_mode").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default(),
-                schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
-                placeholder: t
-                    .get("placeholder")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                peer: t.get("peer").and_then(|p| {
-                    Some((
-                        p.get("id")?.as_str()?.to_string(),
-                        p.get("tool")?.as_str()?.to_string(),
-                    ))
-                }),
-            });
-        }
+            schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
+            placeholder: t
+                .get("placeholder")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            peer: t.get("peer").and_then(|p| {
+                Some((
+                    p.get("id")?.as_str()?.to_string(),
+                    p.get("tool")?.as_str()?.to_string(),
+                ))
+            }),
+        });
     }
     Ok(out)
 }
@@ -3339,19 +3414,28 @@ async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> V
     if let Some(schema) = &entry.schema {
         return schema.clone();
     }
-    let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}, "tool-id": entry.id}))
-        .unwrap_or_default();
-    s.bus
-        .invoke(
-            &CallContext::host().with_budget(CONTROL_BUDGET),
-            Slot::Mcp,
-            "load-tool-schema",
-            &payload,
-        )
-        .await
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| json!({"type": "object"}))
+    if s.bus.active(Slot::Mcp).is_some() {
+        let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}, "tool-id": entry.id}))
+            .unwrap_or_default();
+        return s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Mcp,
+                "load-tool-schema",
+                &payload,
+            )
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_else(|| json!({"type": "object"}));
+    }
+    if s.uses_builtin_mcp() {
+        return super::mcp_hub::load_tool_schema(s, agent, &entry.id)
+            .await
+            .unwrap_or_else(|_| json!({"type": "object"}));
+    }
+    json!({"type": "object"})
 }
 
 fn tool_json(entry: &CatalogEntry, schema: Value) -> Value {
@@ -3471,32 +3555,49 @@ async fn call_tool(
         };
     }
 
-    let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
-    let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
-    match s
-        .bus
-        .invoke(
-            &ctx,
-            Slot::Mcp,
-            "call-tool",
-            &serde_json::to_vec(&payload).unwrap_or_default(),
-        )
-        .await
-    {
-        Ok(bytes) => {
-            let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
-            // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
+    if s.bus.active(Slot::Mcp).is_some() {
+        let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+        let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
+        return match s
+            .bus
+            .invoke(
+                &ctx,
+                Slot::Mcp,
+                "call-tool",
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+            .await
+        {
+            Ok(bytes) => {
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
+                // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
+                if v.get("content").is_some_and(Value::is_array) {
+                    v
+                } else {
+                    text_result(&v, false)
+                }
+            }
+            Err(e) => {
+                let e = e.into_plugin_error();
+                text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true)
+            }
+        };
+    }
+
+    if !s.uses_builtin_mcp() {
+        return text_result(&json!("[capability_denied] MCP 功能未启用"), true);
+    }
+
+    match super::mcp_hub::call_tool(s, agent, &entry.id, args).await {
+        Ok(v) => {
             if v.get("content").is_some_and(Value::is_array) {
                 v
             } else {
                 text_result(&v, false)
             }
         }
-        Err(e) => {
-            let e = e.into_plugin_error();
-            text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true)
-        }
+        Err(e) => text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true),
     }
 }
 

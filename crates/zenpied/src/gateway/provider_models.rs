@@ -648,18 +648,25 @@ pub(crate) fn merge_discovered_models_into_router_settings(
     added
 }
 
+fn router_settings_view(cfg: &zenpie_core::config::GatewayConfig) -> Value {
+    let mut base = match cfg.settings(ROUTER_CORE_ID, "default") {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    if !cfg.router.is_empty()
+        && let Value::Object(router_obj) = cfg.router.to_legacy_value()
+    {
+        for (k, v) in router_obj {
+            base.insert(k, v);
+        }
+    }
+    Value::Object(base)
+}
+
 fn sync_routes_for_entries(
     s: &Shared,
     entries: &[ProviderModelsEntry],
 ) -> Result<Vec<String>, GatewayError> {
-    let has_router_core = s
-        .plugin_infos()
-        .iter()
-        .any(|info| info.id == ROUTER_CORE_ID)
-        || s.config().plugin_settings.contains_key(ROUTER_CORE_ID);
-    if !has_router_core {
-        return Ok(Vec::new());
-    }
     let ok_entries: Vec<&ProviderModelsEntry> = entries
         .iter()
         .filter(|e| e.status == ProviderModelFetchStatus::Ok && !e.models.is_empty())
@@ -668,7 +675,7 @@ fn sync_routes_for_entries(
         return Ok(Vec::new());
     }
     // 预演一次，若没有任何新增模型则跳过写盘，避免产生无意义的配置版本递增
-    let mut preview = s.config().settings(ROUTER_CORE_ID, "default");
+    let mut preview = router_settings_view(&s.config());
     let mut preview_added = Vec::new();
     for entry in &ok_entries {
         preview_added.extend(merge_discovered_models_into_router_settings(
@@ -684,7 +691,7 @@ fn sync_routes_for_entries(
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
-        let mut settings = cfg.settings(ROUTER_CORE_ID, "default");
+        let mut settings = router_settings_view(cfg);
         let mut added = Vec::new();
         for entry in &ok_entries {
             added.extend(merge_discovered_models_into_router_settings(
@@ -697,6 +704,7 @@ fn sync_routes_for_entries(
             ));
         }
         if !added.is_empty() {
+            cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
             cfg.plugin_settings
                 .entry(ROUTER_CORE_ID.to_string())
                 .or_default()
