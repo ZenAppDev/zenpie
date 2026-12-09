@@ -3,7 +3,7 @@
 //!
 //! 全部使用真实 `zenpied` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 四协议上游 +
 //! 仓内编译的真实 Core Wasm 插件（`GuestVariant::Gateway` ABI 1.0 + `GuestVariant::Protocol` ABI 1.1）：
-//! 零外网、零共享全局状态。若旁路插件仓已包含官方 `core/protocol-hub`，额外执行官方插件实测冒烟。
+//! 零外网、零共享全局状态。若旁路插件仓已包含官方 `core/protocol-bridge`，额外执行官方插件实测冒烟。
 
 #![forbid(unsafe_code)]
 
@@ -1593,14 +1593,14 @@ async fn e2e_proto_007_concurrent_sse_streams_cancellation_and_handle_leak_check
     }
 }
 
-/// 官方 `protocol-hub` + `router-core` + `provider-std` 联合实测冒烟：
-/// 当旁路 `zenpie-plugins` 仓已包含 `core/protocol-hub/plugin.toml` 时执行，CI 若检出旧版 `zenpie-plugins@main` 则优雅跳过。
+/// 官方 `protocol-bridge` + `router-core` + `provider-std` 联合实测冒烟：
+/// 当旁路 `zenpie-plugins` 仓已包含 `core/protocol-bridge/plugin.toml` 时执行，CI 若检出旧版 `zenpie-plugins@main` 则优雅跳过。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e2e_proto_official_protocol_hub_and_router_core_smoke() {
+async fn e2e_proto_official_protocol_bridge_and_router_core_smoke() {
     let repo = zenpie_e2e::official::plugins_repo();
-    if !repo.join("core/protocol-hub/plugin.toml").is_file() {
+    if !repo.join("core/protocol-bridge/plugin.toml").is_file() {
         eprintln!(
-            "skip official protocol-hub smoke: {} does not contain core/protocol-hub yet",
+            "skip official protocol-bridge smoke: {} does not contain core/protocol-bridge yet",
             repo.display()
         );
         return;
@@ -1609,13 +1609,13 @@ async fn e2e_proto_official_protocol_hub_and_router_core_smoke() {
     let (up, _) = start_four_protocol_upstream().await;
     let home = tempfile::tempdir().expect("home");
     zenpie_e2e::official::install_official(home.path(), "core/router-core");
-    zenpie_e2e::official::install_official(home.path(), "core/protocol-hub");
+    zenpie_e2e::official::install_official(home.path(), "core/protocol-bridge");
     zenpie_e2e::official::install_official(home.path(), "providers/std");
 
     let d = Daemon::start(home.path(), &DaemonOptions::default());
     let admin = d.admin_client();
     activate(&admin, "router-core").await;
-    activate(&admin, "protocol-hub").await;
+    activate(&admin, "protocol-bridge").await;
     activate(&admin, "provider-std").await;
     let _: Value = admin
         .put(
@@ -1733,7 +1733,7 @@ async fn e2e_proto_official_protocol_hub_and_router_core_smoke() {
     assert!(b2s.contains("Hello ") && b2s.contains("from-gemini!"));
 
     let st = admin.protocol().await.expect("status");
-    assert_eq!(st.active_plugin.as_deref(), Some("protocol-hub"));
+    assert_eq!(st.active_plugin.as_deref(), Some("protocol-bridge"));
     assert_eq!(st.translations_ok, 4);
     assert_eq!(st.translations_failed, 0);
 }

@@ -2002,9 +2002,9 @@ mod tests {
         );
 
         // 3. External plugin active
-        let ext = vec![sample_protocol_plugin("protocol-hub", "Protocol Hub", true)];
+        let ext = vec![sample_protocol_plugin("protocol-bridge", "Protocol Bridge", true)];
         let plugin_status = ProtocolStatus {
-            active_plugin: Some("protocol-hub".into()),
+            active_plugin: Some("protocol-bridge".into()),
             generation: Some(3),
             capabilities: Some(builtin_caps()),
             ..ProtocolStatus::default()
@@ -2012,23 +2012,23 @@ mod tests {
         assert_eq!(
             resolve_engine_state(&plugin_status, &ext, true),
             ProtocolEngineState::PluginActive {
-                plugin_id: "protocol-hub".into(),
-                display_name: "Protocol Hub".into(),
+                plugin_id: "protocol-bridge".into(),
+                display_name: "Protocol Bridge".into(),
                 generation: Some(3),
             }
         );
 
         // 4. External plugin installed on disk but explicitly disabled -> Warn (passthrough only)
         let ext_disabled = vec![sample_protocol_plugin(
-            "protocol-hub",
-            "Protocol Hub",
+            "protocol-bridge",
+            "Protocol Bridge",
             false,
         )];
         let disabled_state = resolve_engine_state(&empty, &ext_disabled, true);
         assert_eq!(
             disabled_state,
             ProtocolEngineState::ExternalDisabled {
-                installed_ids: vec!["protocol-hub".into()],
+                installed_ids: vec!["protocol-bridge".into()],
             }
         );
         assert_eq!(disabled_state.status(), Status::Warn);
