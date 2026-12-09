@@ -1,8 +1,9 @@
 //! Google Material 3 Insights pages:
 //! - `PageId::Usage` (`用量与额度`): 4-metric KPI strip (`tabular-nums`) + provider quota & balance cards
 //!   with smooth progress bars, reset countdowns, privacy masking, and actionable management-key setup.
-//! - `PageId::Requests` (`请求记录`): clickable compact request rows with `state_layer_hover` + smooth
-//!   `animate_sheet_enter` 520px right detail drawer (`RequestDetailSheet`).
+//! - `PageId::Requests` (`请求记录`): real-time `Agent -> ZenPie -> Provider` orbital flow canvas
+//!   (`flow_canvas.rs`) paired with clickable compact request rows (`state_layer_hover`) and a
+//!   smooth `animate_sheet_enter` 520px right detail drawer (`RequestDetailSheet`).
 //! - `PageId::Logs` (`运行日志`): connected switch between live gateway logs (level filter + search)
 //!   and persistent rolling log files under `~/.zenpie/logs/` (`LoadLogTail` + `OpenLogsDir`).
 
@@ -372,7 +373,7 @@ fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
     Some((days as u64) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-fn format_timestamp_hms(ms: u64) -> Option<String> {
+pub(super) fn format_timestamp_hms(ms: u64) -> Option<String> {
     if ms == 0 {
         return None;
     }
@@ -1456,13 +1457,20 @@ impl ShellView {
             list.into_any_element()
         };
 
+        let flow_hero = self.live_flow_canvas(live, cx);
+
         let left_main = self
             .padded()
             .flex_1()
             .min_w_0()
             .gap(px(14.))
             .child(header)
-            .child(scroll_column("live-requests-scroll").child(list_body));
+            .child(
+                scroll_column("live-requests-scroll")
+                    .gap(px(14.))
+                    .child(flow_hero)
+                    .child(list_body),
+            );
 
         div()
             .size_full()

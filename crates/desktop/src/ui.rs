@@ -37,6 +37,7 @@ use crate::tokens::{
 
 mod agents;
 mod components;
+mod flow_canvas;
 mod hub_drawer;
 mod key_sheet;
 mod matrix;
