@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch OCI image for headless `zenpied` (04-cicd-ota.md §4.1 / ADR-0012).
 # Local: docker build -t zenpied:dev .
-# Release: built per-arch and pushed by .github/workflows/rust.yml (release-image), see 04-cicd-ota.md §3.6.
+# Release: built per-arch and pushed by .github/workflows/ci.yml (release-image), see 04-cicd-ota.md §3.6.
 
 FROM rust:1-slim-bookworm AS builder
 

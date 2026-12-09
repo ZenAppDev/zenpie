@@ -283,7 +283,7 @@ tests/e2e/
 1. **校验架构依赖边**：核对 [`tests/deps/src/layers.rs`](../../tests/deps/src/layers.rs) 中 `zenpie-e2e` 的 `allows` 列表；若通过子进程驱动 `zenpied` 二进制，优先经构建产物路径拉起而非直接 `lib` 链接守护进程私有内部模块，确保 `cargo test -p zenpie-deps-guard` 全绿。
 2. **封装层专属 World**：在 `tests/e2e/src/<layer>.rs` 实现该层的环境容器（如 `DaemonWorld`），统一处理随机端口就绪探活、环境变量隔离、超时强杀与失败时 stdout/stderr 转储至 `artifact.rs`。
 3. **新增场景文件与解锁目录**：在 `tests/e2e/tests/<layer>_<topic>.rs` 落地真实可跑场景，同步将本文 §2 中对应场景从 `blocked` 更新为 `runnable`。
-4. **更新 CI 拓扑**：按 §6 评估该层在三平台的运行耗时与系统依赖（如 Linux `xvfb`），接入 `.github/workflows/rust.yml` 并验证失败时 Artifact 上传生效。
+4. **更新 CI 拓扑**：按 §6 评估该层在三平台的运行耗时与系统依赖（如 Linux `xvfb`），接入 `.github/workflows/ci.yml` 并验证失败时 Artifact 上传生效。
 
 ---
 
@@ -291,7 +291,7 @@ tests/e2e/
 
 ### 6.1 本 PR 已落地部分（M0 现阶段）
 
-当前可运行的 Layer A（`inproc`）整层执行耗时 `< 1s`。若单独拆分新 GitHub Actions Job，三平台需额外冷启动 3 台 Runner 并重复编译整个依赖树（增加数分钟等待，零实际收益）。因此本 PR 在 [`.github/workflows/rust.yml`](../../.github/workflows/rust.yml) 采取**“复用三平台 `test` 矩阵缓存 + 独立具名 E2E 步骤 + 失败诊断 Artifact 自动归档”**：
+当前可运行的 Layer A（`inproc`）整层执行耗时 `< 1s`。若单独拆分新 GitHub Actions Job，三平台需额外冷启动 3 台 Runner 并重复编译整个依赖树（增加数分钟等待，零实际收益）。因此本 PR 在 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) 采取**“复用三平台 `test` 矩阵缓存 + 独立具名 E2E 步骤 + 失败诊断 Artifact 自动归档”**：
 
 1. **三平台全覆盖**：在 `ubuntu-latest`、`macos-latest`、`windows-latest` 原生矩阵上常驻执行（全局 `RUSTFLAGS: -D warnings`）。
 2. **单测与 E2E 步骤物理分离（零重复编译）**：
