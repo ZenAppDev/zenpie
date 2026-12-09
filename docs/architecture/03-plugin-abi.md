@@ -1,7 +1,7 @@
 # zenpie 插件 ABI 契约与运行时加载器规范
 
 > 状态：v1.0 定版（2026-12-08，`api` / `abi` / `decl` 冻结于 `1.0`，见 §8.1；Track B 移出 `1.0` 范围见 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)，`0.1` 退役见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，Core Wasm 二进制协议见 [core-wasm-abi.md](../specs/core-wasm-abi.md)，索引发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试见 [06-e2e-testing.md](06-e2e-testing.md)，其余架构与 ADR 索引见 [docs/INDEX.md](../INDEX.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，Core Wasm 二进制协议见 [core-wasm-abi.md](../specs/core-wasm-abi.md)，索引发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试见 [06-e2e-testing.md](06-e2e-testing.md)，其余架构与 ADR 索引见 [docs/INDEX.md](../INDEX.md)。
 > 适用范围：定义 `zenpie-abi`、`zenpie-plugin`、`zenpie-host`、`zenpie-agent` 与 `zenpie-plugin-test` 的契约边界、打包分发格式、能力隔离规则与加载器生命周期。
 
 ---
@@ -163,7 +163,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 ### 6.2 GitHub 仓库分发、索引自发现与无密钥签名信任模型
 
-完整的 `registry.json` Schema、索引自动生成流水线、客户端自发现、权限 Diff 审批与回滚流程见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)。
+索引自发现、来源绑定校验与权限 Diff 热更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，实现以 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs) 为准。
 
 zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同一套安装链路：
 

@@ -1,6 +1,6 @@
 # zenpie 端到端测试框架与可扩展验收规范
 
-> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
+> 状态：草案 v3（2026-12-08），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 自更新规范见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线规范见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的端到端（E2E）测试五层模型、M0–M4 里程碑验收场景目录（Scenario Catalog）、无外网确定性（Hermetic）工程约定、BDD 选型立场与零 C 依赖实测结论、新场景/夹具/Fake/新层扩展步骤清单、CI 集成排期及 PR 真实验证证据规范。
 
 ---
@@ -42,13 +42,13 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | **Layer D**<br>插件契约一致性 E2E | `plugin-conformance`<br>[`crates/zenpie-plugin-test`](../../crates/zenpie-plugin-test)<br>`tests/e2e/tests/conformance_*.rs` | `zenpie-plugin-test` 提供零宿主内部依赖的 `FakeHost` 与 7 项标准合规套件（[03-plugin-abi.md §8.2](03-plugin-abi.md)）；主仓 `tests/e2e` 用同一夹具交叉跑 `FakeHost` 与真实 `zenpie-host` 防语义漂移；`ZenAppDev/zenpie-plugins` 与社区插件仓直接在 `dev-dependencies` 引入 `zenpie-plugin-test` 驱动 `.wasm` / `rust-dylib` 双产物 | `FakeHost` 纯内存沙箱（可控能力开关、虚拟 HTTP 桩、确定性 `BodyHandle` 引用计数表、只读虚拟文件树），零磁盘外溢、零真实网络 | `zenpie-plugin-test`<br>`zenpie-plugin`<br>`zenpie-abi`<br>`zenpie-decl`<br>外仓全部插件 | 主仓 `contract-package` + 三平台 `cargo test` **PR 常驻**（`<= 1 min`）；`zenpie-plugins` 仓每次插件 PR 与发版 Tag **常驻必跑** |
 | **Layer E**<br>发版打包与双进程 OTA 冒烟 | `ota-release`<br>`scripts/* --self-test`<br>`tests/e2e/tests/ota_*.rs`<br>（对接 [04-cicd-ota.md](04-cicd-ota.md)） | ① 发版脚本自测在临时裸 Git 仓验证版本仲裁、`CHANGELOG.md` 门禁与 `advance-main` 无强推重放；② OTA 冒烟将两组不同测试版本号的真实二进制装入临时目录，由本地 `axum` Fake GitHub Releases 服务提供归档与 `.sha256`，真实触发平台替换器完成排空、原子替换、重启与 3 次熔断对账 | 同文件系统临时安装目录与 `<data-dir>/update/`、`127.0.0.1:0` 本地 Fake Release Server、裸 Git 临时仓，严禁请求真实 `api.github.com` 或写入系统安装目录 | `zenpie-core`<br>`zenpie-x`<br>`zenpied`<br>`desktop`<br>`scripts/` | 脚本 `--self-test` 与协议级四重校验 E2E **PR 常驻**（`ubuntu-latest`，`< 1 min`）；三平台双二进制跨进程替换冒烟在更新器/打包变更 PR、`main` 与 `[release]` 流水线必跑（`<= 3 min`） |
 
-> **Layer D 跨仓复用边界（对齐 `tests/deps`）**：`zenpie-plugin-test` 属于独立发版至 crates.io 的公开契约套件，在 `tests/deps/src/layers.rs` 中仅允许依赖 `zenpie-abi`、`zenpie-decl`、`zenpie-plugin`，**绝不反向依赖 `zenpie-host`**。因此 `zenpie-plugins` 及任意社区插件仓库无需拉取 ZenPie 主仓源码，仅凭 `cargo test` 即可复用完整一致性检查，再衔接 `zenpied plugins pack` 与 `registry.json` 自动生成流水线（[05-plugin-discovery-update.md §2.2](05-plugin-discovery-update.md)）。
+> **Layer D 跨仓复用边界（对齐 `tests/deps`）**：`zenpie-plugin-test` 属于独立发版至 crates.io 的公开契约套件，在 `tests/deps/src/layers.rs` 中仅允许依赖 `zenpie-abi`、`zenpie-decl`、`zenpie-plugin`，**绝不反向依赖 `zenpie-host`**。因此 `zenpie-plugins` 及任意社区插件仓库无需拉取 ZenPie 主仓源码，仅凭 `cargo test` 即可复用完整一致性检查，再衔接 `zenpied plugins pack` 与 `registry.json` 自动生成流水线（[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）。
 
 ---
 
 ## 2. 场景目录（Scenario Catalog：M0–M4 逐条映射）
 
-本目录将 [01-architecture.md §10](01-architecture.md) M0–M4 每个里程碑的核心交付与完成标准（结合 [03-plugin-abi.md §7–§8](03-plugin-abi.md)、[04-cicd-ota.md §7](04-cicd-ota.md)、[05-plugin-discovery-update.md §7](05-plugin-discovery-update.md)）逐条映射为稳定场景 ID。
+本目录将 [01-architecture.md §10](01-architecture.md) M0–M4 每个里程碑的核心交付与完成标准（结合 [03-plugin-abi.md §7–§8](03-plugin-abi.md)、[04-cicd-ota.md §7](04-cicd-ota.md)、[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）逐条映射为稳定场景 ID。
 
 > **铁律**：状态为 `blocked: <原因>` 的场景**只登记在本规范目录中跟踪**，严禁在 `tests/e2e` 代码里提前编造空测试、永真桩或 `#[ignore]` 占位假用例；待对应能力落地的同一个 PR 将场景实现为真实测试并把状态翻转为 `runnable`。
 

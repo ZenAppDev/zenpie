@@ -1,6 +1,6 @@
 # zenpie CI/CD 发版计划与 OTA 自更新规范
 
-> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，插件索引自发现与更新规范见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
+> 状态：草案 v2（2026-12-07），配套架构总览见 [01-architecture.md](01-architecture.md)，桌面端布局规范见 [02-layout.md](02-layout.md)，插件 ABI 与加载器规范见 [03-plugin-abi.md](03-plugin-abi.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 > 适用范围：定义主仓库 `ZenAppDev/zenpie` 的三平台 CI 质量门禁、人工克制触发的自动化发版流水线、产物矩阵与分阶段代码签名策略、双进程（`zenpie-desktop` + `zenpied`）纯 Rust OTA 自更新状态机，以及契约 crate 与独立插件仓库 `ZenAppDev/zenpie-plugins` 的发版协同。
 
 ---
@@ -355,9 +355,9 @@ ZenPie 的微内核与插件物理分离，三类产物各自独立演进、清�
 | --- | --- | --- | --- | --- |
 | **微内核运行时**<br>（`zenpie-desktop` + `zenpied`） | `ZenAppDev/zenpie` | 工作区统一 SemVer，Tag `vX.Y.Z` | GitHub Releases（归档 + `.dmg` + `.sha256`）+ GHCR 镜像 | 内建纯 Rust OTA / `zenpied update` / Docker tag |
 | **5 个公开契约 Crate**<br>（`zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test`） | `ZenAppDev/zenpie` | 遵循 [03-plugin-abi.md §8.1](03-plugin-abi.md) 三维版本演进，自 `1.0.0` 起 crate 版本独立于宿主工作区版本（宿主 `[release]` 只改写与工作区同版本的内部 crate），独立于桌面端 UI 补丁发版（如 `sdk-vX.Y.Z`） | crates.io（PR 期由 `contract-package` 强制守护独立打包） | 插件作者按 SemVer 升级依赖；微内核补丁发布不迫使插件重编 |
-| **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `revision`、`sha256`、`abi_version`、`min_host_version`） | 基于 `registry.json` 索引自发现与权限 Diff 热更新（[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） |
+| **官方与社区插件**<br>（`core/`、`providers/`、`agents/` 等） | `ZenAppDev/zenpie-plugins` 与任意社区仓库 | 单插件独立 SemVer，Tag `<plugin-id>-v<ver>` | GitHub Releases `.zenpie-plugin`（纯 Rust `tar`+`flate2`）+ `registry.json`（含 `revision`、`sha256`、`abi_version`、`min_host_version`） | 基于 `registry.json` 索引自发现与权限 Diff 热更新（[ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)） |
 
-> **插件仓 CI 流水线要点**：每个插件变更时自动编译 Core Wasm（`wasm32-unknown-unknown`，及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并自动重建校验 `registry.json`（详见 [05-plugin-discovery-update.md §2](05-plugin-discovery-update.md)）。
+> **插件仓 CI 流水线要点**：每个插件变更时自动编译 Core Wasm（`wasm32-unknown-unknown`，及按需 `rust-dylib`）→ 运行 `zenpie-plugin-test` 一致性测试套件（覆盖 `dump_decl` 契约、权限越界拒绝、独占基数冲突）→ 使用 `zenpied plugins pack` 打包 `.zenpie-plugin` 并计算确定性 SHA-256 → 发布对应 Release 资产并自动重建校验 `registry.json`（详见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)）。
 
 ---
 

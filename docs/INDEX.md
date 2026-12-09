@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（9 条）
+## ADR（10 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -15,6 +15,7 @@
 - [ADR-0010](adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md) Add exclusive protocol slot with ABI 1.1 for MxN translation · 重查：wasmi streaming SSE translation hits a throughput or fuel ceiling in Phase 0 spike, or the host ships ABI 2.0
 - [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, ABI introduces a 1.1 minor generation, or a contract crate must release in lockstep with the host
 - [ADR-0012](adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
+- [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 
 ## 按代码位置
 
@@ -33,13 +34,17 @@
 - `crates/zenpie-core/**`：ADR-0007
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-host/src/`
+  - `discovery.rs`：ADR-0013
   - `manifest.rs`：ADR-0011
+  - `package.rs`：ADR-0013
   - `slot.rs`：ADR-0010
 - `crates/zenpie-host/src/wasm/**`：ADR-0011
 - `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
-- `crates/zenpied/src/gateway/inference.rs`：ADR-0010
+- `crates/zenpied/src/gateway/`
+  - `discovery.rs`：ADR-0013
+  - `inference.rs`：ADR-0010
 - `docs/architecture/`
   - `03-plugin-abi.md`：ADR-0002、ADR-0006
   - `11-persistence-and-caching.md`：ADR-0007
@@ -62,7 +67,6 @@
 - [architecture/02-layout.md](architecture/02-layout.md)
 - [architecture/03-plugin-abi.md](architecture/03-plugin-abi.md)
 - [architecture/04-cicd-ota.md](architecture/04-cicd-ota.md)
-- [architecture/05-plugin-discovery-update.md](architecture/05-plugin-discovery-update.md)
 - [architecture/06-e2e-testing.md](architecture/06-e2e-testing.md)
 - [architecture/07-websearch.md](architecture/07-websearch.md)
 - [architecture/08-multi-instance-federation.md](architecture/08-multi-instance-federation.md)
@@ -72,7 +76,6 @@
 - [architecture/12-middleware-and-observer.md](architecture/12-middleware-and-observer.md)
 - [architecture/13-cross-device-sync.md](architecture/13-cross-device-sync.md)
 - [architecture/14-protocol-translation.md](architecture/14-protocol-translation.md)
-- [knowledge/m0-desktop-prototype.md](knowledge/m0-desktop-prototype.md)
 - [knowledge/wasmi-spike-results.md](knowledge/wasmi-spike-results.md)
 - [knowledge/zero-c-dependency-audit.md](knowledge/zero-c-dependency-audit.md)
 

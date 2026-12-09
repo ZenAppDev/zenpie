@@ -82,7 +82,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ## 插件生态
 
-- **安装插件。** 官方插件仓库提供 `registry.json` 目录，社区也可以在独立仓库发布 `.zenpie-plugin` 包。ZenPie 会校验包摘要，并展示权限变更供用户确认。[官方插件](https://github.com/ZenAppDev/zenpie-plugins) · [插件发现与更新](docs/architecture/05-plugin-discovery-update.md)
+- **安装插件。** 官方插件仓库提供 `registry.json` 目录，社区也可以在独立仓库发布 `.zenpie-plugin` 包。ZenPie 会校验包摘要，并展示权限变更供用户确认。[官方插件](https://github.com/ZenAppDev/zenpie-plugins) · [插件发现与更新决策](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
 - **开发插件。** ZenPie 采用 `1.0` 版插件 ABI、声明式 UI 和管理 API 契约（预发布 `0.1` ABI 兼容已退役）。插件 `1.0` 基线覆盖纯声明包与由 `wasmi` 解释执行的 Core WebAssembly。开发时可使用 `zenpie-plugin` Rust SDK、`zenpie-plugin-test` 合规测试套件和离线预览工具 `zenpie-preview`。[插件 ABI 指南](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [变更日志](CHANGELOG.md)
 - **M4 计划。** 中间件与观察者管线、通过私有 Git 仓库跨设备同步均已完成设计，待实现。[中间件与观察者](docs/architecture/12-middleware-and-observer.md) · [跨设备同步](docs/architecture/13-cross-device-sync.md)
 

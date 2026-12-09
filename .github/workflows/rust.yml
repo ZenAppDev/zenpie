@@ -5,7 +5,7 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/architecture/assets/**'
-      - 'docs/knowledge/assets/m0-desktop/**'
+      - 'docs/archive/assets/m0-desktop/**'
       - 'assets/brand/web/**'
       - 'assets/brand/svg/logo/**'
       - 'assets/brand/svg/symbol/**'
@@ -51,7 +51,7 @@ jobs:
             git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- . \
               ':(exclude,glob)**/*.md' \
               ':(exclude,glob)docs/architecture/assets/**' \
-              ':(exclude,glob)docs/knowledge/assets/m0-desktop/**' \
+              ':(exclude,glob)docs/archive/assets/m0-desktop/**' \
               ':(exclude,glob)assets/brand/web/**' \
               ':(exclude,glob)assets/brand/svg/logo/**' \
               ':(exclude,glob)assets/brand/svg/symbol/**' \

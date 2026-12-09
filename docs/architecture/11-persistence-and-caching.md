@@ -1,7 +1,7 @@
 # zenpie 本地优先持久化与多层缓存架构规范
 
 > 状态：草案 v1（2026-12-08）。
-> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新见 [05-plugin-discovery-update.md](05-plugin-discovery-update.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
+> 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，WebSearch 规范见 [07-websearch.md](07-websearch.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)。
 > 适用范围：定义 ZenPie 全栈（`zenpied`、`zenpie-agent`、`zenpie-desktop`）的**本地优先（Local-First）持久化分层、`~/.zenpie/` 统一目录布局与单写者边界、多层缓存与 Stale-While-Revalidate（SWR）异步刷新机制、启动与插件中心零网络阻塞规范、崩溃自愈与 E2E 验收锚点**。
 
 ---
@@ -216,7 +216,7 @@
 
 ## 5. 桌面端交互对齐与空状态约束
 
-与 [02-layout.md §4.3 / §6](02-layout.md) 及 [05-plugin-discovery-update.md §6.3](05-plugin-discovery-update.md) 保持严格一致：
+与 [02-layout.md §4.3 / §6](02-layout.md) 及 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) 保持严格一致：
 
 1. **打开「插件中心」的确定性体验**：
    - **有本地已装插件时**：无论联网、弱网还是完全离线，进入「插件中心」**第一帧即完整显示全部已安装插件、版本号、所属宿主、运行态与启停/卸载/回退按钮**，绝不允许出现「正在加载插件索引…」把本地插件挡住。

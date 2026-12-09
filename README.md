@@ -82,7 +82,7 @@ The microkernel enforces plugin permissions and lets official and community plug
 
 ## Plugin ecosystem
 
-- **Install plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery and updates](docs/architecture/05-plugin-discovery-update.md)
+- **Install plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery ADR](docs/adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)
 - **Build plugins.** ZenPie uses the `1.0` plugin ABI, declarative UI, and management API contracts (pre-1.0 `0.1` ABI compatibility has been retired). The `1.0` plugin baseline covers declarative packages and Core WebAssembly interpreted by `wasmi`. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
 - **Planned for M4.** The middleware and observer pipeline and cross-device sync over private Git repositories have specifications and await implementation. [Middleware and observers](docs/architecture/12-middleware-and-observer.md) · [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
