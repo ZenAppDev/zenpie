@@ -649,6 +649,178 @@ impl SearchHubConfig {
     }
 }
 
+/// Per-provider model visibility selection mode (`GatewayConfig::model_visibility`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSelectionMode {
+    /// All discovered models are enabled unless listed in `disabled` (default).
+    #[default]
+    All,
+    /// Only models explicitly listed in `enabled` are active.
+    Allowlist,
+}
+
+impl ModelSelectionMode {
+    /// Stable wire representation (`"all"` / `"allowlist"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Allowlist => "allowlist",
+        }
+    }
+
+    /// Parse from wire string (`"all"` / `"allowlist"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "allowlist" => Some(Self::Allowlist),
+            _ => None,
+        }
+    }
+}
+
+/// Per-provider model enable/disable selection persisted in `gateway.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProviderModelSelection {
+    /// Selection strategy (`all` or `allowlist`).
+    #[serde(default)]
+    pub mode: ModelSelectionMode,
+    /// Explicitly enabled model IDs (used in `allowlist` mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled: Vec<String>,
+    /// Explicitly disabled model IDs (used in `all` mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
+}
+
+fn clean_unique_strings(items: &[String]) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+impl ProviderModelSelection {
+    /// Whether this selection matches the default (all models enabled, no overrides).
+    pub fn is_default(&self) -> bool {
+        self.mode == ModelSelectionMode::All && self.enabled.is_empty() && self.disabled.is_empty()
+    }
+
+    /// Return a trimmed, deduplicated copy.
+    pub fn normalized(&self) -> Self {
+        Self {
+            mode: self.mode,
+            enabled: clean_unique_strings(&self.enabled),
+            disabled: clean_unique_strings(&self.disabled),
+        }
+    }
+
+    /// Evaluate whether `model_id` is enabled under this selection.
+    pub fn is_model_enabled(&self, model_id: &str) -> bool {
+        let id = model_id.trim();
+        if id.is_empty() {
+            return false;
+        }
+        match self.mode {
+            ModelSelectionMode::All => !self.disabled.iter().any(|m| m == id),
+            ModelSelectionMode::Allowlist => {
+                self.enabled.iter().any(|m| m == id) && !self.disabled.iter().any(|m| m == id)
+            }
+        }
+    }
+}
+
+/// Canonical lookup key in [`GatewayConfig::model_visibility`] (`"{plugin_id}/{provider_id}"`).
+pub fn model_visibility_key(plugin_id: &str, provider_id: &str) -> String {
+    format!("{}/{}", plugin_id.trim(), provider_id.trim())
+}
+
+/// Global and per-agent model policy overrides (context window cap & default reasoning effort).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ModelPolicyConfig {
+    /// Global maximum context window in tokens (e.g., `524288` for 512k). `None` means no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_max_context_tokens: Option<u64>,
+    /// Per-agent maximum context window overrides (`agent_id -> tokens`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_agent_max_context_tokens: BTreeMap<String, u64>,
+    /// Per-agent default reasoning effort overrides (`agent_id -> effort`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_agent_reasoning_effort: BTreeMap<String, String>,
+}
+
+impl ModelPolicyConfig {
+    /// Whether no global or per-agent policy overrides are set.
+    pub fn is_empty(&self) -> bool {
+        self.global_max_context_tokens.is_none()
+            && self.per_agent_max_context_tokens.is_empty()
+            && self.per_agent_reasoning_effort.is_empty()
+    }
+
+    /// Return a normalized copy (dropping zero caps and empty keys/values).
+    pub fn normalized(&self) -> Self {
+        let global_max_context_tokens = self.global_max_context_tokens.filter(|&v| v > 0);
+        let per_agent_max_context_tokens = self
+            .per_agent_max_context_tokens
+            .iter()
+            .filter_map(|(k, &v)| {
+                let key = k.trim();
+                (!key.is_empty() && v > 0).then(|| (key.to_string(), v))
+            })
+            .collect();
+        let per_agent_reasoning_effort = self
+            .per_agent_reasoning_effort
+            .iter()
+            .filter_map(|(k, v)| {
+                let key = k.trim();
+                let val = v.trim().to_ascii_lowercase();
+                (!key.is_empty() && !val.is_empty()).then(|| (key.to_string(), val))
+            })
+            .collect();
+        Self {
+            global_max_context_tokens,
+            per_agent_max_context_tokens,
+            per_agent_reasoning_effort,
+        }
+    }
+
+    /// Resolve effective context cap for an optional `agent`:
+    /// per-agent override takes precedence over `global_max_context_tokens`.
+    pub fn effective_context_cap(&self, agent: Option<&str>) -> Option<u64> {
+        if let Some(a) = agent.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(&cap) = self.per_agent_max_context_tokens.get(a)
+            && cap > 0
+        {
+            return Some(cap);
+        }
+        self.global_max_context_tokens.filter(|&v| v > 0)
+    }
+
+    /// Apply context cap to a model's native context limit: `min(native, cap)`.
+    /// Never inflates smaller models or fabricates a limit when `native` is `None`.
+    pub fn cap_context(&self, agent: Option<&str>, native: Option<u64>) -> Option<u64> {
+        let native = native?;
+        match self.effective_context_cap(agent) {
+            Some(cap) => Some(native.min(cap)),
+            None => Some(native),
+        }
+    }
+
+    /// Configured default reasoning effort for an optional `agent`.
+    pub fn reasoning_effort_for_agent(&self, agent: Option<&str>) -> Option<&str> {
+        let a = agent.map(str::trim).filter(|s| !s.is_empty())?;
+        self.per_agent_reasoning_effort
+            .get(a)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+}
+
 /// `gateway.json` 的全部内容。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayConfig {
@@ -705,6 +877,12 @@ pub struct GatewayConfig {
     /// Built-in Skills Hub configuration.
     #[serde(default, skip_serializing_if = "SkillsHubConfig::is_default")]
     pub skills: SkillsHubConfig,
+    /// Per-provider model visibility (`"{plugin_id}/{provider_id}" -> selection`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_visibility: BTreeMap<String, ProviderModelSelection>,
+    /// Global and per-agent model context cap & reasoning effort policy.
+    #[serde(default, skip_serializing_if = "ModelPolicyConfig::is_empty")]
+    pub model_policy: ModelPolicyConfig,
     /// 出站网络。
     #[serde(default)]
     pub net: NetSettings,
@@ -731,6 +909,8 @@ impl Default for GatewayConfig {
             mcp: McpHubConfig::default(),
             search: SearchHubConfig::default(),
             skills: SkillsHubConfig::default(),
+            model_visibility: BTreeMap::new(),
+            model_policy: ModelPolicyConfig::default(),
             net: NetSettings::default(),
         }
     }
@@ -1042,6 +1222,37 @@ impl GatewayConfig {
             .and_then(|m| m.get(module_id))
             .cloned()
             .unwrap_or_else(|| Value::Object(Default::default()))
+    }
+
+    /// Return the configured model selection for `(plugin_id, provider_id)` (defaults to `All`).
+    pub fn model_selection(&self, plugin_id: &str, provider_id: &str) -> ProviderModelSelection {
+        let key = model_visibility_key(plugin_id, provider_id);
+        self.model_visibility.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// Check whether `model_id` is enabled for `(plugin_id, provider_id)`.
+    pub fn is_model_enabled(&self, plugin_id: &str, provider_id: &str, model_id: &str) -> bool {
+        let key = model_visibility_key(plugin_id, provider_id);
+        match self.model_visibility.get(&key) {
+            Some(sel) => sel.is_model_enabled(model_id),
+            None => !model_id.trim().is_empty(),
+        }
+    }
+
+    /// Update per-provider model visibility selection (removes default entries to keep JSON minimal).
+    pub fn set_model_selection(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        selection: ProviderModelSelection,
+    ) {
+        let key = model_visibility_key(plugin_id, provider_id);
+        let norm = selection.normalized();
+        if norm.is_default() {
+            self.model_visibility.remove(&key);
+        } else {
+            self.model_visibility.insert(key, norm);
+        }
     }
 
     /// One-time lossless migration from legacy `plugin_settings["router-core"]["default"]` and
@@ -1548,5 +1759,102 @@ mod tests {
         assert!(loaded.mcp.enabled);
         assert!(loaded.skills.enabled);
         assert_eq!(loaded.protocol.lossy_mode, "best_effort");
+    }
+
+    #[test]
+    fn model_visibility_all_and_allowlist_modes_roundtrip() {
+        let mut cfg = GatewayConfig::default();
+        assert!(cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "anthropic/claude-4"));
+        assert!(!cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "  "));
+
+        // All mode: everything enabled except disabled list.
+        cfg.set_model_selection(
+            "provider-std",
+            "openai",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::All,
+                enabled: vec![],
+                disabled: vec!["gpt-4o-mini".into(), " gpt-4o-mini ".into()],
+            },
+        );
+        assert!(cfg.is_model_enabled("provider-std", "openai", "gpt-5"));
+        assert!(!cfg.is_model_enabled("provider-std", "openai", "gpt-4o-mini"));
+
+        // Allowlist mode: only explicitly enabled models are active.
+        cfg.set_model_selection(
+            "provider-zenmux",
+            "zenmux-builder",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: vec!["anthropic/claude-sonnet-4-6".into()],
+                disabled: vec![],
+            },
+        );
+        assert!(cfg.is_model_enabled(
+            "provider-zenmux",
+            "zenmux-builder",
+            "anthropic/claude-sonnet-4-6"
+        ));
+        assert!(!cfg.is_model_enabled("provider-zenmux", "zenmux-builder", "openai/gpt-5"));
+
+        // Resetting back to default removes map key.
+        cfg.set_model_selection("provider-std", "openai", ProviderModelSelection::default());
+        assert!(!cfg.model_visibility.contains_key("provider-std/openai"));
+
+        // JSON roundtrip preserves visibility.
+        let wire = serde_json::to_string(&cfg).expect("ser");
+        let back: GatewayConfig = serde_json::from_str(&wire).expect("de");
+        assert_eq!(back.model_visibility, cfg.model_visibility);
+    }
+
+    #[test]
+    fn model_policy_caps_context_without_inflating_and_resolves_per_agent_overrides() {
+        let policy = ModelPolicyConfig {
+            global_max_context_tokens: Some(524_288),
+            per_agent_max_context_tokens: BTreeMap::from([
+                ("claude".into(), 200_000),
+                ("codex".into(), 1_000_000),
+            ]),
+            per_agent_reasoning_effort: BTreeMap::from([
+                ("claude".into(), "high".into()),
+                ("zed".into(), "medium".into()),
+            ]),
+        }
+        .normalized();
+
+        assert_eq!(policy.effective_context_cap(None), Some(524_288));
+        assert_eq!(
+            policy.effective_context_cap(Some("opencode")),
+            Some(524_288)
+        );
+        assert_eq!(policy.effective_context_cap(Some("claude")), Some(200_000));
+        assert_eq!(policy.effective_context_cap(Some("codex")), Some(1_000_000));
+
+        // Capping 1M model to 512k globally and 200k for claude.
+        assert_eq!(policy.cap_context(None, Some(1_048_576)), Some(524_288));
+        assert_eq!(
+            policy.cap_context(Some("claude"), Some(1_048_576)),
+            Some(200_000)
+        );
+        // Never inflates smaller models!
+        assert_eq!(policy.cap_context(None, Some(128_000)), Some(128_000));
+        assert_eq!(
+            policy.cap_context(Some("codex"), Some(128_000)),
+            Some(128_000)
+        );
+        // Never fabricates a limit for unknown native context.
+        assert_eq!(policy.cap_context(None, None), None);
+        assert_eq!(policy.cap_context(Some("claude"), None), None);
+
+        assert_eq!(
+            policy.reasoning_effort_for_agent(Some("claude")),
+            Some("high")
+        );
+        assert_eq!(
+            policy.reasoning_effort_for_agent(Some("zed")),
+            Some("medium")
+        );
+        assert_eq!(policy.reasoning_effort_for_agent(Some("pi")), None);
+        assert_eq!(policy.reasoning_effort_for_agent(None), None);
     }
 }

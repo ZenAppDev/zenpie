@@ -356,16 +356,34 @@ pub fn zone_label(zone: NetworkZone) -> &'static str {
 }
 
 /// 「用量与日志」联邦视图的一行：一次请求从入口节点到对端节点的完整调用链（08 规范 §6.2）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TraceRow {
     /// 跨节点共享追踪 ID。
     pub request_id: String,
+    /// 开始时间（Unix 毫秒）。
+    pub started_at_ms: u64,
     /// `inference` / `mcp`。
     pub kind: String,
     /// 调用方 Agent。
     pub agent: String,
+    /// 调用方 API Key id。
+    pub key_id: Option<String>,
     /// 请求的模型或工具。
     pub target: String,
+    /// 入站协议（`openai_chat` / `openai_responses` / `anthropic` / `gemini`；MCP 为空）。
+    pub protocol: Option<String>,
+    /// 上游目标协议（跨协议转换时有值）。
+    pub upstream_protocol: Option<String>,
+    /// 是否触发跨协议转换。
+    pub translated: bool,
+    /// 跨协议转换告警摘要。
+    pub translation_warnings: Vec<String>,
+    /// 实际路由发往上游的模型 ID。
+    pub actual_model: Option<String>,
+    /// 上游响应载荷回传的实际服务模型 ID。
+    pub served_model: Option<String>,
+    /// 生效的思考强度（入站解析或网关注入）。
+    pub reasoning_effort: Option<String>,
     /// 最终承接本次请求的供应商 / 节点标签（如 `zenmux`、`peer:corp-gpu`、`MCP`）。
     pub provider: String,
     /// 返回给调用方的 HTTP 状态。
@@ -378,12 +396,22 @@ pub struct TraceRow {
     pub input_tokens: Option<u64>,
     /// 输出 Token 总数。
     pub output_tokens: Option<u64>,
+    /// 思考/推理 Token 数。
+    pub reasoning_tokens: Option<u64>,
+    /// 响应中是否观测到思考内容块。
+    pub reasoning_observed: bool,
     /// Prompt Cache 命中读取 Token 数。
     pub cache_read_tokens: Option<u64>,
     /// Prompt Cache 写入创建 Token 数。
     pub cache_write_tokens: Option<u64>,
+    /// 上游结束原因。
+    pub stop_reason: Option<String>,
+    /// 已脱敏错误摘要。
+    pub error_summary: Option<String>,
     /// 调用链（每跳带状态与延迟），如 `claude → 本机 → corp-gpu 200·42ms ⟶ [公司机房] provider-std/openai:qwen 200·38ms`。
     pub chain: String,
+    /// 完整路由跳数链。
+    pub hops: Vec<TraceHop>,
     /// 是否触发了用户显式放行的跨安全域回退。
     pub cross_zone_fallback: bool,
     /// 对端节点记录是否已关联上（对端未纳入桌面端直管时为 `false`）。
@@ -477,12 +505,13 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         }
         parts.push(seg);
     }
-    let resolved_provider = entry
+    let winning_hop = entry
         .hops
         .iter()
         .rev()
         .find(|h| h.outcome == "ok")
-        .or_else(|| entry.hops.last())
+        .or_else(|| entry.hops.last());
+    let resolved_provider = winning_hop
         .map(|h| match h.target.as_str() {
             "peer" => format!("peer:{}", h.peer_id.as_deref().unwrap_or("?")),
             "mcp" => "MCP".into(),
@@ -495,11 +524,33 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         .unwrap_or_else(|| "—".into());
 
     let downstream_tel = downstream.first().map(|r| &r.trace);
+    let actual_model = entry
+        .actual_model
+        .clone()
+        .or_else(|| winning_hop.and_then(|h| h.model.clone()))
+        .or_else(|| downstream_tel.and_then(|d| d.actual_model.clone()));
     TraceRow {
         request_id: entry.request_id.clone(),
+        started_at_ms: entry.started_at_ms,
         kind: entry.kind.clone(),
         agent: entry.agent.clone().unwrap_or_else(|| "—".into()),
+        key_id: entry.key_id.clone(),
         target: entry.model.clone().unwrap_or_else(|| "—".into()),
+        protocol: entry.protocol.clone(),
+        upstream_protocol: winning_hop.and_then(|h| h.upstream_protocol.clone()),
+        translated: winning_hop.is_some_and(|h| h.translated),
+        translation_warnings: winning_hop
+            .map(|h| h.translation_warnings.clone())
+            .unwrap_or_default(),
+        actual_model,
+        served_model: entry
+            .served_model
+            .clone()
+            .or_else(|| downstream_tel.and_then(|d| d.served_model.clone())),
+        reasoning_effort: entry
+            .reasoning_effort
+            .clone()
+            .or_else(|| downstream_tel.and_then(|d| d.reasoning_effort.clone())),
         provider: resolved_provider,
         status: entry.status,
         total_ms: entry.total_ms,
@@ -512,13 +563,27 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         output_tokens: entry
             .output_tokens
             .or_else(|| downstream_tel.and_then(|d| d.output_tokens)),
+        reasoning_tokens: entry
+            .reasoning_tokens
+            .or_else(|| downstream_tel.and_then(|d| d.reasoning_tokens)),
+        reasoning_observed: entry.reasoning_observed
+            || downstream_tel.is_some_and(|d| d.reasoning_observed),
         cache_read_tokens: entry
             .cache_read_tokens
             .or_else(|| downstream_tel.and_then(|d| d.cache_read_tokens)),
         cache_write_tokens: entry
             .cache_write_tokens
             .or_else(|| downstream_tel.and_then(|d| d.cache_write_tokens)),
+        stop_reason: entry
+            .stop_reason
+            .clone()
+            .or_else(|| downstream_tel.and_then(|d| d.stop_reason.clone())),
+        error_summary: entry
+            .error_summary
+            .clone()
+            .or_else(|| downstream_tel.and_then(|d| d.error_summary.clone())),
         chain: parts.join(" → "),
+        hops: entry.hops.clone(),
         cross_zone_fallback: entry.cross_zone_fallback,
         linked: any_linked,
     }
@@ -922,6 +987,13 @@ mod tests {
             cache_read_tokens: Some(200),
             cache_write_tokens: Some(50),
             cross_zone_fallback: false,
+            actual_model: Some("code-model-wire".into()),
+            served_model: Some("code-model-20260201".into()),
+            reasoning_effort: Some("high".into()),
+            reasoning_tokens: Some(32),
+            reasoning_observed: true,
+            stop_reason: Some("end_turn".into()),
+            error_summary: None,
             hops,
         }
     }
@@ -1003,6 +1075,18 @@ mod tests {
         assert_eq!(unlinked.output_tokens, Some(80));
         assert_eq!(unlinked.cache_read_tokens, Some(200));
         assert_eq!(unlinked.cache_write_tokens, Some(50));
+        assert_eq!(unlinked.key_id.as_deref(), Some("key_x"));
+        assert_eq!(unlinked.protocol.as_deref(), Some("openai"));
+        assert_eq!(unlinked.actual_model.as_deref(), Some("code-model-wire"));
+        assert_eq!(
+            unlinked.served_model.as_deref(),
+            Some("code-model-20260201")
+        );
+        assert_eq!(unlinked.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(unlinked.reasoning_tokens, Some(32));
+        assert!(unlinked.reasoning_observed);
+        assert_eq!(unlinked.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(unlinked.hops.len(), 2);
     }
 
     #[test]

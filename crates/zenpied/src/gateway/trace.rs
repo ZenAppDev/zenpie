@@ -44,6 +44,10 @@ pub(crate) struct TraceTelemetry {
     pub(crate) output_tokens: Option<u64>,
     pub(crate) cache_read_tokens: Option<u64>,
     pub(crate) cache_write_tokens: Option<u64>,
+    pub(crate) served_model: Option<String>,
+    pub(crate) reasoning_tokens: Option<u64>,
+    pub(crate) reasoning_observed: bool,
+    pub(crate) stop_reason: Option<String>,
 }
 
 /// 跨请求聚合的 Token、Cache 命中与首字速度（TTFT）汇总指标。
@@ -110,6 +114,18 @@ impl TraceStore {
                 }
                 if let Some(v) = telemetry.cache_write_tokens {
                     entry.cache_write_tokens = Some(v);
+                }
+                if let Some(m) = telemetry.served_model {
+                    entry.served_model = Some(m);
+                }
+                if let Some(v) = telemetry.reasoning_tokens {
+                    entry.reasoning_tokens = Some(v);
+                }
+                if telemetry.reasoning_observed {
+                    entry.reasoning_observed = true;
+                }
+                if let Some(sr) = telemetry.stop_reason {
+                    entry.stop_reason = Some(sr);
                 }
                 true
             } else {
@@ -237,20 +253,7 @@ impl TraceBuilder {
                 instance_id: instance_id.to_string(),
                 started_at_ms: unix_ms(),
                 kind: kind.to_string(),
-                agent: None,
-                key_id: None,
-                model: None,
-                protocol: None,
-                via: Vec::new(),
-                status: 0,
-                total_ms: 0,
-                ttft_ms: None,
-                input_tokens: None,
-                output_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                cross_zone_fallback: false,
-                hops: Vec::new(),
+                ..RequestTrace::default()
             },
             started: Instant::now(),
         }
@@ -343,6 +346,10 @@ mod tests {
                 output_tokens: Some(200),
                 cache_read_tokens: Some(750),
                 cache_write_tokens: Some(100),
+                served_model: Some("claude-sonnet-4-20260201".into()),
+                reasoning_tokens: Some(80),
+                reasoning_observed: true,
+                stop_reason: Some("end_turn".into()),
             },
         ));
         assert_eq!(hits.load(Ordering::Relaxed), 2);
@@ -355,6 +362,13 @@ mod tests {
         assert_eq!(latest[0].output_tokens, Some(200));
         assert_eq!(latest[0].cache_read_tokens, Some(750));
         assert_eq!(latest[0].cache_write_tokens, Some(100));
+        assert_eq!(
+            latest[0].served_model.as_deref(),
+            Some("claude-sonnet-4-20260201")
+        );
+        assert_eq!(latest[0].reasoning_tokens, Some(80));
+        assert!(latest[0].reasoning_observed);
+        assert_eq!(latest[0].stop_reason.as_deref(), Some("end_turn"));
 
         let summary = store.summarize_usage();
         assert_eq!(summary.inference_requests, 1);

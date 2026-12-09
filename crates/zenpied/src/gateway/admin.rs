@@ -14,17 +14,19 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    ADMIN_HEADER, AddPoolKeyRequest, ApiError, Assignment, ConfirmRequest, KeySummary,
-    McpConfigDto, NetworkZone, NewKeyRequest, NewKeyResponse, ObserverFlushResult, PipelineConfig,
-    PipelineStatus, PluginState, PoolKeyStatus, PoolStatus, ProtocolConfig, ProtocolStatus,
-    ProviderCapabilityInfo, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot,
-    ProviderQuotaStatus, RequestTrace, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
-    SearchConfigDto, SearchSourceDto, SkillsConfigDto, Status, UpdateMcpConfigRequest,
-    UpdatePoolKeyRequest, ZoneProfile, mask_secret, paths,
+    ADMIN_HEADER, AddPoolKeyRequest, ApiError, Assignment, ConfirmRequest, KeyPoolSpec, KeySummary,
+    LogFileInfo, LogTailResponse, McpConfigDto, ModelPolicyDto, NetworkConfigDto,
+    NetworkTestRequest, NetworkTestResultDto, NetworkZone, NewKeyRequest, NewKeyResponse,
+    ObserverFlushResult, PipelineConfig, PipelineStatus, PluginState, PoolKeyStatus, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderQuotaEntry,
+    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace,
+    RouterCandidateDto, RouterConfigDto, RouterRouteDto, SearchConfigDto, SearchSourceDto,
+    SkillsConfigDto, Status, UpdateMcpConfigRequest, UpdatePoolKeyRequest, ZoneProfile,
+    mask_secret, paths,
 };
 use zenpie_core::config::{
-    AdminKeyRecord, ApiKeyRecord, GatewayConfig, McpAssignmentRecord, NewPoolKey,
-    SearchSourceRecord, UpdatePoolKey, ZoneProfileRecord,
+    AdminKeyRecord, ApiKeyRecord, GatewayConfig, McpAssignmentRecord, ModelPolicyConfig,
+    NewPoolKey, SearchSourceRecord, UpdatePoolKey, ZoneProfileRecord,
 };
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
@@ -124,7 +126,15 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
         .route(paths::SHUTDOWN, post(shutdown))
-        .route("/api/v1/logs", get(logs))
+        .route(paths::LOGS, get(logs))
+        .route(paths::LOGS_FILES, get(list_log_files))
+        .route(paths::LOGS_TAIL, get(tail_log_file))
+        .route(
+            paths::MODELS_POLICY,
+            get(get_model_policy).put(put_model_policy),
+        )
+        .route(paths::NETWORK, get(get_network).put(put_network))
+        .route(paths::NETWORK_TEST, post(test_network))
         .route(paths::STORAGE, get(storage_stats))
         .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
         .route(paths::REQUESTS, get(requests))
@@ -823,6 +833,81 @@ struct ProviderDescriptor {
     protocols: Vec<String>,
     supports_custom_instances: Option<bool>,
     default_base_url: Option<String>,
+    extra_pools: Vec<KeyPoolSpec>,
+}
+
+fn parse_extra_pools(raw: Option<&Value>) -> Vec<KeyPoolSpec> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        let Some(pool) = entry
+            .get("pool")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|existing: &KeyPoolSpec| existing.pool == pool)
+        {
+            continue;
+        }
+        let label = entry
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(pool)
+            .to_string();
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let purpose = entry
+            .get("purpose")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let optional = entry
+            .get("optional")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let prefixes = entry
+            .get("prefixes")
+            .and_then(Value::as_array)
+            .map(|vals| {
+                vals.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let console_url = entry
+            .get("console_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(KeyPoolSpec {
+            pool: pool.to_string(),
+            label,
+            description,
+            purpose,
+            optional,
+            prefixes,
+            console_url,
+        });
+    }
+    out
 }
 
 fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
@@ -885,6 +970,7 @@ fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let extra_pools = parse_extra_pools(item.get("extra_pools"));
             Some(ProviderDescriptor {
                 id,
                 name,
@@ -894,6 +980,7 @@ fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor> {
                 protocols,
                 supports_custom_instances,
                 default_base_url,
+                extra_pools,
             })
         })
         .collect()
@@ -1076,6 +1163,7 @@ async fn list_providers(State(s): State<Arc<Shared>>) -> Json<Vec<ProviderCapabi
                         quota_pool: desc.quota_pool,
                         protocols: desc.protocols,
                         default_base_url: desc.default_base_url,
+                        extra_pools: desc.extra_pools,
                     })
                     .collect::<Vec<_>>()
             }
@@ -1308,6 +1396,224 @@ async fn logs(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::LogEntry>> {
     Json(entries)
 }
 
+/// `GET /api/v1/logs/files`：列出 `~/.zenpie/logs/` 下的持久化诊断与审计日志文件。
+async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<LogFileInfo>> {
+    let files = zenpie_x::logging::list_log_files(&s.dirs.logs)
+        .into_iter()
+        .map(|f| LogFileInfo {
+            name: f.name,
+            path: f.path.display().to_string(),
+            size_bytes: f.size_bytes,
+            modified_at: f.modified_at,
+        })
+        .collect();
+    Json(files)
+}
+
+#[derive(Debug, Deserialize)]
+struct LogTailQuery {
+    file: String,
+    #[serde(default)]
+    lines: Option<usize>,
+}
+
+/// `GET /api/v1/logs/tail?file=<name>&lines=<N>`：严格目录禁闭校验下读取单个日志文件尾部内容。
+async fn tail_log_file(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<LogTailQuery>,
+) -> AdminResult<LogTailResponse> {
+    let file = q.file.trim();
+    if file.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "缺少 file 查询参数",
+        ));
+    }
+    let max_lines = q.lines.unwrap_or(200).min(5000);
+    let raw = zenpie_x::logging::read_log_tail(&s.dirs.logs, std::path::Path::new(file), max_lines)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                AdminError::new(StatusCode::FORBIDDEN, "forbidden", e.to_string())
+            }
+            std::io::ErrorKind::NotFound => {
+                AdminError::new(StatusCode::NOT_FOUND, "not_found", e.to_string())
+            }
+            _ => AdminError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                format!("读取日志文件失败：{e}"),
+            ),
+        })?;
+    let content = super::pipeline::redact_observer_text(&s.keypools, &[], &raw);
+    let lines = if content.is_empty() {
+        0
+    } else {
+        content.lines().count()
+    };
+    Ok(Json(LogTailResponse {
+        name: file.to_string(),
+        lines,
+        content,
+    }))
+}
+
+fn proxy_mode_to_str(mode: zenpie_x::proxy::ProxyMode) -> &'static str {
+    match mode {
+        zenpie_x::proxy::ProxyMode::System => "system",
+        zenpie_x::proxy::ProxyMode::Custom => "custom",
+        zenpie_x::proxy::ProxyMode::Direct => "direct",
+    }
+}
+
+fn parse_proxy_mode(raw: &str) -> Result<zenpie_x::proxy::ProxyMode, AdminError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "system" => Ok(zenpie_x::proxy::ProxyMode::System),
+        "custom" => Ok(zenpie_x::proxy::ProxyMode::Custom),
+        "direct" => Ok(zenpie_x::proxy::ProxyMode::Direct),
+        other => Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("无效的代理模式 `{other}`，仅支持 system / custom / direct"),
+        )),
+    }
+}
+
+fn network_config_to_dto(
+    cfg: &zenpie_x::proxy::NetworkConfig,
+    fallback_proxy: Option<&str>,
+) -> NetworkConfigDto {
+    let norm = cfg.normalized();
+    let resolved = zenpie_x::proxy::resolve_proxy(&norm, fallback_proxy);
+    NetworkConfigDto {
+        mode: proxy_mode_to_str(norm.mode).to_string(),
+        http_proxy: norm.http_proxy,
+        https_proxy: norm.https_proxy,
+        all_proxy: norm.all_proxy,
+        no_proxy: norm.no_proxy,
+        effective_source: Some(resolved.source.clone()),
+        effective_proxy: resolved.summary_redacted(),
+    }
+}
+
+fn network_config_from_dto(
+    dto: &NetworkConfigDto,
+) -> Result<zenpie_x::proxy::NetworkConfig, AdminError> {
+    let mode = parse_proxy_mode(&dto.mode)?;
+    let cfg = zenpie_x::proxy::NetworkConfig {
+        mode,
+        http_proxy: dto.http_proxy.clone(),
+        https_proxy: dto.https_proxy.clone(),
+        all_proxy: dto.all_proxy.clone(),
+        no_proxy: dto.no_proxy.clone(),
+    }
+    .normalized();
+    cfg.validate()
+        .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", e.to_string()))?;
+    Ok(cfg)
+}
+
+/// `GET /api/v1/network`：读取 `~/.zenpie/config/network.toml` 及当前脱敏生效代理摘要。
+async fn get_network(State(s): State<Arc<Shared>>) -> AdminResult<NetworkConfigDto> {
+    let cfg = zenpie_x::proxy::load_network_config(&s.dirs)
+        .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
+    let fallback = s.config().net.proxy;
+    Ok(Json(network_config_to_dto(&cfg, fallback.as_deref())))
+}
+
+/// `PUT /api/v1/network`：原子保存 `~/.zenpie/config/network.toml` 并无锁热替换网关与插件出站 HTTP 客户端。
+async fn put_network(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<NetworkConfigDto>,
+) -> AdminResult<NetworkConfigDto> {
+    let net_cfg = network_config_from_dto(&req)?;
+    let saved = s.apply_network_config(&net_cfg)?;
+    let fallback = s.config().net.proxy;
+    Ok(Json(network_config_to_dto(&saved, fallback.as_deref())))
+}
+
+/// `POST /api/v1/network/test`：使用指定或当前代理配置探测目标 URL 连通性。
+async fn test_network(
+    State(s): State<Arc<Shared>>,
+    req: Option<Json<NetworkTestRequest>>,
+) -> AdminResult<NetworkTestResultDto> {
+    let req = req.map(|Json(r)| r).unwrap_or_default();
+    let net_cfg = match &req.config {
+        Some(dto) => network_config_from_dto(dto)?,
+        None => zenpie_x::proxy::load_network_config(&s.dirs)
+            .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?,
+    };
+    let test_url = req
+        .test_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or("https://api.github.com");
+    if !(test_url.starts_with("http://") || test_url.starts_with("https://")) {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "测试地址必须以 http:// 或 https:// 开头",
+        ));
+    }
+    let res = zenpie_x::proxy::test_proxy_connectivity(&net_cfg, test_url)
+        .await
+        .map_err(|msg| AdminError::new(StatusCode::BAD_GATEWAY, "proxy_test_failed", msg))?;
+    Ok(Json(NetworkTestResultDto {
+        test_url: res.test_url,
+        status: res.status,
+        latency_ms: res.latency_ms,
+        mode: proxy_mode_to_str(res.mode).to_string(),
+        source: res.source,
+        effective_proxy: res.effective_proxy,
+    }))
+}
+
+fn model_policy_to_dto(policy: &ModelPolicyConfig) -> ModelPolicyDto {
+    ModelPolicyDto {
+        global_max_context_tokens: policy.global_max_context_tokens,
+        per_agent_max_context_tokens: policy.per_agent_max_context_tokens.clone(),
+        per_agent_reasoning_effort: policy.per_agent_reasoning_effort.clone(),
+    }
+}
+
+/// `GET /api/v1/models/policy`：读取全局与按 Agent 的上下文上限及默认思考强度策略。
+async fn get_model_policy(State(s): State<Arc<Shared>>) -> Json<ModelPolicyDto> {
+    Json(model_policy_to_dto(&s.config().model_policy))
+}
+
+/// `PUT /api/v1/models/policy`：更新全局与按 Agent 的上下文上限及默认思考强度策略。
+async fn put_model_policy(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<ModelPolicyDto>,
+) -> AdminResult<ModelPolicyDto> {
+    let next = ModelPolicyConfig {
+        global_max_context_tokens: req.global_max_context_tokens,
+        per_agent_max_context_tokens: req.per_agent_max_context_tokens,
+        per_agent_reasoning_effort: req.per_agent_reasoning_effort,
+    }
+    .normalized();
+    for (agent, effort) in &next.per_agent_reasoning_effort {
+        if !super::provider_models::is_canonical_effort(effort) {
+            return Err(AdminError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                format!(
+                    "Agent `{agent}` 的思考强度 `{effort}` 不合法，仅支持 {}",
+                    super::provider_models::EFFORT_ORDER.join(" / ")
+                ),
+            ));
+        }
+    }
+    let out = model_policy_to_dto(&next);
+    s.mutate_config("models.policy_updated", |cfg| {
+        cfg.model_policy = next;
+        Ok(())
+    })?;
+    s.emit("models.policy_updated", json!({"source": "admin"}));
+    Ok(Json(out))
+}
+
 /// `GET /api/v1/storage`：统计 `~/.zenpie/` 目录与各类空间占用（11 规范 §5.3）。
 async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
     let u = zenpie_x::storage_usage(&s.dirs);
@@ -1533,6 +1839,7 @@ fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
                 strategy: r.strategy.clone(),
                 allow_cross_zone_fallback: r.allow_cross_zone_fallback,
                 allow_protocol_translation: r.allow_protocol_translation,
+                auto_discovered: r.auto_discovered,
                 candidates: r
                     .candidates
                     .iter()
@@ -1566,6 +1873,7 @@ fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                 strategy: r.strategy,
                 allow_cross_zone_fallback: r.allow_cross_zone_fallback,
                 allow_protocol_translation: r.allow_protocol_translation,
+                auto_discovered: r.auto_discovered,
                 candidates: r
                     .candidates
                     .into_iter()
@@ -1941,6 +2249,7 @@ mod tests {
             protocols: Vec::new(),
             supports_custom_instances: None,
             default_base_url: None,
+            extra_pools: Vec::new(),
         };
         let global = ProviderDescriptor {
             id: "minimax-global".into(),
@@ -1951,6 +2260,7 @@ mod tests {
             protocols: Vec::new(),
             supports_custom_instances: None,
             default_base_url: None,
+            extra_pools: Vec::new(),
         };
         let zenmux = ProviderDescriptor {
             id: "zenmux-builder".into(),
@@ -1961,6 +2271,7 @@ mod tests {
             protocols: Vec::new(),
             supports_custom_instances: None,
             default_base_url: None,
+            extra_pools: Vec::new(),
         };
 
         assert!(provider_quota_pool_configured(
@@ -2002,5 +2313,72 @@ mod tests {
         assert!(!raw_str.contains("sk-raw-secret-123456"));
         assert!(!raw_str.contains("vela_ctrl_nested_7788"));
         assert!(raw_str.contains("正常说明"));
+    }
+
+    #[test]
+    fn parse_provider_descriptors_passes_through_generic_extra_pools() {
+        let raw = json!([
+            {
+                "id": "acme-cloud",
+                "name": "Acme Cloud",
+                "auth": ["api_key"],
+                "quota_supported": true,
+                "quota_pool": "acme-mgr",
+                "protocols": ["openai_chat", "anthropic"],
+                "extra_pools": [
+                    {
+                        "pool": "acme-mgr",
+                        "label": "Management Key",
+                        "description": "Used only for balance and usage queries",
+                        "purpose": "quota",
+                        "optional": true,
+                        "prefixes": ["sk-mg-v1-", "sk-mgmt-"],
+                        "console_url": "https://example.com/platform/management"
+                    },
+                    {
+                        "pool": "acme-mgr",
+                        "label": "Duplicate should be deduplicated"
+                    },
+                    {
+                        "pool": "acme-billing"
+                    },
+                    {
+                        "pool": "   "
+                    }
+                ]
+            },
+            {
+                "id": "legacy-provider",
+                "name": "Legacy Provider"
+            }
+        ]);
+        let descs = parse_provider_descriptors(&raw);
+        assert_eq!(descs.len(), 2);
+        assert_eq!(descs[0].extra_pools.len(), 2);
+        assert_eq!(
+            descs[0].extra_pools[0],
+            KeyPoolSpec {
+                pool: "acme-mgr".into(),
+                label: "Management Key".into(),
+                description: Some("Used only for balance and usage queries".into()),
+                purpose: Some("quota".into()),
+                optional: true,
+                prefixes: vec!["sk-mg-v1-".into(), "sk-mgmt-".into()],
+                console_url: Some("https://example.com/platform/management".into()),
+            }
+        );
+        assert_eq!(
+            descs[0].extra_pools[1],
+            KeyPoolSpec {
+                pool: "acme-billing".into(),
+                label: "acme-billing".into(),
+                description: None,
+                purpose: None,
+                optional: false,
+                prefixes: Vec::new(),
+                console_url: None,
+            }
+        );
+        assert!(descs[1].extra_pools.is_empty());
     }
 }

@@ -16,6 +16,7 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+arc-swap.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true

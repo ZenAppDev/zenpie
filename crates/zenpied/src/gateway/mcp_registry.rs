@@ -550,9 +550,10 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
                 Some(cached)
             }))
     } else {
+        let http = s.http_client();
         match s
             .mcp_catalog
-            .sync(&s.http, &url, SEARCH_TTL, req.force, parse_search)
+            .sync(&http, &url, SEARCH_TTL, req.force, parse_search)
             .await
         {
             Ok(res) => Ok(Some(res)),
@@ -742,9 +743,10 @@ async fn preview(
         return Ok(Json(curated));
     }
     let url = detail_url(&req)?;
+    let http = s.http_client();
     let result = s
         .mcp_catalog
-        .sync(&s.http, &url, DETAIL_TTL, false, |body| {
+        .sync(&http, &url, DETAIL_TTL, false, |body| {
             parse_preview(&req, body)
         })
         .await

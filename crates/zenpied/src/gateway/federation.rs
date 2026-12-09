@@ -156,18 +156,27 @@ impl PeerManager {
 }
 
 /// 为单个 Peer 构造独立纯 Rust `reqwest::Client`（支持独立代理与企业 CA，零 C 编译）。
+///
+/// 当 `peer.proxy` 为 `None` 或 `"inherit"` 时，自动遵循本机 `<config>/network.toml`（含系统代理与自定义代理），
+/// 并在未配置自定义代理时回退旧版 `gateway.json` `net.proxy`。
 pub(crate) fn build_peer_http(
+    dirs: &zenpie_x::dirs::Dirs,
     global: &zenpie_core::config::NetSettings,
     peer: &PeerRecord,
 ) -> Result<reqwest::Client, GatewayError> {
-    let (proxy, no_proxy) = match peer.proxy.as_deref().map(str::trim) {
-        Some("direct") => (None, true),
-        Some(p) if !p.is_empty() && p != "inherit" => (Some(p.to_string()), false),
-        _ => (global.proxy.clone(), false),
+    let (proxy, no_proxy, network) = match peer.proxy.as_deref().map(str::trim) {
+        Some("direct") => (None, true, None),
+        Some(p) if !p.is_empty() && p != "inherit" => (Some(p.to_string()), false, None),
+        _ => {
+            let net_file = zenpie_x::proxy::load_network_config_if_exists(dirs)
+                .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
+            (global.proxy.clone(), false, net_file)
+        }
     };
     let mut net = zenpie_core::net::NetConfig {
         proxy,
         no_proxy,
+        network,
         max_redirects: 0,
         ..zenpie_core::net::NetConfig::default()
     };
@@ -324,7 +333,7 @@ impl Shared {
             allow_insecure_http: req.allow_insecure_http,
             enabled: req.enabled,
         };
-        let client = build_peer_http(&self.config().net, &record)?;
+        let client = build_peer_http(&self.dirs, &self.config().net, &record)?;
 
         // 握手探测：若对端可达且返回自身 instance_id，直接拒绝 `federation_self_peer`（08 规范 §3.2）
         let mut rt = PeerRuntime::default();
@@ -470,7 +479,7 @@ impl Shared {
             self.peers.set_runtime(id, rt.clone());
             return Ok(to_peer_info(&rec, &rt));
         }
-        let client = build_peer_http(&self.config().net, &rec)?;
+        let client = build_peer_http(&self.dirs, &self.config().net, &rec)?;
         let prev = self.peers.runtime(id);
         let mut next = prev.clone();
         match fetch_peer_catalog(self.instance_id(), &client, &rec.inference_url, &secret).await {

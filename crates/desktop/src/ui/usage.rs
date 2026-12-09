@@ -1205,6 +1205,7 @@ mod tests {
                 chain: "claude → zenmux".into(),
                 cross_zone_fallback: false,
                 linked: false,
+                ..TraceRow::default()
             },
             TraceRow {
                 request_id: "req_2".into(),
@@ -1222,6 +1223,7 @@ mod tests {
                 chain: "codex → glm".into(),
                 cross_zone_fallback: false,
                 linked: false,
+                ..TraceRow::default()
             },
             TraceRow {
                 request_id: "req_3".into(),
@@ -1239,6 +1241,7 @@ mod tests {
                 chain: "claude → MCP".into(),
                 cross_zone_fallback: false,
                 linked: false,
+                ..TraceRow::default()
             },
         ];
 

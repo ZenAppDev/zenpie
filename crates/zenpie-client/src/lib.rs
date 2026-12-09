@@ -21,18 +21,19 @@ use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ApiError,
     ApplyUpdateResult, CacheMode, ClearCacheResult, ConfirmRequest, DiscoverResponse, Event,
-    KeySummary, LogEntry, McpConfigDto, McpServerInfo, McpServerTestResult, NewKeyRequest,
-    NewKeyResponse, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
-    PluginCatalogResponse, PluginInfo, PluginSyncRequest, PluginSyncResponse, PluginUiDescribe,
-    PluginUpdateDiff, PluginUpdateStatus, PoolStatus, ProtocolConfig, ProtocolStatus,
-    ProviderAuthorizeRequest, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpConfigDto,
+    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
+    NetworkTestResultDto, NewKeyRequest, NewKeyResponse, ObserverFlushResult, PeerInfo,
+    PipelineConfig, PipelineStatus, PluginCatalogResponse, PluginInfo, PluginSyncRequest,
+    PluginSyncResponse, PluginUiDescribe, PluginUpdateDiff, PluginUpdateStatus, PoolStatus,
+    ProtocolConfig, ProtocolStatus, ProviderAuthorizeRequest, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
     RefreshProviderModelsRequest, RequestTrace, RollbackResult, RouterConfigDto, SearchConfigDto,
     SkillsConfigDto, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
     SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
     SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
     SyncStatus, UpdateMcpConfigRequest, UpdateMcpServerRequest, UpdatePeerRequest,
-    UpdatePoolKeyRequest, ZoneProfile, paths,
+    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, ZoneProfile, paths,
 };
 
 /// 客户端错误。
@@ -367,6 +368,18 @@ impl AdminClient {
         inference_base: &str,
         api_key: &str,
     ) -> Result<Vec<String>, ClientError> {
+        let items = self
+            .inference_models_detailed(inference_base, api_key)
+            .await?;
+        Ok(items.into_iter().map(|m| m.id).collect())
+    }
+
+    /// 用推理面 API Key 查询本机网关 `/v1/models` 富模型元数据（含供应商归属、思考强度与裁剪后上下文上限）。
+    pub async fn inference_models_detailed(
+        &self,
+        inference_base: &str,
+        api_key: &str,
+    ) -> Result<Vec<InferenceModelItem>, ClientError> {
         let base = inference_base.trim_end_matches('/');
         let resp = self
             .http
@@ -399,14 +412,13 @@ impl AdminClient {
             .into_iter()
             .flatten()
         {
-            if let Some(id) = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && seen.insert(id.to_string())
-            {
-                out.push(id.to_string());
+            let Ok(mut parsed) = serde_json::from_value::<InferenceModelItem>(item.clone()) else {
+                continue;
+            };
+            let trimmed = parsed.id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                parsed.id = trimmed.to_string();
+                out.push(parsed);
             }
         }
         Ok(out)
@@ -512,6 +524,48 @@ impl AdminClient {
         req: &RefreshProviderModelsRequest,
     ) -> Result<ProviderModelsResponse, ClientError> {
         self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
+    }
+
+    /// 更新单个供应商的模型启用/停用选择（`PUT /api/v1/providers/models/selection`）。
+    pub async fn put_provider_models_selection(
+        &self,
+        req: &UpdateProviderModelsSelectionRequest,
+    ) -> Result<ProviderModelsResponse, ClientError> {
+        self.put(paths::PROVIDERS_MODELS_SELECTION, req).await
+    }
+
+    /// 读取全局与按 Agent 的模型策略（`GET /api/v1/models/policy`）。
+    pub async fn model_policy(&self) -> Result<ModelPolicyDto, ClientError> {
+        self.get(paths::MODELS_POLICY).await
+    }
+
+    /// 更新全局与按 Agent 的模型策略（`PUT /api/v1/models/policy`）。
+    pub async fn put_model_policy(
+        &self,
+        policy: &ModelPolicyDto,
+    ) -> Result<ModelPolicyDto, ClientError> {
+        self.put(paths::MODELS_POLICY, policy).await
+    }
+
+    /// 读取本机网络与代理配置（`GET /api/v1/network`）。
+    pub async fn network_config(&self) -> Result<NetworkConfigDto, ClientError> {
+        self.get(paths::NETWORK).await
+    }
+
+    /// 更新本机网络与代理配置并热重载网关客户端（`PUT /api/v1/network`）。
+    pub async fn put_network_config(
+        &self,
+        cfg: &NetworkConfigDto,
+    ) -> Result<NetworkConfigDto, ClientError> {
+        self.put(paths::NETWORK, cfg).await
+    }
+
+    /// 测试本机网络/代理连通性（`POST /api/v1/network/test`）。
+    pub async fn test_network_proxy(
+        &self,
+        req: &NetworkTestRequest,
+    ) -> Result<NetworkTestResultDto, ClientError> {
+        self.post(paths::NETWORK_TEST, req).await
     }
 
     /// 订阅/OAuth 供应商登录第一步（返回验证地址、设备码或引导说明）。
@@ -621,6 +675,21 @@ impl AdminClient {
     /// 最近的网关与插件日志（已打码）。
     pub async fn logs(&self) -> Result<Vec<LogEntry>, ClientError> {
         self.get(paths::LOGS).await
+    }
+
+    /// 列出 `~/.zenpie/logs/` 下的持久化诊断与审计日志文件（`GET /api/v1/logs/files`）。
+    pub async fn log_files(&self) -> Result<Vec<LogFileInfo>, ClientError> {
+        self.get(paths::LOGS_FILES).await
+    }
+
+    /// 读取单个日志文件的最后 `lines` 行（`GET /api/v1/logs/tail`）。
+    pub async fn log_tail(&self, file: &str, lines: usize) -> Result<LogTailResponse, ClientError> {
+        let path = format!(
+            "{}?file={}&lines={lines}",
+            paths::LOGS_TAIL,
+            encode_query(file)
+        );
+        self.get(&path).await
     }
 
     /// 本节点的请求追踪记录（最新在前）；给定 `request_id` 时只返回该 ID 的记录（08 规范 §6.2）。

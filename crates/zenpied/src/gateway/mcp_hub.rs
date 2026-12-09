@@ -627,8 +627,8 @@ pub(crate) async fn rpc(
     };
 
     let send = |extra_headers: &[(String, String)], body: Value| {
-        let mut req = s
-            .mcp_http
+        let client = s.mcp_http_client();
+        let mut req = client
             .post(&server.url)
             .timeout(RPC_TIMEOUT)
             .body(serde_json::to_vec(&body).unwrap_or_default());
@@ -1118,9 +1118,10 @@ async fn execute_search_with_fallback(
         let Some(out_req) = build(src, lease.as_ref().map(|(_, l)| l.secret.as_str())) else {
             continue;
         };
+        let client = s.mcp_http_client();
         let mut req = match out_req.method {
-            "POST" => s.mcp_http.post(&out_req.url),
-            _ => s.mcp_http.get(&out_req.url),
+            "POST" => client.post(&out_req.url),
+            _ => client.get(&out_req.url),
         }
         .timeout(SEARCH_TIMEOUT)
         .header("accept", "application/json");
