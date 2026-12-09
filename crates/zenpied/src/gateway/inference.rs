@@ -52,7 +52,8 @@ use super::pipeline::{
 use super::protocol::{TranslationError, attach_warning_header, normalize_protocol, same_protocol};
 use super::provider_models::{
     EFFORT_ORDER, active_provider_plugins, clamp_effort, has_configured_key,
-    is_anthropic_adaptive_model, is_gemini_3_or_newer, normalize_effort_list,
+    is_anthropic_adaptive_model, is_claude_4_6_model, is_gemini_3_or_newer,
+    is_openai_adaptive_none_model, normalize_effort_list,
 };
 use super::routing::{
     RouteFeatures, RouterStepReply, build_prompt_digest, extract_route_features,
@@ -1766,6 +1767,53 @@ fn collect_forward_headers(headers: &HeaderMap) -> Vec<Value> {
         .collect()
 }
 
+/// 组装转发给联邦对等节点的非保留请求头：
+/// - 发生跨协议请求转换（`translated_headers` 为 `Some`）时，转发 `translate-request` 产出的请求头，
+///   保留其注入的目标协议头（如 `anthropic-version`）且不泄漏其已剥离的源协议专有头；
+/// - 未发生转换时回退至入站 `inbound_headers`；
+/// - 两种路径均通过 [`should_forward_client_header`] 剥离凭据、逐跳、`x-zenpie-*` 与 `content-type`。
+fn resolve_peer_forward_headers(
+    inbound_headers: &HeaderMap,
+    translated_headers: Option<&[Value]>,
+) -> Vec<(HeaderName, HeaderValue)> {
+    let mut out = Vec::new();
+    match translated_headers {
+        Some(wire_list) => {
+            for item in wire_list {
+                let (Some(name), Some(val_b64)) = (
+                    item.get("name").and_then(Value::as_str),
+                    item.get("value").and_then(Value::as_str),
+                ) else {
+                    continue;
+                };
+                if name.eq_ignore_ascii_case("content-type") || !should_forward_client_header(name)
+                {
+                    continue;
+                }
+                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
+                    continue;
+                };
+                if let (Ok(hn), Ok(hv)) = (
+                    HeaderName::from_bytes(name.as_bytes()),
+                    HeaderValue::from_bytes(&bytes),
+                ) {
+                    out.push((hn, hv));
+                }
+            }
+        }
+        None => {
+            for (k, val) in inbound_headers {
+                let name = k.as_str();
+                if !name.eq_ignore_ascii_case("content-type") && should_forward_client_header(name)
+                {
+                    out.push((k.clone(), val.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 不回传给客户端的上游响应头（逐跳与长度类由 axum 重新计算）。
 const DROP_RESPONSE_HEADERS: &[&str] = &[
     "content-length",
@@ -2558,6 +2606,113 @@ fn extract_inbound_reasoning_effort(protocol: InferenceProtocol, req: &Value) ->
     }
 }
 
+/// Safety-disable warning codes emitted by `protocol.translate-request` when target-protocol
+/// invariants forbid enabling extended thinking on the translated payload.
+const PROTOCOL_THINKING_SAFETY_DISABLE_WARNINGS: &[&str] = &[
+    "disabled:thinking_with_forced_tool_choice",
+    "disabled:thinking_missing_history_signature",
+    "disabled:thinking_max_tokens_too_small",
+];
+
+fn is_enabling_reasoning_effort(effort: &str) -> bool {
+    let eff = effort.trim().to_ascii_lowercase();
+    !eff.is_empty() && !matches!(eff.as_str(), "default" | "off" | "none")
+}
+
+fn has_protocol_thinking_safety_disable(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| {
+        let trimmed = w.trim();
+        PROTOCOL_THINKING_SAFETY_DISABLE_WARNINGS
+            .iter()
+            .any(|code| {
+                trimmed == *code
+                    || trimmed
+                        .strip_prefix(code)
+                        .is_some_and(|rest| rest.starts_with(':') || rest.starts_with(' '))
+            })
+    })
+}
+
+fn should_skip_post_translation_effort(warnings: &[String], effort: &str) -> bool {
+    has_protocol_thinking_safety_disable(warnings) && is_enabling_reasoning_effort(effort)
+}
+
+fn anthropic_has_forced_tool_choice(obj: &serde_json::Map<String, Value>) -> bool {
+    let Some(tc) = obj.get("tool_choice") else {
+        return false;
+    };
+    let raw_type = tc
+        .as_object()
+        .and_then(|m| m.get("type").and_then(Value::as_str))
+        .or_else(|| tc.as_str());
+    raw_type.is_some_and(|ty| {
+        matches!(
+            ty.trim().to_ascii_lowercase().as_str(),
+            "any" | "tool" | "required"
+        )
+    })
+}
+
+/// Check whether the active tool-call loop at the tail of Anthropic `messages` contains an
+/// `assistant` turn with `tool_use` whose content blocks do NOT start with `"thinking"` or
+/// `"redacted_thinking"`.
+fn anthropic_tail_tool_loop_missing_thinking(obj: &serde_json::Map<String, Value>) -> bool {
+    let Some(messages) = obj.get("messages").and_then(Value::as_array) else {
+        return false;
+    };
+    let mut idx = messages.len();
+    while idx > 0 {
+        let role = messages[idx - 1]
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if role == "user" {
+            let end = idx;
+            while idx > 0 && messages[idx - 1].get("role").and_then(Value::as_str) == Some("user") {
+                idx -= 1;
+            }
+            let has_tool_result = messages[idx..end].iter().any(|m| {
+                m.get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks
+                            .iter()
+                            .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                    })
+            });
+            if !has_tool_result {
+                break;
+            }
+        } else if role == "assistant" {
+            idx -= 1;
+            let Some(blocks) = messages[idx].get("content").and_then(Value::as_array) else {
+                break;
+            };
+            let has_tool_use = blocks.iter().any(|b| {
+                matches!(
+                    b.get("type").and_then(Value::as_str),
+                    Some("tool_use" | "server_tool_use" | "mcp_tool_use")
+                )
+            });
+            if !has_tool_use {
+                break;
+            }
+            let starts_with_thinking = blocks.first().is_some_and(|first| {
+                matches!(
+                    first.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                )
+            });
+            if !starts_with_thinking {
+                return true;
+            }
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 /// Inject a canonical reasoning effort level into an outbound JSON body formatted for `target_protocol`.
 fn inject_reasoning_effort(
     body: &mut Value,
@@ -2576,8 +2731,15 @@ fn inject_reasoning_effort(
     let proto = normalize_protocol(target_protocol);
     match proto.as_str() {
         "openai_chat" => {
-            let wire = if eff == "off" { "none" } else { eff.as_str() };
-            obj.insert("reasoning_effort".into(), json!(wire));
+            if eff == "off" || eff == "none" {
+                if is_openai_adaptive_none_model(model_id) {
+                    obj.insert("reasoning_effort".into(), json!("none"));
+                } else {
+                    obj.remove("reasoning_effort");
+                }
+            } else {
+                obj.insert("reasoning_effort".into(), json!(eff));
+            }
         }
         "openai_responses" => {
             let wire = if eff == "off" { "none" } else { eff.as_str() };
@@ -2597,42 +2759,78 @@ fn inject_reasoning_effort(
                 if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
                     oc.remove("effort");
                 }
-            } else if is_anthropic_adaptive_model(model_id) {
-                obj.insert("thinking".into(), json!({"type": "adaptive"}));
-                let oc = obj
-                    .entry("output_config".to_string())
-                    .or_insert_with(|| json!({}));
-                if !oc.is_object() {
-                    *oc = json!({});
-                }
-                if let Some(oc_obj) = oc.as_object_mut() {
-                    oc_obj.insert("effort".into(), json!(eff));
-                }
             } else {
-                let body_max = obj.get("max_tokens").and_then(Value::as_u64);
-                let ceiling = max_output
-                    .or(body_max)
-                    .map(|m| m.saturating_sub(1))
-                    .unwrap_or(31_999)
-                    .clamp(1024, 31_999);
-                let mut budget = match eff.as_str() {
-                    "minimal" => (ceiling / 8).max(1024),
-                    "low" => (ceiling / 4).max(1024),
-                    "medium" => (ceiling / 2).max(1024),
-                    "high" => ceiling.div_ceil(2).max(1024),
-                    "xhigh" => ((ceiling * 3) / 4).max(1024),
-                    "max" => ceiling,
-                    _ => (ceiling / 2).max(1024),
-                };
-                if let Some(mt) = body_max
-                    && mt > 1024
+                let adaptive = is_anthropic_adaptive_model(model_id);
+                let max_tokens_too_small = !adaptive
+                    && obj
+                        .get("max_tokens")
+                        .filter(|v| !v.is_null())
+                        .is_some_and(|v| {
+                            v.as_u64().map_or_else(
+                                || v.as_i64().is_some_and(|n| n <= 1024),
+                                |n| n <= 1024,
+                            )
+                        });
+                if anthropic_has_forced_tool_choice(obj)
+                    || anthropic_tail_tool_loop_missing_thinking(obj)
+                    || max_tokens_too_small
                 {
-                    budget = budget.min(mt - 1).max(1024);
+                    return;
                 }
-                obj.insert(
-                    "thinking".into(),
-                    json!({"type": "enabled", "budget_tokens": budget}),
-                );
+                obj.remove("temperature");
+                obj.remove("top_p");
+                obj.remove("top_k");
+                if adaptive {
+                    let display = obj
+                        .get("thinking")
+                        .and_then(|t| t.get("display"))
+                        .filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()))
+                        .cloned()
+                        .unwrap_or_else(|| json!("summarized"));
+                    obj.insert(
+                        "thinking".into(),
+                        json!({"type": "adaptive", "display": display}),
+                    );
+                    let effective_eff = if eff == "xhigh" && is_claude_4_6_model(model_id) {
+                        "high"
+                    } else {
+                        eff.as_str()
+                    };
+                    let oc = obj
+                        .entry("output_config".to_string())
+                        .or_insert_with(|| json!({}));
+                    if !oc.is_object() {
+                        *oc = json!({});
+                    }
+                    if let Some(oc_obj) = oc.as_object_mut() {
+                        oc_obj.insert("effort".into(), json!(effective_eff));
+                    }
+                } else {
+                    let body_max = obj.get("max_tokens").and_then(Value::as_u64);
+                    let ceiling = max_output
+                        .or(body_max)
+                        .map(|m| m.saturating_sub(1))
+                        .unwrap_or(31_999)
+                        .clamp(1024, 31_999);
+                    let mut budget = match eff.as_str() {
+                        "minimal" => (ceiling / 8).max(1024),
+                        "low" => (ceiling / 4).max(1024),
+                        "medium" => (ceiling / 2).max(1024),
+                        "high" => ceiling.div_ceil(2).max(1024),
+                        "xhigh" => ((ceiling * 3) / 4).max(1024),
+                        "max" => ceiling,
+                        _ => (ceiling / 2).max(1024),
+                    };
+                    if let Some(mt) = body_max
+                        && mt > 1024
+                    {
+                        budget = budget.min(mt - 1).max(1024);
+                    }
+                    obj.insert(
+                        "thinking".into(),
+                        json!({"type": "enabled", "budget_tokens": budget}),
+                    );
+                }
             }
         }
         "gemini" => {
@@ -3514,149 +3712,153 @@ async fn proxy_dispatch(
                 ));
                 continue;
             }
-            let (target_url, peer_body, peer_translated) = if needs_peer_translation {
-                let req_ctx = json!({
-                    "schema_version": 1,
-                    "request_id": fed.request_id,
-                    "from_protocol": protocol_str,
-                    "to_protocol": peer_target_protocol,
-                    "inbound_model": model,
-                    "upstream_model": eff_model,
-                    "stream": stream,
-                    "lossy_mode": proto_cfg.lossy_mode,
-                    "agent_id": effective_agent,
-                });
-                let translated = match s
-                    .protocol
-                    .translate_request(
-                        &s,
-                        &ctx,
-                        req_ctx,
-                        "POST",
-                        path,
-                        forward.clone(),
-                        body.clone(),
-                        fed.budget.as_millis() as u64,
-                    )
-                    .await
-                {
-                    Ok(t) => t,
-                    Err(TranslationError::Rejected(msg)) => {
-                        if is_private_peer {
-                            attempted_private_zone = true;
-                        }
-                        tb.hop(TraceHop {
-                            upstream_protocol: Some(peer_target_protocol.clone()),
-                            translated: true,
-                            ..peer_hop(peer_id, cand_model, "failed", Some(msg.clone()))
-                        });
-                        last = Some(pipeline_error_for(
-                            protocol,
-                            StatusCode::BAD_REQUEST,
-                            "unsupported_feature",
-                            msg,
-                        ));
-                        continue;
-                    }
-                    Err(TranslationError::Failed(msg)) => {
-                        if is_private_peer {
-                            attempted_private_zone = true;
-                        }
-                        tb.hop(TraceHop {
-                            upstream_protocol: Some(peer_target_protocol.clone()),
-                            translated: true,
-                            ..peer_hop(
-                                peer_id,
-                                cand_model,
-                                "failed",
-                                Some(format!("protocol_translation_failed: {msg}")),
-                            )
-                        });
-                        last = Some(pipeline_error_for(
-                            protocol,
-                            StatusCode::BAD_GATEWAY,
-                            "translation_failed",
-                            msg,
-                        ));
-                        continue;
-                    }
-                };
-                let super::protocol::TranslatedRequest {
-                    lease,
-                    url: translated_path,
-                    body: translated_body,
-                    meta: req_meta,
-                    warnings: req_warnings,
-                    ..
-                } = translated;
-                let body_bytes = match translated_body.collect().await {
-                    Ok(b) => b,
-                    Err(e) => {
-                        if is_private_peer {
-                            attempted_private_zone = true;
-                        }
-                        tb.hop(TraceHop {
-                            upstream_protocol: Some(peer_target_protocol.clone()),
-                            translated: true,
-                            ..peer_hop(peer_id, cand_model, "failed", Some(e.message.clone()))
-                        });
-                        last = Some(pipeline_error_for(
-                            protocol,
-                            StatusCode::BAD_GATEWAY,
-                            "translation_failed",
-                            e.message,
-                        ));
-                        continue;
-                    }
-                };
-                (
-                    format!(
-                        "{}{translated_path}",
-                        rec.inference_url.trim_end_matches('/')
-                    ),
-                    body_bytes,
-                    Some((lease, req_meta, req_warnings)),
-                )
-            } else {
-                let (u, b) = match gemini {
-                    Some(g) => {
-                        if let Err(reason) = validate_gemini_model(eff_model) {
+            let (target_url, peer_body, peer_translated_headers, peer_translated) =
+                if needs_peer_translation {
+                    let req_ctx = json!({
+                        "schema_version": 1,
+                        "request_id": fed.request_id,
+                        "from_protocol": protocol_str,
+                        "to_protocol": peer_target_protocol,
+                        "inbound_model": model,
+                        "upstream_model": eff_model,
+                        "stream": stream,
+                        "lossy_mode": proto_cfg.lossy_mode,
+                        "agent_id": effective_agent,
+                    });
+                    let translated = match s
+                        .protocol
+                        .translate_request(
+                            &s,
+                            &ctx,
+                            req_ctx,
+                            "POST",
+                            path,
+                            forward.clone(),
+                            body.clone(),
+                            fed.budget.as_millis() as u64,
+                        )
+                        .await
+                    {
+                        Ok(t) => t,
+                        Err(TranslationError::Rejected(msg)) => {
                             if is_private_peer {
                                 attempted_private_zone = true;
                             }
-                            tb.hop(peer_hop(
-                                peer_id,
-                                cand_model,
-                                "failed",
-                                Some(reason.to_string()),
-                            ));
+                            tb.hop(TraceHop {
+                                upstream_protocol: Some(peer_target_protocol.clone()),
+                                translated: true,
+                                ..peer_hop(peer_id, cand_model, "failed", Some(msg.clone()))
+                            });
                             last = Some(pipeline_error_for(
                                 protocol,
-                                StatusCode::BAD_GATEWAY,
-                                "invalid_candidate_model",
-                                format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                                StatusCode::BAD_REQUEST,
+                                "unsupported_feature",
+                                msg,
                             ));
                             continue;
                         }
-                        let peer_path = g.canonical_path(eff_model);
-                        (
-                            format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
-                            body.to_vec(),
-                        )
-                    }
-                    None => {
-                        let mut peer_req = request.clone();
-                        if let Some(m) = &candidate.model {
-                            peer_req["model"] = Value::String(m.clone());
+                        Err(TranslationError::Failed(msg)) => {
+                            if is_private_peer {
+                                attempted_private_zone = true;
+                            }
+                            tb.hop(TraceHop {
+                                upstream_protocol: Some(peer_target_protocol.clone()),
+                                translated: true,
+                                ..peer_hop(
+                                    peer_id,
+                                    cand_model,
+                                    "failed",
+                                    Some(format!("protocol_translation_failed: {msg}")),
+                                )
+                            });
+                            last = Some(pipeline_error_for(
+                                protocol,
+                                StatusCode::BAD_GATEWAY,
+                                "translation_failed",
+                                msg,
+                            ));
+                            continue;
                         }
-                        (
-                            format!("{}{path}", rec.inference_url.trim_end_matches('/')),
-                            serde_json::to_vec(&peer_req).unwrap_or_default(),
-                        )
-                    }
+                    };
+                    let super::protocol::TranslatedRequest {
+                        lease,
+                        url: translated_path,
+                        headers: translated_headers,
+                        body: translated_body,
+                        meta: req_meta,
+                        warnings: req_warnings,
+                        _hold: req_hold,
+                    } = translated;
+                    let body_bytes = match translated_body.collect().await {
+                        Ok(b) => b,
+                        Err(e) => {
+                            if is_private_peer {
+                                attempted_private_zone = true;
+                            }
+                            tb.hop(TraceHop {
+                                upstream_protocol: Some(peer_target_protocol.clone()),
+                                translated: true,
+                                ..peer_hop(peer_id, cand_model, "failed", Some(e.message.clone()))
+                            });
+                            last = Some(pipeline_error_for(
+                                protocol,
+                                StatusCode::BAD_GATEWAY,
+                                "translation_failed",
+                                e.message,
+                            ));
+                            continue;
+                        }
+                    };
+                    drop(req_hold);
+                    (
+                        format!(
+                            "{}{translated_path}",
+                            rec.inference_url.trim_end_matches('/')
+                        ),
+                        body_bytes,
+                        Some(translated_headers),
+                        Some((lease, req_meta, req_warnings)),
+                    )
+                } else {
+                    let (u, b) = match gemini {
+                        Some(g) => {
+                            if let Err(reason) = validate_gemini_model(eff_model) {
+                                if is_private_peer {
+                                    attempted_private_zone = true;
+                                }
+                                tb.hop(peer_hop(
+                                    peer_id,
+                                    cand_model,
+                                    "failed",
+                                    Some(reason.to_string()),
+                                ));
+                                last = Some(pipeline_error_for(
+                                    protocol,
+                                    StatusCode::BAD_GATEWAY,
+                                    "invalid_candidate_model",
+                                    format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                                ));
+                                continue;
+                            }
+                            let peer_path = g.canonical_path(eff_model);
+                            (
+                                format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
+                                body.to_vec(),
+                            )
+                        }
+                        None => {
+                            let mut peer_req = request.clone();
+                            if let Some(m) = &candidate.model {
+                                peer_req["model"] = Value::String(m.clone());
+                            }
+                            (
+                                format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                                serde_json::to_vec(&peer_req).unwrap_or_default(),
+                            )
+                        }
+                    };
+                    (u, b, None, None)
                 };
-                (u, b, None)
-            };
             let client = match build_peer_http(&s.dirs, &cfg_snapshot.net, &rec) {
                 Ok(c) => c,
                 Err(e) => {
@@ -3695,12 +3897,10 @@ async fn proxy_dispatch(
             if let Some(ag) = effective_agent {
                 builder = builder.header(federation_headers::AGENT, ag);
             }
-            for (k, val) in headers {
-                let name = k.as_str();
-                if !name.eq_ignore_ascii_case("content-type") && should_forward_client_header(name)
-                {
-                    builder = builder.header(name, val.as_bytes());
-                }
+            for (hn, hv) in
+                resolve_peer_forward_headers(headers, peer_translated_headers.as_deref())
+            {
+                builder = builder.header(hn, hv);
             }
             if crossing_zone {
                 // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（08 规范 §4.3）
@@ -4156,10 +4356,19 @@ async fn proxy_dispatch(
                     .await
                 {
                     Ok(t) => {
-                        if inject_effort.is_some() || sent_effort.is_some() {
+                        let effective_inject = inject_effort
+                            .as_deref()
+                            .filter(|eff| !should_skip_post_translation_effort(&t.warnings, eff));
+                        if let Some(ref sent) = sent_effort
+                            && should_skip_post_translation_effort(&t.warnings, sent)
+                        {
+                            sent_effort = None;
+                            tb.trace.reasoning_effort = None;
+                        }
+                        if effective_inject.is_some() || sent_effort.is_some() {
                             match t.body.collect().await {
                                 Ok(mut bytes) => {
-                                    if let Some(ref eff) = inject_effort
+                                    if let Some(eff) = effective_inject
                                         && let Ok(mut parsed) =
                                             serde_json::from_slice::<Value>(&bytes)
                                     {
@@ -6232,6 +6441,361 @@ mod tests {
             "gpt-4o",
         ));
     }
+
+    #[test]
+    fn post_translation_safety_warnings_block_enabling_effort_override() {
+        for code in [
+            "disabled:thinking_with_forced_tool_choice",
+            "disabled:thinking_missing_history_signature",
+            "disabled:thinking_max_tokens_too_small",
+            "disabled:thinking_missing_history_signature: assistant turn 2",
+        ] {
+            let warnings = vec!["dropped:cache_control".to_string(), code.to_string()];
+            for enabling in ["minimal", "low", "medium", "high", "xhigh", "max", "auto"] {
+                assert!(
+                    should_skip_post_translation_effort(&warnings, enabling),
+                    "warning `{code}` must block enabling effort `{enabling}`"
+                );
+            }
+            for disabling in ["off", "none", "default", ""] {
+                assert!(
+                    !should_skip_post_translation_effort(&warnings, disabling),
+                    "warning `{code}` must not block non-enabling effort `{disabling}`"
+                );
+            }
+        }
+        let benign = vec!["dropped:cache_control".to_string()];
+        assert!(!should_skip_post_translation_effort(&benign, "high"));
+    }
+
+    #[test]
+    fn inject_reasoning_effort_hardens_anthropic_safety_sampling_and_adaptive_claude() {
+        // 1) Forced tool_choice (`any` / `tool`) skips enabling thinking and preserves temperature
+        for tc in [
+            json!({"type": "any"}),
+            json!({"type": "tool", "name": "bash"}),
+        ] {
+            let mut body = json!({
+                "model": "claude-sonnet-4-6",
+                "max_tokens": 8192,
+                "temperature": 0.2,
+                "tool_choice": tc,
+                "messages": [{"role": "user", "content": "run tool"}]
+            });
+            inject_reasoning_effort(&mut body, "anthropic", "claude-sonnet-4-6", None, "high");
+            assert!(
+                body.get("thinking").is_none(),
+                "must not enable thinking when tool_choice forces tool use"
+            );
+            assert_eq!(body["temperature"], 0.2);
+        }
+
+        // `tool_choice: auto` allows enabling thinking and strips sampling parameters
+        let mut auto_tc = json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 8192,
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 40,
+            "tool_choice": {"type": "auto"},
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        inject_reasoning_effort(
+            &mut auto_tc,
+            "anthropic",
+            "claude-sonnet-4-6",
+            None,
+            "xhigh",
+        );
+        assert_eq!(
+            auto_tc["thinking"],
+            json!({"type": "adaptive", "display": "summarized"})
+        );
+        // Claude 4.6 clamps `xhigh` -> `high`
+        assert_eq!(auto_tc["output_config"]["effort"], "high");
+        assert!(auto_tc.get("temperature").is_none());
+        assert!(auto_tc.get("top_p").is_none());
+        assert!(auto_tc.get("top_k").is_none());
+
+        // Dot-versioned Claude 4.6 also clamps `xhigh` -> `high`, while preserving existing `thinking.display`
+        let mut dot_46 = json!({
+            "model": "claude-opus-4.6",
+            "thinking": {"type": "adaptive", "display": "omitted"},
+            "temperature": 0.5
+        });
+        inject_reasoning_effort(&mut dot_46, "anthropic", "claude-opus-4.6", None, "xhigh");
+        assert_eq!(
+            dot_46["thinking"],
+            json!({"type": "adaptive", "display": "omitted"})
+        );
+        assert_eq!(dot_46["output_config"]["effort"], "high");
+        assert!(dot_46.get("temperature").is_none());
+
+        // Claude 4.7+ preserves `xhigh`
+        let mut c47 = json!({"model": "claude-opus-4-7", "temperature": 1.0});
+        inject_reasoning_effort(&mut c47, "anthropic", "claude-opus-4-7", None, "xhigh");
+        assert_eq!(
+            c47["thinking"],
+            json!({"type": "adaptive", "display": "summarized"})
+        );
+        assert_eq!(c47["output_config"]["effort"], "xhigh");
+        assert!(c47.get("temperature").is_none());
+
+        // 2) Active tail tool-call loop with `tool_use` not starting with `thinking` / `redacted_thinking`
+        let mut unsigned_loop = json!({
+            "model": "claude-sonnet-4-6",
+            "temperature": 0.2,
+            "messages": [
+                {"role": "user", "content": "list files"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "Checking..."},
+                    {"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "a.rs"}
+                ]}
+            ]
+        });
+        inject_reasoning_effort(
+            &mut unsigned_loop,
+            "anthropic",
+            "claude-sonnet-4-6",
+            None,
+            "high",
+        );
+        assert!(
+            unsigned_loop.get("thinking").is_none(),
+            "must skip enabling thinking when active tool loop assistant turn lacks leading thinking block"
+        );
+        assert_eq!(unsigned_loop["temperature"], 0.2);
+
+        // Active tail tool-call loop starting with `redacted_thinking` is valid -> enables thinking
+        let mut signed_loop = json!({
+            "model": "claude-sonnet-4-6",
+            "temperature": 0.2,
+            "messages": [
+                {"role": "user", "content": "list files"},
+                {"role": "assistant", "content": [
+                    {"type": "redacted_thinking", "data": "enc_blob"},
+                    {"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "a.rs"}
+                ]}
+            ]
+        });
+        inject_reasoning_effort(
+            &mut signed_loop,
+            "anthropic",
+            "claude-sonnet-4-6",
+            None,
+            "high",
+        );
+        assert_eq!(signed_loop["thinking"]["type"], "adaptive");
+        assert!(signed_loop.get("temperature").is_none());
+
+        // Earlier closed tool loop without thinking followed by a new user turn DOES allow thinking
+        let mut new_turn = json!({
+            "model": "claude-sonnet-4-6",
+            "temperature": 0.3,
+            "messages": [
+                {"role": "user", "content": "list files"},
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1", "content": "a.rs"}
+                ]},
+                {"role": "assistant", "content": "Found a.rs."},
+                {"role": "user", "content": "Now explain it deeply"}
+            ]
+        });
+        inject_reasoning_effort(
+            &mut new_turn,
+            "anthropic",
+            "claude-sonnet-4-6",
+            None,
+            "high",
+        );
+        assert_eq!(new_turn["thinking"]["type"], "adaptive");
+        assert!(new_turn.get("temperature").is_none());
+
+        // 3) Non-adaptive budget model with explicit `max_tokens <= 1024` skips enabling thinking
+        for small_max in [512, 1024] {
+            let mut small_budget = json!({
+                "model": "claude-sonnet-4-5",
+                "max_tokens": small_max,
+                "temperature": 0.4,
+                "messages": [{"role": "user", "content": "short"}]
+            });
+            inject_reasoning_effort(
+                &mut small_budget,
+                "anthropic",
+                "claude-sonnet-4-5",
+                Some(64_000),
+                "high",
+            );
+            assert!(
+                small_budget.get("thinking").is_none(),
+                "non-adaptive model with max_tokens={small_max} must skip enabling thinking"
+            );
+            assert_eq!(small_budget["temperature"], 0.4);
+        }
+
+        // Non-adaptive budget model with `max_tokens > 1024` enables thinking and removes sampling params
+        let mut valid_budget = json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 4096,
+            "temperature": 0.4,
+            "top_p": 0.95,
+            "top_k": 20
+        });
+        inject_reasoning_effort(
+            &mut valid_budget,
+            "anthropic",
+            "claude-sonnet-4-5",
+            Some(64_000),
+            "high",
+        );
+        assert_eq!(valid_budget["thinking"]["type"], "enabled");
+        assert!(
+            valid_budget["thinking"]["budget_tokens"]
+                .as_u64()
+                .expect("budget_tokens")
+                < 4096
+        );
+        assert!(valid_budget.get("temperature").is_none());
+        assert!(valid_budget.get("top_p").is_none());
+        assert!(valid_budget.get("top_k").is_none());
+    }
+
+    #[test]
+    fn inject_reasoning_effort_openai_chat_off_only_sends_none_for_adaptive_openai_models() {
+        for adaptive in [
+            "gpt-5.1",
+            "gpt-5.2-mini",
+            "gpt-5.3",
+            "gpt-6",
+            "openai/gpt-5.2",
+        ] {
+            let mut body = json!({"model": adaptive, "messages": []});
+            inject_reasoning_effort(&mut body, "openai_chat", adaptive, None, "off");
+            assert_eq!(
+                body["reasoning_effort"], "none",
+                "`{adaptive}` should receive reasoning_effort=none"
+            );
+        }
+
+        for incompatible in [
+            "gpt-5",
+            "gpt-5.1-codex",
+            "gpt-5.2-pro",
+            "gpt-5.1-chat-latest",
+            "o1",
+            "o3",
+            "o4-mini",
+            "deepseek-reasoner",
+            "deepseek-chat",
+            "glm-5",
+            "qwen3-max",
+            "MiniMax-M2.5",
+            "kimi-k2.5",
+            "mistral-large",
+            "grok-3",
+        ] {
+            let mut body = json!({"model": incompatible, "messages": []});
+            inject_reasoning_effort(&mut body, "openai_chat", incompatible, None, "off");
+            assert!(
+                body.get("reasoning_effort").is_none(),
+                "`{incompatible}` must omit reasoning_effort=none"
+            );
+            inject_reasoning_effort(&mut body, "openai_chat", incompatible, None, "none");
+            assert!(
+                body.get("reasoning_effort").is_none(),
+                "`{incompatible}` must omit explicit none effort"
+            );
+        }
+    }
+
+    #[test]
+    fn peer_forward_headers_use_translated_headers_when_present_and_fallback_when_none() {
+        let mut inbound = HeaderMap::new();
+        inbound.insert("user-agent", HeaderValue::from_static("codex-cli/0.1"));
+        inbound.insert("openai-beta", HeaderValue::from_static("assistants=v2"));
+        inbound.insert(
+            "anthropic-beta",
+            HeaderValue::from_static("prompt-caching-2024-07-31"),
+        );
+        inbound.insert("authorization", HeaderValue::from_static("Bearer zpk_in"));
+        inbound.insert("x-zenpie-via", HeaderValue::from_static("forged_node"));
+        inbound.insert("content-type", HeaderValue::from_static("application/json"));
+
+        // Translated path: `translate-request` stripped `openai-beta` / `anthropic-beta` and added `anthropic-version`,
+        // plus we test defense-in-depth stripping if a plugin emitted hop/auth/x-zenpie-* headers.
+        let translated_wire = vec![
+            json!({"name": "user-agent", "value": b64(b"codex-cli/0.1")}),
+            json!({"name": "anthropic-version", "value": b64(b"2023-06-01")}),
+            json!({"name": "authorization", "value": b64(b"Bearer leaked")}),
+            json!({"name": "x-api-key", "value": b64(b"leaked")}),
+            json!({"name": "host", "value": b64(b"evil.example")}),
+            json!({"name": "x-zenpie-hops-remaining", "value": b64(b"9")}),
+            json!({"name": "content-type", "value": b64(b"application/json")}),
+        ];
+        let resolved = resolve_peer_forward_headers(&inbound, Some(&translated_wire));
+        let map: BTreeMap<String, String> = resolved
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_string(),
+                    v.to_str().expect("ascii header").to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            map.get("anthropic-version").map(String::as_str),
+            Some("2023-06-01")
+        );
+        assert_eq!(
+            map.get("user-agent").map(String::as_str),
+            Some("codex-cli/0.1")
+        );
+        assert!(
+            !map.contains_key("openai-beta"),
+            "must not leak stripped source header"
+        );
+        assert!(
+            !map.contains_key("anthropic-beta"),
+            "must not leak stripped source header"
+        );
+        assert!(!map.contains_key("authorization"));
+        assert!(!map.contains_key("x-api-key"));
+        assert!(!map.contains_key("host"));
+        assert!(!map.contains_key("x-zenpie-hops-remaining"));
+        assert!(!map.contains_key("content-type"));
+
+        // Untranslated passthrough fallback: forwards sanitized inbound headers
+        let passthrough = resolve_peer_forward_headers(&inbound, None);
+        let pt_map: BTreeMap<String, String> = passthrough
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.as_str().to_string(),
+                    v.to_str().expect("ascii header").to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            pt_map.get("user-agent").map(String::as_str),
+            Some("codex-cli/0.1")
+        );
+        assert_eq!(
+            pt_map.get("openai-beta").map(String::as_str),
+            Some("assistants=v2")
+        );
+        assert!(!pt_map.contains_key("authorization"));
+        assert!(!pt_map.contains_key("x-zenpie-via"));
+        assert!(!pt_map.contains_key("content-type"));
+    }
 }
 
 #[cfg(test)]
@@ -6350,5 +6914,248 @@ mod decision_host_tests {
         assert_eq!(status.plugin_id.as_deref(), Some("legacy-router"));
         assert!(status.groups.is_empty());
         assert_eq!(status.affinity.entries, 0);
+    }
+
+    #[tokio::test]
+    async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
+        let (_tmp, shared) = make_shared();
+        let captured_anthropic: Arc<std::sync::Mutex<Option<HeaderMap>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let captured_anthropic_route = Arc::clone(&captured_anthropic);
+        let captured_openai: Arc<std::sync::Mutex<Option<HeaderMap>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let captured_openai_route = Arc::clone(&captured_openai);
+
+        let peer_app = Router::new()
+            .route(
+                paths::FEDERATION_CATALOG,
+                get(|| async {
+                    Json(FederationCatalog {
+                        protocol_version: FEDERATION_PROTOCOL_VERSION,
+                        instance_id: "inst_remote_peer".into(),
+                        name: "remote-peer".into(),
+                        zone: NetworkZone::Local,
+                        env: None,
+                        revision: 1,
+                        capabilities: vec!["inference".into(), "catalog".into()],
+                        models: vec![
+                            FederationModel {
+                                id: "claude-sonnet-4-6".into(),
+                                protocols: vec!["anthropic".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                            FederationModel {
+                                id: "gpt-5.2".into(),
+                                protocols: vec!["openai_chat".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                        ],
+                        mcp_tools: Vec::new(),
+                    })
+                }),
+            )
+            .route(
+                "/v1/messages",
+                post(move |hdrs: HeaderMap| {
+                    let captured_anthropic_route = Arc::clone(&captured_anthropic_route);
+                    async move {
+                        *captured_anthropic_route.lock().expect("lock") = Some(hdrs);
+                        Json(json!({
+                            "id": "msg_peer_1",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": "claude-sonnet-4-6",
+                            "content": [{"type": "text", "text": "hello from peer"}],
+                            "stop_reason": "end_turn",
+                            "usage": {"input_tokens": 8, "output_tokens": 4}
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |hdrs: HeaderMap| {
+                    let captured_openai_route = Arc::clone(&captured_openai_route);
+                    async move {
+                        *captured_openai_route.lock().expect("lock") = Some(hdrs);
+                        Json(json!({
+                            "id": "chatcmpl_peer_1",
+                            "object": "chat.completion",
+                            "model": "gpt-5.2",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "hello from openai peer"},
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}
+                        }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock peer");
+        let addr = listener.local_addr().expect("local_addr");
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, peer_app).await;
+        });
+
+        shared
+            .add_peer(zenpie_api::AddPeerRequest {
+                id: "peer1".into(),
+                name: "Peer 1".into(),
+                zone: Some(NetworkZone::Local),
+                env: None,
+                inference_url: format!("http://{addr}"),
+                admin_url: None,
+                api_key: "zpk_peer_secret".into(),
+                proxy: None,
+                extra_roots: Vec::new(),
+                allow_insecure_http: true,
+                enabled: true,
+            })
+            .await
+            .expect("add_peer");
+
+        let caller = Caller {
+            key_id: "k_local".into(),
+            agent: Some("codex".into()),
+            models: Vec::new(),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+        };
+
+        // 1) `openai_chat` -> Peer `anthropic`: forwards `anthropic-version` synthesized by `translate-request`
+        let mut oai_inbound = HeaderMap::new();
+        oai_inbound.insert("user-agent", HeaderValue::from_static("codex-cli/1.0"));
+        oai_inbound.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer zpk_inbound_client"),
+        );
+        let fed =
+            check_federation_headers_for(&shared, &HeaderMap::new(), InferenceProtocol::OpenAiChat)
+                .expect("fed ctx");
+        let req_bytes = Bytes::from(
+            serde_json::to_vec(&json!({
+                "model": "peer1/claude-sonnet-4-6",
+                "messages": [{"role": "user", "content": "ping"}]
+            }))
+            .expect("json"),
+        );
+        let mut tb = TraceBuilder::new_at(shared.instance_id(), "inference", 1_000);
+        let (resp, dmeta) = proxy_dispatch(
+            Arc::clone(&shared),
+            &caller,
+            &fed,
+            Some("codex"),
+            &oai_inbound,
+            &req_bytes,
+            InferenceProtocol::OpenAiChat,
+            "/v1/chat/completions",
+            None,
+            false,
+            Some("peer1/claude-sonnet-4-6"),
+            &mut tb,
+        )
+        .await;
+        assert_eq!(resp.status, StatusCode::OK);
+        assert!(dmeta.translated);
+        assert_eq!(dmeta.upstream_protocol.as_deref(), Some("anthropic"));
+
+        let peer_ant_hdrs = captured_anthropic
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("peer received anthropic request");
+        assert_eq!(
+            peer_ant_hdrs
+                .get("anthropic-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2023-06-01"),
+            "must forward anthropic-version produced by translate-request"
+        );
+        assert_eq!(
+            peer_ant_hdrs
+                .get("user-agent")
+                .and_then(|v| v.to_str().ok()),
+            Some("codex-cli/1.0")
+        );
+        assert_eq!(
+            peer_ant_hdrs
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer zpk_peer_secret")
+        );
+        assert_eq!(
+            peer_ant_hdrs
+                .get(federation_headers::HOPS_REMAINING)
+                .and_then(|v| v.to_str().ok()),
+            Some("0")
+        );
+
+        // 2) `anthropic` -> Peer `openai_chat`: strips inbound `anthropic-version` & `anthropic-beta`
+        let mut ant_inbound = HeaderMap::new();
+        ant_inbound.insert("user-agent", HeaderValue::from_static("claude-cli/2.1.0"));
+        ant_inbound.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        ant_inbound.insert(
+            "anthropic-beta",
+            HeaderValue::from_static("interleaved-thinking-2025-05-14"),
+        );
+        let fed2 =
+            check_federation_headers_for(&shared, &HeaderMap::new(), InferenceProtocol::Anthropic)
+                .expect("fed ctx 2");
+        let ant_bytes = Bytes::from(
+            serde_json::to_vec(&json!({
+                "model": "peer1/gpt-5.2",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": "ping"}]
+            }))
+            .expect("json"),
+        );
+        let mut tb2 = TraceBuilder::new_at(shared.instance_id(), "inference", 2_000);
+        let (resp2, dmeta2) = proxy_dispatch(
+            Arc::clone(&shared),
+            &caller,
+            &fed2,
+            Some("claude-code"),
+            &ant_inbound,
+            &ant_bytes,
+            InferenceProtocol::Anthropic,
+            "/v1/messages",
+            None,
+            false,
+            Some("peer1/gpt-5.2"),
+            &mut tb2,
+        )
+        .await;
+        server_handle.abort();
+
+        assert_eq!(resp2.status, StatusCode::OK);
+        assert!(dmeta2.translated);
+        assert_eq!(dmeta2.upstream_protocol.as_deref(), Some("openai_chat"));
+
+        let peer_oai_hdrs = captured_openai
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("peer received openai_chat request");
+        assert!(
+            peer_oai_hdrs.get("anthropic-version").is_none(),
+            "must not leak source anthropic-version stripped by translate-request"
+        );
+        assert!(
+            peer_oai_hdrs.get("anthropic-beta").is_none(),
+            "must not leak source anthropic-beta stripped by translate-request"
+        );
+        assert_eq!(
+            peer_oai_hdrs
+                .get("user-agent")
+                .and_then(|v| v.to_str().ok()),
+            Some("claude-cli/2.1.0")
+        );
     }
 }

@@ -131,14 +131,19 @@ fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
     if !bare.contains("claude") {
         return None;
     }
-    let tokens: Vec<&str> = bare.split(['-', '_']).filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> = bare
+        .split(['-', '_', '@', ':'])
+        .filter(|t| !t.is_empty())
+        .collect();
     for (idx, tok) in tokens.iter().enumerate() {
-        if let Some((maj_s, min_s)) = tok.split_once('.')
-            && let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>())
-            && (3..=9).contains(&maj)
-            && min <= 99
-        {
-            return Some((maj, min));
+        if let Some((maj_s, min_s)) = tok.split_once('.') {
+            let min_head = min_s.split('.').next().unwrap_or(min_s);
+            if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>())
+                && (3..=9).contains(&maj)
+                && min <= 99
+            {
+                return Some((maj, min));
+            }
         }
         if tok.len() == 1
             && let Ok(maj) = tok.parse::<u32>()
@@ -154,6 +159,60 @@ fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+/// Whether `model_id` is in the Claude 4.6 family (`4-6` / `4.6`), which rejects
+/// `output_config.effort = "xhigh"` with HTTP 400.
+pub(crate) fn is_claude_4_6_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    parse_claude_version(&bare) == Some((4, 6))
+}
+
+/// Whether `model_id` is an adaptive OpenAI Chat model (`gpt-5.1*`, `gpt-5.2*`, `gpt-5.3*`,
+/// `gpt-6*`, excluding `-codex` / `-pro` / `-chat` variants) that accepts
+/// `"reasoning_effort": "none"` on `/v1/chat/completions`.
+pub(crate) fn is_openai_adaptive_none_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    let Some(rest) = bare.strip_prefix("gpt-") else {
+        return false;
+    };
+    if bare
+        .split(['-', '_'])
+        .any(|seg| matches!(seg, "codex" | "pro" | "chat"))
+    {
+        return false;
+    }
+    let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
+    if let Some((maj_s, min_s)) = ver_token.split_once('.') {
+        let min_head = min_s.split('.').next().unwrap_or(min_s);
+        if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>()) {
+            return maj >= 6 || (maj == 5 && min >= 1);
+        }
+        false
+    } else {
+        ver_token.parse::<u32>().is_ok_and(|maj| maj >= 6)
+    }
+}
+
+fn supported_apis_has_responses(supported_apis: &[String]) -> bool {
+    supported_apis.iter().any(|a| {
+        let trimmed = a.trim();
+        trimmed.eq_ignore_ascii_case("responses")
+            || trimmed.eq_ignore_ascii_case("openai_responses")
+    })
+}
+
+/// Append `"openai_responses"` to `protocols` when `supported_apis` explicitly declares
+/// `"responses"` (case-insensitive) and normalized `protocols` does not yet include
+/// `"openai_responses"`.
+fn ensure_responses_protocol(protocols: &mut Vec<String>, supported_apis: &[String]) {
+    if supported_apis_has_responses(supported_apis)
+        && !protocols
+            .iter()
+            .any(|p| super::protocol::normalize_protocol(p) == "openai_responses")
+    {
+        protocols.push("openai_responses".to_string());
+    }
 }
 
 /// Whether `model_id` supports Gemini 3+ `thinkingLevel` rather than 2.x `thinkingBudget`.
@@ -244,11 +303,13 @@ pub(crate) fn fallback_reasoning_efforts(
     }
     let supports_responses = protocols
         .iter()
-        .any(|p| matches!(p.as_str(), "openai_responses" | "responses"))
-        || supported_apis
-            .iter()
-            .any(|a| matches!(a.as_str(), "responses" | "openai_responses"))
-        || matches!(preferred_api, Some("responses" | "openai_responses"));
+        .any(|p| super::protocol::normalize_protocol(p) == "openai_responses")
+        || supported_apis_has_responses(supported_apis)
+        || preferred_api.is_some_and(|api| {
+            let trimmed = api.trim();
+            trimmed.eq_ignore_ascii_case("responses")
+                || trimmed.eq_ignore_ascii_case("openai_responses")
+        });
     if supports_responses && (bare.starts_with("gpt-5") || is_openai_o_series(&bare)) {
         return ["low", "medium", "high", "xhigh"]
             .into_iter()
@@ -262,6 +323,16 @@ pub(crate) fn fallback_reasoning_efforts(
 }
 
 fn ensure_item_reasoning_efforts(item: &mut ProviderModelItem, fallback_protocols: &[String]) {
+    if supported_apis_has_responses(&item.supported_apis) {
+        if item.protocols.is_empty() {
+            item.protocols = if fallback_protocols.is_empty() {
+                vec!["openai".into()]
+            } else {
+                fallback_protocols.to_vec()
+            };
+        }
+        ensure_responses_protocol(&mut item.protocols, &item.supported_apis);
+    }
     if item.reasoning_efforts.is_empty() {
         let protos = if item.protocols.is_empty() {
             fallback_protocols
@@ -929,6 +1000,7 @@ pub(crate) fn normalize_provider_models(
                     .collect()
             })
             .unwrap_or_default();
+        ensure_responses_protocol(&mut protocols, &supported_apis);
         // Tier 1: plugin-reported reasoning_efforts (obj["reasoning_efforts"] / obj["efforts"] / capabilities.reasoning_efforts)
         let raw_efforts: Vec<String> = obj
             .get("reasoning_efforts")
@@ -1049,13 +1121,14 @@ pub(crate) fn merge_discovered_models_into_router_settings(
         if !m.enabled || m.id.trim().is_empty() || !existing.insert(m.id.clone()) {
             continue;
         }
-        let protocols = if !m.protocols.is_empty() {
+        let mut protocols = if !m.protocols.is_empty() {
             m.protocols.clone()
         } else if !default_protocols.is_empty() {
             default_protocols.to_vec()
         } else {
             vec!["openai".into()]
         };
+        ensure_responses_protocol(&mut protocols, &m.supported_apis);
         added.push(m.id.clone());
         new_routes.push(json!({
             "name": m.id,
@@ -2253,5 +2326,163 @@ mod tests {
                 .providers
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn supported_apis_responses_promotes_openai_responses_for_tier1_native_routing() {
+        let raw = json!([
+            {
+                "id": "glm-5.3",
+                "protocols": ["openai", "anthropic"],
+                "supported_apis": ["chat.completions", "Responses"]
+            },
+            {
+                "id": "MiniMax-M2.7",
+                "supported_apis": ["chat.completions", "responses"]
+            },
+            {
+                "id": "gpt-5.2",
+                "protocols": ["openai", "openai_responses"],
+                "supported_apis": ["chat.completions", "responses"]
+            },
+            {
+                "id": "gpt-5.1",
+                "protocols": ["openai", "responses"],
+                "supported_apis": ["responses"]
+            },
+            {
+                "id": "chat-only",
+                "protocols": ["openai"],
+                "supported_apis": ["chat.completions"]
+            }
+        ]);
+        let list = normalize_provider_models(&raw, &["openai".into()]);
+        assert_eq!(
+            list[0].protocols,
+            vec!["openai", "anthropic", "openai_responses"]
+        );
+        assert_eq!(list[1].protocols, vec!["openai", "openai_responses"]);
+        // Already present (either canonical `openai_responses` or alias `responses`) -> no duplicate
+        assert_eq!(list[2].protocols, vec!["openai", "openai_responses"]);
+        assert_eq!(list[3].protocols, vec!["openai", "responses"]);
+        // Model without `responses` in `supported_apis` is untouched
+        assert_eq!(list[4].protocols, vec!["openai"]);
+
+        // Also promotes legacy cached/constructed items during route sync & store snapshot hydration
+        let legacy_item = ProviderModelItem {
+            id: "zenmux-gpt-5".into(),
+            name: "ZenMux GPT-5".into(),
+            protocols: vec!["openai".into()],
+            supported_apis: vec!["chat.completions".into(), "RESPONSES".into()],
+            enabled: true,
+            ..ProviderModelItem::default()
+        };
+        let mut settings = json!({});
+        let added = merge_discovered_models_into_router_settings(
+            &mut settings,
+            "provider-zenmux",
+            "zenmux",
+            "zenmux",
+            &["openai".into()],
+            std::slice::from_ref(&legacy_item),
+        );
+        assert_eq!(added, vec!["zenmux-gpt-5"]);
+        assert_eq!(
+            settings["routes"][0]["candidates"][0]["protocols"],
+            json!(["openai", "openai_responses"])
+        );
+
+        // Verify RouterEngine selects the promoted route as Tier-1 native passthrough on `/v1/responses`
+        let router_cfg = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
+        let mut engine = zenpie_core::router::RouterEngine::default();
+        let selected = engine.select_candidates(
+            &router_cfg,
+            "zenmux-gpt-5",
+            "openai_responses",
+            &["openai_chat".to_string()],
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            selected[0].protocol.as_deref(),
+            Some("openai_responses"),
+            "must route natively via Tier-1 openai_responses without falling back to openai_chat translation"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProviderModelsStore::open(dir.path());
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-zenmux",
+                provider_id: "zenmux",
+                label: "ZenMux",
+                pool: "zenmux",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![legacy_item]),
+            10,
+            1000,
+        );
+        let (_, found) = store
+            .find_model("provider-zenmux", "zenmux", "zenmux-gpt-5")
+            .expect("found model");
+        assert_eq!(found.protocols, vec!["openai", "openai_responses"]);
+    }
+
+    #[test]
+    fn claude_4_6_and_openai_adaptive_none_classifiers_match_vendor_versions() {
+        assert!(is_claude_4_6_model("claude-sonnet-4-6"));
+        assert!(is_claude_4_6_model("claude-sonnet-4-6-20260201"));
+        assert!(is_claude_4_6_model("anthropic/claude-opus-4.6"));
+        assert!(is_claude_4_6_model("claude-sonnet-4-6@20260201"));
+        assert!(!is_claude_4_6_model("claude-opus-4-7"));
+        assert!(!is_claude_4_6_model("claude-opus-4.7"));
+        assert!(!is_claude_4_6_model("claude-sonnet-4-5"));
+        assert!(!is_claude_4_6_model("claude-5-sonnet"));
+
+        for adaptive in [
+            "gpt-5.1",
+            "gpt-5.1-mini",
+            "gpt-5.1-2025-11-13",
+            "gpt-5.2",
+            "gpt-5.3-mini",
+            "gpt-6",
+            "gpt-6.2",
+            "openai/gpt-5.2",
+        ] {
+            assert!(
+                is_openai_adaptive_none_model(adaptive),
+                "`{adaptive}` should accept reasoning_effort=none"
+            );
+        }
+        for non_adaptive in [
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5.1-codex",
+            "gpt-5.1-codex-mini",
+            "gpt-5.2-pro",
+            "gpt-5.1-chat-latest",
+            "gpt-6-codex",
+            "gpt-6-pro",
+            "gpt-6-chat",
+            "gpt-4o",
+            "gpt-4.1",
+            "o1",
+            "o3",
+            "o3-mini",
+            "o4-mini",
+            "deepseek-reasoner",
+            "deepseek-chat",
+            "glm-5",
+            "qwen3-max",
+            "MiniMax-M2.5",
+            "kimi-k2.5",
+            "mistral-large",
+            "grok-3",
+        ] {
+            assert!(
+                !is_openai_adaptive_none_model(non_adaptive),
+                "`{non_adaptive}` must NOT receive reasoning_effort=none"
+            );
+        }
     }
 }
