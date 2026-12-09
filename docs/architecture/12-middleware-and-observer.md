@@ -232,7 +232,7 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 4. **识别方式**：只用规则与用户设置，不在插件内运行模型。
    - 规则：常见服务商 API Key 前缀、`Bearer` 令牌、JWT、AWS 访问密钥、IPv4/IPv6（回环与未指定地址除外）、邮箱、手机号、MAC 地址、带校验位的身份证号；
    - 用户名：从请求中的家目录路径（`/Users/<name>`、`/home/<name>`、`C:\Users\<name>`）识别，同一请求中单独出现的同名值一并替换；
-   - 用户设置：主机名列表与自定义词（整词匹配），以及自定义正则（`regex-lite`，线性时间；有捕获组时只替换第 1 组；正则无效时拒绝请求）。网关可能运行在其他机器，插件不读取宿主机的系统信息。
+   - 用户设置：主机名列表与自定义词（整词匹配），以及自定义正则（`regex`，线性时间，限制编译大小；有捕获组时只替换第 1 组；正则无效时拒绝请求）。网关可能运行在其他机器，插件不读取宿主机的系统信息。
 5. **不改写的内容**：带签名的思考块（Anthropic `thinking` / `redacted_thinking`、Gemini `thought` 与 `thoughtSignature`）与内联二进制数据既不替换也不还原，避免上游签名校验失败。
 6. **覆盖范围**：只订阅 `inference` 面，处理 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions` 与 Gemini `generateContent` / `streamGenerateContent`；其余路径原样放行。[14-protocol-translation.md](14-protocol-translation.md) 规划的 `/v1/responses` 入口落地后，需同步支持 `openai_responses` 请求与响应格式，否则该入口的请求不会被脱敏。
 7. **插件存储**：`storage = true` 只保存 32 字节插件密钥与最多 8 个识别出的用户名，不保存占位符与原文的对照表。宿主尚无随机数导入，密钥在首次处理请求时由宿主生成的 `request_id` 与首个请求体经 SHA-256 派生；`request_id` 只回给客户端与直连对等节点，不发往模型服务商。
