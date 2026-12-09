@@ -216,29 +216,19 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 
 | 插件 ID | 槽位 | 职责摘要 | 典型权限声明 | 推荐默认策略 |
 | --- | --- | --- | --- | --- |
-| `middleware-redact` | `middleware` | 推理请求发往上游前把密钥、用户名、主机名、IP、邮箱、手机号、MAC 地址、身份证号、自定义词与自定义正则换成稳定占位符，响应（含 SSE 流与工具调用参数）回到网关时还原为原文，Agent 侧始终看到真实值（§6.1） | `http_allow_hosts = []`, `storage = true`（仅存插件密钥与识别出的用户名） | `fail_closed` |
+| `middleware-redact` | `middleware` | 推理请求发往上游前把敏感值换成占位符，响应回到网关时换回原文（§6.1） | `http_allow_hosts = []`, `storage = true` | `fail_closed` |
 | `observer-ledger` | `observer` | 将 `request.completed` / `mcp.tool_called` 聚合为按日用量账本，支持导出 CSV / JSON 或上报自定义 Webhook | `storage = true`（可选用户显式授权上报域名） | 只读异步 |
 
-### 6.1 `middleware-redact` 设计要点
+### 6.1 `middleware-redact` 替换后还原
 
-**目标与边界**：防止密钥与可识别本机或个人的值随推理请求发给模型服务商。脱敏只作用于离开网关的请求；Agent 读写的文件、执行的命令与网关本机日志不受影响。
+`middleware-redact` 在 `on-request` 把敏感值换成占位符，在 `on-response` 把占位符换回原文，Agent 始终看到真实值。原因和放弃的方案见 [ADR-0013](../adr/0013-Redact-then-restore-values-in-middleware-redact.md)。
 
-1. **替换后还原，不提供“只替换”模式**：编程 Agent 会把模型回复里的路径、主机名与 IP 直接用于读文件、执行命令与写文件。只替换不还原时，这些操作会拿到占位符而失败，占位符还会被写进用户文件。因此 `on-response` 一律把占位符换回原文。
-2. **稳定占位符**：占位符 = 插件密钥对原文做 HMAC-SHA256 后截断。同一原文在任何请求中得到同一占位符，多轮对话前后一致，上游提示缓存不因脱敏失效。
-   - 密钥、主机名、IP、邮箱、手机号、MAC 地址、身份证号、自定义正则匹配值写成 `{{KIND_xxxxxxxx}}`（8 位小写字母或数字）；
-   - 用户名与自定义词写成长度相近的纯字母假词，使文件路径仍像路径；
-   - 系统提示末尾追加一段说明，要求模型在回复和工具调用中原样保留占位符与假词。
-3. **映射不落盘**：Agent 每次请求都携带完整对话，还原只需本次请求实际替换到的“占位符 → 原文”映射。插件实例池不保证同一请求的 `on-request` 与 `on-response` 落在同一 Wasm 实例，所以映射经插件密钥以 AES-256-GCM-SIV 加密（`request_id` 作附加认证数据）后写入 `request-outcome.meta`，由 `on-response` 从 `ctx.middleware_meta` 取回解密。超过单中间件 `64 KiB` meta 上限时退回实例内存；取不到映射时响应原样透传并只记录次数。
-4. **识别方式**：只用规则与用户设置，不在插件内运行模型。
-   - 规则：常见服务商 API Key 前缀、`Bearer` 令牌、JWT、AWS 访问密钥、IPv4/IPv6（回环与未指定地址除外）、邮箱、手机号、MAC 地址、带校验位的身份证号；
-   - 用户名：从请求中的家目录路径（`/Users/<name>`、`/home/<name>`、`C:\Users\<name>`）识别，同一请求中单独出现的同名值一并替换；
-   - 用户设置：主机名列表与自定义词（整词匹配），以及自定义正则（`regex`，线性时间，限制编译大小；有捕获组时只替换第 1 组；正则无效时拒绝请求）。网关可能运行在其他机器，插件不读取宿主机的系统信息。
-5. **不改写的内容**：带签名的思考块（Anthropic `thinking` / `redacted_thinking`、Gemini `thought` 与 `thoughtSignature`）与内联二进制数据既不替换也不还原，避免上游签名校验失败。
-6. **覆盖范围**：只订阅 `inference` 面，处理 Anthropic `/v1/messages`、OpenAI `/v1/chat/completions` 与 Gemini `generateContent` / `streamGenerateContent`；其余路径原样放行。[14-protocol-translation.md](14-protocol-translation.md) 规划的 `/v1/responses` 入口落地后，需同步支持 `openai_responses` 请求与响应格式，否则该入口的请求不会被脱敏。
-7. **插件存储**：`storage = true` 只保存 32 字节插件密钥与最多 8 个识别出的用户名，不保存占位符与原文的对照表。宿主尚无随机数导入，密钥在首次处理请求时由宿主生成的 `request_id` 与首个请求体经 SHA-256 派生；`request_id` 只回给客户端与直连对等节点，不发往模型服务商。
-8. **推荐管线配置**：`surfaces = ["inference"]`、`on_error = "fail_closed"`、`timeout_ms = 5000`（整段对话在 Wasm 内解析，单次 1.3 MB 对话约 0.25 s，为接近 16 MiB 改写上限的请求留余量）。
+识别规则、占位符格式、设置项和推荐管线配置写在 `ZenAppDev/zenpie-plugins` 仓库的 middleware/redact/README.md，由该插件的测试覆盖。
 
-**后续宿主改进（不在本插件范围）**：随机数导入；或仅回传给同一中间件 `on-response` 的私有上下文字段。二者任一落地后，可去掉由 `request_id` 派生密钥与经 meta 加密传递映射的做法。
+插件现在由 `request_id` 派生密钥，并把替换映射加密后经 `ctx.middleware_meta` 交给 `on-response`。宿主提供下面任一项后，插件可以去掉这两个变通做法：
+
+1. 随机数导入。
+2. 只回传给同一中间件 `on-response` 的私有上下文字段。
 
 ---
 
