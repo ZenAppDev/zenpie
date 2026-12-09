@@ -142,7 +142,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 
 1. **带节点前缀直出（默认零冲突）**：挂载任意对等节点后，其自有模型可直接以 `<node_alias>/<model>` 形式暴露，一眼看清走哪台机器。
 2. **逻辑别名映射（由 `router` 编排）**：在当前入口节点的 `router` 中，可将无前缀逻辑名绑定到指定节点模型（例如 `claude-sonnet-4-5 → cloud-hk/claude-sonnet-4-5`、`corp-coder → corp-gpu/deepseek-r1-70b`），无缝适配写死模型名的既有 Agent。
-3. **同名冲突确定性守门**：若多个节点导出相同的无前缀模型名且未在 `router` 中显式指定归属或顺序，**严禁按上线先后随机覆盖**；强制保留节点前缀或在桌面端以琥珀色标出冲突待用户消解。
+3. **同名冲突确定性守门**：若多个节点导出相同的无前缀模型名且未在 `router` 中显式指定归属或顺序，**严禁按上线先后随机覆盖**；强制保留节点前缀或显式标记冲突待用户消解。
 
 ### 4.2 `router` 候选模型扩展（向后兼容）
 
@@ -187,10 +187,10 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 
 为彻底避免日常混合办公中的“分不清模型在哪跑、手滑把公司代码发去远端、改错远端配置”三类事故，ZenPie 从四个层面把三类节点划清边界：
 
-1. **界面分区分组，不混为一谈**：顶栏下拉、总览、模型与路由、MCP 等所有聚合视图中，强制按 **`本机`** / **`内网（按环境标签如公司/家里分组）`** / **`远端（公网）`** 分组呈现；每条模型与 MCP 工具均附带素净来源说明（如 `公司 · corp-gpu` vs `远端 · cloud-hk` vs `本机 · local`），绝不把不同安全域的能力揉进同一张无来源扁平列表。
+1. **来源安全域必须清晰区分**：所有聚合视图中，必须按 **`本机`** / **`内网（按环境标签如公司/家里分组）`** / **`远端（公网）`** 区分能力来源，绝不把不同安全域的模型或工具混成无来源列表。
 2. **命名防撞与零静默漂移**：未配置逻辑别名时默认携带节点前缀（`corp-gpu/qwen-coder` 与 `cloud-hk/qwen-coder` 泾渭分明）；配合上节 `allow_cross_zone_fallback = false`，内网节点离线时绝不悄悄切去公网远端。
 3. **安全域 Profile 按项目锁安全域**：网关维护可复用的**安全域 Profile**（`gateway.json` 的 `zone_profiles`，管理面 `/api/v1/zone-profiles`），每个 Profile 是一组 **`allowed_zones` / `allowed_envs`** 收窄规则——例如「公司仓库」只允许 `local` + `intranet (公司)`，「个人项目」放开 `local` + `external (远端云)`。API Key 通过 `profile` 字段绑定 Profile，生效范围为 **Key 自身白名单 ∩ Profile**；改一个 Profile，绑定它的全部 Key（如公司仓库里各个 Agent 的 Key）立即同时收窄。Profile 仍被绑定时禁止删除；Key 指向的 Profile 不存在时一律拒绝（fail-closed）。按项目目录自动选择 Profile 随 [01-architecture.md §5](01-architecture.md) 四维 Project Profile 编排落地，届时直接复用这里的安全域 Profile。
-4. **控制面操作作用域防误改**：当桌面端焦点切入某个远端或公司共享节点时，顶栏常驻单行素净作用域提示（标明节点名、安全域与环境标签），且所有高危原生确认弹窗（插件审批、热更新、删 Key、槽位切换）必须强制打印目标节点名、安全域、`instance_id` 与 URL。
+4. **控制面操作作用域防误改**：当桌面端管理非本机节点时，高危操作（插件审批、热更新、删 Key、槽位切换）必须强制明示目标节点名、安全域、`instance_id` 与 URL，避免误改节点。
 
 ### 4.5 可达性感知与网络切换无缝适应
 
@@ -225,37 +225,13 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 ### 5.2 本机 `Skills` 与首批 6 家 `agent.*` 接入体验
 
 - **坚守 D5 本地唯一落盘点**：`skills-hub` 与 `agent-{opencode,claude,codex,pi,dsh,zed}` 始终只运行在用户桌面端的 `zenpie-agent` 内，继续走「只读探测 → `SyncPlan` → 原生 Diff 审批 → `zenpie-edit` 原子写盘 → 快照回滚」。
-- **一次配置，全场景漫游**：在「Agent 接入」抽屉中，默认推荐将 6 家 Agent 绑定到本机统一入口 `http://127.0.0.1:3625`（家里轻设备无本地网关时，也可直接下拉选择绑定某个远端 HTTPS 节点）。只要绑定本机节点，日后增删其他机器的对等节点、切换公司/家庭网络，**本机 Agent 配置文件零修改**。
+- **一次配置，全场景漫游**：默认推荐将 6 家 Agent 绑定到本机统一入口 `http://127.0.0.1:3625`（家里轻设备无本地网关时，也可绑定某个远端 HTTPS 节点）。只要绑定本机节点，日后增删其他机器的对等节点、切换公司/家庭网络，**本机 Agent 配置文件零修改**。
 
 ---
 
-## 6. 桌面端 GUI 零黑盒需求（边界见 [02-layout.md](02-layout.md)）
+## 6. 桌面端多节点交互
 
-为彻底根除“把远端当 Provider 串联，本地 GUI 看不到远端细节”的痛点，桌面端在不随节点或插件数量膨胀主导航的前提下，必须提供**「全局联邦视图 + 任意对等节点透明直管」双态作用域切换**（具体视觉与布局由新版 UI/UX 系统决定）。
-
-### 6.1 节点作用域切换与对等节点一键发现
-
-- 仅存在本机单节点时，保持单机极简呈现；存在 `>= 2` 个节点时，支持在「全部节点（联邦视图）」与按 **本机 / 内网 / 远端** 分组的单个节点间切换，并直接展示各节点的在线态、延迟、安全域标签与「添加节点 / 管理对等连接」入口。
-- **关联节点友好提示（遵守「默认不越界」）**：当你先接入某个节点（例如公司电脑或远端 `cloud-hk`），如果该节点本身已关联其他 Peer，桌面端可温和提示发现其关联的节点，由用户决定是否添加到本机桌面端控制面——**绝不自动直连或探测**，仅在用户确认并填入对应节点的管理 Key 后，将该节点纳入平等直管列表。
-
-### 6.2 全局联邦视图 vs 单节点透明下钻能力映射
-
-| 功能区 | 作用域：`全部节点（联邦视图）` | 作用域：选中任意单个节点（如 `cloud-hk` / `corp-gpu`） |
-| --- | --- | --- |
-| **总览** | 展示全节点在线数、延迟与聚合告警，以及平等的「节点状态与关联清单」，支持直接下钻查看详情与编辑连接设置 | 展示该节点自身的 `/healthz`、运行时长、安全模式、已激活插件、各 `KeyPool` 冷却告警与今日请求量 |
-| **模型与路由** | 按所属节点与安全域分组列出全部可用供应商与模型，直接展示真实健康摘要（如 `cloud-hk · Anthropic · 3/4 Key 健康`、`corp-gpu · vLLM · 离线`）；编排本机入口逻辑别名、回退顺序与防外泄开关，并支持一键进入该节点管理明细 | **零黑盒完整呈现该节点内部全部细节**：查看所有已装 `provider.*` 与每把 Key 的掩码/权重/优先级/健康与冷却态，原地增删 Key、改策略、测活与调整该节点 `router` |
-| **Agent 接入** | 管理本机 6 家 Agent 的四维同步，入口可选「本机节点（汇聚全部可达 Peer）」或直连指定节点，走 `Plan-Only` Diff 与回滚 | 若选中远端无头节点，明确提示“本机 Agent 配置落盘请在联邦视图或本机节点操作”，并提供一键返回（坚守 D5 边界） |
-| **MCP** | 聚合本机与全部在线 Peer 的自有 MCP 工具（含远端 `web_search` / `fetch`），在同一三维矩阵里勾选目标 Agent 与 `static`/`dynamic` | **完整管理该节点 `mcp-hub` 细节**：该节点的上游 MCP Server、WebSearch 搜索源顺序与搜索 Key 池 |
-| **Skills** | 管理本机 `zenpie-agent` 的 `skills-hub` | 远端无头节点不运行 `skills` 槽位，导航与入口自动隐藏或禁用该项 |
-| **插件中心** | 汇总各节点待确认插件与可更新计数，点击即跳至对应节点处理 | 完整管理该节点的独占槽位、`registry.json` 自发现、权限 Diff 原生确认、热更新与回滚（远端无头节点按 `HostPolicy` 自动标注禁用 `rust-dylib`） |
-| **用量与日志** | 按 `X-Zenpie-Request-Id` 关联展示请求起止节点与真实执行详情及每跳状态与延迟（如 `claude → cloud-hk/claude-sonnet 200·42ms ⟶ [香港云] provider-std/anthropic:claude-sonnet 200·38ms`）；数据来自各节点 `GET /api/v1/requests`（内存环形缓冲最近 500 条，不落盘、不含凭据），对端节点需纳入桌面端直管才会展开其内部各跳 | 展示该节点自身的原始请求账本、Key 冷却事件与日志 |
-| **设置** | 含「节点与联邦」管理：增删对等节点、配置安全域、每节点独立代理与企业 CA、双向关联与一键测活 | 管理该节点自身的管理 Key 轮换、推理 API Key 签发/吊销、节点代理与安全模式解除 |
-
-### 6.3 防误操作边界与只读推理节点降级
-
-- **远端作用域明确标识**：选中非本机节点时，界面必须持续清晰提示当前正在管理的远端节点与地址，并提供一键返回联邦视图的入口。
-- **原生高危确认绑定目标节点**：执行插件权限确认、热更新、独占槽位切换、删 Key、解除安全模式时，原生系统确认界面必须强制显示**目标节点名 + `instance_id` + 管理面 URL**，避免误操作。
-- **只读推理节点（Inference-Only Peer）优雅降级**：若某台机器上的节点只提供了推理 API Key 而未给管理 Key（例如仅获授权调用），它依然平等参与数据面单跳汇聚与只读模型/工具目录展示；点进该节点时只读展示在线态与可用能力清单，明确提示“未配置管理 Key，仅提供只读推理接入”。
+桌面端如何呈现多节点联邦状态、单节点明细与高危操作作用域确认，由 [02-layout.md](02-layout.md) 统一定义，不在本文预设界面形态。
 
 ---
 
@@ -274,7 +250,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 
 全链路复用纯 Rust 网络栈（`reqwest` 关闭默认特性 + `rustls-graviola` + `rustls-native-certs` + `webpki-roots`，坚守零 C 红线 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）：
 
-- **非回环默认强制 HTTPS**：除 `127.0.0.1` / `::1` 外默认强制 HTTPS；仅允许对 `intranet` 私网节点显式开启 `allow_insecure_http = true`（GUI 显示琥珀色安全提示），`external` 公网地址拒绝明文 HTTP。
+- **非回环默认强制 HTTPS**：除 `127.0.0.1` / `::1` 外默认强制 HTTPS；仅允许对 `intranet` 私网节点显式开启 `allow_insecure_http = true`（附安全风险提示），`external` 公网地址拒绝明文 HTTP。
 - **每节点独立代理与根证书**：每个 Peer 可独立配置：
   - `proxy`：`inherit`（跟随全局）/ `direct`（强制直连不走代理）/ 显式代理 URL（`http://`、`https://`、`socks5h://`）——直接满足“连 `cloud-hk` 走代理，连 `corp-gpu` 强制直连”的日常需求；
   - `extra_roots`：追加企业内部自签根证书 PEM；
@@ -382,7 +358,7 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 | `zenpie-core` | `GatewayConfig` 增加 `instance_id`、`zone` 与 `peers`；复用 `enc:v1:` 与纯 Rust `net::http_client` | 核心与宿主零 C 编译（ADR-0012） |
 | `zenpied` | 实现 `GET /v1/federation/catalog`（仅导出自有能力）、Peer 健康状态机、`/v1/*` 与 `/mcp` 单跳非传递转发（含防自连/防反代环路/防重试风暴）及 `/api/v1/peers*` | 绝不引入图形依赖或 `zenpie-agent` |
 | `zenpie-client` | 新增 `InstanceManager`：并行管理多个平等节点的 `AdminClient`、独立 SSE 重连与 `revision` 对账 | 仅依赖 `zenpie-api` 与纯 Rust `reqwest` + `rustls-graviola` |
-| `desktop` | 升级顶栏双态作用域切换器（全部节点联邦视图 + 任意节点透明下钻）、关联节点确认导入、模型来源分组与「设置 → 节点与联邦」抽屉；系统安全存储存各节点 Admin Key（ADR-0005）；MCP 矩阵按节点一行管理 Peer 工具；「用量与日志」跨节点调用链 | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
+| `desktop` | 多节点联邦管理与单节点透明控制面（界面形态见 [02-layout.md](02-layout.md)）；系统安全存储存各节点 Admin Key（ADR-0005） | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
 | `zenpie-plugins`（外仓 `router-core` ≥ 0.2.0 / `mcp-hub` ≥ 0.3.0） | `router-core` 支持编排 `target = "peer"` 候选、逻辑别名（`aliases`）与安全域防外泄开关（路由组或候选级 `allow_cross_zone_fallback`）；`mcp-hub` 经 `ctx.peers` 接入各 Peer 自有 MCP 目录并复用三维矩阵（`peer:<peer_id>`，默认不可见） | 与社区插件共用同一公开 ABI，零内核特权 |
 
 ---
@@ -410,7 +386,7 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 
 1. **阶段一（对等节点单跳模型汇聚 + 桌面端零黑盒直管）**：
    - 落地不可变 `instance_id`、`zone` / `env` 标签、仅导出自有能力的 `GET /v1/federation/catalog`、单跳非传递模型转发（含防自连/纵深防环/防重试风暴与安全域防外泄默认策略）及每节点独立代理/企业 CA；
-   - 落地 `zenpie-client::InstanceManager`、桌面端顶栏双态作用域切换器（按本机/内网/远端分组 + 任意节点透明下钻）、关联节点确认发现与系统钥匙串多节点 Admin Key 存储；
+   - 落地 `zenpie-client::InstanceManager`、多节点作用域管理与系统钥匙串多节点 Admin Key 存储；
    - `router-core` 支持 `target = "peer"` 候选与逻辑别名，解锁 `E2E-FED-001`、`E2E-FED-002`、`E2E-FED-003`、`E2E-FED-004`、`E2E-FED-005`。
 2. **阶段二（联邦 MCP 三维矩阵、Project Profile 环境锁定与全链路追踪）**：
    - 将各在线 Peer 导出的自有 MCP 工具（含远端 `web_search` / `fetch`）纳入本机 `mcp-hub` 三维分配矩阵（支持 `dynamic` 按需单跳调用与单节点离线隔离）；

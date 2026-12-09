@@ -17,7 +17,7 @@
 | D8 | **独立 GitHub 仓库分发与索引自发现**：主仓库只发纯净微内核；官方与社区插件经 [`ZenAppDev/zenpie-plugins`](https://github.com/ZenAppDev/zenpie-plugins)（含 `registry.json` 索引）及任意社区 GitHub 仓库分发 `.zenpie-plugin`（`.tar.gz`），客户端基于 `registry.json` 自发现新上架插件与已装插件新版本，不设复杂密钥签名体系，靠来源仓库 URL + SHA-256 + `plugin.toml` 权限 Diff 人工确认守门（§3、[03-plugin-abi.md](03-plugin-abi.md)、[05-plugin-discovery-update.md](05-plugin-discovery-update.md)） |
 | D9 | **纯 Rust `wasmi` 为 `1.0` 稳定基线 + Track B 延后可选扩展**：`1.0` 契约基线覆盖 `declarative` 与纯 Rust Core Wasm 解释器（**`wasmi`** + `wasm32-unknown-unknown`，以 `wit/zenpie-plugin.wit` 为接口真源，零 C 编译且无 JIT，见 ADR-0002、ADR-0003）；纯 Rust 稳定 ABI 动态库（Track B：`rust-dylib` / `abi_stable` + `async_ffi`）经 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 移出 `1.0` 范围，保留清单字段与 Stage 2 无头拦截，待真实吞吐/原生系统调用需求触发时以独立可选扩展包增量引入（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
 | D10 | **最小权限、热重载与崩溃隔离**：Stage 0 仅扫 `plugin.toml`（零代码执行）；强制拦截越权网络/总线/探测；`wasmi` 支持 Fuel 计费 + 内存上限、零重启热换与 100% 内存回收，动态库采用独立 inode 副本加载与排空退役（不调 `dlclose`/`FreeLibrary`），配单插件初始化崩溃探针隔离与 3 次连续崩溃安全模式（§3、[03-plugin-abi.md](03-plugin-abi.md)） |
-| D11 | **插件化桌面端界面架构**：基于 `gpui-kit` 承载桌面端宿主与插件声明式界面（`zenpie-decl 1.0`），安全审批由原生宿主界面承载，视觉与布局规范见 [02-layout.md](02-layout.md)（§4） |
+| D11 | **桌面端 UI/UX**：基于 `gpui-kit` 实现，具体界面与交互体系待重设计，见 [02-layout.md](02-layout.md)（§4） |
 | D12 | **首批 6 家独立 `agent` 插件 + `Plan-Only` 安全落盘**：首批仅覆盖 `opencode`、`claude`、`codex`、`pi`、`dsh`、`zed`（一 Agent 一独立插件）；插件只有白名单只读探测权并输出 `SyncPlan`，由宿主 `zenpie-edit` 原子写入、自动备份与一键回滚（§5） |
 | D13 | **双端口鉴权、纯 Rust 密码学与三平台对等**：推理/MCP 面（`3625`）与管理面（`3626`）分端口鉴权；落盘凭据用纯 Rust `aes-gcm` + `hkdf` 加密；图形、后台驻留、目录、IPC、钥匙串/DPAPI、原子写与子进程回收三平台对等封装（§2.2、§6） |
 | D14 | **人工克制发版与双进程纯 Rust OTA**：PR 仅全量验证不发版，仅含 `[release]` 标记的 `main` 推送经临时引用统一构建三平台产物与 `.sha256` 并无强推回写主干；`zenpie-desktop` 与 `zenpied` 基于 GitHub Releases、四重流式 SHA-256、持久化暂存与平台原生原子替换完成自更新（§8.2、[04-cicd-ota.md](04-cicd-ota.md)） |
@@ -109,13 +109,9 @@
 
 ---
 
-## 4. 全插件化桌面端界面架构
+## 4. 桌面端界面
 
-桌面端 UI/UX 边界与设计规范见 **[02-layout.md](02-layout.md)**（当前处于重设计阶段）。核心架构约束：
-
-1. **宿主掌控一致体验与安全边界**：插件不直接绘制原生界面，也不得绕过宿主修改本地文件；多例插件（`provider.*`、`agent.*`、`middleware.*`、`observer.*`）不随安装数量膨胀主导航结构。
-2. **声明式契约兼容（`zenpie-decl 1.0`）**：跨仓契约 `zenpie-decl` 已按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 冻结，提供 `PageLayout`、`SettingType`（`KeyPool`、`AgentTargets`、`LoadMode`）与 `#[non_exhaustive]` 的 `DeclNode`（含 `Unknown` 逐节点安全降级）；具体视觉与交互形态由新版桌面端 UI/UX 系统决定。
-3. **原生安全确认不可仿造**：SVG 图标经 `usvg` 清洗（`<= 32 KB`）；插件权限审批、独占槽位切换与写盘 Diff 均为宿主原生确认流程，插件无法伪造。
+桌面端 UI/UX 正在从零重设计，见 [02-layout.md](02-layout.md)。跨仓声明契约 `zenpie-decl 1.0` 仍按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 保持兼容。
 
 ---
 

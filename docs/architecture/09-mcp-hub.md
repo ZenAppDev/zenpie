@@ -23,7 +23,7 @@
 - **WebSearch 保持收归 `mcp-hub`**：`web_search` 与 `fetch` 继续作为内置反射 MCP 工具统一管理，不单设槽位或独立侧栏（见 [07-websearch.md](07-websearch.md)）。
 - **全 GUI 原生掌控（严禁把用户踢给管理 API）**：**凡是用户日常高频配置（新增/编辑/删改/测活 MCP Server、配置 Header/OAuth/`KeyPool` 凭据、从黄页搜索一键添加、勾选三维矩阵），桌面端 GUI 必须 100% 原生闭环完成**。管理面 API（`127.0.0.1:3626`）只是桌面端和 CLI 的内部控制通道，界面空状态与配置页**严禁再出现“请调用 `POST /api/v1/...` 添加”的提示**（模型供应商 `KeyPool` 页同步遵守此铁律）。
 - **只读索引、零静默执行、不下载运行时**：对接官方/社区 MCP 目录只拉元数据，**绝不自动安装或运行任何 MCP 服务，也不在后台下载 Node.js、Python、uv 或 Docker 运行时**。
-- **配置文件、本地目录与缓存优先**：三平台默认统一收拢在当前用户主目录下的 **`~/.zenpie/`**（macOS/Linux：`~/.zenpie/`；Windows：`%USERPROFILE%\.zenpie\`；支持 `ZENPIE_HOME` 覆写），黄页源配置、MCP 配置/凭据密文与黄页缓存分别位于 `~/.zenpie/config/mcp-registries.toml`、`~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`；打开 `MCP` 页与黄页抽屉始终遵循本地优先 + SWR 缓存策略（[11-persistence-and-caching.md §4–§5](11-persistence-and-caching.md)），优先秒显本地已配置服务与上次缓存黄页，绝不阻塞等网。
+- **配置文件、本地目录与缓存优先**：三平台默认统一收拢在当前用户主目录下的 **`~/.zenpie/`**（macOS/Linux：`~/.zenpie/`；Windows：`%USERPROFILE%\.zenpie\`；支持 `ZENPIE_HOME` 覆写），黄页源配置、MCP 配置/凭据密文与黄页缓存分别位于 `~/.zenpie/config/mcp-registries.toml`、`~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`；本地配置与缓存始终优先返回，外网同步走后台 SWR（[11-persistence-and-caching.md](11-persistence-and-caching.md)）。
 - **默认不越界与服务端强隔离**：新加入的 MCP Server 默认不自动放宽既有受限 Agent 的白名单；权限裁剪在 `zenpied` 服务端强制执行。
 
 ---
@@ -54,7 +54,7 @@
 
 ## 3. 安装后的四种添加方式（自行添加 + MCP 黄页一键添加）
 
-装完并激活 `mcp-hub` 后，用户在桌面端「能力中心 → `MCP`」左上角点击 **`+ 添加 MCP`**，原生抽屉提供四种无痛接入入口（无需碰终端或手调 HTTP API）：
+激活 `mcp-hub` 后，支持四种接入入口（无需碰终端或手调 HTTP API）：
 
 ### 3.1 方式一：从「MCP 黄页」搜索并一键添加（推荐默认入口）
 
@@ -70,27 +70,27 @@
 
 **一键添加标准闭环（4 步完成，零黑盒）：**
 
-1. **只读搜索与筛选**：在抽屉搜索框输入关键词（注意 Official MCP Registry 的 `search` 需至少 3 个非空字符，少于 3 字符时仅做本地缓存筛选并给出轻量提示），支持按传输类型（`仅看远程 HTTP` / `全部含本机 stdio`）过滤。
+1. **只读搜索与筛选**：按关键词搜索目录（注意 Official MCP Registry 的 `search` 需至少 3 个非空字符，少于 3 字符时仅做本地缓存筛选），支持按传输类型（远程 HTTP / 本机 stdio）过滤。
 2. **元数据解析与依赖预检**：选中条目后，客户端拉取其 `server.json`（优先采用 `remotes[]` 远程免运行时方案，其次展示 `packages[]`）：
    - 若为远程 `streamable-http` / `sse`：自动抽出端点 URL、需要用户填写的 `headers` 或 OAuth 配置占位；
-   - 若为本地 `stdio`（如 `npx -y @modelcontextprotocol/server-github`、`uvx ...`、`docker run ...`）：**只读探测本机 PATH** 是否已有 `npx` / `uvx` / `docker`。**若缺少对应运行时，明确提示“本机未检测到 `uvx`，请自行安装或改用远程端点”，严禁在后台私自下载运行时**。
-3. **补填凭据与安全确认**：系统原生抽屉集中列出：
+   - 若为本地 `stdio`（如 `npx -y @modelcontextprotocol/server-github`、`uvx ...`、`docker run ...`）：**只读探测本机 PATH** 是否已有 `npx` / `uvx` / `docker`。**若缺少对应运行时，明确提示用户自行安装或改用远程端点，严禁在后台私自下载运行时**。
+3. **补填凭据与安全确认**：保存前确认：
    - 服务 ID 与展示名（自动去重，可编辑）；
-   - 待填的敏感凭据（API Key / Token，密码框输入，提交后直接走宿主 `enc:v1:` 加密存储，绝不明文落盘）；
-   - **权限与安全摘要**（系统原生渲染，不可绕过）：远程型明示即将加入出站白名单的 HTTPS 域名；本地 `stdio` 型以琥珀色醒目展示**将要执行的完整命令、参数与仅放行的环境变量白名单**。
-4. **一键保存 + 自动连通探活**：点击唯一主按钮 **`确认并添加`** 后，桌面端通过本机管理面写入 `mcp-hub` 配置并立刻做一次只读 `tools/list` 探活（默认只展开目录，按用户选择的 `static` / `dynamic` 生效，新条目默认归入所选目标 Agent，绝不悄悄扩大其他受限 Agent 的白名单）。
+   - 待填的敏感凭据（API Key / Token，提交后直接走宿主 `enc:v1:` 加密存储，绝不明文落盘）；
+   - **权限与安全摘要**（不可绕过）：远程型明示即将加入出站白名单的 HTTPS 域名；本地 `stdio` 型明示**将要执行的完整命令、参数与仅放行的环境变量白名单**。
+4. **保存与自动连通探活**：用户确认后，写入 `mcp-hub` 配置并立刻做一次只读 `tools/list` 探活，新条目按用户选定目标 Agent 生效，绝不悄悄扩大其他受限 Agent 的白名单。
 
-### 3.2 方式二：手动表单自行添加
+### 3.2 方式二：手动配置添加
 
 适合接入自建服务、公司内网 MCP、或尚未收录进黄页的新工具：
 
-- **远程 HTTP（`streamable-http` / `sse`）表单**：
-  - 必填：服务名、端点 URL（默认要求 HTTPS；勾选“允许本机/内网调试地址”后才放行 `127.0.0.1` 或 RFC 1918 地址）；
+- **远程 HTTP（`streamable-http` / `sse`）**：
+  - 必填：服务名、端点 URL（默认要求 HTTPS；显式允许本机/内网调试地址后才放行 `127.0.0.1` 或 RFC 1918 地址）；
   - 可选：认证方式（`无认证` | `Bearer / 自定义 Header` | `复用 KeyPool` | `OAuth`）、单次超时、自定义请求头、以及是否归属特定安全域。
-- **本机 `stdio` 命令表单**：
-  - 必填：可执行程序路径或命令名、参数数组（逐项列表编辑，防 Shell 注入，**绝不经 `sh -c` / `cmd /c` 拼接执行**）；
+- **本机 `stdio` 命令**：
+  - 必填：可执行程序路径或命令名、参数数组（逐项结构化存储，防 Shell 注入，**绝不经 `sh -c` / `cmd /c` 拼接执行**）；
   - 可选：工作目录、环境变量键值对（敏感项走 `enc:v1:` 加密并在运行时仅注入该子进程）、闲置回收秒数。
-  - **远端无头节点保护**：当桌面端下钻管理远端无头 `zenpied` 时，若该节点默认开启 `--allow-stdio-mcp=false`，GUI 自动灰显禁用 `stdio` 选项卡并提示原因，只开放安全的远程 HTTP 接入。
+  - **远端无头节点保护**：若远端无头 `zenpied` 开启 `--allow-stdio-mcp=false`，拒绝 `stdio` 接入，只开放远程 HTTP 接入。
 
 ### 3.3 方式三：粘贴标准 `mcpServers` JSON 快速导入
 
@@ -181,7 +181,7 @@
 ### 4.2 三维分配矩阵与工具级细粒度控制
 
 1. **维度一：加载什么（Server 级 + 单 Tool 级）**：
-   - 可开关整个 MCP Server，也可在右栏「工具目录」Tab 中按单个工具精细禁用高危写操作（例如仅开放只读查询工具、关闭删除/执行类工具）。
+   - 可开关整个 MCP Server，也可按单个工具精细禁用高危写操作（例如仅开放只读查询工具、关闭删除/执行类工具）。
 2. **维度二：给哪个 Agent（全局默认 vs 指定 Agent 白名单）**：
    - 复用 `SettingType::AgentTargets`；未分配给某 Agent 的服务和工具在 `/mcp` 与 `zenpied mcp` stdio 桥接层均**完全不可见**，调用未授权工具返回与不存在工具一致的错误（防探测）。
    - 支持 **Server 级与多节点命名空间消歧**：不同上游出现同名工具时，通过 `<server_id>__<tool>`（跨节点时 `<node_alias>__<tool>`）或显式别名消歧，禁止静默覆盖。
@@ -217,13 +217,9 @@
 
 ---
 
-## 5. 桌面端 GUI 功能需求（视觉与布局见 [02-layout.md](02-layout.md)）
+## 5. 桌面端交互
 
-- **全 GUI 闭环与空状态铁律**：首次装完 `mcp-hub` 尚无条目时，界面直接提供「从 MCP 黄页搜索添加」「手动添加服务（HTTP / stdio）」「粘贴 JSON 导入」与「启用内置 WebSearch（`web_search`/`fetch`）」入口，**绝不提示用户去调用管理 API 或 CLI**。
-- **三维能力编排**：支持按本机 / 联邦节点查看与管理 MCP 条目，配置连接与认证、目标 Agent 分配、加载模式（`static` / `dynamic` 及估算 Token 对比）、工具目录与连通测试。
-- **信息架构归位与条目合并**：MCP 与联网搜索凭据在 MCP 能力域内统一管理，不与模型供应商混淆；内置 `web_search` 与 `fetch` 合并为单一「`Web Search & Fetch`」入口，集中管理开关、搜索源凭据、分发范围与加载模式，底层保留双 `Assignment` 兼容 `tools/list` 与 `zenpie_find_tools`。
-- **端到端 MCP 去重**：黄页搜索、审阅详情、手动 HTTP 与粘贴 JSON 导入统一按规范 ID、规范化端点 URL（小写协议/主机、去默认端口与末尾 `/`）及 Registry 核心 slug 比对已安装服务；已添加项在黄页标为「已添加」并支持一键跳转编辑，后端 `POST /api/v1/mcp/servers` 与 Registry 确认端点遇重复项返回 `409 Conflict` 拒绝静默创建克隆条目。
-- **原生输入与目录源管理**：桌面端使用原生文本输入、带明暗切换的密码掩码输入与多行 JSON 粘贴控件完成零 CLI 配置；官方 Registry、Glama / Smithery / PulseMCP 开关与自定义私有索引 URL 收纳在次级源设置入口中，默认不干扰高频操作。
+桌面端界面与交互形态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。后端端到端去重仍按规范 ID、规范化端点 URL 与 Registry 核心 slug 校验，重复创建返回 `409 Conflict`。
 
 ---
 
@@ -238,7 +234,7 @@
 | `POST /api/v1/mcp/import-json` | 纯 Rust 解析 `mcpServers` JSON，返回结构化预览与需确认权限/凭据清单（不直接写盘） |
 | `GET /api/v1/mcp/registries` / `PUT /api/v1/mcp/registries` | 查看与配置黄页目录源（Official MCP Registry / 社区源 / 私有源） |
 | `GET /api/v1/mcp/registries/search?q=...&source=...&transport=...` | 经 `zenpied` 纯 Rust `reqwest` 只读查询黄页并带 `ETag`/TTL 缓存，返回归一化条目 |
-| `POST /api/v1/mcp/registries/preview` | 拉取目标 `server.json` 并做本机运行时只读预检，产出原生确认抽屉所需预览数据 |
+| `POST /api/v1/mcp/registries/preview` | 拉取目标 `server.json` 并做本机运行时只读预检，产出安全确认所需预览数据 |
 | SSE：`mcp.servers_changed` / `mcp.tools_updated` / `mcp.server_health` | 变更实时推送至桌面端，无感刷新列表与工具目录 |
 
 无头部署与脚本自动化对等 CLI：
@@ -275,4 +271,4 @@ zenpied mcp-hub test <id> | remove <id>
 | `E2E-MCPHUB-003` | Layer B (`daemon`) | 粘贴标准 `mcpServers` JSON 导入，正确拆分密钥占位并在确认前拒绝静默落盘 |
 | `E2E-MCPHUB-004` | Layer B (`daemon`) | `static` 直出与 `dynamic` 统一 `zenpie` 单入口渐进披露（入口描述含本机已装且授权的 MCP、`web_search`/`fetch` 与 Skills 摘要）切换、工具级禁用、同名消歧及按 Agent 严格裁剪全通 |
 | `E2E-MCPHUB-005` | Layer B (`daemon`) | `stdio` MCP 按需懒启、闲置自动回收、停用或关闭网关后零僵尸进程；远端无头策略下拒绝越权 `stdio` |
-| `E2E-MCPHUB-006` | Layer C (`desktop`) | 桌面端「能力中心 → `MCP`」空状态与 `+ 添加` 抽屉全 GUI 闭环（黄页搜索、手动配置、JSON 导入与连通测试），页面零“请调用管理 API”文案 |
+| `E2E-MCPHUB-006` | Layer C (`desktop`) | 桌面端 MCP 全 GUI 闭环（黄页搜索、手动配置、JSON 导入与连通测试），不要求用户手调管理 API |

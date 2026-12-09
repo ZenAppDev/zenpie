@@ -252,12 +252,9 @@ proxy = "inherit"             # "inherit" | "direct" | "http://..." | "socks5h:/
   - `POST /api/v1/sync/fetch`、`POST /api/v1/sync/pull`、`POST /api/v1/sync/push`、`POST /api/v1/sync/resolve`
   - SSE `sync.status_changed`
 
-### 8.3 桌面端交互归位（对齐 [02-layout.md](02-layout.md)）
+### 8.3 桌面端交互
 
-- 不新增顶层导航项；完整配置与操作收敛在 **「设置 → 跨设备同步」** 分组：
-  - 绑定私有仓库 URL 与分支、测试连通性、勾选同步范围（网关配置 / 四维 Profile / Skills / `AGENTS.md` 全局指令规则 / 桌面偏好 / 对等节点模板 / 可选 E2EE 凭据）与一次性复制/录入 `SyncKey`；
-  - 一键 `检查远端更新`、`预览并拉取`、`预览并推送`；
-  - 命中冲突时弹出系统原生三方 Diff 审阅视图，按文件逐条点选 `保留本地` 或 `采纳远端`。
+桌面端同步配置与三方冲突裁决的界面形态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。
 
 ---
 

@@ -66,54 +66,50 @@ license: MIT
 
 ---
 
-## 3. 安装后的四种添加方式（自行添加 + `skills.sh` 一键添加）
+## 3. 四种添加方式
 
-装完并激活 `skills-hub` 后，用户在桌面端「能力中心 → `Skills`」点击左栏 **`+ 添加技能`**，滑出原生抽屉，提供四种即点即用的添加途径：
+激活 `skills-hub` 后，支持四种添加途径：
 
-### 3.1 方式一：从 `skills.sh` 及社区技能索引搜索一键添加（推荐默认入口）
+### 3.1 方式一：从 `skills.sh` 及社区技能索引搜索添加
 
 | 索引源 | 角色与默认状态 | 获取方式（100% 纯 Rust，无需 `npx`） | 说明 |
 | --- | --- | --- | --- |
 | **`skills.sh` 目录**（`vercel-labs/skills` / `agentskills.io` 生态） | **默认开启主源** | 只读 HTTPS 查询公开搜索/目录接口（带本地 `ETag`/TTL 缓存），解析对应开源 GitHub `owner/repo` 及技能子路径，再经 GitHub Archive / Contents 只读拉取指定 commit 文件 | 支持关键词搜索、热门榜单浏览与来源仓库/审计信号查看；彻底摆脱 Node.js / `npx` 强依赖 |
-| **自定义 / 团队 Git 技能索引** | 用户自行订阅 | 静态 `skills-index.json`（或指定团队 GitHub 仓库的 `skills/` 目录） | 团队沉淀内部规范与领域技能，与 `skills.sh` 享有完全一致的一键搜索与版本更新体验 |
+| **自定义 / 团队 Git 技能索引** | 用户自行订阅 | 静态 `skills-index.json`（或指定团队 GitHub 仓库的 `skills/` 目录） | 团队沉淀内部规范与领域技能，与 `skills.sh` 享有完全一致的搜索与版本更新能力 |
 
-**`skills.sh` 一键添加安全闭环：**
+**`skills.sh` 添加安全闭环：**
 
-1. **搜索与筛选**：在原生抽屉输入关键词搜索 `skills.sh` 与已订阅团队目录，每条结果素净呈现技能名、一句话触发说明、来源 `owner/repo`、是否含可执行 `scripts/` 标记及安全信号（不做彩色营销角标）。
-2. **只读拉取至隔离暂存区**：用户点击 **`查看并安装`** 后，宿主在临时隔离目录下载该技能对应 **固定 commit SHA** 的归档（流式限流 `<= 16 MiB`、防路径穿越/符号链接越界、最多 256 个文件），**零代码执行**。
-3. **强制安全审计预览弹窗（系统原生模态）**：
-   - 展示来源仓库 URL、锁定 commit SHA、文件树完整清单；
-   - **静态风险扫描提示**（纯 Rust 本地规则，零外发）：
-     - 若包含 `scripts/` 或 `.sh`/`.ps1`/`.bat`/`.py`/`.js` 可执行文件 → **琥珀色高亮逐文件列出**；
-     - 检出隐藏零宽字符/双向控制符（防隐形提示词注入）、外链下载执行模式（如 `curl ... | sh`）或敏感路径引用（`~/.ssh`、`~/.aws` 等）→ 逐行高亮警示；
-   - 直接内联只读展示 `SKILL.md` 全文，让用户看清到底要交给 Agent 什么指令。
-4. **确认入库与锁版本**：点击 **`确认并添加`** 后原子移入 `~/.zenpie/data/skills/<skill-id>/`，将 `source_repo`、`subpath`、`commit_sha` 与目录联合 SHA-256 写入 `~/.zenpie/data/skills-lock.json`；新装技能默认按抽屉中勾选的目标 Agent 生效，**绝不自动放宽既有受限 Agent 白名单**。
+1. **搜索与筛选**：按关键词搜索 `skills.sh` 与已订阅团队目录，返回技能名、触发说明、来源 `owner/repo`、是否含可执行 `scripts/` 标记及安全信号。
+2. **只读拉取至隔离暂存区**：在临时隔离目录下载该技能对应 **固定 commit SHA** 的归档（流式限流 `<= 16 MiB`、防路径穿越/符号链接越界、最多 256 个文件），**零代码执行**。
+3. **强制静态安全审计与确认**：
+   - 呈现来源仓库 URL、锁定 commit SHA、文件树完整清单与 `SKILL.md` 原文；
+   - **静态风险扫描**（纯 Rust 本地规则，零外发）：标出 `scripts/` 或 `.sh`/`.ps1`/`.bat`/`.py`/`.js` 可执行文件，以及隐藏零宽字符/双向控制符、外链下载执行模式（如 `curl ... | sh`）或敏感路径引用（`~/.ssh`、`~/.aws` 等）。
+4. **确认入库与锁版本**：确认后原子移入 `~/.zenpie/data/skills/<skill-id>/`，将 `source_repo`、`subpath`、`commit_sha` 与目录联合 SHA-256 写入 `~/.zenpie/data/skills-lock.json`；新装技能仅对选定目标 Agent 生效，**绝不自动放宽既有受限 Agent 白名单**。
 
 ### 3.2 方式二：粘贴任意 GitHub / Git 仓库 URL 直接添加
 
-用户看到任何开源技能仓库（即便未上 `skills.sh` 榜单），可直接粘贴以下任意格式：
+支持以下任意格式：
 
 - `owner/repo`（如 `anthropics/skills`）
 - `https://github.com/<owner>/<repo>`
 - `https://github.com/<owner>/<repo>/tree/<branch-or-sha>/<subpath>`
 
-若仓库根目录或 `skills/` 下包含多个技能（Monorepo），抽屉自动列出全部包含 `SKILL.md` 的候选子目录供勾选导入，并走与 `skills.sh` 完全一致的静态安全预览与 commit SHA 锁定流程。
+若仓库根目录或 `skills/` 下包含多个技能（Monorepo），列出全部包含 `SKILL.md` 的候选子目录供选择导入，并走与 `skills.sh` 完全一致的静态安全审计与 commit SHA 锁定流程。
 
 ### 3.3 方式三：纳管本机已有目录或导入现有生态目录
 
-- **单目录纳管**：通过系统原生文件夹选择器选中本机某个含 `SKILL.md` 的目录，提供清晰二选一：
-  - **引用模式（Link）**：保留在用户原路径继续用任意编辑器修改，ZenPie 仅将其纳入三维分配矩阵与跨 Agent 同步；
+- **单目录纳管**：选中本机含 `SKILL.md` 的目录，提供两种模式：
+  - **引用模式（Link）**：保留在用户原路径，ZenPie 仅将其纳入三维分配矩阵与跨 Agent 同步；
   - **受管导入（Copy）**：复制一份进入 `~/.zenpie/data/skills/` 由 ZenPie 统一管理与备份。
-- **存量生态只读导入（用户显式触发，绝不静默扫描）**：在抽屉点击「从已有目录导入」，可主动选择本机 `.agents/skills/`、`skills-lock.json` 或某个 Agent 目录（如 `~/.claude/skills/`）做只读清单预览，由用户勾选哪些纳管进 `skills-hub`。
+- **存量生态只读导入（用户显式触发，绝不静默扫描）**：可主动选择本机 `.agents/skills/`、`skills-lock.json` 或某个 Agent 目录（如 `~/.claude/skills/`）做只读清单预览，由用户选择纳管条目。
 
-### 3.4 方式四：在 GUI 内手动新建与编辑
+### 3.4 方式四：手动新建与编辑
 
-点击 **`手动新建技能`**，直接在桌面端表单填写：
+支持直接创建与编辑技能：
 
 - 技能 ID（小写 slug，自动校验唯一性）、展示名、触发摘要（写入 YAML frontmatter `description`）；
-- `SKILL.md` 正文编辑器（等宽字体 + 即时字数/估算 Token 显示）；
-- 可选附加只读参考文件（`references/`）；
-- 保存即落盘至 `~/.zenpie/data/skills/<id>/SKILL.md`，立即可勾选分发到各个 Agent 并触发 Diff 预览同步。
+- `SKILL.md` 正文与可选只读参考文件（`references/`）；
+- 保存即落盘至 `~/.zenpie/data/skills/<id>/SKILL.md`，纳入分配矩阵与 Diff 同步。
 
 ---
 
@@ -181,18 +177,16 @@ license: MIT
 
 ### 4.4 与 6 家 Agent 的协同、漂移保护与无残留还原
 
-1. **`Plan-Only` 审批落盘**：修改 Skills 分配后，在「Agent 接入」抽屉（或点击 `skills-hub` 顶栏提示条直达）生成结构化 `SyncPlan`，展示涉及的每一个新增/更新/移除技能路径与逐行 Diff，并自动创建还原快照。
-2. **用户手改优先（零暴力覆盖）**：`zenpie-agent` 比对落盘副本的 SHA-256 与 `skills-lock.json` 记录——一旦发现用户在 Agent 原生目录里手动改过某个技能文件，立即暂停该条目同步并亮出琥珀色漂移提示，由用户逐条选择「保留手改（反向吸收入库或脱离托管）」还是「以真源库覆盖」，绝不提供一键全部覆盖。
+1. **`Plan-Only` 审批落盘**：修改 Skills 分配后生成结构化 `SyncPlan`，展示涉及的每一个新增/更新/移除技能路径与逐行 Diff，并自动创建还原快照。
+2. **用户手改优先（零暴力覆盖）**：`zenpie-agent` 比对落盘副本的 SHA-256 与 `skills-lock.json` 记录——一旦发现用户在 Agent 原生目录里手动改过某个技能文件，立即暂停该条目同步并提示配置漂移，由用户逐条选择「保留手改（反向吸收入库或脱离托管）」还是「以真源库覆盖」，绝不提供一键全部覆盖。
 3. **来源更新与 Diff 升级**：对于来自 `skills.sh` 或 GitHub 仓库的技能，用户点击「检查技能更新」时，宿主比对远端最新 commit SHA 与本地 `skills-lock.json`；发现变更后拉取至暂存区，**强制展示 `SKILL.md` 与 `scripts/` 的完整行级 Diff 和静态风险复查**，经确认后原子更新并保留上一版本快照一键回退。
 4. **干净解绑与零残留**：停用某条 Skill、将其从某 Agent 取消勾选、或卸载 `skills-hub` 时，仅移除 ZenPie 自己创建并登记在锁文件中的映射/受管副本，绝不误删用户自己在 Agent 目录下手写的同名技能，一键还原至接入前状态。
 
 ---
 
-## 5. 桌面端 GUI 功能需求（视觉与布局见 [02-layout.md](02-layout.md)）
+## 5. 桌面端交互
 
-- **全 GUI 闭环与新增入口**：支持通过 **`skills.sh` 搜索**、**GitHub URL（含 Monorepo 子目录）**与**本地 / 手动新建**三种路径添加技能；空状态直接呈现这 3 个入口，绝不要求命令行或手调管理 API。
-- **详情与三维编排**：每条 Skill 支持查看内容与附属文件（`SKILL.md`、`references/`、`scripts/`）、配置目标 Agent 与加载模式（`static` / `dynamic` 及 L1 轻索引预览）、检查来源更新与静态风险审计结果。
-- **远端无头节点作用域提示**：当桌面端切入某个远端无头 `zenpied` 节点时，本页清晰说明「Skills 仅在桌面端本机 `zenpie-agent` 运行与安全落盘」，并提供一键返回本机 / 联邦视图的入口（坚守 D5 边界）。
+桌面端界面与交互形态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。
 
 ---
 

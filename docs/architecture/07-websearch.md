@@ -117,11 +117,7 @@ Global Profile 提供默认配置，Project Profile 覆盖项目级设置，Agen
 }
 ```
 
-**桌面端界面归位（对齐 [02-layout.md](02-layout.md)）**：
-
-- 联网搜索作为 `mcp-hub` 内置工具归入 MCP 能力域，不单设独立的 `WebSearch` 顶层入口。
-- `web_search` / `fetch` 的目标 Agent 分配、静/动态切换、搜索源优先级与 Key 池配置均在 MCP 管理界面内统一完成。
-- Agent 接入同步保留“模型、MCP、Skills、指令”四项开关；其中 MCP 摘要可展示包含 `web_search` / `fetch` 在内的工具数量与加载模式，不增设独立 WebSearch 开关。
+桌面端界面呈现见 [02-layout.md](02-layout.md)，不在本文预设。
 
 ---
 
@@ -189,4 +185,4 @@ Global Profile 提供默认配置，Project Profile 覆盖项目级设置，Agen
 | `E2E-WEBSEARCH-005` | Layer B (`daemon`) | 私网/回环、危险重定向、超大响应、超时与全源失败均被安全拒绝或明确报错，不拖垮其他 MCP 工具 |
 | `E2E-WEBSEARCH-006` | Layer B (`daemon`) | `zenpied mcp` stdio 桥接完整复用 `/mcp` 的 Profile、鉴权与工具可见性，不产生第二套权限配置 |
 
-桌面端同步验收（Layer C `desktop`）：主侧栏「能力中心」仅包含 `MCP` 与 `Skills` 入口；WebSearch 源与 KeyPool 配置位于 `MCP` 详情页；「Agent 接入」抽屉不出现独立 WebSearch 开关。
+桌面端同步验收（Layer C `desktop`）：WebSearch 源与 KeyPool 配置归入 `mcp-hub` 能力域管理，Agent 同步不引入独立 WebSearch 维度（具体界面形态见 [02-layout.md](02-layout.md)）。

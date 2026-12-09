@@ -337,14 +337,9 @@ Windows 运行中的 `.exe` 处于文件锁状态，且批处理脚本存在路�
 - **自动豁免（Opt-Out）**：`cfg!(debug_assertions)`（本地 `cargo run`）、环境变量 `ZENPIE_NO_UPDATE=1`、容器环境镜像以及未来 Homebrew / Scoop / Nix / AUR 打包编译开关一律跳过自更新与自搬移，避免覆写开发产物或与系统包管理器冲突。
 - **Windows 免 UAC 用户级落盘（可选便捷路径）**：当用户直接双击从下载目录解压的 `zenpie-desktop.exe` 时，在默认非便携模式下可自动复制套件至 `%LOCALAPPDATA%\ZenPie\bin\`（写入用户级 `HKCU\Environment\Path` 并广播 `WM_SETTINGCHANGE`，首次记录单次快捷方式标记文件——若用户主动删除桌面快捷方式则不再重建），设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
 
-### 5.6 桌面端交互与无头 `zenpied` 更新入口
+### 5.6 更新入口（无头 `zenpied` 与桌面端）
 
-- **桌面端界面契约（对齐 [02-layout.md](02-layout.md) 与 [PRODUCT.md](../../PRODUCT.md)）**：
-  - **按需克制提示**：无更新时界面保持安静；发现新版本或下载就绪后仅展示轻量更新提示（`更新可用` / `重启以更新`），不做弹窗打扰或营销卡片。
-  - **设置页可控开关**：
-    - `启动与每日检查更新`：可一键开关；仅发只读 HTTPS 请求，无任何遥测。
-    - `自动后台下载已校验更新包`：遵循「默认不越界」原则，明确说明并允许用户自主开启；关闭时仅提示新版本与变更摘要链接，点击「下载更新」后才拉取二进制。
-    - **手动检查防重入**：处于 `Downloading` 或 `Ready` 状态时再次点击「检查更新」，直接打开当前更新详情面板而不重复开启并发下载。
+- **桌面端交互**：见 [02-layout.md](02-layout.md)（重设计中；后台检查与自动下载须遵循 [PRODUCT.md](../../PRODUCT.md) 默认不越界原则）。
 - **无头 / 远端 `zenpied` 更新**：
   - **本机 / Linux 服务器二进制**：提供 `zenpied update check [--json]` 与 `zenpied update apply [--yes]`，复用同一套 URL 白名单 + 四重 SHA-256 校验 + 平台替换器；配合 `systemd --user` / `LaunchAgent` 优雅停服替换重启。
   - **Docker 远端部署**：官方镜像默认注入 `ZENPIE_NO_UPDATE=1` 禁用容器内二进制自覆盖，升级通过拉取新版不可变镜像标签（`ghcr.io/zenappdev/zenpie/zenpied:vX.Y.Z`）重建容器完成，挂载数据卷保持配置与插件零丢失。

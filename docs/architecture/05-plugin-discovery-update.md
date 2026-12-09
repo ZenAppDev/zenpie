@@ -157,7 +157,7 @@ enabled = true
                                                     ├─ 版本、来源链接、旧/新联合 SHA-256
                                                     ├─ 逐项 Diff：http_allow_hosts / use_slots /
                                                     │  storage / agent_paths / probe_binaries
-                                                    └─ 升格为 rust-dylib 醒目琥珀色高危提示
+                                                    └─ 升格为 rust-dylib 高危风险提示
                                                                    │
                                                      (用户原生对话框 / CLI 显式确认)
                                                                    ▼
@@ -221,11 +221,9 @@ zenpied plugins rollback <plugin-id>
 | `POST /api/v1/plugins/:id/rollback` | 回退至本地最近 1 份稳定快照 |
 | SSE：`plugin.index_refreshed` / `plugin.updates_checked` / `plugin.updated` / `plugin.rolled_back` | 实时推送桌面端更新状态与自发现结果；客户端收到后仅刷新纯本地读视图 |
 
-### 6.3 桌面端交互对齐（[02-layout.md](02-layout.md)、[11-persistence-and-caching.md §5](11-persistence-and-caching.md)）
+### 6.3 桌面端交互
 
-- **本地优先、首帧即现**：打开桌面端或进入「插件中心」时，**必须立即展示本机已安装插件与独占槽位状态（`< 16 ms`）**，严禁因等待远端索引而整页显示「正在加载插件索引…」屏蔽本地插件；切到「官方与社区仓库」秒读本地缓存并标注「上次同步时间」，后台静默刷新仅呈现轻态「刷新中…」，绝不清空已有目录。
-- **克制提示**：无更新时界面保持完全安静；检出已装插件更新时给出轻量计数与可折叠提示；发现官方/订阅源新上架插件时仅在仓库目录内标注 `新上架`（禁用营销挂件）。
-- **原生更新确认**：系统级确认流程、插件不可伪造；清晰列示版本变化、来源仓库、双 SHA-256 与逐条权限 Diff，无权限新增时注明「本次更新未请求新增权限」，有权限扩张或 `rust-dylib` 升格时醒目高亮逐条呈现。
+桌面端对已装插件展示、目录浏览与权限 Diff 确认的界面形态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。
 
 ---
 

@@ -21,7 +21,7 @@
 ### 1.2 核心非目标
 
 - 不在内核内置专用脚本引擎或硬编码脱敏正则：`middleware-redact`、`observer-ledger` 均作为标准 Wasm 插件维护在独立仓 `ZenAppDev/zenpie-plugins`（或社区仓库），与第三方插件零特权差异。
-- 不将 `middleware.*` / `observer.*` 挂载到桌面端主导航（严守 [02-layout.md](02-layout.md) 防膨胀边界）。
+- 桌面端交互形态见 [02-layout.md](02-layout.md)，不在本文预设。
 - 不把 `observer.*` 做成分布式日志收集器或强一致计费账本（遵守 [PRODUCT.md](../../PRODUCT.md) 不做企业集中审计与分账计费）。
 
 ---
@@ -201,12 +201,9 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 | SSE `pipeline.updated` | 管线顺序或启停变更时推送桌面端刷新 |
 | SSE `observer.health_changed` | 某观察者进入熔断/恢复或发生队列丢弃告警时增量推送 |
 
-### 5.3 桌面端交互归位（零导航膨胀）
+### 5.3 桌面端交互
 
-遵守 [02-layout.md](02-layout.md) 的导航防膨胀原则，不增加一级导航项：
-- **中间件链**：归入「模型与路由」功能域内的请求管线管理区（支持调序、启停、适用入口 `推理 / MCP`、故障策略 `fail_open / fail_closed` 及插件声明式设置）。
-- **观察者**：归入「用量与日志」功能域内的观测器管理区（展示已装观察者列表、投递/丢弃/熔断状态、订阅事件筛选、手工 `立即刷盘 (Flush)` 与插件设置）。
-- **零插件极简态**：未安装任何 `middleware.*` 或 `observer.*` 插件时，上述入口保持折叠静默，不制造界面噪音。
+桌面端如何呈现中间件链与观察者状态由 [02-layout.md](02-layout.md) 统一定义，不在本文预设。
 
 ---
 
@@ -229,7 +226,7 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 | `zenpie-core` | `GatewayConfig` 增加 `pipeline` 字段与校验逻辑 | 零 C 编译（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)） |
 | `zenpie-host` | 补齐 `Loader` 对 `Slot::Middleware` / `Slot::Observer` 多例调用封装（含 `BodyHandle` 透传/替换回收） | 复用 `wasmi` Core Wasm 运行时，零新 C 依赖 |
 | `zenpied` | 在 `/v1/*` 与 `/mcp` 接入中间件洋葱执行器与独立有界观察者扇出总线，暴露 `/api/v1/pipeline` 与 `flush` | 不引入图形与 `zenpie-agent` |
-| `zenpie-client` / `desktop` | 封装管线管理 API；在「模型与路由」与「用量与日志」提供零侧边栏膨胀的管线排序与观察者状态面板 | UI 层不依赖 `zenpie-core` / `zenpied` |
+| `zenpie-client` / `desktop` | 封装管线管理 API；桌面端交互见 [02-layout.md](02-layout.md) | UI 层不依赖 `zenpie-core` / `zenpied` |
 
 ---
 
