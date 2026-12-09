@@ -434,6 +434,16 @@ pub const fn decide_window_close(input: CloseDecisionInput) -> CloseAction {
     }
 }
 
+const TRAY_CLICK_REOPEN_SUPPRESSION: Duration = Duration::from_millis(500);
+
+/// Decide whether an OS reopen event should restore the main window.
+///
+/// macOS can emit `applicationShouldHandleReopen` while a status-item click is opening the tray
+/// popover. Suppress only that adjacent reopen event; a later Dock reopen still opens the main window.
+pub fn should_show_main_on_reopen(last_tray_click_elapsed: Option<Duration>) -> bool {
+    last_tray_click_elapsed.is_none_or(|elapsed| elapsed >= TRAY_CLICK_REOPEN_SUPPRESSION)
+}
+
 // ---------------------------------------------------------------- Tray events, summary & menu
 
 /// Scope controlling whether local `zenpied` is kept running or stopped when exiting desktop UI.
@@ -1989,6 +1999,18 @@ mod tests {
         assert!(placed.bounds.right() <= work.right() + 0.01);
         assert!(placed.bounds.y >= work.y);
         assert!(placed.bounds.bottom() <= work.bottom() + 0.01);
+    }
+
+    #[test]
+    fn reopen_restores_main_for_dock_but_not_adjacent_tray_click() {
+        assert!(should_show_main_on_reopen(None));
+        assert!(!should_show_main_on_reopen(Some(Duration::ZERO)));
+        assert!(!should_show_main_on_reopen(Some(
+            TRAY_CLICK_REOPEN_SUPPRESSION - Duration::from_millis(1)
+        )));
+        assert!(should_show_main_on_reopen(Some(
+            TRAY_CLICK_REOPEN_SUPPRESSION
+        )));
     }
 
     #[test]

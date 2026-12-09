@@ -682,12 +682,31 @@ mod win_tray_anchor {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod native_tray {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
     use desktop::tray::{TraySnapshot, tray_tooltip};
     use gpui_kit::{App, Image, ImageFormat};
     use tokio::sync::mpsc::UnboundedSender;
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
+
+    static LAST_TRAY_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
+
+    fn note_tray_click() {
+        if let Ok(mut last_click) = LAST_TRAY_CLICK.lock() {
+            *last_click = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn should_show_main_on_reopen() -> bool {
+        let last_click_elapsed = LAST_TRAY_CLICK
+            .lock()
+            .ok()
+            .and_then(|last_click| last_click.as_ref().map(Instant::elapsed));
+        desktop::tray::should_show_main_on_reopen(last_click_elapsed)
+    }
 
     #[cfg(windows)]
     const TRAY_ICON_PNG: &[u8] =
@@ -773,32 +792,38 @@ mod native_tray {
         ) -> Result<Self, String> {
             // Do not attach a native OS `muda` menu: both left-click (`440px` mini popover)
             // and right-click (`248px` quick menu) render as Google Material 3 frosted GPUI popups.
-            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| match event {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    rect,
-                    position,
-                    ..
-                } => {
-                    let _ = tx.send(RawTraySignal::LeftClick(extract_raw_rect(rect, position)));
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if matches!(&event, TrayIconEvent::Click { .. }) {
+                    note_tray_click();
                 }
-                TrayIconEvent::Click {
-                    button: MouseButton::Right,
-                    button_state: MouseButtonState::Up,
-                    rect,
-                    position,
-                    ..
-                } => {
-                    let _ = tx.send(RawTraySignal::RightClick(extract_raw_rect(rect, position)));
+                match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        position,
+                        ..
+                    } => {
+                        let _ = tx.send(RawTraySignal::LeftClick(extract_raw_rect(rect, position)));
+                    }
+                    TrayIconEvent::Click {
+                        button: MouseButton::Right,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        position,
+                        ..
+                    } => {
+                        let _ =
+                            tx.send(RawTraySignal::RightClick(extract_raw_rect(rect, position)));
+                    }
+                    TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } => {
+                        let _ = tx.send(RawTraySignal::DoubleClick);
+                    }
+                    _ => {}
                 }
-                TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => {
-                    let _ = tx.send(RawTraySignal::DoubleClick);
-                }
-                _ => {}
             }));
 
             let mut builder = TrayIconBuilder::new()
@@ -2392,6 +2417,10 @@ fn main() -> ExitCode {
         app = app.with_windowing(WindowingRequest::Headless);
     }
     app.on_reopen(|_cx| {
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if !native_tray::should_show_main_on_reopen() {
+            return;
+        }
         let _ = win_install::show_main_window();
     });
     app.run(move |cx| {
