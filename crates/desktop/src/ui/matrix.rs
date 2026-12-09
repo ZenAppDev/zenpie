@@ -1,32 +1,549 @@
-//! 能力中心 MasterDetail 页（`MCP` 与 `Skills`，02-layout.md §3 & §4.1）：
-//! - 左栏：紧凑标题 + `+ 添加` 按钮 + Skills 专属「全选 / 一键应用默认配置」批量工具栏 + 左对齐 58px 条目行（含 2px 强调竖条、状态点与摘要）；
-//! - 右栏：`bg.elevated` 可滚动详情工作台（含 MCP 凭据与搜索源插槽、3 列 Agent 勾选网格与吸底保存条）。
+//! Built-in `MCP 工具` & `技能库 Skills` workbench (Google Material 3 Master-Detail).
+//!
+//! Works 100% out-of-the-box with built-in hubs (`live.mcp_config`, `live.mcp_search`,
+//! `live.skills_enabled` — zero Wasm hub plugin required), with top-bar search filter,
+//! primary `+ 添加` CTA, clean enable/disable switch, per-tool interactive assignment pills,
+//! connected `常驻加载` vs `按需加载` toggle, and clear Skills origin & normalized relative path.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
-use gpui_kit::component::{IconName, WindowExt};
-use zenpie_api::McpServerInfo;
-use zenpie_decl::{LoadMode, Targets};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, IconName, WindowExt};
+use zenpie_api::{McpServerInfo, SearchConfigDto};
+use zenpie_decl::{Assignment, LoadMode, StatusTone, Targets};
 
 use super::components::{
-    c, dot, empty_state_card, hairline_h, mono, mono_chip, scroll_column, section_heading,
-    status_pill, subtle_pill, surface_card, text, weight,
+    c, dot, empty_state_card, hairline_h, mask_account, mono, scroll_column, section_divider,
+    status_color, text, tonal_section, weight,
 };
 use super::hub_drawer::SelectExistingCallback;
 use super::key_sheet::{
     open_add_key_sheet, open_edit_key_sheet, open_edit_mcp_server_sheet, open_search_source_sheet,
 };
+use super::motion::state_layer_hover;
 use super::state::{LiveMatrix, row_key};
 use super::*;
-use crate::hub::{SearchSourceDraft, default_search_base_url, search_sources_from_settings};
+use crate::hub::{
+    SearchSourceDraft, default_search_base_url, search_sources_from_settings, search_sources_to_dto,
+};
 use crate::matrix::{Capability, MatrixRow};
 use crate::session::Command;
 
+const BUILTIN_MCP_HUB_ID: &str = "mcp-hub";
+const BUILTIN_SKILLS_HUB_ID: &str = "skills-hub";
 const WEBSEARCH_PRIMARY_ID: &str = "web_search";
 const WEBSEARCH_FETCH_ID: &str = "fetch";
+const LEFT_LIST_W: f32 = 260.0;
 
 fn is_builtin_search_id(id: &str) -> bool {
     matches!(id, WEBSEARCH_PRIMARY_ID | WEBSEARCH_FETCH_ID)
+}
+
+fn friendly_tool_label(raw: &str) -> String {
+    let key = raw.trim().strip_prefix("agent-").unwrap_or(raw.trim());
+    match key.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => "Claude Code".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "zed" => "Zed".into(),
+        "pi" => "Pi".into(),
+        "dsh" => "DSH".into(),
+        _ => raw.to_string(),
+    }
+}
+
+// ------------------------------------------------------------------ Inline Search Filter Store
+
+struct SearchInputSlot {
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
+#[derive(Default)]
+struct MatrixSearchStore {
+    mcp_query: String,
+    skills_query: String,
+    mcp_slot: Option<SearchInputSlot>,
+    skills_slot: Option<SearchInputSlot>,
+    quit_hooked: bool,
+}
+
+thread_local! {
+    static MATRIX_SEARCH: RefCell<MatrixSearchStore> = RefCell::new(MatrixSearchStore::default());
+}
+
+fn current_search_query(cap: Capability) -> String {
+    MATRIX_SEARCH.with(|cell| {
+        let store = cell.borrow();
+        match cap {
+            Capability::Mcp => store.mcp_query.clone(),
+            Capability::Skills => store.skills_query.clone(),
+        }
+    })
+}
+
+fn active_search_input(cap: Capability) -> Option<Entity<InputState>> {
+    MATRIX_SEARCH.with(|cell| {
+        let store = cell.borrow();
+        let slot = match cap {
+            Capability::Mcp => store.mcp_slot.as_ref(),
+            Capability::Skills => store.skills_slot.as_ref(),
+        };
+        slot.map(|s| s.input.clone())
+    })
+}
+
+fn ensure_and_focus_search_input(
+    cap: Capability,
+    window: &mut Window,
+    cx: &mut Context<ShellView>,
+) {
+    let existing = active_search_input(cap);
+    if let Some(input) = existing {
+        input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+        return;
+    }
+
+    let placeholder = match cap {
+        Capability::Mcp => "搜索 MCP 工具或地址…",
+        Capability::Skills => "搜索技能名称、路径或来源…",
+    };
+    let initial = current_search_query(cap);
+    let input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(initial)
+    });
+    input.focus_handle(cx).focus(window, cx);
+
+    let sub = cx.subscribe_in(
+        &input,
+        window,
+        move |_, state, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let val = state.read(cx).value().to_string();
+                MATRIX_SEARCH.with(|cell| {
+                    let mut store = cell.borrow_mut();
+                    match cap {
+                        Capability::Mcp => store.mcp_query = val,
+                        Capability::Skills => store.skills_query = val,
+                    }
+                });
+                cx.notify();
+            }
+        },
+    );
+
+    let need_quit_hook = MATRIX_SEARCH.with(|cell| {
+        let mut store = cell.borrow_mut();
+        let slot = SearchInputSlot { input, _sub: sub };
+        match cap {
+            Capability::Mcp => store.mcp_slot = Some(slot),
+            Capability::Skills => store.skills_slot = Some(slot),
+        }
+        if store.quit_hooked {
+            false
+        } else {
+            store.quit_hooked = true;
+            true
+        }
+    });
+
+    if need_quit_hook {
+        cx.on_app_quit(|_, _| async {
+            MATRIX_SEARCH.with(|cell| {
+                let mut store = cell.borrow_mut();
+                store.mcp_slot = None;
+                store.skills_slot = None;
+            });
+        })
+        .detach();
+    }
+    cx.notify();
+}
+
+fn clear_search_query(cap: Capability, window: &mut Window, cx: &mut Context<ShellView>) {
+    let input = MATRIX_SEARCH.with(|cell| {
+        let mut store = cell.borrow_mut();
+        match cap {
+            Capability::Mcp => {
+                store.mcp_query.clear();
+                store.mcp_slot.as_ref().map(|s| s.input.clone())
+            }
+            Capability::Skills => {
+                store.skills_query.clear();
+                store.skills_slot.as_ref().map(|s| s.input.clone())
+            }
+        }
+    });
+    if let Some(input) = input {
+        input.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+    cx.notify();
+}
+
+// ------------------------------------------------------------------ Skill Origin & Path Metadata
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SkillOriginKind {
+    Remote {
+        from_skills_sh: bool,
+        repository: String,
+        commit_short: String,
+    },
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SkillOriginMeta {
+    origin: SkillOriginKind,
+    /// Normalized relative path displayed cleanly (e.g. `skills/local/my-skill` or `codebase-maintenance`).
+    display_path: String,
+    summary: String,
+}
+
+impl SkillOriginMeta {
+    fn is_remote(&self) -> bool {
+        matches!(self.origin, SkillOriginKind::Remote { .. })
+    }
+
+    fn short_origin_tag(&self) -> &'static str {
+        if self.is_remote() {
+            "公网 / Git"
+        } else {
+            "本地独有"
+        }
+    }
+}
+
+/// Format normalized POSIX relative path cleanly for UI display:
+/// - local skills under `local/<name>` -> `skills/local/<name>`
+/// - public/root skills `<name>` -> `<name>` (e.g. `codebase-maintenance`)
+fn format_skill_display_path(raw_path: Option<&str>, id: &str, is_remote: bool) -> String {
+    let cleaned = raw_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('\\', "/"))
+        .map(|s| {
+            s.trim_start_matches("./")
+                .trim_start_matches('/')
+                .to_string()
+        });
+    match cleaned {
+        Some(p) if p.starts_with("skills/") => p,
+        Some(p) if p.starts_with("local/") => format!("skills/{p}"),
+        Some(p) => p,
+        None if is_remote => id.to_string(),
+        None => format!("skills/local/{id}"),
+    }
+}
+
+#[derive(Default)]
+struct SkillMetaCache {
+    lock_mtime: Option<SystemTime>,
+    settings_mtime: Option<SystemTime>,
+    entries: BTreeMap<String, SkillOriginMeta>,
+}
+
+static SKILL_META_CACHE: LazyLock<Mutex<SkillMetaCache>> =
+    LazyLock::new(|| Mutex::new(SkillMetaCache::default()));
+
+fn parse_skills_metadata_from_json(
+    lock_json: Option<&serde_json::Value>,
+    settings_json: Option<&serde_json::Value>,
+    plugin_id: &str,
+) -> BTreeMap<String, SkillOriginMeta> {
+    let mut out = BTreeMap::new();
+
+    if let Some(arr) = settings_json
+        .and_then(|v| v.get(plugin_id))
+        .and_then(|p| p.get("default"))
+        .and_then(|m| m.get("skills"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in arr {
+            let Some(id) = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let is_remote = item
+                .get("origin")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|o| o.eq_ignore_ascii_case("remote"));
+            let raw_path = item.get("path").and_then(serde_json::Value::as_str);
+            let summary = item
+                .get("summary")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let origin = if is_remote {
+                let src = item.get("source");
+                let from_skills_sh = src
+                    .and_then(|s| s.get("kind"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("skills_sh");
+                let repository = src
+                    .and_then(|s| s.get("repository"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let commit_short = src
+                    .and_then(|s| s.get("commit_sha"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(|c| c.chars().take(7).collect())
+                    .unwrap_or_default();
+                SkillOriginKind::Remote {
+                    from_skills_sh,
+                    repository,
+                    commit_short,
+                }
+            } else {
+                SkillOriginKind::Local
+            };
+            out.insert(
+                id.to_string(),
+                SkillOriginMeta {
+                    display_path: format_skill_display_path(raw_path, id, is_remote),
+                    origin,
+                    summary,
+                },
+            );
+        }
+    }
+
+    if let Some(skills_map) = lock_json
+        .and_then(|v| v.get("skills"))
+        .and_then(serde_json::Value::as_object)
+    {
+        for (id, entry) in skills_map {
+            let entry_plugin = entry
+                .get("plugin")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(BUILTIN_SKILLS_HUB_ID);
+            if entry_plugin != plugin_id && plugin_id != BUILTIN_SKILLS_HUB_ID {
+                continue;
+            }
+            let raw_path = entry.get("path").and_then(serde_json::Value::as_str);
+            let from_skills_sh = entry
+                .get("from_skills_sh")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let repository = entry
+                .get("repository")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches("https://github.com/")
+                .to_string();
+            let commit_short: String = entry
+                .get("commit_sha")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .chars()
+                .take(7)
+                .collect();
+            let summary = entry
+                .get("summary")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            out.insert(
+                id.clone(),
+                SkillOriginMeta {
+                    origin: SkillOriginKind::Remote {
+                        from_skills_sh,
+                        repository,
+                        commit_short,
+                    },
+                    display_path: format_skill_display_path(raw_path, id, true),
+                    summary,
+                },
+            );
+        }
+    }
+
+    out
+}
+
+fn read_file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+fn cached_skill_meta(plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
+    let dirs = zenpie_x::dirs::Dirs::resolve(None).ok();
+    if let Some(dirs) = dirs {
+        let lock_path = dirs.data.join("skills-lock.json");
+        let settings_path = dirs.data.join("agent-settings.json");
+        let lock_mt = read_file_mtime(&lock_path);
+        let settings_mt = read_file_mtime(&settings_path);
+
+        let mut cache = SKILL_META_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.lock_mtime != lock_mt || cache.settings_mtime != settings_mt {
+            let lock_json = std::fs::read(&lock_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+            let settings_json = std::fs::read(&settings_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+            cache.entries = parse_skills_metadata_from_json(
+                lock_json.as_ref(),
+                settings_json.as_ref(),
+                plugin_id,
+            );
+            cache.lock_mtime = lock_mt;
+            cache.settings_mtime = settings_mt;
+        }
+        if let Some(found) = cache.entries.get(skill_id) {
+            return found.clone();
+        }
+    }
+
+    SkillOriginMeta {
+        origin: SkillOriginKind::Local,
+        display_path: format_skill_display_path(None, skill_id, false),
+        summary: String::new(),
+    }
+}
+
+// ------------------------------------------------------------------ Built-in MCP Helpers
+
+fn drafts_from_search_config(cfg: &SearchConfigDto) -> Vec<SearchSourceDraft> {
+    cfg.sources
+        .iter()
+        .filter(|s| !s.id.trim().is_empty())
+        .map(|s| {
+            let kind = if s.kind.trim().is_empty() {
+                s.id.trim().to_ascii_lowercase()
+            } else {
+                s.kind.trim().to_ascii_lowercase()
+            };
+            let base_url = s
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| default_search_base_url(&kind))
+                .to_string();
+            SearchSourceDraft {
+                id: s.id.trim().to_string(),
+                kind,
+                base_url,
+                pool: s
+                    .pool
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(ToString::to_string),
+                enabled: s.enabled,
+            }
+        })
+        .collect()
+}
+
+fn effective_search_sources(live: &LiveMatrix, plugin_id: &str) -> Vec<SearchSourceDraft> {
+    if plugin_id == BUILTIN_MCP_HUB_ID {
+        let from_live = drafts_from_search_config(&live.mcp_search);
+        if !from_live.is_empty() {
+            return from_live;
+        }
+        let from_cfg = drafts_from_search_config(&live.mcp_config.search);
+        if !from_cfg.is_empty() {
+            return from_cfg;
+        }
+    }
+    search_sources_from_settings(&live.mcp_settings)
+}
+
+fn send_save_search_sources(live: &LiveMatrix, plugin_id: &str, sources: Vec<SearchSourceDraft>) {
+    if plugin_id == BUILTIN_MCP_HUB_ID {
+        let dto = search_sources_to_dto(&sources);
+        let _ = live.tx.send(Command::SaveMcpSearch(dto));
+    } else {
+        let _ = live.tx.send(Command::SaveMcpSearchSources {
+            plugin_id: plugin_id.to_string(),
+            sources,
+        });
+    }
+}
+
+fn synthesize_builtin_mcp_rows(live: &LiveMatrix, plugin: &str) -> Vec<MatrixRow> {
+    let mut rows = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for srv in &live.mcp_config.servers {
+        if !seen.insert(srv.id.clone()) {
+            continue;
+        }
+        let assignment = live
+            .mcp_config
+            .assignments
+            .iter()
+            .find(|a| a.id == srv.id)
+            .cloned()
+            .map(|mut a| {
+                if a.label.is_empty() {
+                    a.label = if srv.label.is_empty() {
+                        srv.id.clone()
+                    } else {
+                        srv.label.clone()
+                    };
+                }
+                a
+            })
+            .unwrap_or_else(|| Assignment {
+                id: srv.id.clone(),
+                label: if srv.label.is_empty() {
+                    srv.id.clone()
+                } else {
+                    srv.label.clone()
+                },
+                enabled: true,
+                targets: Targets::Global,
+                load_mode: LoadMode::Static,
+            });
+        rows.push(MatrixRow {
+            capability: Capability::Mcp,
+            plugin_id: plugin.to_string(),
+            assignment,
+        });
+    }
+    for (id, label) in crate::matrix::SEARCH_TOOLS {
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let assignment = live
+            .mcp_config
+            .assignments
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .unwrap_or_else(|| Assignment {
+                id: id.to_string(),
+                label: label.to_string(),
+                enabled: false,
+                targets: Targets::Global,
+                load_mode: LoadMode::Static,
+            });
+        rows.push(MatrixRow {
+            capability: Capability::Mcp,
+            plugin_id: plugin.to_string(),
+            assignment,
+        });
+    }
+    rows
 }
 
 fn edit_matrix_row(
@@ -56,9 +573,16 @@ fn edit_websearch_group(
     }
 }
 
+fn load_mode_label(mode: LoadMode) -> &'static str {
+    match mode {
+        LoadMode::Dynamic => "按需加载",
+        _ => "常驻加载",
+    }
+}
+
 fn websearch_group_summary(
-    search: Option<&zenpie_decl::Assignment>,
-    fetch: Option<&zenpie_decl::Assignment>,
+    search: Option<&Assignment>,
+    fetch: Option<&Assignment>,
     sources: &[SearchSourceDraft],
 ) -> String {
     let search_on = search.is_some_and(|a| a.enabled);
@@ -67,24 +591,21 @@ fn websearch_group_summary(
         return "已停用".into();
     }
     let tools = match (search_on, fetch_on) {
-        (true, true) => "search · fetch",
-        (true, false) => "仅 search",
-        (false, true) => "仅 fetch",
+        (true, true) => "搜索与抓取",
+        (true, false) => "仅联网搜索",
+        (false, true) => "仅网页抓取",
         (false, false) => unreachable!(),
     };
     let active_sources: Vec<&SearchSourceDraft> = sources.iter().filter(|s| s.enabled).collect();
     let source_part = match active_sources.as_slice() {
-        [] => "待配源".to_string(),
+        [] => "待配置引擎".to_string(),
         [only] => only.id.clone(),
-        many => format!("{} +{} 源", many[0].id, many.len() - 1),
+        many => format!("{} 等 {} 个引擎", many[0].id, many.len()),
     };
     let mode_part = match (search, fetch) {
-        (Some(s), Some(f)) if s.load_mode != f.load_mode => "混合模式",
-        (Some(a), _) | (_, Some(a)) => match a.load_mode {
-            LoadMode::Dynamic => "动态渐进",
-            _ => "静态常驻",
-        },
-        (None, None) => "静态常驻",
+        (Some(s), Some(f)) if s.load_mode != f.load_mode => "混合加载",
+        (Some(a), _) | (_, Some(a)) => load_mode_label(a.load_mode),
+        (None, None) => "常驻加载",
     };
     format!("{tools} · {source_part} · {mode_part}")
 }
@@ -104,24 +625,34 @@ fn visible_matrix_entry_count(capability: Option<Capability>, rows: &[&MatrixRow
     }
 }
 
-fn assignment_summary(a: &zenpie_decl::Assignment) -> String {
+fn assignment_summary(a: &Assignment) -> String {
     if !a.enabled {
         return "已停用".into();
     }
     let scope = match &a.targets {
-        Targets::Global => "全局默认".to_string(),
-        Targets::Specific { agents } if agents.is_empty() => "未选 Agent".to_string(),
-        Targets::Specific { agents } => format!("{} 个 Agent", agents.len()),
-        _ => "自定义范围".to_string(),
+        Targets::Global => "全部工具".to_string(),
+        Targets::Specific { agents } if agents.is_empty() => "未选工具".to_string(),
+        Targets::Specific { agents } => format!("{} 个工具", agents.len()),
+        _ => "指定工具".to_string(),
     };
-    let mode = match a.load_mode {
-        LoadMode::Dynamic => "动态渐进",
-        _ => "静态常驻",
-    };
-    format!("{scope} · {mode}")
+    format!("{scope} · {}", load_mode_label(a.load_mode))
+}
+
+fn matches_search_query(query: &str, fields: &[&str]) -> bool {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return true;
+    }
+    let hay = fields.join(" ").to_lowercase();
+    terms.iter().all(|t| hay.contains(t))
 }
 
 impl ShellView {
+    /// Live `MCP 工具` / `技能库 Skills` workbench (and 3rd-party capability fallback).
     pub(super) fn live_matrix(
         &self,
         live: &LiveMatrix,
@@ -137,15 +668,49 @@ impl ShellView {
                 "mcp" => Some(Capability::Mcp),
                 "skills" => Some(Capability::Skills),
                 _ => None,
+            })
+            .or_else(|| match &self.page {
+                PageId::Mcp => Some(Capability::Mcp),
+                PageId::Skills => Some(Capability::Skills),
+                _ if plugin == BUILTIN_MCP_HUB_ID => Some(Capability::Mcp),
+                _ if plugin == BUILTIN_SKILLS_HUB_ID => Some(Capability::Skills),
+                _ => None,
             });
+
+        // Third-party `zenpie-decl 1.1` community capability page
+        if capability.is_none() && !live.rows.iter().any(|r| r.plugin_id == plugin) {
+            return self.live_third_party_capability(live, plugin, cx);
+        }
+
+        let is_mcp = capability == Some(Capability::Mcp);
         let is_skills = capability == Some(Capability::Skills);
-        let section_title = match capability {
-            Some(Capability::Mcp) => "MCP 服务与工具",
-            Some(Capability::Skills) => "Skills 技能",
-            None => "能力分配",
+        let page_title = match capability {
+            Some(Capability::Mcp) => "MCP 工具",
+            Some(Capability::Skills) => "技能库 Skills",
+            None => self
+                .capabilities
+                .iter()
+                .find(|c| c.plugin_id == plugin)
+                .map_or("扩展能力", |c| c.label.as_str()),
         };
-        let plugin_rows: Vec<&MatrixRow> =
-            live.rows.iter().filter(|r| r.plugin_id == plugin).collect();
+
+        let owned_fallback_rows =
+            if is_mcp && !live.rows.iter().any(|r| r.plugin_id == plugin) && live.mcp_enabled {
+                synthesize_builtin_mcp_rows(live, plugin)
+            } else {
+                Vec::new()
+            };
+        let plugin_rows: Vec<&MatrixRow> = if !owned_fallback_rows.is_empty() {
+            owned_fallback_rows.iter().collect()
+        } else {
+            live.rows.iter().filter(|r| r.plugin_id == plugin).collect()
+        };
+
+        let mcp_servers: &[McpServerInfo] = if !live.mcp_servers.is_empty() {
+            &live.mcp_servers
+        } else {
+            &live.mcp_config.servers
+        };
 
         let add_btn = |id: &'static str, compact: bool| {
             capability.map(|cap| {
@@ -153,12 +718,13 @@ impl ShellView {
                 let tx = live.tx.clone();
                 let agents = live.agents.clone();
                 let existing_mcp = if cap == Capability::Mcp {
-                    live.mcp_servers.clone()
+                    mcp_servers.to_vec()
                 } else {
                     Vec::new()
                 };
                 let shell = cx.entity().downgrade();
                 let pid_sel = plugin.to_owned();
+                let reduce_motion = self.reduce_motion();
                 let on_select_existing: Option<SelectExistingCallback> = (cap == Capability::Mcp)
                     .then(|| {
                         Rc::new(
@@ -175,10 +741,7 @@ impl ShellView {
                         ) as SelectExistingCallback
                     });
                 let btn = Button::new(id)
-                    .label(match cap {
-                        Capability::Mcp => "添加 MCP",
-                        Capability::Skills => "添加技能",
-                    })
+                    .label("添加")
                     .icon(IconName::Plus)
                     .primary()
                     .on_click(move |_, window, cx| {
@@ -192,6 +755,7 @@ impl ShellView {
                                 agents: agents.clone(),
                                 existing_mcp: existing_mcp.clone(),
                                 on_select_existing: on_select_existing.clone(),
+                                reduce_motion,
                             },
                         );
                     });
@@ -199,33 +763,176 @@ impl ShellView {
             })
         };
 
-        let Some(saved) = live.current(plugin) else {
-            return self
-                .padded()
-                .child(empty_state_card(
-                    p,
-                    if is_skills {
-                        IconName::BookOpen
-                    } else {
-                        IconName::Network
-                    },
-                    if is_skills {
-                        "尚未添加任何 Skill"
-                    } else {
-                        "暂无可分配的 MCP 条目"
-                    },
-                    if is_skills {
-                        "从 skills.sh 或 GitHub 仓库发现并导入 SKILL.md，导入后支持全选一键应用默认配置。"
-                    } else {
-                        "从 Official MCP Registry 发现或手动添加 HTTP MCP 服务并统一分配给 Agent。"
-                    },
-                    add_btn("add-hub-entry-empty", false).map(IntoElement::into_any_element),
+        // ------------------------------------------------------------ Clean Top Header Bar
+        let search_query = capability.map(current_search_query).unwrap_or_default();
+        let search_box = capability.map(|cap| {
+            let hover_bg = state_layer_hover(p, false);
+            if let Some(input_entity) = active_search_input(cap) {
+                div()
+                    .w(px(236.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_1().child(Input::new(&input_entity)))
+                    .when(!search_query.is_empty(), |d| {
+                        d.child(
+                            Button::new("matrix-search-clear")
+                                .icon(IconName::Close)
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    clear_search_query(cap, window, cx);
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let placeholder = match cap {
+                    Capability::Mcp => "搜索 MCP 工具…",
+                    Capability::Skills => "搜索技能…",
+                };
+                div()
+                    .id("matrix-search-trigger")
+                    .w(px(236.))
+                    .h(px(32.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .bg(c(p.surface_container_high()))
+                    .hover(move |d| d.bg(hover_bg))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(13.))
+                            .text_color(c(p.text_secondary)),
+                    )
+                    .child(
+                        text(type_scale::SUB, p.text_secondary, placeholder)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                        ensure_and_focus_search_input(cap, window, cx);
+                    }))
+                    .into_any_element()
+            }
+        });
+
+        let feature_switch = capability.map(|cap| {
+            let enabled = match cap {
+                Capability::Mcp => live.mcp_enabled,
+                Capability::Skills => live.skills_enabled,
+            };
+            div().flex().items_center().gap(px(8.)).child(
+                Switch::new(match cap {
+                    Capability::Mcp => "hub-toggle-mcp-enabled",
+                    Capability::Skills => "hub-toggle-skills-enabled",
+                })
+                .checked(enabled)
+                .label(if enabled { "已启用" } else { "已关闭" })
+                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    if let Some(live) = &mut this.live {
+                        let cmd = match cap {
+                            Capability::Mcp => Command::SetMcpEnabled(*checked),
+                            Capability::Skills => Command::SetSkillsEnabled(*checked),
+                        };
+                        let _ = live.tx.send(cmd);
+                    }
+                    cx.notify();
+                })),
+            )
+        });
+
+        let top_header = div()
+            .w_full()
+            .px(px(24.))
+            .py(px(16.))
+            .border_b_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(text(type_scale::H1, p.text_primary, page_title))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_tertiary(),
+                                format!(
+                                    "{} 项",
+                                    visible_matrix_entry_count(capability, &plugin_rows)
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .when_some(search_box, |d, sb| d.child(sb))
+                            .children(add_btn("add-hub-entry", true))
+                            .when_some(feature_switch, |d, sw| d.child(sw)),
+                    ),
+            )
+            .when(capability.is_some(), |d| {
+                d.child(text(
+                    type_scale::SUB,
+                    p.text_tertiary(),
+                    "关闭后将从侧边栏隐藏，可在设置中随时重新开启",
                 ))
+            });
+
+        // Empty state when zero entries exist
+        let saved_opt = live
+            .selected
+            .get(plugin)
+            .and_then(|id| plugin_rows.iter().copied().find(|r| &r.assignment.id == id))
+            .or_else(|| plugin_rows.first().copied());
+
+        let Some(saved) = saved_opt else {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(top_header)
+                .child(
+                    self.padded().child(empty_state_card(
+                        p,
+                        if is_skills {
+                            IconName::BookOpen
+                        } else {
+                            IconName::Network
+                        },
+                        if is_skills {
+                            "还没有添加任何技能"
+                        } else {
+                            "还没有添加任何 MCP 工具"
+                        },
+                        if is_skills {
+                            "可以从 skills.sh 或 GitHub 导入公开技能，也可以直接在本地技能目录创建私有技能。"
+                        } else {
+                            "可以从在线目录搜索或手动添加远程 MCP 服务，并按需分配给各个 AI 工具。"
+                        },
+                        add_btn("add-hub-entry-empty", false).map(IntoElement::into_any_element),
+                    )),
+                )
                 .into_any_element();
         };
 
         let current = live.drafts.get(&row_key(saved)).unwrap_or(saved);
-        let is_mcp = capability == Some(Capability::Mcp);
         let saved_search = is_mcp
             .then(|| {
                 plugin_rows
@@ -258,44 +965,24 @@ impl ShellView {
             live.is_dirty(saved)
         };
         let search_sources = if is_mcp {
-            search_sources_from_settings(&live.mcp_settings)
+            effective_search_sources(live, plugin)
         } else {
             Vec::new()
         };
-        let visible_count = visible_matrix_entry_count(capability, &plugin_rows);
 
-        // ------------------------------------------------------------ 左栏：Master 列表
-        let list_header = div()
-            .px(px(14.))
-            .py(px(12.))
-            .border_b_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(text(type_scale::GROUP, p.text_primary, section_title))
-                    .child(subtle_pill(p, visible_count.to_string())),
-            )
-            .children(add_btn("add-hub-entry", true));
-
+        // ------------------------------------------------------------ Left List (260px tonal)
+        let left_bg = c(p.surface_container()).opacity(if p.is_translucent() { 0.72 } else { 1.0 });
         let mut list = div()
-            .w(px(size::MASTER_LIST_W + 20.))
+            .w(px(LEFT_LIST_W))
             .flex_none()
             .h_full()
-            .bg(c(p.sidebar))
+            .bg(left_bg)
             .border_r_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
-            .flex_col()
-            .child(list_header);
+            .flex_col();
 
-        // Skills 专属「全选 / 一键应用默认配置」批量操作栏
+        // Skills bulk bar (everyday Chinese, zero jargon)
         if is_skills && !plugin_rows.is_empty() {
             let all_ids: Vec<String> = plugin_rows
                 .iter()
@@ -313,9 +1000,8 @@ impl ShellView {
             let bulk_bar = div()
                 .px(px(12.))
                 .py(px(10.))
-                .bg(c(p.surface_subtle()))
                 .border_b_1()
-                .border_color(c(p.hairline))
+                .border_color(c(p.outline_variant()))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -348,11 +1034,11 @@ impl ShellView {
                         )
                         .child(text(
                             type_scale::SUB,
-                            p.text_secondary,
+                            p.text_tertiary(),
                             if selected_count > 0 {
-                                "作用于已选项"
+                                "已选"
                             } else {
-                                "默认作用于全部"
+                                "全部"
                             },
                         )),
                 )
@@ -363,8 +1049,7 @@ impl ShellView {
                         .gap(px(6.))
                         .child(
                             Button::new("skills-apply-default")
-                                .label("一键应用默认配置")
-                                .primary()
+                                .label("一键常驻启用")
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -389,10 +1074,8 @@ impl ShellView {
                                             .collect();
                                         if !targets.is_empty() {
                                             let _ = live.tx.send(Command::SaveMatrixBatch(targets));
-                                            live.message = Some(
-                                                "正在批量应用默认配置（启用 · 全局 · 静态）…"
-                                                    .into(),
-                                            );
+                                            live.message =
+                                                Some("正在批量设为全部工具常驻加载…".into());
                                         }
                                     }
                                     cx.notify();
@@ -400,8 +1083,8 @@ impl ShellView {
                         )
                         .child(
                             Button::new("skills-apply-dynamic")
-                                .label("全设动态")
-                                .outline()
+                                .label("按需加载")
+                                .ghost()
                                 .compact()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(live) = &mut this.live {
@@ -425,7 +1108,7 @@ impl ShellView {
                                             .collect();
                                         if !targets.is_empty() {
                                             let _ = live.tx.send(Command::SaveMatrixBatch(targets));
-                                            live.message = Some("正在批量设为动态渐进模式…".into());
+                                            live.message = Some("正在批量设为按需加载…".into());
                                         }
                                     }
                                     cx.notify();
@@ -435,15 +1118,35 @@ impl ShellView {
             list = list.child(bulk_bar);
         }
 
-        let mut entries = scroll_column("hub-matrix-list").py(px(6.)).gap(px(2.));
+        let mut entries = scroll_column("hub-matrix-list").py(px(8.)).gap(px(2.));
         let mut rendered_websearch = false;
-        for row in plugin_rows {
+        let mut visible_rendered = 0usize;
+
+        for row in &plugin_rows {
             let (pid, id) = row_key(row);
             if is_mcp && is_builtin_search_id(&id) {
                 if rendered_websearch {
                     continue;
                 }
                 rendered_websearch = true;
+                let summary = websearch_group_summary(
+                    eff_search.map(|r| &r.assignment),
+                    eff_fetch.map(|r| &r.assignment),
+                    &search_sources,
+                );
+                if !matches_search_query(
+                    &search_query,
+                    &[
+                        "联网搜索与网页抓取",
+                        "web_search",
+                        "fetch",
+                        "web search",
+                        &summary,
+                    ],
+                ) {
+                    continue;
+                }
+                visible_rendered += 1;
                 let group_enabled = eff_search.is_some_and(|r| r.assignment.enabled)
                     || eff_fetch.is_some_and(|r| r.assignment.enabled);
                 let row_status = if group_enabled {
@@ -451,75 +1154,65 @@ impl ShellView {
                 } else {
                     Status::Idle
                 };
-                let summary = websearch_group_summary(
-                    eff_search.map(|r| &r.assignment),
-                    eff_fetch.map(|r| &r.assignment),
-                    &search_sources,
-                );
                 let select_id = saved_search
                     .or(saved_fetch)
                     .map(|r| r.assignment.id.clone())
                     .unwrap_or_else(|| WEBSEARCH_PRIMARY_ID.to_string());
                 let selected = is_websearch_group;
+                let hover_bg = state_layer_hover(p, selected);
 
                 entries = entries.child(
                     div()
                         .id("entry-websearch-group")
-                        .h(px(58.))
+                        .mx(px(8.))
+                        .h(px(54.))
+                        .px(px(12.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(c(p.primary_container())))
+                        .hover(move |d| d.bg(hover_bg))
                         .flex()
                         .items_center()
-                        .cursor_pointer()
-                        .when(selected, |d| {
-                            d.bg(c(p.accent).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                        })
-                        .hover(|d| d.bg(c(p.hover)))
-                        .child(
-                            div()
-                                .w(px(3.))
-                                .h_full()
-                                .flex_none()
-                                .when(selected, |d| d.bg(c(p.accent))),
-                        )
+                        .justify_between()
+                        .gap(px(8.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .px(px(12.))
                                 .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
+                                .flex_col()
+                                .gap(px(1.))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.))
-                                        .child(
-                                            text(
-                                                type_scale::BODY,
-                                                if selected {
-                                                    p.accent_text()
-                                                } else {
-                                                    p.text_primary
-                                                },
-                                                "Web Search & Fetch",
-                                            )
-                                            .font_weight(weight(if selected { 600 } else { 500 }))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis(),
-                                        )
-                                        .child(
-                                            text(type_scale::SUB, p.text_secondary, summary)
-                                                .whitespace_nowrap()
-                                                .overflow_hidden()
-                                                .text_ellipsis(),
-                                        ),
+                                    text(
+                                        type_scale::BODY,
+                                        if selected {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        "联网搜索与网页抓取",
+                                    )
+                                    .font_weight(weight(if selected { 600 } else { 500 }))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
                                 )
-                                .child(dot(p, row_status)),
+                                .child(
+                                    text(
+                                        type_scale::SUB,
+                                        if selected {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_secondary
+                                        },
+                                        summary,
+                                    )
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                                ),
                         )
+                        .child(dot(p, row_status))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(live) = &mut this.live {
                                 live.selected.insert(pid.clone(), select_id.clone());
@@ -537,37 +1230,68 @@ impl ShellView {
             } else {
                 effective.assignment.label.clone()
             };
+            let skill_meta = is_skills.then(|| cached_skill_meta(plugin, &id));
+            let srv_url = if is_mcp {
+                mcp_servers
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.url.as_str())
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            let summary = if let Some(meta) = &skill_meta {
+                format!(
+                    "{} · {}",
+                    meta.short_origin_tag(),
+                    assignment_summary(&effective.assignment)
+                )
+            } else {
+                assignment_summary(&effective.assignment)
+            };
+
+            let path_field = skill_meta
+                .as_ref()
+                .map(|m| m.display_path.as_str())
+                .unwrap_or("");
+            let desc_field = skill_meta
+                .as_ref()
+                .map(|m| m.summary.as_str())
+                .unwrap_or("");
+            if !matches_search_query(
+                &search_query,
+                &[&id, &label, &summary, srv_url, path_field, desc_field],
+            ) {
+                continue;
+            }
+            visible_rendered += 1;
+
             let selected = !is_websearch_group && id == a.id;
             let row_status = if effective.assignment.enabled {
                 Status::Ok
             } else {
                 Status::Idle
             };
-            let summary = assignment_summary(&effective.assignment);
             let check_id = id.clone();
             let is_checked = live.skills_checked.contains(&id);
+            let hover_bg = state_layer_hover(p, selected);
 
             entries = entries.child(
                 div()
                     .id(SharedString::from(format!("entry-{id}")))
-                    .h(px(58.))
+                    .mx(px(8.))
+                    .h(px(54.))
+                    .px(px(10.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(c(p.primary_container())))
+                    .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(c(p.accent).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    })
-                    .hover(|d| d.bg(c(p.hover)))
-                    .child(
-                        div()
-                            .w(px(3.))
-                            .h_full()
-                            .flex_none()
-                            .when(selected, |d| d.bg(c(p.accent))),
-                    )
+                    .gap(px(8.))
                     .when(is_skills, |d| {
                         d.child(
-                            div().pl(px(10.)).flex_none().child(
+                            div().flex_none().child(
                                 Checkbox::new(SharedString::from(format!("skill-chk-{check_id}")))
                                     .checked(is_checked)
                                     .on_click(cx.listener(move |this, checked: &bool, _, cx| {
@@ -587,42 +1311,40 @@ impl ShellView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .px(px(12.))
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
+                            .flex_col()
+                            .gap(px(1.))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        text(
-                                            type_scale::BODY,
-                                            if selected {
-                                                p.accent_text()
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            label,
-                                        )
-                                        .font_weight(weight(if selected { 600 } else { 500 }))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis(),
-                                    )
-                                    .child(
-                                        text(type_scale::SUB, p.text_secondary, summary)
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis(),
-                                    ),
+                                text(
+                                    type_scale::BODY,
+                                    if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    label,
+                                )
+                                .font_weight(weight(if selected { 600 } else { 500 }))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
                             )
-                            .child(dot(p, row_status)),
+                            .child(
+                                text(
+                                    type_scale::SUB,
+                                    if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                    summary,
+                                )
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                            ),
                     )
+                    .child(dot(p, row_status))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if let Some(live) = &mut this.live {
                             live.selected.insert(pid.clone(), id.clone());
@@ -632,9 +1354,18 @@ impl ShellView {
                     })),
             );
         }
+
+        if visible_rendered == 0 {
+            entries = entries.child(div().px(px(16.)).py(px(20.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "没有找到匹配项，可尝试更换搜索词。",
+            )));
+        }
+
         list = list.child(entries);
 
-        // ------------------------------------------------------------ 右栏：Detail 工作台
+        // ------------------------------------------------------------ Right Detail Workbench
         let search_enabled = eff_search.is_some_and(|r| r.assignment.enabled);
         let fetch_enabled = eff_fetch.is_some_and(|r| r.assignment.enabled);
         let group_enabled = search_enabled || fetch_enabled;
@@ -644,7 +1375,7 @@ impl ShellView {
             a.enabled
         };
         let entry_title = if is_websearch_group {
-            "Web Search & Fetch".to_string()
+            "联网搜索与网页抓取".to_string()
         } else if a.label.is_empty() {
             a.id.clone()
         } else {
@@ -660,32 +1391,12 @@ impl ShellView {
             assignment_summary(a)
         };
         let pid_enable = plugin.to_owned();
-        let detail_sub = if is_websearch_group {
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(px(8.))
-                .when(saved_search.is_some(), |d| {
-                    d.child(mono_chip(p, WEBSEARCH_PRIMARY_ID, cx))
-                })
-                .when(saved_fetch.is_some(), |d| {
-                    d.child(mono_chip(p, WEBSEARCH_FETCH_ID, cx))
-                })
-                .child(text(type_scale::SUB, p.text_secondary, header_summary))
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(mono_chip(p, a.id.clone(), cx))
-                .child(text(type_scale::SUB, p.text_secondary, header_summary))
-        };
+
         let detail_header = div()
             .px(px(28.))
             .py(px(18.))
             .border_b_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .items_center()
             .justify_between()
@@ -696,19 +1407,27 @@ impl ShellView {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(10.))
                             .child(text(type_scale::H1, p.text_primary, entry_title))
-                            .child(status_pill(
+                            .child(dot(
                                 p,
                                 if header_enabled {
                                     Status::Ok
                                 } else {
                                     Status::Idle
+                                },
+                            ))
+                            .child(text(
+                                type_scale::SUB,
+                                if header_enabled {
+                                    p.ok
+                                } else {
+                                    p.text_secondary
                                 },
                                 if header_enabled {
                                     "已启用"
@@ -717,7 +1436,23 @@ impl ShellView {
                                 },
                             )),
                     )
-                    .child(detail_sub),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .child(mono(
+                                p.text_tertiary(),
+                                if is_websearch_group {
+                                    "web_search · fetch".to_string()
+                                } else {
+                                    a.id.clone()
+                                },
+                                cx,
+                            ))
+                            .child(text(type_scale::SUB, p.text_secondary, header_summary)),
+                    ),
             )
             .child(
                 div().flex_none().child(
@@ -743,17 +1478,17 @@ impl ShellView {
         let pid_scope = plugin.to_owned();
         let mut detail_scroll = scroll_column("hub-matrix-detail")
             .px(px(28.))
-            .pt(px(22.))
-            .gap(px(20.));
+            .pt(px(20.))
+            .gap(px(16.));
 
         let mut form_inner = div()
             .w_full()
-            .max_w(px(760.))
+            .max_w(px(780.))
             .flex()
             .flex_col()
-            .gap(px(20.));
+            .gap(px(14.));
 
-        // MCP 条目专属分区：上游服务连接与鉴权凭据 / 合并后的内置 Web Search & Fetch 工具开关 + 搜索源 KeyPool
+        // MCP-specific sections (WebSearch engines / remote server auth headers)
         if is_mcp {
             if is_websearch_group {
                 form_inner = form_inner
@@ -765,43 +1500,55 @@ impl ShellView {
                         fetch_enabled,
                         cx,
                     ))
+                    .child(section_divider(p))
                     .child(self.mcp_search_sources_section(live, plugin, fetch_enabled, cx))
-                    .child(hairline_h(p));
-            } else if let Some(server) = live.mcp_servers.iter().find(|s| s.id == a.id) {
+                    .child(section_divider(p));
+            } else if let Some(server) = mcp_servers.iter().find(|s| s.id == a.id) {
                 form_inner = form_inner
                     .child(self.mcp_server_auth_section(live, server, cx))
-                    .child(hairline_h(p));
+                    .child(section_divider(p));
             }
         }
 
-        // 分区 1：分发给哪些 Agent
-        let mut target_section = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(section_heading(p, IconName::Bot, "分发给哪些 Agent", None))
-            .child(self.segmented(
-                "scope",
-                &["全局默认".into(), "指定 Agent".into()],
-                usize::from(specific),
-                move |this, i, _, _| {
-                    if let Some(live) = &mut this.live {
-                        let apply_scope = |r: &mut MatrixRow| match (i, &r.assignment.targets) {
-                            (0, _) => r.assignment.targets = Targets::Global,
-                            (_, Targets::Global) => {
-                                r.assignment.targets = Targets::Specific { agents: vec![] }
+        // Skills-specific origin & normalized relative path section
+        if is_skills {
+            let meta = cached_skill_meta(plugin, &a.id);
+            form_inner = form_inner
+                .child(self.skill_origin_section(&meta, cx))
+                .child(section_divider(p));
+        }
+
+        // Section: Per-tool assignment pills
+        let mut target_section = tonal_section(p).p(px(18.)).gap(px(12.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(text(type_scale::GROUP, p.text_primary, "适用 AI 工具"))
+                .child(self.segmented(
+                    "scope",
+                    &["全部 AI 工具".into(), "指定 AI 工具".into()],
+                    usize::from(specific),
+                    move |this, i, _, _| {
+                        if let Some(live) = &mut this.live {
+                            let apply_scope = |r: &mut MatrixRow| match (i, &r.assignment.targets) {
+                                (0, _) => r.assignment.targets = Targets::Global,
+                                (_, Targets::Global) => {
+                                    r.assignment.targets = Targets::Specific { agents: vec![] }
+                                }
+                                _ => (),
+                            };
+                            if is_websearch_group {
+                                edit_websearch_group(live, &pid_scope, apply_scope);
+                            } else {
+                                live.edit(&pid_scope, apply_scope);
                             }
-                            _ => (),
-                        };
-                        if is_websearch_group {
-                            edit_websearch_group(live, &pid_scope, apply_scope);
-                        } else {
-                            live.edit(&pid_scope, apply_scope);
                         }
-                    }
-                },
-                cx,
-            ));
+                    },
+                    cx,
+                )),
+        );
 
         if let Targets::Specific { agents } = &a.targets {
             let mut available = live.agents.clone();
@@ -812,29 +1559,90 @@ impl ShellView {
             let pid_all = plugin.to_owned();
             let pid_none = plugin.to_owned();
 
-            let mut grid = div()
-                .p(px(14.))
-                .rounded(px(8.))
-                .bg(c(p.surface_subtle()))
-                .border_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
+            let mut pills = div().flex().flex_wrap().items_center().gap(px(8.));
+            for name in available {
+                let is_on = agents.contains(&name);
+                let pid_pill = plugin.to_owned();
+                let hover_bg = state_layer_hover(p, is_on);
+                let display = friendly_tool_label(&name);
+
+                pills = pills.child(
+                    div()
+                        .id(SharedString::from(format!("target-pill-{name}")))
+                        .h(px(32.))
+                        .px(px(13.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if is_on {
+                            c(p.primary_container())
+                        } else {
+                            c(p.surface_container_high())
+                        })
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(is_on, |d| {
+                            d.child(
+                                Icon::new(IconName::Check)
+                                    .size(px(13.))
+                                    .text_color(c(p.on_primary_container())),
+                            )
+                        })
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if is_on {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_primary
+                                },
+                                display,
+                            )
+                            .font_weight(weight(if is_on { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let next_checked = !is_on;
+                                let apply_agent = |r: &mut MatrixRow| {
+                                    if let Targets::Specific { agents } = &mut r.assignment.targets
+                                    {
+                                        agents.retain(|x| x != &name);
+                                        if next_checked {
+                                            agents.push(name.clone());
+                                        }
+                                    }
+                                };
+                                if is_websearch_group {
+                                    edit_websearch_group(live, &pid_pill, apply_agent);
+                                } else {
+                                    live.edit(&pid_pill, apply_agent);
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+
+            target_section = target_section
+                .child(hairline_h(p))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.))
                         .child(text(
                             type_scale::SUB,
                             p.text_secondary,
-                            format!("已选 {} / {} 个 Agent", agents.len(), available.len()),
+                            format!("点击切换生效工具（已选 {} 个）", agents.len()),
                         ))
                         .child(
                             div()
                                 .flex()
-                                .gap(px(6.))
+                                .items_center()
+                                .gap(px(4.))
                                 .child(
                                     Button::new("target-select-all")
                                         .label("全选")
@@ -881,49 +1689,17 @@ impl ShellView {
                                         })),
                                 ),
                         ),
-                );
-            let mut checks = div().flex().flex_wrap().gap(px(12.));
-            for name in available {
-                let pid_chk = plugin.to_owned();
-                checks = checks.child(
-                    div().w(px(150.)).child(
-                        Checkbox::new(SharedString::from(format!("target-{name}")))
-                            .label(name.clone())
-                            .checked(agents.contains(&name))
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let apply_agent = |r: &mut MatrixRow| {
-                                        if let Targets::Specific { agents } =
-                                            &mut r.assignment.targets
-                                        {
-                                            agents.retain(|x| x != &name);
-                                            if *checked {
-                                                agents.push(name.clone());
-                                            }
-                                        }
-                                    };
-                                    if is_websearch_group {
-                                        edit_websearch_group(live, &pid_chk, apply_agent);
-                                    } else {
-                                        live.edit(&pid_chk, apply_agent);
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            grid = grid.child(checks);
-            target_section = target_section.child(grid);
+                )
+                .child(pills);
         } else {
             target_section = target_section.child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                "全局默认：自动对所有已接入本机网关的 Agent 生效。",
+                "自动提供给所有已接入的 AI 工具使用。",
             ));
         }
 
-        // 分区 2：加载模式
+        // Section: Connected segmented toggle for 常驻加载 vs 按需加载
         let pid_mode = plugin.to_owned();
         let mode_hint = match (
             capability,
@@ -931,58 +1707,65 @@ impl ShellView {
             a.load_mode == LoadMode::Dynamic,
         ) {
             (Some(Capability::Skills), _, true) => {
-                "动态渐进：仅向 Agent 暴露 L1 轻量标题与摘要，命中任务时再按需读取 L2 正文与 L3 脚本。"
+                "按需加载：先只告诉 AI 工具这条技能的简短标题，匹配到任务时再读取完整内容，更省上下文空间。"
             }
             (Some(Capability::Skills), _, false) => {
-                "静态常驻：直接物化到受管目录，适合高频核心工作流技能。"
+                "常驻加载：直接写入 AI 工具的技能目录，适合每天高频使用的核心技能。"
             }
             (_, true, true) => {
-                "动态渐进：将 web_search 与 fetch 隐藏出顶层 tools/list，改由 zenpie_find_tools 按需检索并展开 Schema（支持搜索 web_search / web_fetch / fetch）。"
+                "按需加载：仅在需要联网查资料或读网页时自动展开工具说明，平时不占上下文空间。"
             }
             (_, true, false) => {
-                "静态常驻：将已启用的 web_search / fetch 直接暴露在顶层 tools/list 中，目标 Agent 无需检索即可调用。"
+                "常驻加载：始终将联网搜索与网页抓取工具直接提供给 AI 工具，开箱即可调用。"
             }
             (_, false, true) => {
-                "动态渐进：仅暴露统一检索入口（zenpie_find_tools），按需展开完整工具 Schema，显著节省上下文 Token。"
+                "按需加载：仅在任务匹配到相关能力时自动查找并展开工具，显著节省上下文空间。"
             }
-            (_, false, false) => "静态常驻：始终向目标 Agent 暴露全部工具 Schema。",
+            (_, false, false) => "常驻加载：始终将该服务的全部工具直接提供给 AI 工具使用。",
         };
-        let mode_section = div()
-            .flex()
-            .flex_col()
+
+        let mode_section = tonal_section(p)
+            .p(px(18.))
             .gap(px(10.))
-            .child(section_heading(p, IconName::Settings2, "加载模式", None))
-            .child(self.segmented(
-                "load-mode",
-                &["静态常驻 (Static)".into(), "动态渐进 (Dynamic)".into()],
-                usize::from(a.load_mode == LoadMode::Dynamic),
-                move |this, i, _, _| {
-                    if let Some(live) = &mut this.live {
-                        let next_mode = if i == 0 {
-                            LoadMode::Static
-                        } else {
-                            LoadMode::Dynamic
-                        };
-                        if is_websearch_group {
-                            edit_websearch_group(live, &pid_mode, |r| {
-                                r.assignment.load_mode = next_mode;
-                            });
-                        } else {
-                            live.edit(&pid_mode, |r| r.assignment.load_mode = next_mode);
-                        }
-                    }
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(text(type_scale::GROUP, p.text_primary, "加载方式"))
+                    .child(self.segmented(
+                        "load-mode",
+                        &["常驻加载".into(), "按需加载".into()],
+                        usize::from(a.load_mode == LoadMode::Dynamic),
+                        move |this, i, _, _| {
+                            if let Some(live) = &mut this.live {
+                                let next_mode = if i == 0 {
+                                    LoadMode::Static
+                                } else {
+                                    LoadMode::Dynamic
+                                };
+                                if is_websearch_group {
+                                    edit_websearch_group(live, &pid_mode, |r| {
+                                        r.assignment.load_mode = next_mode;
+                                    });
+                                } else {
+                                    live.edit(&pid_mode, |r| r.assignment.load_mode = next_mode);
+                                }
+                            }
+                        },
+                        cx,
+                    )),
+            )
             .child(text(type_scale::SUB, p.text_secondary, mode_hint));
 
         form_inner = form_inner
             .child(target_section)
-            .child(hairline_h(p))
+            .child(section_divider(p))
             .child(mode_section);
         detail_scroll = detail_scroll.child(form_inner);
 
-        // 底部吸底操作栏
+        // Sticky save footer
         let id_cancel = row_key(saved);
         let pid_cancel_ws = plugin.to_owned();
         let save_row = active_row.clone();
@@ -1008,8 +1791,8 @@ impl ShellView {
             .flex_none()
             .px(px(28.))
             .border_t_1()
-            .border_color(c(p.hairline))
-            .bg(c(p.elevated))
+            .border_color(c(p.outline_variant()))
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
             .flex()
             .items_center()
             .justify_between()
@@ -1018,9 +1801,9 @@ impl ShellView {
                 type_scale::SUB,
                 if dirty { p.warn } else { p.text_secondary },
                 if dirty {
-                    "当前条目有未保存修改"
+                    "有未保存的改动"
                 } else {
-                    "配置已与宿主同步"
+                    "已保存并生效"
                 },
             ))
             .child(
@@ -1031,8 +1814,9 @@ impl ShellView {
                     .when(is_skills, |d| {
                         d.child(
                             Button::new("apply-current-to-all-skills")
-                                .label("应用此配置到全部 Skills")
+                                .label("应用到全部技能")
                                 .outline()
+                                .compact()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(live) = &mut this.live {
                                         let batch: Vec<MatrixRow> = live
@@ -1052,7 +1836,7 @@ impl ShellView {
                                         if !batch.is_empty() {
                                             let _ = live.tx.send(Command::SaveMatrixBatch(batch));
                                             live.message =
-                                                Some("正在将当前配置应用到全部 Skills…".into());
+                                                Some("正在将当前设置应用到全部技能…".into());
                                         }
                                     }
                                     cx.notify();
@@ -1083,7 +1867,7 @@ impl ShellView {
                     )
                     .child(
                         Button::new("save")
-                            .label("保存变更")
+                            .label("保存改动")
                             .primary()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(live) = &mut this.live {
@@ -1098,7 +1882,7 @@ impl ShellView {
                                         if sent {
                                             "正在保存…"
                                         } else {
-                                            "连接已关闭，分配尚未保存"
+                                            "本地服务连接已断开，改动尚未保存"
                                         }
                                         .into(),
                                     );
@@ -1112,7 +1896,6 @@ impl ShellView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(p.elevated))
             .flex()
             .flex_col()
             .child(detail_header)
@@ -1122,12 +1905,96 @@ impl ShellView {
         div()
             .size_full()
             .flex()
-            .child(list)
-            .child(detail_pane)
+            .flex_col()
+            .child(top_header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(list)
+                    .child(detail_pane),
+            )
             .into_any_element()
     }
 
-    /// 上游远程 MCP 服务的连接、鉴权请求头与 KeyPool 凭据管理区（支持查看掩码、添加/轮换/删除 Key、编辑连接、在线测试、删除服务）。
+    /// Clean tonal section displaying a Skill's origin (`公网 / Git 可更新` vs `本地独有 · 受保护`)
+    /// and normalized relative path (`skills/local/my-skill` or `codebase-maintenance`).
+    fn skill_origin_section(&self, meta: &SkillOriginMeta, cx: &App) -> Div {
+        let p = self.palette();
+        let (status, origin_title, origin_detail) = match &meta.origin {
+            SkillOriginKind::Remote {
+                from_skills_sh,
+                repository,
+                commit_short,
+            } => {
+                let channel = if *from_skills_sh {
+                    "skills.sh"
+                } else {
+                    "GitHub"
+                };
+                let mut detail = format!("来源：{channel}");
+                if !repository.is_empty() {
+                    detail.push_str(&format!(" · {repository}"));
+                }
+                if !commit_short.is_empty() {
+                    detail.push_str(&format!(" ({commit_short})"));
+                }
+                (Status::Ok, "公网 / Git · 可更新", detail)
+            }
+            SkillOriginKind::Local => (
+                Status::Idle,
+                "本地独有 · 受保护",
+                "仅保存在本机技能目录，不会被外部更新覆盖或删除".to_string(),
+            ),
+        };
+
+        let mut section = tonal_section(p)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(text(type_scale::GROUP, p.text_primary, "来源与路径"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(dot(p, status))
+                            .child(
+                                text(type_scale::SUB, status_color(p, status), origin_title)
+                                    .font_weight(weight(500)),
+                            ),
+                    ),
+            )
+            .child(text(type_scale::SUB, p.text_secondary, origin_detail))
+            .child(hairline_h(p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(text(type_scale::SUB, p.text_secondary, "相对路径"))
+                    .child(mono(p.text_primary, meta.display_path.clone(), cx)),
+            );
+
+        if !meta.summary.is_empty() {
+            section = section.child(hairline_h(p)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                meta.summary.clone(),
+            ));
+        }
+        section
+    }
+
+    /// Clean tonal section for a remote MCP server's connection URL, test button, and auth headers/keys.
     fn mcp_server_auth_section(
         &self,
         live: &LiveMatrix,
@@ -1135,6 +2002,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
+        let hide_accounts = self.hide_accounts();
         let tx_edit = live.tx.clone();
         let server_edit = server.clone();
         let test_id = server.id.clone();
@@ -1142,14 +2010,14 @@ impl ShellView {
         let del_id_confirm = server.id.clone();
         let confirming_delete = live.pending_delete_mcp.as_deref() == Some(server.id.as_str());
 
-        let source_badge = match server
+        let source_desc = match server
             .source
             .as_ref()
             .and_then(|s| s.get("kind"))
             .and_then(serde_json::Value::as_str)
         {
-            Some("registry") => "Official Registry",
-            _ => "自定义 HTTP",
+            Some("registry") => "来自公开 MCP 目录",
+            _ => "手动添加的远程服务",
         };
 
         let mut actions = div()
@@ -1168,15 +2036,14 @@ impl ShellView {
                             let _ = live.tx.send(Command::TestMcpServer {
                                 id: test_id.clone(),
                             });
-                            live.message = Some("正在测试远程 MCP 连通性…".into());
+                            live.message = Some("正在测试 MCP 服务连接…".into());
                         }
                         cx.notify();
                     })),
             )
             .child(
                 Button::new(SharedString::from(format!("mcp-srv-edit-{}", server.id)))
-                    .label("编辑连接与鉴权")
-                    .primary()
+                    .label("编辑连接")
                     .outline()
                     .compact()
                     .on_click(move |_, window, cx| {
@@ -1224,7 +2091,7 @@ impl ShellView {
         } else {
             actions = actions.child(
                 Button::new(SharedString::from(format!("mcp-srv-del-{}", server.id)))
-                    .label("删除服务")
+                    .label("删除")
                     .danger()
                     .ghost()
                     .compact()
@@ -1237,54 +2104,56 @@ impl ShellView {
             );
         }
 
-        let mut card = surface_card(p)
-            .p(px(16.))
+        let mut section = tonal_section(p)
+            .p(px(18.))
             .gap(px(12.))
-            .child(section_heading(
-                p,
-                IconName::Network,
-                "连接与鉴权凭据",
-                Some(actions.into_any_element()),
-            ))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(subtle_pill(p, "Streamable HTTP"))
-                    .child(subtle_pill(p, source_badge))
-                    .child(mono_chip(p, server.url.clone(), cx)),
-            );
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::GROUP, p.text_primary, "连接与访问密钥"))
+                            .child(text(type_scale::SUB, p.text_secondary, source_desc)),
+                    )
+                    .child(actions),
+            )
+            .child(mono(p.text_primary, server.url.clone(), cx));
 
         if let Some(res) = live.mcp_test_results.get(&server.id) {
             let banner_text = if res.ok {
                 match res.tool_count {
-                    Some(n) => format!("连通正常 · 探测到 {n} 个工具 · 耗时 {}ms", res.latency_ms),
-                    None => format!("连通正常 · 耗时 {}ms", res.latency_ms),
+                    Some(n) => format!("连接正常 · 发现 {n} 个工具 · {} ms", res.latency_ms),
+                    None => format!("连接正常 · {} ms", res.latency_ms),
                 }
             } else {
                 format!(
-                    "连通测试失败（{}ms）：{}",
+                    "连接失败（{} ms）：{}",
                     res.latency_ms,
-                    res.message.as_deref().unwrap_or("未知错误")
+                    res.message.as_deref().unwrap_or("请检查网络或访问密钥")
                 )
             };
-            card = card.child(status_pill(
-                p,
-                if res.ok { Status::Ok } else { Status::Error },
-                banner_text,
-            ));
+            let st = if res.ok { Status::Ok } else { Status::Error };
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(dot(p, st))
+                    .child(text(type_scale::SUB, status_color(p, st), banner_text)),
+            );
         }
 
         if server.auth_headers.is_empty() {
             let tx_add_auth = live.tx.clone();
             let srv_add_auth = server.clone();
-            card = card.child(
+            section = section.child(hairline_h(p)).child(
                 div()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(c(p.hairline))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1292,14 +2161,14 @@ impl ShellView {
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        "当前未配置鉴权请求头（匿名访问）。若此 MCP 服务需要 API Key，请点击右侧配置。",
+                        "当前无需密钥（匿名访问）。如果该服务需要 API 密钥，可在此添加。",
                     ))
                     .child(
                         Button::new(SharedString::from(format!(
                             "mcp-srv-add-auth-{}",
                             server.id
                         )))
-                        .label("+ 添加鉴权 Key")
+                        .label("添加密钥")
                         .outline()
                         .compact()
                         .on_click(move |_, window, cx| {
@@ -1312,73 +2181,61 @@ impl ShellView {
                         }),
                     ),
             );
-            return card;
+            return section;
         }
 
         for hdr in &server.auth_headers {
             let tx_add = live.tx.clone();
             let pl = server.plugin_id.clone();
             let pool_name = hdr.pool.clone();
-            let add_title = format!("添加 MCP 密钥 · {} ({})", server.label, hdr.name);
+            let add_title = format!("添加访问密钥 · {} ({})", server.label, hdr.name);
             let header_title = if hdr.bearer {
                 format!("{} (Bearer)", hdr.name)
             } else {
                 hdr.name.clone()
             };
 
-            let mut hdr_block = div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(text(type_scale::BODY, p.text_primary, header_title))
-                                .child(mono_chip(
-                                    p,
-                                    format!("{}/{}", server.plugin_id, hdr.pool),
-                                    cx,
-                                ))
-                                .when(hdr.keys.is_empty(), |d| {
-                                    d.child(status_pill(p, Status::Warn, "未绑定密钥"))
-                                }),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "mcp-hdr-add-{}-{}",
-                                server.id, hdr.pool
-                            )))
-                            .label(if hdr.keys.is_empty() {
-                                "立即添加 Key"
-                            } else {
-                                "+ 添加 Key"
-                            })
-                            .when(hdr.keys.is_empty(), |b| b.primary())
-                            .when(!hdr.keys.is_empty(), |b| b.outline())
-                            .compact()
-                            .on_click(move |_, window, cx| {
-                                open_add_key_sheet(
-                                    window,
-                                    cx,
-                                    tx_add.clone(),
-                                    pl.clone(),
-                                    pool_name.clone(),
-                                    add_title.clone(),
-                                );
+            let mut hdr_block = div().flex().flex_col().gap(px(8.)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(text(type_scale::BODY, p.text_primary, header_title))
+                            .when(hdr.keys.is_empty(), |d| {
+                                d.child(text(type_scale::SUB, p.warn, "尚未填写密钥"))
                             }),
-                        ),
-                );
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!(
+                            "mcp-hdr-add-{}-{}",
+                            server.id, hdr.pool
+                        )))
+                        .label(if hdr.keys.is_empty() {
+                            "立即填写密钥"
+                        } else {
+                            "添加密钥"
+                        })
+                        .when(hdr.keys.is_empty(), |b| b.primary())
+                        .when(!hdr.keys.is_empty(), |b| b.outline())
+                        .compact()
+                        .on_click(move |_, window, cx| {
+                            open_add_key_sheet(
+                                window,
+                                cx,
+                                tx_add.clone(),
+                                pl.clone(),
+                                pool_name.clone(),
+                                add_title.clone(),
+                            );
+                        }),
+                    ),
+            );
 
             for k in &hdr.keys {
                 let st = match k.health.as_str() {
@@ -1387,11 +2244,11 @@ impl ShellView {
                     _ => Status::Error,
                 };
                 let health_label = match (k.health.as_str(), k.cooldown_secs) {
-                    ("healthy", _) => "健康".to_string(),
+                    ("healthy", _) => "正常".to_string(),
                     ("cooldown", Some(sec)) => format!("冷却 {sec}s"),
                     ("cooldown", None) => "冷却中".to_string(),
-                    ("half_open", _) => "半开试探".to_string(),
-                    _ => "401 失效".to_string(),
+                    ("half_open", _) => "恢复检查中".to_string(),
+                    _ => "密钥无效".to_string(),
                 };
                 let tx_ek = live.tx.clone();
                 let pl_e = server.plugin_id.clone();
@@ -1402,10 +2259,7 @@ impl ShellView {
                 let kid = k.id;
                 hdr_block = hdr_block.child(
                     div()
-                        .px(px(10.))
-                        .py(px(7.))
-                        .rounded(px(6.))
-                        .bg(c(p.surface_subtle()))
+                        .py(px(6.))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1417,9 +2271,14 @@ impl ShellView {
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
-                                .child(text(type_scale::SUB, p.text_primary, k.label.clone()))
+                                .child(dot(p, st))
+                                .child(text(
+                                    type_scale::SUB,
+                                    p.text_primary,
+                                    mask_account(&k.label, hide_accounts),
+                                ))
                                 .child(mono(p.text_secondary, k.masked.clone(), cx))
-                                .child(status_pill(p, st, health_label)),
+                                .child(text(type_scale::SUB, status_color(p, st), health_label)),
                         )
                         .child(
                             div()
@@ -1432,7 +2291,7 @@ impl ShellView {
                                         "mcp-key-edit-{}-{}-{kid}",
                                         server.id, hdr.pool
                                     )))
-                                    .label("修改 Key")
+                                    .label("修改")
                                     .outline()
                                     .compact()
                                     .on_click(
@@ -1471,12 +2330,14 @@ impl ShellView {
                         ),
                 );
             }
-            card = card.child(hdr_block);
+
+            section = section.child(hairline_h(p)).child(hdr_block);
         }
-        card
+
+        section
     }
 
-    /// 合并后的内置搜索与抓取工具开关卡片（独立控制 `web_search` 与 `fetch`，底层仍保持双分配兼容）。
+    /// Built-in Web Search & Fetch toggle section (no nested card borders).
     fn mcp_websearch_tools_section(
         &self,
         plugin_id: &str,
@@ -1490,26 +2351,25 @@ impl ShellView {
         let enabled_cnt =
             usize::from(has_search && search_enabled) + usize::from(has_fetch && fetch_enabled);
         let total_cnt = usize::from(has_search) + usize::from(has_fetch);
-        let mut card = surface_card(p)
-            .p(px(16.))
-            .gap(px(10.))
-            .child(section_heading(
-                p,
-                IconName::Globe,
-                "内置搜索与抓取工具",
-                Some(
-                    subtle_pill(p, format!("已启用 {enabled_cnt}/{total_cnt} 个工具"))
-                        .into_any_element(),
-                ),
-            ));
+
+        let mut section = tonal_section(p).p(px(18.)).gap(px(12.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(text(type_scale::GROUP, p.text_primary, "内置联网工具"))
+                .child(text(
+                    type_scale::SUB,
+                    p.text_secondary,
+                    format!("已启用 {enabled_cnt}/{total_cnt}"),
+                )),
+        );
 
         if has_search {
             let pid = plugin_id.to_string();
-            card = card.child(
+            section = section.child(hairline_h(p)).child(
                 div()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(c(p.hairline))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1520,45 +2380,40 @@ impl ShellView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.))
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .child(text(type_scale::BODY, p.text_primary, "Web Search"))
-                                    .child(mono_chip(p, WEBSEARCH_PRIMARY_ID, cx)),
+                                    .child(text(type_scale::BODY, p.text_primary, "联网搜索"))
+                                    .child(mono(p.text_tertiary(), WEBSEARCH_PRIMARY_ID, cx)),
                             )
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "联网搜索网页摘要与最新资料（按下方搜索源优先级自动回退）",
+                                "查询实时网页与最新资料，按下方搜索引擎顺序自动切换",
                             )),
                     )
                     .child(
-                        div().flex_none().child(
-                            Switch::new("ws-toggle-web-search")
-                                .checked(search_enabled)
-                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        edit_matrix_row(live, &pid, WEBSEARCH_PRIMARY_ID, |r| {
-                                            r.assignment.enabled = *checked
-                                        });
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        Switch::new("ws-toggle-web-search")
+                            .checked(search_enabled)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    edit_matrix_row(live, &pid, WEBSEARCH_PRIMARY_ID, |r| {
+                                        r.assignment.enabled = *checked
+                                    });
+                                }
+                                cx.notify();
+                            })),
                     ),
             );
         }
 
         if has_fetch {
             let pid = plugin_id.to_string();
-            card = card.child(
+            section = section.child(hairline_h(p)).child(
                 div()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(c(p.hairline))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1569,44 +2424,40 @@ impl ShellView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.))
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .child(text(type_scale::BODY, p.text_primary, "Fetch"))
-                                    .child(mono_chip(p, WEBSEARCH_FETCH_ID, cx)),
+                                    .child(text(type_scale::BODY, p.text_primary, "网页抓取"))
+                                    .child(mono(p.text_tertiary(), WEBSEARCH_FETCH_ID, cx)),
                             )
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "抓取指定网页正文（依赖支持 extract 的搜索源：AnySearch / Tavily / Exa）",
+                                "读取指定网页的正文内容（需启用 AnySearch、Tavily 或 Exa）",
                             )),
                     )
                     .child(
-                        div().flex_none().child(
-                            Switch::new("ws-toggle-fetch")
-                                .checked(fetch_enabled)
-                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        edit_matrix_row(
-                                            live,
-                                            &pid,
-                                            WEBSEARCH_FETCH_ID,
-                                            |r| r.assignment.enabled = *checked,
-                                        );
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        Switch::new("ws-toggle-fetch")
+                            .checked(fetch_enabled)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    edit_matrix_row(live, &pid, WEBSEARCH_FETCH_ID, |r| {
+                                        r.assignment.enabled = *checked
+                                    });
+                                }
+                                cx.notify();
+                            })),
                     ),
             );
         }
-        card
+
+        section
     }
 
-    /// 内置联网搜索工具（`web_search` / `fetch`）的搜索源与 KeyPool 内联管理区。
+    /// Built-in WebSearch engine configuration wired directly to `Command::SaveMcpSearch`.
     fn mcp_search_sources_section(
         &self,
         live: &LiveMatrix,
@@ -1615,7 +2466,8 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let sources = search_sources_from_settings(&live.mcp_settings);
+        let hide_accounts = self.hide_accounts();
+        let sources = effective_search_sources(live, plugin_id);
         let enabled_count = sources.iter().filter(|s| s.enabled).count();
         let extract_count = sources
             .iter()
@@ -1626,18 +2478,21 @@ impl ShellView {
         let pid_add = plugin_id.to_string();
         let existing_add = sources.clone();
 
-        let mut card = surface_card(p)
-            .p(px(16.))
-            .gap(px(12.))
-            .child(section_heading(
-                p,
-                IconName::Globe,
-                format!("联网搜索源与 API Key（{} 个源）", sources.len()),
-                Some(
+        let mut section = tonal_section(p).p(px(18.)).gap(px(12.)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(text(
+                    type_scale::GROUP,
+                    p.text_primary,
+                    format!("搜索引擎与密钥（{} 个）", sources.len()),
+                ))
+                .child(
                     Button::new("mcp-search-add-src")
-                        .label("添加搜索源")
+                        .label("添加引擎")
                         .icon(IconName::Plus)
-                        .primary()
                         .outline()
                         .compact()
                         .on_click(move |_, window, cx| {
@@ -1650,23 +2505,36 @@ impl ShellView {
                                 None,
                                 None,
                             );
-                        })
-                        .into_any_element(),
+                        }),
                 ),
-            ));
+        );
 
         if enabled_count == 0 {
-            card = card.child(status_pill(
-                p,
-                Status::Warn,
-                "尚未启用任何搜索源：请添加 AnySearch / Tavily / Exa / Brave / SearXNG",
-            ));
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(dot(p, Status::Warn))
+                    .child(text(
+                        type_scale::SUB,
+                        p.warn,
+                        "还没有启用任何搜索引擎，可在下方一键启用 AnySearch、Tavily、Exa、Brave 或自建 SearXNG。",
+                    )),
+            );
         } else if fetch_enabled && extract_count == 0 {
-            card = card.child(status_pill(
-                p,
-                Status::Warn,
-                "fetch 需要启用支持 extract 的搜索源（AnySearch / Tavily / Exa）",
-            ));
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(dot(p, Status::Warn))
+                    .child(text(
+                        type_scale::SUB,
+                        p.warn,
+                        "网页抓取需要启用 AnySearch、Tavily 或 Exa 中的任意一个引擎。",
+                    )),
+            );
         }
 
         for (idx, src) in sources.iter().enumerate() {
@@ -1691,15 +2559,12 @@ impl ShellView {
                 moved.swap(idx - 1, idx);
                 row_actions = row_actions.child(
                     Button::new(SharedString::from(format!("src-up-{idx}")))
-                        .label("上移")
+                        .label("优先")
                         .ghost()
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::SaveMcpSearchSources {
-                                    plugin_id: pid_up.clone(),
-                                    sources: moved.clone(),
-                                });
+                            if let Some(live) = &self_live_ref(this) {
+                                send_save_search_sources(live, &pid_up, moved.clone());
                             }
                             cx.notify();
                         })),
@@ -1710,15 +2575,16 @@ impl ShellView {
                     Switch::new(SharedString::from(format!("src-en-{idx}")))
                         .checked(src.enabled)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::SaveMcpSearchSources {
-                                    plugin_id: pid_toggle.clone(),
-                                    sources: if *checked {
+                            if let Some(live) = &self_live_ref(this) {
+                                send_save_search_sources(
+                                    live,
+                                    &pid_toggle,
+                                    if *checked {
                                         toggled_on.clone()
                                     } else {
                                         toggled_off.clone()
                                     },
-                                });
+                                );
                             }
                             cx.notify();
                         })),
@@ -1747,46 +2613,45 @@ impl ShellView {
                         .ghost()
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::SaveMcpSearchSources {
-                                    plugin_id: pid_del.clone(),
-                                    sources: after_del.clone(),
-                                });
+                            if let Some(live) = &self_live_ref(this) {
+                                send_save_search_sources(live, &pid_del, after_del.clone());
                             }
                             cx.notify();
                         })),
                 );
 
-            let mut src_block = div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .child(text(type_scale::BODY, p.text_primary, src.id.clone()))
-                                .child(subtle_pill(p, src.kind.clone()))
-                                .when(src.supports_extract(), |d| {
-                                    d.child(subtle_pill(p, "支持 fetch"))
-                                })
-                                .child(mono_chip(p, src.base_url.clone(), cx)),
-                        )
-                        .child(row_actions),
-                );
+            let subtitle = if src.supports_extract() {
+                format!("{} · 支持网页抓取 · {}", src.kind, src.base_url)
+            } else {
+                format!("{} · {}", src.kind, src.base_url)
+            };
+
+            let mut src_block = div().flex().flex_col().gap(px(8.)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                text(type_scale::BODY, p.text_primary, src.id.clone())
+                                    .font_weight(weight(500)),
+                            )
+                            .child(
+                                text(type_scale::SUB, p.text_secondary, subtitle)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            ),
+                    )
+                    .child(row_actions),
+            );
 
             if let Some(pool_name) = src.effective_pool() {
                 let keys = live
@@ -1798,7 +2663,7 @@ impl ShellView {
                 let tx_add_k = live.tx.clone();
                 let pl_k = plugin_id.to_string();
                 let po_k = pool_name.to_string();
-                let title_k = format!("添加搜索源 API Key · {} ({pool_name})", src.id);
+                let title_k = format!("添加搜索引擎密钥 · {}", src.id);
 
                 src_block = src_block.child(
                     div()
@@ -1806,26 +2671,26 @@ impl ShellView {
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(mono_chip(p, format!("{plugin_id}/{pool_name}"), cx))
-                                .when(keys.is_empty(), |d| {
-                                    if src.allows_anonymous() {
-                                        d.child(subtle_pill(
-                                            p,
-                                            "未绑 Key（当前匿名可用，绑 Key 可提额）",
-                                        ))
-                                    } else {
-                                        d.child(status_pill(p, Status::Warn, "未绑定 API Key"))
-                                    }
-                                }),
-                        )
+                        .child(text(
+                            type_scale::SUB,
+                            if keys.is_empty() && !src.allows_anonymous() {
+                                p.warn
+                            } else {
+                                p.text_secondary
+                            },
+                            if keys.is_empty() {
+                                if src.allows_anonymous() {
+                                    "当前可免密钥使用，绑定 API 密钥可提升额度".to_string()
+                                } else {
+                                    "尚未填写 API 密钥".to_string()
+                                }
+                            } else {
+                                format!("已配置 {} 把 API 密钥", keys.len())
+                            },
+                        ))
                         .child(
                             Button::new(SharedString::from(format!("src-add-key-{idx}")))
-                                .label("+ 添加 Key")
+                                .label("添加密钥")
                                 .outline()
                                 .compact()
                                 .on_click(move |_, window, cx| {
@@ -1854,38 +2719,40 @@ impl ShellView {
                     let pl_r = plugin_id.to_string();
                     let po_r = pool_name.to_string();
                     let kid = k.id;
-                    src_block = src_block.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .bg(c(p.surface_subtle()))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(text(type_scale::SUB, p.text_primary, k.label.clone()))
-                                    .child(mono(p.text_secondary, k.masked.clone(), cx))
-                                    .child(status_pill(p, st, k.health.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(6.))
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "src-key-edit-{idx}-{kid}"
-                                        )))
-                                        .label("修改 Key")
-                                        .outline()
-                                        .compact()
-                                        .on_click(
-                                            move |_, window, cx| {
+                    src_block =
+                        src_block.child(
+                            div()
+                                .pl(px(12.))
+                                .py(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(dot(p, st))
+                                        .child(text(
+                                            type_scale::SUB,
+                                            p.text_primary,
+                                            mask_account(&k.label, hide_accounts),
+                                        ))
+                                        .child(mono(p.text_secondary, k.masked.clone(), cx)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "src-key-edit-{idx}-{kid}"
+                                            )))
+                                            .label("修改")
+                                            .outline()
+                                            .compact()
+                                            .on_click(move |_, window, cx| {
                                                 open_edit_key_sheet(
                                                     window,
                                                     cx,
@@ -1894,19 +2761,17 @@ impl ShellView {
                                                     po_e.clone(),
                                                     key_clone.clone(),
                                                 );
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "src-key-del-{idx}-{kid}"
-                                        )))
-                                        .label("删除")
-                                        .danger()
-                                        .ghost()
-                                        .compact()
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
+                                            }),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "src-key-del-{idx}-{kid}"
+                                            )))
+                                            .label("删除")
+                                            .danger()
+                                            .ghost()
+                                            .compact()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(live) = &mut this.live {
                                                     let _ = live.tx.send(Command::RemovePoolKey {
                                                         plugin: pl_r.clone(),
@@ -1915,20 +2780,20 @@ impl ShellView {
                                                     });
                                                 }
                                                 cx.notify();
-                                            }),
+                                            })),
                                         ),
-                                    ),
-                            ),
-                    );
+                                ),
+                        );
                 }
             } else {
-                src_block = src_block.child(subtle_pill(p, "匿名访问（无需 KeyPool）"));
+                src_block =
+                    src_block.child(text(type_scale::SUB, p.text_tertiary(), "免密钥匿名访问"));
             }
 
-            card = card.child(src_block);
+            section = section.child(hairline_h(p)).child(src_block);
         }
 
-        // 自动索引尚未加入的内置搜索源（AnySearch / Tavily / Exa / Brave / SearXNG），无需手动输入即可一键启用或绑定 API Key
+        // Quick-add remaining built-in search engines
         const BUILTIN_SEARCH_CATALOG: [(&str, &str, bool, bool); 5] = [
             ("anysearch", "AnySearch", true, true),
             ("tavily", "Tavily", true, false),
@@ -1945,19 +2810,13 @@ impl ShellView {
             })
             .copied()
             .collect();
+
         if !missing_builtins.is_empty() {
-            let mut catalog_box = div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(text(
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "更多内置搜索源（已自动索引，点击即可添加并绑定 Key）",
-                ));
+            let mut catalog_box = div().flex().flex_col().gap(px(8.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "更多内置搜索引擎",
+            ));
             for (kind, display, supports_extract, allows_anon) in missing_builtins {
                 let existing_key_count = live
                     .keypools
@@ -1971,7 +2830,7 @@ impl ShellView {
                     let existing_s = sources.clone();
                     row_btns = row_btns.child(
                         Button::new("builtin-src-add-searxng")
-                            .label("配置自建地址")
+                            .label("填写地址")
                             .outline()
                             .compact()
                             .on_click(move |_, window, cx| {
@@ -2000,7 +2859,7 @@ impl ShellView {
                     let tx_key = live.tx.clone();
                     let pid_key = plugin_id.to_string();
                     let sources_with_key = with_new;
-                    let key_title = format!("绑定搜索源 API Key · {display} ({kind})");
+                    let key_title = format!("绑定搜索引擎密钥 · {display}");
 
                     if allows_anon || existing_key_count > 0 {
                         row_btns = row_btns.child(
@@ -2009,11 +2868,12 @@ impl ShellView {
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        let _ = live.tx.send(Command::SaveMcpSearchSources {
-                                            plugin_id: pid_add_only.clone(),
-                                            sources: sources_add_only.clone(),
-                                        });
+                                    if let Some(live) = &self_live_ref(this) {
+                                        send_save_search_sources(
+                                            live,
+                                            &pid_add_only,
+                                            sources_add_only.clone(),
+                                        );
                                     }
                                     cx.notify();
                                 })),
@@ -2022,18 +2882,19 @@ impl ShellView {
                     row_btns = row_btns.child(
                         Button::new(SharedString::from(format!("builtin-src-key-{kind}")))
                             .label(if existing_key_count > 0 {
-                                "+ 添加 Key"
+                                "添加密钥"
                             } else {
-                                "启用并绑 Key"
+                                "启用并填密钥"
                             })
                             .outline()
                             .compact()
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::SaveMcpSearchSources {
-                                        plugin_id: pid_key.clone(),
-                                        sources: sources_with_key.clone(),
-                                    });
+                                if let Some(live) = &self_live_ref(this) {
+                                    send_save_search_sources(
+                                        live,
+                                        &pid_key,
+                                        sources_with_key.clone(),
+                                    );
                                 }
                                 open_add_key_sheet(
                                     window,
@@ -2048,42 +2909,196 @@ impl ShellView {
                     );
                 }
 
+                let mut note_parts = Vec::new();
+                if supports_extract {
+                    note_parts.push("支持网页抓取".to_string());
+                }
+                if allows_anon {
+                    note_parts.push("免密钥可用".to_string());
+                }
+                if existing_key_count > 0 {
+                    note_parts.push(format!("已有 {existing_key_count} 把密钥"));
+                }
+
                 catalog_box = catalog_box.child(
                     div()
-                        .px(px(10.))
-                        .py(px(7.))
-                        .rounded(px(6.))
-                        .bg(c(p.surface_subtle()))
+                        .py(px(6.))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(12.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .child(text(type_scale::SUB, p.text_primary, display))
-                                .child(mono_chip(p, format!("{plugin_id}/{kind}"), cx))
-                                .when(supports_extract, |d| d.child(subtle_pill(p, "支持 fetch")))
-                                .when(existing_key_count > 0, |d| {
-                                    d.child(status_pill(
-                                        p,
-                                        Status::Ok,
-                                        format!("已绑 {existing_key_count} 把 Key"),
+                                .gap(px(10.))
+                                .child(
+                                    text(type_scale::BODY, p.text_primary, display)
+                                        .font_weight(weight(500)),
+                                )
+                                .when(!note_parts.is_empty(), |d| {
+                                    d.child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        note_parts.join(" · "),
                                     ))
                                 }),
                         )
                         .child(row_btns),
                 );
             }
-            card = card.child(catalog_box);
+            section = section.child(hairline_h(p)).child(catalog_box);
         }
-        card
+
+        section
     }
+
+    /// Clean generic view for third-party community capability plugins (`zenpie-decl 1.1`).
+    fn live_third_party_capability(
+        &self,
+        live: &LiveMatrix,
+        plugin: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let title = self
+            .capabilities
+            .iter()
+            .find(|c| c.plugin_id == plugin)
+            .map(|c| c.label.clone())
+            .unwrap_or_else(|| plugin.to_string());
+
+        let describe = live.plugin_ui_cache.get(plugin);
+        let status_view = live
+            .plugin_status_views
+            .get(plugin)
+            .or_else(|| describe.and_then(|d| d.status.as_ref()));
+        let loading = live.plugin_ui_loading.contains(plugin);
+        let err = live.plugin_ui_errors.get(plugin);
+
+        let pid_refresh = plugin.to_string();
+        let mut body = scroll_column("third-party-cap-scroll").gap(px(16.));
+
+        if loading {
+            body = body.child(tonal_section(p).p(px(20.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "正在加载扩展界面…",
+            )));
+        } else if let Some(err_msg) = err {
+            body = body.child(
+                tonal_section(p)
+                    .p(px(20.))
+                    .gap(px(8.))
+                    .child(text(type_scale::GROUP, p.error, "无法加载扩展信息"))
+                    .child(text(type_scale::SUB, p.text_secondary, err_msg.clone())),
+            );
+        } else if let Some(view) = status_view {
+            let mut card = tonal_section(p).p(px(20.)).gap(px(12.));
+            if let Some(summary) = &view.summary {
+                card = card.child(text(type_scale::BODY, p.text_primary, summary.clone()));
+            }
+            for item in &view.items {
+                let st = match item.tone {
+                    StatusTone::Ok => Status::Ok,
+                    StatusTone::Warn => Status::Warn,
+                    StatusTone::Error => Status::Error,
+                    _ => Status::Idle,
+                };
+                card = card.child(hairline_h(p)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(text(type_scale::SUB, p.text_secondary, item.label.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(dot(p, st))
+                                .child(text(
+                                    type_scale::BODY,
+                                    status_color(p, st),
+                                    item.value.clone(),
+                                )),
+                        ),
+                );
+            }
+            body = body.child(card);
+        } else {
+            body = body.child(empty_state_card(
+                p,
+                IconName::Frame,
+                "暂无扩展内容",
+                "点击右上角刷新以读取该扩展的最新状态。",
+                None,
+            ));
+        }
+
+        if let Some(desc) = describe
+            && !desc.actions.is_empty()
+        {
+            let mut action_row = div().flex().flex_wrap().gap(px(8.));
+            for act in &desc.actions {
+                let pid_act = plugin.to_string();
+                let aid = act.id.clone();
+                action_row = action_row.child(
+                    Button::new(SharedString::from(format!("cap-act-{plugin}-{}", act.id)))
+                        .label(act.label.clone())
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::InvokePluginAction {
+                                    plugin_id: pid_act.clone(),
+                                    action_id: aid.clone(),
+                                    payload: serde_json::json!({}),
+                                });
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            body = body.child(section_divider(p)).child(
+                tonal_section(p)
+                    .p(px(18.))
+                    .gap(px(10.))
+                    .child(text(type_scale::GROUP, p.text_primary, "可用操作"))
+                    .child(action_row),
+            );
+        }
+
+        self.padded()
+            .gap(px(16.))
+            .child(super::components::page_header_bar(
+                p,
+                title,
+                None,
+                Some(
+                    Button::new("cap-refresh")
+                        .label("刷新")
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::LoadPluginUi(pid_refresh.clone()));
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ))
+            .child(body)
+            .into_any_element()
+    }
+}
+
+fn self_live_ref(this: &ShellView) -> Option<&LiveMatrix> {
+    this.live.as_ref()
 }
 
 #[cfg(test)]
@@ -2120,7 +3135,7 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn websearch_group_summary_reflects_tools_sources_and_mode() {
+    fn websearch_group_summary_uses_everyday_chinese_load_modes() {
         let s_off = row("web_search", false, LoadMode::Static).assignment;
         let f_off = row("fetch", false, LoadMode::Static).assignment;
         assert_eq!(
@@ -2139,11 +3154,50 @@ mod tests {
         }];
         assert_eq!(
             websearch_group_summary(Some(&s_on), Some(&f_on), &sources),
-            "search · fetch · anysearch · 动态渐进"
+            "搜索与抓取 · anysearch · 按需加载"
         );
         assert_eq!(
             websearch_group_summary(Some(&s_on), Some(&f_off), &[]),
-            "仅 search · 待配源 · 混合模式"
+            "仅联网搜索 · 待配置引擎 · 混合加载"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn skill_metadata_distinguishes_remote_git_and_local_protected_paths() {
+        let lock = serde_json::json!({
+            "schema_version": 1,
+            "skills": {
+                "codebase-maintenance": {
+                    "plugin": "skills-hub",
+                    "path": "codebase-maintenance",
+                    "repository": "https://github.com/example/skills",
+                    "commit_sha": "abcdef123456",
+                    "from_skills_sh": true,
+                    "summary": "Clean dead code"
+                }
+            }
+        });
+        let settings = serde_json::json!({
+            "skills-hub": {
+                "default": {
+                    "skills": [
+                        {
+                            "id": "my-skill",
+                            "origin": "local",
+                            "path": "local/my-skill",
+                            "summary": "Personal workflow"
+                        }
+                    ]
+                }
+            }
+        });
+        let parsed = parse_skills_metadata_from_json(Some(&lock), Some(&settings), "skills-hub");
+        let remote = parsed.get("codebase-maintenance").expect("remote skill");
+        assert!(remote.is_remote());
+        assert_eq!(remote.display_path, "codebase-maintenance");
+
+        let local = parsed.get("my-skill").expect("local skill");
+        assert!(!local.is_remote());
+        assert_eq!(local.display_path, "skills/local/my-skill");
     }
 }

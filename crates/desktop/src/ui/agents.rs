@@ -1,28 +1,31 @@
-//! 实时「Agent 接入」页与 `Plan-Only` Diff 审批抽屉（02-layout.md §4.2、01-architecture.md §5）。
-//!
-//! 职责：
-//! 1. 管理全局受管指令规则（`~/.zenpie/config/AGENTS.md`）并支持原生多行编辑抽屉；
-//! 2. 展示各本机 Agent 探测到的现有私有配置（手写规则、私有 MCP、私有 Skills）；
-//! 3. 按 Agent 持久化配置接管模式（私有保留 / 合并共管 / 全权接管）与四维度开关（模型 / MCP / Skills / AGENTS.md）；
-//! 4. 所有写盘与解绑均经 `Plan-Only` Diff 审阅并自动创建还原快照，支持一键回滚。
+//! Live AI Tools page (`AI 工具`): Google Workspace stacked 52px tool rows, unambiguous
+//! model + provider attribution, real plugin-driven thinking effort selector, effective
+//! context cap hints, smooth 520px diff & rollback drawer, and global `AGENTS.md` rules.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{InferenceModelItem, ModelPolicyDto, ProviderModelsResponse};
 
 use super::components::{
-    c, diff_line_row, empty_state_card, mono, mono_chip, page_header_bar, scroll_column,
-    section_heading, status_pill, subtle_pill, surface_card, text,
+    c, diff_line_row, dot, empty_state_card, hairline_h, mono, page_header_bar, scroll_column,
+    section_divider, text, tonal_section, weight,
 };
+use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_bytes, unified_diff_lines};
 use super::*;
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy, available_agent_models};
 use crate::plugins::PluginHost;
-use crate::session::Command;
+use crate::session::{Command, LiveAgentRow};
+
+static TABULAR_NUMS: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
 
 const AGENTS_MD_TEMPLATE: &str = "\
 # Global Agent Instructions
@@ -32,35 +35,394 @@ const AGENTS_MD_TEMPLATE: &str = "\
 - Preserve unrelated local changes in the workspace.
 ";
 
+/// Canonical desktop AI tools shown cleanly in the main list or folded into the undetected section.
+const KNOWN_TOOLS: [(&str, &str); 6] = [
+    ("agent-claude", "Claude Code"),
+    ("agent-codex", "Codex"),
+    ("agent-opencode", "OpenCode"),
+    ("agent-zed", "Zed"),
+    ("agent-pi", "Pi"),
+    ("agent-dsh", "DSH"),
+];
+
+#[derive(Default)]
+struct AgentsUiState {
+    show_undetected: bool,
+    expanded_agent: Option<String>,
+    effort_picker_agent: Option<String>,
+}
+
+static AGENTS_UI_STATE: LazyLock<Mutex<AgentsUiState>> =
+    LazyLock::new(|| Mutex::new(AgentsUiState::default()));
+
+fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
+    let mut guard = AGENTS_UI_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&mut guard)
+}
+
+fn canonical_agent_id(plugin_id: &str) -> String {
+    plugin_id
+        .strip_prefix("agent-")
+        .unwrap_or(plugin_id)
+        .to_string()
+}
+
+fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String {
+    for (known_id, display) in KNOWN_TOOLS {
+        if plugin_id.eq_ignore_ascii_case(known_id) {
+            return display.to_string();
+        }
+    }
+    let trimmed = fallback_name.trim();
+    if trimmed.is_empty() {
+        canonical_agent_id(plugin_id)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Format token counts compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
+fn format_context_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        if tokens.is_multiple_of(1_048_576) {
+            format!("{}M", tokens / 1_048_576)
+        } else if tokens.is_multiple_of(1_000_000) {
+            format!("{}M", tokens / 1_000_000)
+        } else {
+            format!("{:.1}M", tokens as f64 / 1_000_000.0)
+        }
+    } else if tokens >= 1_024 && tokens.is_multiple_of(1_024) && !tokens.is_multiple_of(1_000) {
+        format!("{}K", tokens / 1_024)
+    } else if tokens >= 1_000 {
+        format!("{}K", (tokens + 500) / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// Map plugin-reported thinking effort token into everyday Chinese.
+fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "off" => "关闭".into(),
+        "none" => {
+            if has_both_off_and_none {
+                "无".into()
+            } else {
+                "关闭".into()
+            }
+        }
+        "minimal" => "极浅".into(),
+        "low" => "浅".into(),
+        "medium" => "中".into(),
+        "high" => "深".into(),
+        "xhigh" => "极深".into(),
+        "max" => "最高".into(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelPickerEntry {
+    /// Selectable model ID (`claude-sonnet-4` or unambiguous `{provider_id}/{model_id}`).
+    id: String,
+    /// Display model name without redundant provider prefix when qualified.
+    display_model: String,
+    /// Primary provider ID for filtering (e.g., `anthropic`, `zenmux-builder`).
+    provider_id: String,
+    /// Human-readable provider origin label (e.g., `Anthropic`, `ZenMux Builder`).
+    provider_label: String,
+    /// Native context window before policy capping.
+    native_context: Option<u64>,
+    /// Effective context window after applying `model_policy.cap_context(...)`.
+    effective_context: Option<u64>,
+    /// Whether `effective_context < native_context`.
+    context_capped: bool,
+    /// Exact plugin-reported thinking effort levels (empty for non-reasoning models).
+    reasoning_efforts: Vec<String>,
+}
+
+impl ModelPickerEntry {
+    fn inline_label(&self) -> String {
+        if self.provider_label.is_empty() {
+            self.display_model.clone()
+        } else {
+            format!("{} · {}", self.display_model, self.provider_label)
+        }
+    }
+}
+
+/// Build rich model picker entries from `detailed_models` + `provider_models`, ensuring every
+/// entry carries clear provider attribution, capped context limits, exact `reasoning_efforts`,
+/// and unambiguous `{provider_id}/{model_id}` choices whenever multiple providers share a model.
+fn build_model_picker_entries(
+    detailed_models: &[InferenceModelItem],
+    provider_models: &ProviderModelsResponse,
+    router_settings: &serde_json::Value,
+    model_policy: &ModelPolicyDto,
+    agent_id: &str,
+) -> Vec<ModelPickerEntry> {
+    let mut provider_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut bare_provider_count: BTreeMap<String, usize> = BTreeMap::new();
+    let mut pm_by_pair: BTreeMap<(String, String), (String, &zenpie_api::ProviderModelItem)> =
+        BTreeMap::new();
+    let mut pm_by_bare: BTreeMap<String, Vec<(String, String, &zenpie_api::ProviderModelItem)>> =
+        BTreeMap::new();
+
+    for prov in &provider_models.providers {
+        let lbl = if prov.label.trim().is_empty() {
+            prov.provider_id.clone()
+        } else {
+            prov.label.clone()
+        };
+        provider_labels.insert(prov.provider_id.clone(), lbl.clone());
+        for m in &prov.models {
+            if !m.enabled || m.id.trim().is_empty() {
+                continue;
+            }
+            let mid = m.id.trim().to_string();
+            *bare_provider_count.entry(mid.clone()).or_insert(0) += 1;
+            pm_by_pair.insert((prov.provider_id.clone(), mid.clone()), (lbl.clone(), m));
+            pm_by_bare
+                .entry(mid)
+                .or_default()
+                .push((prov.provider_id.clone(), lbl.clone(), m));
+        }
+    }
+
+    let mut entries = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+
+    let make_ctx = |native: Option<u64>| -> (Option<u64>, bool) {
+        let eff = model_policy.cap_context(Some(agent_id), native);
+        let capped = matches!((native, eff), (Some(n), Some(e)) if e < n);
+        (eff, capped)
+    };
+
+    for item in detailed_models {
+        let id = item.id.trim().to_string();
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let (provider_id, provider_label) = if !item.providers.is_empty() {
+            let pid = item.providers[0].provider.clone();
+            let labels: Vec<String> = item
+                .providers
+                .iter()
+                .map(|o| {
+                    if o.label.trim().is_empty() {
+                        o.provider.clone()
+                    } else {
+                        o.label.clone()
+                    }
+                })
+                .collect();
+            (pid, labels.join(" → "))
+        } else if let Some((prefix, _)) = id.split_once('/')
+            && let Some(lbl) = provider_labels.get(prefix)
+        {
+            (prefix.to_string(), lbl.clone())
+        } else if let Some(peer) = item.owned_by.strip_prefix("peer:") {
+            (item.owned_by.clone(), format!("设备 {peer}"))
+        } else if !item.owned_by.trim().is_empty() && item.owned_by != "zenpie" {
+            (item.owned_by.clone(), item.owned_by.clone())
+        } else {
+            (String::new(), String::new())
+        };
+
+        let display_model = if !provider_id.is_empty() {
+            id.strip_prefix(&format!("{provider_id}/"))
+                .filter(|r| !r.is_empty())
+                .unwrap_or(&id)
+                .to_string()
+        } else {
+            id.clone()
+        };
+
+        let mut native_ctx = pm_by_pair
+            .get(&(provider_id.clone(), display_model.clone()))
+            .and_then(|(_, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
+            .or_else(|| {
+                pm_by_bare
+                    .get(&display_model)
+                    .and_then(|matches| matches.first())
+                    .and_then(|(_, _, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
+            })
+            .or_else(|| item.limit.as_ref().and_then(|l| l.context));
+        let mut efforts = item.reasoning_efforts.clone();
+        if (native_ctx.is_none() || efforts.is_empty())
+            && let Some((_, pm_item)) =
+                pm_by_pair.get(&(provider_id.clone(), display_model.clone()))
+        {
+            if native_ctx.is_none() {
+                native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
+            }
+            if efforts.is_empty() {
+                efforts = pm_item.reasoning_efforts.clone();
+            }
+        }
+        if (native_ctx.is_none() || efforts.is_empty())
+            && let Some(matches) = pm_by_bare.get(&display_model)
+            && let Some((_, _, pm_item)) = matches.first()
+        {
+            if native_ctx.is_none() {
+                native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
+            }
+            if efforts.is_empty() {
+                efforts = pm_item.reasoning_efforts.clone();
+            }
+        }
+
+        let (effective_context, context_capped) = make_ctx(native_ctx);
+        entries.push(ModelPickerEntry {
+            id,
+            display_model,
+            provider_id,
+            provider_label,
+            native_context: native_ctx,
+            effective_context,
+            context_capped,
+            reasoning_efforts: efforts,
+        });
+    }
+
+    // Supplement with provider-qualified `{provider_id}/{model_id}` entries whenever two providers
+    // share the same bare model name (or when `detailed_models` has not yet populated a model).
+    for prov in &provider_models.providers {
+        let lbl = if prov.label.trim().is_empty() {
+            prov.provider_id.clone()
+        } else {
+            prov.label.clone()
+        };
+        for m in &prov.models {
+            if !m.enabled || m.id.trim().is_empty() {
+                continue;
+            }
+            let bare = m.id.trim().to_string();
+            let collided = bare_provider_count.get(&bare).copied().unwrap_or(0) > 1;
+            let qualified = format!("{}/{bare}", prov.provider_id);
+            let candidate_id = if collided || seen_ids.contains(&bare) {
+                qualified
+            } else {
+                bare.clone()
+            };
+            if seen_ids.insert(candidate_id.clone()) {
+                let native_ctx = m.limit.as_ref().and_then(|l| l.context);
+                let (effective_context, context_capped) = make_ctx(native_ctx);
+                entries.push(ModelPickerEntry {
+                    id: candidate_id,
+                    display_model: bare,
+                    provider_id: prov.provider_id.clone(),
+                    provider_label: lbl.clone(),
+                    native_context: native_ctx,
+                    effective_context,
+                    context_capped,
+                    reasoning_efforts: m.reasoning_efforts.clone(),
+                });
+            }
+        }
+    }
+
+    // Include any custom router routes/aliases that were not already listed.
+    let (_, fallback_ids) = available_agent_models(router_settings, provider_models);
+    for id in fallback_ids {
+        if seen_ids.insert(id.clone()) {
+            let (provider_id, provider_label, display_model) =
+                if let Some((prefix, rest)) = id.split_once('/') {
+                    let lbl = provider_labels
+                        .get(prefix)
+                        .cloned()
+                        .unwrap_or_else(|| prefix.to_string());
+                    (prefix.to_string(), lbl, rest.to_string())
+                } else {
+                    (String::new(), "自定义路由".into(), id.clone())
+                };
+            entries.push(ModelPickerEntry {
+                id,
+                display_model,
+                provider_id,
+                provider_label,
+                native_context: None,
+                effective_context: None,
+                context_capped: false,
+                reasoning_efforts: Vec::new(),
+            });
+        }
+    }
+
+    entries
+}
+
+/// Resolve a tool's active model metadata (provider origin + real plugin `reasoning_efforts`).
+fn resolve_model_entry<'a>(
+    model_id: &str,
+    entries: &'a [ModelPickerEntry],
+) -> Option<&'a ModelPickerEntry> {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .find(|e| e.id == trimmed)
+        .or_else(|| entries.iter().find(|e| e.display_model == trimmed))
+}
+
 impl ShellView {
-    /// 实时「Agent 接入」页与 `Plan-Only` Diff 审批抽屉。
+    /// Live `AI 工具` page: compact Google Workspace stacked 52px tool rows, collapsible
+    /// undetected tools section, clean `AGENTS.md` global rules underneath, and 520px
+    /// `animate_sheet_enter` diff & rollback drawer.
     pub(super) fn live_agents(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let remote_scoped = matches!(&self.scope, InstanceScope::Node(id) if id != "local");
 
         let header = page_header_bar(
             p,
-            "Agent 接入",
-            Some(
-                "管理全局 AGENTS.md 与各 Agent 接管策略，通过 Plan-Only Diff 审阅后原子落盘".into(),
-            ),
+            "AI 工具",
+            Some("统一同步各编程工具的模型、思考深度、工具集与全局规则，每次改动都会先预览并自动备份".into()),
             None,
         );
 
-        let mut list = scroll_column("live-agents-scroll").gap(px(12.));
+        let (gateway_default_model, _) =
+            available_agent_models(&live.router_settings, &live.provider_models);
+
+        let detected_rows: Vec<&LiveAgentRow> =
+            live.agent_rows.iter().filter(|r| r.active).collect();
+        let inactive_rows: Vec<&LiveAgentRow> =
+            live.agent_rows.iter().filter(|r| !r.active).collect();
+        let uninstalled_tools: Vec<(&'static str, &'static str)> = KNOWN_TOOLS
+            .iter()
+            .copied()
+            .filter(|(known_id, _)| {
+                !live
+                    .agent_rows
+                    .iter()
+                    .any(|r| r.plugin_id.eq_ignore_ascii_case(known_id))
+            })
+            .collect();
+        let undetected_total = inactive_rows.len() + uninstalled_tools.len();
+
+        let (show_undetected, expanded_agent, effort_picker_agent) = with_agents_ui(|s| {
+            (
+                s.show_undetected,
+                s.expanded_agent.clone(),
+                s.effort_picker_agent.clone(),
+            )
+        });
+
+        let mut list = scroll_column("live-agents-scroll").gap(px(16.));
 
         if remote_scoped {
             list = list.child(
                 div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(8.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .rounded(px(12.))
                     .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    .border_1()
-                    .border_color(c(p.warn).opacity(0.30))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .child(
                         Icon::new(IconName::TriangleAlert)
                             .size(px(15.))
@@ -69,27 +431,24 @@ impl ShellView {
                     .child(text(
                         type_scale::SUB,
                         p.warn,
-                        "D5 边界提示：当前视图已聚焦到远端无头节点，本机 Agent 配置文件同步仅适用于本机或联邦视图。",
+                        "当前正在查看其他设备，本机 AI 工具配置同步仅在本机视图下生效。",
                     )),
             );
         }
 
-        list = list.child(self.global_rules_card(live, cx));
-
-        let (gateway_default_model, available_models) =
-            available_agent_models(&live.router_settings, &live.provider_models);
-
-        if live.agent_rows.is_empty() {
+        // ------------------------------------------------------------ Detected AI Tools (52px stacked list)
+        if detected_rows.is_empty() {
             list = list.child(empty_state_card(
                 p,
                 IconName::Bot,
-                "尚未安装本机 Agent 插件",
-                "前往「插件中心」安装 opencode / claude / codex / pi / dsh / zed 插件即可一键接管同步。",
+                "还没有已启用的 AI 工具",
+                "前往插件管理安装 Claude Code、Codex、OpenCode、Zed、Pi 或 DSH 接入插件，即可一键同步配置。",
                 Some(
                     Button::new("agents-go-plugins")
-                        .label("前往插件中心")
+                        .label("前往插件管理")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_plugin_tab(PluginTab::Agent, cx);
                             this.goto(PageId::Plugins);
                             cx.notify();
                         }))
@@ -97,29 +456,175 @@ impl ShellView {
                 ),
             ));
         } else {
-            for row in &live.agent_rows {
-                list = list.child(self.agent_card(
+            let mut tools_section = tonal_section(p).overflow_hidden();
+            for (idx, row) in detected_rows.iter().enumerate() {
+                if idx > 0 {
+                    tools_section = tools_section.child(hairline_h(p));
+                }
+                let is_expanded = expanded_agent.as_deref() == Some(row.plugin_id.as_str());
+                let is_effort_open = effort_picker_agent.as_deref() == Some(row.plugin_id.as_str());
+                tools_section = tools_section.child(self.agent_stacked_row(
+                    live,
                     row,
                     gateway_default_model.as_deref(),
-                    &available_models,
-                    &live.tx,
+                    is_expanded,
+                    is_effort_open,
                     cx,
                 ));
             }
+            list = list.child(tools_section);
         }
+
+        // ------------------------------------------------------------ Collapsible 未检测到其他工具
+        if undetected_total > 0 {
+            let hover_bg = state_layer_hover(p, false);
+            let mut folded = tonal_section(p).overflow_hidden().child(
+                div()
+                    .id("agents-toggle-undetected")
+                    .h(px(46.))
+                    .px(px(18.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Icon::new(if show_undetected {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(14.))
+                                .text_color(c(p.text_secondary)),
+                            )
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!("未检测到其他工具（{undetected_total}）"),
+                            )),
+                    )
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_tertiary(),
+                        if show_undetected { "收起" } else { "展开" },
+                    ))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        with_agents_ui(|s| s.show_undetected = !s.show_undetected);
+                        cx.notify();
+                    })),
+            );
+
+            if show_undetected {
+                for row in inactive_rows {
+                    let pid = row.plugin_id.clone();
+                    let display = friendly_tool_name(&row.plugin_id, &row.name);
+                    folded = folded.child(hairline_h(p)).child(
+                        div()
+                            .h(px(52.))
+                            .px(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(dot(p, Status::Idle))
+                                    .child(text(type_scale::BODY, p.text_primary, display))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_tertiary(),
+                                        "已安装但未启用",
+                                    )),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("agent-enable-{pid}")))
+                                    .label("启用")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::SetPluginEnabled {
+                                                id: pid.clone(),
+                                                host: PluginHost::Local,
+                                                enabled: true,
+                                            });
+                                            live.message = Some("正在启用工具接入…".into());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+
+                for (known_id, display) in uninstalled_tools {
+                    folded =
+                        folded.child(hairline_h(p)).child(
+                            div()
+                                .h(px(52.))
+                                .px(px(18.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(16.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(dot(p, Status::Idle))
+                                        .child(text(type_scale::BODY, p.text_secondary, display))
+                                        .child(text(
+                                            type_scale::SUB,
+                                            p.text_tertiary(),
+                                            "尚未安装接入扩展",
+                                        )),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "agent-install-{known_id}"
+                                    )))
+                                    .label("去安装")
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_plugin_tab(PluginTab::Agent, cx);
+                                        this.goto(PageId::Plugins);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                }
+            }
+
+            list = list.child(folded);
+        }
+
+        // ------------------------------------------------------------ Global Rules (AGENTS.md) underneath
+        list = list
+            .child(section_divider(p))
+            .child(self.global_rules_section(live, cx));
 
         let main = self
             .padded()
             .flex_1()
             .min_w_0()
-            .gap(px(14.))
+            .gap(px(16.))
             .child(header)
             .child(list);
 
         let drawer = live
             .agent_preview
             .as_ref()
-            .map(|(pid, preview)| self.agent_preview_drawer(pid, preview, cx));
+            .map(|(pid, preview)| self.agent_preview_drawer(live, pid, preview, cx));
 
         div()
             .size_full()
@@ -129,8 +634,753 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// 顶部「全局指令规则（AGENTS.md）」编辑入口卡片。
-    fn global_rules_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
+    /// Compact 52px Google Workspace row for a detected AI tool, with inline discrete
+    /// `思考深度` picker and expandable sync mode / dimension settings.
+    fn agent_stacked_row(
+        &self,
+        live: &LiveMatrix,
+        row: &LiveAgentRow,
+        gateway_default_model: Option<&str>,
+        is_expanded: bool,
+        is_effort_open: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
+        let pid = row.plugin_id.clone();
+        let agent_id = canonical_agent_id(&pid);
+        let display_name = friendly_tool_name(&pid, &row.name);
+        let policy = row.policy.clone();
+        let mode = policy.mode;
+
+        let entries = build_model_picker_entries(
+            &live.detailed_models,
+            &live.provider_models,
+            &live.router_settings,
+            &live.model_policy,
+            &agent_id,
+        );
+
+        let pinned_model = policy
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let effective_model_id = pinned_model.or(gateway_default_model);
+        let resolved_model = effective_model_id.and_then(|mid| resolve_model_entry(mid, &entries));
+
+        let model_pill_text = match (pinned_model, resolved_model, effective_model_id) {
+            (Some(_), Some(entry), _) => entry.inline_label(),
+            (None, Some(entry), _) => format!("默认 · {}", entry.inline_label()),
+            (Some(raw), None, _) => raw.to_string(),
+            (None, None, Some(raw)) => format!("默认 · {raw}"),
+            (None, None, None) => "选择模型".to_string(),
+        };
+
+        // Exact plugin-reported thinking effort levels for the active model (empty -> hide completely!).
+        let reasoning_efforts: Vec<String> = resolved_model
+            .map(|e| e.reasoning_efforts.clone())
+            .unwrap_or_default();
+        let has_both_off_none = reasoning_efforts
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case("off"))
+            && reasoning_efforts
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case("none"));
+        let current_effort = live
+            .model_policy
+            .reasoning_effort_for_agent(Some(&agent_id))
+            .map(str::to_string)
+            .or_else(|| {
+                policy
+                    .reasoning_effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+
+        let context_cap = live.model_policy.effective_context_cap(Some(&agent_id));
+
+        let synced = row.last_snapshot.is_some()
+            || row.private_state.has_managed_rules
+            || !row.private_state.managed_skill_names.is_empty();
+        let status_dot =
+            if mode == AgentOwnershipMode::FullTakeover && row.private_state.has_any_private() {
+                Status::Warn
+            } else if synced {
+                Status::Ok
+            } else {
+                Status::Idle
+            };
+
+        // Clickable Model Picker trigger
+        let tx_model = live.tx.clone();
+        let pid_model = pid.clone();
+        let name_model = display_name.clone();
+        let pol_model = policy.clone();
+        let gw_model = gateway_default_model.map(ToString::to_string);
+        let entries_sheet = entries.clone();
+        let reduce_motion = self.reduce_motion();
+
+        let model_pill = div()
+            .id(SharedString::from(format!("agent-pick-model-{pid}")))
+            .h(px(30.))
+            .max_w(px(280.))
+            .px(px(11.))
+            .rounded_full()
+            .bg(c(p.surface_container_high()))
+            .hover(move |d| d.bg(hover_bg))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                text(type_scale::SUB, p.text_primary, model_pill_text)
+                    .font_weight(weight(500))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(px(12.))
+                    .text_color(c(p.text_secondary)),
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                open_agent_model_sheet(
+                    window,
+                    cx,
+                    tx_model.clone(),
+                    pid_model.clone(),
+                    name_model.clone(),
+                    pol_model.clone(),
+                    gw_model.clone(),
+                    entries_sheet.clone(),
+                    reduce_motion,
+                );
+            }));
+
+        // Optional Thinking Effort tonal pill (strictly hidden when reasoning_efforts is empty!)
+        let effort_pill = (!reasoning_efforts.is_empty()).then(|| {
+            let pid_eff = pid.clone();
+            let eff_label = match current_effort.as_deref() {
+                Some(lv) => format!("思考深度: {}", effort_display_label(lv, has_both_off_none)),
+                None => "思考深度: 默认".to_string(),
+            };
+            let active_eff = is_effort_open || current_effort.is_some();
+            div()
+                .id(SharedString::from(format!("agent-effort-pill-{pid}")))
+                .h(px(30.))
+                .px(px(11.))
+                .rounded_full()
+                .bg(if active_eff {
+                    c(p.primary_container())
+                } else {
+                    c(p.surface_container_high())
+                })
+                .hover(move |d| d.bg(state_layer_hover(p, active_eff)))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(
+                    text(
+                        type_scale::SUB,
+                        if active_eff {
+                            p.on_primary_container()
+                        } else {
+                            p.text_primary
+                        },
+                        eff_label,
+                    )
+                    .font_weight(weight(500))
+                    .whitespace_nowrap(),
+                )
+                .child(Icon::new(IconName::ChevronDown).size(px(12.)).text_color(c(
+                    if active_eff {
+                        p.on_primary_container()
+                    } else {
+                        p.text_secondary
+                    },
+                )))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    with_agents_ui(|s| {
+                        if s.effort_picker_agent.as_deref() == Some(pid_eff.as_str()) {
+                            s.effort_picker_agent = None;
+                        } else {
+                            s.effort_picker_agent = Some(pid_eff.clone());
+                        }
+                    });
+                    cx.notify();
+                }))
+        });
+
+        // Optional Context Cap hint jumping directly to 路由与限制
+        let cap_hint = context_cap.map(|cap| {
+            div()
+                .id(SharedString::from(format!("agent-ctx-cap-{pid}")))
+                .h(px(28.))
+                .px(px(9.))
+                .rounded_full()
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover_bg))
+                .flex()
+                .items_center()
+                .child(
+                    text(
+                        type_scale::SUB,
+                        p.text_tertiary(),
+                        format!("上下文上限 {}", format_context_tokens(cap)),
+                    )
+                    .font_features(TABULAR_NUMS.clone())
+                    .whitespace_nowrap(),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.goto(PageId::Routing);
+                    cx.notify();
+                }))
+        });
+
+        // Primary action button (`一键同步` / `查看改动预览`)
+        let pid_plan = pid.clone();
+        let pol_plan = policy.clone();
+        let sync_btn = match mode {
+            AgentOwnershipMode::Private => {
+                Button::new(SharedString::from(format!("agent-unsync-{pid}")))
+                    .label("查看改动预览")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::PlanAgentUnsync {
+                                plugin_id: pid_plan.clone(),
+                            });
+                            live.message = Some("正在生成改动预览…".into());
+                        }
+                        cx.notify();
+                    }))
+            }
+            AgentOwnershipMode::Merge => {
+                Button::new(SharedString::from(format!("agent-sync-{pid}")))
+                    .label(if synced {
+                        "查看改动预览"
+                    } else {
+                        "一键同步"
+                    })
+                    .primary()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::PlanAgentSync {
+                                plugin_id: pid_plan.clone(),
+                                policy: pol_plan.clone(),
+                            });
+                            live.message = Some("正在生成改动预览…".into());
+                        }
+                        cx.notify();
+                    }))
+            }
+            AgentOwnershipMode::FullTakeover => {
+                Button::new(SharedString::from(format!("agent-sync-{pid}")))
+                    .label("查看改动预览")
+                    .danger()
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::PlanAgentSync {
+                                plugin_id: pid_plan.clone(),
+                                policy: pol_plan.clone(),
+                            });
+                            live.message = Some("正在生成改动预览…".into());
+                        }
+                        cx.notify();
+                    }))
+            }
+        };
+
+        let pid_expand = pid.clone();
+        let expand_btn = div()
+            .id(SharedString::from(format!("agent-expand-{pid}")))
+            .size(px(30.))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover_bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(if is_expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::Settings2
+                })
+                .size(px(14.))
+                .text_color(c(if is_expanded {
+                    p.primary()
+                } else {
+                    p.text_secondary
+                })),
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                with_agents_ui(|s| {
+                    if s.expanded_agent.as_deref() == Some(pid_expand.as_str()) {
+                        s.expanded_agent = None;
+                    } else {
+                        s.expanded_agent = Some(pid_expand.clone());
+                    }
+                });
+                cx.notify();
+            }));
+
+        // Main compact 52px row
+        let top_row = div()
+            .min_h(px(52.))
+            .px(px(18.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w(px(156.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(dot(p, status_dot))
+                    .child(
+                        text(type_scale::BODY, p.text_primary, display_name)
+                            .font_weight(weight(600))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(model_pill)
+                    .when_some(effort_pill, |d, pill| d.child(pill))
+                    .when_some(cap_hint, |d, hint| d.child(hint)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(sync_btn)
+                    .child(expand_btn),
+            );
+
+        let mut container = div().flex().flex_col().child(top_row);
+
+        // Discrete Thinking Effort selector strip (opens cleanly when clicking `思考深度` pill)
+        if is_effort_open && !reasoning_efforts.is_empty() {
+            let mut choices = div().flex().flex_wrap().items_center().gap(px(6.));
+            let is_default = current_effort.is_none();
+            let pid_def = pid.clone();
+            let aid_def = agent_id.clone();
+            let pol_def = policy.clone();
+            let mp_def = live.model_policy.clone();
+
+            choices = choices.child(
+                div()
+                    .id(SharedString::from(format!("agent-eff-opt-{pid}-default")))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if is_default {
+                        c(p.primary_container())
+                    } else {
+                        c(p.surface_container_high())
+                    })
+                    .hover(move |d| d.bg(state_layer_hover(p, is_default)))
+                    .flex()
+                    .items_center()
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if is_default {
+                                p.on_primary_container()
+                            } else {
+                                p.text_primary
+                            },
+                            "默认",
+                        )
+                        .font_weight(weight(if is_default { 600 } else { 500 }))
+                        .whitespace_nowrap(),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.save_agent_reasoning_effort(
+                            &pid_def, &aid_def, &pol_def, &mp_def, None, cx,
+                        );
+                        with_agents_ui(|s| s.effort_picker_agent = None);
+                    })),
+            );
+
+            for (idx, level) in reasoning_efforts.iter().enumerate() {
+                let selected = current_effort
+                    .as_deref()
+                    .is_some_and(|cur| cur.eq_ignore_ascii_case(level));
+                let pid_lv = pid.clone();
+                let aid_lv = agent_id.clone();
+                let pol_lv = policy.clone();
+                let mp_lv = live.model_policy.clone();
+                let lv_val = level.clone();
+                let lv_label = effort_display_label(level, has_both_off_none);
+
+                choices = choices.child(
+                    div()
+                        .id(SharedString::from(format!("agent-eff-opt-{pid}-{idx}")))
+                        .h(px(28.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            c(p.primary_container())
+                        } else {
+                            c(p.surface_container_high())
+                        })
+                        .hover(move |d| d.bg(state_layer_hover(p, selected)))
+                        .flex()
+                        .items_center()
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if selected {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_primary
+                                },
+                                lv_label,
+                            )
+                            .font_weight(weight(if selected { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.save_agent_reasoning_effort(
+                                &pid_lv,
+                                &aid_lv,
+                                &pol_lv,
+                                &mp_lv,
+                                Some(lv_val.clone()),
+                                cx,
+                            );
+                            with_agents_ui(|s| s.effort_picker_agent = None);
+                        })),
+                );
+            }
+
+            container = container.child(
+                div()
+                    .px(px(18.))
+                    .py(px(10.))
+                    .bg(
+                        c(p.surface_container_high()).opacity(if p.is_translucent() {
+                            0.65
+                        } else {
+                            0.55
+                        }),
+                    )
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(text(type_scale::SUB, p.text_secondary, "选择思考深度"))
+                            .child(choices),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("agent-eff-close-{pid}")))
+                            .icon(IconName::Close)
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                with_agents_ui(|s| s.effort_picker_agent = None);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        // Expandable inline sync settings (no nested bordered boxes!)
+        if is_expanded {
+            let mode_idx = match mode {
+                AgentOwnershipMode::Private => 0,
+                AgentOwnershipMode::Merge => 1,
+                AgentOwnershipMode::FullTakeover => 2,
+            };
+            let has_global_rules_target = row.rules_support.global_path.is_some();
+            let pid_mode = pid.clone();
+            let pol_mode = policy.clone();
+            let mode_selector = self.segmented(
+                &format!("agent-mode-{pid}"),
+                &[
+                    "仅保留本地".to_string(),
+                    "合并同步".to_string(),
+                    "完全接管".to_string(),
+                ],
+                mode_idx,
+                move |this, idx, _, cx| {
+                    let next_mode = match idx {
+                        0 => AgentOwnershipMode::Private,
+                        2 => AgentOwnershipMode::FullTakeover,
+                        _ => AgentOwnershipMode::Merge,
+                    };
+                    let mut next = pol_mode.clone();
+                    next.mode = next_mode;
+                    this.apply_agent_policy(&pid_mode, next, cx);
+                },
+                cx,
+            );
+
+            let ps = &row.private_state;
+            let mut local_notes = Vec::new();
+            if has_global_rules_target {
+                if ps.has_private_rules && ps.has_managed_rules {
+                    local_notes.push("规则：本地与同步共存".to_string());
+                } else if ps.has_private_rules {
+                    local_notes.push("规则：含本地手写内容".to_string());
+                } else if ps.has_managed_rules {
+                    local_notes.push("规则：已由 ZenPie 同步".to_string());
+                }
+            }
+            if !ps.private_mcp_names.is_empty() {
+                local_notes.push(format!("本地 MCP：{} 个", ps.private_mcp_names.len()));
+            }
+            if !ps.private_skill_names.is_empty() || !ps.managed_skill_names.is_empty() {
+                local_notes.push(format!(
+                    "技能：已同步 {} · 本地 {}",
+                    ps.managed_skill_names.len(),
+                    ps.private_skill_names.len()
+                ));
+            }
+            if let Some(s) = &row.last_snapshot {
+                local_notes.push(format!("最近备份：{s}"));
+            }
+            if row.plugin_id == "agent-zed" {
+                local_notes.push("同步时自动写入系统钥匙串，重启 Zed 生效".to_string());
+            }
+            if !row.version.trim().is_empty() {
+                local_notes.push(format!("适配组件 v{}", row.version));
+            }
+
+            let pid_rb = pid.clone();
+            let snap = row.last_snapshot.clone();
+
+            let mut detail_block = div()
+                .px(px(18.))
+                .py(px(14.))
+                .border_t_1()
+                .border_color(c(p.outline_variant()))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(text(type_scale::SUB, p.text_secondary, "同步方式"))
+                                .child(mode_selector),
+                        )
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            match mode {
+                                AgentOwnershipMode::Private => {
+                                    "不修改本地配置；若此前同步过，可通过改动预览干净移除"
+                                }
+                                AgentOwnershipMode::Merge => {
+                                    "保留你原有的手写规则、私有 MCP 和技能，仅增量合并同步"
+                                }
+                                AgentOwnershipMode::FullTakeover => {
+                                    "由 ZenPie 统一管理所选配置，应用前会展示全部改动并自动备份"
+                                }
+                            },
+                        )),
+                );
+
+            if mode == AgentOwnershipMode::FullTakeover && ps.has_any_private() {
+                detail_block = detail_block.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(14.))
+                                .text_color(c(p.warn)),
+                        )
+                        .child(text(
+                            type_scale::SUB,
+                            p.warn,
+                            "检测到本地原有配置，使用完全接管后将先在预览中标出变动并自动备份，随时可还原。",
+                        )),
+                );
+            }
+
+            if mode != AgentOwnershipMode::Private {
+                let pid_m = pid.clone();
+                let pol_m = policy.clone();
+                let pid_mcp = pid.clone();
+                let pol_mcp = policy.clone();
+                let pid_sk = pid.clone();
+                let pol_sk = policy.clone();
+                let pid_ru = pid.clone();
+                let pol_ru = policy.clone();
+
+                detail_block = detail_block.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(16.))
+                        .child(text(type_scale::SUB, p.text_secondary, "同步内容"))
+                        .child(
+                            Checkbox::new(SharedString::from(format!("agent-dim-models-{pid}")))
+                                .label("模型配置")
+                                .checked(policy.sync_models)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    let mut next = pol_m.clone();
+                                    next.sync_models = *checked;
+                                    this.apply_agent_policy(&pid_m, next, cx);
+                                })),
+                        )
+                        .child(
+                            Checkbox::new(SharedString::from(format!("agent-dim-mcp-{pid}")))
+                                .label("MCP 工具")
+                                .checked(policy.sync_mcp)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    let mut next = pol_mcp.clone();
+                                    next.sync_mcp = *checked;
+                                    this.apply_agent_policy(&pid_mcp, next, cx);
+                                })),
+                        )
+                        .child(
+                            Checkbox::new(SharedString::from(format!("agent-dim-skills-{pid}")))
+                                .label("技能库")
+                                .checked(policy.sync_skills)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    let mut next = pol_sk.clone();
+                                    next.sync_skills = *checked;
+                                    this.apply_agent_policy(&pid_sk, next, cx);
+                                })),
+                        )
+                        .child(
+                            Checkbox::new(SharedString::from(format!("agent-dim-rules-{pid}")))
+                                .label(if has_global_rules_target {
+                                    "全局规则"
+                                } else {
+                                    "全局规则（仅支持项目级）"
+                                })
+                                .checked(has_global_rules_target && policy.sync_rules)
+                                .disabled(!has_global_rules_target)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if !has_global_rules_target {
+                                        return;
+                                    }
+                                    let mut next = pol_ru.clone();
+                                    next.sync_rules = *checked;
+                                    this.apply_agent_policy(&pid_ru, next, cx);
+                                })),
+                        ),
+                );
+            }
+
+            let notes_text = if local_notes.is_empty() {
+                "尚未检测到本地配置文件，首次同步时会自动创建。".to_string()
+            } else {
+                local_notes.join(" · ")
+            };
+
+            detail_block = detail_block.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(text(type_scale::SUB, p.text_tertiary(), notes_text))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "agent-routing-link-{pid}"
+                                )))
+                                .label("设置上下文上限")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.goto(PageId::Routing);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .when_some(snap, |d, snap_id| {
+                                d.child(
+                                    Button::new(SharedString::from(format!(
+                                        "agent-rb-{}",
+                                        row.plugin_id
+                                    )))
+                                    .label("还原上次备份")
+                                    .icon(IconName::Undo2)
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::RollbackAgentSync {
+                                                plugin_id: pid_rb.clone(),
+                                                snapshot: snap_id.clone(),
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
+                    ),
+            );
+
+            container = container.child(detail_block);
+        }
+
+        container
+    }
+
+    /// Clean `全局规则 (AGENTS.md)` tonal section directly underneath the AI tools list.
+    fn global_rules_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let rules = &live.global_rules;
         let has_content = rules.exists && !rules.content.trim().is_empty();
@@ -143,50 +1393,27 @@ impl ShellView {
             .sync
             .as_ref()
             .is_some_and(|s| s.enabled && s.config.sync_agents_md);
-        let sync_scope_on = live.sync.as_ref().is_none_or(|s| s.config.sync_agents_md);
 
-        let status_badge = if has_content {
-            status_pill(
-                p,
-                Status::Ok,
-                format!("已配置 · {}", format_bytes(rules.bytes as u64)),
+        let status_summary = if has_content {
+            format!(
+                "已配置 · {} · {}",
+                format_bytes(rules.bytes as u64),
+                if sync_enabled {
+                    "已开启多设备同步"
+                } else {
+                    "仅保存在本机"
+                }
             )
         } else if rules.exists {
-            status_pill(p, Status::Idle, "空文件")
+            "文件为空 · 点击右侧开始编写".to_string()
         } else {
-            status_pill(p, Status::Idle, "尚未创建")
+            "尚未创建 · 编写后可同步给所有已选 AI 工具".to_string()
         };
 
         let tx_edit = live.tx.clone();
         let initial_content = rules.content.clone();
         let path_for_sheet = path_display.clone();
-
-        let header_right = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(status_badge)
-            .child(
-                Button::new("agents-edit-global-rules")
-                    .label(if has_content {
-                        "编辑 AGENTS.md"
-                    } else {
-                        "创建 AGENTS.md"
-                    })
-                    .primary()
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        open_agents_md_sheet(
-                            window,
-                            cx,
-                            tx_edit.clone(),
-                            path_for_sheet.clone(),
-                            initial_content.clone(),
-                        );
-                    })),
-            )
-            .into_any_element();
+        let reduce_motion = self.reduce_motion();
 
         let preview_lines: Vec<&str> = rules
             .content
@@ -200,65 +1427,80 @@ impl ShellView {
             .filter(|l| !l.trim().is_empty())
             .count();
 
-        let mut card = surface_card(p)
-            .px(px(18.))
-            .py(px(14.))
-            .gap(px(10.))
-            .child(section_heading(
-                p,
-                IconName::FileText,
-                "全局指令规则（AGENTS.md）",
-                Some(header_right),
-            ))
+        let mut section = tonal_section(p)
+            .p(px(20.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
-                    .child(mono_chip(p, path_display, cx))
+                    .gap(px(12.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(
+                                type_scale::GROUP,
+                                p.text_primary,
+                                "全局规则 (AGENTS.md)",
+                            ))
+                            .child(text(type_scale::SUB, p.text_secondary, status_summary)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .child(subtle_pill(
-                                p,
-                                if sync_enabled {
-                                    "跨设备同步已开启"
-                                } else if sync_scope_on {
-                                    "已勾选同步范围（仓库未启用）"
-                                } else {
-                                    "未纳入跨设备同步"
-                                },
-                            ))
+                            .gap(px(8.))
                             .child(
                                 Button::new("agents-rules-goto-sync")
-                                    .label("同步设置")
+                                    .label("多设备同步")
                                     .ghost()
                                     .compact()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.goto(PageId::Settings(SettingsSection::General));
+                                        this.goto(PageId::Settings(SettingsSection::Sync));
                                         cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("agents-edit-global-rules")
+                                    .label(if has_content {
+                                        "编辑规则"
+                                    } else {
+                                        "创建规则"
+                                    })
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        open_agents_md_sheet(
+                                            window,
+                                            cx,
+                                            tx_edit.clone(),
+                                            path_for_sheet.clone(),
+                                            initial_content.clone(),
+                                            reduce_motion,
+                                        );
                                     })),
                             ),
                     ),
-            );
+            )
+            .child(mono(p.text_tertiary(), path_display, cx));
 
         if preview_lines.is_empty() {
-            card = card.child(text(
+            section = section.child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                "在此维护跨 Agent 共用的全局行为规范与约束。同步时会按各 Agent 的接管模式写入受管区块或全量覆盖，并支持随 Git 仓库跨设备同步。",
+                "在这里写下所有 AI 工具通用的协作习惯与约束，同步时会自动写入各工具的规则文件。",
             ));
         } else {
             let mut preview_box = div()
-                .p(px(10.))
+                .p(px(12.))
                 .rounded(px(8.))
-                .bg(c(p.surface_subtle()))
-                .border_1()
-                .border_color(c(p.hairline))
+                .bg(c(p.surface_container_high()))
                 .flex()
                 .flex_col()
                 .gap(px(2.));
@@ -274,554 +1516,13 @@ impl ShellView {
                 preview_box = preview_box.child(text(
                     type_scale::SUB,
                     p.text_secondary,
-                    format!(
-                        "… 共 {total_non_empty} 行有效规则，点击「编辑 AGENTS.md」查看完整正文"
-                    ),
+                    format!("共 {total_non_empty} 行规则，点击「编辑规则」查看完整内容"),
                 ));
             }
-            card = card.child(preview_box);
+            section = section.child(preview_box);
         }
 
-        card
-    }
-
-    /// 单个本机 Agent 卡片：私有配置探测、三档接管模式、按 Agent 默认模型选择、四维度开关与 Plan-Only 操作按钮。
-    fn agent_card(
-        &self,
-        row: &crate::session::LiveAgentRow,
-        gateway_default_model: Option<&str>,
-        available_models: &[String],
-        tx: &UnboundedSender<Command>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette();
-        let pid = row.plugin_id.clone();
-        let policy = row.policy.clone();
-        let mode = policy.mode;
-        let mode_idx = match mode {
-            AgentOwnershipMode::Private => 0,
-            AgentOwnershipMode::Merge => 1,
-            AgentOwnershipMode::FullTakeover => 2,
-        };
-        let has_global_rules_target = row.rules_support.global_path.is_some();
-        let st = if row.active { Status::Ok } else { Status::Idle };
-
-        let pid_plan = pid.clone();
-        let pid_enable = pid.clone();
-        let policy_plan = policy.clone();
-        let pid_rb = pid.clone();
-        let snap = row.last_snapshot.clone();
-
-        let primary_action = if !row.active {
-            Button::new(SharedString::from(format!("agent-enable-{pid}")))
-                .label("启用插件")
-                .primary()
-                .compact()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(live) = &mut this.live {
-                        let _ = live.tx.send(Command::SetPluginEnabled {
-                            id: pid_enable.clone(),
-                            host: PluginHost::Local,
-                            enabled: true,
-                        });
-                        live.message = Some(format!("正在启用插件 {}…", pid_enable));
-                    }
-                    cx.notify();
-                }))
-        } else {
-            match mode {
-                AgentOwnershipMode::Private => {
-                    Button::new(SharedString::from(format!("agent-unsync-{pid}")))
-                        .label("预览解绑 Diff")
-                        .outline()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::PlanAgentUnsync {
-                                    plugin_id: pid_plan.clone(),
-                                });
-                                live.message = Some("正在生成解绑 SyncPlan 预览…".into());
-                            }
-                            cx.notify();
-                        }))
-                }
-                AgentOwnershipMode::Merge => {
-                    Button::new(SharedString::from(format!("agent-plan-{pid}")))
-                        .label("预览 Diff")
-                        .primary()
-                        .outline()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::PlanAgentSync {
-                                    plugin_id: pid_plan.clone(),
-                                    policy: policy_plan.clone(),
-                                });
-                                live.message = Some("正在生成合并 SyncPlan 预览…".into());
-                            }
-                            cx.notify();
-                        }))
-                }
-                AgentOwnershipMode::FullTakeover => {
-                    Button::new(SharedString::from(format!("agent-plan-{pid}")))
-                        .label("预览接管 Diff")
-                        .danger()
-                        .outline()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::PlanAgentSync {
-                                    plugin_id: pid_plan.clone(),
-                                    policy: policy_plan.clone(),
-                                });
-                                live.message = Some("正在生成全权接管 SyncPlan 预览…".into());
-                            }
-                            cx.notify();
-                        }))
-                }
-            }
-        };
-
-        let mut header_chips = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .child(text(
-                type_scale::GROUP,
-                p.text_primary,
-                format!("{} · {}", row.plugin_id, row.name),
-            ))
-            .child(mono_chip(p, format!("v{}", row.version), cx))
-            .child(status_pill(
-                p,
-                st,
-                if row.active { "已激活" } else { "未启用" },
-            ));
-
-        if let Some(pinned) = policy
-            .default_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            header_chips = header_chips.child(mono_chip(p, format!("默认模型: {pinned}"), cx));
-        }
-        if let Some(path) = &row.rules_support.global_path {
-            header_chips = header_chips.child(mono_chip(p, format!("规则: {path}"), cx));
-        } else if let Some(path) = &row.rules_support.workspace_path {
-            header_chips = header_chips.child(subtle_pill(p, format!("仅项目级规则: {path}")));
-        }
-
-        // 探测到的现有本地配置标签
-        let ps = &row.private_state;
-        let mut detected = div().flex().flex_wrap().items_center().gap(px(6.));
-        if has_global_rules_target {
-            if ps.has_private_rules && ps.has_managed_rules {
-                detected = detected.child(status_pill(p, Status::Ok, "规则: 私有+受管共管"));
-            } else if ps.has_private_rules {
-                detected = detected.child(status_pill(p, Status::Warn, "规则: 含手写私有内容"));
-            } else if ps.has_managed_rules {
-                detected = detected.child(status_pill(p, Status::Ok, "规则: ZenPie 托管"));
-            } else {
-                detected = detected.child(subtle_pill(p, "规则: 尚未写入"));
-            }
-        }
-        if !ps.private_mcp_names.is_empty() {
-            let preview: Vec<&str> = ps
-                .private_mcp_names
-                .iter()
-                .take(3)
-                .map(String::as_str)
-                .collect();
-            let suffix = if ps.private_mcp_names.len() > 3 {
-                format!(" 等 {} 项", ps.private_mcp_names.len())
-            } else {
-                String::new()
-            };
-            detected = detected.child(status_pill(
-                p,
-                Status::Warn,
-                format!("私有 MCP: {}{suffix}", preview.join(", ")),
-            ));
-        } else {
-            detected = detected.child(subtle_pill(p, "无额外私有 MCP"));
-        }
-        if !ps.private_skill_names.is_empty() || !ps.managed_skill_names.is_empty() {
-            detected = detected.child(subtle_pill(
-                p,
-                format!(
-                    "Skills: 受管 {} · 私有 {}",
-                    ps.managed_skill_names.len(),
-                    ps.private_skill_names.len()
-                ),
-            ));
-        }
-        if let Some(s) = &row.last_snapshot {
-            detected = detected.child(subtle_pill(p, format!("最近快照: {s}")));
-        }
-        if row.plugin_id == "agent-zed" {
-            detected = detected.child(subtle_pill(
-                p,
-                "应用同步自动写入系统钥匙串凭据（重启 Zed 生效）",
-            ));
-        }
-
-        let pid_mode = pid.clone();
-        let policy_for_mode = policy.clone();
-        let mode_selector = self.segmented(
-            &format!("agent-mode-{pid}"),
-            &[
-                "私有保留".to_string(),
-                "合并共管".to_string(),
-                "全权接管".to_string(),
-            ],
-            mode_idx,
-            move |this, idx, _, cx| {
-                let next_mode = match idx {
-                    0 => AgentOwnershipMode::Private,
-                    2 => AgentOwnershipMode::FullTakeover,
-                    _ => AgentOwnershipMode::Merge,
-                };
-                let mut next = policy_for_mode.clone();
-                next.mode = next_mode;
-                this.apply_agent_policy(&pid_mode, next, cx);
-            },
-            cx,
-        );
-
-        let mut card = surface_card(p)
-            .px(px(18.))
-            .py(px(14.))
-            .gap(px(10.))
-            .hover(|d| d.border_color(c(p.border_strong())))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .child(header_chips)
-                            .child(detected),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .when_some(snap, |d, snap_id| {
-                                d.child(
-                                    Button::new(SharedString::from(format!(
-                                        "agent-rb-{}",
-                                        row.plugin_id
-                                    )))
-                                    .label("一键回滚")
-                                    .icon(IconName::Undo2)
-                                    .outline()
-                                    .compact()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(live) = &mut this.live {
-                                            let _ = live.tx.send(Command::RollbackAgentSync {
-                                                plugin_id: pid_rb.clone(),
-                                                snapshot: snap_id.clone(),
-                                            });
-                                        }
-                                        cx.notify();
-                                    })),
-                                )
-                            })
-                            .child(primary_action),
-                    ),
-            )
-            .when(!row.active, |d| {
-                d.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(8.))
-                        .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                        .border_1()
-                        .border_color(c(p.warn).opacity(0.32))
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .size(px(14.))
-                                        .text_color(c(p.warn)),
-                                )
-                                .child(text(
-                                    type_scale::SUB,
-                                    p.warn,
-                                    "插件尚未启用（未就绪）：点击右上角「启用插件」激活后即可预览 Diff 并同步；若为首次安装待确认信任，请前往插件中心确认。",
-                                )),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "agent-inactive-plugins-{pid}"
-                            )))
-                            .label("插件中心")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.goto(PageId::Plugins);
-                                cx.notify();
-                            })),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(c(p.hairline))
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(text(type_scale::SUB, p.text_secondary, "接管模式"))
-                            .child(mode_selector),
-                    )
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        match mode {
-                            AgentOwnershipMode::Private => {
-                                "不写入任何原生配置；若曾同步，可预览解绑移除 ZenPie 条目"
-                            }
-                            AgentOwnershipMode::Merge => {
-                                "保留手写规则、私有 MCP 与私有 Skills，仅增量写入受管条目"
-                            }
-                            AgentOwnershipMode::FullTakeover => {
-                                "由 ZenPie 统一接管（仍须经 Plan-Only Diff 确认并自动备份）"
-                            }
-                        },
-                    )),
-            );
-
-        if mode == AgentOwnershipMode::FullTakeover {
-            let mut affected = Vec::new();
-            if ps.has_private_rules && policy.sync_rules && has_global_rules_target {
-                affected.push("手写 AGENTS.md 私有正文".to_string());
-            }
-            if !ps.private_mcp_names.is_empty() && policy.sync_mcp {
-                affected.push(format!("私有 MCP（{}）", ps.private_mcp_names.join(", ")));
-            }
-            if !ps.private_skill_names.is_empty() && policy.sync_skills {
-                affected.push(format!(
-                    "私有 Skills（{} 个）",
-                    ps.private_skill_names.len()
-                ));
-            }
-            let warn_text = if affected.is_empty() {
-                "全权接管已选中：将以 ZenPie 受管配置作为唯一真源；应用前会展示完整 Diff 并自动创建可回滚快照。".to_string()
-            } else {
-                format!(
-                    "全权接管提示：检测到 {}，确认 Diff 后将被替换或清理（自动备份还原快照，随时可一键回滚）。",
-                    affected.join("、")
-                )
-            };
-            card = card.child(
-                div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    .border_1()
-                    .border_color(c(p.warn).opacity(0.32))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(14.))
-                            .text_color(c(p.warn)),
-                    )
-                    .child(text(type_scale::SUB, p.warn, warn_text)),
-            );
-        }
-
-        if mode != AgentOwnershipMode::Private {
-            if policy.sync_models {
-                let current_pinned = policy
-                    .default_model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
-                let gw_label = match gateway_default_model {
-                    Some(m) => format!("跟随网关默认（{m}）"),
-                    None => "跟随网关默认".to_string(),
-                };
-                let mut quick_models: Vec<String> =
-                    available_models.iter().take(5).cloned().collect();
-                if let Some(pinned) = &current_pinned
-                    && !quick_models.iter().any(|m| m == pinned)
-                {
-                    quick_models.insert(0, pinned.clone());
-                }
-
-                let pid_follow = pid.clone();
-                let pol_follow = policy.clone();
-                let pid_sheet = pid.clone();
-                let name_sheet = row.name.clone();
-                let pol_sheet = policy.clone();
-                let gw_sheet = gateway_default_model.map(ToString::to_string);
-                let avail_sheet = available_models.to_vec();
-                let tx_sheet = tx.clone();
-
-                let mut model_chips = div().flex().flex_wrap().items_center().gap(px(6.)).child(
-                    Button::new(SharedString::from(format!("agent-model-gw-{pid}")))
-                        .label(gw_label)
-                        .compact()
-                        .when(current_pinned.is_none(), |b| b.primary())
-                        .when(current_pinned.is_some(), |b| b.outline())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut next = pol_follow.clone();
-                            next.default_model = None;
-                            this.apply_agent_policy(&pid_follow, next, cx);
-                        })),
-                );
-                for (idx, model_id) in quick_models.into_iter().enumerate() {
-                    let is_selected = current_pinned.as_deref() == Some(model_id.as_str());
-                    let pid_pick = pid.clone();
-                    let pol_pick = policy.clone();
-                    let m_pick = model_id.clone();
-                    model_chips = model_chips.child(
-                        Button::new(SharedString::from(format!("agent-model-{pid}-{idx}")))
-                            .label(model_id)
-                            .compact()
-                            .when(is_selected, |b| b.primary())
-                            .when(!is_selected, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut next = pol_pick.clone();
-                                next.default_model = Some(m_pick.clone());
-                                this.apply_agent_policy(&pid_pick, next, cx);
-                            })),
-                    );
-                }
-                model_chips = model_chips.child(
-                    Button::new(SharedString::from(format!("agent-model-more-{pid}")))
-                        .label(if available_models.len() > 5 {
-                            format!("全部模型（{}）/ 自定义…", available_models.len())
-                        } else {
-                            "选择 / 自定义…".to_string()
-                        })
-                        .ghost()
-                        .compact()
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            open_agent_model_sheet(
-                                window,
-                                cx,
-                                tx_sheet.clone(),
-                                pid_sheet.clone(),
-                                name_sheet.clone(),
-                                pol_sheet.clone(),
-                                gw_sheet.clone(),
-                                avail_sheet.clone(),
-                            );
-                        })),
-                );
-
-                card = card.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(text(type_scale::SUB, p.text_secondary, "默认模型"))
-                        .child(model_chips),
-                );
-            }
-
-            let pid_m = pid.clone();
-            let pol_m = policy.clone();
-            let pid_mcp = pid.clone();
-            let pol_mcp = policy.clone();
-            let pid_sk = pid.clone();
-            let pol_sk = policy.clone();
-            let pid_ru = pid.clone();
-            let pol_ru = policy.clone();
-
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(16.))
-                    .child(text(type_scale::SUB, p.text_secondary, "同步维度"))
-                    .child(
-                        Checkbox::new(SharedString::from(format!("agent-dim-models-{pid}")))
-                            .label("模型与路由")
-                            .checked(policy.sync_models)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                let mut next = pol_m.clone();
-                                next.sync_models = *checked;
-                                this.apply_agent_policy(&pid_m, next, cx);
-                            })),
-                    )
-                    .child(
-                        Checkbox::new(SharedString::from(format!("agent-dim-mcp-{pid}")))
-                            .label("MCP 聚合")
-                            .checked(policy.sync_mcp)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                let mut next = pol_mcp.clone();
-                                next.sync_mcp = *checked;
-                                this.apply_agent_policy(&pid_mcp, next, cx);
-                            })),
-                    )
-                    .child(
-                        Checkbox::new(SharedString::from(format!("agent-dim-skills-{pid}")))
-                            .label("Skills")
-                            .checked(policy.sync_skills)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                let mut next = pol_sk.clone();
-                                next.sync_skills = *checked;
-                                this.apply_agent_policy(&pid_sk, next, cx);
-                            })),
-                    )
-                    .child(
-                        Checkbox::new(SharedString::from(format!("agent-dim-rules-{pid}")))
-                            .label(if has_global_rules_target {
-                                "AGENTS.md 规则"
-                            } else {
-                                "AGENTS.md（仅支持项目级）"
-                            })
-                            .checked(has_global_rules_target && policy.sync_rules)
-                            .disabled(!has_global_rules_target)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                if !has_global_rules_target {
-                                    return;
-                                }
-                                let mut next = pol_ru.clone();
-                                next.sync_rules = *checked;
-                                this.apply_agent_policy(&pid_ru, next, cx);
-                            })),
-                    ),
-            );
-        }
-
-        card
+        section
     }
 
     fn apply_agent_policy(
@@ -846,108 +1547,150 @@ impl ShellView {
         cx.notify();
     }
 
-    /// 右侧 `Plan-Only` Diff 审批抽屉。
+    fn save_agent_reasoning_effort(
+        &mut self,
+        plugin_id: &str,
+        agent_id: &str,
+        current_policy: &AgentSyncPolicy,
+        current_model_policy: &ModelPolicyDto,
+        effort: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next_mp = current_model_policy.clone();
+        match effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(val) => {
+                next_mp
+                    .per_agent_reasoning_effort
+                    .insert(agent_id.to_string(), val.to_string());
+            }
+            None => {
+                next_mp.per_agent_reasoning_effort.remove(agent_id);
+            }
+        }
+        let mut next_agent_pol = current_policy.clone();
+        next_agent_pol.reasoning_effort = effort
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(live) = &mut self.live {
+            live.model_policy = next_mp.clone();
+            if let Some(row) = live
+                .agent_rows
+                .iter_mut()
+                .find(|r| r.plugin_id == plugin_id)
+            {
+                row.policy = next_agent_pol.clone();
+            }
+            let _ = live.tx.send(Command::SaveModelPolicy(next_mp));
+            let _ = live.tx.send(Command::SaveAgentSyncPolicy {
+                plugin_id: plugin_id.to_string(),
+                policy: next_agent_pol,
+            });
+        }
+        cx.notify();
+    }
+
+    /// Smooth `animate_sheet_enter` 520px right-hand diff & rollback drawer.
     fn agent_preview_drawer(
         &self,
+        live: &LiveMatrix,
         pid: &str,
         preview: &zenpie_agent::Preview,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let p = self.palette();
         let pid_apply = pid.to_string();
+        let pid_rb = pid.to_string();
         let preview_apply = preview.clone();
         let has_changes = !preview.changes.is_empty();
+        let row_opt = live.agent_rows.iter().find(|r| r.plugin_id == pid);
+        let display_name = row_opt
+            .map(|r| friendly_tool_name(&r.plugin_id, &r.name))
+            .unwrap_or_else(|| friendly_tool_name(pid, pid));
+        let last_snapshot = row_opt.and_then(|r| r.last_snapshot.clone());
 
         let mut diff_box = scroll_column("live-agent-diff")
             .px(px(20.))
             .pt(px(16.))
-            .gap(px(10.));
+            .gap(px(12.));
 
         if !has_changes {
             diff_box = diff_box.child(
-                div()
+                tonal_section(p)
                     .p(px(16.))
-                    .rounded(px(8.))
-                    .bg(c(p.surface_subtle()))
-                    .border_1()
-                    .border_color(c(p.hairline))
-                    .flex()
-                    .flex_col()
                     .gap(px(6.))
                     .child(text(
                         type_scale::GROUP,
                         p.text_primary,
-                        "当前无需变更",
+                        "配置已是最新，无需改动",
                     ))
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        "该 Agent 的原生配置、MCP、Skills 与 AGENTS.md 均已与目标状态一致，无需写盘。",
+                        "该工具的模型、工具集、技能与全局规则已和当前设置一致。",
                     )),
             );
         } else {
             diff_box = diff_box.child(text(
-                type_scale::GROUP,
-                p.text_primary,
+                type_scale::SUB,
+                p.text_secondary,
                 format!(
-                    "变更预览（{} 个文件 · 自动创建还原快照）",
+                    "即将修改 {} 个文件，写入前会自动备份原文件，随时可一键还原。",
                     preview.changes.len()
                 ),
             ));
             for ch in &preview.changes {
-                let badge = match (&ch.before, &ch.after) {
-                    (None, Some(_)) => Some(status_pill(p, Status::Ok, "新建")),
-                    (Some(_), None) => Some(status_pill(p, Status::Error, "删除")),
-                    _ => None,
+                let change_kind = match (&ch.before, &ch.after) {
+                    (None, Some(_)) => Some(("新建", p.ok)),
+                    (Some(_), None) => Some(("删除", p.error)),
+                    _ => Some(("修改", p.text_secondary)),
                 };
-                let mut file_card = div()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(c(p.surface_subtle()))
-                    .border_1()
-                    .border_color(c(p.hairline))
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .pb(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(mono(p.text_primary, format!("▸ {}", ch.path), cx))
-                            .when_some(badge, |d, b| d.child(b)),
-                    );
+                let mut file_section = tonal_section(p).p(px(12.)).gap(px(3.)).child(
+                    div()
+                        .pb(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            mono(p.text_primary, ch.path.clone(), cx)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        )
+                        .when_some(change_kind, |d, (lbl, col)| {
+                            d.child(text(type_scale::SUB, col, lbl).flex_none())
+                        }),
+                );
                 let diff_lines = unified_diff_lines(ch.before.as_deref(), ch.after.as_deref());
                 if diff_lines.is_empty() {
-                    file_card =
-                        file_card.child(mono(p.text_secondary, "  （与当前内容一致，无变更）", cx));
+                    file_section =
+                        file_section.child(mono(p.text_secondary, "  （内容无变动）", cx));
                 } else {
                     for dl in diff_lines.iter().take(80) {
-                        file_card = file_card.child(diff_line_row(p, dl.kind, &dl.text, cx));
+                        file_section = file_section.child(diff_line_row(p, dl.kind, &dl.text, cx));
                     }
                     if diff_lines.len() > 80 {
-                        file_card = file_card.child(mono(
+                        file_section = file_section.child(mono(
                             p.text_secondary,
                             format!("… 其余 {} 行已省略", diff_lines.len() - 80),
                             cx,
                         ));
                     }
                 }
-                diff_box = diff_box.child(file_card);
+                diff_box = diff_box.child(file_section);
             }
         }
 
-        div()
+        let panel = div()
             .w(px(size::DRAWER_W))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .bg(c(p.elevated))
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_l_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .child(
                 div()
                     .px(px(20.))
@@ -956,8 +1699,12 @@ impl ShellView {
                     .justify_between()
                     .items_center()
                     .border_b_1()
-                    .border_color(c(p.hairline))
-                    .child(text(type_scale::GROUP, p.text_primary, pid.to_string()))
+                    .border_color(c(p.outline_variant()))
+                    .child(div().flex().flex_col().gap(px(2.)).child(text(
+                        type_scale::GROUP,
+                        p.text_primary,
+                        format!("{display_name} · 改动预览"),
+                    )))
                     .child(
                         Button::new("close-agent-preview")
                             .icon(IconName::Close)
@@ -977,38 +1724,67 @@ impl ShellView {
                     .px(px(20.))
                     .py(px(14.))
                     .flex()
-                    .justify_end()
+                    .justify_between()
+                    .items_center()
                     .gap(px(8.))
                     .border_t_1()
-                    .border_color(c(p.hairline))
-                    .child(
-                        Button::new("agent-cancel")
-                            .label("关闭")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    live.agent_preview = None;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .when(has_changes, |d| {
+                    .border_color(c(p.outline_variant()))
+                    .child(div().when_some(last_snapshot, |d, snap_id| {
                         d.child(
-                            Button::new("agent-apply")
-                                .label("应用同步")
-                                .primary()
+                            Button::new("agent-drawer-rollback")
+                                .label("还原上次备份")
+                                .icon(IconName::Undo2)
+                                .ghost()
+                                .compact()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(live) = &mut this.live {
-                                        let _ = live.tx.send(Command::ApplyAgentSync {
-                                            plugin_id: pid_apply.clone(),
-                                            preview: preview_apply.clone(),
+                                        let _ = live.tx.send(Command::RollbackAgentSync {
+                                            plugin_id: pid_rb.clone(),
+                                            snapshot: snap_id.clone(),
                                         });
+                                        live.agent_preview = None;
                                     }
                                     cx.notify();
                                 })),
                         )
-                    }),
-            )
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(Button::new("agent-cancel").label("关闭").ghost().on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        live.agent_preview = None;
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .when(has_changes, |d| {
+                                d.child(
+                                    Button::new("agent-apply")
+                                        .label("确认并同步")
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(live) = &mut this.live {
+                                                let _ = live.tx.send(Command::ApplyAgentSync {
+                                                    plugin_id: pid_apply.clone(),
+                                                    preview: preview_apply.clone(),
+                                                });
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    ),
+            );
+
+        animate_sheet_enter(
+            panel,
+            SharedString::from(format!("agent-preview-sheet-{pid}")),
+            self.reduce_motion(),
+        )
     }
 }
 
@@ -1016,6 +1792,7 @@ struct AgentsMdEditorSheet {
     tx: UnboundedSender<Command>,
     path_display: String,
     editor: Entity<TextareaState>,
+    reduce_motion: bool,
 }
 
 fn open_agents_md_sheet(
@@ -1024,13 +1801,14 @@ fn open_agents_md_sheet(
     tx: UnboundedSender<Command>,
     path_display: String,
     initial_content: String,
+    reduce_motion: bool,
 ) {
     let editor = cx.new(|cx| {
         TextareaState::new(window, cx)
             .rows(18)
             .default_value(initial_content)
             .placeholder(
-                "# Global Agent Instructions\n\n在此输入跨 Agent 共享的指令规则与开发约束…",
+                "# Global Agent Instructions\n\n在这里输入所有 AI 工具通用的协作习惯与规则…",
             )
     });
     let focus_target = editor.clone();
@@ -1038,6 +1816,7 @@ fn open_agents_md_sheet(
         tx,
         path_display,
         editor,
+        reduce_motion,
     });
     let first = Rc::new(std::cell::Cell::new(true));
     window.open_sheet(cx, move |sheet, window, cx| {
@@ -1047,7 +1826,7 @@ fn open_agents_md_sheet(
         sheet
             .size(px(640.))
             .overlay_closable(false)
-            .title("编辑全局指令规则（AGENTS.md）")
+            .title("编辑全局规则 (AGENTS.md)")
             .child(view.clone())
     });
 }
@@ -1057,20 +1836,15 @@ impl Render for AgentsMdEditorSheet {
         let muted = cx.theme().muted_foreground;
         let is_empty = self.editor.read(cx).value().trim().is_empty();
 
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .p(px(4.))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(format!(
-                        "目标文件：{}（自动统一 LF 换行；保存后可通过各 Agent 卡片预览 Diff 落盘，或随跨设备同步推送）",
-                        self.path_display
-                    )),
-            )
+            .child(div().text_sm().text_color(muted).child(format!(
+                "保存路径：{}（保存后可在工具列表中一键同步，或随多设备同步到其他电脑）",
+                self.path_display
+            )))
             .child(Textarea::new(&self.editor).h(px(380.)))
             .child(
                 div()
@@ -1082,7 +1856,7 @@ impl Render for AgentsMdEditorSheet {
                     .child(div().when(is_empty, |d| {
                         d.child(
                             Button::new("agents-md-insert-template")
-                                .label("插入推荐模板")
+                                .label("填入常用模板")
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1098,14 +1872,17 @@ impl Render for AgentsMdEditorSheet {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(Button::new("agents-md-cancel").label("取消").ghost().on_click(
-                                |_, window, cx| {
-                                    window.close_sheet(cx);
-                                },
-                            ))
+                            .child(
+                                Button::new("agents-md-cancel")
+                                    .label("取消")
+                                    .ghost()
+                                    .on_click(|_, window, cx| {
+                                        window.close_sheet(cx);
+                                    }),
+                            )
                             .child(
                                 Button::new("agents-md-save")
-                                    .label("保存 AGENTS.md")
+                                    .label("保存规则")
                                     .primary()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let content = this.editor.read(cx).value().to_string();
@@ -1114,7 +1891,9 @@ impl Render for AgentsMdEditorSheet {
                                     })),
                             ),
                     ),
-            )
+            );
+
+        animate_sheet_enter(body, "agents-md-sheet-body", self.reduce_motion)
     }
 }
 
@@ -1124,9 +1903,11 @@ struct AgentDefaultModelSheet {
     agent_name: String,
     policy: AgentSyncPolicy,
     gateway_default: Option<String>,
-    available_models: Vec<String>,
+    entries: Vec<ModelPickerEntry>,
+    selected_provider: Option<String>,
     filter: Entity<InputState>,
     custom_model: Entity<InputState>,
+    reduce_motion: bool,
     _filter_sub: Subscription,
 }
 
@@ -1139,17 +1920,19 @@ fn open_agent_model_sheet(
     agent_name: String,
     policy: AgentSyncPolicy,
     gateway_default: Option<String>,
-    available_models: Vec<String>,
+    entries: Vec<ModelPickerEntry>,
+    reduce_motion: bool,
 ) {
-    let filter = cx
-        .new(|cx| InputState::new(window, cx).placeholder("按关键词筛选 ZenPie 路由与供应商模型…"));
+    let filter = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("搜索模型名称或供应商（如 claude / ZenMux）…")
+    });
     let custom_model = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(policy.default_model.clone().unwrap_or_default())
-            .placeholder("输入任意模型 ID 或联邦节点路由，如 office-gpu/claude-sonnet")
+            .placeholder("手动填写模型 ID，或用 供应商/模型 指定来源")
     });
     let focus_target = filter.clone();
-    let title = format!("配置 {} 默认模型", agent_name);
+    let title = format!("选择 {} 默认模型", agent_name);
     let view = cx.new(|cx: &mut Context<AgentDefaultModelSheet>| {
         let filter_sub = cx.subscribe_in(&filter, window, |_, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -1162,9 +1945,11 @@ fn open_agent_model_sheet(
             agent_name,
             policy,
             gateway_default,
-            available_models,
+            entries,
+            selected_provider: None,
             filter,
             custom_model,
+            reduce_motion,
             _filter_sub: filter_sub,
         }
     });
@@ -1174,7 +1959,7 @@ fn open_agent_model_sheet(
             focus_target.focus_handle(cx).focus(window, cx);
         }
         sheet
-            .size(px(500.))
+            .size(px(540.))
             .overlay_closable(true)
             .title(title.clone())
             .child(view.clone())
@@ -1193,104 +1978,297 @@ impl AgentDefaultModelSheet {
         });
         window.close_sheet(cx);
     }
+
+    fn provider_filters(&self) -> Vec<(String, String)> {
+        let mut map = BTreeMap::new();
+        for entry in &self.entries {
+            if !entry.provider_id.is_empty() {
+                let lbl = if entry.provider_label.is_empty() {
+                    entry.provider_id.clone()
+                } else {
+                    entry.provider_label.clone()
+                };
+                map.entry(entry.provider_id.clone()).or_insert(lbl);
+            }
+        }
+        map.into_iter().collect()
+    }
 }
 
 impl Render for AgentDefaultModelSheet {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let active_bg = cx.theme().sidebar_accent;
+        let active_fg = cx.theme().sidebar_accent_foreground;
+        let subtle_bg = cx.theme().muted;
+        let hover_bg = cx.theme().list_hover;
+        let border = cx.theme().border;
+        let mono_family = cx.theme().mono_font_family.clone();
+
+        let query_terms: Vec<String> = self
+            .filter
+            .read(cx)
+            .value()
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .filter(|s| !s.is_empty())
+            .collect();
         let current = self
             .policy
             .default_model
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let filtered: Vec<String> = self
-            .available_models
+
+        let provider_filters = self.provider_filters();
+        let filtered: Vec<&ModelPickerEntry> = self
+            .entries
             .iter()
-            .filter(|m| query.is_empty() || m.to_lowercase().contains(&query))
-            .cloned()
+            .filter(|entry| {
+                if let Some(pid) = self.selected_provider.as_deref()
+                    && entry.provider_id != pid
+                {
+                    return false;
+                }
+                if query_terms.is_empty() {
+                    return true;
+                }
+                let hay = format!(
+                    "{} {} {} {}",
+                    entry.id.to_lowercase(),
+                    entry.display_model.to_lowercase(),
+                    entry.provider_id.to_lowercase(),
+                    entry.provider_label.to_lowercase(),
+                );
+                query_terms.iter().all(|t| hay.contains(t))
+            })
             .collect();
+
+        // Provider filter pills
+        let mut filter_pills = div().flex().flex_wrap().items_center().gap(px(6.)).child({
+            let active = self.selected_provider.is_none();
+            div()
+                .id("model-sheet-prov-all")
+                .h(px(28.))
+                .px(px(12.))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(if active { active_bg } else { subtle_bg })
+                .hover(move |d| d.bg(if active { active_bg } else { hover_bg }))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(if active { active_fg } else { fg })
+                        .font_weight(weight(if active { 600 } else { 500 }))
+                        .child("全部来源"),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.selected_provider = None;
+                    cx.notify();
+                }))
+        });
+
+        for (idx, (pid, lbl)) in provider_filters.iter().enumerate() {
+            let active = self.selected_provider.as_deref() == Some(pid.as_str());
+            let pid_click = pid.clone();
+            filter_pills = filter_pills.child(
+                div()
+                    .id(SharedString::from(format!("model-sheet-prov-{idx}")))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active { active_bg } else { subtle_bg })
+                    .hover(move |d| d.bg(if active { active_bg } else { hover_bg }))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(if active { active_fg } else { fg })
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .child(lbl.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.selected_provider = Some(pid_click.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+
         let follow_label = match &self.gateway_default {
-            Some(gw) => format!("跟随网关默认路由（{gw}）"),
-            None => "跟随网关默认路由".to_string(),
+            Some(gw) => {
+                if let Some(found) = resolve_model_entry(gw, &self.entries) {
+                    format!("跟随默认模型（{}）", found.inline_label())
+                } else {
+                    format!("跟随默认模型（{gw}）")
+                }
+            }
+            None => "跟随默认模型".to_string(),
         };
 
+        let follow_selected = current.is_none();
         let mut list = div()
             .id("agent-model-sheet-list")
-            .max_h(px(300.))
+            .max_h(px(330.))
             .overflow_y_scroll()
+            .rounded(px(12.))
+            .bg(subtle_bg)
             .flex()
             .flex_col()
-            .gap(px(6.))
             .child(
-                Button::new("agent-model-sheet-follow")
-                    .label(follow_label)
-                    .compact()
-                    .when(current.is_none(), |b| b.primary())
-                    .when(current.is_some(), |b| b.outline())
-                    .on_click(cx.listener(|this, _, window, cx| {
+                div()
+                    .id("agent-model-sheet-follow")
+                    .px(px(14.))
+                    .py(px(11.))
+                    .cursor_pointer()
+                    .bg(if follow_selected {
+                        active_bg
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .hover(move |d| d.bg(if follow_selected { active_bg } else { hover_bg }))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(weight(if follow_selected { 600 } else { 500 }))
+                            .text_color(if follow_selected { active_fg } else { fg })
+                            .child(follow_label),
+                    )
+                    .when(follow_selected, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .size(px(14.))
+                                .text_color(active_fg),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.save_choice(None, window, cx);
                     })),
             );
 
         if filtered.is_empty() {
-            list = list.child(
+            list = list.child(div().h(px(1.)).bg(border)).child(
                 div()
-                    .py(px(8.))
+                    .px(px(14.))
+                    .py(px(16.))
                     .text_sm()
                     .text_color(muted)
-                    .child("暂无匹配的已发现模型，可直接在下方填写自定义模型 ID。"),
+                    .child("没有找到匹配的模型，可更换关键词或在下方手动填写模型 ID。"),
             );
         } else {
-            for (idx, model_id) in filtered.into_iter().enumerate() {
-                let is_selected = current == Some(model_id.as_str());
-                let is_gw = self.gateway_default.as_deref() == Some(model_id.as_str());
-                let label = if is_gw {
-                    format!("{model_id}（网关默认）")
-                } else {
-                    model_id.clone()
-                };
-                let picked = model_id.clone();
-                list = list.child(
-                    Button::new(SharedString::from(format!("agent-model-opt-{idx}")))
-                        .label(label)
-                        .compact()
-                        .when(is_selected, |b| b.primary())
-                        .when(!is_selected, |b| b.outline())
-                        .on_click(cx.listener(move |this, _, window, cx| {
+            for (idx, entry) in filtered.into_iter().enumerate() {
+                let is_selected = current == Some(entry.id.as_str());
+                let is_gw = self.gateway_default.as_deref() == Some(entry.id.as_str());
+                let picked = entry.id.clone();
+
+                let mut meta_parts = Vec::new();
+                if !entry.provider_label.is_empty() {
+                    meta_parts.push(entry.provider_label.clone());
+                }
+                if let Some(ctx) = entry.effective_context {
+                    if entry.context_capped {
+                        meta_parts.push(format!("{} 上下文（已限额）", format_context_tokens(ctx)));
+                    } else {
+                        meta_parts.push(format!("{} 上下文", format_context_tokens(ctx)));
+                    }
+                }
+                if !entry.reasoning_efforts.is_empty() {
+                    meta_parts.push(format!("{} 档思考深度", entry.reasoning_efforts.len()));
+                }
+                if is_gw {
+                    meta_parts.push("当前默认".to_string());
+                }
+                let meta_line = meta_parts.join(" · ");
+
+                list = list.child(div().h(px(1.)).bg(border)).child(
+                    div()
+                        .id(SharedString::from(format!("agent-model-opt-{idx}")))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .cursor_pointer()
+                        .bg(if is_selected {
+                            active_bg
+                        } else {
+                            Hsla::transparent_black()
+                        })
+                        .hover(move |d| d.bg(if is_selected { active_bg } else { hover_bg }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_family(mono_family.clone())
+                                        .font_weight(weight(if is_selected { 600 } else { 500 }))
+                                        .text_color(if is_selected { active_fg } else { fg })
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(entry.id.clone()),
+                                )
+                                .when(!meta_line.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(if is_selected { active_fg } else { muted })
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(meta_line),
+                                    )
+                                }),
+                        )
+                        .when(is_selected, |d| {
+                            d.child(
+                                Icon::new(IconName::Check)
+                                    .size(px(14.))
+                                    .text_color(active_fg),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.save_choice(Some(picked.clone()), window, cx);
                         })),
                 );
             }
         }
 
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .p(px(4.))
             .child(div().text_sm().text_color(muted).child(format!(
-                "仅影响 {} 的默认模型配置，不会改动网关全局默认路由。",
+                "仅调整 {} 的默认模型，不影响其他工具或全局默认模型。",
                 self.agent_name
             )))
             .child(Input::new(&self.filter))
+            .when(!provider_filters.is_empty(), |d| d.child(filter_pills))
             .child(list)
             .child(
                 div()
-                    .pt(px(8.))
+                    .pt(px(10.))
                     .border_t_1()
-                    .border_color(cx.theme().border)
+                    .border_color(border)
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(fg)
-                            .child("或直接指定自定义模型 ID"),
-                    )
+                    .gap(px(8.))
+                    .child(div().text_sm().text_color(fg).child("或手动指定模型 ID"))
                     .child(Input::new(&self.custom_model))
                     .child(
                         div()
@@ -1305,7 +2283,7 @@ impl Render for AgentDefaultModelSheet {
                             )
                             .child(
                                 Button::new("agent-model-sheet-apply-custom")
-                                    .label("应用自定义模型")
+                                    .label("使用此模型")
                                     .primary()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let val = this.custom_model.read(cx).value().to_string();
@@ -1313,6 +2291,116 @@ impl Render for AgentDefaultModelSheet {
                                     })),
                             ),
                     ),
-            )
+            );
+
+        animate_sheet_enter(body, "agent-model-sheet-body", self.reduce_motion)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zenpie_api::{
+        ModelProviderOrigin, ProviderModelItem, ProviderModelLimit, ProviderModelsEntry,
+    };
+
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn effort_labels_map_exact_plugin_levels() {
+        assert_eq!(effort_display_label("off", false), "关闭");
+        assert_eq!(effort_display_label("none", false), "关闭");
+        assert_eq!(effort_display_label("minimal", false), "极浅");
+        assert_eq!(effort_display_label("low", false), "浅");
+        assert_eq!(effort_display_label("medium", false), "中");
+        assert_eq!(effort_display_label("high", false), "深");
+        assert_eq!(effort_display_label("xhigh", false), "极深");
+        assert_eq!(effort_display_label("max", false), "最高");
+    }
+
+    #[core::prelude::v1::test]
+    fn context_formatter_handles_power_of_two_and_decimal() {
+        assert_eq!(format_context_tokens(524_288), "512K");
+        assert_eq!(format_context_tokens(200_000), "200K");
+        assert_eq!(format_context_tokens(1_048_576), "1M");
+        assert_eq!(format_context_tokens(1_000_000), "1M");
+    }
+
+    #[core::prelude::v1::test]
+    fn model_picker_disambiguates_duplicate_providers_and_caps_context() {
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "anthropic".into(),
+                    label: "Anthropic".into(),
+                    models: vec![ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        enabled: true,
+                        limit: Some(ProviderModelLimit {
+                            context: Some(1_000_000),
+                            output: Some(64_000),
+                        }),
+                        reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux".into(),
+                    label: "ZenMux Builder".into(),
+                    models: vec![ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        enabled: true,
+                        limit: Some(ProviderModelLimit {
+                            context: Some(200_000),
+                            output: Some(32_000),
+                        }),
+                        reasoning_efforts: vec![],
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                },
+            ],
+            ..ProviderModelsResponse::default()
+        };
+        let detailed = vec![InferenceModelItem {
+            id: "claude-sonnet-4".into(),
+            providers: vec![ModelProviderOrigin {
+                plugin: "provider-std".into(),
+                provider: "anthropic".into(),
+                label: "Anthropic".into(),
+            }],
+            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+            limit: Some(ProviderModelLimit {
+                context: Some(1_000_000),
+                output: Some(64_000),
+            }),
+            ..InferenceModelItem::default()
+        }];
+        let policy = ModelPolicyDto {
+            global_max_context_tokens: Some(524_288),
+            ..ModelPolicyDto::default()
+        };
+
+        let entries =
+            build_model_picker_entries(&detailed, &pm, &serde_json::json!({}), &policy, "claude");
+        let anthropic = entries
+            .iter()
+            .find(|e| e.id == "anthropic/claude-sonnet-4")
+            .expect("qualified anthropic entry");
+        assert_eq!(anthropic.provider_label, "Anthropic");
+        assert_eq!(anthropic.effective_context, Some(524_288));
+        assert!(anthropic.context_capped);
+        assert_eq!(anthropic.reasoning_efforts.len(), 3);
+
+        let zenmux = entries
+            .iter()
+            .find(|e| e.id == "zenmux/claude-sonnet-4")
+            .expect("qualified zenmux entry");
+        assert_eq!(zenmux.provider_label, "ZenMux Builder");
+        assert_eq!(zenmux.effective_context, Some(200_000));
+        assert!(!zenmux.context_capped);
+        assert!(zenmux.reasoning_efforts.is_empty());
     }
 }
