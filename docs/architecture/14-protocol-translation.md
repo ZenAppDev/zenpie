@@ -16,7 +16,7 @@
 | D4 | **双档有损降级（默认 `best_effort` + 可选 `strict`）**：默认 `best_effort` 尽力映射核心语义、安全丢弃不可表达字段并在 `RequestTrace` 与可选诊断头记录有损警告；开启 `strict` 时遇到不可无损表达的关键特性返回 `400 (unsupported_feature)` 明确拒绝 |
 | D5 | **多实例对等联邦入口兜底转换**：若目标 Peer 目录声明该模型原生支持入站协议 `M`，继续同协议单跳透传；若 Peer 仅支持 `N` 且入口节点激活了 `protocol` 插件，则由入口节点在发出前完成 `M → N`、收到响应后完成 `N → M`，严格保持单跳非传递与安全域隔离 |
 | D6 | **高并发实例池、独占流式排空与候选级故障降级**：为 `Slot::Protocol` 提供独立高并发实例池配额（默认 `max_instances = 32`，可配置）与流式无进展超时（`stream_idle_timeout = 60s`）；宿主补齐独占槽位数据面 `Arc<WasmPlugin>` 原子获取与在途排空守卫；转换插件在请求阶段或响应头未发出前异常时，若有下一候选则视为候选失败继续 Failover（否则返回 `502 translation_failed`），响应头已发出时以流错误中止并回收句柄 |
-| D7 | **桌面端收敛至「模型与路由」**：严守 [02-layout.md §2.3](02-layout.md)，不挂载左侧「能力中心」一级导航，与 `router` 同位收敛于「模型与路由」固定工作区；未安装任何 `protocol` 插件时折叠静默，零界面噪音 |
+| D7 | **桌面端收敛至「模型与路由」**：遵守 [02-layout.md](02-layout.md) 防膨胀边界，不单设顶层导航项，与 `router` 同位收敛于「模型与路由」功能域；未安装任何 `protocol` 插件时折叠静默，零界面噪音 |
 
 ---
 
@@ -372,14 +372,14 @@ core/protocol-hub/src/
   - `TraceHop` 新增：`upstream_protocol: Option<String>`、`translated: bool`、`translation_warnings: Vec<String>`；
   - `Observer` 的 `request.completed` / `request.failed` 事件补充 `inbound_protocol`、`upstream_protocol`、`translated`。
 
-### 7.3 桌面端界面归位（D7 · 零侧边栏膨胀）
+### 7.3 桌面端界面归位（D7 · 零导航膨胀）
 
-严格遵守 [02-layout.md §2.3](02-layout.md)：
-- **不新增左侧「能力中心」一级导航项**；
-- 在固定核心工作区 **「模型与路由」** 顶部或子面板增加 **「协议转换」状态条 / 抽屉**：
-  - 展示当前激活的独占 `protocol` 插件（支持一键切换已装候选或跳转插件中心）、支持的 `M → N` 转换矩阵标签、降级模式切换（`尽力映射 (best_effort)` / `严格模式 (strict)`）以及各路由组的「允许跨协议转换」开关；
-  - 在「用量与日志」调用链详情中，对发生转换的跳清晰标注 `openai_chat ⇄ anthropic` 徽标与有损警告列表；
-  - **零插件极简态**：未安装任何 `protocol` 插件时，该面板折叠为轻量提示或保持静默，不干扰高频操作。
+遵守 [02-layout.md](02-layout.md) 防膨胀边界：
+- **不新增顶层导航项**；
+- 在「模型与路由」功能域内提供协议转换管理入口：
+  - 展示当前激活的独占 `protocol` 插件（支持切换已装候选或跳转插件中心）、支持的 `M → N` 转换矩阵、降级模式切换（`best_effort` / `strict`）以及各路由组的「允许跨协议转换」开关；
+  - 在「用量与日志」调用链详情中，对发生转换的跳清晰标注协议转换方向与有损警告列表；
+  - **零插件极简态**：未安装任何 `protocol` 插件时，该区域折叠或保持静默，不干扰高频操作。
 
 ---
 

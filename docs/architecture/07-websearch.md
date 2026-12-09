@@ -119,9 +119,9 @@ Global Profile 提供默认配置，Project Profile 覆盖项目级设置，Agen
 
 **桌面端界面归位（对齐 [02-layout.md](02-layout.md)）**：
 
-- 左侧「能力中心」主导航仅展示 `MCP` 与 `Skills` 等当前激活的独占总控插件，不单设 `WebSearch` 菜单项。
-- `web_search` / `fetch` 的目标 Agent 分配、静/动态切换、搜索源优先级与 `KeyPoolEditor` 均在 `MCP` 详情页中统一管理。
-- 「Agent 接入」卡片与右侧抽屉保留“模型、MCP、Skills、指令”四项开关；其中 MCP 摘要可展示包含 `web_search` / `fetch` 在内的工具数量与加载模式，不增设独立 WebSearch 开关。
+- 联网搜索作为 `mcp-hub` 内置工具归入 MCP 能力域，不单设独立的 `WebSearch` 顶层入口。
+- `web_search` / `fetch` 的目标 Agent 分配、静/动态切换、搜索源优先级与 Key 池配置均在 MCP 管理界面内统一完成。
+- Agent 接入同步保留“模型、MCP、Skills、指令”四项开关；其中 MCP 摘要可展示包含 `web_search` / `fetch` 在内的工具数量与加载模式，不增设独立 WebSearch 开关。
 
 ---
 
