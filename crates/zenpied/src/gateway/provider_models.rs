@@ -4,10 +4,10 @@
 //! 因此本模块在宿主侧统一承担：
 //! 1. **磁盘 SWR 缓存**：持久化至 `~/.zenpie/cache/provider-models.json`，支持零阻塞首帧读取，
 //!    文件损坏自动自愈；上游失败或离线时保留最近一次成功目录（`stale = true`），绝不清空可用模型。
-//! 2. **定时自动刷新（30m TTL）**：后台仅轮询「已配置 Key 且缓存缺失或过期」的活跃 `provider` 插件，
-//!    未配置凭据时零网络请求。
-//! 3. **事件驱动自动刷新**：在添加/轮换 KeyPool、OAuth `finish` 成功或启用/重载 `provider` 插件后
-//!    异步触发刷新，目录变化时推送 `provider.models_updated` SSE 事件。
+//! 2. **定时自动刷新（30m TTL）**：后台按 5 分钟周期轮询「已配置 Key 且缓存缺失或过期」的活跃 `provider` 插件
+//!    （首次轮询在启动满一个周期后执行），未配置凭据时零网络请求。
+//! 3. **写接口保持上游零副作用**：网关的添加/轮换 KeyPool、OAuth `finish` 与插件启停/热更新写接口绝不隐式并发拉取上游，
+//!    避免与紧随其后的 OAuth 换 token 或推理请求产生竞态；桌面端 GUI 在用户绑定凭据或完成登录后显式发起异步刷新。
 //! 4. **手动强制刷新**：绕过 TTL 并发拉取单个或全部已配置供应商，单供应商超时（15s）与报错局部隔离。
 //! 5. **仅增量路由同步（Option A）**：发现新模型时仅向 `router-core` 追加尚不存在的路由条目，
 //!    绝不覆盖或删除用户自定义路由与别名。
@@ -35,10 +35,8 @@ use super::{GatewayError, Shared, shutdown_signal};
 
 /// 模型目录缓存的 Fresh TTL（30 分钟）。
 pub(crate) const PROVIDER_MODELS_TTL_SECS: u64 = 30 * 60;
-/// 后台自动刷新检查周期（5 分钟扫描一次，只对过期且已绑 Key 的供应商发请求）。
+/// 后台自动刷新检查周期（5 分钟扫描一次，首次扫描在启动满一个周期后执行，只对过期且已绑 Key 的供应商发请求）。
 pub(crate) const AUTO_REFRESH_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
-/// 网关启动后首次后台自动刷新的延迟（避免拖慢冷启动首帧）。
-const AUTO_REFRESH_STARTUP_DELAY: Duration = Duration::from_secs(3);
 /// 单个插件 `provider.list-providers` 超时预算。
 const PROVIDER_LIST_BUDGET: Duration = Duration::from_secs(10);
 /// 单个供应商 `provider.models` 超时预算（单供应商隔离，避免慢上游拖垮全局刷新）。
@@ -882,30 +880,16 @@ pub(crate) async fn refresh_models(
     snap
 }
 
-/// 网关后台定时自动刷新循环（仅在存在已绑 Key 且过期的供应商时发出请求，随关停信号优雅退出）。
+/// 网关后台定时自动刷新循环（首次检查在一个周期后执行，仅在存在已绑 Key 且过期的供应商时发出请求，随关停信号优雅退出）。
 pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsStore>) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);
 
-    tokio::select! {
-        () = &mut stop => return,
-        () = tokio::time::sleep(AUTO_REFRESH_STARTUP_DELAY) => {}
-    }
-
-    let _ = refresh_models(
-        &s,
-        &store,
-        RefreshFilter {
-            plugin_id: None,
-            provider_id: None,
-            sync_routes: true,
-            force: false,
-        },
-    )
-    .await;
-
-    let mut tick = tokio::time::interval(AUTO_REFRESH_POLL_INTERVAL);
-    tick.tick().await;
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + AUTO_REFRESH_POLL_INTERVAL,
+        AUTO_REFRESH_POLL_INTERVAL,
+    );
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             () = &mut stop => break,
@@ -924,28 +908,6 @@ pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsS
             }
         }
     }
-}
-
-/// 事件驱动的非阻塞刷新触发器（添加/修改 Key、OAuth 登录完成、启用/重载/安装 provider 插件后调用）。
-pub(crate) fn trigger_background_refresh(
-    s: Arc<Shared>,
-    plugin_id: Option<String>,
-    provider_id: Option<String>,
-) {
-    let store = Arc::clone(&s.provider_models);
-    tokio::spawn(async move {
-        let _ = refresh_models(
-            &s,
-            &store,
-            RefreshFilter {
-                plugin_id,
-                provider_id,
-                sync_routes: true,
-                force: true,
-            },
-        )
-        .await;
-    });
 }
 
 /// 管理面路由：`GET /api/v1/providers/models`（零阻塞读缓存）与 `POST /api/v1/providers/models/refresh`（手动强刷）。

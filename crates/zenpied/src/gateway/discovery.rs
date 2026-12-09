@@ -965,18 +965,6 @@ impl Shared {
             "plugin.updated",
             json!({"id": id, "version": staged.manifest.version}),
         );
-        if staged
-            .manifest
-            .modules
-            .iter()
-            .any(|m| m.slot == zenpie_host::Slot::Provider)
-        {
-            super::provider_models::trigger_background_refresh(
-                Arc::clone(self),
-                Some(id.to_string()),
-                None,
-            );
-        }
         Ok(json!({"applied": true, "id": id, "version": staged.manifest.version, "state": state}))
     }
 

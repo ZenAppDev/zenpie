@@ -3,8 +3,7 @@ name: Project Harness
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -25,8 +25,8 @@
 
 | 触发事件 | 并发策略（`concurrency`） | 执行范围 | 是否允许发版 |
 | --- | --- | --- | --- |
-| `pull_request` | `cancel-in-progress: true`（同 PR 新推送取消旧任务） | 全量检查作业（`context` / `fmt-lint` / `deps-guard` / `gateway-zero-c` / `contract-package` / `check-platforms` / `check-release`） | **绝不发版** |
-| `push` (`main`) | `cancel-in-progress: false`（串行排队） | 全量检查作业；若满足 `[release]` 门禁则进入四段发版流水线 | **受控触发** |
+| `pull_request` / `workflow_dispatch` | `cancel-in-progress: true`（同 PR 新推送取消旧任务） | 全量检查作业（`context` / `fmt-lint` / `deps-guard` / `gateway-zero-c` / `contract-package` / `check-platforms` / `desktop-smoke` / `check-release`） | **绝不发版** |
+| `push` (`main`) | `cancel-in-progress: false`（串行排队） | 跳过已在 PR 门禁通过的重复检查，直接运行 `release-plan`；命中 `[release]` 即进入四段发版流水线，否则静默退出 | **受控触发** |
 
 > `main` 推送禁止取消在途运行，防止两个并发推送同时规划版本、创建 Tag 或向主干推进版本提交。
 
@@ -56,30 +56,30 @@
 ## 3. 受控发版流水线（`[release]` 触发与无强推主干推进）
 
 ```text
-  push main（非 bot 提交）
+  PR 阶段（pull_request / workflow_dispatch，合入 main 前必须全绿）
+       └──▶ [检查矩阵并行] context / fmt / deps / gateway-zero-c / publishable
+                           test (3 OS) / desktop-smoke (3 OS) / check-release
+
+  push main（非 bot 提交，不再重复跑 PR 检查）
        │
-       ├──▶ [检查矩阵并行] context / fmt-lint / deps-guard / gateway-zero-c
-       │                    contract-package / check-platforms / check-release
-       │                                                          │
-       └──▶ [Stage 1: release-plan]（needs: check-release）        │
-              ├─ 扫描 before..HEAD 提交主题，无 [release] 则静默结束 │
-              ├─ 合并远端 Git Tags + GitHub Releases 仲裁空闲版本    │
-              ├─ 校验非空 CHANGELOG.md；需升版则改写三文件推至临时引用 │
-              │    refs/heads/ci/release-<version>-<run_id>       │
-              └─ 组装三段式 Release Notes，输出 sha / tag / notes   │
-                                     │                            │
-                                     ▼                            │
-            [Stage 2: release-build]（多平台原生并行矩阵）          │
-              ├─ 统一 checkout 同一 planned sha 并复核 Cargo.toml   │
-              ├─ 预热 crates.io + 仅网络故障重试的 --release 编译   │
-              ├─ 打包双产物家族（桌面套件 + 无头 zenpied）与 .sha256 │
-              ├─ macOS 额外封装 .dmg + .dmg.sha256                 │
-              └─ release-image：amd64 / arm64 原生构建 zenpied 镜像 │
-                 仅按摘要推送 GHCR，不挂标签                         │
-                                     │                            │
-                                     └─────────────┬──────────────┘
-                                                   ▼
-            [Stage 3: release-publish]（必须全部检查 + 全部构建全绿）
+       └──▶ [Stage 1: release-plan]
+              ├─ 扫描 before..HEAD 提交主题，无 [release] 则静默结束
+              ├─ 合并远端 Git Tags + GitHub Releases 仲裁空闲版本
+              ├─ 校验非空 CHANGELOG.md；需升版则改写三文件推至临时引用
+              │    refs/heads/ci/release-<version>-<run_id>
+              └─ 组装三段式 Release Notes，输出 sha / tag / notes
+                                     │
+                                     ▼
+            [Stage 2: release-build & release-image]（多平台原生并行矩阵）
+              ├─ 统一 checkout 同一 planned sha 并复核 Cargo.toml
+              ├─ 预热 crates.io + 仅网络故障重试的 --release 编译
+              ├─ 打包双产物家族（桌面套件 + 无头 zenpied）与 .sha256
+              ├─ macOS 额外封装 .dmg + .dmg.sha256
+              └─ release-image：amd64 / arm64 原生构建 zenpied 镜像
+                 仅按摘要推送 GHCR，不挂标签
+                                     │
+                                     ▼
+            [Stage 3: release-publish]（全部构建与镜像全绿后执行）
               ├─ 二次核对 tag == v<Cargo.toml> 且 HEAD == planned sha
               ├─ 创建 Git Tag + GitHub Release，上传全部归档与 .sha256
               └─ advance-main：无强推快进或安全重放版本提交回 main
