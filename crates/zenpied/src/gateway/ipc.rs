@@ -266,6 +266,18 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
+            "dev.advance-clock" => {
+                if !s.dev_network {
+                    Err("仅开发测试模式（--dev-allow-private-network）允许推进时钟".to_string())
+                } else {
+                    let delta = req
+                        .get("ms")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "缺少非负整数参数 ms".to_string())?;
+                    let now_ms = s.clock.advance_ms(delta);
+                    Ok(json!({ "now_ms": now_ms }))
+                }
+            }
             other => Err(format!("未知命令 {other}")),
         }
     }
@@ -273,5 +285,67 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     match result {
         Ok(v) => ok(v),
         Err(e) => err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_core::config::GatewayConfig;
+    use zenpie_core::crypto::MasterKey;
+    use zenpie_host::HostPolicy;
+    use zenpie_host::probe::CrashGuard;
+    use zenpie_host::wasm::HttpPolicy;
+    use zenpie_x::dirs::Dirs;
+
+    fn make_shared(http_policy: HttpPolicy) -> (tempfile::TempDir, Arc<Shared>) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("ensure dirs");
+        let key = MasterKey::from_bytes([0x42; 32]);
+        let guard = Arc::new(CrashGuard::open(dirs.state.clone()).expect("guard"));
+        let shared = Shared::new(
+            dirs,
+            "inst_test".into(),
+            key,
+            GatewayConfig::default(),
+            HostPolicy::default(),
+            http_policy,
+            guard,
+            false,
+        )
+        .expect("shared");
+        (tmp, shared)
+    }
+
+    #[tokio::test]
+    async fn production_config_rejects_clock_advance_and_keeps_zero_offset() {
+        let (_tmp, shared) = make_shared(HttpPolicy::default());
+        assert!(!shared.dev_network);
+        assert_eq!(shared.clock.offset_ms(), 0);
+
+        let raw =
+            serde_json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000})).expect("json");
+        let resp: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
+        assert!(
+            resp.get("err").is_some(),
+            "生产配置必须拒绝时钟推进：{resp}"
+        );
+        assert_eq!(shared.clock.offset_ms(), 0, "生产配置下时钟偏移必须恒为 0");
+    }
+
+    #[tokio::test]
+    async fn dev_mode_advances_clock_via_local_ipc() {
+        let (_tmp, shared) = make_shared(HttpPolicy::permissive_for_tests());
+        assert!(shared.dev_network);
+        let before = shared.now_ms();
+        let raw =
+            serde_json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000})).expect("json");
+        let resp: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
+        let now_ms = resp["ok"]["now_ms"].as_u64().expect("now_ms");
+        assert!(now_ms >= before + 30_000);
+        assert_eq!(shared.clock.offset_ms(), 30_000);
     }
 }

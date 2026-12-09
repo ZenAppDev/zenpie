@@ -148,6 +148,8 @@ mod gateway {
             }
             "storage" => result(storage(&payload)),
             "http" => result(http_text(&payload["req"])),
+            "http-full" => result(http_full(&payload["req"])),
+            "http-then-storage" => result(http_then_storage(&payload)),
             "bus" => result(host::bus_invoke(
                 str_of(&payload, "slot"),
                 str_of(&payload, "method"),
@@ -229,6 +231,35 @@ mod gateway {
         let body = resp["body"].as_u64().unwrap_or(0) as u32;
         let bytes = host::body_read_all(body)?;
         Ok(json!({"status": resp["status"], "body": String::from_utf8_lossy(&bytes)}))
+    }
+
+    /// 发请求并返回状态码、正文与宿主测量的 `elapsed-ms`。
+    #[cfg(target_arch = "wasm32")]
+    fn http_full(req: &Value) -> Result<Value, PluginError> {
+        let resp = host::http_send(req)?;
+        let body = resp["body"].as_u64().unwrap_or(0) as u32;
+        let bytes = host::body_read_all(body)?;
+        Ok(json!({
+            "status": resp["status"],
+            "body": String::from_utf8_lossy(&bytes),
+            "elapsed-ms": resp.get("elapsed-ms").cloned().unwrap_or(Value::Null),
+        }))
+    }
+
+    /// 先挂起在 `http-send`，恢复后再依次写入指定存储键（供重载排空写围栏测试）。
+    #[cfg(target_arch = "wasm32")]
+    fn http_then_storage(payload: &Value) -> Result<Value, PluginError> {
+        let resp = host::http_send(&payload["req"])?;
+        let body = resp["body"].as_u64().unwrap_or(0) as u32;
+        let _ = host::body_read_all(body)?;
+        if let Some(writes) = payload.get("writes").and_then(Value::as_array) {
+            for item in writes {
+                let k = str_of(item, "key");
+                let v = str_of(item, "value");
+                host::storage_write(k, v.as_bytes())?;
+            }
+        }
+        Ok(json!({"status": resp["status"]}))
     }
 
     // ------------------------------------------------------------ mcp-hub.call-tool：KeyPool + 受控 HTTP
@@ -635,7 +666,7 @@ mod gateway {
     fn provider_call(args: Value) -> Option<Value> {
         let mut req = args["req"].clone();
         let provider_id = str_of(&args, "provider-id");
-        // 支持通过 settings.providers_map[provider_id] 或 settings.base_url 补全相对路径
+        // 支持通过 settings.providers_map[provider_id]、settings.base_url 或 settings.provider_base 补全相对路径
         let url_str = str_of(&req, "url");
         if url_str.starts_with('/') {
             let cfg = host::settings("default", None).unwrap_or(Value::Null);
@@ -644,7 +675,14 @@ mod gateway {
                 .and_then(|m| m.get(provider_id))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
-            let base = mapped.unwrap_or_else(|| str_of(&cfg, "base_url"));
+            let base = mapped.unwrap_or_else(|| {
+                let b = str_of(&cfg, "base_url");
+                if b.is_empty() {
+                    str_of(&cfg, "provider_base")
+                } else {
+                    b
+                }
+            });
             if !base.is_empty() {
                 let full = format!("{}{url_str}", base.trim_end_matches('/'));
                 req["url"] = Value::String(full);
@@ -714,13 +752,16 @@ mod gateway {
         }
     }
 
-    /// `route-ctx.next = {slot, method, payload}` 时经总线转发；
-    /// 若 settings 配置了 `routes` 则执行两档（同协议优先 + 可转换异协议次选）选路与 `list-models`；
-    /// 若 settings 配置了 `candidates` 则直接返回候选；否则返回默认候选。
+    /// `route-ctx.next = {slot, method, payload}` 时经总线转发；设置 `router_mode = "decision_fixture"`
+    /// 时支撑切片 1 宿主契约 E2E；若 settings 配置了 `routes` 则执行两档（同协议优先 + 可转换异协议次选）
+    /// 选路与 `list-models`；若 settings 配置了 `candidates` 则直接返回候选；否则返回默认候选。
     #[cfg(target_arch = "wasm32")]
     fn select_candidates(args: Value) -> Option<Value> {
-        let cfg = host::settings("default", None).unwrap_or(Value::Null);
         let ctx = &args["route-ctx"];
+        let cfg = host::settings("default", None).unwrap_or(Value::Null);
+        if cfg.get("router_mode").and_then(Value::as_str) == Some("decision_fixture") {
+            return result(decision_fixture_route(&cfg, ctx));
+        }
         if let Some(routes) = cfg.get("routes").and_then(Value::as_array) {
             if str_of(ctx, "op") == "list-models" {
                 let mut items = Vec::new();
@@ -824,6 +865,148 @@ mod gateway {
             return result(Ok(cands.clone()));
         }
         forward(json!({"ctx": ctx}))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn read_mem_u64(key: &str) -> u64 {
+        host::storage_read(key)
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn decision_fixture_route(cfg: &Value, ctx: &Value) -> Result<Value, PluginError> {
+        let op = str_of(ctx, "op");
+        let now_ms = ctx.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
+        if op == "status" {
+            let digest_calls = read_mem_u64("mem.fixture_digest_calls");
+            let last_now = read_mem_u64("mem.fixture_last_now_ms");
+            return Ok(json!({
+                "groups": [{
+                    "name": "two-step-decision",
+                    "sample_count": digest_calls,
+                    "p50_ms": if digest_calls > 0 { Value::from(last_now) } else { Value::Null },
+                    "p90_ms": Value::Null,
+                    "effective_timeout_ms": 800,
+                    "breaker_state": "closed",
+                    "cooldown_remaining_ms": 0
+                }],
+                "affinity": {
+                    "entries": digest_calls,
+                    "capacity": 10000,
+                    "hits": 0,
+                    "created": digest_calls,
+                    "broken": 0,
+                    "hit_rate": 0.0
+                }
+            }));
+        }
+        if op == "list-models" {
+            return Ok(json!([
+                {"id": "static-route"},
+                {"id": "single-decision"},
+                {"id": "two-step-decision"},
+                {"id": "ungranted-decision"}
+            ]));
+        }
+        let _ = host::storage_write("mem.fixture_last_now_ms", now_ms.to_string().as_bytes());
+        let provider_plugin = str_of(cfg, "provider_plugin");
+        let cand_a = json!({
+            "id": "cand-a",
+            "target": "provider",
+            "plugin": provider_plugin,
+            "provider": "passthrough",
+            "model": "upstream-a"
+        });
+        let cand_b = json!({
+            "id": "cand-b",
+            "target": "provider",
+            "plugin": provider_plugin,
+            "provider": "passthrough",
+            "model": "upstream-b"
+        });
+        match str_of(ctx, "model") {
+            "static-route" => Ok(json!([cand_a])),
+            "single-decision" => Ok(json!({
+                "candidates": [cand_a],
+                "decision": {
+                    "status": "single_candidate",
+                    "affinity": "created",
+                    "chosen_candidate": "cand-a",
+                    "latency_ms": 0
+                }
+            })),
+            "two-step-decision" | "ungranted-decision" => {
+                if ctx.get("prompt_digest").is_none_or(Value::is_null) {
+                    return Ok(json!({"need_prompt_digest": true}));
+                }
+                let next_count = read_mem_u64("mem.fixture_digest_calls") + 1;
+                let _ = host::storage_write(
+                    "mem.fixture_digest_calls",
+                    next_count.to_string().as_bytes(),
+                );
+                let url = if str_of(ctx, "model") == "ungranted-decision" {
+                    str_of(cfg, "ungranted_decision_url")
+                } else {
+                    str_of(cfg, "decision_url")
+                };
+                let body = serde_json::to_vec(&json!({
+                    "session_key": ctx["session_key"],
+                    "first_user_hash": ctx["first_user_hash"],
+                    "has_images": ctx["has_images"],
+                    "is_compact": ctx["is_compact"],
+                    "prompt_digest": ctx["prompt_digest"],
+                }))
+                .unwrap_or_default();
+                let req = json!({
+                    "method": "POST",
+                    "url": url,
+                    "headers": [{"name": "content-type", "value": b64("application/json")}],
+                    "body": host::body_from_bytes(&body),
+                    "timeout-ms": 800,
+                });
+                match host::http_send(&req) {
+                    Ok(resp) => {
+                        let bh = resp["body"].as_u64().unwrap_or(0) as u32;
+                        let _ = host::body_read_all(bh);
+                        let elapsed = resp.get("elapsed-ms").and_then(Value::as_u64).unwrap_or(0);
+                        Ok(json!({
+                            "candidates": [cand_b, cand_a],
+                            "decision": {
+                                "status": "selected",
+                                "affinity": "created",
+                                "chosen_candidate": "cand-b",
+                                "confidence": 0.91,
+                                "effective_timeout_ms": 800,
+                                "latency_ms": elapsed
+                            }
+                        }))
+                    }
+                    Err(e) => {
+                        let reason = if e.code == "capability-denied" {
+                            "host_not_granted"
+                        } else {
+                            "http_error"
+                        };
+                        Ok(json!({
+                            "candidates": [cand_a, cand_b],
+                            "decision": {
+                                "status": "fallback",
+                                "affinity": "created",
+                                "chosen_candidate": "cand-a",
+                                "effective_timeout_ms": 800,
+                                "latency_ms": 0,
+                                "fallback_reason": reason
+                            }
+                        }))
+                    }
+                }
+            }
+            _ => Ok(json!([])),
+        }
     }
 
     #[cfg(target_arch = "wasm32")]

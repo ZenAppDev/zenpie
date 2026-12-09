@@ -835,3 +835,104 @@ fn call_error_maps_to_wit_codes() {
     );
     let _ = HttpPolicy::default();
 }
+
+/// 宿主 `Op::Http` 成功响应信封附带向后兼容可选字段 `elapsed-ms`，不改动 `.wit`。
+#[tokio::test]
+async fn wasm_http_send_populates_elapsed_ms_field() {
+    struct DelayedHttp(Duration);
+    impl zenpie_host::wasm::HttpTransport for DelayedHttp {
+        fn send(
+            &self,
+            _req: zenpie_host::wasm::OutboundRequest,
+        ) -> zenpie_host::bus::BoxFuture<
+            'static,
+            Result<zenpie_host::wasm::InboundResponse, zenpie_host::bus::PluginError>,
+        > {
+            let d = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(d).await;
+                Ok(zenpie_host::wasm::InboundResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: zenpie_host::wasm::Body::from_bytes(b"{\"ok\":true}".to_vec()),
+                })
+            })
+        }
+    }
+
+    let rt = runtime();
+    let spec = observer("fixture-elapsed").allow_hosts(&["decision.example.com"]);
+    let plugin = load(
+        &rt,
+        &spec,
+        GuestVariant::Gateway,
+        HostServices {
+            http: Some(Arc::new(DelayedHttp(Duration::from_millis(60)))),
+            ..HostServices::default()
+        },
+    );
+    let out = event(
+        &plugin,
+        "http-full",
+        json!({"req": {"method": "POST", "url": "https://decision.example.com/systemone", "headers": []}}),
+    )
+    .await
+    .expect("http-full");
+    assert_eq!(out["status"], 200);
+    let elapsed = out["elapsed-ms"].as_u64().expect("elapsed-ms");
+    assert!(elapsed >= 50, "elapsed-ms 应反映宿主实测耗时：{elapsed}");
+}
+
+/// 未声明 `capabilities.storage = true` 的 Wasm 插件读写 `mem.*` 易失键同样被拒绝。
+#[tokio::test]
+async fn wasm_mem_storage_enforces_storage_capability() {
+    let rt = runtime();
+    let dir = tempfile::tempdir().expect("dir");
+    let storage = Arc::new(zenpie_host::wasm::DirStorage::new(dir.path()));
+    let denied = load(
+        &rt,
+        &observer("fixture-no-storage"),
+        GuestVariant::Gateway,
+        HostServices {
+            storage: Some(storage.clone()),
+            ..HostServices::default()
+        },
+    );
+    let err = event(
+        &denied,
+        "storage",
+        json!({"op": "write", "key": "mem.aff.00", "value": "x"}),
+    )
+    .await
+    .expect_err("未声明 storage 必须拒绝 mem.*");
+    assert_eq!(err.code, ErrorCode::CapabilityDenied);
+
+    let allowed = load(
+        &rt,
+        &observer("fixture-with-storage").with_storage(true),
+        GuestVariant::Gateway,
+        HostServices {
+            storage: Some(storage),
+            ..HostServices::default()
+        },
+    );
+    event(
+        &allowed,
+        "storage",
+        json!({"op": "write", "key": "mem.aff.00", "value": "ok"}),
+    )
+    .await
+    .expect("声明 storage 允许写 mem.*");
+    let got = event(
+        &allowed,
+        "storage",
+        json!({"op": "read", "key": "mem.aff.00"}),
+    )
+    .await
+    .expect("read mem.*");
+    assert_eq!(got, json!("ok"));
+    assert!(
+        !dir.path().join("fixture-with-storage/data").exists(),
+        "Wasm 写 mem.* 不得创建磁盘 data 目录"
+    );
+}

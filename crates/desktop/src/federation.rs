@@ -995,6 +995,7 @@ mod tests {
             stop_reason: Some("end_turn".into()),
             error_summary: None,
             hops,
+            decision: None,
         }
     }
 

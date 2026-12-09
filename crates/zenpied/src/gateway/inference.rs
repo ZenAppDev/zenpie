@@ -27,6 +27,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -34,7 +35,7 @@ use std::time::Instant;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpTool, FederationModel,
     ModelProviderOrigin, NetworkZone, PeerHealth, PipelineSurface, ProviderModelFetchStatus,
-    ProviderModelLimit, TraceHop, federation_headers, paths,
+    ProviderModelLimit, RouteDecisionTrace, TraceHop, federation_headers, paths,
 };
 use zenpie_core::crypto::{generate_secret, verify_secret};
 use zenpie_decl::LoadMode;
@@ -52,6 +53,10 @@ use super::protocol::{TranslationError, attach_warning_header, normalize_protoco
 use super::provider_models::{
     EFFORT_ORDER, clamp_effort, is_anthropic_adaptive_model, is_gemini_3_or_newer,
     normalize_effort_list,
+};
+use super::routing::{
+    RouteFeatures, RouterStepReply, build_prompt_digest, extract_route_features,
+    parse_router_reply, should_break_affinity,
 };
 use super::trace::{TraceBuilder, TraceTelemetry, hop};
 
@@ -607,6 +612,8 @@ where
 /// `plugin = "peer", provider = "<peer_id>"` 紧凑透传写法。
 #[derive(Debug, Clone, serde::Deserialize)]
 struct RouteCandidate {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default = "default_target")]
     target: String,
     #[serde(default, deserialize_with = "deserialize_null_string")]
@@ -767,6 +774,7 @@ fn resolve_provider_qualified_candidates(
         return Vec::new();
     };
     vec![RouteCandidate {
+        id: None,
         target: "provider".into(),
         plugin: entry.plugin_id,
         provider: entry.provider_id,
@@ -777,6 +785,70 @@ fn resolve_provider_qualified_candidates(
         allow_protocol_translation: true,
         allow_cross_zone_fallback: false,
     }]
+}
+
+/// 两步按需选路：Step 1 固定 `prompt_digest: null`；仅当插件返回 `{"need_prompt_digest": true}`
+/// 时构造一次脱敏摘要并重入，严格限制最多调用 2 次防止死循环。
+#[allow(clippy::too_many_arguments)]
+async fn resolve_route_candidates(
+    s: &Shared,
+    request: &Value,
+    protocol: InferenceProtocol,
+    translatable_protocols: &[String],
+    model: &str,
+    agent: Option<&str>,
+    stream: bool,
+    exact_only: bool,
+    now_ms: u64,
+    features: &RouteFeatures,
+) -> (Vec<RouteCandidate>, Option<RouteDecisionTrace>) {
+    let protocol_str = protocol.as_str();
+    // 兼容旧版 router-core v0.1.x：`protocol` 对 OpenAI Chat 传 `"openai"`，同时附带 `canonical_protocol` 与 `translatable_protocols`
+    let mut route_ctx = json!({
+        "op": "route",
+        "model": model,
+        "protocol": protocol.router_compat_str(),
+        "canonical_protocol": protocol_str,
+        "translatable_protocols": translatable_protocols,
+        "agent": agent,
+        "stream": stream,
+        "exact_only": exact_only,
+        "now_ms": now_ms,
+        "session_key": features.session_key,
+        "first_user_hash": features.first_user_hash,
+        "has_images": features.has_images,
+        "is_compact": features.is_compact,
+        "prompt_digest": Value::Null,
+    });
+    let Ok(step1) = ask_router(s, route_ctx.clone()).await else {
+        return (Vec::new(), None);
+    };
+    match parse_router_reply::<RouteCandidate>(step1) {
+        RouterStepReply::Resolved {
+            candidates,
+            decision,
+        } => (candidates, decision),
+        RouterStepReply::NeedPromptDigest => {
+            let digest = build_prompt_digest(request, protocol_str, &s.keypools);
+            route_ctx["prompt_digest"] = serde_json::to_value(&digest).unwrap_or(Value::Null);
+            let Ok(step2) = ask_router(s, route_ctx).await else {
+                return (Vec::new(), None);
+            };
+            match parse_router_reply::<RouteCandidate>(step2) {
+                RouterStepReply::Resolved {
+                    candidates,
+                    decision,
+                } => (candidates, decision),
+                RouterStepReply::NeedPromptDigest => {
+                    tracing::warn!(
+                        %model,
+                        "router 插件在第二步仍返回 need_prompt_digest，已中止重入"
+                    );
+                    (Vec::new(), None)
+                }
+            }
+        }
+    }
 }
 
 /// 路由返回的一条本节点自有模型及其支持的协议与供应商元数据。
@@ -1544,7 +1616,7 @@ async fn gemini_proxy(
     .await
 }
 
-/// 转发给 provider / 对等节点时必须剥离的客户端请求头（其余如 `User-Agent`、协议头与原生 Agent 自定义头一律原样透传）。
+/// 转发给 provider / 对等节点时必须剥离的客户端请求头（其余如 `User-Agent`、6 家 Agent 会话头与协议头一律原样透传）。
 ///
 /// 包含客户端凭据、`x-zenpie-*` 联邦内部头、宿主保留的逐跳/传输头（与 `zenpie-host` 的 `RESERVED_HEADERS` 对齐），
 /// 以及 `accept-encoding`（避免上游返回压缩字节导致中间件或 403 错误体解析失效）。
@@ -1608,17 +1680,67 @@ fn retryable(code: ErrorCode) -> bool {
     )
 }
 
-async fn report_outcome(s: &Shared, candidate: &RouteCandidate, ok: bool, detail: &str) {
+#[derive(Debug, Clone)]
+struct OutcomeSession {
+    session_key: String,
+    route_model: String,
+    first_user_hash: String,
+}
+
+struct OutcomeArgs<'a> {
+    ok: bool,
+    detail: &'a str,
+    status: Option<u16>,
+    error_code: Option<&'a str>,
+    affinity_break: bool,
+    failover_rebind: bool,
+    clear_affinity: bool,
+}
+
+async fn report_outcome(
+    s: &Shared,
+    candidate: &RouteCandidate,
+    session: &OutcomeSession,
+    args: OutcomeArgs<'_>,
+) {
     if s.bus.active(Slot::Router).is_some() {
+        let now_ms = s.now_ms();
         let payload = if candidate.is_peer() {
             json!({"outcome": {
-                "target": "peer", "peer_id": candidate.resolved_peer_id(), "model": candidate.model,
-                "ok": ok, "detail": detail,
+                "target": "peer",
+                "peer_id": candidate.resolved_peer_id(),
+                "model": candidate.model,
+                "id": candidate.id,
+                "ok": args.ok,
+                "detail": args.detail,
+                "status": args.status,
+                "error_code": args.error_code,
+                "session_key": session.session_key,
+                "route_model": session.route_model,
+                "first_user_hash": session.first_user_hash,
+                "now_ms": now_ms,
+                "affinity_break": args.affinity_break,
+                "failover_rebind": args.failover_rebind,
+                "clear_affinity": args.clear_affinity,
             }})
         } else {
             json!({"outcome": {
-                "target": "provider", "plugin": candidate.plugin, "provider": candidate.provider,
-                "model": candidate.model, "ok": ok, "detail": detail,
+                "target": "provider",
+                "plugin": candidate.plugin,
+                "provider": candidate.provider,
+                "model": candidate.model,
+                "id": candidate.id,
+                "ok": args.ok,
+                "detail": args.detail,
+                "status": args.status,
+                "error_code": args.error_code,
+                "session_key": session.session_key,
+                "route_model": session.route_model,
+                "first_user_hash": session.first_user_hash,
+                "now_ms": now_ms,
+                "affinity_break": args.affinity_break,
+                "failover_rebind": args.failover_rebind,
+                "clear_affinity": args.clear_affinity,
             }})
         };
         let _ = s
@@ -1642,9 +1764,36 @@ async fn report_outcome(s: &Shared, candidate: &RouteCandidate, ok: bool, detail
         provider: (!candidate.provider.is_empty()).then(|| candidate.provider.clone()),
         peer_id: candidate.resolved_peer_id().map(str::to_string),
         model: candidate.model.clone().unwrap_or_default(),
-        ok,
+        ok: args.ok,
     };
     super::lock(&s.router_engine).record_outcome(&outcome);
+}
+
+async fn report_clear_affinity(s: &Shared, session: &OutcomeSession, detail: &str) {
+    if s.bus.active(Slot::Router).is_none() {
+        return;
+    }
+    let payload = json!({"outcome": {
+        "target": "route",
+        "ok": false,
+        "detail": detail,
+        "session_key": session.session_key,
+        "route_model": session.route_model,
+        "first_user_hash": session.first_user_hash,
+        "now_ms": s.now_ms(),
+        "affinity_break": true,
+        "failover_rebind": false,
+        "clear_affinity": true,
+    }});
+    let _ = s
+        .bus
+        .invoke(
+            &CallContext::host().with_budget(Duration::from_secs(5)),
+            Slot::Router,
+            "on-outcome",
+            &serde_json::to_vec(&payload).unwrap_or_default(),
+        )
+        .await;
 }
 
 fn peer_hop(peer_id: &str, model: Option<&str>, outcome: &str, detail: Option<String>) -> TraceHop {
@@ -2557,7 +2706,7 @@ async fn proxy(
     path: &str,
     gemini: Option<GeminiTarget>,
 ) -> Response {
-    let mut tb = TraceBuilder::new(s.instance_id(), "inference");
+    let mut tb = TraceBuilder::new_at(s.instance_id(), "inference", s.now_ms());
     tb.trace.protocol = Some(protocol.as_str().to_string());
     let mut trace_pushed = false;
     let resp = proxy_inner(
@@ -3001,20 +3150,22 @@ async fn proxy_dispatch(
     // 3. Direct peer-qualified `{peer_id}/{remote_model}` match
     // 4. Built-in `default_route` fallback
     let has_external_router = s.bus.active(Slot::Router).is_some();
-    let route_ctx = json!({
-        "op": "route",
-        "model": model,
-        "protocol": protocol.router_compat_str(),
-        "canonical_protocol": protocol_str,
-        "translatable_protocols": translatable_protocols,
-        "agent": effective_agent,
-        "stream": stream,
-        "exact_only": !has_external_router,
-    });
-    let mut candidates: Vec<RouteCandidate> = match ask_router(&s, route_ctx).await {
-        Ok(v) => serde_json::from_value(v).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
+    let route_now_ms = s.now_ms();
+    let features = extract_route_features(&request, headers, protocol_str, &caller.key_id, &model);
+    let (mut candidates, decision_trace) = resolve_route_candidates(
+        &s,
+        &request,
+        protocol,
+        &translatable_protocols,
+        &model,
+        effective_agent,
+        stream,
+        !has_external_router,
+        route_now_ms,
+        &features,
+    )
+    .await;
+    tb.trace.decision = decision_trace;
     if candidates.is_empty() {
         candidates = resolve_provider_qualified_candidates(
             &s,
@@ -3029,6 +3180,7 @@ async fn proxy_dispatch(
         && cfg_snapshot.peers.iter().any(|p| p.id == peer_id)
     {
         candidates.push(RouteCandidate {
+            id: None,
             target: "peer".into(),
             plugin: String::new(),
             provider: String::new(),
@@ -3076,6 +3228,15 @@ async fn proxy_dispatch(
     let mut attempted_private_zone = false;
     let mut exhausted_peers: BTreeSet<String> = BTreeSet::new();
 
+    let outcome_session = OutcomeSession {
+        session_key: features.session_key.clone(),
+        route_model: model.clone(),
+        first_user_hash: features.first_user_hash.clone(),
+    };
+    let mut had_target_failure = false;
+    let mut had_affinity_breaking_failure = false;
+    let mut cleared_affinity = false;
+
     for (i, candidate) in candidates.iter().enumerate() {
         let has_next = i + 1 < total;
         if candidate.is_peer() {
@@ -3118,6 +3279,8 @@ async fn proxy_dispatch(
                 continue;
             }
             let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
+                had_target_failure = true;
+                had_affinity_breaking_failure = true;
                 tb.hop(peer_hop(
                     peer_id,
                     cand_model,
@@ -3184,6 +3347,8 @@ async fn proxy_dispatch(
             let rt = s.peers.runtime(peer_id);
             // 0 ms 快速失败（08 规范 §4.5）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
             if !rec.enabled || rt.health == PeerHealth::Unreachable {
+                had_target_failure = true;
+                had_affinity_breaking_failure = true;
                 if is_private_peer {
                     attempted_private_zone = true;
                 }
@@ -3382,6 +3547,8 @@ async fn proxy_dispatch(
             let client = match build_peer_http(&s.dirs, &cfg_snapshot.net, &rec) {
                 Ok(c) => c,
                 Err(e) => {
+                    had_target_failure = true;
+                    had_affinity_breaking_failure = true;
                     if is_private_peer {
                         attempted_private_zone = true;
                     }
@@ -3446,6 +3613,8 @@ async fn proxy_dispatch(
                         || status.is_server_error())
                         && has_next
                     {
+                        had_target_failure = true;
+                        had_affinity_breaking_failure = true;
                         if is_private_peer {
                             attempted_private_zone = true;
                         }
@@ -3466,8 +3635,16 @@ async fn proxy_dispatch(
                         report_outcome(
                             &s,
                             candidate,
-                            false,
-                            &format!("peer status {}", status.as_u16()),
+                            &outcome_session,
+                            OutcomeArgs {
+                                ok: false,
+                                detail: &format!("peer status {}", status.as_u16()),
+                                status: Some(status.as_u16()),
+                                error_code: None,
+                                affinity_break: true,
+                                failover_rebind: false,
+                                clear_affinity: false,
+                            },
                         )
                         .await;
                         continue;
@@ -3483,11 +3660,23 @@ async fn proxy_dispatch(
                             Some(format!("HTTP {}", status.as_u16())),
                         );
                     }
+                    let is_ok = status.is_success();
+                    let aff_break = !is_ok && should_break_affinity(Some(status.as_u16()), None);
+                    let clear = aff_break;
+                    let rebind = is_ok && had_target_failure;
                     report_outcome(
                         &s,
                         candidate,
-                        status.is_success(),
-                        &format!("peer {}", status.as_u16()),
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: is_ok,
+                            detail: &format!("peer {}", status.as_u16()),
+                            status: Some(status.as_u16()),
+                            error_code: None,
+                            affinity_break: aff_break,
+                            failover_rebind: rebind,
+                            clear_affinity: clear,
+                        },
                     )
                     .await;
                     let mut out_headers = HeaderMap::new();
@@ -3502,9 +3691,11 @@ async fn proxy_dispatch(
                     }
                     let (tx, body_stream) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
                     let mut byte_stream = resp.bytes_stream();
+                    let shared_stream = Arc::clone(&s);
+                    let cand_stream = candidate.clone();
+                    let sess_stream = outcome_session.clone();
                     tokio::spawn(async move {
-                        while let Some(item) = futures_util::StreamExt::next(&mut byte_stream).await
-                        {
+                        while let Some(item) = byte_stream.next().await {
                             match item {
                                 Ok(chunk) => {
                                     if tx.send(Ok(chunk)).await.is_err() {
@@ -3514,6 +3705,23 @@ async fn proxy_dispatch(
                                 Err(e) => {
                                     let _ =
                                         tx.send(Err(PluginError::internal(e.to_string()))).await;
+                                    if is_ok {
+                                        report_outcome(
+                                            &shared_stream,
+                                            &cand_stream,
+                                            &sess_stream,
+                                            OutcomeArgs {
+                                                ok: false,
+                                                detail: "stream_interrupted",
+                                                status: None,
+                                                error_code: Some("device-unavailable"),
+                                                affinity_break: true,
+                                                failover_rebind: false,
+                                                clear_affinity: true,
+                                            },
+                                        )
+                                        .await;
+                                    }
                                     return;
                                 }
                             }
@@ -3647,6 +3855,8 @@ async fn proxy_dispatch(
                     );
                 }
                 Err(e) => {
+                    had_target_failure = true;
+                    had_affinity_breaking_failure = true;
                     if is_private_peer {
                         attempted_private_zone = true;
                     }
@@ -3665,7 +3875,25 @@ async fn proxy_dispatch(
                         None,
                         Some(format!("转发失败：{e}")),
                     );
-                    report_outcome(&s, candidate, false, "peer_unreachable").await;
+                    let clear = !has_next;
+                    if clear {
+                        cleared_affinity = true;
+                    }
+                    report_outcome(
+                        &s,
+                        candidate,
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: false,
+                            detail: "peer_unreachable",
+                            status: None,
+                            error_code: Some("device-unavailable"),
+                            affinity_break: true,
+                            failover_rebind: false,
+                            clear_affinity: clear,
+                        },
+                    )
+                    .await;
                     last = Some(pipeline_error_for(
                         protocol,
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -3966,6 +4194,8 @@ async fn proxy_dispatch(
         let plugin = match s.loader.plugin(&candidate.plugin).await {
             Ok(p) => p,
             Err(e) => {
+                had_target_failure = true;
+                had_affinity_breaking_failure = true;
                 if is_private_local {
                     attempted_private_zone = true;
                 }
@@ -4003,6 +4233,15 @@ async fn proxy_dispatch(
         let mut out = match call {
             Ok(out) => out,
             Err(e) => {
+                let detail = e.to_string();
+                let pe = e.into_plugin_error();
+                let aff_break = should_break_affinity(None, Some(pe.code));
+                had_target_failure = true;
+                had_affinity_breaking_failure |= aff_break;
+                let clear = !has_next && aff_break;
+                if clear {
+                    cleared_affinity = true;
+                }
                 if is_private_local {
                     attempted_private_zone = true;
                 }
@@ -4010,16 +4249,38 @@ async fn proxy_dispatch(
                     latency_ms: ms_since(t0),
                     upstream_protocol: needs_translation.then(|| target_protocol.clone()),
                     translated: needs_translation,
-                    ..provider_hop(candidate, "failed", Some(e.to_string()))
+                    ..provider_hop(candidate, "failed", Some(detail.clone()))
                 });
-                report_outcome(&s, candidate, false, &e.to_string()).await;
-                last = Some(plugin_error_pipeline(protocol, &e.into_plugin_error()));
+                report_outcome(
+                    &s,
+                    candidate,
+                    &outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: &detail,
+                        status: None,
+                        error_code: Some(pe.code.as_wit()),
+                        affinity_break: aff_break,
+                        failover_rebind: false,
+                        clear_affinity: clear,
+                    },
+                )
+                .await;
+                last = Some(plugin_error_pipeline(protocol, &pe));
                 continue;
             }
         };
         let mut resp = match unwrap_result(out.value.clone().unwrap_or(Value::Null)) {
             Ok(r) => r,
             Err(e) => {
+                let aff_break = should_break_affinity(None, Some(e.code));
+                let retry = retryable(e.code);
+                had_target_failure = true;
+                had_affinity_breaking_failure |= aff_break;
+                let clear = (!retry || !has_next) && aff_break;
+                if clear {
+                    cleared_affinity = true;
+                }
                 if is_private_local {
                     attempted_private_zone = true;
                 }
@@ -4029,8 +4290,21 @@ async fn proxy_dispatch(
                     translated: needs_translation,
                     ..provider_hop(candidate, "failed", Some(e.code.as_wit().to_string()))
                 });
-                report_outcome(&s, candidate, false, e.code.as_wit()).await;
-                let retry = retryable(e.code);
+                report_outcome(
+                    &s,
+                    candidate,
+                    &outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: e.code.as_wit(),
+                        status: None,
+                        error_code: Some(e.code.as_wit()),
+                        affinity_break: aff_break,
+                        failover_rebind: false,
+                        clear_affinity: clear,
+                    },
+                )
+                .await;
                 last = Some(plugin_error_pipeline(protocol, &e));
                 if retry {
                     continue;
@@ -4042,6 +4316,8 @@ async fn proxy_dispatch(
         // 429 / 5xx / 凭证失效（401、403）都是「这个候选现在不可用」，换下一个候选；
         // 其余 4xx 是请求本身的问题，原样返回给客户端
         if (status == 429 || status == 401 || status == 403 || status >= 500) && has_next {
+            had_target_failure = true;
+            had_affinity_breaking_failure = true;
             if is_private_local {
                 attempted_private_zone = true;
             }
@@ -4052,7 +4328,21 @@ async fn proxy_dispatch(
                 translated: needs_translation,
                 ..provider_hop(candidate, "failed", None)
             });
-            report_outcome(&s, candidate, false, &format!("status {status}")).await;
+            report_outcome(
+                &s,
+                candidate,
+                &outcome_session,
+                OutcomeArgs {
+                    ok: false,
+                    detail: &format!("status {status}"),
+                    status: Some(status),
+                    error_code: None,
+                    affinity_break: true,
+                    failover_rebind: false,
+                    clear_affinity: false,
+                },
+            )
+            .await;
             continue;
         }
         let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -4136,7 +4426,10 @@ async fn proxy_dispatch(
             }
         }
         let _ = sent_effort;
-        report_outcome(&s, candidate, status < 400, &format!("status {status}")).await;
+        let is_ok = status < 400;
+        let aff_break = !is_ok && should_break_affinity(Some(status), None);
+        let clear = aff_break;
+        let rebind = is_ok && had_target_failure;
         tb.trace.actual_model = Some(eff_model.to_string());
         if let Some((lease, req_meta, mut warnings, _req_hold)) = translated_ctx {
             let resp_ctx = json!({
@@ -4181,28 +4474,82 @@ async fn proxy_dispatch(
                         &warnings,
                         proto_cfg.expose_warning_header,
                     );
+                    let tr_ok = tr.status < 400;
+                    let tr_aff_break = !tr_ok && should_break_affinity(Some(tr.status), None);
                     tb.hop(TraceHop {
                         status: Some(tr.status),
                         latency_ms: ms_since(t0),
                         upstream_protocol: Some(target_protocol.clone()),
                         translated: true,
                         translation_warnings: warnings,
-                        ..provider_hop(
-                            candidate,
-                            if tr.status < 400 { "ok" } else { "failed" },
-                            None,
-                        )
+                        ..provider_hop(candidate, if tr_ok { "ok" } else { "failed" }, None)
                     });
                     let mut hold = vec![out];
                     if let Some(h) = tr.hold_output {
                         hold.push(h);
                     }
+                    report_outcome(
+                        &s,
+                        candidate,
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: tr_ok,
+                            detail: &format!("status {}", tr.status),
+                            status: Some(tr.status),
+                            error_code: None,
+                            affinity_break: tr_aff_break,
+                            failover_rebind: tr_ok && had_target_failure,
+                            clear_affinity: tr_aff_break,
+                        },
+                    )
+                    .await;
+                    let body_for_pipeline = if tr_ok && !outcome_session.session_key.is_empty() {
+                        let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+                        let shared_stream = Arc::clone(&s);
+                        let cand_stream = candidate.clone();
+                        let sess_stream = outcome_session.clone();
+                        let mut body = tr.body;
+                        tokio::spawn(async move {
+                            while let Some(item) = body.next_chunk().await {
+                                match item {
+                                    Ok(chunk) => {
+                                        if tx.send(Ok(chunk)).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let code_str = e.code.as_wit().to_string();
+                                        let _ = tx.send(Err(e)).await;
+                                        report_outcome(
+                                            &shared_stream,
+                                            &cand_stream,
+                                            &sess_stream,
+                                            OutcomeArgs {
+                                                ok: false,
+                                                detail: "stream_interrupted",
+                                                status: None,
+                                                error_code: Some(&code_str),
+                                                affinity_break: true,
+                                                failover_rebind: false,
+                                                clear_affinity: true,
+                                            },
+                                        )
+                                        .await;
+                                        return;
+                                    }
+                                }
+                            }
+                        });
+                        wrapped
+                    } else {
+                        tr.body
+                    };
                     return (
                         PipelineResponse {
                             status: StatusCode::from_u16(tr.status)
                                 .unwrap_or(StatusCode::BAD_GATEWAY),
                             headers: tr.headers,
-                            body: tr.body,
+                            body: body_for_pipeline,
                             hold,
                             leases: tr.hold_lease.into_iter().collect(),
                         },
@@ -4218,6 +4565,12 @@ async fn proxy_dispatch(
                     );
                 }
                 Err(e) => {
+                    had_target_failure = true;
+                    had_affinity_breaking_failure = true;
+                    let clear_tr = !has_next;
+                    if clear_tr {
+                        cleared_affinity = true;
+                    }
                     tb.hop(TraceHop {
                         status: Some(status),
                         latency_ms: ms_since(t0),
@@ -4229,6 +4582,21 @@ async fn proxy_dispatch(
                             Some(format!("protocol_translation_failed: {}", e.message())),
                         )
                     });
+                    report_outcome(
+                        &s,
+                        candidate,
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: false,
+                            detail: "protocol_translation_failed",
+                            status: Some(status),
+                            error_code: None,
+                            affinity_break: true,
+                            failover_rebind: false,
+                            clear_affinity: clear_tr,
+                        },
+                    )
+                    .await;
                     last = Some(pipeline_error_for(
                         protocol,
                         StatusCode::BAD_GATEWAY,
@@ -4242,8 +4610,23 @@ async fn proxy_dispatch(
         tb.hop(TraceHop {
             status: Some(status),
             latency_ms: ms_since(t0),
-            ..provider_hop(candidate, if status < 400 { "ok" } else { "failed" }, None)
+            ..provider_hop(candidate, if is_ok { "ok" } else { "failed" }, None)
         });
+        report_outcome(
+            &s,
+            candidate,
+            &outcome_session,
+            OutcomeArgs {
+                ok: is_ok,
+                detail: &format!("status {status}"),
+                status: Some(status),
+                error_code: None,
+                affinity_break: aff_break,
+                failover_rebind: rebind,
+                clear_affinity: clear,
+            },
+        )
+        .await;
         let mut resp_headers = HeaderMap::new();
         for h in &upstream_headers_wire {
             let (Some(name), Some(value)) = (
@@ -4274,11 +4657,52 @@ async fn proxy_dispatch(
                 HeaderValue::from_static("true"),
             );
         }
+        let body_for_pipeline = if is_ok && !outcome_session.session_key.is_empty() {
+            let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+            let shared_stream = Arc::clone(&s);
+            let cand_stream = candidate.clone();
+            let sess_stream = outcome_session.clone();
+            tokio::spawn(async move {
+                let mut body = upstream;
+                while let Some(item) = body.next_chunk().await {
+                    match item {
+                        Ok(chunk) => {
+                            if tx.send(Ok(chunk)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => {
+                            let code_str = e.code.as_wit().to_string();
+                            let _ = tx.send(Err(e)).await;
+                            report_outcome(
+                                &shared_stream,
+                                &cand_stream,
+                                &sess_stream,
+                                OutcomeArgs {
+                                    ok: false,
+                                    detail: "stream_interrupted",
+                                    status: None,
+                                    error_code: Some(&code_str),
+                                    affinity_break: true,
+                                    failover_rebind: false,
+                                    clear_affinity: true,
+                                },
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                }
+            });
+            wrapped
+        } else {
+            upstream
+        };
         return (
             PipelineResponse {
                 status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
                 headers: resp_headers,
-                body: upstream,
+                body: body_for_pipeline,
                 hold: vec![out],
                 leases: Vec::new(),
             },
@@ -4292,6 +4716,9 @@ async fn proxy_dispatch(
                 stream,
             },
         );
+    }
+    if had_affinity_breaking_failure && !cleared_affinity {
+        report_clear_affinity(&s, &outcome_session, "all_candidates_failed").await;
     }
     let failed = last.unwrap_or_else(|| {
         pipeline_error_for(
@@ -5613,5 +6040,124 @@ mod tests {
         // Non-effort 400 error MUST NOT trigger effort clamping
         let unrelated = br#"{"error":{"message":"Invalid max_tokens value, must be low or high"}}"#;
         assert_eq!(parse_effort_refusal_accepted(unrelated, "xhigh"), None);
+    }
+}
+
+#[cfg(test)]
+mod decision_host_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use zenpie_core::config::GatewayConfig;
+    use zenpie_core::crypto::MasterKey;
+    use zenpie_host::HostPolicy;
+    use zenpie_host::bus::{BoxFuture, BusError, SlotHandler};
+    use zenpie_host::probe::CrashGuard;
+    use zenpie_host::wasm::HttpPolicy;
+    use zenpie_x::dirs::Dirs;
+
+    fn make_shared() -> (tempfile::TempDir, Arc<Shared>) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("ensure dirs");
+        let key = MasterKey::from_bytes([0x55; 32]);
+        let guard = Arc::new(CrashGuard::open(dirs.state.clone()).expect("guard"));
+        let shared = Shared::new(
+            dirs,
+            "inst_test".into(),
+            key,
+            GatewayConfig::default(),
+            HostPolicy::default(),
+            HttpPolicy::default(),
+            guard,
+            false,
+        )
+        .expect("shared");
+        (tmp, shared)
+    }
+
+    struct LoopingRouter(Arc<AtomicUsize>);
+
+    impl SlotHandler for LoopingRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(serde_json::to_vec(&json!({"need_prompt_digest": true})).unwrap_or_default())
+            })
+        }
+    }
+
+    struct LegacyArrayRouter;
+
+    impl SlotHandler for LegacyArrayRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            Box::pin(async move { Ok(serde_json::to_vec(&json!([])).unwrap_or_default()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn two_step_router_reentry_stops_at_max_two_calls() {
+        let (_tmp, shared) = make_shared();
+        let calls = Arc::new(AtomicUsize::new(0));
+        shared
+            .bus
+            .activate(
+                Slot::Router,
+                "loop-router",
+                Arc::new(LoopingRouter(Arc::clone(&calls))),
+            )
+            .expect("activate");
+        let req = json!({"model": "smart", "messages": [{"role": "user", "content": "hello"}]});
+        let headers = HeaderMap::new();
+        let features = extract_route_features(&req, &headers, "openai", "k1", "smart");
+        let (cands, decision) = resolve_route_candidates(
+            &shared,
+            &req,
+            InferenceProtocol::OpenAiChat,
+            &[],
+            "smart",
+            None,
+            false,
+            false,
+            1000,
+            &features,
+        )
+        .await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "最多重入一次，总调用数严格为 2"
+        );
+        assert!(cands.is_empty());
+        assert!(decision.is_none());
+    }
+
+    #[tokio::test]
+    async fn router_status_degrades_gracefully_for_missing_and_legacy_router() {
+        let (_tmp, shared) = make_shared();
+
+        // 1. 无路由插件时返回默认空 RouterStatus
+        let Json(status) = super::super::admin::router_status(State(Arc::clone(&shared))).await;
+        assert_eq!(status, zenpie_api::RouterStatus::default());
+
+        // 2. 旧版路由插件对 op=status 返回数组时优雅降级并保留 plugin_id
+        shared
+            .bus
+            .activate(Slot::Router, "legacy-router", Arc::new(LegacyArrayRouter))
+            .expect("activate");
+        let Json(status) = super::super::admin::router_status(State(Arc::clone(&shared))).await;
+        assert_eq!(status.plugin_id.as_deref(), Some("legacy-router"));
+        assert!(status.groups.is_empty());
+        assert_eq!(status.affinity.entries, 0);
     }
 }

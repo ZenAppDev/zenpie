@@ -297,14 +297,17 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 .http
                 .clone()
                 .ok_or_else(|| CallError::Trap("http 服务缺失".into()))?;
+            let started = Instant::now();
             let envelope = match http.send(req).await {
                 Ok(resp) => {
+                    let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
                     let table = bodies_of(store)?;
                     match lock(&table).insert(resp.body) {
                         Ok(h) => json!({"ok": {
                             "status": resp.status,
                             "headers": encode_headers(&resp.headers),
                             "body": h,
+                            "elapsed-ms": elapsed_ms,
                         }}),
                         Err(e) => json!({"err": e.to_wire()}),
                     }

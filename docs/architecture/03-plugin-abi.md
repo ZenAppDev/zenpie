@@ -162,6 +162,8 @@ cargo build --target wasm32-unknown-unknown --release
 - `assets/`（可选）：声明包或混合包附带的静态模板、Skills 或规则文件。
 - `data/`（运行期按需创建）：隔离 KV 存储目录，仅当 `capabilities.storage = true` 时开放。
 
+> **`mem.*` 易失内存键约定**：当 `capabilities.storage = true` 时，键名以 `mem.` 开头的 `storage-read` / `storage-write` / `storage-delete` 调用直接读写宿主进程内存中的插件隔离键值表，绝不落盘至 `data/`；同一插件的多个并发 Wasm 实例实时共享该内存表且不受闲置实例回收影响，在宿主进程退出、插件停用（`deactivate`）或热重载切换（`reload`）时自动清空。`mem.*` 键同样遵守 1–128 字节 `[A-Za-z0-9._-]` 键名校验与宿主单插件内存配额上限（其中以 `\x00ZPCAS01` + 8 字节小端版本号封装的值按原子比较并交换写入，版本失配返回 `state-mismatch`）。
+
 ### 6.2 GitHub 仓库分发、索引自发现与无密钥签名信任模型
 
 索引自发现、来源绑定校验与权限 Diff 热更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，实现以 [`crates/zenpie-host/src/discovery.rs`](../../crates/zenpie-host/src/discovery.rs) 为准。
@@ -182,7 +184,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 - **版本兼容**：`schema_version` 固定为 `1`；`abi_version` 与可选的 `decl_version` 仅支持 `1.x`（预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 - **模块与基数一致**：`[[modules]]` 至少包含 1 项，模块名在插件内唯一，且 `cardinality` 必须与槽位内置基数一致（不得伪报）。
 - **导航槽位限制**：`[ui].nav_slot = "capability"` 仅允许独占槽位使用；多例插件（如 `provider`、`agent`）必须设为 `"none"`，由宿主统一聚合展示。
-- **最小权限默认拒绝**：`[capabilities]` 缺省全为空 / `false`，未声明能力一律拒绝；`agent_paths` 与 `probe_binaries` 仅允许 `skills` / `agent` 本地槽位声明。
+- **最小权限默认拒绝**：`[capabilities]` 缺省全为空 / `false`，未声明能力一律拒绝；`storage = true` 同时开放持久化 `data/` 与进程内存易失 `mem.*` KV；`agent_paths` 与 `probe_binaries` 仅允许 `skills` / `agent` 本地槽位声明。
 - **provider 内网能力需要宿主 v0.4.3+**：`allow_private_network = true` 仅允许纯 provider 插件声明，放行白名单目标的 RFC1918 私网与 IPv6 ULA（包括 DNS 解析结果）；回环、链路本地、CGNAT 与云元数据地址仍拒绝。旧宿主会忽略该字段，因此依赖此能力的插件必须将 `min_host_version` 设为 `0.4.3` 或更高版本。
 - **资源期望受宿主钳制**：`[limits]`（`max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`）仅作期望值，运行期受宿主硬上限钳制。
 
