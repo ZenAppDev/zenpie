@@ -9641,7 +9641,7 @@ version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hkdf 0.12.4",
  "reqwest",
  "rustls",
@@ -9759,7 +9759,6 @@ version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "zenpie-abi",
  "zenpie-decl",
  "zenpie-plugin",
@@ -9787,7 +9786,7 @@ dependencies = [
  "dunce",
  "flate2",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "reqwest",

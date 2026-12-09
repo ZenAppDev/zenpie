@@ -15,7 +15,6 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -350,27 +349,14 @@ pub fn http_client() -> Result<HttpClient, OtaError> {
 
 /// 构建纯 Rust `rustls-graviola` HTTPS 客户端，并追加自定义/企业 CA PEM 根证书。
 pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
-
-    let provider = Arc::new(rustls_graviola::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut extra_pems = Vec::with_capacity(extra_roots_pem.len());
     for path in extra_roots_pem {
         let bytes = fs::read(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
-        for cert in CertificateDer::pem_slice_iter(&bytes) {
-            let der = cert.map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-            roots
-                .add(der)
-                .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-        }
+        extra_pems.push(bytes);
     }
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let pem_slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
+    let tls = crate::tls::client_config(true, &pem_slices, false)
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))

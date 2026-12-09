@@ -1,16 +1,19 @@
-//! 三平台系统原语：原子写、标准目录、IPC、钥匙串与进程回收。
+//! 三平台系统原语：原子写、标准目录、IPC、进程回收、代理、纯 Rust TLS、安全归档、OTA 与跨设备同步。
 //!
 //! 已落地：
 //!
+//! - [`archive`]：纯 Rust 安全 `.tar.gz` 解压与流式限额哈希；
 //! - [`atomic_write`]：原子写（§2.2「原子写与动态加载」）；
 //! - [`autostart`]：三平台用户级开机自启（LaunchAgent / systemd --user / HKCU Run）；
 //! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离；
 //! - [`ipc`]：本机 IPC 与单实例（Unix 域套接字 / Windows 命名管道）；
 //! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
-//! - [`proxy`]：跨平台代理探测与 Windows WinINET 系统代理读取。
+//! - [`proxy`]：跨平台代理探测与 Windows WinINET 系统代理读取；
+//! - [`tls`]：纯 Rust `rustls-graviola` 客户端 TLS 配置原语。
 
 #![forbid(unsafe_code)]
 
+pub mod archive;
 pub mod autostart;
 pub mod dirs;
 pub mod ipc;
@@ -18,6 +21,7 @@ pub mod ota;
 pub mod process;
 pub mod proxy;
 pub mod sync;
+pub mod tls;
 
 use std::fs::{self, File};
 use std::io::{self, Write};

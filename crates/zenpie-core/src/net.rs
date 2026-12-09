@@ -9,8 +9,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject;
 use thiserror::Error;
 
 /// 构建客户端失败。
@@ -75,15 +73,16 @@ impl Default for NetConfig {
 
 /// 纯 Rust `CryptoProvider`（graviola）。
 pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls_graviola::default_provider())
+    zenpie_x::tls::crypto_provider()
 }
 
 /// 按配置组装根证书库。
 pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError> {
-    let mut store = rustls::RootCertStore::empty();
-    if config.webpki_roots {
-        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    }
+    let mut store = if config.webpki_roots {
+        zenpie_x::tls::webpki_root_store()
+    } else {
+        rustls::RootCertStore::empty()
+    };
     if config.native_roots {
         // 系统证书库读失败不致命：容器里常常没有，webpki-roots 兜底。
         let native = rustls_native_certs::load_native_certs();
@@ -92,17 +91,8 @@ pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError>
         }
     }
     for pem in &config.extra_roots_pem {
-        let mut added = 0;
-        for cert in CertificateDer::pem_slice_iter(pem) {
-            let cert = cert.map_err(|e| NetError::RootCert(e.to_string()))?;
-            store
-                .add(cert)
-                .map_err(|e| NetError::RootCert(e.to_string()))?;
-            added += 1;
-        }
-        if added == 0 {
-            return Err(NetError::RootCert("PEM 中没有证书".into()));
-        }
+        let _ = zenpie_x::tls::add_pem_roots(&mut store, pem, true)
+            .map_err(|e| NetError::RootCert(e.to_string()))?;
     }
     Ok(store)
 }
@@ -110,13 +100,7 @@ pub fn root_store(config: &NetConfig) -> Result<rustls::RootCertStore, NetError>
 /// 用 graviola provider 构建 `rustls` 客户端配置。
 pub fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> {
     let roots = root_store(config)?;
-    let mut tls = rustls::ClientConfig::builder_with_provider(crypto_provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| NetError::Tls(e.to_string()))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(tls)
+    zenpie_x::tls::client_config_with_roots(roots).map_err(|e| NetError::Tls(e.to_string()))
 }
 
 /// 判断直连目标地址是否属于公网，包含 IP 字面量与实际连接使用的 DNS 地址。
