@@ -1,25 +1,35 @@
-//! 实时「插件中心」页（02-layout.md §4.3、05 规范 §6.3、11 规范 §4.1）：
-//! - 双宿主（网关 `zenpied` + 本机 `zenpie-agent`）统一生命周期：安装、启停、独占槽位切换、
-//!   版本锁定（Pin）、热重载、待确认信任、回退与带二次确认弹窗的彻底卸载；
-//! - 订阅源与单插件 GitHub 仓库直接安装原生抽屉；
-//! - 单插件「权限与设置」原生抽屉（声明能力只读展示、运行期 `granted-hosts` 与模块 JSON 设置）。
+//! Google Material 3 Plugins Center (`插件管理`):
+//! - Connected category sub-tabs (`全部` / `模型源` / `AI 工具` / `请求处理` / `数据统计` / `插件市场`)
+//!   with live counts, synced with `ShellView::plugin_filter_tab()` and `set_plugin_tab(...)`.
+//! - Clean stacked tonal plugin rows with enable switches, version/status metadata, and
+//!   `配置与详情` opening a smooth `animate_sheet_enter` 520px Plugin Inspector Sheet.
+//! - Generic `zenpie-decl 1.1` native renderer (`StatusView`, `ConfigSchema`, `ActionSpec`,
+//!   and read-only `DeclNode`) with encrypted `Secret { pool }` integration, native `AllowHosts`,
+//!   action confirmation flows, and a collapsible `高级 JSON 配置` escape hatch.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use zenpie_api::{PluginUpdateStatus, SourceInfo};
+use zenpie_api::{PluginUpdateStatus, PoolStatus, SourceInfo};
+use zenpie_decl::{
+    ActionSpec, ActionStyle, ConfigSchema, DeclNode, FieldKind, FieldSpec, PluginUiDescribe,
+    StatusTone, StatusView, VisibleWhen,
+};
 
 use super::components::{
-    c, empty_state_card, hairline_h, mono, mono_chip, page_header_bar, scroll_column, status_pill,
-    subtle_pill, surface_card, text,
+    c, dot, empty_state_card, hairline_h, mask_account, mono, page_header_bar, scroll_column,
+    section_heading, status_pill, text, tonal_section, weight,
 };
+use super::key_sheet::{open_add_key_sheet, open_edit_key_sheet};
+use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_synced_ago};
 use super::*;
 use crate::plugins::{
@@ -28,19 +38,9 @@ use crate::plugins::{
 };
 use crate::session::Command;
 
-fn plugin_state_status(state_label: &str, active: bool) -> Status {
-    if active {
-        Status::Ok
-    } else if state_label.contains("待确认") {
-        Status::Warn
-    } else if state_label.contains("隔离")
-        || state_label.contains("失败")
-        || state_label.contains("拒绝")
-    {
-        Status::Error
-    } else {
-        Status::Idle
-    }
+thread_local! {
+    static INSPECTED_PLUGIN_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static INSPECTOR_VIEW_CACHE: RefCell<Option<WeakEntity<PluginInspectorView>>> = const { RefCell::new(None) };
 }
 
 fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
@@ -61,6 +61,71 @@ fn parse_hosts_text(raw: &str) -> Vec<String> {
     out
 }
 
+fn parse_string_list(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Classify whether an installed plugin belongs to a given [`PluginTab`] category.
+fn plugin_matches_tab(row: &InstalledPluginRow, tab: PluginTab) -> bool {
+    match tab {
+        PluginTab::All => true,
+        PluginTab::Provider => row.slots.iter().any(|s| s == "provider"),
+        PluginTab::Agent => row.slots.iter().any(|s| s == "agent"),
+        PluginTab::Middleware => row
+            .slots
+            .iter()
+            .any(|s| matches!(s.as_str(), "middleware" | "protocol" | "router")),
+        PluginTab::Observer => row.slots.iter().any(|s| s == "observer"),
+        PluginTab::Catalog => false,
+    }
+}
+
+/// Everyday Chinese category label for a plugin based on its declared capabilities.
+fn plugin_category_label(slots: &[String]) -> &'static str {
+    if slots.iter().any(|s| s == "provider") {
+        "模型源"
+    } else if slots.iter().any(|s| s == "agent") {
+        "AI 工具"
+    } else if slots.iter().any(|s| s == "observer") {
+        "数据统计"
+    } else if slots
+        .iter()
+        .any(|s| matches!(s.as_str(), "middleware" | "protocol" | "router"))
+    {
+        "请求处理"
+    } else if slots.iter().any(|s| s == "mcp") {
+        "MCP 工具"
+    } else if slots.iter().any(|s| s == "skills") {
+        "技能库"
+    } else {
+        "扩展插件"
+    }
+}
+
+/// Everyday Chinese status label (no internal jargon).
+fn friendly_plugin_status(row: &InstalledPluginRow) -> (Status, &'static str) {
+    if !row.pending_reasons.is_empty() {
+        return (Status::Warn, "待确认");
+    }
+    if row.state_label.contains("拒绝") || row.state_label.contains("隔离") {
+        return (Status::Error, "已隔离");
+    }
+    if row.state_label.contains("失败") {
+        return (Status::Error, "加载异常");
+    }
+    if row.active {
+        (Status::Ok, "运行中")
+    } else if row.enabled {
+        (Status::Ok, "已验证")
+    } else {
+        (Status::Idle, "已停用")
+    }
+}
+
 fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
     let list = |key: &str| -> Vec<String> {
@@ -76,67 +141,290 @@ fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     };
     let hosts = list("http_allow_hosts");
     if !hosts.is_empty() {
-        rows.push(("声明出站域名", hosts.join(", ")));
-    }
-    let use_slots = list("use_slots");
-    if !use_slots.is_empty() {
-        rows.push(("总线槽位", use_slots.join(", ")));
+        rows.push(("声明访问域名", hosts.join(", ")));
     }
     if caps.get("storage").and_then(Value::as_bool) == Some(true) {
-        rows.push(("隔离存储", "已启用（插件独立 data/ 目录）".into()));
+        rows.push(("独立存储", "已开启（仅访问插件自有目录）".into()));
     }
     let agent_paths = list("agent_paths");
     if !agent_paths.is_empty() {
-        rows.push(("本地只读路径", agent_paths.join(", ")));
+        rows.push(("读取本机配置路径", agent_paths.join(", ")));
     }
     let probe_bins = list("probe_binaries");
     if !probe_bins.is_empty() {
-        rows.push(("探测二进制", probe_bins.join(", ")));
+        rows.push(("检测本机命令", probe_bins.join(", ")));
     }
     rows
 }
 
+fn status_tone_to_status(tone: StatusTone) -> Status {
+    match tone {
+        StatusTone::Ok => Status::Ok,
+        StatusTone::Warn => Status::Warn,
+        StatusTone::Error => Status::Error,
+        StatusTone::Neutral | StatusTone::Unknown | _ => Status::Idle,
+    }
+}
+
+/// Evaluate a [`VisibleWhen`] predicate against a settings draft map.
+fn is_field_visible(field: &FieldSpec, values: &Map<String, Value>) -> bool {
+    let Some(VisibleWhen {
+        field: dep_key,
+        equals,
+    }) = &field.visible_when
+    else {
+        return true;
+    };
+    match values.get(dep_key) {
+        Some(actual) => actual == equals,
+        None => {
+            equals.is_null()
+                || equals == &Value::Bool(false)
+                || equals == &Value::String(String::new())
+        }
+    }
+}
+
+/// Merge schema-typed values into the existing JSON settings object without dropping unknown keys.
+fn merge_schema_values(
+    base: &Value,
+    schema: &ConfigSchema,
+    bool_values: &BTreeMap<String, bool>,
+    select_values: &BTreeMap<String, String>,
+    multi_values: &BTreeMap<String, BTreeSet<String>>,
+    text_values: &BTreeMap<String, String>,
+) -> Result<Value, String> {
+    let mut obj = base.as_object().cloned().unwrap_or_default();
+
+    // First pass: build a preview map for `visible_when` checks.
+    let mut preview = obj.clone();
+    for field in &schema.fields {
+        match &field.kind {
+            FieldKind::Bool => {
+                if let Some(&v) = bool_values.get(&field.key) {
+                    preview.insert(field.key.clone(), Value::Bool(v));
+                }
+            }
+            FieldKind::Select { .. } => {
+                if let Some(v) = select_values.get(&field.key) {
+                    preview.insert(field.key.clone(), Value::String(v.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for field in &schema.fields {
+        if !is_field_visible(field, &preview) {
+            continue;
+        }
+        let label = if field.label.trim().is_empty() {
+            field.key.as_str()
+        } else {
+            field.label.as_str()
+        };
+        match &field.kind {
+            FieldKind::Secret { .. } | FieldKind::AllowHosts | FieldKind::Unknown => {
+                // Secrets live in encrypted key storage; AllowHosts saves via granted_hosts.
+            }
+            FieldKind::Bool => {
+                let v = bool_values.get(&field.key).copied().unwrap_or(false);
+                obj.insert(field.key.clone(), Value::Bool(v));
+            }
+            FieldKind::Select { .. } => {
+                let v = select_values
+                    .get(&field.key)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if field.required && v.is_empty() {
+                    return Err(format!("请选择「{label}」"));
+                }
+                if !v.is_empty() {
+                    obj.insert(field.key.clone(), Value::String(v));
+                } else {
+                    obj.remove(&field.key);
+                }
+            }
+            FieldKind::MultiSelect { .. } => {
+                let vals: Vec<Value> = multi_values
+                    .get(&field.key)
+                    .map(|set| set.iter().cloned().map(Value::String).collect())
+                    .unwrap_or_default();
+                if field.required && vals.is_empty() {
+                    return Err(format!("请至少选择一项「{label}」"));
+                }
+                obj.insert(field.key.clone(), Value::Array(vals));
+            }
+            FieldKind::Text | FieldKind::MultilineText => {
+                let raw = text_values
+                    .get(&field.key)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if field.required && raw.is_empty() {
+                    return Err(format!("请填写「{label}」"));
+                }
+                if raw.is_empty() && !field.required {
+                    obj.remove(&field.key);
+                } else {
+                    obj.insert(field.key.clone(), Value::String(raw));
+                }
+            }
+            FieldKind::Integer { min, max } => {
+                let raw = text_values
+                    .get(&field.key)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if raw.is_empty() {
+                    if field.required {
+                        return Err(format!("请填写「{label}」"));
+                    }
+                    obj.remove(&field.key);
+                    continue;
+                }
+                let n = raw
+                    .parse::<i64>()
+                    .map_err(|_| format!("「{label}」需要填写整数"))?;
+                if let Some(lo) = min
+                    && n < *lo
+                {
+                    return Err(format!("「{label}」不能小于 {lo}"));
+                }
+                if let Some(hi) = max
+                    && n > *hi
+                {
+                    return Err(format!("「{label}」不能大于 {hi}"));
+                }
+                obj.insert(field.key.clone(), Value::from(n));
+            }
+            FieldKind::Number { min, max } => {
+                let raw = text_values
+                    .get(&field.key)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if raw.is_empty() {
+                    if field.required {
+                        return Err(format!("请填写「{label}」"));
+                    }
+                    obj.remove(&field.key);
+                    continue;
+                }
+                let n = raw
+                    .parse::<f64>()
+                    .map_err(|_| format!("「{label}」需要填写数字"))?;
+                if !n.is_finite() {
+                    return Err(format!("「{label}」必须是有效数字"));
+                }
+                if let Some(lo) = min
+                    && n < *lo
+                {
+                    return Err(format!("「{label}」不能小于 {lo}"));
+                }
+                if let Some(hi) = max
+                    && n > *hi
+                {
+                    return Err(format!("「{label}」不能大于 {hi}"));
+                }
+                obj.insert(field.key.clone(), Value::from(n));
+            }
+            FieldKind::StringList => {
+                let raw = text_values
+                    .get(&field.key)
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                let items = parse_string_list(raw);
+                if field.required && items.is_empty() {
+                    return Err(format!("请至少填写一项「{label}」"));
+                }
+                obj.insert(
+                    field.key.clone(),
+                    Value::Array(items.into_iter().map(Value::String).collect()),
+                );
+            }
+            FieldKind::JsonObject => {
+                let raw = text_values
+                    .get(&field.key)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if raw.is_empty() {
+                    if field.required {
+                        return Err(format!("请填写「{label}」"));
+                    }
+                    obj.remove(&field.key);
+                    continue;
+                }
+                let parsed: Value = serde_json::from_str(&raw)
+                    .map_err(|e| format!("「{label}」JSON 格式有误：{e}"))?;
+                if !parsed.is_object() {
+                    return Err(format!("「{label}」需要填写 JSON 对象（{{ ... }}）"));
+                }
+                obj.insert(field.key.clone(), parsed);
+            }
+            _ => {}
+        }
+    }
+
+    Ok(Value::Object(obj))
+}
+
 impl ShellView {
-    /// 实时「插件中心」（本地优先 + SWR）。
+    /// Material 3 Plugins Center (`插件管理`): category sub-tabs + stacked rows + 520px Inspector Sheet.
     pub(super) fn live_plugins(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let installed_count = live.local_plugins.as_ref().map_or(0, |s| s.installed.len());
-        let catalog_count = live.remote_catalog.as_ref().map_or(0, |s| s.catalog.len());
+        let active_tab = self.plugin_filter_tab();
         let tx_sources = live.tx.clone();
 
+        let installed = live
+            .local_plugins
+            .as_ref()
+            .map(|s| s.installed.as_slice())
+            .unwrap_or(&[]);
+        let catalog_count = live.remote_catalog.as_ref().map_or(0, |s| s.catalog.len());
+
+        let tab_labels: Vec<String> = PluginTab::ALL
+            .iter()
+            .map(|&tab| {
+                let count = match tab {
+                    PluginTab::All => installed.len() + 2,
+                    PluginTab::Catalog => catalog_count,
+                    other => installed
+                        .iter()
+                        .filter(|r| plugin_matches_tab(r, other))
+                        .count(),
+                };
+                if count > 0 {
+                    format!("{} ({count})", tab.label())
+                } else {
+                    tab.label().to_string()
+                }
+            })
+            .collect();
+        let selected_idx = PluginTab::ALL
+            .iter()
+            .position(|&t| t == active_tab)
+            .unwrap_or(0);
+
         let tabs = self.segmented(
-            "plugin-center-tabs",
-            &[
-                "独占能力槽位".to_string(),
-                if installed_count > 0 {
-                    format!("全部已安装 ({installed_count})")
-                } else {
-                    "全部已安装".to_string()
-                },
-                if catalog_count > 0 {
-                    format!("官方与社区仓库 ({catalog_count})")
-                } else {
-                    "官方与社区仓库".to_string()
-                },
-            ],
-            live.plugin_tab,
-            |this, i, _, _| {
-                if let Some(live) = &mut this.live {
-                    live.plugin_tab = i;
-                    if i == 2 {
+            "plugin-category-tabs",
+            &tab_labels,
+            selected_idx,
+            |this, idx, _, cx| {
+                if let Some(&tab) = PluginTab::ALL.get(idx) {
+                    this.set_plugin_tab(tab, cx);
+                    if tab == PluginTab::Catalog
+                        && let Some(live) = &mut this.live
+                    {
                         let _ = live.tx.send(Command::SyncPlugins {
                             force: false,
                             mark_seen: true,
                         });
                     }
                 }
-                this.persist_prefs();
             },
             cx,
         );
 
         let sync_status = if live.catalog_syncing {
-            "正在同步目录…".to_string()
+            "正在检查更新…".to_string()
         } else if let Some(remote) = &live.remote_catalog {
             let offline = remote.sources.iter().any(|s| s.outcome == "offline");
             if offline {
@@ -145,13 +433,13 @@ impl ShellView {
                 format_synced_ago(remote.last_synced_at)
             }
         } else {
-            "本地优先".to_string()
+            "本地就绪".to_string()
         };
 
         let header = page_header_bar(
             p,
-            "插件中心",
-            Some("管理独占能力槽位、已安装双宿主插件、订阅源与权限设置".into()),
+            "插件管理",
+            Some("按类型管理已安装的扩展插件，或从官方与社区插件市场安装新功能".into()),
             Some(
                 div()
                     .flex()
@@ -160,7 +448,7 @@ impl ShellView {
                     .child(text(type_scale::SUB, p.text_secondary, sync_status))
                     .child(
                         Button::new("open-plugin-sources")
-                            .label("订阅源 / 仓库安装")
+                            .label("来源与仓库安装")
                             .icon(IconName::Globe)
                             .outline()
                             .compact()
@@ -173,16 +461,18 @@ impl ShellView {
                             .label(if live.catalog_syncing {
                                 "同步中…"
                             } else {
-                                "检查远端更新"
+                                "刷新市场"
                             })
                             .icon(IconName::RefreshCw)
                             .outline()
                             .compact()
+                            .disabled(live.catalog_syncing)
                             .on_click(cx.listener(|this, _, _, cx| {
+                                let mark_seen = this.plugin_filter_tab() == PluginTab::Catalog;
                                 if let Some(live) = &mut this.live {
                                     let _ = live.tx.send(Command::SyncPlugins {
                                         force: true,
-                                        mark_seen: live.plugin_tab == 2,
+                                        mark_seen,
                                     });
                                 }
                                 cx.notify();
@@ -192,385 +482,62 @@ impl ShellView {
             ),
         );
 
-        let mut col = self.padded().gap(px(14.)).child(header).child(tabs);
+        let inspected_id = INSPECTED_PLUGIN_ID.with(|cell| cell.borrow().clone());
+        let inspected_row = inspected_id
+            .as_deref()
+            .and_then(|id| installed.iter().find(|r| r.id == id))
+            .cloned();
 
-        if let Some(local) = &live.local_plugins
-            && local.update_count > 0
-        {
-            col = col.child(
+        let update_banner = live
+            .local_plugins
+            .as_ref()
+            .filter(|l| l.update_count > 0)
+            .map(|local| {
                 div()
                     .px(px(14.))
                     .py(px(10.))
-                    .rounded(px(8.))
-                    .bg(c(p.accent).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    .border_1()
-                    .border_color(c(p.accent).opacity(0.28))
+                    .rounded(px(10.))
+                    .bg(c(p.primary_container()))
                     .flex()
-                    .justify_between()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                Icon::new(IconName::Info)
-                                    .size(px(15.))
-                                    .text_color(c(p.accent_text())),
-                            )
-                            .child(text(
-                                type_scale::SUB,
-                                p.text_primary,
-                                format!(
-                                    "检测到 {} 个已装插件有新版本，点击对应项审阅权限后更新",
-                                    local.update_count
-                                ),
-                            )),
-                    ),
-            );
-        }
+                        Icon::new(IconName::Info)
+                            .size(px(15.))
+                            .text_color(c(p.on_primary_container())),
+                    )
+                    .child(text(
+                        type_scale::SUB,
+                        p.on_primary_container(),
+                        format!(
+                            "发现 {} 个插件有可用更新，点击对应项的「更新」按钮确认权限变化后即可升级。",
+                            local.update_count
+                        ),
+                    ))
+            });
 
-        let mut list = scroll_column("live-plugins-scroll").gap(px(10.));
+        let list_content: AnyElement = if active_tab == PluginTab::Catalog {
+            self.plugin_catalog_list(live, cx)
+        } else {
+            self.installed_plugins_list(live, active_tab, inspected_id.as_deref(), cx)
+        };
 
-        match live.plugin_tab {
-            0 => {
-                if let Some(local) = &live.local_plugins {
-                    for slot in &local.exclusive_slots {
-                        let active_status = if slot.active_id.is_some() {
-                            Status::Ok
-                        } else {
-                            Status::Idle
-                        };
-                        let active_label =
-                            slot.active_id.as_deref().unwrap_or("未激活").to_string();
-                        let host = slot.host;
-                        let mut candidate_bar = div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .pt(px(4.));
+        let left_main = self
+            .padded()
+            .flex_1()
+            .min_w_0()
+            .gap(px(14.))
+            .child(header)
+            .child(tabs)
+            .when_some(update_banner, |col, b| col.child(b))
+            .child(scroll_column("live-plugins-scroll").child(list_content));
 
-                        if slot.candidates.is_empty() {
-                            candidate_bar = candidate_bar.child(text(
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "尚未安装候选插件，可切换到「官方与社区仓库」安装。",
-                            ));
-                        } else {
-                            for cand in &slot.candidates {
-                                let is_active = slot.active_id.as_deref() == Some(cand.as_str());
-                                let cand_id = cand.clone();
-                                let slot_name = slot.slot.clone();
-                                if is_active {
-                                    let disable_id = cand.clone();
-                                    candidate_bar = candidate_bar
-                                        .child(status_pill(p, Status::Ok, format!("当前：{cand}")))
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "slot-disable-{}-{cand}",
-                                                slot.slot
-                                            )))
-                                            .label("停用")
-                                            .outline()
-                                            .compact()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(live) = &mut this.live {
-                                                    let _ =
-                                                        live.tx.send(Command::SetPluginEnabled {
-                                                            id: disable_id.clone(),
-                                                            host,
-                                                            enabled: false,
-                                                        });
-                                                }
-                                                cx.notify();
-                                            })),
-                                        );
-                                } else {
-                                    candidate_bar =
-                                        candidate_bar.child(
-                                            Button::new(SharedString::from(format!(
-                                                "slot-switch-{}-{cand}",
-                                                slot.slot
-                                            )))
-                                            .label(format!("切换至 {cand}"))
-                                            .outline()
-                                            .compact()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(live) = &mut this.live {
-                                                    let _ =
-                                                        live.tx.send(Command::SwitchExclusive {
-                                                            id: cand_id.clone(),
-                                                            slot: slot_name.clone(),
-                                                            host,
-                                                        });
-                                                }
-                                                cx.notify();
-                                            })),
-                                        );
-                                }
-                            }
-                        }
+        let inspector_sheet = inspected_row.map(|row| self.plugin_inspector_sheet(live, row, cx));
 
-                        list = list.child(
-                            surface_card(p)
-                                .px(px(18.))
-                                .py(px(14.))
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_between()
-                                        .items_center()
-                                        .gap(px(16.))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.))
-                                                .child(text(
-                                                    type_scale::GROUP,
-                                                    p.text_primary,
-                                                    slot.slot.clone(),
-                                                ))
-                                                .child(subtle_pill(p, slot.host.label())),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .min_w(px(120.))
-                                                .flex()
-                                                .justify_end()
-                                                .items_center()
-                                                .child(status_pill(p, active_status, active_label)),
-                                        ),
-                                )
-                                .child(candidate_bar),
-                        );
-                    }
-                } else {
-                    list = list.child(empty_state_card(
-                        p,
-                        IconName::GalleryVerticalEnd,
-                        "正在读取本机独占槽位…",
-                        "本地读取完成后将立即显示 router / mcp / skills 激活状态。",
-                        None,
-                    ));
-                }
-            }
-            1 => {
-                if let Some(local) = &live.local_plugins {
-                    if local.installed.is_empty() {
-                        list = list.child(empty_state_card(
-                            p,
-                            IconName::GalleryVerticalEnd,
-                            "当前尚未安装任何插件",
-                            "切换到「官方与社区仓库」挑选并安装所需的路由、供应商、MCP 或 Agent 插件。",
-                            Some(
-                                Button::new("plugins-empty-browse")
-                                    .label("浏览官方与社区仓库")
-                                    .primary()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(live) = &mut this.live {
-                                            live.plugin_tab = 2;
-                                            let _ = live.tx.send(Command::SyncPlugins {
-                                                force: false,
-                                                mark_seen: true,
-                                            });
-                                        }
-                                        this.persist_prefs();
-                                        cx.notify();
-                                    }))
-                                    .into_any_element(),
-                            ),
-                        ));
-                    }
-                    for row in &local.installed {
-                        list = list.child(self.installed_plugin_row(live, row, cx));
-                    }
-                } else {
-                    list = list.child(empty_state_card(
-                        p,
-                        IconName::GalleryVerticalEnd,
-                        "正在读取本机已安装插件…",
-                        "正在从本地网关与本机宿主收集插件列表。",
-                        None,
-                    ));
-                }
-            }
-            _ => {
-                if let Some(remote) = &live.remote_catalog
-                    && !remote.catalog.is_empty()
-                {
-                    for item in &remote.catalog {
-                        let id = item.entry.id.clone();
-                        let src = item.source_id.clone();
-                        let host = item.host;
-                        let installed_row = live
-                            .local_plugins
-                            .as_ref()
-                            .and_then(|l| l.installed.iter().find(|r| r.id == item.entry.id));
-
-                        let right_slot: AnyElement = if item.installed {
-                            let remove_model = match installed_row {
-                                Some(r) => RemoveConfirmModel {
-                                    id: r.id.clone(),
-                                    name: r.name.clone(),
-                                    version: r.version.clone(),
-                                    host: r.host,
-                                    slots: r.slots.clone(),
-                                    active: r.active,
-                                },
-                                None => RemoveConfirmModel {
-                                    id: item.entry.id.clone(),
-                                    name: item.entry.name.clone(),
-                                    version: item.entry.version.clone(),
-                                    host,
-                                    slots: item
-                                        .entry
-                                        .slots
-                                        .iter()
-                                        .map(|s| s.slot.clone())
-                                        .collect(),
-                                    active: false,
-                                },
-                            };
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(status_pill(p, Status::Ok, "已安装"))
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "cat-rm-{}",
-                                        item.entry.id
-                                    )))
-                                    .label("卸载")
-                                    .danger()
-                                    .outline()
-                                    .compact()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(live) = &mut this.live {
-                                            live.pending_remove = Some(remove_model.clone());
-                                        }
-                                        cx.notify();
-                                    })),
-                                )
-                                .into_any_element()
-                        } else if let Some(reason) = &item.incompatible {
-                            status_pill(p, Status::Warn, reason.clone()).into_any_element()
-                        } else {
-                            Button::new(SharedString::from(format!("inst-{id}")))
-                                .label("查看并安装")
-                                .primary()
-                                .outline()
-                                .compact()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        let _ = live.tx.send(Command::PreviewInstall {
-                                            id: id.clone(),
-                                            source: Some(src.clone()),
-                                            host,
-                                        });
-                                    }
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                        };
-
-                        list = list.child(
-                            surface_card(p)
-                                .px(px(18.))
-                                .py(px(14.))
-                                .flex_row()
-                                .justify_between()
-                                .items_center()
-                                .gap(px(16.))
-                                .hover(|d| d.border_color(c(p.border_strong())))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.))
-                                                .child(
-                                                    text(
-                                                        type_scale::GROUP,
-                                                        p.text_primary,
-                                                        item.entry.id.clone(),
-                                                    )
-                                                    .whitespace_nowrap()
-                                                    .overflow_hidden()
-                                                    .text_ellipsis(),
-                                                )
-                                                .child(mono_chip(
-                                                    p,
-                                                    format!("v{}", item.entry.version),
-                                                    cx,
-                                                ))
-                                                .child(subtle_pill(p, item.host.label()))
-                                                .when(item.new_in_registry, |d| {
-                                                    d.child(subtle_pill(p, "新上架"))
-                                                }),
-                                        )
-                                        .child(
-                                            text(
-                                                type_scale::SUB,
-                                                p.text_secondary,
-                                                item.entry.description.clone(),
-                                            )
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis(),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .min_w(px(148.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(8.))
-                                        .child(right_slot),
-                                ),
-                        );
-                    }
-                } else {
-                    let (title, hint) = if live.catalog_syncing {
-                        (
-                            "正在后台同步官方与社区仓库目录",
-                            "本机已安装插件可立即正常使用，索引就绪后将自动展示。",
-                        )
-                    } else {
-                        (
-                            "本地尚无仓库索引缓存",
-                            "点击右上角「检查远端更新」拉取官方与社区插件目录，或点击「订阅源 / 仓库安装」直接添加。",
-                        )
-                    };
-                    list = list.child(empty_state_card(p, IconName::Globe, title, hint, None));
-                }
-            }
-        }
-        col = col.child(list);
-
-        // 原生权限 Diff 审批确认框（系统级模态，插件不可伪造，05 规范 §6.3）
         let approval_modal = live
             .approval
             .as_ref()
             .map(|dialog| self.approval_modal(dialog, cx));
-        // 卸载二次确认弹窗
         let remove_modal = live
             .pending_remove
             .as_ref()
@@ -579,95 +546,379 @@ impl ShellView {
         div()
             .relative()
             .size_full()
-            .child(col)
+            .flex()
+            .child(left_main)
+            .when_some(inspector_sheet, |wrap, sheet| wrap.child(sheet))
             .when_some(approval_modal, |wrap, m| wrap.child(m))
             .when_some(remove_modal, |wrap, m| wrap.child(m))
             .into_any_element()
     }
 
-    fn installed_plugin_row(
+    #[inline(never)]
+    fn builtin_core_plugins_section(
         &self,
         live: &LiveMatrix,
-        row: &InstalledPluginRow,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
+        let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
+        let mcp_enabled = live.mcp_enabled;
+        let skills_enabled = live.skills_enabled;
+
+        let make_row = |id_key: &'static str,
+                        title: &'static str,
+                        desc: &'static str,
+                        enabled: bool,
+                        target_page: PageId,
+                        is_second: bool,
+                        make_cmd: fn(bool) -> Command| {
+            let st = if enabled { Status::Ok } else { Status::Idle };
+            let status_text = if enabled { "已启用" } else { "已停用" };
+
+            div()
+                .px(px(16.))
+                .py(px(12.))
+                .when(is_second, |d| {
+                    d.border_t_1().border_color(c(p.outline_variant()))
+                })
+                .hover(move |d| d.bg(hover_bg))
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(dot(p, st))
+                                .child(
+                                    text(type_scale::BODY, p.text_primary, title)
+                                        .font_weight(weight(600))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                )
+                                .child(status_pill(p, st, status_text)),
+                        )
+                        .child(
+                            div().pl(px(15.)).child(
+                                text(type_scale::SUB, p.text_secondary, desc)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(enabled, |d| {
+                            let page = target_page.clone();
+                            d.child(
+                                Button::new(SharedString::from(format!("builtin-open-{id_key}")))
+                                    .label("打开")
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.goto(page.clone());
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new(SharedString::from(format!("builtin-act-{id_key}")))
+                                .label(if enabled {
+                                    "停用/移除"
+                                } else {
+                                    "重新启用"
+                                })
+                                .compact()
+                                .when(enabled, |b| b.outline())
+                                .when(!enabled, |b| b.primary())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(make_cmd(!enabled));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Switch::new(SharedString::from(format!("builtin-sw-{id_key}")))
+                                .checked(enabled)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(make_cmd(*checked));
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+        };
+
+        let mcp_row = make_row(
+            "mcp",
+            "MCP 工具（内置预装）",
+            "集中管理外部工具连接与联网搜索来源，支持一键分发给各 AI 工具",
+            mcp_enabled,
+            PageId::Mcp,
+            false,
+            Command::SetMcpEnabled,
+        );
+
+        let skills_row = make_row(
+            "skills",
+            "技能库 Skills（内置预装）",
+            "统一维护常用工作流技能包，按需分配并同步到已接入的 AI 工具",
+            skills_enabled,
+            PageId::Skills,
+            true,
+            Command::SetSkillsEnabled,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_heading(p, IconName::Frame, "预装核心功能", None))
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "默认预装、开箱即用；停用或移除后，侧边栏和托盘中对应界面会立即隐藏，随时可在此重新启用。",
+            ))
+            .child(
+                tonal_section(p)
+                    .overflow_hidden()
+                    .child(mcp_row)
+                    .child(skills_row),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn installed_plugins_list(
+        &self,
+        live: &LiveMatrix,
+        tab: PluginTab,
+        inspected_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let builtin_block =
+            (tab == PluginTab::All).then(|| self.builtin_core_plugins_section(live, cx));
+
+        let Some(local) = &live.local_plugins else {
+            let loading = empty_state_card(
+                p,
+                IconName::GalleryVerticalEnd,
+                "正在读取已安装插件…",
+                "正在从本地服务收集扩展插件列表。",
+                None,
+            );
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .when_some(builtin_block, |d, b| d.child(b))
+                .child(loading)
+                .into_any_element();
+        };
+
+        let rows: Vec<&InstalledPluginRow> = local
+            .installed
+            .iter()
+            .filter(|r| plugin_matches_tab(r, tab))
+            .collect();
+
+        let ext_block: AnyElement = if rows.is_empty() {
+            let (title, desc) = if local.installed.is_empty() {
+                (
+                    "尚未安装额外扩展插件",
+                    "切换到「插件市场」，按需挑选并安装模型源、AI 工具或数据统计插件。",
+                )
+            } else {
+                (
+                    "该分类下暂无已安装插件",
+                    "可切换到「全部」查看已有插件，或在「插件市场」中安装新插件。",
+                )
+            };
+            empty_state_card(
+                p,
+                IconName::GalleryVerticalEnd,
+                title,
+                desc,
+                Some(
+                    Button::new("plugins-empty-market")
+                        .label("逛逛插件市场")
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_plugin_tab(PluginTab::Catalog, cx);
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::SyncPlugins {
+                                    force: false,
+                                    mark_seen: true,
+                                });
+                            }
+                        }))
+                        .into_any_element(),
+                ),
+            )
+            .into_any_element()
+        } else {
+            let mut list = tonal_section(p).overflow_hidden();
+            for (idx, row) in rows.iter().enumerate() {
+                let selected = inspected_id == Some(row.id.as_str());
+                list = list.child(self.installed_plugin_row(idx, live, row, selected, cx));
+            }
+            if tab == PluginTab::All {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(section_heading(
+                        p,
+                        IconName::GalleryVerticalEnd,
+                        format!("已安装扩展插件（{}）", rows.len()),
+                        None,
+                    ))
+                    .child(list)
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            }
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .when_some(builtin_block, |d, b| d.child(b))
+            .child(ext_block)
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn installed_plugin_row(
+        &self,
+        idx: usize,
+        live: &LiveMatrix,
+        row: &InstalledPluginRow,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
         let host = row.host;
         let id_upd = row.id.clone();
-        let id_rb = row.id.clone();
-        let id_sw = row.id.clone();
-        let id_en = row.id.clone();
-        let id_pin = row.id.clone();
-        let id_reload = row.id.clone();
+        let id_toggle = row.id.clone();
         let id_confirm = row.id.clone();
+        let id_inspect = row.id.clone();
         let confirm_sha = row.sha256.clone();
         let is_pending = !row.pending_reasons.is_empty();
         let is_broken = row.state_label.contains("拒绝") || row.state_label.contains("隔离");
         let excl_slot = exclusive_slot_of(&row.slots).map(str::to_string);
-        let can_switch_exclusive = excl_slot.is_some() && !row.active && !is_pending && !is_broken;
-        let show_enable_btn = excl_slot.is_none() && !row.enabled && !is_pending && !is_broken;
-        let show_disable_btn = row.enabled;
-        let pinned = row.pinned;
         let avail_ver = match &row.update {
-            Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !pinned => {
+            Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !row.pinned => {
                 Some(latest.clone())
             }
             _ => None,
         };
-        let st = plugin_state_status(&row.state_label, row.active);
-        let mut meta_parts = vec![row.host.label().to_string(), row.kind.clone()];
-        if !row.slots.is_empty() {
-            meta_parts.push(row.slots.join(", "));
-        }
-
-        let remove_model = RemoveConfirmModel {
-            id: row.id.clone(),
-            name: row.name.clone(),
-            version: row.version.clone(),
-            host,
-            slots: row.slots.clone(),
-            active: row.active,
+        let (st, status_text) = friendly_plugin_status(row);
+        let display_name = if row.name.trim().is_empty() {
+            row.id.clone()
+        } else {
+            row.name.clone()
         };
-        let detail_row = row.clone();
-        let tx_detail = live.tx.clone();
+        let category = plugin_category_label(&row.slots);
+        let subtitle = if row.pinned {
+            format!("{category} · {} · 已锁定版本", row.source)
+        } else {
+            format!("{category} · {}", row.source)
+        };
+        let hover_bg = state_layer_hover(p, selected);
+        let ui_cached = live.plugin_ui_cache.contains_key(&row.id);
+        let ui_loading = live.plugin_ui_loading.contains(&row.id);
 
         let mut left = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(5.))
+            .gap(px(4.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .child(dot(p, st))
                     .child(
-                        text(type_scale::GROUP, p.text_primary, row.id.clone())
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis(),
+                        text(
+                            type_scale::BODY,
+                            if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_primary
+                            },
+                            display_name,
+                        )
+                        .font_weight(weight(600))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
                     )
-                    .child(mono_chip(p, format!("v{}", row.version), cx))
-                    .child(status_pill(p, st, row.state_label.clone()))
-                    .when(pinned, |d| d.child(subtle_pill(p, "已锁版本"))),
+                    .child(
+                        mono(
+                            if selected {
+                                p.on_primary_container()
+                            } else {
+                                p.text_secondary
+                            },
+                            format!("v{}", row.version),
+                            cx,
+                        )
+                        .flex_none(),
+                    )
+                    .child(status_pill(p, st, status_text)),
             )
             .child(
-                text(type_scale::SUB, p.text_secondary, meta_parts.join(" · "))
+                div().pl(px(15.)).child(
+                    text(
+                        type_scale::SUB,
+                        if selected {
+                            p.on_primary_container()
+                        } else {
+                            p.text_secondary
+                        },
+                        subtitle,
+                    )
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis(),
+                ),
             );
+
         if is_pending {
             left = left.child(
-                text(
-                    type_scale::SUB,
-                    p.warn,
-                    format!("待确认：{}", row.pending_reasons.join("；")),
-                )
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis(),
+                div().pl(px(15.)).child(
+                    text(
+                        type_scale::SUB,
+                        p.warn,
+                        format!("需要确认：{}", row.pending_reasons.join("；")),
+                    )
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+                ),
             );
         }
 
@@ -676,7 +927,7 @@ impl ShellView {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(6.));
+            .gap(px(8.));
 
         if is_pending && let Some(sha) = confirm_sha {
             actions = actions.child(
@@ -690,24 +941,6 @@ impl ShellView {
                                 id: id_confirm.clone(),
                                 host,
                                 expected_sha256: sha.clone(),
-                            });
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-
-        if row.can_rollback {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("rb-{}", row.id)))
-                    .label("回退")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::Rollback {
-                                id: id_rb.clone(),
-                                host,
                             });
                         }
                         cx.notify();
@@ -733,142 +966,324 @@ impl ShellView {
             );
         }
 
-        if can_switch_exclusive && let Some(slot_name) = excl_slot {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("sw-{}", row.id)))
-                    .label("切换激活")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::SwitchExclusive {
-                                id: id_sw.clone(),
-                                slot: slot_name.clone(),
-                                host,
-                            });
-                        }
-                        cx.notify();
-                    })),
-            );
-        } else if show_enable_btn {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("en-{}", row.id)))
-                    .label("启用")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::SetPluginEnabled {
-                                id: id_en.clone(),
-                                host,
-                                enabled: true,
-                            });
-                        }
-                        cx.notify();
-                    })),
-            );
-        } else if show_disable_btn {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("dis-{}", row.id)))
-                    .label("停用")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::SetPluginEnabled {
-                                id: id_en.clone(),
-                                host,
-                                enabled: false,
-                            });
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-
-        if row.active {
-            actions = actions.child(
-                Button::new(SharedString::from(format!("reload-{}", row.id)))
-                    .label("重载")
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::ReloadPlugin {
-                                id: id_reload.clone(),
-                                host,
-                            });
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-
         actions = actions
             .child(
-                Button::new(SharedString::from(format!("pin-{}", row.id)))
-                    .label(if pinned { "解锁" } else { "锁定" })
+                Button::new(SharedString::from(format!("inspect-{}", row.id)))
+                    .label("配置与详情")
                     .outline()
                     .compact()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::SetPluginPinned {
-                                id: id_pin.clone(),
-                                host,
-                                pinned: !pinned,
-                            });
+                        INSPECTED_PLUGIN_ID.with(|cell| {
+                            *cell.borrow_mut() = Some(id_inspect.clone());
+                        });
+                        if !ui_cached
+                            && !ui_loading
+                            && let Some(live) = &mut this.live
+                        {
+                            let _ = live.tx.send(Command::LoadPluginUi(id_inspect.clone()));
                         }
                         cx.notify();
                     })),
             )
             .child(
-                Button::new(SharedString::from(format!("cfg-{}", row.id)))
-                    .label("权限与设置")
-                    .outline()
-                    .compact()
-                    .on_click(move |_, window, cx| {
-                        open_plugin_detail_drawer(
-                            window,
-                            cx,
-                            detail_row.clone(),
-                            tx_detail.clone(),
-                        );
-                    }),
-            )
-            .child(
-                Button::new(SharedString::from(format!("rm-{}", row.id)))
-                    .label("卸载")
-                    .danger()
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                Switch::new(SharedString::from(format!("plugin-en-{}", row.id)))
+                    .checked(row.enabled)
+                    .disabled(is_pending || is_broken)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                         if let Some(live) = &mut this.live {
-                            live.pending_remove = Some(remove_model.clone());
+                            if *checked && let Some(slot_name) = &excl_slot {
+                                let _ = live.tx.send(Command::SwitchExclusive {
+                                    id: id_toggle.clone(),
+                                    slot: slot_name.clone(),
+                                    host,
+                                });
+                            } else {
+                                let _ = live.tx.send(Command::SetPluginEnabled {
+                                    id: id_toggle.clone(),
+                                    host,
+                                    enabled: *checked,
+                                });
+                            }
                         }
                         cx.notify();
                     })),
             );
 
-        surface_card(p)
-            .px(px(18.))
-            .py(px(14.))
-            .flex_row()
+        div()
+            .id(SharedString::from(format!("plugin-row-{idx}-{}", row.id)))
+            .px(px(16.))
+            .py(px(12.))
+            .when(idx > 0, |d| {
+                d.border_t_1().border_color(c(p.outline_variant()))
+            })
+            .when(selected, |d| {
+                d.bg(c(p.primary_container()).opacity(if p.is_dark() { 0.55 } else { 0.62 }))
+            })
+            .hover(move |d| d.bg(hover_bg))
+            .flex()
             .justify_between()
             .items_center()
             .gap(px(16.))
-            .hover(|d| d.border_color(c(p.border_strong())))
             .child(left)
             .child(actions)
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_catalog_list(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let Some(remote) = &live.remote_catalog else {
+            let (title, hint) = if live.catalog_syncing {
+                (
+                    "正在加载插件市场目录",
+                    "已安装的插件不受影响，可随时正常使用；目录同步完成后将自动显示。",
+                )
+            } else {
+                (
+                    "尚未拉取插件市场目录",
+                    "点击右上角「刷新市场」获取官方与社区扩展插件，或通过「来源与仓库安装」直接添加。",
+                )
+            };
+            return empty_state_card(p, IconName::Globe, title, hint, None).into_any_element();
+        };
+
+        if remote.catalog.is_empty() {
+            return empty_state_card(
+                p,
+                IconName::Globe,
+                "当前市场暂无可展示插件",
+                "点击右上角「刷新市场」重试，或通过「来源与仓库安装」添加新的插件源。",
+                None,
+            )
+            .into_any_element();
+        }
+
+        let hover_bg = state_layer_hover(p, false);
+        let mut list = tonal_section(p).overflow_hidden();
+
+        for (idx, item) in remote.catalog.iter().enumerate() {
+            let id = item.entry.id.clone();
+            let src = item.source_id.clone();
+            let host = item.host;
+            let slots: Vec<String> = item.entry.slots.iter().map(|s| s.slot.clone()).collect();
+            let category = plugin_category_label(&slots);
+            let display_name = if item.entry.name.trim().is_empty() {
+                item.entry.id.clone()
+            } else {
+                item.entry.name.clone()
+            };
+            let installed_row = live
+                .local_plugins
+                .as_ref()
+                .and_then(|l| l.installed.iter().find(|r| r.id == item.entry.id));
+
+            let right_slot: AnyElement = if item.installed {
+                let remove_model = match installed_row {
+                    Some(r) => RemoveConfirmModel {
+                        id: r.id.clone(),
+                        name: r.name.clone(),
+                        version: r.version.clone(),
+                        host: r.host,
+                        slots: r.slots.clone(),
+                        active: r.active,
+                    },
+                    None => RemoveConfirmModel {
+                        id: item.entry.id.clone(),
+                        name: item.entry.name.clone(),
+                        version: item.entry.version.clone(),
+                        host,
+                        slots: slots.clone(),
+                        active: false,
+                    },
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(status_pill(p, Status::Ok, "已安装"))
+                    .child(
+                        Button::new(SharedString::from(format!("cat-rm-{}", item.entry.id)))
+                            .label("卸载")
+                            .danger()
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    live.pending_remove = Some(remove_model.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            } else if let Some(reason) = &item.incompatible {
+                status_pill(p, Status::Warn, reason.clone()).into_any_element()
+            } else {
+                Button::new(SharedString::from(format!("inst-{id}")))
+                    .label("查看并安装")
+                    .primary()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::PreviewInstall {
+                                id: id.clone(),
+                                source: Some(src.clone()),
+                                host,
+                            });
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            };
+
+            let subtitle = if item.entry.description.trim().is_empty() {
+                format!("{category} · 来源 {}", item.source_id)
+            } else {
+                format!("{category} · {}", item.entry.description)
+            };
+
+            list = list.child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .when(idx > 0, |d| {
+                        d.border_t_1().border_color(c(p.outline_variant()))
+                    })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        text(type_scale::BODY, p.text_primary, display_name)
+                                            .font_weight(weight(600))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
+                                    )
+                                    .child(
+                                        mono(
+                                            p.text_secondary,
+                                            format!("v{}", item.entry.version),
+                                            cx,
+                                        )
+                                        .flex_none(),
+                                    )
+                                    .when(item.new_in_registry, |d| {
+                                        d.child(
+                                            text(type_scale::SUB, p.accent_text(), "新上架")
+                                                .flex_none(),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                text(type_scale::SUB, p.text_secondary, subtitle)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            ),
+                    )
+                    .child(div().flex_none().child(right_slot)),
+            );
+        }
+
+        list.into_any_element()
+    }
+
+    #[inline(never)]
+    fn plugin_inspector_sheet(
+        &self,
+        live: &LiveMatrix,
+        row: InstalledPluginRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *self.palette();
+        let hide_accounts = self.hide_accounts();
+        let reduce_motion = self.reduce_motion();
+        let plugin_id = row.id.clone();
+
+        let describe = live.plugin_ui_cache.get(&plugin_id).cloned();
+        let status_view = live
+            .plugin_status_views
+            .get(&plugin_id)
+            .cloned()
+            .or_else(|| describe.as_ref().and_then(|d| d.status.clone()));
+        let ui_loading = live.plugin_ui_loading.contains(&plugin_id);
+        let ui_error = live.plugin_ui_errors.get(&plugin_id).cloned();
+        let keypools = live.keypools.clone();
+        let shell_entity = cx.entity().downgrade();
+
+        let inspector = INSPECTOR_VIEW_CACHE.with(|slot| {
+            if let Some(weak) = slot.borrow().as_ref()
+                && let Some(entity) = weak.upgrade()
+            {
+                return entity;
+            }
+            let created = cx.new(|_| {
+                PluginInspectorView::new(
+                    p,
+                    hide_accounts,
+                    live.tx.clone(),
+                    shell_entity.clone(),
+                    row.clone(),
+                )
+            });
+            *slot.borrow_mut() = Some(created.downgrade());
+            created
+        });
+
+        inspector.update(cx, |v, _cx| {
+            v.sync(
+                p,
+                hide_accounts,
+                live.tx.clone(),
+                shell_entity,
+                row,
+                describe,
+                status_view,
+                ui_loading,
+                ui_error,
+                keypools,
+            );
+        });
+
+        let panel = div()
+            .w(px(520.))
+            .flex_none()
+            .h_full()
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
+            .border_l_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .flex_col()
+            .child(inspector);
+
+        animate_sheet_enter(
+            panel,
+            SharedString::from(format!("plugin-inspector-{plugin_id}")),
+            reduce_motion,
+        )
     }
 
     fn remove_confirm_modal(&self, model: &RemoveConfirmModel, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let id = model.id.clone();
         let host = model.host;
-        let slots_text = if model.slots.is_empty() {
-            "无".to_string()
+        let display_name = if model.name.trim().is_empty() {
+            model.id.clone()
         } else {
-            model.slots.join(", ")
+            model.name.clone()
         };
 
         let mut body = div()
@@ -876,48 +1291,42 @@ impl ShellView {
             .flex_col()
             .gap(px(10.))
             .child(
-                div()
+                tonal_section(p)
                     .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(c(p.surface_subtle()))
-                    .border_1()
-                    .border_color(c(p.hairline))
-                    .flex()
-                    .flex_col()
                     .gap(px(4.))
                     .child(text(
                         type_scale::GROUP,
                         p.text_primary,
-                        format!("{}  v{}", model.id, model.version),
+                        format!("{display_name}  v{}", model.version),
                     ))
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        format!("所属宿主：{} · 能力槽位：{slots_text}", model.host.label()),
+                        format!(
+                            "类型：{} · 标识：{}",
+                            plugin_category_label(&model.slots),
+                            model.id
+                        ),
                     )),
             )
             .child(text(
                 type_scale::BODY,
                 p.text_secondary,
-                "卸载将立即停用该插件、吊销本地信任记录，并永久删除插件目录（含插件独立 data/ 目录）与回滚快照。用户受管技能库、Agent 配置备份快照与 KeyPool 凭据将保留。",
+                "卸载后会立即停用该插件并清理其安装目录，你已保存的密钥、技能库与 AI 工具配置备份会保留。",
             ));
 
         if model.active {
-            let active_warn = if exclusive_slot_of(&model.slots).is_some() {
-                "该插件当前正占用独占能力槽位，卸载后对应能力页与网关/本机入口将立即停用。"
-            } else if model.host == PluginHost::Local {
-                "该本机插件当前处于激活态，卸载后将从「Agent 接入」列表中移除（已生成的外部配置文件保持不变）。"
+            let active_warn = if model.host == PluginHost::Local {
+                "该插件当前正在启用中，卸载后将从列表中移除，已生成的外部工具配置文件保持不变。"
             } else {
-                "该插件当前处于激活运行态，卸载前将自动排空在途请求并从执行管线中移除。"
+                "该插件当前正在运行，卸载前会先平滑完成处理中的请求。"
             };
             body = body.child(
                 div()
                     .px(px(12.))
                     .py(px(8.))
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    .border_1()
-                    .border_color(c(p.warn).opacity(0.28))
                     .child(text(type_scale::SUB, p.warn, active_warn)),
             );
         }
@@ -927,7 +1336,7 @@ impl ShellView {
             .w(px(500.))
             .max_w(px(540.))
             .p(px(22.))
-            .rounded(px(12.))
+            .rounded(px(14.))
             .bg(c(p.elevated))
             .border_1()
             .border_color(c(p.error).opacity(0.45))
@@ -939,28 +1348,20 @@ impl ShellView {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.))
+                    .gap(px(8.))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                Icon::new(IconName::TriangleAlert)
-                                    .size(px(18.))
-                                    .text_color(c(p.error)),
-                            )
-                            .child(text(type_scale::H1, p.text_primary, "确认卸载插件")),
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(18.))
+                            .text_color(c(p.error)),
                     )
-                    .child(subtle_pill(p, model.host.label())),
+                    .child(text(type_scale::H1, p.text_primary, "确认卸载插件")),
             )
             .child(body)
             .child(
                 div()
                     .pt(px(10.))
                     .border_t_1()
-                    .border_color(c(p.hairline))
+                    .border_color(c(p.outline_variant()))
                     .flex()
                     .justify_end()
                     .gap(px(8.))
@@ -988,6 +1389,11 @@ impl ShellView {
                                     live.pending_remove = None;
                                     live.message = Some(format!("正在卸载插件 {id}…"));
                                 }
+                                INSPECTED_PLUGIN_ID.with(|cell| {
+                                    if cell.borrow().as_deref() == Some(id.as_str()) {
+                                        *cell.borrow_mut() = None;
+                                    }
+                                });
                                 cx.notify();
                             })),
                     ),
@@ -1023,14 +1429,8 @@ impl ShellView {
             .flex_col()
             .gap(px(10.))
             .child(
-                div()
+                tonal_section(p)
                     .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(c(p.surface_subtle()))
-                    .border_1()
-                    .border_color(c(p.hairline))
-                    .flex()
-                    .flex_col()
                     .gap(px(6.))
                     .child(
                         mono(p.text_secondary, format!("来源：{}", dialog.repository), cx)
@@ -1040,7 +1440,7 @@ impl ShellView {
                     .child(
                         mono(
                             p.text_secondary,
-                            format!("归档 SHA-256：{}", dialog.package_sha256),
+                            format!("安装包校验值：{}", dialog.package_sha256),
                             cx,
                         )
                         .overflow_hidden()
@@ -1049,7 +1449,7 @@ impl ShellView {
                     .child(
                         mono(
                             p.text_secondary,
-                            format!("联合 SHA-256：{}", dialog.new_combined_sha256),
+                            format!("完整校验值：{}", dialog.new_combined_sha256),
                             cx,
                         )
                         .overflow_hidden()
@@ -1087,10 +1487,8 @@ impl ShellView {
                 div()
                     .px(px(10.))
                     .py(px(6.))
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-                    .border_1()
-                    .border_color(c(p.warn).opacity(0.28))
                     .child(mono(
                         p.warn,
                         format!("+ [{}] {}", line.category, line.value),
@@ -1104,7 +1502,7 @@ impl ShellView {
             .w(px(580.))
             .max_w(px(620.))
             .p(px(22.))
-            .rounded(px(12.))
+            .rounded(px(14.))
             .bg(c(p.elevated))
             .border_1()
             .border_color(c(if dialog.high_risk_amber {
@@ -1126,15 +1524,14 @@ impl ShellView {
                         type_scale::H1,
                         p.text_primary,
                         format!("{} · {}", dialog.plugin_id, ver_text),
-                    ))
-                    .child(subtle_pill(p, dialog.host.label())),
+                    )),
             )
             .child(body)
             .child(
                 div()
                     .pt(px(10.))
                     .border_t_1()
-                    .border_color(c(p.hairline))
+                    .border_color(c(p.outline_variant()))
                     .flex()
                     .justify_end()
                     .gap(px(8.))
@@ -1160,7 +1557,7 @@ impl ShellView {
                                         confirmed_sha256: sha_clone.clone(),
                                     });
                                     live.approval = None;
-                                    live.message = Some("正在应用并热重载…".into());
+                                    live.message = Some("正在安装并启用插件…".into());
                                 }
                                 cx.notify();
                             })),
@@ -1179,7 +1576,1960 @@ impl ShellView {
     }
 }
 
-// ------------------------------------------------------------------ 订阅源与单插件仓库安装抽屉
+// ------------------------------------------------------------------ 520px Plugin Inspector Sheet (`zenpie-decl 1.1`)
+
+struct PendingActionState {
+    action: ActionSpec,
+    text_inputs: BTreeMap<String, Entity<InputState>>,
+    bool_inputs: BTreeMap<String, bool>,
+    select_inputs: BTreeMap<String, String>,
+}
+
+struct PluginInspectorView {
+    palette: Palette,
+    hide_accounts: bool,
+    tx: UnboundedSender<Command>,
+    shell: WeakEntity<ShellView>,
+    row: InstalledPluginRow,
+    loaded_plugin_id: String,
+    describe: Option<PluginUiDescribe>,
+    status_view: Option<StatusView>,
+    ui_loading: bool,
+    ui_error: Option<String>,
+    keypools: Vec<PoolStatus>,
+    /// Loaded JSON settings for the active module.
+    raw_settings: Value,
+    /// Schema form field states (rebuilt when plugin or schema changes).
+    schema_signature: Option<String>,
+    text_fields: BTreeMap<String, Entity<InputState>>,
+    multiline_fields: BTreeMap<String, Entity<TextareaState>>,
+    bool_fields: BTreeMap<String, bool>,
+    select_fields: BTreeMap<String, String>,
+    multi_fields: BTreeMap<String, BTreeSet<String>>,
+    /// Collapsible states.
+    show_advanced_fields: bool,
+    show_raw_json: bool,
+    raw_json_toggled_by_user: bool,
+    /// Pending confirmation / input flow for `ActionSpec`.
+    pending_action: Option<PendingActionState>,
+    /// Pending external link confirmation (from `DeclNode::Link`).
+    pending_link: Option<(String, String)>,
+    /// Shared inputs for AllowHosts & legacy raw JSON escape hatch.
+    module_input: Option<Entity<InputState>>,
+    hosts_input: Option<Entity<TextareaState>>,
+    settings_input: Option<Entity<TextareaState>>,
+    needs_detail_load: bool,
+    busy: bool,
+    error: Option<String>,
+    notice: Option<String>,
+    _task: Option<Task<()>>,
+}
+
+impl PluginInspectorView {
+    fn new(
+        palette: Palette,
+        hide_accounts: bool,
+        tx: UnboundedSender<Command>,
+        shell: WeakEntity<ShellView>,
+        row: InstalledPluginRow,
+    ) -> Self {
+        let loaded_plugin_id = row.id.clone();
+        Self {
+            palette,
+            hide_accounts,
+            tx,
+            shell,
+            row,
+            loaded_plugin_id,
+            describe: None,
+            status_view: None,
+            ui_loading: false,
+            ui_error: None,
+            keypools: Vec::new(),
+            raw_settings: Value::Object(Map::new()),
+            schema_signature: None,
+            text_fields: BTreeMap::new(),
+            multiline_fields: BTreeMap::new(),
+            bool_fields: BTreeMap::new(),
+            select_fields: BTreeMap::new(),
+            multi_fields: BTreeMap::new(),
+            show_advanced_fields: false,
+            show_raw_json: false,
+            raw_json_toggled_by_user: false,
+            pending_action: None,
+            pending_link: None,
+            module_input: None,
+            hosts_input: None,
+            settings_input: None,
+            needs_detail_load: true,
+            busy: false,
+            error: None,
+            notice: None,
+            _task: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync(
+        &mut self,
+        palette: Palette,
+        hide_accounts: bool,
+        tx: UnboundedSender<Command>,
+        shell: WeakEntity<ShellView>,
+        row: InstalledPluginRow,
+        describe: Option<PluginUiDescribe>,
+        status_view: Option<StatusView>,
+        ui_loading: bool,
+        ui_error: Option<String>,
+        keypools: Vec<PoolStatus>,
+    ) {
+        let switched = self.loaded_plugin_id != row.id;
+        self.palette = palette;
+        self.hide_accounts = hide_accounts;
+        self.tx = tx;
+        self.shell = shell;
+        self.row = row;
+        self.describe = describe;
+        self.status_view = status_view;
+        self.ui_loading = ui_loading;
+        self.ui_error = ui_error;
+        self.keypools = keypools;
+
+        if switched {
+            self.loaded_plugin_id = self.row.id.clone();
+            self.raw_settings = Value::Object(Map::new());
+            self.schema_signature = None;
+            self.text_fields.clear();
+            self.multiline_fields.clear();
+            self.bool_fields.clear();
+            self.select_fields.clear();
+            self.multi_fields.clear();
+            self.show_advanced_fields = false;
+            self.show_raw_json = false;
+            self.raw_json_toggled_by_user = false;
+            self.pending_action = None;
+            self.pending_link = None;
+            self.needs_detail_load = true;
+            self.error = None;
+            self.notice = None;
+        }
+
+        if !self.raw_json_toggled_by_user {
+            let has_schema = self
+                .describe
+                .as_ref()
+                .and_then(|d| d.config_schema.as_ref())
+                .is_some_and(|s| !s.fields.is_empty());
+            self.show_raw_json = !has_schema && !self.ui_loading;
+        }
+    }
+
+    fn target_module(&self) -> String {
+        self.describe
+            .as_ref()
+            .and_then(|d| d.config_schema.as_ref())
+            .and_then(|s| s.module.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string()
+    }
+
+    fn ensure_base_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.module_input.is_none() {
+            let default_mod = self.target_module();
+            self.module_input = Some(cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(default_mod)
+                    .placeholder("default")
+            }));
+        }
+        if self.hosts_input.is_none() {
+            self.hosts_input = Some(cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(4)
+                    .placeholder("每行填写一个允许访问的域名，例如：\napi.example.com")
+            }));
+        }
+        if self.settings_input.is_none() {
+            self.settings_input =
+                Some(cx.new(|cx| TextareaState::new(window, cx).rows(9).placeholder("{\n}")));
+        }
+    }
+
+    fn ensure_schema_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(schema) = self
+            .describe
+            .as_ref()
+            .and_then(|d| d.config_schema.as_ref())
+            .cloned()
+        else {
+            return;
+        };
+        let sig = format!(
+            "{}:{}",
+            self.row.id,
+            schema
+                .fields
+                .iter()
+                .map(|f| format!("{}:{}", f.key, f.kind.kind_str()))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if self.schema_signature.as_deref() == Some(sig.as_str()) {
+            return;
+        }
+        self.schema_signature = Some(sig);
+        self.text_fields.clear();
+        self.multiline_fields.clear();
+        self.bool_fields.clear();
+        self.select_fields.clear();
+        self.multi_fields.clear();
+        self.populate_schema_fields(&schema, window, cx);
+    }
+
+    fn populate_schema_fields(
+        &mut self,
+        schema: &ConfigSchema,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let obj = self.raw_settings.as_object();
+        for field in &schema.fields {
+            let current = obj
+                .and_then(|m| m.get(&field.key))
+                .or(field.default.as_ref());
+            let placeholder = field.placeholder.clone().unwrap_or_default();
+
+            match &field.kind {
+                FieldKind::Text | FieldKind::Integer { .. } | FieldKind::Number { .. } => {
+                    let initial = match current {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(Value::Number(n)) => n.to_string(),
+                        Some(Value::Bool(b)) => b.to_string(),
+                        _ => String::new(),
+                    };
+                    if let Some(existing) = self.text_fields.get(&field.key) {
+                        existing.update(cx, |s, cx| s.set_value(initial, window, cx));
+                    } else {
+                        let ph = placeholder.clone();
+                        let init = initial.clone();
+                        let ent = cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .default_value(init)
+                                .placeholder(ph)
+                        });
+                        self.text_fields.insert(field.key.clone(), ent);
+                    }
+                }
+                FieldKind::MultilineText | FieldKind::StringList | FieldKind::JsonObject => {
+                    let initial = match (&field.kind, current) {
+                        (FieldKind::StringList, Some(Value::Array(arr))) => arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        (FieldKind::JsonObject, Some(v)) if v.is_object() => {
+                            serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
+                        }
+                        (_, Some(Value::String(s))) => s.clone(),
+                        _ => String::new(),
+                    };
+                    if let Some(existing) = self.multiline_fields.get(&field.key) {
+                        existing.update(cx, |s, cx| s.set_value(initial, window, cx));
+                    } else {
+                        let ph = if matches!(field.kind, FieldKind::StringList)
+                            && placeholder.is_empty()
+                        {
+                            "每行填写一项".to_string()
+                        } else {
+                            placeholder.clone()
+                        };
+                        let init = initial.clone();
+                        let ent = cx.new(|cx| {
+                            TextareaState::new(window, cx)
+                                .rows(4)
+                                .default_value(init)
+                                .placeholder(ph)
+                        });
+                        self.multiline_fields.insert(field.key.clone(), ent);
+                    }
+                }
+                FieldKind::Bool => {
+                    let v = current.and_then(Value::as_bool).unwrap_or(false);
+                    self.bool_fields.insert(field.key.clone(), v);
+                }
+                FieldKind::Select { options } => {
+                    let v = current
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| options.first().map(|o| o.value.clone()))
+                        .unwrap_or_default();
+                    self.select_fields.insert(field.key.clone(), v);
+                }
+                FieldKind::MultiSelect { .. } => {
+                    let set: BTreeSet<String> = current
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.multi_fields.insert(field.key.clone(), set);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn load_module(&mut self, module: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mod_in) = &self.module_input {
+            let cur = mod_in.read(cx).value().to_string();
+            if cur != module {
+                mod_in.update(cx, |s, cx| s.set_value(module.clone(), window, cx));
+            }
+        }
+        let req = PluginDrawerRequest::LoadDetail {
+            id: self.row.id.clone(),
+            host: self.row.host,
+            module,
+        };
+        self.run_detail_action(req, None, window, cx);
+    }
+
+    fn run_detail_action(
+        &mut self,
+        request: PluginDrawerRequest,
+        success_notice: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self.error = None;
+        self.notice = None;
+        let tx = self.tx.clone();
+        self._task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if tx
+                .send(Command::PluginAction {
+                    request: Box::new(request),
+                    reply: reply_tx,
+                })
+                .is_err()
+            {
+                let _ = this.update_in(cx, |view, _, cx| {
+                    view.busy = false;
+                    view.error = Some("本地服务连接已关闭".into());
+                    cx.notify();
+                });
+                return;
+            }
+            let res = reply_rx
+                .await
+                .unwrap_or_else(|_| Err("操作响应中断".into()));
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.busy = false;
+                match res {
+                    Ok(PluginDrawerResponse::Detail(detail)) => {
+                        view.raw_settings = detail.settings.clone();
+                        let hosts_text = detail.granted_hosts.join("\n");
+                        let settings_text = serde_json::to_string_pretty(&detail.settings)
+                            .unwrap_or_else(|_| "{}".into());
+                        if let Some(h) = &view.hosts_input {
+                            h.update(cx, |s, cx| s.set_value(hosts_text, window, cx));
+                        }
+                        if let Some(s_in) = &view.settings_input {
+                            s_in.update(cx, |s, cx| s.set_value(settings_text, window, cx));
+                        }
+                        if let Some(schema) = view
+                            .describe
+                            .as_ref()
+                            .and_then(|d| d.config_schema.as_ref())
+                            .cloned()
+                        {
+                            view.populate_schema_fields(&schema, window, cx);
+                        }
+                        view.notice = success_notice;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        view.error = Some(err);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn close_inspector(&self, cx: &mut Context<Self>) {
+        INSPECTED_PLUGIN_ID.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        if let Some(shell) = self.shell.upgrade() {
+            shell.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    fn current_draft_preview_map(&self, cx: &App) -> Map<String, Value> {
+        let mut preview = self.raw_settings.as_object().cloned().unwrap_or_default();
+        for (k, &v) in &self.bool_fields {
+            preview.insert(k.clone(), Value::Bool(v));
+        }
+        for (k, v) in &self.select_fields {
+            preview.insert(k.clone(), Value::String(v.clone()));
+        }
+        for (k, ent) in &self.text_fields {
+            preview.insert(k.clone(), Value::String(ent.read(cx).value().to_string()));
+        }
+        preview
+    }
+
+    fn save_schema_form(&mut self, schema: &ConfigSchema, window: &Window, cx: &mut Context<Self>) {
+        let mut text_vals = BTreeMap::new();
+        for (k, ent) in &self.text_fields {
+            text_vals.insert(k.clone(), ent.read(cx).value().to_string());
+        }
+        for (k, ent) in &self.multiline_fields {
+            text_vals.insert(k.clone(), ent.read(cx).value().to_string());
+        }
+        let merged = match merge_schema_values(
+            &self.raw_settings,
+            schema,
+            &self.bool_fields,
+            &self.select_fields,
+            &self.multi_fields,
+            &text_vals,
+        ) {
+            Ok(v) => v,
+            Err(err) => {
+                self.error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let is_gateway = self.row.host == PluginHost::Gateway;
+        let granted_hosts = if is_gateway {
+            self.hosts_input
+                .as_ref()
+                .map(|h| parse_hosts_text(&h.read(cx).value()))
+        } else {
+            None
+        };
+        let module = schema
+            .module
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
+        self.run_detail_action(
+            PluginDrawerRequest::SaveDetail {
+                id: self.row.id.clone(),
+                host: self.row.host,
+                module,
+                granted_hosts,
+                settings: merged,
+            },
+            Some("配置已保存并立即生效".into()),
+            window,
+            cx,
+        );
+    }
+
+    fn save_raw_json(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let module = self
+            .module_input
+            .as_ref()
+            .map(|m| m.read(cx).value().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "default".to_string());
+        let raw_json = self
+            .settings_input
+            .as_ref()
+            .map(|s| s.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        let parsed: Value = if raw_json.is_empty() {
+            serde_json::json!({})
+        } else {
+            match serde_json::from_str(&raw_json) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.error = Some(format!("配置 JSON 格式有误：{e}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        if !parsed.is_object() {
+            self.error = Some("高级配置顶层必须是 JSON 对象（{ ... }）".into());
+            cx.notify();
+            return;
+        }
+        let granted_hosts = if self.row.host == PluginHost::Gateway {
+            self.hosts_input
+                .as_ref()
+                .map(|h| parse_hosts_text(&h.read(cx).value()))
+        } else {
+            None
+        };
+        self.run_detail_action(
+            PluginDrawerRequest::SaveDetail {
+                id: self.row.id.clone(),
+                host: self.row.host,
+                module,
+                granted_hosts,
+                settings: parsed,
+            },
+            Some("配置已保存并立即生效".into()),
+            window,
+            cx,
+        );
+    }
+
+    fn start_action_or_invoke(
+        &mut self,
+        action: ActionSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action.confirm.is_some() || !action.inputs.is_empty() {
+            let mut text_inputs = BTreeMap::new();
+            let mut bool_inputs = BTreeMap::new();
+            let mut select_inputs = BTreeMap::new();
+            for f in &action.inputs {
+                match &f.kind {
+                    FieldKind::Bool => {
+                        let def = f.default.as_ref().and_then(Value::as_bool).unwrap_or(false);
+                        bool_inputs.insert(f.key.clone(), def);
+                    }
+                    FieldKind::Select { options } => {
+                        let def = f
+                            .default
+                            .as_ref()
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| options.first().map(|o| o.value.clone()))
+                            .unwrap_or_default();
+                        select_inputs.insert(f.key.clone(), def);
+                    }
+                    _ => {
+                        let def = match f.default.as_ref() {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(Value::Number(n)) => n.to_string(),
+                            _ => String::new(),
+                        };
+                        let ph = f.placeholder.clone().unwrap_or_default();
+                        let ent = cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .default_value(def)
+                                .placeholder(ph)
+                        });
+                        text_inputs.insert(f.key.clone(), ent);
+                    }
+                }
+            }
+            self.pending_action = Some(PendingActionState {
+                action,
+                text_inputs,
+                bool_inputs,
+                select_inputs,
+            });
+            cx.notify();
+            return;
+        }
+        let _ = self.tx.send(Command::InvokePluginAction {
+            plugin_id: self.row.id.clone(),
+            action_id: action.id,
+            payload: serde_json::json!({}),
+        });
+        self.notice = Some(format!(
+            "已执行「{}」",
+            if action.label.trim().is_empty() {
+                "操作"
+            } else {
+                action.label.as_str()
+            }
+        ));
+        cx.notify();
+    }
+
+    fn render_status_view(&self, sv: &StatusView, cx: &App) -> AnyElement {
+        let p = &self.palette;
+        let overall = status_tone_to_status(sv.tone);
+        let mut box_el = tonal_section(p).p(px(14.)).gap(px(8.));
+
+        if let Some(summary) = sv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            box_el = box_el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(dot(p, overall))
+                    .child(
+                        text(type_scale::BODY, p.text_primary, summary.to_string())
+                            .font_weight(weight(600)),
+                    ),
+            );
+        }
+
+        for (idx, item) in sv.items.iter().enumerate() {
+            let st = status_tone_to_status(item.tone);
+            let show_dot = !matches!(item.tone, StatusTone::Neutral | StatusTone::Unknown);
+            let val_text = mask_account(&item.value, self.hide_accounts);
+            box_el = box_el.child(
+                div()
+                    .when(idx > 0 || sv.summary.is_some(), |d| {
+                        d.pt(px(6.))
+                            .border_t_1()
+                            .border_color(c(p.outline_variant()))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(text(type_scale::SUB, p.text_secondary, item.label.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .when(show_dot, |d| d.child(dot(p, st)))
+                            .child(if item.mono {
+                                mono(p.text_primary, val_text, cx)
+                            } else {
+                                text(type_scale::SUB, p.text_primary, val_text)
+                            }),
+                    ),
+            );
+        }
+
+        for notice in &sv.notices {
+            if !notice.trim().is_empty() {
+                box_el = box_el.child(text(type_scale::SUB, p.warn, notice.clone()));
+            }
+        }
+
+        box_el.into_any_element()
+    }
+
+    fn render_field(&self, field: &FieldSpec, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        let label = if field.label.trim().is_empty() {
+            field.key.clone()
+        } else {
+            field.label.clone()
+        };
+        let label_display = if field.required {
+            format!("{label} *")
+        } else {
+            label.clone()
+        };
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(text(type_scale::BODY, p.text_primary, label_display).font_weight(weight(500)))
+            .when_some(
+                field
+                    .description
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToString::to_string),
+                |d, desc| d.child(text(type_scale::SUB, p.text_secondary, desc)),
+            );
+
+        match &field.kind {
+            FieldKind::Bool => {
+                let checked = self.bool_fields.get(&field.key).copied().unwrap_or(false);
+                let key = field.key.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(div().flex_1().min_w_0().child(header))
+                    .child(
+                        Switch::new(SharedString::from(format!("decl-bool-{}", field.key)))
+                            .checked(checked)
+                            .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                                this.bool_fields.insert(key.clone(), *v);
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            FieldKind::Text => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(header)
+                .when_some(self.text_fields.get(&field.key), |d, ent| {
+                    d.child(Input::new(ent))
+                })
+                .into_any_element(),
+            FieldKind::Integer { min, max } => {
+                let range_hint = match (min, max) {
+                    (Some(lo), Some(hi)) => Some(format!("范围 {lo} ~ {hi}")),
+                    (Some(lo), None) => Some(format!("最小 {lo}")),
+                    (None, Some(hi)) => Some(format!("最大 {hi}")),
+                    (None, None) => None,
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(header)
+                            .when_some(range_hint, |d, r| {
+                                d.child(text(type_scale::SUB, p.text_tertiary(), r))
+                            }),
+                    )
+                    .when_some(self.text_fields.get(&field.key), |d, ent| {
+                        d.child(Input::new(ent))
+                    })
+                    .into_any_element()
+            }
+            FieldKind::Number { min, max } => {
+                let range_hint = match (min, max) {
+                    (Some(lo), Some(hi)) => Some(format!("范围 {lo} ~ {hi}")),
+                    (Some(lo), None) => Some(format!("最小 {lo}")),
+                    (None, Some(hi)) => Some(format!("最大 {hi}")),
+                    (None, None) => None,
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(header)
+                            .when_some(range_hint, |d, r| {
+                                d.child(text(type_scale::SUB, p.text_tertiary(), r))
+                            }),
+                    )
+                    .when_some(self.text_fields.get(&field.key), |d, ent| {
+                        d.child(Input::new(ent))
+                    })
+                    .into_any_element()
+            }
+            FieldKind::MultilineText | FieldKind::StringList | FieldKind::JsonObject => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(header)
+                .when_some(self.multiline_fields.get(&field.key), |d, ent| {
+                    d.child(Textarea::new(ent).h(px(96.)))
+                })
+                .into_any_element(),
+            FieldKind::Select { options } => {
+                let current = self
+                    .select_fields
+                    .get(&field.key)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let hover_bg = state_layer_hover(p, false);
+                let mut pills = div().flex().flex_wrap().gap(px(6.));
+                for opt in options {
+                    let active = current == opt.value;
+                    let key = field.key.clone();
+                    let val = opt.value.clone();
+                    let opt_label = if opt.label.trim().is_empty() {
+                        opt.value.clone()
+                    } else {
+                        opt.label.clone()
+                    };
+                    pills =
+                        pills.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "decl-sel-{}-{}",
+                                    field.key, opt.value
+                                )))
+                                .h(px(30.))
+                                .px(px(12.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(if active {
+                                    c(p.primary_container())
+                                } else {
+                                    c(p.surface_container_high())
+                                })
+                                .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    text(
+                                        type_scale::SUB,
+                                        if active {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        opt_label,
+                                    )
+                                    .font_weight(weight(if active { 600 } else { 400 })),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.select_fields.insert(key.clone(), val.clone());
+                                    cx.notify();
+                                })),
+                        );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(header)
+                    .child(pills)
+                    .into_any_element()
+            }
+            FieldKind::MultiSelect { options } => {
+                let selected_set = self.multi_fields.get(&field.key);
+                let hover_bg = state_layer_hover(p, false);
+                let mut pills = div().flex().flex_wrap().gap(px(6.));
+                for opt in options {
+                    let active = selected_set.is_some_and(|s| s.contains(&opt.value));
+                    let key = field.key.clone();
+                    let val = opt.value.clone();
+                    let opt_label = if opt.label.trim().is_empty() {
+                        opt.value.clone()
+                    } else {
+                        opt.label.clone()
+                    };
+                    pills =
+                        pills.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "decl-msel-{}-{}",
+                                    field.key, opt.value
+                                )))
+                                .h(px(30.))
+                                .px(px(11.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(if active {
+                                    c(p.primary_container())
+                                } else {
+                                    c(p.surface_container_high())
+                                })
+                                .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .when(active, |d| {
+                                    d.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(12.))
+                                            .text_color(c(p.on_primary_container())),
+                                    )
+                                })
+                                .child(
+                                    text(
+                                        type_scale::SUB,
+                                        if active {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        opt_label,
+                                    )
+                                    .font_weight(weight(if active { 600 } else { 400 })),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let set = this.multi_fields.entry(key.clone()).or_default();
+                                    if set.contains(&val) {
+                                        set.remove(&val);
+                                    } else {
+                                        set.insert(val.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(header)
+                    .child(pills)
+                    .into_any_element()
+            }
+            FieldKind::Secret { pool } => {
+                let pool_name = if pool.trim().is_empty() {
+                    field.key.clone()
+                } else {
+                    pool.clone()
+                };
+                let matched_pool = self
+                    .keypools
+                    .iter()
+                    .find(|kp| kp.plugin == self.row.id && kp.pool == pool_name);
+                let tx_add = self.tx.clone();
+                let plugin_id = self.row.id.clone();
+                let add_pool = pool_name.clone();
+                let add_title = format!("添加密钥 · {label}");
+
+                let mut secret_box = div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(c(p.surface_container_high()))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(div().flex_1().min_w_0().child(header))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "decl-secret-add-{}-{}",
+                                    self.row.id, pool_name
+                                )))
+                                .label("添加密钥")
+                                .icon(IconName::Plus)
+                                .outline()
+                                .compact()
+                                .on_click(
+                                    move |_, window, cx| {
+                                        open_add_key_sheet(
+                                            window,
+                                            cx,
+                                            tx_add.clone(),
+                                            plugin_id.clone(),
+                                            add_pool.clone(),
+                                            add_title.clone(),
+                                        );
+                                    },
+                                ),
+                            ),
+                    );
+
+                match matched_pool {
+                    Some(kp) if !kp.keys.is_empty() => {
+                        for k in &kp.keys {
+                            let tx_edit = self.tx.clone();
+                            let p_edit = self.row.id.clone();
+                            let pool_edit = pool_name.clone();
+                            let key_clone = k.clone();
+                            let p_rm = self.row.id.clone();
+                            let pool_rm = pool_name.clone();
+                            let key_id_rm = k.id;
+                            let k_label = mask_account(
+                                if k.label.trim().is_empty() {
+                                    "默认密钥"
+                                } else {
+                                    k.label.as_str()
+                                },
+                                self.hide_accounts,
+                            );
+                            let k_st = if k.cooldown_secs.unwrap_or(0) > 0 {
+                                Status::Warn
+                            } else {
+                                Status::Ok
+                            };
+
+                            secret_box = secret_box.child(
+                                div()
+                                    .pt(px(8.))
+                                    .border_t_1()
+                                    .border_color(c(p.outline_variant()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(dot(p, k_st))
+                                            .child(text(type_scale::SUB, p.text_primary, k_label))
+                                            .child(mono(p.text_secondary, k.masked.clone(), cx)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "decl-secret-edit-{}-{}",
+                                                    pool_name, k.id
+                                                )))
+                                                .label("修改")
+                                                .ghost()
+                                                .compact()
+                                                .on_click(move |_, window, cx| {
+                                                    open_edit_key_sheet(
+                                                        window,
+                                                        cx,
+                                                        tx_edit.clone(),
+                                                        p_edit.clone(),
+                                                        pool_edit.clone(),
+                                                        key_clone.clone(),
+                                                    );
+                                                }),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "decl-secret-rm-{}-{}",
+                                                    pool_name, k.id
+                                                )))
+                                                .label("删除")
+                                                .danger()
+                                                .ghost()
+                                                .compact()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let _ = this.tx.send(Command::RemovePoolKey {
+                                                        plugin: p_rm.clone(),
+                                                        pool: pool_rm.clone(),
+                                                        key_id: key_id_rm,
+                                                    });
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    ),
+                            );
+                        }
+                    }
+                    _ => {
+                        secret_box = secret_box.child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "尚未配置密钥（保存后本地自动加密存储）",
+                        ));
+                    }
+                }
+                secret_box.into_any_element()
+            }
+            FieldKind::AllowHosts => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(header)
+                .when_some(self.hosts_input.as_ref(), |d, ent| {
+                    d.child(Textarea::new(ent).h(px(88.)))
+                })
+                .into_any_element(),
+            FieldKind::Unknown | _ => div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(header)
+                .child(text(
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "当前版本暂不支持该配置项，可在下方「高级 JSON 配置」中编辑。",
+                ))
+                .into_any_element(),
+        }
+    }
+
+    fn render_decl_node(&self, node: &DeclNode, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.palette;
+        match node {
+            DeclNode::Section { title, children } => tonal_section(p)
+                .p(px(14.))
+                .gap(px(8.))
+                .child(text(type_scale::GROUP, p.text_primary, title.clone()))
+                .children(children.iter().map(|ch| self.render_decl_node(ch, cx)))
+                .into_any_element(),
+            DeclNode::KeyValue { label, value } => div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(text(type_scale::SUB, p.text_secondary, label.clone()))
+                .child(text(
+                    type_scale::BODY,
+                    p.text_primary,
+                    mask_account(value, self.hide_accounts),
+                ))
+                .into_any_element(),
+            DeclNode::Table { columns, rows } => {
+                let mut table = div()
+                    .rounded(px(8.))
+                    .bg(c(p.surface_container_high()))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col();
+                table = table.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .border_b_1()
+                        .border_color(c(p.outline_variant()))
+                        .flex()
+                        .gap(px(10.))
+                        .children(columns.iter().map(|col| {
+                            div().flex_1().min_w_0().child(
+                                text(type_scale::SUB, p.text_secondary, col.clone())
+                                    .font_weight(weight(600))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            )
+                        })),
+                );
+                for (r_idx, row) in rows.iter().take(40).enumerate() {
+                    table = table.child(
+                        div()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .when(r_idx > 0, |d| {
+                                d.border_t_1().border_color(c(p.outline_variant()))
+                            })
+                            .flex()
+                            .gap(px(10.))
+                            .children(row.iter().map(|cell| {
+                                div().flex_1().min_w_0().child(
+                                    text(type_scale::SUB, p.text_primary, cell.clone())
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                )
+                            })),
+                    );
+                }
+                table.into_any_element()
+            }
+            DeclNode::Meter { label, value } => {
+                let ratio = value.clamp(0.0, 1.0) as f32;
+                let pct = (ratio * 100.0).round() as u32;
+                let fill_w = (220.0_f32 * ratio).round();
+                let bar_color = if ratio >= 0.95 {
+                    p.error
+                } else if ratio >= 0.80 {
+                    p.warn
+                } else {
+                    p.primary()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(text(type_scale::SUB, p.text_secondary, label.clone()))
+                            .child(text(type_scale::SUB, p.text_primary, format!("{pct}%"))),
+                    )
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .h(px(7.))
+                            .rounded_full()
+                            .bg(c(p.surface_container_high()))
+                            .overflow_hidden()
+                            .child(div().w(px(fill_w)).h_full().rounded_full().bg(c(bar_color))),
+                    )
+                    .into_any_element()
+            }
+            DeclNode::Chart { title, points } => {
+                let max = points.iter().copied().fold(f64::MIN, f64::max).max(1.0);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(text(type_scale::SUB, p.text_secondary, title.clone()))
+                    .child(div().h(px(72.)).flex().items_end().gap(px(4.)).children(
+                        points.iter().take(48).map(|v| {
+                            let h = ((*v / max).clamp(0.05, 1.0) * 64.0) as f32;
+                            div().flex_1().h(px(h)).rounded_t(px(3.)).bg(c(p.primary()))
+                        }),
+                    ))
+                    .into_any_element()
+            }
+            DeclNode::Form { children } => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(children.iter().map(|ch| self.render_decl_node(ch, cx)))
+                .into_any_element(),
+            DeclNode::Link { label, url } => {
+                let lbl = label.clone();
+                let u = url.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(text(type_scale::SUB, p.text_primary, label.clone()))
+                    .child(
+                        Button::new(SharedString::from(format!("decl-link-{label}")))
+                            .label("查看链接")
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pending_link = Some((lbl.clone(), u.clone()));
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            DeclNode::Unknown | _ => div()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(c(p.surface_container_high()))
+                .child(text(
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "此区域需更新桌面端后显示",
+                ))
+                .into_any_element(),
+        }
+    }
+}
+
+impl Render for PluginInspectorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_base_inputs(window, cx);
+        self.ensure_schema_inputs(window, cx);
+        if self.needs_detail_load {
+            self.needs_detail_load = false;
+            let module = self.target_module();
+            self.load_module(module, window, cx);
+        }
+
+        let p = self.palette;
+        let (st, status_label) = friendly_plugin_status(&self.row);
+        let display_name = if self.row.name.trim().is_empty() {
+            self.row.id.clone()
+        } else {
+            self.row.name.clone()
+        };
+        let is_gateway = self.row.host == PluginHost::Gateway;
+        let cap_rows = format_capability_summary(&self.row.capabilities);
+
+        let schema = self
+            .describe
+            .as_ref()
+            .and_then(|d| d.config_schema.as_ref())
+            .cloned();
+        let has_schema_fields = schema.as_ref().is_some_and(|s| !s.fields.is_empty());
+        let schema_has_allow_hosts = schema.as_ref().is_some_and(|s| {
+            s.fields
+                .iter()
+                .any(|f| matches!(f.kind, FieldKind::AllowHosts))
+        });
+
+        let mut all_actions: Vec<ActionSpec> = Vec::new();
+        if let Some(desc) = &self.describe {
+            all_actions.extend(desc.actions.iter().cloned());
+            if let Some(s) = &desc.config_schema {
+                for act in &s.actions {
+                    if !all_actions.iter().any(|a| a.id == act.id) {
+                        all_actions.push(act.clone());
+                    }
+                }
+            }
+        }
+        let decl_nodes: Vec<DeclNode> = self
+            .describe
+            .as_ref()
+            .map(|d| d.nodes.clone())
+            .unwrap_or_default();
+
+        // Top drawer header.
+        let header = div()
+            .px(px(20.))
+            .py(px(16.))
+            .border_b_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                text(type_scale::GROUP, p.text_primary, display_name)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
+                            )
+                            .child(status_pill(&p, st, status_label)),
+                    )
+                    .child(
+                        mono(
+                            p.text_secondary,
+                            format!(
+                                "{} · v{} · {}",
+                                self.row.id,
+                                self.row.version,
+                                plugin_category_label(&self.row.slots)
+                            ),
+                            cx,
+                        )
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("inspector-reload-ui")
+                            .icon(IconName::RefreshCw)
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let _ = this.tx.send(Command::LoadPluginUi(this.row.id.clone()));
+                                let m = this.target_module();
+                                this.load_module(m, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("inspector-close")
+                            .size(px(28.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(state_layer_hover(&p, false)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::Close)
+                                    .size(px(15.))
+                                    .text_color(c(p.text_secondary)),
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_inspector(cx);
+                            })),
+                    ),
+            );
+
+        let mut body = scroll_column("plugin-inspector-scroll")
+            .px(px(20.))
+            .py(px(16.))
+            .gap(px(14.));
+
+        // Error & notice banners.
+        if let Some(err) = &self.error {
+            body = body.child(
+                div()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(c(p.error).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                    .child(text(type_scale::SUB, p.error, err.clone())),
+            );
+        }
+        if let Some(msg) = &self.notice {
+            body = body.child(
+                div()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(c(p.ok).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                    .child(text(type_scale::SUB, p.ok, msg.clone())),
+            );
+        }
+
+        // 1. Live StatusView at top when present.
+        if let Some(sv) = &self.status_view {
+            body = body.child(self.render_status_view(sv, cx));
+        } else if self.ui_loading {
+            body = body.child(tonal_section(&p).p(px(12.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "正在加载插件配置界面…",
+            )));
+        }
+
+        // 2. Generic `zenpie-decl 1.1` ConfigSchema Native Form.
+        if let Some(schema) = schema.as_ref().filter(|s| !s.fields.is_empty()) {
+            let preview_map = self.current_draft_preview_map(cx);
+            let mut normal_groups: Vec<(String, Vec<FieldSpec>)> = Vec::new();
+            let mut advanced_fields: Vec<FieldSpec> = Vec::new();
+
+            for field in &schema.fields {
+                if !is_field_visible(field, &preview_map) {
+                    continue;
+                }
+                if field.advanced {
+                    advanced_fields.push(field.clone());
+                } else {
+                    let gname = field
+                        .group
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("配置选项")
+                        .to_string();
+                    if let Some((_, list)) = normal_groups.iter_mut().find(|(g, _)| g == &gname) {
+                        list.push(field.clone());
+                    } else {
+                        normal_groups.push((gname, vec![field.clone()]));
+                    }
+                }
+            }
+
+            let mut form_box = tonal_section(&p).p(px(16.)).gap(px(14.));
+            if let Some(title) = schema.title.as_deref().filter(|s| !s.trim().is_empty()) {
+                form_box =
+                    form_box.child(text(type_scale::GROUP, p.text_primary, title.to_string()));
+            }
+            if let Some(desc) = schema
+                .description
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                form_box =
+                    form_box.child(text(type_scale::SUB, p.text_secondary, desc.to_string()));
+            }
+
+            for (g_idx, (g_name, fields)) in normal_groups.iter().enumerate() {
+                if g_idx > 0 {
+                    form_box = form_box.child(hairline_h(&p));
+                }
+                if normal_groups.len() > 1 {
+                    form_box =
+                        form_box.child(text(type_scale::SUB, p.text_secondary, g_name.clone()));
+                }
+                for field in fields {
+                    form_box = form_box.child(self.render_field(field, cx));
+                }
+            }
+
+            if !advanced_fields.is_empty() {
+                form_box = form_box.child(
+                    div()
+                        .pt(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .id("inspector-toggle-advanced-fields")
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    Icon::new(if self.show_advanced_fields {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(px(13.))
+                                    .text_color(c(p.text_secondary)),
+                                )
+                                .child(text(
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!("更多选项（{}）", advanced_fields.len()),
+                                ))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.show_advanced_fields = !this.show_advanced_fields;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.show_advanced_fields, |d| {
+                            d.children(advanced_fields.iter().map(|f| self.render_field(f, cx)))
+                        }),
+                );
+            }
+
+            let schema_for_save = schema.clone();
+            form_box = form_box.child(
+                div().pt(px(4.)).flex().justify_end().child(
+                    Button::new("inspector-save-schema")
+                        .label(if self.busy {
+                            "保存中…"
+                        } else {
+                            "保存配置"
+                        })
+                        .primary()
+                        .compact()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.save_schema_form(&schema_for_save, window, cx);
+                        })),
+                ),
+            );
+            body = body.child(form_box);
+        }
+
+        // 3. ActionSpec buttons + inline confirmation / input panel.
+        if !all_actions.is_empty() {
+            let mut action_row = div().flex().flex_wrap().gap(px(8.));
+            for act in all_actions {
+                let label = if act.label.trim().is_empty() {
+                    act.id.clone()
+                } else {
+                    act.label.clone()
+                };
+                let act_clone = act.clone();
+                let btn = Button::new(SharedString::from(format!("decl-act-{}", act.id)))
+                    .label(label)
+                    .compact();
+                let styled = match act.style {
+                    ActionStyle::Primary => btn.primary(),
+                    ActionStyle::Danger => btn.danger().outline(),
+                    ActionStyle::Default | ActionStyle::Unknown | _ => btn.outline(),
+                };
+                action_row =
+                    action_row.child(styled.on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_action_or_invoke(act_clone.clone(), window, cx);
+                    })));
+            }
+
+            let mut actions_box = tonal_section(&p)
+                .p(px(14.))
+                .gap(px(10.))
+                .child(text(type_scale::GROUP, p.text_primary, "快捷操作"))
+                .child(action_row);
+
+            if let Some(pending) = &self.pending_action {
+                let confirm_msg = pending
+                    .action
+                    .confirm
+                    .clone()
+                    .unwrap_or_else(|| format!("确认执行「{}」？", pending.action.label));
+                let mut confirm_panel = div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(c(p.surface_container_high()))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(text(type_scale::BODY, p.text_primary, confirm_msg));
+
+                for field in &pending.action.inputs {
+                    let flabel = if field.label.trim().is_empty() {
+                        field.key.clone()
+                    } else {
+                        field.label.clone()
+                    };
+                    if let Some(ent) = pending.text_inputs.get(&field.key) {
+                        confirm_panel = confirm_panel.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(text(type_scale::SUB, p.text_secondary, flabel))
+                                .child(Input::new(ent)),
+                        );
+                    } else if let Some(&checked) = pending.bool_inputs.get(&field.key) {
+                        let k = field.key.clone();
+                        confirm_panel = confirm_panel.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(text(type_scale::SUB, p.text_secondary, flabel))
+                                .child(
+                                    Switch::new(SharedString::from(format!("act-bool-{k}")))
+                                        .checked(checked)
+                                        .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                                            if let Some(pa) = &mut this.pending_action {
+                                                pa.bool_inputs.insert(k.clone(), *v);
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                    }
+                }
+
+                confirm_panel = confirm_panel.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("decl-act-cancel")
+                                .label("取消")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pending_action = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("decl-act-confirm")
+                                .label("确认执行")
+                                .primary()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let Some(pa) = this.pending_action.take() else {
+                                        return;
+                                    };
+                                    let mut map = Map::new();
+                                    for (k, ent) in &pa.text_inputs {
+                                        map.insert(
+                                            k.clone(),
+                                            Value::String(ent.read(cx).value().trim().to_string()),
+                                        );
+                                    }
+                                    for (k, &b) in &pa.bool_inputs {
+                                        map.insert(k.clone(), Value::Bool(b));
+                                    }
+                                    for (k, s) in &pa.select_inputs {
+                                        map.insert(k.clone(), Value::String(s.clone()));
+                                    }
+                                    let _ = this.tx.send(Command::InvokePluginAction {
+                                        plugin_id: this.row.id.clone(),
+                                        action_id: pa.action.id.clone(),
+                                        payload: Value::Object(map),
+                                    });
+                                    this.notice = Some(format!(
+                                        "已执行「{}」",
+                                        if pa.action.label.trim().is_empty() {
+                                            pa.action.id
+                                        } else {
+                                            pa.action.label
+                                        }
+                                    ));
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                actions_box = actions_box.child(confirm_panel);
+            }
+
+            body = body.child(actions_box);
+        }
+
+        // 4. Read-only DeclNode views (KeyValue / Table / Meter / Link).
+        if !decl_nodes.is_empty() {
+            let mut nodes_box = tonal_section(&p).p(px(14.)).gap(px(10.));
+            for node in &decl_nodes {
+                nodes_box = nodes_box.child(self.render_decl_node(node, cx));
+            }
+            if let Some((lbl, url)) = &self.pending_link {
+                let url_copy = url.clone();
+                nodes_box = nodes_box.child(
+                    div()
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .bg(c(p.surface_container_high()))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_primary,
+                            format!("外部链接核对（{lbl}）"),
+                        ))
+                        .child(mono(p.text_secondary, url.clone(), cx))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(6.))
+                                .child(
+                                    Button::new("decl-link-close")
+                                        .label("关闭")
+                                        .ghost()
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pending_link = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("decl-link-copy")
+                                        .label("复制链接")
+                                        .outline()
+                                        .compact()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                url_copy.clone(),
+                                            ));
+                                            this.pending_link = None;
+                                            this.notice = Some("已复制外部链接到剪贴板".into());
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+            }
+            body = body.child(nodes_box);
+        }
+
+        // 5. Permissions overview (plain Chinese).
+        let mut perm_box = tonal_section(&p)
+            .p(px(14.))
+            .gap(px(6.))
+            .child(text(type_scale::GROUP, p.text_primary, "权限说明"))
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                format!("来源：{}", self.row.source),
+            ));
+        if cap_rows.is_empty() {
+            perm_box = perm_box.child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "该插件未申请额外的网络或本地文件访问权限。",
+            ));
+        } else {
+            for (k, v) in cap_rows {
+                perm_box =
+                    perm_box.child(text(type_scale::SUB, p.text_secondary, format!("{k}：{v}")));
+            }
+        }
+        body = body.child(perm_box);
+
+        // 6. Collapsible `高级 JSON 配置` disclosure (escape hatch for legacy plugins).
+        let mut raw_disclosure = tonal_section(&p).p(px(14.)).gap(px(10.)).child(
+            div()
+                .id("inspector-toggle-raw-json")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(if self.show_raw_json {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(14.))
+                            .text_color(c(p.text_secondary)),
+                        )
+                        .child(text(type_scale::BODY, p.text_primary, "高级 JSON 配置")),
+                )
+                .child(text(
+                    type_scale::SUB,
+                    p.text_tertiary(),
+                    if has_schema_fields {
+                        "仅排查或兼容旧配置时使用"
+                    } else {
+                        "该插件使用通用配置格式"
+                    },
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.raw_json_toggled_by_user = true;
+                    this.show_raw_json = !this.show_raw_json;
+                    cx.notify();
+                })),
+        );
+
+        if self.show_raw_json {
+            if is_gateway
+                && !schema_has_allow_hosts
+                && let Some(hosts) = &self.hosts_input
+            {
+                raw_disclosure = raw_disclosure.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(text(type_scale::SUB, p.text_primary, "额外允许访问的域名"))
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "每行填写一个允许该插件额外访问的域名，留空表示不额外放行。",
+                        ))
+                        .child(Textarea::new(hosts).h(px(80.))),
+                );
+            }
+            if let (Some(mod_in), Some(set_in)) = (&self.module_input, &self.settings_input) {
+                raw_disclosure = raw_disclosure
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().flex_1().child(Input::new(mod_in)))
+                            .child(
+                                Button::new("inspector-load-mod")
+                                    .label("读取模块")
+                                    .outline()
+                                    .compact()
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let m = this
+                                            .module_input
+                                            .as_ref()
+                                            .map(|i| i.read(cx).value().trim().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or_else(|| "default".to_string());
+                                        this.load_module(m, window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(Textarea::new(set_in).h(px(180.)))
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("inspector-save-raw")
+                                .label(if self.busy {
+                                    "保存中…"
+                                } else {
+                                    "保存 JSON 配置"
+                                })
+                                .outline()
+                                .compact()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_raw_json(window, cx);
+                                })),
+                        ),
+                    );
+            }
+        }
+        body = body.child(raw_disclosure);
+
+        if let Some(ui_err) = &self.ui_error {
+            body = body.child(text(
+                type_scale::SUB,
+                p.text_tertiary(),
+                format!("提示：未能获取声明式表单（{ui_err}），已保留上方 JSON 配置入口。"),
+            ));
+        }
+
+        // Maintenance footer.
+        let id_reload = self.row.id.clone();
+        let id_pin = self.row.id.clone();
+        let id_rb = self.row.id.clone();
+        let host = self.row.host;
+        let pinned = self.row.pinned;
+        let remove_model = RemoveConfirmModel {
+            id: self.row.id.clone(),
+            name: self.row.name.clone(),
+            version: self.row.version.clone(),
+            host,
+            slots: self.row.slots.clone(),
+            active: self.row.active,
+        };
+
+        let footer = div()
+            .px(px(20.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(self.row.active, |d| {
+                        d.child(
+                            Button::new("inspector-reload-plugin")
+                                .label("重载")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.tx.send(Command::ReloadPlugin {
+                                        id: id_reload.clone(),
+                                        host,
+                                    });
+                                    this.notice = Some("已发送重载指令".into());
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("inspector-pin-plugin")
+                            .label(if pinned {
+                                "解除锁定"
+                            } else {
+                                "锁定版本"
+                            })
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.tx.send(Command::SetPluginPinned {
+                                    id: id_pin.clone(),
+                                    host,
+                                    pinned: !pinned,
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.row.can_rollback, |d| {
+                        d.child(
+                            Button::new("inspector-rb-plugin")
+                                .label("回退版本")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.tx.send(Command::Rollback {
+                                        id: id_rb.clone(),
+                                        host,
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                Button::new("inspector-remove-plugin")
+                    .label("卸载插件")
+                    .danger()
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(shell) = this.shell.upgrade() {
+                            shell.update(cx, |shell, cx| {
+                                if let Some(live) = &mut shell.live {
+                                    live.pending_remove = Some(remove_model.clone());
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })),
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .child(footer)
+    }
+}
+
+// ------------------------------------------------------------------ Sources & Direct Repo Install Drawer
 
 struct SourcesDrawerView {
     tx: UnboundedSender<Command>,
@@ -1198,14 +3548,13 @@ fn open_sources_drawer(window: &mut Window, cx: &mut App, tx: UnboundedSender<Co
     let repo_url = cx.new(|cx| {
         InputState::new(window, cx).placeholder("https://github.com/owner/zenpie-plugin-demo")
     });
-    let source_id = cx
-        .new(|cx| InputState::new(window, cx).placeholder("community-plugins（小写字母/数字/-）"));
+    let source_id = cx.new(|cx| {
+        InputState::new(window, cx).placeholder("community-plugins（小写字母、数字或连字符）")
+    });
     let source_repo = cx
         .new(|cx| InputState::new(window, cx).placeholder("https://github.com/org/zenpie-plugins"));
-    let source_index = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("留空则自动推导 raw.githubusercontent.com/.../main/registry.json")
-    });
+    let source_index = cx
+        .new(|cx| InputState::new(window, cx).placeholder("留空将自动读取仓库默认 registry.json"));
     let view = cx.new(|cx: &mut Context<SourcesDrawerView>| {
         let mut this = SourcesDrawerView {
             tx,
@@ -1228,9 +3577,9 @@ fn open_sources_drawer(window: &mut Window, cx: &mut App, tx: UnboundedSender<Co
             repo_url.focus_handle(cx).focus(window, cx);
         }
         sheet
-            .size(px(540.))
+            .size(px(520.))
             .overlay_closable(true)
-            .title("插件订阅源与 GitHub 仓库安装")
+            .title("插件来源与 GitHub 仓库安装")
             .child(view.clone())
     });
 }
@@ -1259,7 +3608,7 @@ impl SourcesDrawerView {
             {
                 let _ = this.update_in(cx, |view, _, cx| {
                     view.busy = false;
-                    view.error = Some("本机服务连接已关闭".into());
+                    view.error = Some("本地服务连接已关闭".into());
                     cx.notify();
                 });
                 return;
@@ -1305,7 +3654,7 @@ impl Render for SourcesDrawerView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("暂无已配置的索引订阅源。"),
+                    .child("暂无已添加的插件来源。"),
             );
         }
         for src in &self.sources {
@@ -1313,9 +3662,8 @@ impl Render for SourcesDrawerView {
             source_list = source_list.child(
                 div()
                     .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(cx.theme().border)
+                    .rounded(px(10.))
+                    .bg(cx.theme().muted)
                     .flex()
                     .justify_between()
                     .items_center()
@@ -1340,28 +3688,20 @@ impl Render for SourcesDrawerView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .child(src.repository.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(src.index_url.clone()),
                             ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("rm-src-{}", src.id)))
                             .label("移除")
                             .danger()
-                            .outline()
+                            .ghost()
                             .compact()
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let label = rm_id.clone();
                                 this.run_action(
                                     PluginDrawerRequest::RemoveSource { id: rm_id.clone() },
-                                    Some(format!("已移除订阅源 {label}")),
+                                    Some(format!("已移除来源 {label}")),
                                     false,
                                     window,
                                     cx,
@@ -1380,9 +3720,8 @@ impl Render for SourcesDrawerView {
                 d.child(
                     div()
                         .p(px(10.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(cx.theme().danger)
+                        .rounded(px(8.))
+                        .bg(cx.theme().danger.opacity(0.10))
                         .text_sm()
                         .text_color(cx.theme().danger)
                         .child(err),
@@ -1392,34 +3731,32 @@ impl Render for SourcesDrawerView {
                 d.child(
                     div()
                         .p(px(10.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(cx.theme().border)
+                        .rounded(px(8.))
+                        .bg(cx.theme().muted)
                         .text_sm()
                         .child(msg),
                 )
             })
-            // 1. 直接从 GitHub 单插件仓库安装
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(div().font_semibold().child("从 GitHub 单插件仓库安装"))
+                    .child(div().font_semibold().child("直接从 GitHub 仓库安装插件"))
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("粘贴发布 `.zenpie-plugin` Release 的 GitHub 仓库地址，系统将在 Stage 0 校验 SHA-256 并弹出权限审批框。"),
+                            .child("粘贴发布插件包的 GitHub 仓库地址，系统会自动校验安装包并在安装前展示所需权限。"),
                     )
                     .child(Input::new(&self.repo_url))
                     .child(
                         div().flex().justify_end().child(
                             Button::new("preview-repo-install")
                                 .label(if self.busy {
-                                    "正在解析 Release…"
+                                    "正在解析…"
                                 } else {
-                                    "解析并预览权限"
+                                    "查看并预览权限"
                                 })
                                 .primary()
                                 .compact()
@@ -1446,24 +3783,22 @@ impl Render for SourcesDrawerView {
                     ),
             )
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-            // 2. 已订阅插件索引源
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(div().font_semibold().child("已订阅插件索引源"))
+                    .child(div().font_semibold().child("已添加的插件来源"))
                     .child(source_list),
             )
             .child(div().h(px(1.)).w_full().bg(cx.theme().border))
-            // 3. 新增社区 / 团队索引源
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
                     .child(div().font_semibold().child("添加社区或团队插件源"))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("源 ID"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("来源名称"))
                     .child(Input::new(&self.source_id))
                     .child(
                         div()
@@ -1476,14 +3811,14 @@ impl Render for SourcesDrawerView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("自定义 registry.json 地址（可选）"),
+                            .child("自定义索引地址（可选）"),
                     )
                     .child(Input::new(&self.source_index))
                     .child(
-                        div().flex().justify_end().gap(px(8.)).child(
+                        div().flex().justify_end().child(
                             Button::new("add-plugin-source")
-                                .label("添加订阅源")
-                                .primary()
+                                .label("添加来源")
+                                .outline()
                                 .compact()
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1495,12 +3830,12 @@ impl Render for SourcesDrawerView {
                                         this.source_index.read(cx).value().trim().to_string();
                                     if id.is_empty() || repository.is_empty() {
                                         this.error =
-                                            Some("请填写源 ID 与 HTTPS 仓库地址".into());
+                                            Some("请填写来源名称与 HTTPS 仓库地址".into());
                                         cx.notify();
                                         return;
                                     }
                                     let index_url = (!idx.is_empty()).then_some(idx);
-                                    let notice = format!("已添加订阅源 {id}");
+                                    let notice = format!("已添加插件来源 {id}");
                                     this.run_action(
                                         PluginDrawerRequest::AddSource {
                                             id,
@@ -1519,328 +3854,30 @@ impl Render for SourcesDrawerView {
     }
 }
 
-// ------------------------------------------------------------------ 单插件权限与设置抽屉
-
-struct PluginDetailDrawerView {
-    tx: UnboundedSender<Command>,
-    row: InstalledPluginRow,
-    module_input: Entity<InputState>,
-    hosts_input: Entity<TextareaState>,
-    settings_input: Entity<TextareaState>,
-    busy: bool,
-    error: Option<String>,
-    notice: Option<String>,
-    _task: Option<Task<()>>,
-}
-
-fn open_plugin_detail_drawer(
-    window: &mut Window,
-    cx: &mut App,
-    row: InstalledPluginRow,
-    tx: UnboundedSender<Command>,
-) {
-    let title = format!("权限与设置 · {}", row.id);
-    let module_input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .default_value("default")
-            .placeholder("default")
-    });
-    let hosts_input = cx.new(|cx| {
-        TextareaState::new(window, cx)
-            .rows(4)
-            .placeholder("每行一个域名，例如：\napi.example.com\nllm.internal.corp")
-    });
-    let settings_input = cx.new(|cx| TextareaState::new(window, cx).rows(10).placeholder("{\n}"));
-    let view = cx.new(|cx: &mut Context<PluginDetailDrawerView>| {
-        let mut this = PluginDetailDrawerView {
-            tx,
-            row,
-            module_input,
-            hosts_input,
-            settings_input,
-            busy: false,
-            error: None,
-            notice: None,
-            _task: None,
-        };
-        this.load_module("default".into(), window, cx);
-        this
-    });
-    window.open_sheet(cx, move |sheet, _, _| {
-        sheet
-            .size(px(560.))
-            .overlay_closable(true)
-            .title(title.clone())
-            .child(view.clone())
-    });
-}
-
-impl PluginDetailDrawerView {
-    fn load_module(&mut self, module: String, window: &Window, cx: &mut Context<Self>) {
-        let req = PluginDrawerRequest::LoadDetail {
-            id: self.row.id.clone(),
-            host: self.row.host,
-            module,
-        };
-        self.run_action(req, None, window, cx);
-    }
-
-    fn run_action(
-        &mut self,
-        request: PluginDrawerRequest,
-        success_notice: Option<String>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.busy = true;
-        self.error = None;
-        self.notice = None;
-        let tx = self.tx.clone();
-        self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            if tx
-                .send(Command::PluginAction {
-                    request: Box::new(request),
-                    reply: reply_tx,
-                })
-                .is_err()
-            {
-                let _ = this.update_in(cx, |view, _, cx| {
-                    view.busy = false;
-                    view.error = Some("本机服务连接已关闭".into());
-                    cx.notify();
-                });
-                return;
-            }
-            let res = reply_rx
-                .await
-                .unwrap_or_else(|_| Err("操作响应中断".into()));
-            let _ = this.update_in(cx, |view, window, cx| {
-                view.busy = false;
-                match res {
-                    Ok(PluginDrawerResponse::Detail(detail)) => {
-                        let hosts_text = detail.granted_hosts.join("\n");
-                        let settings_text = serde_json::to_string_pretty(&detail.settings)
-                            .unwrap_or_else(|_| "{}".into());
-                        view.hosts_input
-                            .update(cx, |s, cx| s.set_value(hosts_text, window, cx));
-                        view.settings_input
-                            .update(cx, |s, cx| s.set_value(settings_text, window, cx));
-                        view.notice = success_notice;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        view.error = Some(err);
-                    }
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-}
-
-impl Render for PluginDetailDrawerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cap_rows = format_capability_summary(&self.row.capabilities);
-        let mut caps_box = div()
-            .p(px(12.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(cx.theme().border)
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(div().text_sm().font_semibold().child(format!(
-                "{} · v{} · {}",
-                self.row.id,
-                self.row.version,
-                self.row.host.label()
-            )))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(format!("来源：{}", self.row.source)),
-            );
-
-        if cap_rows.is_empty() {
-            caps_box = caps_box.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("清单未申请额外网络、总线或存储权限。"),
-            );
-        } else {
-            for (k, v) in cap_rows {
-                caps_box = caps_box.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{k}：{v}")),
-                );
-            }
-        }
-
-        let is_gateway = self.row.host == PluginHost::Gateway;
-        let mut root = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .pb(px(16.))
-            .when_some(self.error.clone(), |d, err| {
-                d.child(
-                    div()
-                        .p(px(10.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(cx.theme().danger)
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(err),
-                )
-            })
-            .when_some(self.notice.clone(), |d, msg| {
-                d.child(
-                    div()
-                        .p(px(10.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .text_sm()
-                        .child(msg),
-                )
-            })
-            .child(caps_box);
-
-        if is_gateway {
-            root = root.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(div().font_semibold().child("运行期授权出站域名（granted-hosts）"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("每行填写一个允许该插件额外访问的域名（如自建 OpenAI 兼容或 MCP 域名），留空表示不额外授权。"),
-                    )
-                    .child(Textarea::new(&self.hosts_input).h(px(92.))),
-            );
-        }
-
-        root = root
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(div().font_semibold().child("插件模块设置（JSON 对象）"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().flex_1().child(Input::new(&self.module_input)))
-                            .child(
-                                Button::new("load-plugin-module-settings")
-                                    .label("读取模块")
-                                    .outline()
-                                    .compact()
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let m =
-                                            this.module_input.read(cx).value().trim().to_string();
-                                        let module = if m.is_empty() {
-                                            "default".to_string()
-                                        } else {
-                                            m
-                                        };
-                                        this.load_module(module, window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(Textarea::new(&self.settings_input).h(px(210.))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("plugin-detail-close")
-                            .label("关闭")
-                            .ghost()
-                            .on_click(|_, window, cx| window.close_sheet(cx)),
-                    )
-                    .child(
-                        Button::new("plugin-detail-save")
-                            .label(if self.busy {
-                                "正在保存…"
-                            } else {
-                                "保存权限与设置"
-                            })
-                            .primary()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let raw_module =
-                                    this.module_input.read(cx).value().trim().to_string();
-                                let module = if raw_module.is_empty() {
-                                    "default".to_string()
-                                } else {
-                                    raw_module
-                                };
-                                let raw_json =
-                                    this.settings_input.read(cx).value().trim().to_string();
-                                let parsed: Value = if raw_json.is_empty() {
-                                    serde_json::json!({})
-                                } else {
-                                    match serde_json::from_str(&raw_json) {
-                                        Ok(v) => v,
-                                        Err(e) => {
-                                            this.error = Some(format!("设置不是合法 JSON：{e}"));
-                                            cx.notify();
-                                            return;
-                                        }
-                                    }
-                                };
-                                if !parsed.is_object() {
-                                    this.error =
-                                        Some("模块设置顶层必须是 JSON 对象（{ ... }）".into());
-                                    cx.notify();
-                                    return;
-                                }
-                                let granted_hosts = if is_gateway {
-                                    Some(parse_hosts_text(&this.hosts_input.read(cx).value()))
-                                } else {
-                                    None
-                                };
-                                this.run_action(
-                                    PluginDrawerRequest::SaveDetail {
-                                        id: this.row.id.clone(),
-                                        host: this.row.host,
-                                        module,
-                                        granted_hosts,
-                                        settings: parsed,
-                                    },
-                                    Some("权限与设置已保存并生效".into()),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
-
-        root
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_row(id: &str, slots: &[&str]) -> InstalledPluginRow {
+        InstalledPluginRow {
+            id: id.into(),
+            name: id.into(),
+            version: "1.0.0".into(),
+            kind: "wasm".into(),
+            slots: slots.iter().map(|s| (*s).to_string()).collect(),
+            host: PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "运行中".into(),
+            sha256: None,
+            update: None,
+            can_rollback: false,
+            pinned: false,
+            pending_reasons: Vec::new(),
+            capabilities: Value::Null,
+        }
+    }
 
     #[core::prelude::v1::test]
     fn parse_hosts_text_dedups_and_splits_lines_and_commas() {
@@ -1855,5 +3892,85 @@ mod tests {
         assert_eq!(exclusive_slot_of(&["router".into()]), Some("router"));
         assert_eq!(exclusive_slot_of(&["provider".into()]), None);
         assert_eq!(exclusive_slot_of(&["agent".into()]), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn plugin_category_classifier_maps_all_tabs() {
+        let prov = sample_row("provider-zenmux", &["provider"]);
+        let ag = sample_row("agent-claude", &["agent"]);
+        let mw = sample_row("mw-guard", &["middleware"]);
+        let obs = sample_row("obs-langfuse", &["observer"]);
+
+        assert!(plugin_matches_tab(&prov, PluginTab::All));
+        assert!(plugin_matches_tab(&prov, PluginTab::Provider));
+        assert!(!plugin_matches_tab(&prov, PluginTab::Agent));
+
+        assert!(plugin_matches_tab(&ag, PluginTab::Agent));
+        assert!(plugin_matches_tab(&mw, PluginTab::Middleware));
+        assert!(plugin_matches_tab(&obs, PluginTab::Observer));
+        assert!(!plugin_matches_tab(&obs, PluginTab::Catalog));
+    }
+
+    #[core::prelude::v1::test]
+    fn merge_schema_values_preserves_unknown_keys_and_validates_bounds() {
+        let schema = ConfigSchema {
+            fields: vec![
+                FieldSpec {
+                    key: "retries".into(),
+                    label: "重试次数".into(),
+                    kind: FieldKind::Integer {
+                        min: Some(0),
+                        max: Some(5),
+                    },
+                    required: true,
+                    ..Default::default()
+                },
+                FieldSpec {
+                    key: "enabled".into(),
+                    label: "启用".into(),
+                    kind: FieldKind::Bool,
+                    ..Default::default()
+                },
+                FieldSpec {
+                    key: "tags".into(),
+                    label: "标签".into(),
+                    kind: FieldKind::StringList,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let base = serde_json::json!({ "legacy_keep": "yes" });
+        let mut bools = BTreeMap::new();
+        bools.insert("enabled".into(), true);
+        let mut texts = BTreeMap::new();
+        texts.insert("retries".into(), "3".into());
+        texts.insert("tags".into(), "alpha\nbeta\n".into());
+
+        let merged = merge_schema_values(
+            &base,
+            &schema,
+            &bools,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &texts,
+        )
+        .expect("merge succeeds");
+        assert_eq!(merged["legacy_keep"], "yes");
+        assert_eq!(merged["retries"], 3);
+        assert_eq!(merged["enabled"], true);
+        assert_eq!(merged["tags"], serde_json::json!(["alpha", "beta"]));
+
+        texts.insert("retries".into(), "9".into());
+        let err = merge_schema_values(
+            &base,
+            &schema,
+            &bools,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &texts,
+        )
+        .expect_err("out of bounds must fail");
+        assert!(err.contains("不能大于 5"));
     }
 }

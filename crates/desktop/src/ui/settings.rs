@@ -1,6 +1,15 @@
-//! 实时「通用设置」页（02-layout.md §3 FormSettings、04-cicd-ota.md §5.6、08-multi-instance-federation.md、13-cross-device-sync.md §8.3）：
-//! 居中单栏分组表单（`max_w(820px)`），全部网关能力零 CLI 死胡同，均通过原生 GPUI 抽屉完成配置与实时推送更新。
+//! Google Material 3 Local Gateway (`本地网关与密钥`) and Settings sub-pages:
+//! - `PageId::Gateway` (`live_gateway_bridge`): service status & listen addresses, access keys
+//!   (create / copy / mask / revoke), quick-start code snippets (OpenAI / Anthropic / curl),
+//!   and network access range rules.
+//! - `SettingsSection::Network` (`网络与代理`): connected mode selector (`system` / `custom` / `direct`),
+//!   custom proxy fields, save & apply immediately, and live proxy connectivity testing.
+//! - `SettingsSection::General` (`常规与托盘`): autostart, minimize-to-tray, built-in MCP & Skills
+//!   toggles, Windows install & shortcut status + recreation, and local service lifecycle control.
+//! - `SettingsSection::Sync` (`多设备同步`): cross-device Git sync + multi-node collaboration.
+//! - `SettingsSection::Storage` (`存储与更新`): disk breakdown, open logs directory, and software updates.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::base::Disableable;
@@ -9,31 +18,35 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    AddPeerRequest, KeySummary, NetworkZone, NewKeyRequest, PeerHealth, PeerInfo, SyncConfigDto,
-    SyncConflictItem, SyncResolutionChoice, SyncStatus, UpdatePeerRequest, ZoneProfile,
+    AddPeerRequest, KeySummary, NetworkConfigDto, NetworkTestResultDto, NetworkZone, NewKeyRequest,
+    PeerHealth, PeerInfo, SyncConfigDto, SyncConflictItem, SyncResolutionChoice, SyncStatus,
+    UpdatePeerRequest, ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
 use super::components::{
-    c, dot, mono, mono_chip, page_header_bar, scroll_column, section_heading, status_pill,
-    subtle_pill, surface_card, text,
+    c, dot, mask_account, metric_text, mono, mono_chip, page_header_bar, scroll_column,
+    section_heading, status_pill, subtle_pill, text, tonal_section, weight,
 };
+use super::motion::state_layer_hover;
 use super::state::{LiveMatrix, format_bytes, format_synced_ago};
 use super::*;
 use crate::session::{Command, IssuedKeyBanner};
 use crate::updater::UpdatePreferences;
 
-/// 可随容器收缩并省略溢出的等宽信息标签（用于长本地路径、Git 仓库 URL 等场景，绝不挤压同行标题）。
+thread_local! {
+    static GATEWAY_SNIPPET_TAB: Cell<usize> = const { Cell::new(0) };
+    static NETWORK_VIEW_CACHE: RefCell<Option<WeakEntity<NetworkSettingsView>>> = const { RefCell::new(None) };
+}
+
 fn truncating_mono_chip(p: &Palette, label: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .min_w_0()
         .overflow_hidden()
-        .px(px(6.))
-        .py(px(1.))
-        .rounded(px(4.))
-        .bg(c(p.surface_subtle()))
-        .border_1()
-        .border_color(c(p.hairline))
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .bg(c(p.surface_container_high()))
         .child(
             mono(p.text_secondary, label, cx)
                 .whitespace_nowrap()
@@ -42,8 +55,64 @@ fn truncating_mono_chip(p: &Palette, label: impl Into<SharedString>, cx: &App) -
         )
 }
 
+fn normalize_http_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "http://127.0.0.1:3625".into();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}", trimmed.trim_end_matches('/'))
+    }
+}
+
+fn gateway_snippet_code(tab: usize, base_url: &str) -> String {
+    match tab {
+        0 => format!(
+            "from openai import OpenAI\n\nclient = OpenAI(\n    base_url=\"{base_url}/v1\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nresp = client.chat.completions.create(\n    model=\"claude-sonnet-4-5\",\n    messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n)\nprint(resp.choices[0].message.content)"
+        ),
+        1 => format!(
+            "import anthropic\n\nclient = anthropic.Anthropic(\n    base_url=\"{base_url}\",\n    api_key=\"YOUR_ZENPIE_API_KEY\",\n)\n\nmsg = client.messages.create(\n    model=\"claude-sonnet-4-5\",\n    max_tokens=1024,\n    messages=[{{\"role\": \"user\", \"content\": \"你好\"}}],\n)\nprint(msg.content[0].text)"
+        ),
+        _ => format!(
+            "curl {base_url}/v1/chat/completions \\\n  -H \"Authorization: Bearer YOUR_ZENPIE_API_KEY\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\n    \"model\": \"claude-sonnet-4-5\",\n    \"messages\": [{{\"role\": \"user\", \"content\": \"你好\"}}]\n  }}'"
+        ),
+    }
+}
+
+fn network_mode_to_index(mode: &str) -> usize {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "custom" => 1,
+        "direct" => 2,
+        _ => 0,
+    }
+}
+
+fn network_index_to_mode(idx: usize) -> &'static str {
+    match idx {
+        1 => "custom",
+        2 => "direct",
+        _ => "system",
+    }
+}
+
+fn friendly_proxy_source(source: &str) -> &'static str {
+    match source.trim().to_ascii_lowercase().as_str() {
+        "direct" => "直连网络",
+        "custom" => "自定义代理",
+        "env" => "环境变量代理",
+        "windows-wininet" => "Windows 系统代理",
+        "macos-scutil" => "macOS 系统代理",
+        "none" => "无代理（直连）",
+        _ => "系统默认",
+    }
+}
+
 impl ShellView {
-    /// Bridge for dedicated「本地网关与密钥」page (`PageId::Gateway`) until Wave 3B upgrades it.
+    // ------------------------------------------------------------------ 1. 本地网关与密钥 (PageId::Gateway)
+
+    /// Dedicated Google-style「本地网关与密钥」page (`PageId::Gateway`).
     #[inline(never)]
     pub(super) fn live_gateway_bridge(
         &self,
@@ -51,27 +120,301 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
-        let mut centered = div()
+        let tx_api = live.tx.clone();
+        let zone_profiles = live.zone_profiles.clone();
+        let agents = live.agents.clone();
+
+        let header = page_header_bar(
+            p,
+            "本地网关与密钥",
+            Some("查看本地服务运行状态与监听地址，签发访问密钥并复制快速接入代码".into()),
+            Some(
+                Button::new("gateway-add-api-key")
+                    .label("创建访问密钥")
+                    .icon(IconName::Plus)
+                    .primary()
+                    .compact()
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        open_api_key_sheet(
+                            window,
+                            cx,
+                            tx_api.clone(),
+                            zone_profiles.clone(),
+                            agents.clone(),
+                        );
+                    }))
+                    .into_any_element(),
+            ),
+        );
+
+        let centered = div()
             .w_full()
-            .max_w(px(820.))
+            .max_w(px(860.))
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(px(16.));
-        centered = centered.child(page_header_bar(
-            p,
-            "本地网关与密钥",
-            Some("签发推理与管理访问密钥，并配置各网络区域的访问规则".into()),
-            None,
-        ));
-        centered = centered.child(self.settings_access_keys_card(live, cx));
-        centered = centered.child(self.settings_zone_profiles_card(live, cx));
+            .gap(px(20.))
+            .child(header)
+            .child(self.gateway_status_section(live, cx))
+            .child(self.settings_access_keys_card(live, cx))
+            .child(self.gateway_snippets_section(live, cx))
+            .child(self.settings_zone_profiles_card(live, cx));
+
         self.padded()
             .child(scroll_column("live-gateway-scroll").child(centered))
             .into_any_element()
     }
 
-    /// Bridge for 2nd-level Settings sub-pages (`Network` / `General` / `Sync` / `Storage`).
+    #[inline(never)]
+    fn gateway_status_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let (inf_addr, admin_addr, safe_mode) = match &live.overview {
+            Some(ov) => (
+                normalize_http_url(&ov.status.inference_addr),
+                normalize_http_url(&ov.status.admin_addr),
+                ov.status.safe_mode,
+            ),
+            None => (
+                "http://127.0.0.1:3625".to_string(),
+                "http://127.0.0.1:3626".to_string(),
+                false,
+            ),
+        };
+        let status_label = match live.status {
+            Status::Ok => "本地服务运行中",
+            Status::Warn => "服务运行受限",
+            Status::Error => "本地服务未连接",
+            Status::Idle => "正在连接服务",
+        };
+        let inf_copy = inf_addr.clone();
+        let admin_copy = admin_addr.clone();
+
+        let mut section = tonal_section(p)
+            .p(px(20.))
+            .gap(px(14.))
+            .child(section_heading(
+                p,
+                IconName::Globe,
+                "本地服务状态",
+                Some(status_pill(p, live.status, status_label).into_any_element()),
+            ));
+
+        if safe_mode {
+            section = section.child(self.settings_safe_mode_banner());
+        }
+
+        section = section
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::BODY, p.text_primary, "AI 推理接口地址"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "兼容 OpenAI 与 Anthropic 接口格式，可供本机所有 AI 工具直连",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(mono_chip(p, inf_addr, cx))
+                            .child(
+                                Button::new("gw-copy-inf")
+                                    .label("复制")
+                                    .icon(IconName::Copy)
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            inf_copy.clone(),
+                                        ));
+                                        if let Some(live) = &mut this.live {
+                                            live.message = Some("已复制 AI 推理接口地址".into());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::BODY, p.text_primary, "本机管理接口地址"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "仅用于桌面端或受信任自动化脚本管理本机配置",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(mono_chip(p, admin_addr, cx))
+                            .child(
+                                Button::new("gw-copy-admin")
+                                    .label("复制")
+                                    .icon(IconName::Copy)
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            admin_copy.clone(),
+                                        ));
+                                        if let Some(live) = &mut this.live {
+                                            live.message = Some("已复制管理接口地址".into());
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "如遇到网络或插件状态异常，可随时重启本地服务",
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("gw-restart-svc")
+                                    .label("重启服务")
+                                    .icon(IconName::RotateCw)
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::RestartDaemon);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("gw-stop-svc")
+                                    .label("停止服务")
+                                    .danger()
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::ShutdownDaemon);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+
+        section.into_any_element()
+    }
+
+    #[inline(never)]
+    fn gateway_snippets_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let tab = GATEWAY_SNIPPET_TAB.with(Cell::get);
+        let base_url = live
+            .overview
+            .as_ref()
+            .map(|ov| normalize_http_url(&ov.status.inference_addr))
+            .unwrap_or_else(|| "http://127.0.0.1:3625".to_string());
+        let code = gateway_snippet_code(tab, &base_url);
+        let code_copy = code.clone();
+
+        let tabs = self.segmented(
+            "gw-snippet-tab",
+            &[
+                "OpenAI 格式".to_string(),
+                "Anthropic 格式".to_string(),
+                "curl 示例".to_string(),
+            ],
+            tab,
+            |_this, idx, _, _| {
+                GATEWAY_SNIPPET_TAB.with(|c| c.set(idx));
+            },
+            cx,
+        );
+
+        tonal_section(p)
+            .p(px(20.))
+            .gap(px(12.))
+            .child(section_heading(
+                p,
+                IconName::SquareTerminal,
+                "快速接入代码",
+                Some(
+                    Button::new("gw-copy-snippet")
+                        .label("复制代码")
+                        .icon(IconName::Copy)
+                        .outline()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
+                            if let Some(live) = &mut this.live {
+                                live.message = Some("已复制接入代码到剪贴板".into());
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            ))
+            .child(tabs)
+            .child(
+                div()
+                    .p(px(14.))
+                    .rounded(px(10.))
+                    .bg(c(p.surface_container_high()))
+                    .child(mono(p.text_primary, code, cx)),
+            )
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------ 2. Settings 5 Sub-Pages
+
+    /// Dispatcher for 2nd-level Settings sub-pages (`Appearance` / `Network` / `General` / `Sync` / `Storage`).
     #[inline(never)]
     pub(super) fn live_settings_section(
         &self,
@@ -79,83 +422,59 @@ impl ShellView {
         section: SettingsSection,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        match section {
+            SettingsSection::Appearance => return self.live_appearance_settings(cx),
+            SettingsSection::Network => return self.live_network_settings_page(live, cx),
+            _ => {}
+        }
+
         let p = self.palette();
         let (title, subtitle) = match section {
-            SettingsSection::Appearance => return self.live_appearance_settings(cx),
-            SettingsSection::Network => (
-                "网络与代理",
-                "管理节点访问权限、局域网/远端安全策略与对等连接",
-            ),
             SettingsSection::General => (
                 "常规与托盘",
-                "设置开机自启、关闭时隐藏到托盘以及本机服务启停",
+                "设置开机启动、窗口关闭行为、内置工作台开关与本机快捷方式",
             ),
-            SettingsSection::Sync => ("多设备同步", "跨设备安全同步配置与管理多节点连接"),
+            SettingsSection::Sync => (
+                "多设备同步",
+                "通过私有 Git 仓库在多台设备间同步配置，并管理协同节点",
+            ),
             SettingsSection::Storage => (
                 "存储与更新",
-                "查看 ~/.zenpie 占用空间、清理缓存与检查软件更新",
+                "查看本地数据占用、打开日志文件夹并检查客户端版本更新",
             ),
+            SettingsSection::Appearance | SettingsSection::Network => ("设置", ""),
         };
+
         let mut centered = div()
             .w_full()
-            .max_w(px(820.))
+            .max_w(px(840.))
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(px(16.));
-        centered = centered.child(page_header_bar(p, title, Some(subtitle.into()), None));
+            .gap(px(20.))
+            .child(page_header_bar(p, title, Some(subtitle.into()), None));
+
         match section {
-            SettingsSection::Appearance => {}
-            SettingsSection::Network => {
-                centered = centered.child(self.settings_zone_profiles_card(live, cx));
-                centered = centered.child(self.settings_federation_card(live, cx));
-            }
             SettingsSection::General => {
-                centered = centered.child(
-                    surface_card(p).p(px(18.)).child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(16.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(text(
-                                        type_scale::BODY,
-                                        p.text_primary,
-                                        "关闭窗口时隐藏到系统托盘",
-                                    ))
-                                    .child(text(
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        "保持本地服务在后台运行，可随时从托盘图标重新打开主窗口",
-                                    )),
-                            )
-                            .child(
-                                Switch::new("settings-close-to-tray")
-                                    .checked(self.close_to_tray)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.set_close_to_tray(*checked, cx);
-                                    })),
-                            ),
-                    ),
-                );
-                centered = centered.child(self.settings_general_card(live, cx));
+                centered = centered
+                    .child(self.settings_startup_tray_card(live, cx))
+                    .child(self.settings_builtin_tools_card(cx))
+                    .child(self.settings_windows_install_card(live, cx))
+                    .child(self.settings_local_service_card(live, cx));
             }
             SettingsSection::Sync => {
-                centered = centered.child(self.settings_sync_card(live, cx));
-                centered = centered.child(self.settings_federation_card(live, cx));
+                centered = centered
+                    .child(self.settings_sync_card(live, cx))
+                    .child(self.settings_federation_card(live, cx));
             }
             SettingsSection::Storage => {
-                centered = centered.child(self.settings_storage_card(live, cx));
-                centered = centered.child(self.settings_ota_card(live, cx));
+                centered = centered
+                    .child(self.settings_storage_card(live, cx))
+                    .child(self.settings_ota_card(live, cx));
             }
+            SettingsSection::Appearance | SettingsSection::Network => {}
         }
+
         self.padded()
             .child(
                 scroll_column(SharedString::from(format!(
@@ -167,56 +486,412 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// 实时「通用设置」页。
-    ///
-    /// 各分组卡片均经 `#[inline(never)] -> AnyElement` 独立建帧，避免 debug 构建下多个大型
-    /// `Div` 临时值同帧叠加触发 Windows 主线程栈溢出。
-    #[allow(dead_code)]
     #[inline(never)]
-    pub(super) fn live_settings(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let mut centered = div()
-            .w_full()
-            .max_w(px(820.))
-            .mx_auto()
-            .flex()
-            .flex_col()
-            .gap(px(16.));
-        centered = centered.child(page_header_bar(
-            p,
-            "通用设置",
-            Some(
-                "外观主题、本机网关、存储缓存、跨设备同步、对等联邦、访问密钥与纯 Rust OTA 更新"
-                    .into(),
-            ),
-            None,
-        ));
-        centered = centered.child(self.settings_general_card(live, cx));
-        centered = centered.child(self.settings_storage_card(live, cx));
-        centered = centered.child(self.settings_sync_card(live, cx));
-        centered = centered.child(self.settings_federation_card(live, cx));
-        centered = centered.child(self.settings_access_keys_card(live, cx));
-        centered = centered.child(self.settings_zone_profiles_card(live, cx));
-        centered = centered.child(self.settings_ota_card(live, cx));
+    fn live_network_settings_page(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = *self.palette();
+        let view = NETWORK_VIEW_CACHE.with(|slot| {
+            if let Some(weak) = slot.borrow().as_ref()
+                && let Some(entity) = weak.upgrade()
+            {
+                return entity;
+            }
+            let created = cx.new(|_| NetworkSettingsView::new(p, live));
+            *slot.borrow_mut() = Some(created.downgrade());
+            created
+        });
+
+        view.update(cx, |v, _cx| {
+            v.sync(p, live);
+        });
 
         self.padded()
-            .child(scroll_column("live-settings-scroll").child(centered))
+            .child(scroll_column("live-settings-network-scroll").child(view))
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------ General & Tray Sub-Page
+
+    #[inline(never)]
+    fn settings_startup_tray_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let safe_mode = live.overview.as_ref().is_some_and(|o| o.status.safe_mode);
+        let mut card = tonal_section(p)
+            .p(px(20.))
+            .gap(px(14.))
+            .child(section_heading(
+                p,
+                IconName::Settings2,
+                "启动与托盘行为",
+                None,
+            ));
+        if safe_mode {
+            card = card.child(self.settings_safe_mode_banner());
+        }
+        card = card
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::BODY, p.text_primary, "开机自动启动"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "开机后静默启动本地服务并最小化到托盘",
+                            )),
+                    )
+                    .child(
+                        Switch::new("settings-autostart")
+                            .checked(live.autostart)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::SetAutostart(*checked));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                "关闭主窗口时最小化到托盘",
+                            ))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "保持本地服务在后台运行，可随时从系统托盘图标重新打开主窗口",
+                            )),
+                    )
+                    .child(
+                        Switch::new("settings-close-to-tray")
+                            .checked(self.close_to_tray())
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.set_close_to_tray(*checked, cx);
+                            })),
+                    ),
+            );
+        card.into_any_element()
+    }
+
+    #[inline(never)]
+    fn settings_builtin_tools_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        tonal_section(p)
+            .p(px(20.))
+            .gap(px(14.))
+            .child(section_heading(
+                p,
+                IconName::Frame,
+                "自动启动内置工具",
+                None,
+            ))
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "关闭某个模块后会同步从左侧导航栏隐藏，随时可在这里重新开启。",
+            ))
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::BODY, p.text_primary, "MCP 工具"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "集中管理外部工具服务与联网搜索来源，并一键同步给各 AI 工具",
+                            )),
+                    )
+                    .child(
+                        Switch::new("settings-builtin-mcp")
+                            .checked(self.is_mcp_enabled())
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::SetMcpEnabled(*checked));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::BODY, p.text_primary, "技能库 Skills"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "统一维护常用工作流技能包，按需分配到不同 AI 工具",
+                            )),
+                    )
+                    .child(
+                        Switch::new("settings-builtin-skills")
+                            .checked(self.is_skills_enabled())
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::SetSkillsEnabled(*checked));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 
     #[inline(never)]
-    fn settings_general_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_windows_install_card(
+        &self,
+        live: &LiveMatrix,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
-        let safe_mode = live.overview.as_ref().is_some_and(|o| o.status.safe_mode);
-        let mut card = surface_card(p).p(px(18.)).gap(px(14.));
-        card = card.child(section_heading(p, IconName::Settings, "常规与外观", None));
-        if safe_mode {
-            card = card.child(self.settings_safe_mode_banner());
-        }
-        card = card.child(self.settings_theme_row(cx));
-        card = card.child(self.settings_autostart_row(live.autostart, cx));
-        card = card.child(self.settings_daemon_control_row(live, cx));
-        card.into_any_element()
+        let info = &live.install_info;
+        let install_dir = if info.bin_dir.as_os_str().is_empty() {
+            "~/.zenpie/bin/".to_string()
+        } else {
+            info.bin_dir.display().to_string()
+        };
+        let (mode_st, mode_label) = if info.portable_override {
+            (Status::Warn, "便携模式")
+        } else if info.running_from_install_dir {
+            (Status::Ok, "已从安装目录运行")
+        } else if info.installed_exe_exists {
+            (Status::Ok, "已安装到本地目录")
+        } else {
+            (Status::Idle, "未安装到默认目录")
+        };
+
+        tonal_section(p)
+            .p(px(20.))
+            .gap(px(12.))
+            .child(section_heading(
+                p,
+                IconName::HardDrive,
+                "Windows 安装与快捷方式",
+                Some(status_pill(p, mode_st, mode_label).into_any_element()),
+            ))
+            .child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(text(type_scale::SUB, p.text_secondary, "程序安装目录"))
+                    .child(truncating_mono_chip(p, install_dir, cx)),
+            )
+            .child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(text(type_scale::SUB, p.text_secondary, "快捷方式状态"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(dot(
+                                        p,
+                                        if info.desktop_shortcut_exists {
+                                            Status::Ok
+                                        } else {
+                                            Status::Idle
+                                        },
+                                    ))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        if info.desktop_shortcut_exists {
+                                            "桌面快捷方式：已创建"
+                                        } else {
+                                            "桌面快捷方式：未找到"
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(dot(
+                                        p,
+                                        if info.start_menu_shortcut_exists {
+                                            Status::Ok
+                                        } else {
+                                            Status::Idle
+                                        },
+                                    ))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        if info.start_menu_shortcut_exists {
+                                            "开始菜单：已创建"
+                                        } else {
+                                            "开始菜单：未找到"
+                                        },
+                                    )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "如果误删了桌面或开始菜单图标，可随时一键恢复",
+                    ))
+                    .child(
+                        Button::new("settings-recreate-shortcuts")
+                            .label("重新创建桌面与开始菜单快捷方式")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::RecreateWindowsShortcuts);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[inline(never)]
+    fn settings_local_service_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let gateway_addrs = match &live.overview {
+            Some(o) => format!("{} · {}", o.status.inference_addr, o.status.admin_addr),
+            None if live.status == Status::Error => "未连接（本地服务未就绪）".to_string(),
+            None => "正在连接…".to_string(),
+        };
+
+        tonal_section(p)
+            .p(px(20.))
+            .gap(px(12.))
+            .child(section_heading(p, IconName::Settings, "本地服务控制", None))
+            .child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(type_scale::BODY, p.text_primary, "当前监听地址"))
+                            .child(mono(p.text_secondary, gateway_addrs, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("settings-daemon-restart")
+                                    .label("重启服务")
+                                    .icon(IconName::RotateCw)
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::RestartDaemon);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-daemon-shutdown")
+                                    .label("停止服务")
+                                    .danger()
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::ShutdownDaemon);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     #[inline(never)]
@@ -225,10 +900,8 @@ impl ShellView {
         div()
             .px(px(12.))
             .py(px(10.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-            .border_1()
-            .border_color(c(p.warn).opacity(0.35))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -240,158 +913,12 @@ impl ShellView {
             .child(text(
                 type_scale::SUB,
                 p.warn,
-                "当前网关处于安全模式（safe_mode）：仅启用核心管理通道，插件未自动加载。排查配置后请重启本机网关恢复正常服务。",
+                "当前本地服务正处于安全恢复模式，扩展插件已暂停加载。排查问题后点击「重启服务」即可恢复正常。",
             ))
             .into_any_element()
     }
 
-    #[inline(never)]
-    fn settings_theme_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let theme_idx = match self.mode {
-            ThemeMode::Light => 0,
-            ThemeMode::Dark => 1,
-        };
-        div()
-            .pt(px(10.))
-            .border_t_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .justify_between()
-            .items_center()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(text(type_scale::BODY, p.text_primary, "外观皮肤"))
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "在 Alabaster 浅色与 Graphite 深色主题间即时切换",
-                    )),
-            )
-            .child(div().flex_none().child(self.segmented(
-                "settings-theme",
-                &["浅色".to_string(), "深色".to_string()],
-                theme_idx,
-                |this, idx, window, cx| {
-                    let next = if idx == 0 {
-                        ThemeMode::Light
-                    } else {
-                        ThemeMode::Dark
-                    };
-                    this.set_theme(next, window, cx);
-                },
-                cx,
-            )))
-            .into_any_element()
-    }
-
-    #[inline(never)]
-    fn settings_autostart_row(&self, autostart: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        div()
-            .pt(px(10.))
-            .border_t_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .justify_between()
-            .items_center()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(text(type_scale::BODY, p.text_primary, "登录时自动启动"))
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "写入当前用户级自启配置（LaunchAgent / systemd --user / HKCU Run）",
-                    )),
-            )
-            .child(
-                div().flex_none().child(
-                    Switch::new("settings-autostart")
-                        .checked(autostart)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::SetAutostart(*checked));
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
-            .into_any_element()
-    }
-
-    #[inline(never)]
-    fn settings_daemon_control_row(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let gateway_addrs = match &live.overview {
-            Some(o) => format!("{} · {}", o.status.inference_addr, o.status.admin_addr),
-            None if live.status == Status::Error => "未连接（本机 zenpied 未就绪）".to_string(),
-            None => "连接中…".to_string(),
-        };
-        div()
-            .pt(px(10.))
-            .border_t_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .justify_between()
-            .items_center()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(text(type_scale::BODY, p.text_primary, "本机网关运行控制"))
-                    .child(mono(p.text_secondary, gateway_addrs, cx)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("settings-daemon-restart")
-                            .label("重启网关")
-                            .icon(IconName::RotateCw)
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::RestartDaemon);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("settings-daemon-shutdown")
-                            .label("排空停止")
-                            .danger()
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::ShutdownDaemon);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
-    }
+    // ------------------------------------------------------------------ Storage & Updates Sub-Page
 
     #[inline(never)]
     fn settings_storage_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
@@ -416,322 +943,338 @@ impl ShellView {
             .as_ref()
             .map(|s| format_bytes(s.logs_bytes))
             .unwrap_or_else(|| "—".into());
-        let mut card = surface_card(p).p(px(18.)).gap(px(10.));
-        card = card.child(section_heading(
-            p,
-            IconName::HardDrive,
-            "存储与缓存（本地优先）",
-            None,
-        ));
-        card = card.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    text(type_scale::SUB, p.text_secondary, "数据目录")
-                        .flex_none()
-                        .whitespace_nowrap(),
-                )
-                .child(truncating_mono_chip(p, home_dir, cx)),
-        );
-        card = card.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "用户真源（config/ + data/） · 缓存（cache/） · 日志（logs/）",
-                    )
-                    .flex_1()
-                    .min_w_0(),
-                )
-                .child(mono_chip(
-                    p,
-                    format!("{source_size} · {cache_size} · {logs_size}"),
-                    cx,
-                )),
-        );
-        card = card.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "仅清空 cache/ 可重建文件，严格保留配置、凭据与已读基线",
-                    )
-                    .flex_1()
-                    .min_w_0(),
-                )
-                .child(
-                    div().flex_none().child(
-                        Button::new("settings-clear-cache")
-                            .label("清理缓存")
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::ClearCache);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                ),
-        );
-        card.into_any_element()
-    }
 
-    #[inline(never)]
-    fn settings_federation_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.palette();
-        let (instance_id_val, local_zone_val) = live
-            .overview
-            .as_ref()
-            .map(|o| {
-                let iid = if o.status.instance_id.is_empty() {
-                    "—".to_string()
-                } else {
-                    o.status.instance_id.clone()
-                };
-                (iid, zone_label(o.status.zone).to_string())
-            })
-            .unwrap_or_else(|| ("—".into(), "本机".into()));
-        let tx_add = live.tx.clone();
-        let header_right = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(mono_chip(
-                p,
-                format!("{instance_id_val} · {local_zone_val}"),
-                cx,
-            ))
-            .child(
-                Button::new("settings-peer-add")
-                    .label("添加节点")
-                    .icon(IconName::Plus)
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        open_peer_sheet(window, cx, tx_add.clone(), None);
-                    })),
-            )
-            .into_any_element();
+        let tile = |label: &'static str, val: String, hint: &'static str| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .p(px(14.))
+                .rounded(px(10.))
+                .bg(c(p.surface_container_high()))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(text(type_scale::SUB, p.text_secondary, label))
+                .child(metric_text(p.text_primary, val))
+                .child(text(type_scale::SUB, p.text_tertiary(), hint))
+        };
 
-        let mut card = surface_card(p)
-            .p(px(18.))
-            .gap(px(10.))
+        tonal_section(p)
+            .p(px(20.))
+            .gap(px(14.))
             .child(section_heading(
                 p,
-                IconName::Globe,
-                "节点与对等联邦",
-                Some(header_right),
-            ));
-
-        if live.peers.is_empty() {
-            card = card.child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                "当前为单机模式，未关联对等节点。点击右上角「添加节点」即可接入内网或远端 ZenPie 实例，单跳非传递汇聚其模型与 MCP 工具。",
-            ));
-        } else {
-            for peer in &live.peers {
-                card = card.child(self.settings_peer_row(peer, live.tx.clone(), cx));
-            }
-        }
-        card.into_any_element()
-    }
-
-    #[inline(never)]
-    fn settings_peer_row(
-        &self,
-        peer: &PeerInfo,
-        tx_edit: UnboundedSender<Command>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
-        let peer_edit = peer.clone();
-        let pid_probe = peer.id.clone();
-        let pid_rm = peer.id.clone();
-        let st = if !peer.enabled {
-            Status::Idle
-        } else {
-            match peer.health {
-                PeerHealth::Online => Status::Ok,
-                PeerHealth::Degraded => Status::Warn,
-                PeerHealth::Unreachable | _ => Status::Error,
-            }
-        };
-        let mut meta_line = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(mono(p.text_secondary, peer.inference_url.clone(), cx));
-        if let Some(env_tag) = &peer.env
-            && !env_tag.trim().is_empty()
-        {
-            meta_line = meta_line.child(subtle_pill(p, env_tag.clone()));
-        }
-        if !peer.enabled {
-            meta_line = meta_line.child(subtle_pill(p, "已停用"));
-        } else if peer.model_count > 0 || peer.mcp_tool_count > 0 {
-            meta_line = meta_line.child(subtle_pill(
-                p,
-                format!("{} 模型 · {} MCP", peer.model_count, peer.mcp_tool_count),
-            ));
-        }
-        if let Some(ms) = peer.latency_ms {
-            meta_line = meta_line.child(subtle_pill(p, format!("{ms}ms")));
-        }
-
-        div()
-            .pt(px(10.))
-            .border_t_1()
-            .border_color(c(p.hairline))
-            .flex()
-            .justify_between()
-            .items_center()
-            .gap(px(16.))
+                IconName::HardDrive,
+                "本地存储空间",
+                Some(truncating_mono_chip(p, home_dir, cx).into_any_element()),
+            ))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
+                    .gap(px(10.))
+                    .child(tile("配置与数据", source_size, "config/ 与 data/"))
+                    .child(tile("临时缓存", cache_size, "cache/（可安全清理）"))
+                    .child(tile("运行日志", logs_size, "logs/（历史诊断文件）")),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "清理缓存仅删除可重建的临时文件，绝不会影响你的配置、密钥与技能库。",
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(dot(p, st))
-                            .child(text(
-                                type_scale::BODY,
-                                p.text_primary,
-                                format!("{}（{}）", peer.name, zone_label(peer.zone)),
-                            ))
-                            .child(mono_chip(p, peer.id.clone(), cx)),
-                    )
-                    .child(meta_line),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        Button::new(SharedString::from(format!("set-edit-peer-{}", peer.id)))
-                            .label("编辑")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                open_peer_sheet(
-                                    window,
-                                    cx,
-                                    tx_edit.clone(),
-                                    Some(peer_edit.clone()),
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("set-probe-{}", peer.id)))
-                            .label("探测")
-                            .outline()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::ProbePeer {
-                                        id: pid_probe.clone(),
-                                    });
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("set-rm-peer-{}", peer.id)))
-                            .label("移除")
-                            .danger()
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ =
-                                        live.tx.send(Command::RemovePeer { id: pid_rm.clone() });
-                                }
-                                cx.notify();
-                            })),
+                            .child(
+                                Button::new("settings-open-logs-dir")
+                                    .label("打开日志文件夹")
+                                    .icon(IconName::FileText)
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::OpenLogsDir);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-clear-cache")
+                                    .label("清理缓存")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(live) = &mut this.live {
+                                            let _ = live.tx.send(Command::ClearCache);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .into_any_element()
     }
 
-    /// P1：客户端 API Key 与网关管理 Key 管理卡片。
+    #[inline(never)]
+    fn settings_ota_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette();
+        let prefs = live
+            .ota
+            .as_ref()
+            .map(|o| o.prefs.clone())
+            .unwrap_or_default();
+        let auto_disabled = live.ota.as_ref().is_some_and(|o| o.auto_disabled);
+        let ota_state = live
+            .ota
+            .as_ref()
+            .map(|o| o.state.clone())
+            .unwrap_or(UpdateState::Idle);
+        let is_busy = matches!(
+            ota_state,
+            UpdateState::Checking | UpdateState::Downloading { .. }
+        );
+
+        let (st, state_text) = match &ota_state {
+            UpdateState::Idle => (
+                Status::Idle,
+                format!(
+                    "当前版本 v{}，可点击下方按钮检查新版本",
+                    env!("CARGO_PKG_VERSION")
+                ),
+            ),
+            UpdateState::Checking => (Status::Warn, "正在检查官方最新稳定版本…".to_string()),
+            UpdateState::UpToDate => (
+                Status::Ok,
+                format!("当前已是最新版本 v{}", env!("CARGO_PKG_VERSION")),
+            ),
+            UpdateState::Available(offer) => (
+                Status::Ok,
+                format!("发现新版本 v{}，下载完成后重启即可升级", offer.version),
+            ),
+            UpdateState::Downloading { version } => {
+                (Status::Warn, format!("正在下载并校验 v{version} 更新包…"))
+            }
+            UpdateState::Ready(prep) => (
+                Status::Ok,
+                format!("v{} 已下载并校验完成，重启即可生效", prep.version),
+            ),
+            UpdateState::Failed(err) => (Status::Error, format!("检查或下载更新失败：{err}")),
+        };
+
+        let prefs_auto_check = prefs.clone();
+        let prefs_auto_dl = prefs.clone();
+
+        let mut actions = div().flex().items_center().gap(px(8.)).child(
+            Button::new("ota-check-now")
+                .label(if matches!(ota_state, UpdateState::Checking) {
+                    "检查中…"
+                } else {
+                    "检查更新"
+                })
+                .icon(IconName::RefreshCw)
+                .outline()
+                .compact()
+                .disabled(is_busy)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(live) = &mut this.live {
+                        let _ = live.tx.send(Command::OtaCheck);
+                        live.message = Some("正在检查客户端更新…".into());
+                    }
+                    cx.notify();
+                })),
+        );
+
+        match &ota_state {
+            UpdateState::Available(offer) => {
+                let offer_dl = offer.clone();
+                actions = actions.child(
+                    Button::new("ota-download-now")
+                        .label(format!("立即下载 v{}", offer.version))
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::OtaDownload(offer_dl.clone()));
+                                live.message = Some("正在下载并校验更新包…".into());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            UpdateState::Ready(_) => {
+                actions = actions.child(
+                    Button::new("ota-restart-apply")
+                        .label("立即重启更新")
+                        .primary()
+                        .compact()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(live) = &mut this.live {
+                                let _ = live.tx.send(Command::OtaRestartAndApply);
+                                live.message = Some("正在重启并应用更新…".into());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            _ => {}
+        }
+
+        let mut card = tonal_section(p)
+            .p(px(20.))
+            .gap(px(14.))
+            .child(section_heading(
+                p,
+                IconName::RefreshCw,
+                "软件更新",
+                Some(
+                    mono_chip(p, format!("v{}", env!("CARGO_PKG_VERSION")), cx).into_any_element(),
+                ),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(dot(p, st))
+                    .child(text(type_scale::SUB, p.text_secondary, state_text)),
+            );
+
+        if auto_disabled {
+            card = card.child(text(
+                type_scale::SUB,
+                p.warn,
+                "当前处于开发版本或已手动禁用自动检查，仅支持手动点击检查更新。",
+            ));
+        }
+
+        card = card
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                "启动与每日自动检查更新",
+                            ))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "发现新版本时在顶部栏给出轻提示，不会打断当前工作",
+                            )),
+                    )
+                    .child(
+                        Switch::new("ota-auto-check")
+                            .checked(prefs.auto_check)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let next = UpdatePreferences {
+                                        auto_check: *checked,
+                                        auto_download: prefs_auto_check.auto_download,
+                                    };
+                                    let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                "发现新版本时自动在后台下载",
+                            ))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "下载并校验完成后仍由你手动决定何时重启生效",
+                            )),
+                    )
+                    .child(
+                        Switch::new("ota-auto-download")
+                            .checked(prefs.auto_download)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let next = UpdatePreferences {
+                                        auto_check: prefs_auto_dl.auto_check,
+                                        auto_download: *checked,
+                                    };
+                                    let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(div().pt(px(4.)).child(actions));
+
+        card.into_any_element()
+    }
+
+    // ------------------------------------------------------------------ Access Keys & Zone Profiles
+
     #[inline(never)]
     fn settings_access_keys_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let tx_api = live.tx.clone();
         let tx_admin = live.tx.clone();
-        let zone_profiles = live.zone_profiles.clone();
-        let agents = live.agents.clone();
 
-        let header_right = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                Button::new("settings-add-api-key")
-                    .label("创建 API Key")
-                    .icon(IconName::Plus)
-                    .outline()
-                    .compact()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        open_api_key_sheet(
-                            window,
-                            cx,
-                            tx_api.clone(),
-                            zone_profiles.clone(),
-                            agents.clone(),
-                        );
-                    })),
-            )
-            .child(
-                Button::new("settings-add-admin-key")
-                    .label("创建管理 Key")
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        open_admin_key_sheet(window, cx, tx_admin.clone());
-                    })),
-            )
+        let header_right = Button::new("settings-add-admin-key")
+            .label("创建管理密钥")
+            .outline()
+            .compact()
+            .on_click(cx.listener(move |_, _, window, cx| {
+                open_admin_key_sheet(window, cx, tx_admin.clone());
+            }))
             .into_any_element();
 
-        let mut card = surface_card(p)
-            .p(px(18.))
-            .gap(px(12.))
+        let mut card = tonal_section(p)
+            .p(px(20.))
+            .gap(px(14.))
             .child(section_heading(
                 p,
                 IconName::Settings2,
-                "客户端 API Key 与管理 Key",
+                "访问密钥列表",
                 Some(header_right),
             ));
 
@@ -739,26 +1282,23 @@ impl ShellView {
             card = card.child(self.settings_issued_key_banner(issued, cx));
         }
 
-        // 推理面 API Key 列表
+        // Client inference API keys.
         card = card.child(
             div()
                 .pt(px(8.))
                 .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .items_center()
-                .justify_between()
+                .border_color(c(p.outline_variant()))
                 .child(text(
                     type_scale::SUB,
                     p.text_secondary,
-                    format!("推理面客户端 API Key（{}）", live.api_keys.len()),
+                    format!("客户端访问密钥（{}）", live.api_keys.len()),
                 )),
         );
         if live.api_keys.is_empty() {
             card = card.child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                "尚未签发客户端 API Key。给外部客户端或本机 Agent 分配独立 Key，并可按安全域策略收窄可见能力。",
+                "尚未创建客户端访问密钥。点击右上角「创建访问密钥」即可为 AI 工具或自定义脚本签发独立密钥。",
             ));
         } else {
             for key in &live.api_keys {
@@ -766,20 +1306,17 @@ impl ShellView {
             }
         }
 
-        // 管理面 Admin Key 列表
+        // Admin keys.
         let admin_count = live.admin_keys.len();
         card = card.child(
             div()
-                .pt(px(10.))
+                .pt(px(12.))
                 .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .items_center()
-                .justify_between()
+                .border_color(c(p.outline_variant()))
                 .child(text(
                     type_scale::SUB,
                     p.text_secondary,
-                    format!("网关管理面 Admin Key（{admin_count}）"),
+                    format!("管理密钥（{admin_count}）"),
                 )),
         );
         for key in &live.admin_keys {
@@ -797,12 +1334,11 @@ impl ShellView {
     ) -> AnyElement {
         let p = self.palette();
         let secret_copy = issued.secret.clone();
+        let display_secret = mask_account(&issued.secret, self.hide_accounts());
         div()
-            .p(px(12.))
-            .rounded(px(8.))
+            .p(px(14.))
+            .rounded(px(10.))
             .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-            .border_1()
-            .border_color(c(p.warn).opacity(0.35))
             .flex()
             .justify_between()
             .items_center()
@@ -818,11 +1354,13 @@ impl ShellView {
                         type_scale::SUB,
                         p.warn,
                         format!(
-                            "一次性 {} 明文（{} · {}，关闭后不可再次查看）：",
-                            issued.kind, issued.label, issued.id
+                            "新{}已生成（{} · {}，关闭后无法再次查看完整内容）：",
+                            issued.kind,
+                            mask_account(&issued.label, self.hide_accounts()),
+                            mask_account(&issued.id, self.hide_accounts())
                         ),
                     ))
-                    .child(mono(p.text_primary, issued.secret.clone(), cx)),
+                    .child(mono(p.text_primary, display_secret, cx)),
             )
             .child(
                 div()
@@ -832,16 +1370,16 @@ impl ShellView {
                     .gap(px(6.))
                     .child(
                         Button::new("settings-copy-issued-key")
-                            .label("复制")
+                            .label("复制密钥")
                             .icon(IconName::Copy)
-                            .outline()
+                            .primary()
                             .compact()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     secret_copy.clone(),
                                 ));
                                 if let Some(live) = &mut this.live {
-                                    live.message = Some("已复制新密钥明文到剪贴板".into());
+                                    live.message = Some("已复制新密钥到剪贴板".into());
                                 }
                                 cx.notify();
                             })),
@@ -849,7 +1387,7 @@ impl ShellView {
                     .child(
                         Button::new("settings-dismiss-issued-key")
                             .label("我已保存")
-                            .outline()
+                            .ghost()
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(live) = &mut this.live {
@@ -865,63 +1403,104 @@ impl ShellView {
     #[inline(never)]
     fn settings_api_key_row(&self, key: &KeySummary, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
+        let hide = self.hide_accounts();
         let kid = key.id.clone();
-        let mut tags = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(text(
-                type_scale::BODY,
-                p.text_primary,
-                if key.label.trim().is_empty() {
-                    key.id.clone()
-                } else {
-                    key.label.clone()
-                },
-            ))
-            .child(mono_chip(p, key.id.clone(), cx));
+        let kid_copy = key.id.clone();
+        let hover_bg = state_layer_hover(p, false);
+        let raw_label = if key.label.trim().is_empty() {
+            key.id.as_str()
+        } else {
+            key.label.as_str()
+        };
+        let label = mask_account(raw_label, hide);
+        let masked_id = mask_account(&key.id, hide);
+
+        let mut meta_parts: Vec<String> = Vec::new();
         if let Some(agent) = &key.agent
             && !agent.trim().is_empty()
         {
-            tags = tags.child(subtle_pill(p, format!("Agent: {agent}")));
+            meta_parts.push(format!("绑定工具：{agent}"));
         }
         if let Some(zp) = &key.profile
             && !zp.trim().is_empty()
         {
-            tags = tags.child(subtle_pill(p, format!("安全域策略: {zp}")));
+            meta_parts.push(format!("访问规则：{zp}"));
         }
         if !key.allowed_zones.is_empty() {
             let zs: Vec<&str> = key.allowed_zones.iter().map(|z| z.label()).collect();
-            tags = tags.child(subtle_pill(p, format!("允许域: {}", zs.join("/"))));
+            meta_parts.push(format!("允许范围：{}", zs.join(" / ")));
         }
         if !key.allowed_envs.is_empty() {
-            tags = tags.child(subtle_pill(
-                p,
-                format!("允许环境: {}", key.allowed_envs.join(", ")),
-            ));
+            meta_parts.push(format!("允许环境：{}", key.allowed_envs.join("、")));
         }
+
         div()
-            .pt(px(8.))
-            .border_t_1()
-            .border_color(c(p.hairline))
+            .px(px(10.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .hover(move |d| d.bg(hover_bg))
             .flex()
             .justify_between()
             .items_center()
             .gap(px(12.))
-            .child(div().flex_1().min_w_0().child(tags))
             .child(
-                Button::new(SharedString::from(format!("rm-api-key-{}", key.id)))
-                    .label("吊销")
-                    .danger()
-                    .ghost()
-                    .compact()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(live) = &mut this.live {
-                            let _ = live.tx.send(Command::RemoveApiKey { id: kid.clone() });
-                        }
-                        cx.notify();
-                    })),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                text(type_scale::BODY, p.text_primary, label)
+                                    .font_weight(weight(500)),
+                            )
+                            .child(mono_chip(p, masked_id, cx)),
+                    )
+                    .when(!meta_parts.is_empty(), |d| {
+                        d.child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            meta_parts.join(" · "),
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        Button::new(SharedString::from(format!("copy-api-key-{}", key.id)))
+                            .label("复制编号")
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(kid_copy.clone()));
+                                if let Some(live) = &mut this.live {
+                                    live.message = Some("已复制密钥编号".into());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("rm-api-key-{}", key.id)))
+                            .label("吊销")
+                            .danger()
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::RemoveApiKey { id: kid.clone() });
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -934,11 +1513,20 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
+        let hide = self.hide_accounts();
         let kid = key.id.clone();
+        let hover_bg = state_layer_hover(p, false);
+        let raw_label = if key.label.trim().is_empty() {
+            key.id.as_str()
+        } else {
+            key.label.as_str()
+        };
+
         div()
-            .pt(px(8.))
-            .border_t_1()
-            .border_color(c(p.hairline))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .hover(move |d| d.bg(hover_bg))
             .flex()
             .justify_between()
             .items_center()
@@ -948,21 +1536,20 @@ impl ShellView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(text(
-                        type_scale::BODY,
-                        p.text_primary,
-                        if key.label.trim().is_empty() {
-                            key.id.clone()
-                        } else {
-                            key.label.clone()
-                        },
-                    ))
-                    .child(mono_chip(p, key.id.clone(), cx)),
+                    .child(
+                        text(
+                            type_scale::BODY,
+                            p.text_primary,
+                            mask_account(raw_label, hide),
+                        )
+                        .font_weight(weight(500)),
+                    )
+                    .child(mono_chip(p, mask_account(&key.id, hide), cx)),
             )
             .child(
                 Button::new(SharedString::from(format!("rm-admin-key-{}", key.id)))
                     .label(if is_last {
-                        "最后一把不可吊销"
+                        "保留最后一把"
                     } else {
                         "吊销"
                     })
@@ -983,13 +1570,12 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// P2：安全域策略（Zone Profiles）管理卡片。
     #[inline(never)]
     fn settings_zone_profiles_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let tx_add = live.tx.clone();
         let header_right = Button::new("settings-zp-add")
-            .label("新增策略")
+            .label("新增规则")
             .icon(IconName::Plus)
             .outline()
             .compact()
@@ -998,13 +1584,13 @@ impl ShellView {
             }))
             .into_any_element();
 
-        let mut card = surface_card(p)
-            .p(px(18.))
-            .gap(px(10.))
+        let mut card = tonal_section(p)
+            .p(px(20.))
+            .gap(px(12.))
             .child(section_heading(
                 p,
                 IconName::Network,
-                "安全域策略（Zone Profiles）",
+                "访问范围规则",
                 Some(header_right),
             ));
 
@@ -1012,7 +1598,7 @@ impl ShellView {
             card = card.child(text(
                 type_scale::SUB,
                 p.text_secondary,
-                "尚未创建安全域策略。创建后可在签发客户端 API Key 时绑定，防止内网敏感项目误路由到公网节点。",
+                "创建访问范围规则后，可在签发访问密钥时绑定，防止内网敏感项目误发送到外部网络。",
             ));
         } else {
             for zp in &live.zone_profiles {
@@ -1034,7 +1620,7 @@ impl ShellView {
         let zp_edit = zp.clone();
         let zp_id_rm = zp.id.clone();
         let zones_desc = if zp.allowed_zones.is_empty() {
-            "全部安全域".to_string()
+            "全部网络".to_string()
         } else {
             zp.allowed_zones
                 .iter()
@@ -1045,12 +1631,13 @@ impl ShellView {
         let envs_desc = if zp.allowed_envs.is_empty() {
             "全部环境".to_string()
         } else {
-            zp.allowed_envs.join(", ")
+            zp.allowed_envs.join("、")
         };
+
         div()
             .pt(px(10.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .justify_between()
             .items_center()
@@ -1060,21 +1647,29 @@ impl ShellView {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                if zp.label.trim().is_empty() {
+                                    zp.id.clone()
+                                } else {
+                                    zp.label.clone()
+                                },
+                            ))
+                            .child(mono_chip(p, zp.id.clone(), cx)),
+                    )
                     .child(text(
-                        type_scale::BODY,
-                        p.text_primary,
-                        if zp.label.trim().is_empty() {
-                            zp.id.clone()
-                        } else {
-                            zp.label.clone()
-                        },
-                    ))
-                    .child(mono_chip(p, zp.id.clone(), cx))
-                    .child(subtle_pill(p, format!("安全域: {zones_desc}")))
-                    .child(subtle_pill(p, format!("环境: {envs_desc}"))),
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!("允许网络：{zones_desc} · 允许环境：{envs_desc}"),
+                    )),
             )
             .child(
                 div()
@@ -1115,184 +1710,207 @@ impl ShellView {
             .into_any_element()
     }
 
+    // ------------------------------------------------------------------ Multi-Device Sync & Nodes
+
     #[inline(never)]
-    fn settings_ota_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_federation_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let prefs = live
-            .ota
+        let (instance_id_val, local_zone_val) = live
+            .overview
             .as_ref()
-            .map(|o| o.prefs.clone())
-            .unwrap_or_default();
-        let auto_disabled = live.ota.as_ref().is_some_and(|o| o.auto_disabled);
-        let ota_state = live
-            .ota
-            .as_ref()
-            .map(|o| o.state.clone())
-            .unwrap_or(UpdateState::Idle);
+            .map(|o| {
+                let iid = if o.status.instance_id.is_empty() {
+                    "—".to_string()
+                } else {
+                    mask_account(&o.status.instance_id, self.hide_accounts())
+                };
+                (iid, zone_label(o.status.zone).to_string())
+            })
+            .unwrap_or_else(|| ("—".into(), "本机".into()));
+        let tx_add = live.tx.clone();
+        let header_right = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(mono_chip(
+                p,
+                format!("{instance_id_val} · {local_zone_val}"),
+                cx,
+            ))
+            .child(
+                Button::new("settings-peer-add")
+                    .label("添加协同节点")
+                    .icon(IconName::Plus)
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        open_peer_sheet(window, cx, tx_add.clone(), None);
+                    })),
+            )
+            .into_any_element();
 
-        let state_text = match &ota_state {
-            UpdateState::Idle => format!("当前版本 v{}（空闲）", env!("CARGO_PKG_VERSION")),
-            UpdateState::Checking => "正在检查官方稳定版本…".to_string(),
-            UpdateState::UpToDate => format!("当前已是最新版本 v{}", env!("CARGO_PKG_VERSION")),
-            UpdateState::Available(offer) => {
-                format!(
-                    "发现新版本 v{}（资产：{}）",
-                    offer.version, offer.asset_name
-                )
-            }
-            UpdateState::Downloading { version } => format!("正在下载并四重校验 v{version}…"),
-            UpdateState::Ready(prep) => {
-                format!("v{} 已校验就绪，点击「立即重启更新」原子切换", prep.version)
-            }
-            UpdateState::Failed(err) => format!("检查或下载失败：{err}"),
-        };
+        let mut card = tonal_section(p)
+            .p(px(20.))
+            .gap(px(12.))
+            .child(section_heading(
+                p,
+                IconName::Globe,
+                "多节点协同",
+                Some(header_right),
+            ));
 
-        let prefs_auto_check = prefs.clone();
-        let prefs_auto_dl = prefs.clone();
-
-        let mut actions = div().flex().items_center().gap(px(8.)).child(
-            Button::new("ota-check-now")
-                .label("检查更新")
-                .icon(IconName::RefreshCw)
-                .outline()
-                .compact()
-                .disabled(matches!(
-                    ota_state,
-                    UpdateState::Checking | UpdateState::Downloading { .. }
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(live) = &mut this.live {
-                        let _ = live.tx.send(Command::OtaCheck);
-                        live.message = Some("正在检查客户端更新…".into());
-                    }
-                    cx.notify();
-                })),
-        );
-
-        match &ota_state {
-            UpdateState::Available(offer) => {
-                let offer_dl = offer.clone();
-                actions = actions.child(
-                    Button::new("ota-download-now")
-                        .label(format!("下载更新 v{}", offer.version))
-                        .primary()
-                        .compact()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::OtaDownload(offer_dl.clone()));
-                                live.message = Some("正在下载并校验更新包…".into());
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-            UpdateState::Ready(_) => {
-                actions = actions.child(
-                    Button::new("ota-restart-apply")
-                        .label("立即重启更新")
-                        .primary()
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let _ = live.tx.send(Command::OtaRestartAndApply);
-                                live.message = Some("正在排空网关并应用更新…".into());
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-            _ => {}
-        }
-
-        let mut card = surface_card(p).p(px(18.)).gap(px(12.));
-        card = card.child(section_heading(
-            p,
-            IconName::RefreshCw,
-            "软件更新（纯 Rust OTA）",
-            Some(mono_chip(p, format!("v{}", env!("CARGO_PKG_VERSION")), cx).into_any_element()),
-        ));
-        card = card.child(text(type_scale::SUB, p.text_secondary, state_text));
-        if auto_disabled {
+        if live.peers.is_empty() {
             card = card.child(text(
                 type_scale::SUB,
-                p.warn,
-                "当前处于开发调试构建或设置了 ZENPIE_NO_UPDATE=1，自动检查已豁免。",
+                p.text_secondary,
+                "当前仅使用本机服务。添加局域网或远程的其他 ZenPie 节点后，可直接共享使用对方提供的模型与工具。",
             ));
+        } else {
+            for peer in &live.peers {
+                card = card.child(self.settings_peer_row(peer, live.tx.clone(), cx));
+            }
         }
-        card = card.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(text(
-                    type_scale::BODY,
-                    p.text_primary,
-                    "启动与每日自动检查更新",
-                ))
-                .child(
-                    Switch::new("ota-auto-check")
-                        .checked(prefs.auto_check)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let next = UpdatePreferences {
-                                    auto_check: *checked,
-                                    auto_download: prefs_auto_check.auto_download,
-                                };
-                                let _ = live.tx.send(Command::SetUpdatePrefs(next));
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
-        card = card.child(
-            div()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(c(p.hairline))
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(text(
-                    type_scale::BODY,
-                    p.text_primary,
-                    "发现新版时自动后台下载（仍需手动点击重启）",
-                ))
-                .child(
-                    Switch::new("ota-auto-download")
-                        .checked(prefs.auto_download)
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            if let Some(live) = &mut this.live {
-                                let next = UpdatePreferences {
-                                    auto_check: prefs_auto_dl.auto_check,
-                                    auto_download: *checked,
-                                };
-                                let _ = live.tx.send(Command::SetUpdatePrefs(next));
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
-        card = card.child(div().pt(px(4.)).child(actions));
         card.into_any_element()
     }
 
-    /// 「设置 → 跨设备同步（私有 Git 仓库）」卡片（13-cross-device-sync.md §8.3）。
+    #[inline(never)]
+    fn settings_peer_row(
+        &self,
+        peer: &PeerInfo,
+        tx_edit: UnboundedSender<Command>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let hide = self.hide_accounts();
+        let peer_edit = peer.clone();
+        let pid_probe = peer.id.clone();
+        let pid_rm = peer.id.clone();
+        let st = if !peer.enabled {
+            Status::Idle
+        } else {
+            match peer.health {
+                PeerHealth::Online => Status::Ok,
+                PeerHealth::Degraded => Status::Warn,
+                PeerHealth::Unreachable | _ => Status::Error,
+            }
+        };
+
+        let mut meta_parts = vec![mask_account(&peer.inference_url, hide)];
+        if let Some(env_tag) = &peer.env
+            && !env_tag.trim().is_empty()
+        {
+            meta_parts.push(env_tag.clone());
+        }
+        if !peer.enabled {
+            meta_parts.push("已停用".into());
+        } else if peer.model_count > 0 || peer.mcp_tool_count > 0 {
+            meta_parts.push(format!(
+                "{} 模型 · {} 工具",
+                peer.model_count, peer.mcp_tool_count
+            ));
+        }
+        if let Some(ms) = peer.latency_ms {
+            meta_parts.push(format!("{ms} ms"));
+        }
+
+        div()
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(c(p.outline_variant()))
+            .flex()
+            .justify_between()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(dot(p, st))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                format!("{}（{}）", peer.name, zone_label(peer.zone)),
+                            ))
+                            .child(mono_chip(p, peer.id.clone(), cx)),
+                    )
+                    .child(
+                        text(type_scale::SUB, p.text_secondary, meta_parts.join(" · "))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Button::new(SharedString::from(format!("set-edit-peer-{}", peer.id)))
+                            .label("编辑")
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                open_peer_sheet(
+                                    window,
+                                    cx,
+                                    tx_edit.clone(),
+                                    Some(peer_edit.clone()),
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("set-probe-{}", peer.id)))
+                            .label("测试连接")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::ProbePeer {
+                                        id: pid_probe.clone(),
+                                    });
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("set-rm-peer-{}", peer.id)))
+                            .label("移除")
+                            .danger()
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ =
+                                        live.tx.send(Command::RemovePeer { id: pid_rm.clone() });
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     #[inline(never)]
     fn settings_sync_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let sync = live.sync.clone().unwrap_or_default();
         let header_right = self.settings_sync_header_right(&sync, live.tx.clone(), cx);
 
-        let mut card = surface_card(p).p(px(18.)).gap(px(12.));
+        let mut card = tonal_section(p).p(px(20.)).gap(px(12.));
         card = card.child(section_heading(
             p,
             IconName::Github,
-            "跨设备同步（私有 Git 仓库）",
+            "跨设备配置同步（私有 Git 仓库）",
             Some(header_right),
         ));
         card = card.child(self.settings_sync_summary_rows(&sync, cx));
@@ -1332,9 +1950,9 @@ impl ShellView {
         let git_desc = if sync.git_available {
             sync.git_version
                 .clone()
-                .unwrap_or_else(|| "已检测到系统 git".into())
+                .unwrap_or_else(|| "Git 已就绪".into())
         } else {
-            "未检测到 git 命令".into()
+            "未安装 Git".into()
         };
         let cfg_for_sheet = sync.config.clone();
         div()
@@ -1353,9 +1971,9 @@ impl ShellView {
             .child(
                 Button::new("sync-open-config")
                     .label(if sync.config.remote_url.is_empty() {
-                        "绑定私有仓库"
+                        "绑定仓库"
                     } else {
-                        "配置仓库"
+                        "仓库设置"
                     })
                     .outline()
                     .compact()
@@ -1375,95 +1993,98 @@ impl ShellView {
     #[inline(never)]
     fn settings_sync_summary_rows(&self, sync: &SyncStatus, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
+        let hide = self.hide_accounts();
         let remote_desc = if sync.config.remote_url.is_empty() {
             "尚未绑定私有仓库".into()
         } else {
-            format!("{} ({})", sync.config.remote_url, sync.config.branch)
+            format!(
+                "{} ({})",
+                mask_account(&sync.config.remote_url, hide),
+                sync.config.branch
+            )
         };
         let device_desc = if sync.config.device_name.trim().is_empty() {
-            "自动使用宿主机名".into()
+            "自动使用本机名称".into()
         } else {
-            sync.config.device_name.clone()
+            mask_account(&sync.config.device_name, hide)
         };
         let proxy_desc = match sync.config.proxy.trim() {
-            "" | "inherit" => "继承系统代理（inherit）".to_string(),
-            "direct" => "强制直连（direct）".to_string(),
-            other => other.to_string(),
+            "" | "inherit" => "跟随全局网络设置".to_string(),
+            "direct" => "直连网络".to_string(),
+            other => mask_account(other, hide),
         };
         let auto_fetch_desc = if sync.config.auto_fetch_interval_mins == 0 {
             "手动触发".to_string()
         } else {
-            format!("每 {} 分钟静默检查", sync.config.auto_fetch_interval_mins)
+            format!("每 {} 分钟检查", sync.config.auto_fetch_interval_mins)
         };
 
-        let mut box_el = div()
-            .pt(px(10.))
+        div()
+            .pt(px(12.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .flex_col()
-            .gap(px(12.));
-        box_el = box_el.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    text(type_scale::SUB, p.text_secondary, "私有仓库与分支")
-                        .flex_none()
-                        .whitespace_nowrap(),
-                )
-                .child(truncating_mono_chip(p, remote_desc, cx)),
-        );
-        box_el = box_el.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(text(
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "设备标识 · 代理 · 检查周期",
-                ))
-                .child(text(
-                    type_scale::SUB,
-                    p.text_secondary,
-                    format!("{device_desc} · {proxy_desc} · {auto_fetch_desc}"),
-                )),
-        );
-        box_el = box_el.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(text(type_scale::SUB, p.text_secondary, "同步状态"))
-                .child(text(
-                    type_scale::SUB,
-                    p.text_secondary,
-                    format!(
-                        "{} · 待拉取 {} · 待推送 {} · 冲突 {}",
-                        format_synced_ago(sync.last_synced_at),
-                        sync.remote_ahead.len(),
-                        sync.local_ahead.len(),
-                        sync.conflicts.len()
-                    ),
-                )),
-        );
-        box_el.into_any_element()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        text(type_scale::SUB, p.text_secondary, "私有仓库与分支")
+                            .flex_none()
+                            .whitespace_nowrap(),
+                    )
+                    .child(truncating_mono_chip(p, remote_desc, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "设备名称 · 网络 · 检查频率",
+                    ))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!("{device_desc} · {proxy_desc} · {auto_fetch_desc}"),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(text(type_scale::SUB, p.text_secondary, "同步状态"))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!(
+                            "{} · 待拉取 {} · 待推送 {} · 冲突 {}",
+                            format_synced_ago(sync.last_synced_at),
+                            sync.remote_ahead.len(),
+                            sync.local_ahead.len(),
+                            sync.conflicts.len()
+                        ),
+                    )),
+            )
+            .into_any_element()
     }
 
     #[inline(never)]
     fn settings_sync_delta_box(&self, sync: &SyncStatus, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let mut delta_box = div()
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(c(p.surface_subtle()))
-            .border_1()
-            .border_color(c(p.hairline))
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(c(p.surface_container_high()))
             .flex()
             .flex_col()
             .gap(px(6.));
@@ -1484,7 +2105,7 @@ impl ShellView {
                 chips = chips.child(text(
                     type_scale::SUB,
                     p.text_secondary,
-                    format!("… 等 {} 项", sync.remote_ahead.len()),
+                    format!("… 共 {} 项", sync.remote_ahead.len()),
                 ));
             }
             delta_box = delta_box.child(chips);
@@ -1506,7 +2127,7 @@ impl ShellView {
                 chips = chips.child(text(
                     type_scale::SUB,
                     p.text_secondary,
-                    format!("… 等 {} 项", sync.local_ahead.len()),
+                    format!("… 共 {} 项", sync.local_ahead.len()),
                 ));
             }
             delta_box = delta_box.child(chips);
@@ -1525,16 +2146,12 @@ impl ShellView {
         div()
             .pt(px(10.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .justify_between()
             .items_center()
             .gap(px(16.))
-            .child(text(
-                type_scale::BODY,
-                p.text_primary,
-                "启用跨设备同步（默认关闭，手动优先）",
-            ))
+            .child(text(type_scale::BODY, p.text_primary, "启用跨设备同步"))
             .child(
                 Switch::new("settings-sync-enabled")
                     .checked(sync.enabled)
@@ -1561,7 +2178,7 @@ impl ShellView {
         let cfg_for_agents_md = sync.config.clone();
         let rules_status_label =
             if live.global_rules.exists && !live.global_rules.content.trim().is_empty() {
-                format!("已配置 · {}", format_bytes(live.global_rules.bytes as u64))
+                format!("已编写 · {}", format_bytes(live.global_rules.bytes as u64))
             } else if live.global_rules.exists {
                 "空文件".to_string()
             } else {
@@ -1570,7 +2187,7 @@ impl ShellView {
         div()
             .pt(px(10.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .justify_between()
             .items_center()
@@ -1590,14 +2207,14 @@ impl ShellView {
                             .child(text(
                                 type_scale::BODY,
                                 p.text_primary,
-                                "同步 AGENTS.md 全局指令规则（local/agents-md/*）",
+                                "同步全局指令规则（AGENTS.md）",
                             ))
-                            .child(subtle_pill(p, rules_status_label)),
+                            .child(text(type_scale::SUB, p.text_tertiary(), rules_status_label)),
                     )
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        "跨设备同步 ~/.zenpie/config/AGENTS.md 及片段；拉取后受影响 Agent 标为待确认，绝不盲写本机配置",
+                        "拉取后会先提示确认差异，再写入本机 AI 工具配置",
                     )),
             )
             .child(
@@ -1643,7 +2260,7 @@ impl ShellView {
         div()
             .pt(px(10.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .justify_between()
             .items_center()
@@ -1655,15 +2272,11 @@ impl ShellView {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(text(
-                        type_scale::BODY,
-                        p.text_primary,
-                        "同步跨设备桌面偏好（local/desktop-prefs.json）",
-                    ))
+                    .child(text(type_scale::BODY, p.text_primary, "同步外观与界面偏好"))
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        "仅同步主题模式等跨设备项，自动剔除本机窗口像素坐标",
+                        "同步主题、强调色与缩放设置，自动忽略各设备不同的窗口尺寸与位置",
                     )),
             )
             .child(
@@ -1692,7 +2305,7 @@ impl ShellView {
         div()
             .pt(px(10.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .justify_between()
             .items_center()
@@ -1707,12 +2320,12 @@ impl ShellView {
                     .child(text(
                         type_scale::BODY,
                         p.text_primary,
-                        "同步对等联邦节点模板（不含管理与推理密钥）",
+                        "同步协同节点清单（不含密钥）",
                     ))
                     .child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        "仅同步节点地址、安全域与环境标签，各机独立持有凭据",
+                        "仅同步节点地址与网络标签，每台设备独立保管自己的访问密钥",
                     )),
             )
             .child(
@@ -1738,13 +2351,14 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
+        let hide = self.hide_accounts();
         let fp_desc = if sync.config.sync_secrets {
             match &sync.config.sync_key_fingerprint {
-                Some(fp) => format!("已开启 E2EE（指纹 {fp}）"),
-                None => "已开启 E2EE，但缺少 SyncKey（需生成或录入）".into(),
+                Some(fp) => format!("已启用端到端加密（指纹 {}）", mask_account(fp, hide)),
+                None => "已启用加密同步，但尚未设置同步口令（请先生成或录入）".into(),
             }
         } else {
-            "已关闭（默认零密文上传）".into()
+            "默认关闭，不会向仓库上传任何加密密钥".into()
         };
         let cfg_for_key_sheet = sync.config.clone();
         let cfg_for_gen_key = sync.config.clone();
@@ -1752,7 +2366,7 @@ impl ShellView {
         div()
             .pt(px(10.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .justify_between()
             .items_center()
@@ -1764,11 +2378,7 @@ impl ShellView {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(text(
-                        type_scale::BODY,
-                        p.text_primary,
-                        "端到端加密同步凭据（enc:sync:v1:）",
-                    ))
+                    .child(text(type_scale::BODY, p.text_primary, "端到端加密同步密钥"))
                     .child(text(type_scale::SUB, p.text_secondary, fp_desc)),
             )
             .child(
@@ -1779,7 +2389,7 @@ impl ShellView {
                     .gap(px(8.))
                     .child(
                         Button::new("sync-import-key")
-                            .label("录入 SyncKey")
+                            .label("录入同步口令")
                             .ghost()
                             .compact()
                             .on_click(cx.listener(move |_, _, window, cx| {
@@ -1794,7 +2404,7 @@ impl ShellView {
                     )
                     .child(
                         Button::new("sync-gen-key")
-                            .label("生成 SyncKey")
+                            .label("生成口令")
                             .outline()
                             .compact()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1827,12 +2437,11 @@ impl ShellView {
     fn settings_sync_key_banner(&self, phrase: &str, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let phrase_copy = phrase.to_string();
+        let shown = mask_account(phrase, self.hide_accounts());
         div()
             .p(px(12.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
-            .border_1()
-            .border_color(c(p.warn).opacity(0.35))
             .flex()
             .justify_between()
             .items_center()
@@ -1847,9 +2456,9 @@ impl ShellView {
                     .child(text(
                         type_scale::SUB,
                         p.warn,
-                        "一次性 SyncKey 恢复口令（请妥善抄存，其他设备录入后方可解密凭据）：",
+                        "一次性同步恢复口令（请妥善保存，其他设备录入后才可解密密钥）：",
                     ))
-                    .child(mono(p.text_primary, phrase.to_string(), cx)),
+                    .child(mono(p.text_primary, shown, cx)),
             )
             .child(
                 div()
@@ -1868,7 +2477,7 @@ impl ShellView {
                                     phrase_copy.clone(),
                                 ));
                                 if let Some(live) = &mut this.live {
-                                    live.message = Some("已复制 SyncKey 恢复口令到剪贴板".into());
+                                    live.message = Some("已复制同步恢复口令到剪贴板".into());
                                 }
                                 cx.notify();
                             })),
@@ -1876,7 +2485,7 @@ impl ShellView {
                     .child(
                         Button::new("sync-hide-key")
                             .label("我已保存")
-                            .outline()
+                            .ghost()
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(live) = &mut this.live {
@@ -1905,14 +2514,14 @@ impl ShellView {
                 type_scale::SUB,
                 p.warn,
                 format!(
-                    "同步发现 {} 个待确认插件（{}），请在「插件中心」审阅权限与 SHA-256 后安装启用。",
+                    "同步发现 {} 个待安装插件（{}），请在「插件管理」中确认权限后启用。",
                     plugins.len(),
                     plugins.join("、")
                 ),
             ))
             .child(
                 Button::new("sync-goto-plugins")
-                    .label("前往插件中心")
+                    .label("前往插件管理")
                     .ghost()
                     .compact()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1939,13 +2548,13 @@ impl ShellView {
                 type_scale::SUB,
                 p.warn,
                 format!(
-                    "规则或 Profile 已更新，受影响 Agent（{}）已标为 PendingSync，请在「Agent 接入」确认 SyncPlan Diff 后落盘。",
+                    "规则或配置已更新，受影响的 AI 工具（{}）待确认同步，请前往预览变更后应用。",
                     agents.join("、")
                 ),
             ))
             .child(
                 Button::new("sync-goto-agents")
-                    .label("前往 Agent 接入")
+                    .label("前往 AI 工具")
                     .ghost()
                     .compact()
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1956,7 +2565,6 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// 三方并发冲突逐项裁决面板（含本机与远端脱敏摘要对比）。
     #[inline(never)]
     fn settings_sync_conflicts_box(
         &self,
@@ -1965,11 +2573,9 @@ impl ShellView {
     ) -> AnyElement {
         let p = self.palette();
         let mut conflicts_box = div()
-            .p(px(12.))
-            .rounded(px(8.))
+            .p(px(14.))
+            .rounded(px(10.))
             .bg(c(p.error).opacity(if p.is_dark() { 0.12 } else { 0.06 }))
-            .border_1()
-            .border_color(c(p.error).opacity(0.32))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -1977,7 +2583,7 @@ impl ShellView {
                 type_scale::BODY,
                 p.error,
                 format!(
-                    "发现 {} 项并发冲突（已暂停写入，请逐文件裁决）：",
+                    "发现 {} 处配置冲突（已暂停写入，请逐项选择保留哪一侧）：",
                     conflicts.len()
                 ),
             ));
@@ -2001,7 +2607,7 @@ impl ShellView {
         let mut item_box = div()
             .pt(px(8.))
             .border_t_1()
-            .border_color(c(p.hairline))
+            .border_color(c(p.outline_variant()))
             .flex()
             .flex_col()
             .gap(px(6.));
@@ -2023,7 +2629,7 @@ impl ShellView {
                             type_scale::SUB,
                             p.text_secondary,
                             format!(
-                                "Local: {} | Remote: {}",
+                                "本机 {} · 远端 {}",
                                 citem
                                     .local_hash
                                     .as_deref()
@@ -2083,14 +2689,12 @@ impl ShellView {
                             .flex_1()
                             .min_w_0()
                             .p(px(8.))
-                            .rounded(px(6.))
-                            .bg(c(p.surface_subtle()))
-                            .border_1()
-                            .border_color(c(p.hairline))
+                            .rounded(px(8.))
+                            .bg(c(p.surface_container_high()))
                             .flex()
                             .flex_col()
                             .gap(px(3.))
-                            .child(text(type_scale::SUB, p.text_secondary, "本机摘要"))
+                            .child(text(type_scale::SUB, p.text_secondary, "本机内容"))
                             .child(mono(
                                 p.text_primary,
                                 if local_snip.is_empty() {
@@ -2106,14 +2710,12 @@ impl ShellView {
                             .flex_1()
                             .min_w_0()
                             .p(px(8.))
-                            .rounded(px(6.))
-                            .bg(c(p.surface_subtle()))
-                            .border_1()
-                            .border_color(c(p.hairline))
+                            .rounded(px(8.))
+                            .bg(c(p.surface_container_high()))
                             .flex()
                             .flex_col()
                             .gap(px(3.))
-                            .child(text(type_scale::SUB, p.text_secondary, "远端摘要"))
+                            .child(text(type_scale::SUB, p.text_secondary, "远端内容"))
                             .child(mono(
                                 p.text_primary,
                                 if remote_snip.is_empty() {
@@ -2136,7 +2738,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
-            .pt(px(4.))
+            .pt(px(6.))
             .flex()
             .flex_wrap()
             .items_center()
@@ -2191,7 +2793,7 @@ impl ShellView {
             )
             .child(
                 Button::new("sync-offline-snapshot")
-                    .label("离线快照导出 / 导入")
+                    .label("离线导入 / 导出")
                     .icon(IconName::FileText)
                     .ghost()
                     .compact()
@@ -2200,6 +2802,414 @@ impl ShellView {
                     })),
             )
             .into_any_element()
+    }
+}
+
+// ------------------------------------------------------------------ Network & Proxy Settings View (`网络与代理`)
+
+struct NetworkInputs {
+    http_proxy: Entity<InputState>,
+    https_proxy: Entity<InputState>,
+    all_proxy: Entity<InputState>,
+    no_proxy: Entity<InputState>,
+}
+
+struct NetworkSettingsView {
+    palette: Palette,
+    tx: UnboundedSender<Command>,
+    saved_config: NetworkConfigDto,
+    mode_idx: usize,
+    inputs: Option<NetworkInputs>,
+    dirty: bool,
+    testing: bool,
+    test_result: Option<Result<NetworkTestResultDto, String>>,
+}
+
+impl NetworkSettingsView {
+    fn new(palette: Palette, live: &LiveMatrix) -> Self {
+        Self {
+            palette,
+            tx: live.tx.clone(),
+            mode_idx: network_mode_to_index(&live.network_config.mode),
+            saved_config: live.network_config.clone(),
+            inputs: None,
+            dirty: false,
+            testing: live.network_testing,
+            test_result: live.network_test_result.clone(),
+        }
+    }
+
+    fn sync(&mut self, palette: Palette, live: &LiveMatrix) {
+        self.palette = palette;
+        self.tx = live.tx.clone();
+        self.testing = live.network_testing;
+        self.test_result = live.network_test_result.clone();
+        if !self.dirty && self.saved_config != live.network_config {
+            self.saved_config = live.network_config.clone();
+            self.mode_idx = network_mode_to_index(&self.saved_config.mode);
+            // Force refresh of inputs on next render if not dirty.
+            self.inputs = None;
+        } else {
+            // Always keep read-only effective proxy summary fresh even while editing.
+            self.saved_config.effective_source = live.network_config.effective_source.clone();
+            self.saved_config.effective_proxy = live.network_config.effective_proxy.clone();
+        }
+    }
+
+    fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inputs.is_some() {
+            return;
+        }
+        let cfg = &self.saved_config;
+        let http_proxy = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(cfg.http_proxy.clone().unwrap_or_default())
+                .placeholder("http://127.0.0.1:7897")
+        });
+        let https_proxy = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(cfg.https_proxy.clone().unwrap_or_default())
+                .placeholder("http://127.0.0.1:7897")
+        });
+        let all_proxy = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(cfg.all_proxy.clone().unwrap_or_default())
+                .placeholder("socks5://127.0.0.1:7890")
+        });
+        let no_proxy = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(cfg.no_proxy.clone())
+                .placeholder("localhost,127.0.0.1,::1,.local")
+        });
+        self.inputs = Some(NetworkInputs {
+            http_proxy,
+            https_proxy,
+            all_proxy,
+            no_proxy,
+        });
+    }
+
+    fn build_draft_config(&self, cx: &App) -> NetworkConfigDto {
+        let opt_val = |ent: &Entity<InputState>| -> Option<String> {
+            let s = ent.read(cx).value().trim().to_string();
+            (!s.is_empty()).then_some(s)
+        };
+        let (http_proxy, https_proxy, all_proxy, no_proxy) = match &self.inputs {
+            Some(inp) => (
+                opt_val(&inp.http_proxy),
+                opt_val(&inp.https_proxy),
+                opt_val(&inp.all_proxy),
+                inp.no_proxy.read(cx).value().trim().to_string(),
+            ),
+            None => (
+                self.saved_config.http_proxy.clone(),
+                self.saved_config.https_proxy.clone(),
+                self.saved_config.all_proxy.clone(),
+                self.saved_config.no_proxy.clone(),
+            ),
+        };
+        NetworkConfigDto {
+            mode: network_index_to_mode(self.mode_idx).to_string(),
+            http_proxy,
+            https_proxy,
+            all_proxy,
+            no_proxy,
+            effective_source: self.saved_config.effective_source.clone(),
+            effective_proxy: self.saved_config.effective_proxy.clone(),
+        }
+    }
+}
+
+impl Render for NetworkSettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_inputs(window, cx);
+        let p = self.palette;
+        let hover_bg = state_layer_hover(&p, false);
+        let mode_labels = ["跟随系统代理", "自定义代理", "直连网络"];
+
+        let mut mode_track = div()
+            .flex()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded_full()
+            .bg(c(p.segment_track()));
+        for (i, label) in mode_labels.into_iter().enumerate() {
+            let active = self.mode_idx == i;
+            let fg = if active {
+                p.on_primary_container()
+            } else {
+                p.text_secondary
+            };
+            mode_track = mode_track.child(
+                div()
+                    .id(SharedString::from(format!("net-mode-{i}")))
+                    .h(px(30.))
+                    .px(px(14.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .when(active, |d| d.bg(c(p.primary_container())))
+                    .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                    .child(
+                        text(type_scale::SUB, fg, label)
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.mode_idx = i;
+                        this.dirty = true;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let effective_summary = match (
+            self.saved_config.effective_source.as_deref(),
+            self.saved_config
+                .effective_proxy
+                .as_deref()
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(src), Some(proxy)) => {
+                format!("当前生效：{} · {proxy}", friendly_proxy_source(src))
+            }
+            (Some(src), None) => format!("当前生效：{}", friendly_proxy_source(src)),
+            (None, Some(proxy)) => format!("当前生效：{proxy}"),
+            (None, None) => "当前生效：自动检测系统代理".into(),
+        };
+
+        let mut proxy_card = tonal_section(&p)
+            .p(px(20.))
+            .gap(px(16.))
+            .child(section_heading(
+                &p,
+                IconName::Globe,
+                "代理连接模式",
+                Some(text(type_scale::SUB, p.text_secondary, effective_summary).into_any_element()),
+            ))
+            .child(div().flex().child(mode_track));
+
+        if self.mode_idx == 1
+            && let Some(inp) = &self.inputs
+        {
+            proxy_card = proxy_card.child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.))
+                                    .child(text(type_scale::SUB, p.text_primary, "HTTP 代理"))
+                                    .child(Input::new(&inp.http_proxy)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.))
+                                    .child(text(type_scale::SUB, p.text_primary, "HTTPS 代理"))
+                                    .child(Input::new(&inp.https_proxy)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        "SOCKS / 全部代理（ALL_PROXY）",
+                                    ))
+                                    .child(Input::new(&inp.all_proxy)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(5.))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_primary,
+                                        "不走代理的地址（NO_PROXY）",
+                                    ))
+                                    .child(Input::new(&inp.no_proxy)),
+                            ),
+                    ),
+            );
+        } else if self.mode_idx == 0 {
+            proxy_card = proxy_card.child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "自动读取系统网络代理或环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY），适合日常开箱即用。",
+            ));
+        } else {
+            proxy_card = proxy_card.child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "忽略系统代理与环境变量，所有出站请求直接连接目标服务器。",
+            ));
+        }
+
+        // Action bar: primary save + secondary test.
+        proxy_card = proxy_card.child(
+            div()
+                .pt(px(12.))
+                .border_t_1()
+                .border_color(c(p.outline_variant()))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("net-save-apply")
+                                .label("保存并立即生效")
+                                .primary()
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cfg = this.build_draft_config(cx);
+                                    this.dirty = false;
+                                    this.saved_config = cfg.clone();
+                                    let _ = this.tx.send(Command::SaveNetworkConfig(cfg));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("net-test-proxy")
+                                .label(if self.testing {
+                                    "正在测试连通性…"
+                                } else {
+                                    "测试代理连通性"
+                                })
+                                .icon(IconName::RefreshCw)
+                                .outline()
+                                .compact()
+                                .disabled(self.testing)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cfg = this.build_draft_config(cx);
+                                    this.testing = true;
+                                    let _ = this.tx.send(Command::TestNetworkProxy {
+                                        config: Some(cfg),
+                                        test_url: None,
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        );
+
+        // Live connectivity test result banner.
+        if let Some(res) = &self.test_result {
+            let banner = match res {
+                Ok(ok) => {
+                    let proxy_note = ok
+                        .effective_proxy
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|pr| format!(" · 经由 {pr}"))
+                        .unwrap_or_default();
+                    div()
+                        .p(px(12.))
+                        .rounded(px(10.))
+                        .bg(c(p.ok).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    Icon::new(IconName::CircleCheck)
+                                        .size(px(15.))
+                                        .text_color(c(p.ok)),
+                                )
+                                .child(text(
+                                    type_scale::SUB,
+                                    p.ok,
+                                    format!(
+                                        "代理连通正常 · HTTP {} · {} ms · {}{proxy_note}",
+                                        ok.status,
+                                        ok.latency_ms,
+                                        friendly_proxy_source(&ok.source)
+                                    ),
+                                )),
+                        )
+                        .child(mono(p.text_secondary, ok.test_url.clone(), cx))
+                }
+                Err(err) => div()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(c(p.error).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(15.))
+                            .text_color(c(p.error)),
+                    )
+                    .child(text(
+                        type_scale::SUB,
+                        p.error,
+                        format!("连通测试失败：{err}"),
+                    )),
+            };
+            proxy_card = proxy_card.child(banner);
+        }
+
+        // Plain helper note.
+        let helper_note = div().px(px(4.)).child(text(
+            type_scale::SUB,
+            p.text_secondary,
+            "仅保存在本机 ~/.zenpie/config/network.toml，不会同步到其他设备；保存后网关、更新检查与插件下载立即生效。",
+        ));
+
+        div()
+            .w_full()
+            .max_w(px(840.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(page_header_bar(
+                &p,
+                "网络与代理",
+                Some("统一配置本地服务、模型供应商请求、插件市场与软件更新的网络代理".into()),
+                None,
+            ))
+            .child(proxy_card)
+            .child(helper_note)
     }
 }
 
@@ -2229,7 +3239,7 @@ fn split_csv(raw: &str) -> Vec<String> {
         .collect()
 }
 
-// ------------------------------------------------------------------ 1. 跨设备 Git 同步配置抽屉
+// ------------------------------------------------------------------ 1. Cross-Device Git Sync Sheet
 
 struct SyncConfigSheet {
     tx: UnboundedSender<Command>,
@@ -2273,7 +3283,7 @@ fn open_sync_config_sheet(
     let device_name = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(base.device_name.clone())
-            .placeholder("留空自动使用宿主机名（如 macbook-pro）")
+            .placeholder("留空自动使用本机名称（如 macbook-pro）")
     });
     let proxy_custom = cx.new(|cx| {
         InputState::new(window, cx)
@@ -2283,12 +3293,12 @@ fn open_sync_config_sheet(
     let auto_fetch = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(base.auto_fetch_interval_mins.to_string())
-            .placeholder("0 表示纯手动，如 30")
+            .placeholder("0 表示手动检查，如 30")
     });
     let sync_key_phrase = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
-            .placeholder("可选：在新设备上录入其他设备生成的 SyncKey 恢复口令")
+            .placeholder("可选：在新设备上录入其他设备生成的同步恢复口令")
     });
     let focus_target = if focus_key {
         sync_key_phrase.clone()
@@ -2307,7 +3317,7 @@ fn open_sync_config_sheet(
         sync_key_phrase,
         error: None,
     });
-    let first = Rc::new(std::cell::Cell::new(true));
+    let first = Rc::new(Cell::new(true));
     window.open_sheet(cx, move |sheet, window, cx| {
         if first.replace(false) {
             focus_target.focus_handle(cx).focus(window, cx);
@@ -2315,7 +3325,7 @@ fn open_sync_config_sheet(
         sheet
             .size(px(520.))
             .overlay_closable(true)
-            .title("配置跨设备 Git 同步仓库")
+            .title("配置跨设备同步仓库")
             .child(view.clone())
     });
 }
@@ -2336,7 +3346,7 @@ impl SyncConfigSheet {
             _ => {
                 let custom = self.proxy_custom.read(cx).value().trim().to_string();
                 if custom.is_empty() {
-                    self.error = Some("选择自定义代理时请填写代理地址，或切回「继承全局」".into());
+                    self.error = Some("选择自定义代理时请填写代理地址，或切回「跟随全局」".into());
                     cx.notify();
                     return;
                 }
@@ -2350,7 +3360,7 @@ impl SyncConfigSheet {
             match auto_fetch_raw.parse::<u32>() {
                 Ok(v) => v,
                 Err(_) => {
-                    self.error = Some("自动检查周期必须为非负整数（分钟）".into());
+                    self.error = Some("自动检查频率需要填写非负整数（分钟）".into());
                     cx.notify();
                     return;
                 }
@@ -2400,7 +3410,7 @@ impl Render for SyncConfigSheet {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let has_remote = !self.base.remote_url.trim().is_empty();
-        let proxy_labels = ["继承全局", "强制直连", "自定义代理"];
+        let proxy_labels = ["跟随全局", "直连网络", "自定义代理"];
 
         div()
             .flex()
@@ -2408,7 +3418,7 @@ impl Render for SyncConfigSheet {
             .gap(px(14.))
             .p(px(4.))
             .child(div().text_sm().text_color(muted).child(
-                "仅调用宿主机系统 git 与你自有的私有仓库同步；严禁上传明文密钥或本机端口状态。",
+                "仅通过本机 Git 与你自己的私有仓库同步配置，不会上传明文密钥或本机端口状态。",
             ))
             .when_some(self.error.clone(), |d, err| {
                 d.child(div().text_sm().text_color(danger).child(err))
@@ -2483,7 +3493,7 @@ impl Render for SyncConfigSheet {
                         div()
                             .text_sm()
                             .text_color(fg)
-                            .child("静默检查远端更新周期（分钟，0 为纯手动）"),
+                            .child("自动检查远端更新周期（分钟，0 为手动）"),
                     )
                     .child(Input::new(&self.auto_fetch)),
             )
@@ -2496,14 +3506,14 @@ impl Render for SyncConfigSheet {
                         div()
                             .text_sm()
                             .text_color(fg)
-                            .child("录入 SyncKey 恢复口令（可选，开启端到端凭据同步时使用）"),
+                            .child("录入同步恢复口令（可选，开启加密同步时使用）"),
                     )
                     .child(Input::new(&self.sync_key_phrase))
                     .child(div().text_xs().text_color(muted).child(
                         if let Some(fp) = &self.base.sync_key_fingerprint {
-                            format!("当前已绑定 SyncKey（指纹 {fp}），留空则保持不变。")
+                            format!("当前已绑定恢复口令（指纹 {fp}），留空则保持不变。")
                         } else {
-                            "口令仅存入本机安全存储，永不上传至 Git 仓库。".into()
+                            "口令仅保存在本机系统钥匙串中，绝不会上传到 Git 仓库。".into()
                         },
                     )),
             )
@@ -2551,7 +3561,7 @@ impl Render for SyncConfigSheet {
     }
 }
 
-// ------------------------------------------------------------------ 2. 离线快照导出 / 导入抽屉
+// ------------------------------------------------------------------ 2. Offline Snapshot Sheet
 
 struct SyncSnapshotSheet {
     tx: UnboundedSender<Command>,
@@ -2567,7 +3577,7 @@ fn open_sync_snapshot_sheet(window: &mut Window, cx: &mut App, tx: UnboundedSend
     let payload = cx.new(|cx| {
         TextareaState::new(window, cx)
             .rows(16)
-            .placeholder("点击「导出快照」生成当前网关规范 JSON，或粘贴来自其他设备的快照 JSON 后点击「导入到网关」…")
+            .placeholder("点击「导出配置」生成 JSON，或粘贴来自其他设备的配置 JSON 后点击「导入」…")
     });
     let view = cx.new(|_| SyncSnapshotSheet {
         tx,
@@ -2582,7 +3592,7 @@ fn open_sync_snapshot_sheet(window: &mut Window, cx: &mut App, tx: UnboundedSend
         sheet
             .size(px(620.))
             .overlay_closable(false)
-            .title("离线配置快照导出 / 导入")
+            .title("离线配置导入 / 导出")
             .child(view.clone())
     });
 }
@@ -2604,9 +3614,9 @@ impl SyncSnapshotSheet {
                 .is_ok();
             let res = if sent {
                 rx.await
-                    .unwrap_or_else(|_| Err("本机网关会话已关闭".into()))
+                    .unwrap_or_else(|_| Err("本地服务连接已关闭".into()))
             } else {
-                Err("本机网关会话已关闭".into())
+                Err("本地服务连接已关闭".into())
             };
             let _ = this.update_in(cx, |view, window, cx| {
                 view.busy = false;
@@ -2615,8 +3625,7 @@ impl SyncSnapshotSheet {
                         view.payload.update(cx, |state, cx| {
                             state.set_value(json, window, cx);
                         });
-                        view.status_msg =
-                            Some("已导出当前网关规范快照，可复制到另一台设备导入".into());
+                        view.status_msg = Some("已导出当前配置快照，可复制到另一台设备导入".into());
                     }
                     Err(e) => view.error = Some(e),
                 }
@@ -2629,7 +3638,7 @@ impl SyncSnapshotSheet {
     fn import_now(&mut self, window: &Window, cx: &mut Context<Self>) {
         let json = self.payload.read(cx).value().trim().to_string();
         if json.is_empty() {
-            self.error = Some("请先粘贴快照 JSON 再执行导入".into());
+            self.error = Some("请先粘贴配置 JSON 再执行导入".into());
             cx.notify();
             return;
         }
@@ -2642,9 +3651,9 @@ impl SyncSnapshotSheet {
             let sent = tx.send(Command::SyncImportSnapshot { json, reply }).is_ok();
             let res = if sent {
                 rx.await
-                    .unwrap_or_else(|_| Err("本机网关会话已关闭".into()))
+                    .unwrap_or_else(|_| Err("本地服务连接已关闭".into()))
             } else {
-                Err("本机网关会话已关闭".into())
+                Err("本地服务连接已关闭".into())
             };
             let _ = this.update_in(cx, |view, _, cx| {
                 view.busy = false;
@@ -2670,15 +3679,12 @@ impl Render for SyncSnapshotSheet {
             .flex_col()
             .gap(px(12.))
             .p(px(4.))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("适用于无 Git 仓库的内网隔离迁移：通过 zenpied 单写者接口导出/导入规范配置，导入凭据时自动使用本机 MasterKey 重加密。"),
-            )
+            .child(div().text_sm().text_color(muted).child(
+                "适用于离线设备间的配置迁移，导入时会自动使用本机加密密钥重新保护敏感凭据。",
+            ))
             .child(
                 Checkbox::new("sync-snapshot-include-secrets")
-                    .label("导出时包含凭据明文（高敏感，仅限离线加密介质传输）")
+                    .label("导出时包含密钥明文（高敏感，请仅通过离线加密方式传输）")
                     .checked(self.include_secrets)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.include_secrets = *checked;
@@ -2706,7 +3712,11 @@ impl Render for SyncSnapshotSheet {
                             .gap(px(6.))
                             .child(
                                 Button::new("sync-snapshot-export")
-                                    .label(if self.busy { "处理中…" } else { "导出快照" })
+                                    .label(if self.busy {
+                                        "处理中…"
+                                    } else {
+                                        "导出配置"
+                                    })
                                     .outline()
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2724,7 +3734,7 @@ impl Render for SyncSnapshotSheet {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 content,
                                             ));
-                                            this.status_msg = Some("已复制快照 JSON 到剪贴板".into());
+                                            this.status_msg = Some("已复制配置内容到剪贴板".into());
                                             cx.notify();
                                         })),
                                 )
@@ -2735,14 +3745,17 @@ impl Render for SyncSnapshotSheet {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(Button::new("sync-snapshot-close").label("关闭").ghost().on_click(
-                                |_, window, cx| {
-                                    window.close_sheet(cx);
-                                },
-                            ))
+                            .child(
+                                Button::new("sync-snapshot-close")
+                                    .label("关闭")
+                                    .ghost()
+                                    .on_click(|_, window, cx| {
+                                        window.close_sheet(cx);
+                                    }),
+                            )
                             .child(
                                 Button::new("sync-snapshot-import")
-                                    .label("导入到网关")
+                                    .label("导入配置")
                                     .primary()
                                     .disabled(self.busy || !has_payload)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2754,14 +3767,13 @@ impl Render for SyncSnapshotSheet {
     }
 }
 
-// ------------------------------------------------------------------ 3. 对等联邦节点 添加 / 编辑抽屉
+// ------------------------------------------------------------------ 3. Peer Form Sheet
 
 struct PeerFormSheet {
     tx: UnboundedSender<Command>,
     editing_id: Option<String>,
     id: Entity<InputState>,
     name: Entity<InputState>,
-    /// 0 = 自动推断（仅新增），1 = Local，2 = Intranet，3 = External
     zone_idx: usize,
     env: Entity<InputState>,
     inference_url: Entity<InputState>,
@@ -2789,12 +3801,12 @@ fn open_peer_sheet(
     let id = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(existing.as_ref().map_or(String::new(), |p| p.id.clone()))
-            .placeholder("小写字母/数字/-/_，如 office-gpu")
+            .placeholder("小写字母、数字或连字符，如 office-gpu")
     });
     let name = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(existing.as_ref().map_or(String::new(), |p| p.name.clone()))
-            .placeholder("展示名，如 公司推理机")
+            .placeholder("显示名称，如 公司主机")
     });
     let env = cx.new(|cx| {
         InputState::new(window, cx)
@@ -2823,15 +3835,15 @@ fn open_peer_sheet(
                     .and_then(|p| p.admin_url.clone())
                     .unwrap_or_default(),
             )
-            .placeholder("可选：对端管理面地址（仅作桌面直连提示）")
+            .placeholder("可选：对方管理地址")
     });
     let api_key = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
             .placeholder(if existing.is_some() {
-                "留空保持原推理 API Key 不变"
+                "留空保持原访问密钥不变"
             } else {
-                "必填：对端节点签发的推理 API Key（立即加密落盘）"
+                "必填：对方节点签发的访问密钥（自动加密保存）"
             })
     });
     let proxy = cx.new(|cx| {
@@ -2842,14 +3854,14 @@ fn open_peer_sheet(
                     .and_then(|p| p.proxy.clone())
                     .unwrap_or_default(),
             )
-            .placeholder("留空继承全局，或填 direct / http://127.0.0.1:7897")
+            .placeholder("留空跟随全局代理，或填写 direct / http://127.0.0.1:7897")
     });
     let enabled = existing.as_ref().is_none_or(|p| p.enabled);
     let allow_insecure_http = existing.as_ref().is_some_and(|p| p.allow_insecure_http);
     let title = if editing_id.is_some() {
-        "编辑对等联邦节点"
+        "编辑协同节点"
     } else {
-        "添加对等联邦节点"
+        "添加协同节点"
     };
     let focus_target = if editing_id.is_some() {
         name.clone()
@@ -2871,7 +3883,7 @@ fn open_peer_sheet(
         allow_insecure_http,
         error: None,
     });
-    let first = Rc::new(std::cell::Cell::new(true));
+    let first = Rc::new(Cell::new(true));
     window.open_sheet(cx, move |sheet, window, cx| {
         if first.replace(false) {
             focus_target.focus_handle(cx).focus(window, cx);
@@ -2889,28 +3901,16 @@ impl PeerFormSheet {
         let name = self.name.read(cx).value().trim().to_string();
         let inference_url = self.inference_url.read(cx).value().trim().to_string();
         if inference_url.is_empty() {
-            self.error = Some("请填写对端推理面地址".into());
+            self.error = Some("请填写对方服务地址".into());
             cx.notify();
             return;
         }
         let env_str = self.env.read(cx).value().trim().to_string();
-        let env = if env_str.is_empty() {
-            None
-        } else {
-            Some(env_str)
-        };
+        let env = (!env_str.is_empty()).then_some(env_str);
         let admin_str = self.admin_url.read(cx).value().trim().to_string();
-        let admin_url = if admin_str.is_empty() {
-            None
-        } else {
-            Some(admin_str)
-        };
+        let admin_url = (!admin_str.is_empty()).then_some(admin_str);
         let proxy_str = self.proxy.read(cx).value().trim().to_string();
-        let proxy = if proxy_str.is_empty() {
-            None
-        } else {
-            Some(proxy_str)
-        };
+        let proxy = (!proxy_str.is_empty()).then_some(proxy_str);
         let api_key_str = self.api_key.read(cx).value().trim().to_string();
         let zone = match self.zone_idx {
             1 => Some(NetworkZone::Local),
@@ -2921,16 +3921,12 @@ impl PeerFormSheet {
 
         if let Some(existing_id) = &self.editing_id {
             let req = UpdatePeerRequest {
-                name: if name.is_empty() { None } else { Some(name) },
+                name: (!name.is_empty()).then_some(name),
                 zone,
                 env,
                 inference_url: Some(inference_url),
                 admin_url,
-                api_key: if api_key_str.is_empty() {
-                    None
-                } else {
-                    Some(api_key_str)
-                },
+                api_key: (!api_key_str.is_empty()).then_some(api_key_str),
                 proxy,
                 enabled: Some(self.enabled),
                 allow_insecure_http: Some(self.allow_insecure_http),
@@ -2949,12 +3945,12 @@ impl PeerFormSheet {
                 .chars()
                 .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
         {
-            self.error = Some("节点 ID 必填，且仅限小写字母、数字、- 与 _".into());
+            self.error = Some("节点标识必填，且仅限小写字母、数字、- 与 _".into());
             cx.notify();
             return;
         }
         if api_key_str.is_empty() {
-            self.error = Some("新增节点必须提供对端签发的推理 API Key".into());
+            self.error = Some("新增节点必须填写对方签发的访问密钥".into());
             cx.notify();
             return;
         }
@@ -2985,7 +3981,7 @@ impl Render for PeerFormSheet {
         let zone_opts: &[(usize, &str)] = if is_edit {
             &[(1, "本机"), (2, "内网"), (3, "远端")]
         } else {
-            &[(0, "自动推断"), (1, "本机"), (2, "内网"), (3, "远端")]
+            &[(0, "自动识别"), (1, "本机"), (2, "内网"), (3, "远端")]
         };
 
         div()
@@ -3007,7 +4003,7 @@ impl Render for PeerFormSheet {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(div().text_sm().text_color(fg).child("节点别名 ID"))
+                            .child(div().text_sm().text_color(fg).child("节点标识"))
                             .child(if let Some(eid) = &self.editing_id {
                                 div()
                                     .px(px(10.))
@@ -3029,7 +4025,7 @@ impl Render for PeerFormSheet {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(div().text_sm().text_color(fg).child("展示名称"))
+                            .child(div().text_sm().text_color(fg).child("显示名称"))
                             .child(Input::new(&self.name)),
                     ),
             )
@@ -3038,7 +4034,7 @@ impl Render for PeerFormSheet {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("推理面基础地址"))
+                    .child(div().text_sm().text_color(fg).child("节点服务地址"))
                     .child(Input::new(&self.inference_url)),
             )
             .child(
@@ -3046,7 +4042,7 @@ impl Render for PeerFormSheet {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("对端推理 API Key"))
+                    .child(div().text_sm().text_color(fg).child("节点访问密钥"))
                     .child(Input::new(&self.api_key)),
             )
             .child(
@@ -3054,7 +4050,7 @@ impl Render for PeerFormSheet {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_sm().text_color(fg).child("网络安全域"))
+                    .child(div().text_sm().text_color(fg).child("所属网络位置"))
                     .child(div().flex().gap(px(6.)).children(zone_opts.iter().map(
                         |(idx, label)| {
                             let idx = *idx;
@@ -3101,12 +4097,7 @@ impl Render for PeerFormSheet {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(fg)
-                            .child("管理面地址提示（可选）"),
-                    )
+                    .child(div().text_sm().text_color(fg).child("管理地址（可选）"))
                     .child(Input::new(&self.admin_url)),
             )
             .child(
@@ -3116,7 +4107,7 @@ impl Render for PeerFormSheet {
                     .gap(px(16.))
                     .child(
                         Checkbox::new("peer-form-enabled")
-                            .label("启用该对等节点")
+                            .label("启用该节点")
                             .checked(self.enabled)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.enabled = *checked;
@@ -3125,7 +4116,7 @@ impl Render for PeerFormSheet {
                     )
                     .child(
                         Checkbox::new("peer-form-insecure-http")
-                            .label("允许内网明文 HTTP")
+                            .label("允许局域网 HTTP 连接")
                             .checked(self.allow_insecure_http)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.allow_insecure_http = *checked;
@@ -3163,7 +4154,7 @@ impl Render for PeerFormSheet {
     }
 }
 
-// ------------------------------------------------------------------ 4. 签发客户端 API Key / 管理 Key 抽屉
+// ------------------------------------------------------------------ 4. Access Key Create Sheets
 
 struct ApiKeyCreateSheet {
     tx: UnboundedSender<Command>,
@@ -3190,13 +4181,14 @@ fn open_api_key_sheet(
     let label = cx
         .new(|cx| InputState::new(window, cx).placeholder("备注名称，如 cursor-work 或 my-script"));
     let agent = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("可选：绑定 Agent 名称（如 opencode / claude）")
+        InputState::new(window, cx).placeholder("可选：绑定 AI 工具名称（如 claude / opencode）")
     });
     let models = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("可选：允许的模型，逗号分隔（留空为不限）")
+        InputState::new(window, cx).placeholder("可选：限制可用模型，逗号分隔（留空为不限）")
     });
     let allowed_envs = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("可选：允许的环境标签，逗号分隔（如 公司, 家里）")
+        InputState::new(window, cx)
+            .placeholder("可选：限制允许的环境标签，逗号分隔（如 公司, 家里）")
     });
     let focus_target = label.clone();
     let view = cx.new(|_| ApiKeyCreateSheet {
@@ -3213,7 +4205,7 @@ fn open_api_key_sheet(
         allow_external: false,
         error: None,
     });
-    let first = Rc::new(std::cell::Cell::new(true));
+    let first = Rc::new(Cell::new(true));
     window.open_sheet(cx, move |sheet, window, cx| {
         if first.replace(false) {
             focus_target.focus_handle(cx).focus(window, cx);
@@ -3221,7 +4213,7 @@ fn open_api_key_sheet(
         sheet
             .size(px(500.))
             .overlay_closable(true)
-            .title("创建客户端 API Key")
+            .title("创建客户端访问密钥")
             .child(view.clone())
     });
 }
@@ -3255,7 +4247,7 @@ impl Render for ApiKeyCreateSheet {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_sm().text_color(fg).child("绑定 Agent（可选）"))
+                    .child(div().text_sm().text_color(fg).child("绑定 AI 工具（可选）"))
                     .child(Input::new(&self.agent))
                     .when(!agents.is_empty(), |d| {
                         d.child(div().flex().flex_wrap().gap(px(6.)).children(
@@ -3298,7 +4290,7 @@ impl Render for ApiKeyCreateSheet {
                             div()
                                 .text_sm()
                                 .text_color(fg)
-                                .child("绑定安全域策略（可选）"),
+                                .child("绑定访问范围规则（可选）"),
                         )
                         .child(
                             div()
@@ -3307,7 +4299,7 @@ impl Render for ApiKeyCreateSheet {
                                 .gap(px(6.))
                                 .child(
                                     Button::new("apikey-zp-none")
-                                        .label("不绑定")
+                                        .label("不限制")
                                         .compact()
                                         .when(self.selected_profile.is_none(), |b| b.primary())
                                         .when(self.selected_profile.is_some(), |b| b.outline())
@@ -3347,7 +4339,7 @@ impl Render for ApiKeyCreateSheet {
                         div()
                             .text_sm()
                             .text_color(fg)
-                            .child("允许访问的安全域（均不勾选表示不限）"),
+                            .child("允许访问的网络范围（均不勾选表示不限）"),
                     )
                     .child(
                         div()
@@ -3398,7 +4390,7 @@ impl Render for ApiKeyCreateSheet {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("签发后仅展示一次明文，请在设置页顶部横幅复制保存。"),
+                            .child("创建后完整密钥仅展示一次，请及时复制保存。"),
                     ),
             )
             .child(
@@ -3415,7 +4407,7 @@ impl Render for ApiKeyCreateSheet {
                     )
                     .child(
                         Button::new("apikey-create")
-                            .label("签发 API Key")
+                            .label("创建密钥")
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let label = this.label.read(cx).value().trim().to_string();
@@ -3437,11 +4429,7 @@ impl Render for ApiKeyCreateSheet {
                                 }
                                 let req = NewKeyRequest {
                                     label,
-                                    agent: if agent_raw.is_empty() {
-                                        None
-                                    } else {
-                                        Some(agent_raw)
-                                    },
+                                    agent: (!agent_raw.is_empty()).then_some(agent_raw),
                                     models: split_csv(&this.models.read(cx).value()),
                                     allowed_zones,
                                     allowed_envs: split_csv(&this.allowed_envs.read(cx).value()),
@@ -3463,7 +4451,7 @@ struct AdminKeyCreateSheet {
 
 fn open_admin_key_sheet(window: &mut Window, cx: &mut App, tx: UnboundedSender<Command>) {
     let label = cx.new(|cx| {
-        InputState::new(window, cx).placeholder("管理 Key 备注，如 remote-desktop 或 ci-ops")
+        InputState::new(window, cx).placeholder("管理密钥备注，如 remote-desktop 或 automation")
     });
     let focus_target = label.clone();
     let view = cx.new(|_| AdminKeyCreateSheet {
@@ -3471,7 +4459,7 @@ fn open_admin_key_sheet(window: &mut Window, cx: &mut App, tx: UnboundedSender<C
         label,
         error: None,
     });
-    let first = Rc::new(std::cell::Cell::new(true));
+    let first = Rc::new(Cell::new(true));
     window.open_sheet(cx, move |sheet, window, cx| {
         if first.replace(false) {
             focus_target.focus_handle(cx).focus(window, cx);
@@ -3479,7 +4467,7 @@ fn open_admin_key_sheet(window: &mut Window, cx: &mut App, tx: UnboundedSender<C
         sheet
             .size(px(440.))
             .overlay_closable(true)
-            .title("创建网关管理面 Admin Key")
+            .title("创建管理密钥")
             .child(view.clone())
     });
 }
@@ -3495,9 +4483,12 @@ impl Render for AdminKeyCreateSheet {
             .flex_col()
             .gap(px(12.))
             .p(px(4.))
-            .child(div().text_sm().text_color(muted).child(
-                "管理面 Admin Key 拥有完整网关管理权限，请仅授予受信任的桌面客户端或自动化工具。",
-            ))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("管理密钥拥有完整配置权限，请仅授予受信任的桌面端或自动化工具。"),
+            )
             .when_some(self.error.clone(), |d, err| {
                 d.child(div().text_sm().text_color(danger).child(err))
             })
@@ -3523,12 +4514,12 @@ impl Render for AdminKeyCreateSheet {
                     )
                     .child(
                         Button::new("adminkey-create")
-                            .label("签发管理 Key")
+                            .label("创建管理密钥")
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let label = this.label.read(cx).value().trim().to_string();
                                 if label.is_empty() {
-                                    this.error = Some("请填写管理 Key 备注名称".into());
+                                    this.error = Some("请填写管理密钥备注名称".into());
                                     cx.notify();
                                     return;
                                 }
@@ -3540,7 +4531,7 @@ impl Render for AdminKeyCreateSheet {
     }
 }
 
-// ------------------------------------------------------------------ 5. 安全域策略（Zone Profile）新增 / 编辑抽屉
+// ------------------------------------------------------------------ 5. Zone Profile Sheet
 
 struct ZoneProfileFormSheet {
     tx: UnboundedSender<Command>,
@@ -3564,12 +4555,12 @@ fn open_zone_profile_sheet(
     let id = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(existing.as_ref().map_or(String::new(), |p| p.id.clone()))
-            .placeholder("稳定 ID，如 corp-intranet-only")
+            .placeholder("规则标识，如 corp-intranet-only")
     });
     let label = cx.new(|cx| {
         InputState::new(window, cx)
             .default_value(existing.as_ref().map_or(String::new(), |p| p.label.clone()))
-            .placeholder("展示名，如 公司仓库 · 仅内网")
+            .placeholder("显示名称，如 公司项目 · 仅内网")
     });
     let allowed_envs = cx.new(|cx| {
         InputState::new(window, cx)
@@ -3590,9 +4581,9 @@ fn open_zone_profile_sheet(
         .as_ref()
         .is_some_and(|p| p.allowed_zones.contains(&NetworkZone::External));
     let title = if editing_id.is_some() {
-        "编辑安全域策略"
+        "编辑访问范围规则"
     } else {
-        "新增安全域策略"
+        "新增访问范围规则"
     };
     let focus_target = if editing_id.is_some() {
         label.clone()
@@ -3610,7 +4601,7 @@ fn open_zone_profile_sheet(
         allowed_envs,
         error: None,
     });
-    let first = Rc::new(std::cell::Cell::new(true));
+    let first = Rc::new(Cell::new(true));
     window.open_sheet(cx, move |sheet, window, cx| {
         if first.replace(false) {
             focus_target.focus_handle(cx).focus(window, cx);
@@ -3643,7 +4634,7 @@ impl Render for ZoneProfileFormSheet {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("策略 ID"))
+                    .child(div().text_sm().text_color(fg).child("规则标识"))
                     .child(if let Some(eid) = &self.editing_id {
                         div()
                             .px(px(10.))
@@ -3663,7 +4654,7 @@ impl Render for ZoneProfileFormSheet {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_sm().text_color(fg).child("展示名称"))
+                    .child(div().text_sm().text_color(fg).child("显示名称"))
                     .child(Input::new(&self.label)),
             )
             .child(
@@ -3675,7 +4666,7 @@ impl Render for ZoneProfileFormSheet {
                         div()
                             .text_sm()
                             .text_color(fg)
-                            .child("允许访问的安全域（均不勾选表示不限）"),
+                            .child("允许访问的网络范围（均不勾选表示不限）"),
                     )
                     .child(
                         div()
@@ -3723,9 +4714,10 @@ impl Render for ZoneProfileFormSheet {
                     )
                     .child(Input::new(&self.allowed_envs))
                     .child(
-                        div().text_xs().text_color(muted).child(
-                            "保存后，所有绑定该策略的客户端 API Key 将立即按新规则实时生效。",
-                        ),
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("保存后，所有绑定该规则的访问密钥将立即按新范围生效。"),
                     ),
             )
             .child(
@@ -3743,9 +4735,9 @@ impl Render for ZoneProfileFormSheet {
                     .child(
                         Button::new("zp-save")
                             .label(if is_edit {
-                                "保存策略"
+                                "保存规则"
                             } else {
-                                "创建策略"
+                                "创建规则"
                             })
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3762,7 +4754,7 @@ impl Render for ZoneProfileFormSheet {
                                     })
                                 {
                                     this.error =
-                                        Some("策略 ID 必填，且仅限小写字母、数字、- 与 _".into());
+                                        Some("规则标识必填，且仅限小写字母、数字、- 与 _".into());
                                     cx.notify();
                                     return;
                                 }
@@ -3792,5 +4784,28 @@ impl Render for ZoneProfileFormSheet {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn network_mode_roundtrip_and_snippets() {
+        assert_eq!(network_mode_to_index("system"), 0);
+        assert_eq!(network_mode_to_index("custom"), 1);
+        assert_eq!(network_mode_to_index("direct"), 2);
+        assert_eq!(network_index_to_mode(0), "system");
+        assert_eq!(network_index_to_mode(1), "custom");
+        assert_eq!(network_index_to_mode(2), "direct");
+        assert_eq!(friendly_proxy_source("windows-wininet"), "Windows 系统代理");
+        assert_eq!(friendly_proxy_source("direct"), "直连网络");
+
+        let url = normalize_http_url("127.0.0.1:3625");
+        assert_eq!(url, "http://127.0.0.1:3625");
+        assert!(gateway_snippet_code(0, &url).contains("http://127.0.0.1:3625/v1"));
+        assert!(gateway_snippet_code(1, &url).contains("anthropic.Anthropic"));
+        assert!(gateway_snippet_code(2, &url).contains("curl http://127.0.0.1:3625/v1"));
     }
 }
