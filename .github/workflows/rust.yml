@@ -5,7 +5,7 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/architecture/assets/**'
-      - 'docs/knowledge/assets/m0-desktop/**'
+      - 'docs/archive/assets/m0-desktop/**'
       - 'assets/brand/web/**'
       - 'assets/brand/svg/logo/**'
       - 'assets/brand/svg/symbol/**'
