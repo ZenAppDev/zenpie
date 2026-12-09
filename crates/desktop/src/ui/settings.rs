@@ -1031,6 +1031,10 @@ impl ShellView {
                 .icon(IconName::RefreshCw)
                 .outline()
                 .compact()
+                .disabled(matches!(
+                    ota_state,
+                    UpdateState::Checking | UpdateState::Downloading { .. }
+                ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(live) = &mut this.live {
                         let _ = live.tx.send(Command::OtaCheck);

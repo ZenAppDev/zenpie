@@ -898,6 +898,12 @@ fn main() -> ExitCode {
 
     let resolved_dirs = zenpie_x::dirs::Dirs::resolve(None).ok();
 
+    // 初始化按日滚动持久化文件日志（自动桥接 GPUI 的 log::* 与 tracing::*），
+    // 守卫 `_log_guard` 持有至进程退出，避免 Windows GUI 子系统静默丢弃诊断输出。
+    let _log_guard = resolved_dirs.as_ref().map(|dirs| {
+        zenpie_x::logging::init_file_logging(&dirs.logs, "zenpie-desktop", cfg!(debug_assertions))
+    });
+
     // Windows 自安装（必须严格位于 Step 1 `--zenpie-apply-update` 之后、单实例锁之前）：
     // 发布版从 `~/.zenpie/bin/` 之外启动时，自动安装到 `~/.zenpie/bin/`、创建桌面与开始菜单快捷方式并重拉起。
     if let Some(dirs) = resolved_dirs.as_ref() {
@@ -914,6 +920,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             SelfInstallOutcome::FallbackInPlace(reason) => {
+                tracing::warn!("Windows 自安装降级原地启动：{reason}");
                 eprintln!("zenpie-desktop: Windows 自安装降级原地启动：{reason}");
             }
             SelfInstallOutcome::Skipped(_) => {}
@@ -968,6 +975,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             Err(e) => {
+                tracing::warn!("单实例锁初始化失败（降级继续）：{e}");
                 eprintln!("zenpie-desktop: 单实例锁初始化失败（降级继续）：{e}");
             }
         }
@@ -989,6 +997,12 @@ fn main() -> ExitCode {
             }
         }
     }
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        minimized = args.minimized,
+        demo = args.demo,
+        "zenpie-desktop starting"
+    );
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {

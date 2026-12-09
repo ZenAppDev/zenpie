@@ -15,7 +15,7 @@ use zenpie_api::{
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
-use zenpie_x::autostart::{self, AutostartConfig};
+use zenpie_x::autostart;
 use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use crate::agent_sync::{
@@ -421,6 +421,33 @@ fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
     }
 }
 
+fn session_autostart_config(exe: &Path) -> zenpie_x::autostart::AutostartConfig {
+    crate::win_install::autostart_desktop_config(exe)
+}
+
+fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Option<Update> {
+    match state {
+        UpdateState::UpToDate => Some(Update::Notice(format!(
+            "当前已是最新版本 v{}",
+            env!("CARGO_PKG_VERSION")
+        ))),
+        UpdateState::Available(offer) => Some(Update::Notice(if auto_downloading {
+            format!("发现新版本 v{}，正在后台自动下载…", offer.version)
+        } else {
+            format!("发现新版本 v{}，可前往设置页下载更新", offer.version)
+        })),
+        UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
+        UpdateState::Ready(prep) => Some(Update::Notice(format!(
+            "更新包 v{} 已校验就绪，点击「立即重启更新」应用",
+            prep.version
+        ))),
+        UpdateState::Downloading { version } => {
+            Some(Update::Notice(format!("正在下载并校验更新 v{version}…")))
+        }
+        UpdateState::Idle | UpdateState::Checking => None,
+    }
+}
+
 /// 「用量与日志」联邦视图最多展示的入口请求数。
 const TRACE_ROWS: usize = 60;
 /// 其中最多向受管对端节点追查调用链的条数（每条对每个受管节点一次请求）。
@@ -730,7 +757,7 @@ async fn run(
     tx: &UnboundedSender<Update>,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let autostart_cfg = AutostartConfig::desktop(exe.clone());
+    let autostart_cfg = session_autostart_config(&exe);
     let _ = tx.send(Update::Autostart(
         autostart::is_enabled(&autostart_cfg).unwrap_or(false),
     ));
@@ -792,8 +819,15 @@ async fn run(
     }
 
     enum OtaBgEvent {
-        Checked(Result<Option<ReleaseOffer>, OtaError>),
-        Staged(Result<PreparedUpdate, OtaError>),
+        Checked {
+            manual: bool,
+            result: Result<Option<ReleaseOffer>, OtaError>,
+        },
+        Staged {
+            manual: bool,
+            version: String,
+            result: Result<PreparedUpdate, OtaError>,
+        },
     }
     let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel::<OtaBgEvent>();
 
@@ -812,18 +846,29 @@ async fn run(
     {
         // 只把网络请求放到后台任务，状态迁移与后台替换器句柄一律归唯一权威 `updater` 持有，
         // 避免丢弃临时 `DesktopUpdater` 提前关闭 Windows helper 管道或导致「立即重启更新」失步。
-        let (bg_client, bg_cfg, bg_cache) = u.background_check_params();
+        let (_, bg_cfg, bg_cache) = u.background_check_params();
+        let bg_dirs = dirs.clone();
         let bg_ota_tx = ota_bg_tx.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            let res =
-                zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await;
-            let _ = bg_ota_tx.send(OtaBgEvent::Checked(res));
+            let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
+            let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
+                Ok(bg_client) => {
+                    zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+                manual: false,
+                result,
+            });
         });
     }
 
     let mut stream = None;
     let mut restarting_for_update = false;
+    let mut manual_check_in_flight = false;
+    let mut pending_manual_download = false;
     let quota_in_flight = Arc::new(AtomicBool::new(false));
     loop {
         if stream.is_none() {
@@ -850,18 +895,39 @@ async fn run(
             Some(bg) = ota_bg_rx.recv() => {
                 if let Some(u) = &mut updater {
                     match bg {
-                        OtaBgEvent::Checked(res) => {
-                            let _ = u.apply_check_result(res);
+                        OtaBgEvent::Checked { manual, result } => {
+                            // 若用户已手动发起强制检查，忽略迟到的启动后台缓存检查结果，防止提前覆盖 Checking 状态。
+                            if !manual && manual_check_in_flight {
+                                continue;
+                            }
+                            if manual {
+                                manual_check_in_flight = false;
+                            }
+                            let _ = u.apply_check_result(result);
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                            if u.prefs().auto_download
+                            let auto_download_offer = if u.prefs().auto_download
                                 && let UpdateState::Available(offer) = u.state().clone()
                             {
-                                match u.begin_background_download(offer.version.clone()) {
+                                Some(offer)
+                            } else {
+                                None
+                            };
+                            if manual
+                                && let Some(feedback) = manual_ota_check_feedback(
+                                    u.state(),
+                                    auto_download_offer.is_some(),
+                                )
+                            {
+                                let _ = tx.send(feedback);
+                            }
+                            if let Some(offer) = auto_download_offer {
+                                let version = offer.version.clone();
+                                match u.begin_background_download(version.clone()) {
                                     Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
                                         let _ = tx.send(Update::Ota(ota_snapshot(u)));
                                         let bg_ota_tx = ota_bg_tx.clone();
                                         tokio::spawn(async move {
-                                            let res = zenpie_x::ota::download_and_stage(
+                                            let result = zenpie_x::ota::download_and_stage(
                                                 &dl_client,
                                                 &dl_cfg,
                                                 &offer,
@@ -869,22 +935,65 @@ async fn run(
                                                 &dl_target,
                                             )
                                             .await;
-                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged(res));
+                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                                                manual,
+                                                version,
+                                                result,
+                                            });
                                         });
                                     }
-                                    Err(_) => {
+                                    Err(e) => {
                                         let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        if manual {
+                                            let _ = tx.send(Update::Error(format!(
+                                                "启动自动下载失败：{e}"
+                                            )));
+                                        }
                                     }
                                 }
                             }
                         }
-                        OtaBgEvent::Staged(Ok(prepared)) => {
-                            let _ = u.arm_staged(prepared);
-                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        OtaBgEvent::Staged {
+                            manual,
+                            version,
+                            result: Ok(prepared),
+                        } => {
+                            let is_manual =
+                                manual || std::mem::take(&mut pending_manual_download);
+                            match u.arm_staged(prepared) {
+                                Ok(prep) => {
+                                    let ready_ver = prep.version.clone();
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    if is_manual {
+                                        let _ = tx.send(Update::Notice(format!(
+                                            "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                                        )));
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    if is_manual {
+                                        let _ = tx.send(Update::Error(format!(
+                                            "准备更新包 v{version} 失败：{e}"
+                                        )));
+                                    }
+                                }
+                            }
                         }
-                        OtaBgEvent::Staged(Err(e)) => {
+                        OtaBgEvent::Staged {
+                            manual,
+                            version,
+                            result: Err(e),
+                        } => {
+                            let is_manual =
+                                manual || std::mem::take(&mut pending_manual_download);
                             u.apply_stage_error(&e);
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            if is_manual {
+                                let _ = tx.send(Update::Error(format!(
+                                    "下载或校验更新包 v{version} 失败：{e}"
+                                )));
+                            }
                         }
                     }
                 }
@@ -1706,17 +1815,84 @@ async fn run(
                     }
                     Command::OtaCheck => {
                         if let Some(u) = &mut updater {
-                            let _ = u.check_cached(true).await;
-                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            match u.begin_background_check() {
+                                Ok(Some((bg_client, bg_cfg, bg_cache))) => {
+                                    manual_check_in_flight = true;
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    let bg_ota_tx = ota_bg_tx.clone();
+                                    tokio::spawn(async move {
+                                        let result = zenpie_x::ota::check_latest_cached(
+                                            &bg_client, &bg_cfg, &bg_cache, true,
+                                        )
+                                        .await;
+                                        let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+                                            manual: true,
+                                            result,
+                                        });
+                                    });
+                                }
+                                Ok(None) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    if matches!(u.state(), UpdateState::Checking) {
+                                        manual_check_in_flight = true;
+                                    } else if let Some(feedback) =
+                                        manual_ota_check_feedback(u.state(), false)
+                                    {
+                                        let _ = tx.send(feedback);
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                    let _ = tx.send(Update::Error(format!("检查更新失败：{e}")));
+                                }
+                            }
+                        } else {
+                            let _ = tx.send(Update::Error("更新器未初始化，无法检查更新".into()));
                         }
                     }
                     Command::OtaDownload(offer) => {
                         if let Some(u) = &mut updater {
-                            let res = u.download_and_arm(offer).await.map(|_| ());
-                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-                            if let Err(e) = res {
-                                let _ = tx.send(Update::Error(e.to_string()));
+                            if matches!(u.state(), UpdateState::Downloading { .. }) {
+                                pending_manual_download = true;
+                                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            } else if let UpdateState::Ready(prep) = u.state() {
+                                let ready_ver = prep.version.clone();
+                                let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                let _ = tx.send(Update::Notice(format!(
+                                    "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                                )));
+                            } else {
+                                let version = offer.version.clone();
+                                match u.begin_background_download(version.clone()) {
+                                    Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
+                                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        let bg_ota_tx = ota_bg_tx.clone();
+                                        tokio::spawn(async move {
+                                            let result = zenpie_x::ota::download_and_stage(
+                                                &dl_client,
+                                                &dl_cfg,
+                                                &offer,
+                                                &dl_data,
+                                                &dl_target,
+                                            )
+                                            .await;
+                                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                                                manual: true,
+                                                version,
+                                                result,
+                                            });
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                                        let _ = tx.send(Update::Error(format!(
+                                            "无法开始下载更新：{e}"
+                                        )));
+                                    }
+                                }
                             }
+                        } else {
+                            let _ = tx.send(Update::Error("更新器未初始化，无法下载更新".into()));
                         }
                     }
                     Command::OtaRestartAndApply => {
@@ -1920,7 +2096,13 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{SseAction, classify_sse_event};
+    use std::path::Path;
+
+    use zenpie_x::ota::{ReleaseOffer, UpdateState};
+
+    use super::{
+        SseAction, Update, classify_sse_event, manual_ota_check_feedback, session_autostart_config,
+    };
 
     #[test]
     fn classify_sse_event_covers_all_gateway_events() {
@@ -1971,5 +2153,49 @@ mod tests {
             );
         }
         assert_eq!(classify_sse_event("heartbeat"), SseAction::Ignore);
+    }
+
+    #[test]
+    fn session_autostart_config_includes_minimized_flag() {
+        let exe = Path::new(r"\\?\C:\Users\Alice\.zenpie\bin\zenpie-desktop.exe");
+        let cfg = session_autostart_config(exe);
+        assert_eq!(
+            cfg.program,
+            Path::new(r"C:\Users\Alice\.zenpie\bin\zenpie-desktop.exe")
+        );
+        assert_eq!(
+            cfg.args,
+            vec![crate::win_install::MINIMIZED_ARG.to_string()]
+        );
+        assert!(
+            zenpie_x::autostart::render_windows_command(&cfg).ends_with(" --minimized"),
+            "Windows Run 注册表命令必须包含 --minimized"
+        );
+    }
+
+    #[test]
+    fn manual_ota_check_feedback_emits_conclusive_notice_or_error() {
+        let up_to_date = manual_ota_check_feedback(&UpdateState::UpToDate, false);
+        assert!(matches!(up_to_date, Some(Update::Notice(msg)) if msg.contains("已是最新版本")));
+
+        let offer = ReleaseOffer {
+            version: "0.4.1".into(),
+            tag: "v0.4.1".into(),
+            asset_name: "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip".into(),
+            download_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.4.1/zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip".into(),
+            checksum_url: "https://github.com/ZenAppDev/zenpie/releases/download/v0.4.1/zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip.sha256".into(),
+            notes_url: None,
+            is_zip: true,
+        };
+        let available = manual_ota_check_feedback(&UpdateState::Available(offer.clone()), false);
+        assert!(matches!(available, Some(Update::Notice(msg)) if msg.contains("v0.4.1")));
+
+        let auto_dl = manual_ota_check_feedback(&UpdateState::Available(offer), true);
+        assert!(matches!(auto_dl, Some(Update::Notice(msg)) if msg.contains("自动下载")));
+
+        let failed = manual_ota_check_feedback(&UpdateState::Failed("timeout".into()), false);
+        assert!(matches!(failed, Some(Update::Error(msg)) if msg.contains("timeout")));
+
+        assert!(manual_ota_check_feedback(&UpdateState::Checking, false).is_none());
     }
 }

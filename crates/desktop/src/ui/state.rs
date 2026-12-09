@@ -9,6 +9,7 @@ use zenpie_api::{
     PeerInfo, PipelineConfig, PipelineStatus, PoolStatus, ProtocolStatus, ProviderDescriptorInfo,
     ProviderModelsResponse, ProviderQuotaResponse, StorageStats, SyncStatus, ZoneProfile,
 };
+use zenpie_x::ota::UpdateState;
 
 use super::*;
 use crate::agent_sync::GlobalRulesSnapshot;
@@ -299,6 +300,41 @@ impl LiveMatrix {
     }
 }
 
+const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
+const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
+
+/// 将后台推送的 `OtaSnapshot` 同步至 UI 状态：
+/// - 离开 `Checking` / `Downloading` 时立即清除顶栏瞬态进度文案，防止状态卡死；
+/// - 同步 `ota_hint`：有新提示时更新，变为 `None` 时清除旧更新/下载提示，但保留启动对账产生的一次性「已更新到 vX.Y.Z」通知。
+pub(super) fn apply_ota_update(
+    ota_hint: &mut Option<String>,
+    live_message: &mut Option<String>,
+    live_ota: &mut Option<OtaSnapshot>,
+    ota: OtaSnapshot,
+) {
+    if let Some(hint) = &ota.topbar_hint {
+        *ota_hint = Some(hint.clone());
+    } else {
+        let preserve_applied_notice = ota_hint
+            .as_deref()
+            .is_some_and(|h| h.starts_with("已更新到 v"));
+        if !preserve_applied_notice {
+            *ota_hint = None;
+        }
+    }
+
+    let clear_transient_message = match live_message.as_deref() {
+        Some(OTA_CHECKING_MESSAGE) => !matches!(ota.state, UpdateState::Checking),
+        Some(OTA_DOWNLOADING_MESSAGE) => !matches!(ota.state, UpdateState::Downloading { .. }),
+        _ => false,
+    };
+    if clear_transient_message {
+        *live_message = None;
+    }
+
+    *live_ota = Some(ota);
+}
+
 pub(super) fn format_bytes(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
@@ -533,10 +569,12 @@ impl ShellView {
                                 live.autostart = enabled;
                             }
                             Update::Ota(ota) => {
-                                if ota.topbar_hint.is_some() {
-                                    this.ota_hint = ota.topbar_hint.clone();
-                                }
-                                live.ota = Some(ota);
+                                apply_ota_update(
+                                    &mut this.ota_hint,
+                                    &mut live.message,
+                                    &mut live.ota,
+                                    ota,
+                                );
                             }
                             Update::QuitApp => {
                                 cx.quit();
@@ -745,5 +783,141 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].action, PaletteAction::CheckUpdates);
         assert!(filter_palette_items("nonexistent", &items).is_empty());
+    }
+
+    fn sample_offer(version: &str) -> zenpie_x::ota::ReleaseOffer {
+        zenpie_x::ota::ReleaseOffer {
+            version: version.into(),
+            tag: format!("v{version}"),
+            asset_name: format!("zenpie-desktop-v{version}-x86_64-pc-windows-msvc.zip"),
+            download_url: format!(
+                "https://github.com/ZenAppDev/zenpie/releases/download/v{version}/zenpie-desktop-v{version}-x86_64-pc-windows-msvc.zip"
+            ),
+            checksum_url: format!(
+                "https://github.com/ZenAppDev/zenpie/releases/download/v{version}/zenpie-desktop-v{version}-x86_64-pc-windows-msvc.zip.sha256"
+            ),
+            notes_url: None,
+            is_zip: true,
+        }
+    }
+
+    fn sample_prepared(version: &str) -> zenpie_x::ota::PreparedUpdate {
+        zenpie_x::ota::PreparedUpdate {
+            version: version.into(),
+            manifest_path: std::path::PathBuf::from("manifest.json"),
+            manifest: zenpie_x::ota::PendingManifest {
+                version: version.into(),
+                family: zenpie_x::ota::AssetFamily::Desktop,
+                entries: Vec::new(),
+                relaunch_target: None,
+                relaunch_args: Vec::new(),
+            },
+        }
+    }
+
+    fn snapshot(state: UpdateState, topbar_hint: Option<&str>) -> OtaSnapshot {
+        OtaSnapshot {
+            prefs: crate::updater::UpdatePreferences::default(),
+            state,
+            topbar_hint: topbar_hint.map(str::to_string),
+            auto_disabled: false,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn ota_update_clears_transient_checking_message_on_resolution() {
+        let mut ota_hint = None;
+        let mut live_message = Some(OTA_CHECKING_MESSAGE.to_string());
+        let mut live_ota = None;
+
+        // Checking 期间保留瞬态提示
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(UpdateState::Checking, None),
+        );
+        assert_eq!(live_message.as_deref(), Some(OTA_CHECKING_MESSAGE));
+
+        // 转为 UpToDate 后立即清理「正在检查客户端更新…」
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(UpdateState::UpToDate, None),
+        );
+        assert_eq!(live_message, None);
+        assert_eq!(ota_hint, None);
+
+        // 转为 Available 后清理瞬态文案并更新顶栏提示
+        live_message = Some(OTA_CHECKING_MESSAGE.to_string());
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(
+                UpdateState::Available(sample_offer("0.4.1")),
+                Some("更新可用 v0.4.1"),
+            ),
+        );
+        assert_eq!(live_message, None);
+        assert_eq!(ota_hint.as_deref(), Some("更新可用 v0.4.1"));
+
+        // 转为 Failed 后清理瞬态文案并清除旧的更新可用顶栏提示
+        live_message = Some(OTA_CHECKING_MESSAGE.to_string());
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(UpdateState::Failed("network timeout".into()), None),
+        );
+        assert_eq!(live_message, None);
+        assert_eq!(ota_hint, None);
+    }
+
+    #[core::prelude::v1::test]
+    fn ota_update_clears_downloading_message_and_preserves_applied_notice() {
+        let mut ota_hint = Some("已更新到 v0.4.1".to_string());
+        let mut live_message = Some("分配已保存".to_string());
+        let mut live_ota = None;
+
+        // 初始空提示不得覆盖启动对账的一次性「已更新到 vX.Y.Z」，也不得清空无关状态文案
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(UpdateState::UpToDate, None),
+        );
+        assert_eq!(ota_hint.as_deref(), Some("已更新到 v0.4.1"));
+        assert_eq!(live_message.as_deref(), Some("分配已保存"));
+
+        // Downloading 期间保留下载瞬态文案
+        live_message = Some(OTA_DOWNLOADING_MESSAGE.to_string());
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(
+                UpdateState::Downloading {
+                    version: "0.4.2".into(),
+                },
+                Some("正在下载 v0.4.2…"),
+            ),
+        );
+        assert_eq!(live_message.as_deref(), Some(OTA_DOWNLOADING_MESSAGE));
+        assert_eq!(ota_hint.as_deref(), Some("正在下载 v0.4.2…"));
+
+        // 转为 Ready 后立即清理下载瞬态文案并更新顶栏提示
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(
+                UpdateState::Ready(sample_prepared("0.4.2")),
+                Some("重启以更新"),
+            ),
+        );
+        assert_eq!(live_message, None);
+        assert_eq!(ota_hint.as_deref(), Some("重启以更新"));
     }
 }
