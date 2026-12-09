@@ -260,6 +260,10 @@ impl KeyPool {
     }
 
     /// 回报一次调用结果，驱动状态机。
+    ///
+    /// 并发在途请求（如冷却前发起的后台 `/models` 探活或旧推理请求）的迟到 `Report::Success`
+    /// 绝不覆盖尚未到期的 `Cooldown` 或已摘除的 `Invalid` 状态；只有 `Healthy`、`HalfOpen`
+    /// 或冷却已到期时才恢复为健康。管理员显式轮换凭据请调用 [`Self::reset_health`]。
     pub fn report(&self, id: KeyId, report: Report) {
         let now = self.clock.now();
         let mut slots = self.slots.lock().expect("池锁不可中毒");
@@ -268,6 +272,14 @@ impl KeyPool {
         };
         match report {
             Report::Success => {
+                if slot.health == Health::Invalid {
+                    return;
+                }
+                if slot.health == Health::Cooldown
+                    && slot.cooldown_until.is_some_and(|until| now < until)
+                {
+                    return;
+                }
                 slot.health = Health::Healthy;
                 slot.cooldown_until = None;
                 slot.consecutive_failures = 0;
@@ -284,6 +296,17 @@ impl KeyPool {
                 slot.cooldown_until = None;
             }
         }
+    }
+
+    /// 管理员显式轮换凭据后强制将指定 Key 的健康状态重置为健康，清除冷却与失效标记。
+    pub fn reset_health(&self, id: KeyId) {
+        let mut slots = self.slots.lock().expect("池锁不可中毒");
+        let Some(slot) = slots.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        slot.health = Health::Healthy;
+        slot.cooldown_until = None;
+        slot.consecutive_failures = 0;
     }
 
     fn backoff_for(&self, failures: u32) -> Duration {

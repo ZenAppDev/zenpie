@@ -507,9 +507,7 @@ impl HostKeyPools {
         let Some(entry) = self.entry(plugin_id, pool_id) else {
             return false;
         };
-        entry
-            .pool
-            .report(zenpie_core::KeyId(key_id), zenpie_core::Report::Success);
+        entry.pool.reset_health(zenpie_core::KeyId(key_id));
         self.notify_change();
         true
     }

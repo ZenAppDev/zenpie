@@ -246,7 +246,6 @@ async fn confirm(
 
 async fn enable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
     s.set_enabled(&id, true).await?;
-    super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(id), None);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -257,7 +256,6 @@ async fn disable(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminR
 
 async fn reload(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
     s.reload_plugin(&id).await?;
-    super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(id), None);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -601,9 +599,6 @@ async fn update_pool_key(
         None
     })?;
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
-    if rotated {
-        super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(plugin), None);
-    }
     Ok(Json(json!({"ok": true, "rotated": rotated})))
 }
 
@@ -629,7 +624,6 @@ async fn add_pool_key(
     })?;
     s.rebuild_keypools()?;
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
-    super::provider_models::trigger_background_refresh(Arc::clone(&s), Some(plugin), None);
     Ok(Json(json!({"id": id})))
 }
 
@@ -772,11 +766,6 @@ async fn finish(
     s.emit(
         "keypool.changed",
         json!({"plugin": plugin, "pool": provider}),
-    );
-    super::provider_models::trigger_background_refresh(
-        Arc::clone(&s),
-        Some(plugin),
-        Some(provider),
     );
     Ok(Json(json!({"id": id})))
 }
