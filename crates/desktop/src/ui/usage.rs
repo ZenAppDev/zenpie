@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
@@ -645,6 +646,25 @@ fn format_quota_reset_countdown(win: &ProviderQuotaWindow, now_secs: u64) -> Opt
         parts.push(format!("剩余 {rem} 次重置"));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Rounded tonal list container for Request Logs with `flex_shrink_0()` so CSS Flexbox §4.5 /
+/// Taffy 0.16.1 never collapses an `overflow_hidden()` flex child to `0px` automatic min-height.
+fn requests_list_section(p: &Palette) -> Div {
+    tonal_section(p).flex_shrink_0().overflow_hidden()
+}
+
+/// Vertical scrollable column with themed scrollbar & non-shrinking content wrapper for Request Logs.
+fn requests_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .pb(px(32.))
+        .flex()
+        .flex_col()
+        .overflow_y_scrollbar()
+        .id(id)
 }
 
 impl ShellView {
@@ -1424,7 +1444,8 @@ impl ShellView {
             "请求记录",
             Some("点击任意一条请求，在右侧查看完整模型路由、Token 明细与转发路径".into()),
             Some(filter_ctrl.into_any_element()),
-        );
+        )
+        .flex_shrink_0();
 
         let selected_trace = live
             .selected_trace_id
@@ -1447,9 +1468,10 @@ impl ShellView {
                 },
                 None,
             )
+            .flex_shrink_0()
             .into_any_element()
         } else {
-            let mut list = tonal_section(p).overflow_hidden();
+            let mut list = requests_list_section(p);
             for (idx, trace) in filtered_traces.iter().take(120).enumerate() {
                 let selected = live.selected_trace_id.as_deref() == Some(trace.request_id.as_str());
                 list = list.child(self.request_compact_row(idx, trace, selected, cx));
@@ -1457,16 +1479,21 @@ impl ShellView {
             list.into_any_element()
         };
 
-        let flow_hero = self.live_flow_canvas(live, cx);
+        let flow_hero = div()
+            .w_full()
+            .flex_shrink_0()
+            .child(self.live_flow_canvas(live, cx));
 
         let left_main = self
             .padded()
             .flex_1()
             .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
             .gap(px(14.))
             .child(header)
             .child(
-                scroll_column("live-requests-scroll")
+                requests_scroll_column("live-requests-scroll")
                     .gap(px(14.))
                     .child(flow_hero)
                     .child(list_body),
@@ -1474,6 +1501,8 @@ impl ShellView {
 
         div()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .flex()
             .child(left_main)
             .when_some(selected_trace, |d, trace| {
@@ -1671,6 +1700,7 @@ impl ShellView {
                 "req-row-{idx}-{}",
                 t.request_id
             )))
+            .flex_shrink_0()
             .min_h(px(56.))
             .px(px(16.))
             .py(px(10.))
@@ -3108,5 +3138,13 @@ mod tests {
         assert_eq!(format_token_pair(Some(1_200), Some(180)), "1.2K / 180");
         assert_eq!(format_cache_pair(Some(800), None), "800 / 0");
         assert_eq!(format_cache_pair(None, None), "—");
+    }
+
+    #[core::prelude::v1::test]
+    fn requests_list_section_disables_flex_shrink_to_prevent_scroll_collapse() {
+        let mut section = requests_list_section(&crate::tokens::LIGHT);
+        let style = section.style();
+        assert_eq!(style.flex_shrink, Some(0.0));
+        assert_eq!(style.overflow.y, Some(Overflow::Hidden));
     }
 }
