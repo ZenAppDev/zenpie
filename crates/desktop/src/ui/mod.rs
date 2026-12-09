@@ -2,6 +2,7 @@
 
 pub mod components;
 pub mod gallery;
+pub mod orrery_hero;
 pub mod shell;
 pub mod state;
 
