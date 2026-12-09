@@ -1,4 +1,6 @@
 //! 窗口与本机双宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
+
+#![allow(dead_code, reason = "UI/UX 重设计期间保留无头桥接模块，待新版界面接入")]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

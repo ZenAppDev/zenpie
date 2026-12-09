@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use desktop::shell::PageId;
 use desktop::tokens::{ThemeMode, size};
-use desktop::ui::{ShellView, apply_theme};
+use desktop::ui::BlankView;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
@@ -434,8 +434,8 @@ fn main() -> ExitCode {
     } else {
         desktop::prefs::DesktopPrefs::default()
     };
-    let initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
-    let initial_page = args
+    let _initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
+    let _initial_page = args
         .page
         .clone()
         .unwrap_or_else(|| saved_prefs.resolve_page(&[]));
@@ -454,7 +454,6 @@ fn main() -> ExitCode {
 
     // 04-cicd-ota.md §5.5.4 第 3 步：非 demo / 非冒烟模式下先抢占单实例锁，再做清理与启动对账
     let mut _single_instance: Option<DesktopSingleInstance> = None;
-    let mut applied_notice: Option<String> = None;
     if !args.demo
         && args.exit_after.is_none()
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
@@ -485,8 +484,8 @@ fn main() -> ExitCode {
                     drop(_single_instance);
                     return ExitCode::SUCCESS;
                 }
-                zenpie_x::ota::PendingUpdate::Applied(ver) => applied_notice = Some(ver),
-                zenpie_x::ota::PendingUpdate::None => {}
+                zenpie_x::ota::PendingUpdate::Applied(_)
+                | zenpie_x::ota::PendingUpdate::None => {}
             }
         }
     }
@@ -494,7 +493,6 @@ fn main() -> ExitCode {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_theme(initial_theme, None, cx);
             let mut win_prefs = initial_window.clone();
             if !explicit_size {
                 let mut rects = Vec::new();
@@ -547,23 +545,10 @@ fn main() -> ExitCode {
                 }),
                 ..TitleBar::window_options()
             };
-            let (page, theme, drawer) = (initial_page.clone(), initial_theme, args.drawer);
-            let demo = args.demo;
-            let notice = applied_notice.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            gpui_kit::open_window(options, cx, move |_window, cx| {
                 #[cfg(windows)]
                 win_icon::apply_process_window_icons();
-                cx.new(|cx| {
-                    let mut view = ShellView::new(page, theme, drawer).with_focus(cx);
-                    if let Some(ver) = notice {
-                        view.set_ota_hint(Some(format!("已更新到 v{ver}")));
-                    }
-                    if !demo {
-                        view.connect_local(cx);
-                    }
-                    view.observe_window(window, cx);
-                    view
-                })
+                cx.new(|_| BlankView)
             })
             .detach_and_log_err(cx);
             if let Some(after) = args.exit_after {

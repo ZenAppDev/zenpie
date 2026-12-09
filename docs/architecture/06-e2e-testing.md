@@ -86,7 +86,7 @@ E2E 体系横跨宿主加载器（`zenpie-host`）、无头网关（`zenpied`）
 | `E2E-LOADER-010` | Stage 6 Wasm 热重载资源回收 | Layer A (`inproc`) | 热重载排空后 Wasm 释放全部实例池与模块内存，连续多代重载无悬空崩溃（`rust-dylib` 保留句柄部分按 [ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 随 §2.7 `E2E-LOADER-008` 跟踪） | 无（`inproc_lifecycle.rs`） | `runnable` |
 | `E2E-LOADER-011` | Stage 7 单插件初始化崩溃探针隔离与 3 次/60s 全局 Safe Mode | Layer B (`daemon`) | 初始化崩溃残留 `loading-probe.json` 时下次启动自动将该 `(id, sha256)` 标为 `Quarantined` 跳过；60s 内连续 3 次异常退出后自动进入全局 Safe Mode 并支持 `safe-mode clear` 恢复 | 无（`inproc_lifecycle.rs` + `crates/zenpied/tests/cli.rs`；常驻进程启动恢复随 M1 `zenpied serve`） | `runnable` |
 | `E2E-PERF-001` | `wasmi::Module` 加载 `< 5 ms`、流式代理附加开销 `< 1 ms` | Layer A/B (`bench` + `inproc`) | 结构不变量测试断言 `BodyHandle` 流式透传期 Wasm 线性内存零增长、`Arc<Module>` 编译次数为 1；配对差分基准（§3.7）验证 `Module::new` p95 `< 5 ms`、代理附加 $\Delta T$ p95 `< 1 ms` | 无（结构不变量在 `inproc_wasm.rs`，基准在 `tests/e2e/benches/m0_perf.rs`；`zenpied` 数据面实测随 M1） | `runnable` |
-| `E2E-DESKTOP-001` | 桌面端主骨架与声明式布局三平台实跑与截图 | Layer C (`desktop`) | 桌面端满足 [02-layout.md](02-layout.md) 边界与 `zenpie-decl 1.0` 渲染兼容性，三平台无头/窗口冒烟产出截图（具体布局断言随新版 UI/UX 系统更新） | 无（无头：`crates/desktop/tests/layout.rs`；窗口：CI `desktop-smoke` 三平台截图） | `runnable` |
+| `E2E-DESKTOP-001` | 桌面端主骨架与声明式布局三平台实跑与截图 | Layer C (`desktop`) | 桌面端满足 [02-layout.md](02-layout.md) 与 `zenpie-decl 1.0` 渲染兼容性，三平台无头/窗口冒烟产出截图（旧布局测试已随 UI/UX 重设计清理，待新规范确立后重建） | 无（窗口：CI `desktop-smoke` 三平台截图） | `pending` |
 
 ### 2.3 M1 网关与首批网关插件
 
