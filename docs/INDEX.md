@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-## ADR（11 条）
+## ADR（12 条）
 
 - [ADR-0002](adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -17,6 +17,7 @@
 - [ADR-0012](adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0014](adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
+- [ADR-0015](adr/0015-Redact-then-restore-values-in-middleware-redact.md) Redact then restore values in middleware-redact · 重查：the host adds a random-number import or a middleware-private context field, or mem.* storage from #42 is merged
 
 ## 按代码位置
 
@@ -59,6 +60,7 @@
   - `03-plugin-abi.md`：ADR-0002、ADR-0006
   - `04-cicd-ota.md`：ADR-0014
   - `11-persistence-and-caching.md`：ADR-0007
+  - `12-middleware-and-observer.md`：ADR-0015
   - `13-cross-device-sync.md`：ADR-0007
   - `14-protocol-translation.md`：ADR-0010
 - `docs/specs/core-wasm-abi.md`：ADR-0003、ADR-0011
@@ -67,7 +69,9 @@
   - `package.py`：ADR-0008
   - `releaselib.py`：ADR-0011
 - `tests/deps/**`：ADR-0012
-- `wit/**`：ADR-0003、ADR-0010
+- `wit/`
+  - `**`：ADR-0003、ADR-0010
+  - `zenpie-plugin.wit`：ADR-0015
 
 ## 其他文档
 

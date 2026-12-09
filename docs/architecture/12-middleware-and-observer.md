@@ -216,8 +216,19 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 
 | 插件 ID | 槽位 | 职责摘要 | 典型权限声明 | 推荐默认策略 |
 | --- | --- | --- | --- | --- |
-| `middleware-redact` | `middleware` | 请求发往外部模型前对密钥/手机号/身份证/自定义正则脱敏，响应按需提示脱敏摘要 | `http_allow_hosts = []`, `storage = false` | `fail_closed` |
+| `middleware-redact` | `middleware` | 推理请求发往上游前把敏感值换成占位符，响应回到网关时换回原文（§6.1） | `http_allow_hosts = []`, `storage = true` | `fail_closed` |
 | `observer-ledger` | `observer` | 将 `request.completed` / `mcp.tool_called` 聚合为按日用量账本，支持导出 CSV / JSON 或上报自定义 Webhook | `storage = true`（可选用户显式授权上报域名） | 只读异步 |
+
+### 6.1 `middleware-redact` 替换后还原
+
+`middleware-redact` 在 `on-request` 把敏感值换成占位符，在 `on-response` 把占位符换回原文，Agent 始终看到真实值。原因和放弃的方案见 [ADR-0015](../adr/0015-Redact-then-restore-values-in-middleware-redact.md)。
+
+识别规则、占位符格式、设置项和推荐管线配置写在 `ZenAppDev/zenpie-plugins` 仓库的 middleware/redact/README.md，由该插件的测试覆盖。
+
+插件现在由 `request_id` 派生密钥，并把替换映射加密后经 `ctx.middleware_meta` 交给 `on-response`。宿主提供下面任一项后，插件可以去掉这两个变通做法：
+
+1. 随机数导入。
+2. 只回传给同一中间件 `on-response` 的私有上下文字段。
 
 ---
 
