@@ -75,18 +75,31 @@ fn cargo_tree(triple: &str, packages: &[&str]) -> zenpie_deps_guard::tree::TreeG
 fn workspace_builds_with_zero_c_dependencies() {
     let mut violations = Vec::new();
     for (triple, os) in PLATFORMS {
+        let core_host = cargo_tree(triple, zenpie_deps_guard::CORE_ZERO_C_ROOTS);
         let gateway = cargo_tree(triple, zenpie_deps_guard::GATEWAY_ROOTS);
         let workspace = cargo_tree(triple, &[]);
-        for v in zenpie_deps_guard::tree::check_zero_c(&gateway, os, true)
-            .into_iter()
-            .chain(zenpie_deps_guard::tree::check_zero_c(&workspace, os, false))
-        {
+        for v in zenpie_deps_guard::tree::check_zero_c_scope(
+            &core_host,
+            os,
+            zenpie_deps_guard::tree::TreeScope::CoreZeroC,
+        )
+        .into_iter()
+        .chain(zenpie_deps_guard::tree::check_zero_c_scope(
+            &gateway,
+            os,
+            zenpie_deps_guard::tree::TreeScope::GatewayBin,
+        ))
+        .chain(zenpie_deps_guard::tree::check_zero_c_scope(
+            &workspace,
+            os,
+            zenpie_deps_guard::tree::TreeScope::Workspace,
+        )) {
             violations.push(format!("[{os}][{}] {}", v.rule, v.detail));
         }
     }
     assert!(
         violations.is_empty(),
-        "依赖树违反 §7 零 C 编译红线（ADR-0004）：\n{}",
+        "依赖树违反 §7 零 C 编译红线（ADR-0012）：\n{}",
         violations.join("\n")
     );
 }

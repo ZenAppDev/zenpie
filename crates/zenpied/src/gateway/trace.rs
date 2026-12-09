@@ -9,7 +9,7 @@
 //! JSONL 持久化随 11-persistence-and-caching.md §3.3 统一日志管线落地。
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use zenpie_api::{RequestTrace, TraceHop};
@@ -23,18 +23,117 @@ pub(crate) const CAPACITY: usize = 500;
 pub(crate) const MAX_LIMIT: usize = 500;
 
 /// 内存环形缓冲。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct TraceStore {
     items: Mutex<VecDeque<RequestTrace>>,
+    on_push: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for TraceStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraceStore").finish_non_exhaustive()
+    }
+}
+
+/// 流式或非流式推理响应完成后回填到 [`RequestTrace`] 的增量遥测数据。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TraceTelemetry {
+    pub(crate) total_ms: Option<u64>,
+    pub(crate) ttft_ms: Option<u64>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) cache_read_tokens: Option<u64>,
+    pub(crate) cache_write_tokens: Option<u64>,
+}
+
+/// 跨请求聚合的 Token、Cache 命中与首字速度（TTFT）汇总指标。
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct TraceUsageSummary {
+    pub(crate) inference_requests: usize,
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) cache_read_tokens: u64,
+    pub(crate) cache_write_tokens: u64,
+    pub(crate) cache_hit_rate_pct: Option<f64>,
+    pub(crate) avg_ttft_ms: Option<u64>,
+    pub(crate) p50_ttft_ms: Option<u64>,
+    pub(crate) avg_latency_ms: Option<u64>,
+    pub(crate) output_tokens_per_sec: Option<f64>,
 }
 
 impl TraceStore {
+    /// 注册新追踪记录回调（供网关向已连接的桌面端推送实时监控 SSE 事件）。
+    pub(crate) fn set_on_push(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.on_push) = Some(cb);
+    }
+
     pub(crate) fn push(&self, trace: RequestTrace) {
-        let mut items = lock(&self.items);
-        if items.len() >= CAPACITY {
-            items.pop_front();
+        {
+            let mut items = lock(&self.items);
+            if items.len() >= CAPACITY {
+                items.pop_front();
+            }
+            items.push_back(trace);
         }
-        items.push_back(trace);
+        self.fire_on_push();
+    }
+
+    /// 回填流式/非流式响应观测到的 TTFT、Token、Cache 与完整耗时，并触发实时监控 SSE 推送。
+    pub(crate) fn update_telemetry(
+        &self,
+        request_id: &str,
+        instance_id: &str,
+        telemetry: TraceTelemetry,
+    ) -> bool {
+        let updated = {
+            let mut items = lock(&self.items);
+            if let Some(entry) = items
+                .iter_mut()
+                .rev()
+                .find(|t| t.request_id == request_id && t.instance_id == instance_id)
+            {
+                if let Some(ms) = telemetry.total_ms {
+                    entry.total_ms = entry.total_ms.max(ms);
+                }
+                if let Some(ttft) = telemetry.ttft_ms {
+                    entry.ttft_ms = Some(ttft);
+                }
+                if let Some(v) = telemetry.input_tokens {
+                    entry.input_tokens = Some(v);
+                }
+                if let Some(v) = telemetry.output_tokens {
+                    entry.output_tokens = Some(v);
+                }
+                if let Some(v) = telemetry.cache_read_tokens {
+                    entry.cache_read_tokens = Some(v);
+                }
+                if let Some(v) = telemetry.cache_write_tokens {
+                    entry.cache_write_tokens = Some(v);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.fire_on_push();
+        }
+        updated
+    }
+
+    fn fire_on_push(&self) {
+        let cb = lock(&self.on_push).clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    /// 聚合当前环形缓冲中推理请求的 Token、Cache 命中率、TTFT 与输出速率。
+    #[allow(dead_code)]
+    pub(crate) fn summarize_usage(&self) -> TraceUsageSummary {
+        let items = lock(&self.items);
+        summarize_traces(items.iter())
     }
 
     /// 最新在前；`request_id` 给定时只返回该 ID 的记录。
@@ -54,6 +153,73 @@ fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 计算一批追踪记录的 Token / Cache 命中率 / TTFT / 输出速率聚合摘要。
+#[allow(dead_code)]
+pub(crate) fn summarize_traces<'a>(
+    traces: impl IntoIterator<Item = &'a RequestTrace>,
+) -> TraceUsageSummary {
+    let mut sum = TraceUsageSummary::default();
+    let mut ttfts: Vec<u64> = Vec::new();
+    let mut latency_sum: u64 = 0;
+    let mut tps_tokens: u64 = 0;
+    let mut tps_gen_ms: u64 = 0;
+
+    for t in traces {
+        if t.kind != "inference" {
+            continue;
+        }
+        sum.inference_requests += 1;
+        latency_sum = latency_sum.saturating_add(t.total_ms);
+        if let Some(ttft) = t.ttft_ms {
+            ttfts.push(ttft);
+        }
+        if let Some(inp) = t.input_tokens {
+            sum.input_tokens = sum.input_tokens.saturating_add(inp);
+        }
+        if let Some(out) = t.output_tokens {
+            sum.output_tokens = sum.output_tokens.saturating_add(out);
+            let gen_ms = match t.ttft_ms {
+                Some(ttft) if t.total_ms > ttft => t.total_ms - ttft,
+                _ => t.total_ms,
+            };
+            if out > 0 && gen_ms > 0 {
+                tps_tokens = tps_tokens.saturating_add(out);
+                tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
+            }
+        }
+        if let Some(cr) = t.cache_read_tokens {
+            sum.cache_read_tokens = sum.cache_read_tokens.saturating_add(cr);
+        }
+        if let Some(cw) = t.cache_write_tokens {
+            sum.cache_write_tokens = sum.cache_write_tokens.saturating_add(cw);
+        }
+    }
+
+    if sum.input_tokens > 0 {
+        sum.cache_hit_rate_pct = Some(
+            ((sum.cache_read_tokens as f64 / sum.input_tokens as f64) * 100.0).clamp(0.0, 100.0),
+        );
+    }
+    if !ttfts.is_empty() {
+        ttfts.sort_unstable();
+        let total_ttft: u64 = ttfts.iter().copied().sum();
+        sum.avg_ttft_ms = Some(total_ttft / ttfts.len() as u64);
+        let mid = ttfts.len() / 2;
+        sum.p50_ttft_ms = Some(if ttfts.len() % 2 == 1 {
+            ttfts[mid]
+        } else {
+            (ttfts[mid - 1] + ttfts[mid]) / 2
+        });
+    }
+    if sum.inference_requests > 0 {
+        sum.avg_latency_ms = Some(latency_sum / sum.inference_requests as u64);
+    }
+    if tps_tokens > 0 && tps_gen_ms > 0 {
+        sum.output_tokens_per_sec = Some(tps_tokens as f64 / (tps_gen_ms as f64 / 1000.0));
+    }
+    sum
 }
 
 /// 构造中的一条追踪（请求处理过程中逐步填充）。
@@ -78,6 +244,11 @@ impl TraceBuilder {
                 via: Vec::new(),
                 status: 0,
                 total_ms: 0,
+                ttft_ms: None,
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
                 cross_zone_fallback: false,
                 hops: Vec::new(),
             },
@@ -140,5 +311,58 @@ mod tests {
         );
         let b = TraceBuilder::new("inst_a", "mcp");
         assert_eq!(b.finish(401, Some("req_x")).request_id, "req_x");
+    }
+
+    #[test]
+    fn update_telemetry_backfills_tokens_cache_ttft_and_triggers_callback() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let store = TraceStore::default();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        store.set_on_push(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        let mut b = TraceBuilder::new("inst_a", "inference");
+        b.trace.request_id = "req_tel_1".into();
+        b.trace.model = Some("claude-sonnet-4".into());
+        store.push(b.finish(200, None));
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+        assert!(store.update_telemetry(
+            "req_tel_1",
+            "inst_a",
+            TraceTelemetry {
+                total_ms: Some(2_400),
+                ttft_ms: Some(400),
+                input_tokens: Some(1_000),
+                output_tokens: Some(200),
+                cache_read_tokens: Some(750),
+                cache_write_tokens: Some(100),
+            },
+        ));
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+
+        let latest = store.query(Some("req_tel_1"), 1);
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].total_ms, 2_400);
+        assert_eq!(latest[0].ttft_ms, Some(400));
+        assert_eq!(latest[0].input_tokens, Some(1_000));
+        assert_eq!(latest[0].output_tokens, Some(200));
+        assert_eq!(latest[0].cache_read_tokens, Some(750));
+        assert_eq!(latest[0].cache_write_tokens, Some(100));
+
+        let summary = store.summarize_usage();
+        assert_eq!(summary.inference_requests, 1);
+        assert_eq!(summary.input_tokens, 1_000);
+        assert_eq!(summary.output_tokens, 200);
+        assert_eq!(summary.cache_read_tokens, 750);
+        assert_eq!(summary.cache_write_tokens, 100);
+        assert_eq!(summary.cache_hit_rate_pct, Some(75.0));
+        assert_eq!(summary.avg_ttft_ms, Some(400));
+        assert_eq!(summary.p50_ttft_ms, Some(400));
+        // 200 tokens / (2400 - 400)ms = 100 tok/s
+        assert!((summary.output_tokens_per_sec.expect("tps") - 100.0).abs() < 1e-6);
     }
 }

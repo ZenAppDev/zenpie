@@ -98,7 +98,12 @@ bytes = "1"
 base64 = "0.23"
 url = "2"
 
-# 桌面 UI（ADR-0004：仅桌面树允许 gpui 的 C 来源白名单）
+# 内存分配器与 Windows 系统 CRT 共享（ADR-0012：仅挂在 zenpied / desktop 可执行入口；
+# zenpie-host / zenpie-core 保持真·零 C 编译）
+mimalloc = "0.1.52"
+vc-ltl = "5.3.1"
+
+# 桌面 UI（ADR-0012：仅桌面树允许 gpui 的 C 来源白名单）
 gpui-kit = "=0.13.0"
 
 # 通用
@@ -130,11 +135,11 @@ todo = "warn"
 unwrap_used = "warn"
 
 [profile.release]
-lto = "thin"
-codegen-units = 16
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 panic = "abort"
+strip = "symbols"
 
 [profile.dist]
 inherits = "release"
-codegen-units = 1
-strip = "debuginfo"

@@ -454,18 +454,19 @@ impl HostPolicy {
 
 /// 插件声明的 `major.minor` 是否在宿主支持列表内（03-plugin-abi.md §8.1）。
 ///
-/// - `1.x` 起按 SemVer：插件要求的次版本不高于宿主同主版本里最高的那一个即可；
-/// - `0.x` 是预发布，只接受列表里逐个登记的版本。
+/// 契约从 `1.0` 起按 SemVer 演进：插件要求的次版本不高于宿主同主版本里最高的那一个即可；
+/// `0.x` 预发布版本不再受支持。
 ///
 /// 这里只做 Stage 0/1 的粗筛；导入模块名与导出名的逐项核对在 Stage 4（`wasm::validate`）。
 pub fn version_supported(actual: &str, supported: &[&str]) -> bool {
     let Some((major, minor)) = major_minor(actual) else {
         return false;
     };
-    supported
-        .iter()
-        .filter_map(|s| major_minor(s))
-        .any(|(m, n)| m == major && if major >= 1 { minor <= n } else { minor == n })
+    major >= 1
+        && supported
+            .iter()
+            .filter_map(|s| major_minor(s))
+            .any(|(m, n)| m == major && minor <= n)
 }
 
 fn major_minor(v: &str) -> Option<(u32, u32)> {

@@ -16,7 +16,9 @@ pub(crate) mod inference;
 pub(crate) mod ipc;
 pub(crate) mod logs;
 mod mcp_registry;
+mod mcp_servers;
 pub(crate) mod pipeline;
+pub(crate) mod provider_models;
 mod state;
 pub(crate) mod sync;
 pub(crate) mod trace;
@@ -329,6 +331,11 @@ pub async fn start(opts: GatewayOptions) -> Result<RunningGateway, GatewayError>
     tasks.push(tokio::spawn(sync::background_fetch_loop(Arc::clone(
         &shared,
     ))));
+    // 供应商模型目录定时自动刷新循环（仅轮询已绑 Key 且过 30m TTL 的活跃 provider）
+    tasks.push(tokio::spawn(provider_models::auto_refresh_loop(
+        Arc::clone(&shared),
+        Arc::clone(&shared.provider_models),
+    )));
     shared.logs.record_gateway(
         "info",
         "gateway",

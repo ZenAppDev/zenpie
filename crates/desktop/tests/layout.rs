@@ -102,15 +102,20 @@ fn e2e_desktop_001_window_breakpoints() {
     assert!(sidebar_collapsed(1079.0));
     assert!(!sidebar_collapsed(1080.0));
     assert!(!sidebar_collapsed(size::DEFAULT_WINDOW.0));
+    assert!(
+        size::DEFAULT_WINDOW.0 >= 1280.0 && size::DEFAULT_WINDOW.1 >= 840.0,
+        "默认窗口应跨过三列网格断点并提供充裕工作区"
+    );
     assert_eq!(grid_columns(960.0), 2);
     assert_eq!(grid_columns(1279.0), 2);
     assert_eq!(grid_columns(1280.0), 3);
+    assert_eq!(grid_columns(size::DEFAULT_WINDOW.0), 3);
     assert_eq!(size::DRAWER_W, 520.0);
     assert_eq!(size::MASTER_LIST_W, 280.0);
     assert_eq!(size::FORM_MAX_W, 720.0);
 }
 
-/// §1.1：两套主题的正文对比度 > 12:1，辅助文字满足 WCAG AA >= 4.5:1。
+/// §1.1：两套主题的正文对比度 > 12:1，辅助文字与强调文字满足 WCAG AA >= 4.5:1。
 #[test]
 fn e2e_desktop_001_theme_contrast() {
     for (name, p) in [("light", LIGHT), ("dark", DARK)] {
@@ -119,12 +124,28 @@ fn e2e_desktop_001_theme_contrast() {
             "{name} 主文字"
         );
         assert!(
+            contrast_ratio(p.text_primary, p.elevated) > 12.0,
+            "{name} 卡片主文字"
+        );
+        assert!(
             contrast_ratio(p.text_secondary, p.canvas) >= 4.5,
             "{name} 辅助文字"
         );
         assert!(
             contrast_ratio(p.text_secondary, p.sidebar) >= 4.5,
             "{name} 侧栏辅助文字"
+        );
+        assert!(
+            contrast_ratio(p.text_secondary, p.elevated) >= 4.5,
+            "{name} 卡片辅助文字"
+        );
+        assert!(
+            contrast_ratio(p.accent_text(), p.elevated) >= 4.5,
+            "{name} 强调文字在卡片上需满足 WCAG AA"
+        );
+        assert!(
+            contrast_ratio(0xFFFFFF, p.accent) >= 3.5,
+            "{name} 主按钮白字对比度需清晰可读"
         );
     }
 }

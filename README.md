@@ -76,14 +76,14 @@ Manage local and remote `zenpied` instances from the desktop app. A node can use
 | Host | Responsibility |
 | --- | --- |
 | **ZenPie Desktop** | Run the local skills and agent plugins, render plugin-declared settings, and apply approved changes to local agent files. |
-| **`zenpied`** | Runs routing, provider, and MCP plugins on your machine or a server. Inference and MCP share one listener. The authenticated management API has its own listener. The gateway builds without a C/C++ compiler. Desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) |
+| **`zenpied`** | Runs routing, provider, and MCP plugins on your machine or a server. Inference and MCP share one listener. The authenticated management API has its own listener. Core and host libraries (`zenpie-core`, `zenpie-host`, `wasmi`, TLS) stay strictly zero-C; binary entrypoints opt into audited `mimalloc` (and Windows MSVC `vc-ltl` CRT sharing), while desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
 
 The microkernel enforces plugin permissions and lets official and community plugins use the same interfaces. Each of the `router`, `mcp`, and `skills` slots can have at most one active plugin. Multiple provider and agent plugins can run side by side.
 
 ## Plugin ecosystem
 
 - **Install plugins.** The official plugin repository hosts the `registry.json` catalog. Community repositories can publish `.zenpie-plugin` packages. ZenPie checks package digests and shows permission changes for review. [Official plugins](https://github.com/ZenAppDev/zenpie-plugins) · [Plugin discovery and updates](docs/architecture/05-plugin-discovery-update.md)
-- **Build plugins.** Host `0.3.0` introduces the `1.0` plugin ABI, declarative UI, and management API contracts while retaining support for plugins built against ABI `0.1`. The `1.0` plugin baseline covers declarative packages and Core WebAssembly interpreted by `wasmi`. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
+- **Build plugins.** ZenPie uses the `1.0` plugin ABI, declarative UI, and management API contracts (pre-1.0 `0.1` ABI compatibility has been retired). The `1.0` plugin baseline covers declarative packages and Core WebAssembly interpreted by `wasmi`. Use the `zenpie-plugin` Rust SDK, the `zenpie-plugin-test` conformance suite, and `zenpie-preview` to inspect declarative pages offline. [Plugin ABI guide](docs/architecture/03-plugin-abi.md) · [Core Wasm ABI](docs/specs/core-wasm-abi.md) · [Changelog](CHANGELOG.md)
 - **Planned for M4.** The middleware and observer pipeline and cross-device sync over private Git repositories have specifications and await implementation. [Middleware and observers](docs/architecture/12-middleware-and-observer.md) · [Cross-device sync](docs/architecture/13-cross-device-sync.md)
 
 ## Development guide

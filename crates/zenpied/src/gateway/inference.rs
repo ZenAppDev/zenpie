@@ -47,7 +47,7 @@ use super::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
     scope_violation_response,
 };
-use super::trace::{TraceBuilder, hop};
+use super::trace::{TraceBuilder, TraceTelemetry, hop};
 
 /// 单次模型请求的宿主侧总预算。
 const REQUEST_BUDGET: Duration = Duration::from_secs(600);
@@ -1113,6 +1113,448 @@ fn ms_since(t0: Instant) -> u64 {
     t0.elapsed().as_millis() as u64
 }
 
+/// SSE 单行缓冲上限，避免畸形超长行导致内存膨胀。
+const MAX_SSE_LINE_BYTES: usize = 512 * 1024;
+/// 非流式 JSON 响应遥测缓冲上限（超出后继续原样转发，但停止缓存解析）。
+const MAX_JSON_TELEMETRY_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TelemetryMode {
+    Auto,
+    Sse,
+    Json,
+}
+
+/// 零延迟透传遥测跟踪器：边转发响应块边提取首字速度（TTFT）、Token 与 Cache 命中。
+struct StreamTelemetryTracker {
+    protocol: InferenceProtocol,
+    mode: TelemetryMode,
+    req_t0: Instant,
+    first_chunk_ms: Option<u64>,
+    ttft_ms: Option<u64>,
+    line_buf: Vec<u8>,
+    line_overflow: bool,
+    json_buf: Vec<u8>,
+    json_overflow: bool,
+    input_tokens: Option<u64>,
+    anthropic_uncached_input: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+}
+
+impl StreamTelemetryTracker {
+    fn new(protocol: InferenceProtocol, hint_sse: bool, req_t0: Instant) -> Self {
+        Self {
+            protocol,
+            mode: if hint_sse {
+                TelemetryMode::Sse
+            } else {
+                TelemetryMode::Auto
+            },
+            req_t0,
+            first_chunk_ms: None,
+            ttft_ms: None,
+            line_buf: Vec::new(),
+            line_overflow: false,
+            json_buf: Vec::new(),
+            json_overflow: false,
+            input_tokens: None,
+            anthropic_uncached_input: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8]) -> bool {
+        self.feed_at(chunk, ms_since(self.req_t0))
+    }
+
+    /// 喂入一段原始响应字节；若本块首次观测到真实首字（TTFT 从 `None` 变为 `Some`）则返回 `true`。
+    fn feed_at(&mut self, chunk: &[u8], now_ms: u64) -> bool {
+        if chunk.is_empty() {
+            return false;
+        }
+        let had_ttft = self.ttft_ms.is_some();
+        self.first_chunk_ms.get_or_insert(now_ms);
+
+        if self.mode == TelemetryMode::Auto {
+            if let Some(pos) = chunk.iter().position(|b| !b.is_ascii_whitespace()) {
+                let tail = &chunk[pos..];
+                if tail.starts_with(b"data:") || tail.starts_with(b"event:") {
+                    self.mode = TelemetryMode::Sse;
+                } else {
+                    self.mode = TelemetryMode::Json;
+                }
+            } else {
+                return false;
+            }
+        }
+
+        match self.mode {
+            TelemetryMode::Sse => self.feed_sse(chunk, now_ms),
+            TelemetryMode::Json => self.feed_json(chunk, now_ms),
+            TelemetryMode::Auto => {}
+        }
+
+        !had_ttft && self.ttft_ms.is_some()
+    }
+
+    fn feed_sse(&mut self, chunk: &[u8], now_ms: u64) {
+        for &b in chunk {
+            if b == b'\n' {
+                if !self.line_overflow && !self.line_buf.is_empty() {
+                    let line = std::mem::take(&mut self.line_buf);
+                    self.inspect_sse_line(&line, now_ms);
+                } else {
+                    self.line_buf.clear();
+                    self.line_overflow = false;
+                }
+            } else if !self.line_overflow {
+                if self.line_buf.len() < MAX_SSE_LINE_BYTES {
+                    self.line_buf.push(b);
+                } else {
+                    self.line_overflow = true;
+                    self.line_buf.clear();
+                }
+            }
+        }
+    }
+
+    fn inspect_sse_line(&mut self, raw: &[u8], now_ms: u64) {
+        let trimmed = raw.strip_suffix(b"\r").unwrap_or(raw);
+        let Ok(line) = std::str::from_utf8(trimmed) else {
+            return;
+        };
+        let Some(rest) = line.strip_prefix("data:") else {
+            return;
+        };
+        let payload = rest.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(payload) {
+            self.inspect_json_value(&val, now_ms, true);
+        }
+    }
+
+    fn feed_json(&mut self, chunk: &[u8], now_ms: u64) {
+        if !self.json_overflow {
+            if self.json_buf.len().saturating_add(chunk.len()) <= MAX_JSON_TELEMETRY_BYTES {
+                self.json_buf.extend_from_slice(chunk);
+            } else {
+                self.json_overflow = true;
+                self.json_buf.clear();
+            }
+        }
+        // Gemini 非 SSE 流式返回（JSON 数组分块）在首个内容块到达时即刻记录 TTFT
+        if self.protocol == InferenceProtocol::Gemini
+            && self.ttft_ms.is_none()
+            && let Ok(s) = std::str::from_utf8(chunk)
+            && (s.contains("\"text\"")
+                || s.contains("\"functionCall\"")
+                || s.contains("\"inlineData\""))
+        {
+            self.ttft_ms = Some(now_ms);
+        }
+    }
+
+    fn inspect_json_value(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        match self.protocol {
+            InferenceProtocol::OpenAi => self.inspect_openai(val, now_ms, detect_ttft),
+            InferenceProtocol::Anthropic => self.inspect_anthropic(val, now_ms, detect_ttft),
+            InferenceProtocol::Gemini => self.inspect_gemini(val, now_ms, detect_ttft),
+        }
+    }
+
+    fn inspect_openai(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        if detect_ttft && self.ttft_ms.is_none() && openai_has_first_token(val) {
+            self.ttft_ms = Some(now_ms);
+        }
+        let usage = val.get("usage").or_else(|| val.pointer("/response/usage"));
+        if let Some(u) = usage.filter(|v| v.is_object()) {
+            if let Some(v) = u
+                .get("prompt_tokens")
+                .or_else(|| u.get("input_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.input_tokens = Some(v);
+            }
+            if let Some(v) = u
+                .get("completion_tokens")
+                .or_else(|| u.get("output_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.output_tokens = Some(v);
+            }
+            if let Some(v) = u
+                .pointer("/prompt_tokens_details/cached_tokens")
+                .or_else(|| u.pointer("/input_tokens_details/cached_tokens"))
+                .or_else(|| u.get("prompt_cache_hit_tokens"))
+                .or_else(|| u.get("cache_read_input_tokens"))
+                .or_else(|| u.get("cached_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.cache_read_tokens = Some(v);
+            }
+            if let Some(v) = u
+                .pointer("/prompt_tokens_details/cache_creation_tokens")
+                .or_else(|| u.pointer("/input_tokens_details/cache_creation_tokens"))
+                .or_else(|| u.get("cache_creation_input_tokens"))
+                .or_else(|| u.get("cache_write_input_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.cache_write_tokens = Some(v);
+            }
+        }
+    }
+
+    fn inspect_anthropic(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        if detect_ttft && self.ttft_ms.is_none() && anthropic_has_first_token(val) {
+            self.ttft_ms = Some(now_ms);
+        }
+        for u in [val.pointer("/message/usage"), val.get("usage")]
+            .into_iter()
+            .flatten()
+            .filter(|v| v.is_object())
+        {
+            if let Some(v) = u.get("input_tokens").and_then(Value::as_u64) {
+                self.anthropic_uncached_input = Some(v);
+            }
+            if let Some(v) = u.get("output_tokens").and_then(Value::as_u64) {
+                self.output_tokens = Some(self.output_tokens.map_or(v, |prev| prev.max(v)));
+            }
+            if let Some(v) = u
+                .get("cache_read_input_tokens")
+                .or_else(|| u.pointer("/prompt_tokens_details/cached_tokens"))
+                .and_then(Value::as_u64)
+            {
+                self.cache_read_tokens = Some(v);
+            }
+            if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
+                self.cache_write_tokens = Some(v);
+            }
+        }
+    }
+
+    fn inspect_gemini(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        if detect_ttft && self.ttft_ms.is_none() && gemini_has_first_token(val) {
+            self.ttft_ms = Some(now_ms);
+        }
+        if let Some(um) = val.get("usageMetadata").filter(|v| v.is_object()) {
+            if let Some(v) = um.get("promptTokenCount").and_then(Value::as_u64) {
+                self.input_tokens = Some(v);
+            }
+            let cand = um.get("candidatesTokenCount").and_then(Value::as_u64);
+            let thoughts = um.get("thoughtsTokenCount").and_then(Value::as_u64);
+            if cand.is_some() || thoughts.is_some() {
+                self.output_tokens = Some(cand.unwrap_or(0).saturating_add(thoughts.unwrap_or(0)));
+            }
+            if let Some(v) = um.get("cachedContentTokenCount").and_then(Value::as_u64) {
+                self.cache_read_tokens = Some(v);
+            }
+        }
+    }
+
+    fn resolved_input_tokens(&self) -> Option<u64> {
+        match self.protocol {
+            InferenceProtocol::Anthropic => {
+                if self.anthropic_uncached_input.is_some()
+                    || self.cache_read_tokens.is_some()
+                    || self.cache_write_tokens.is_some()
+                {
+                    Some(
+                        self.anthropic_uncached_input
+                            .unwrap_or(0)
+                            .saturating_add(self.cache_read_tokens.unwrap_or(0))
+                            .saturating_add(self.cache_write_tokens.unwrap_or(0)),
+                    )
+                } else {
+                    None
+                }
+            }
+            InferenceProtocol::OpenAi | InferenceProtocol::Gemini => self.input_tokens,
+        }
+    }
+
+    fn snapshot_in_flight(&self) -> TraceTelemetry {
+        TraceTelemetry {
+            total_ms: None,
+            ttft_ms: self.ttft_ms,
+            input_tokens: self.resolved_input_tokens(),
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+        }
+    }
+
+    fn finish(self) -> TraceTelemetry {
+        let end_ms = ms_since(self.req_t0);
+        self.finish_at(end_ms)
+    }
+
+    fn finish_at(mut self, end_ms: u64) -> TraceTelemetry {
+        match self.mode {
+            TelemetryMode::Sse => {
+                if !self.line_overflow && !self.line_buf.is_empty() {
+                    let line = std::mem::take(&mut self.line_buf);
+                    self.inspect_sse_line(&line, end_ms);
+                }
+            }
+            TelemetryMode::Json => {
+                if !self.json_overflow && !self.json_buf.is_empty() {
+                    let raw = std::mem::take(&mut self.json_buf);
+                    if let Ok(val) = serde_json::from_slice::<Value>(&raw) {
+                        match val {
+                            Value::Array(items) => {
+                                for item in &items {
+                                    self.inspect_json_value(item, end_ms, false);
+                                }
+                            }
+                            other => self.inspect_json_value(&other, end_ms, false),
+                        }
+                    }
+                }
+            }
+            TelemetryMode::Auto => {}
+        }
+        TraceTelemetry {
+            total_ms: Some(end_ms),
+            ttft_ms: self.ttft_ms.or(self.first_chunk_ms),
+            input_tokens: self.resolved_input_tokens(),
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+        }
+    }
+}
+
+fn non_empty_str(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+}
+
+fn openai_has_first_token(val: &Value) -> bool {
+    if let Some(choices) = val.get("choices").and_then(Value::as_array) {
+        for ch in choices {
+            if let Some(delta) = ch.get("delta")
+                && (non_empty_str(delta.get("content"))
+                    || non_empty_str(delta.get("reasoning_content"))
+                    || non_empty_str(delta.get("reasoning"))
+                    || delta
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                    || delta.get("function_call").is_some_and(|v| !v.is_null()))
+            {
+                return true;
+            }
+        }
+    }
+    if let Some(kind) = val.get("type").and_then(Value::as_str) {
+        if matches!(
+            kind,
+            "response.output_text.delta"
+                | "response.reasoning_text.delta"
+                | "response.reasoning_summary_text.delta"
+                | "response.function_call_arguments.delta"
+                | "response.refusal.delta"
+        ) {
+            return non_empty_str(val.get("delta"));
+        }
+        if kind == "response.content_part.added" {
+            return true;
+        }
+    }
+    false
+}
+
+fn anthropic_has_first_token(val: &Value) -> bool {
+    match val.get("type").and_then(Value::as_str) {
+        Some("content_block_delta") => {
+            let Some(delta) = val.get("delta") else {
+                return false;
+            };
+            non_empty_str(delta.get("text"))
+                || non_empty_str(delta.get("thinking"))
+                || non_empty_str(delta.get("partial_json"))
+        }
+        Some("content_block_start") => {
+            val.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use")
+        }
+        _ => false,
+    }
+}
+
+fn gemini_has_first_token(val: &Value) -> bool {
+    val.get("candidates")
+        .and_then(Value::as_array)
+        .is_some_and(|cands| {
+            cands.iter().any(|c| {
+                c.pointer("/content/parts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        parts.iter().any(|p| {
+                            non_empty_str(p.get("text"))
+                                || p.get("functionCall").is_some_and(|v| !v.is_null())
+                                || p.get("inlineData").is_some_and(|v| !v.is_null())
+                        })
+                    })
+            })
+        })
+}
+
+/// 用零缓冲透传通道包裹响应体：每个字节块立即转发给客户端，同时提取 TTFT / Token / Cache 回填追踪。
+fn wrap_telemetry_body(
+    s: Arc<Shared>,
+    request_id: String,
+    protocol: InferenceProtocol,
+    hint_sse: bool,
+    req_t0: Instant,
+    mut resp: PipelineResponse,
+) -> PipelineResponse {
+    if !resp.status.is_success() {
+        return resp;
+    }
+    let mut inner_body = std::mem::replace(&mut resp.body, Body::empty());
+    let inner_hold = std::mem::take(&mut resp.hold);
+    let (tx, observed_body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+    let instance_id = s.instance_id().to_string();
+    tokio::spawn(async move {
+        let _hold = inner_hold;
+        let mut tracker = StreamTelemetryTracker::new(protocol, hint_sse, req_t0);
+        let mut pushed_ttft = false;
+        while let Some(item) = inner_body.next_chunk().await {
+            match item {
+                Ok(chunk) => {
+                    let newly_got_ttft = tracker.feed(&chunk);
+                    let send_ok = tx.send(Ok(chunk)).await.is_ok();
+                    if newly_got_ttft && !pushed_ttft && tracker.mode == TelemetryMode::Sse {
+                        pushed_ttft = true;
+                        s.traces.update_telemetry(
+                            &request_id,
+                            &instance_id,
+                            tracker.snapshot_in_flight(),
+                        );
+                    }
+                    if !send_ok {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    break;
+                }
+            }
+        }
+        let final_tel = tracker.finish();
+        s.traces
+            .update_telemetry(&request_id, &instance_id, final_tel);
+    });
+    resp.body = observed_body;
+    resp
+}
+
 /// 模型代理入口：处理请求并为通过鉴权的调用留下一条追踪记录（08 规范 §6.2）。
 async fn proxy(
     s: Arc<Shared>,
@@ -1124,6 +1566,7 @@ async fn proxy(
 ) -> Response {
     let mut tb = TraceBuilder::new(s.instance_id(), "inference");
     tb.trace.protocol = Some(protocol.as_str().to_string());
+    let mut trace_pushed = false;
     let resp = proxy_inner(
         Arc::clone(&s),
         headers,
@@ -1132,10 +1575,11 @@ async fn proxy(
         path,
         gemini.as_ref(),
         &mut tb,
+        &mut trace_pushed,
     )
     .await;
-    // 未通过鉴权的请求不记录，避免匿名请求冲刷环形缓冲
-    if tb.trace.key_id.is_some() {
+    // 未通过鉴权的请求不记录，避免匿名请求冲刷环形缓冲；已由流式遥测前推入的不再重复写入
+    if !trace_pushed && tb.trace.key_id.is_some() {
         let rid = resp
             .headers()
             .get(federation_headers::REQUEST_ID)
@@ -1152,8 +1596,10 @@ struct DispatchMeta {
     target_id: Option<String>,
     zone: String,
     cross_zone_fallback: bool,
+    stream: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn proxy_inner(
     s: Arc<Shared>,
     mut headers: HeaderMap,
@@ -1162,6 +1608,7 @@ async fn proxy_inner(
     path: &str,
     gemini: Option<&GeminiTarget>,
     tb: &mut TraceBuilder,
+    trace_pushed: &mut bool,
 ) -> Response {
     let query_key = gemini.and_then(|g| g.query_api_key.as_deref());
     let caller = match authenticate_for(&s, &headers, query_key, protocol) {
@@ -1369,6 +1816,32 @@ async fn proxy_inner(
             &extra_secrets,
         );
     }
+    // 先把初始追踪写入环形缓冲，再启动零缓冲遥测透传任务，确保 update_telemetry 绝不早于 push
+    let mut init_trace = tb.trace.clone();
+    init_trace.status = status;
+    init_trace.total_ms = elapsed;
+    if init_trace.request_id.is_empty() {
+        init_trace.request_id = fed.request_id.clone();
+    }
+    s.traces.push(init_trace);
+    *trace_pushed = true;
+
+    // 仅在响应头显式声明 text/event-stream 时直接锁定 SSE；否则交由 Auto 依据首字节识别
+    // SSE（含漏设 Content-Type 的 OpenAI 代理）与 JSON / Gemini 非 SSE 数组流。
+    let hint_sse = final_resp
+        .headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+    let _ = dmeta.stream;
+    let final_resp = wrap_telemetry_body(
+        Arc::clone(&s),
+        fed.request_id.clone(),
+        protocol,
+        hint_sse,
+        req_t0,
+        final_resp,
+    );
     final_resp.into_axum()
 }
 
@@ -1394,6 +1867,7 @@ async fn proxy_dispatch(
         target_id: None,
         zone: local_zone.as_str().to_string(),
         cross_zone_fallback: false,
+        stream: false,
     };
 
     let request: Value = match serde_json::from_slice(body) {
@@ -1602,6 +2076,7 @@ async fn proxy_dispatch(
                         target_id: Some(peer_id.to_string()),
                         zone: peer_zone.as_str().to_string(),
                         cross_zone_fallback: false,
+                        stream,
                     },
                 );
             }
@@ -1831,6 +2306,7 @@ async fn proxy_dispatch(
                             target_id: Some(peer_id.to_string()),
                             zone: peer_zone.as_str().to_string(),
                             cross_zone_fallback: crossing_zone,
+                            stream,
                         },
                     );
                 }
@@ -2044,6 +2520,7 @@ async fn proxy_dispatch(
                 target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
                 zone: local_zone.as_str().to_string(),
                 cross_zone_fallback: false,
+                stream,
             },
         );
     }
@@ -2260,11 +2737,27 @@ fn tool_json(entry: &CatalogEntry, schema: Value) -> Value {
 
 fn meta_tools() -> Vec<Value> {
     vec![
-        json!({"name": "zenpie_find_tools", "description": "Search the progressively-loaded tool catalog. Returns matching tools with their input schemas.",
+        json!({"name": "zenpie_find_tools", "description": "Search the progressively-loaded tool catalog (including dynamic MCP servers, web_search, and fetch / web_fetch when set to dynamic). Returns matching tools with their input schemas.",
                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}),
         json!({"name": "zenpie_call_tool", "description": "Call a tool found via zenpie_find_tools.",
                "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["name"]}}),
     ]
+}
+
+fn matches_find_tools_query(query: &str, name: &str, description: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let haystack = format!("{} {}", name.to_lowercase(), description.to_lowercase());
+    if haystack.contains(&q) {
+        return true;
+    }
+    let tokens: Vec<&str> = q
+        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-' | '/' | ':' | '.'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    !tokens.is_empty() && tokens.iter().all(|tok| haystack.contains(tok))
 }
 
 fn text_result(v: &Value, is_error: bool) -> Value {
@@ -2629,14 +3122,10 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, mut body: Bytes) 
                         let q = args
                             .get("query")
                             .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_lowercase();
+                            .unwrap_or_default();
                         let mut hits = Vec::new();
                         for e in entries.iter().filter(|e| e.load_mode == LoadMode::Dynamic) {
-                            if q.is_empty()
-                                || e.name.to_lowercase().contains(&q)
-                                || e.description.to_lowercase().contains(&q)
-                            {
+                            if matches_find_tools_query(q, &e.name, &e.description) {
                                 hits.push(tool_json(e, tool_schema(&s, agent, e).await));
                             }
                         }
@@ -2950,5 +3439,179 @@ mod tests {
             String::from_utf8(ua_decoded).expect("utf8"),
             "claude-cli/2.1.0 (external, cli)"
         );
+    }
+
+    #[test]
+    fn find_tools_query_matches_dynamic_web_search_and_web_fetch_queries() {
+        let ws_desc = "Search the web (web_search) and return ranked results.";
+        let fetch_desc =
+            "Fetch and extract readable content from a web page URL (web_fetch / fetch).";
+
+        for q in ["", "web_search", "web search", "search web", "SEARCH"] {
+            assert!(
+                matches_find_tools_query(q, "web_search", ws_desc),
+                "query `{q}` should match web_search"
+            );
+        }
+        for q in [
+            "",
+            "fetch",
+            "web_fetch",
+            "web fetch",
+            "fetch url",
+            "extract",
+        ] {
+            assert!(
+                matches_find_tools_query(q, "fetch", fetch_desc),
+                "query `{q}` should match fetch"
+            );
+        }
+        assert!(!matches_find_tools_query(
+            "database sql",
+            "fetch",
+            fetch_desc
+        ));
+    }
+
+    #[test]
+    fn telemetry_openai_streaming_and_non_streaming_extracts_ttft_tokens_and_cache() {
+        let mut tracker =
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAi, true, Instant::now());
+        // 首包仅含 role 预热，不应误判为首字 TTFT
+        assert!(!tracker.feed_at(
+            b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+            120
+        ));
+        assert_eq!(tracker.ttft_ms, None);
+
+        // 跨分片边界到达的首个真实内容块触发 TTFT
+        assert!(!tracker.feed_at(b"data: {\"choices\":[{\"delta\":{\"con", 210));
+        assert!(tracker.feed_at(b"tent\":\"Hello\"}}]}\n\n", 260));
+        assert_eq!(tracker.ttft_ms, Some(260));
+
+        // 尾包携带 usage + prompt_tokens_details.cached_tokens
+        assert!(!tracker.feed_at(
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":180,\"prompt_tokens_details\":{\"cached_tokens\":900,\"cache_creation_tokens\":100}}}\n\ndata: [DONE]\n\n",
+            1_460
+        ));
+        let tel = tracker.finish_at(1_500);
+        assert_eq!(tel.ttft_ms, Some(260));
+        assert_eq!(tel.total_ms, Some(1_500));
+        assert_eq!(tel.input_tokens, Some(1_200));
+        assert_eq!(tel.output_tokens, Some(180));
+        assert_eq!(tel.cache_read_tokens, Some(900));
+        assert_eq!(tel.cache_write_tokens, Some(100));
+
+        // OpenAI Responses API 流式事件
+        let mut resp_api =
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAi, true, Instant::now());
+        assert!(!resp_api.feed_at(b"data: {\"type\":\"response.created\"}\n\n", 80));
+        assert!(resp_api.feed_at(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
+            310
+        ));
+        resp_api.feed_at(
+            b"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":90,\"input_tokens_details\":{\"cached_tokens\":400}}}}\n\n",
+            980,
+        );
+        let rtel = resp_api.finish_at(1_000);
+        assert_eq!(rtel.ttft_ms, Some(310));
+        assert_eq!(rtel.input_tokens, Some(500));
+        assert_eq!(rtel.output_tokens, Some(90));
+        assert_eq!(rtel.cache_read_tokens, Some(400));
+
+        // 非流式 JSON（含 DeepSeek prompt_cache_hit_tokens 变体）
+        let mut non_stream =
+            StreamTelemetryTracker::new(InferenceProtocol::OpenAi, false, Instant::now());
+        non_stream.feed_at(
+            br#"{"id":"cmpl_1","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":800,"completion_tokens":64,"prompt_cache_hit_tokens":640}}"#,
+            720,
+        );
+        let ntel = non_stream.finish_at(730);
+        assert_eq!(ntel.ttft_ms, Some(720));
+        assert_eq!(ntel.total_ms, Some(730));
+        assert_eq!(ntel.input_tokens, Some(800));
+        assert_eq!(ntel.output_tokens, Some(64));
+        assert_eq!(ntel.cache_read_tokens, Some(640));
+    }
+
+    #[test]
+    fn telemetry_anthropic_streaming_and_non_streaming_normalizes_cache_tokens() {
+        let mut tracker =
+            StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+        // message_start 仅含元数据和初始 input/cache usage，不应触发 TTFT
+        assert!(!tracker.feed_at(
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":50,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":750,\"output_tokens\":1}}}\n\n",
+            140
+        ));
+        assert_eq!(tracker.ttft_ms, None);
+
+        // content_block_delta 首个文本块触发 TTFT
+        assert!(tracker.feed_at(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+            320
+        ));
+        // message_delta 回传最终累计 output_tokens
+        assert!(!tracker.feed_at(
+            b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":160}}\n\n",
+            1_320
+        ));
+        let tel = tracker.finish_at(1_320);
+        assert_eq!(tel.ttft_ms, Some(320));
+        assert_eq!(tel.total_ms, Some(1_320));
+        // 统一归一化总输入 Token = 50 + 200 + 750 = 1000
+        assert_eq!(tel.input_tokens, Some(1_000));
+        assert_eq!(tel.output_tokens, Some(160));
+        assert_eq!(tel.cache_read_tokens, Some(750));
+        assert_eq!(tel.cache_write_tokens, Some(200));
+
+        // 非流式 /v1/messages JSON
+        let mut non_stream =
+            StreamTelemetryTracker::new(InferenceProtocol::Anthropic, false, Instant::now());
+        non_stream.feed_at(
+            br#"{"id":"msg_1","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":100,"cache_read_input_tokens":300,"cache_creation_input_tokens":100,"output_tokens":45}}"#,
+            850,
+        );
+        let ntel = non_stream.finish_at(860);
+        assert_eq!(ntel.ttft_ms, Some(850));
+        assert_eq!(ntel.input_tokens, Some(500));
+        assert_eq!(ntel.output_tokens, Some(45));
+        assert_eq!(ntel.cache_read_tokens, Some(300));
+        assert_eq!(ntel.cache_write_tokens, Some(100));
+    }
+
+    #[test]
+    fn telemetry_gemini_sse_and_json_array_extracts_usage_metadata_and_cache() {
+        // 1) ?alt=sse 流式响应
+        let mut sse = StreamTelemetryTracker::new(InferenceProtocol::Gemini, true, Instant::now());
+        assert!(sse.feed_at(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":900,\"candidatesTokenCount\":10,\"cachedContentTokenCount\":600}}\n\n",
+            280
+        ));
+        sse.feed_at(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" there\"}]}}],\"usageMetadata\":{\"promptTokenCount\":900,\"candidatesTokenCount\":120,\"thoughtsTokenCount\":30,\"cachedContentTokenCount\":600}}\n\n",
+            1_080
+        );
+        let stel = sse.finish_at(1_100);
+        assert_eq!(stel.ttft_ms, Some(280));
+        assert_eq!(stel.input_tokens, Some(900));
+        assert_eq!(stel.output_tokens, Some(150));
+        assert_eq!(stel.cache_read_tokens, Some(600));
+
+        // 2) 无 ?alt=sse 的 JSON 数组流式响应
+        let mut arr = StreamTelemetryTracker::new(InferenceProtocol::Gemini, false, Instant::now());
+        assert!(arr.feed_at(
+            br#"[{"candidates":[{"content":{"parts":[{"text":"A"}]}}]},"#,
+            190
+        ));
+        arr.feed_at(
+            br#"{"candidates":[{"content":{"parts":[{"text":"B"}]}}],"usageMetadata":{"promptTokenCount":400,"candidatesTokenCount":50,"cachedContentTokenCount":250}}]"#,
+            690,
+        );
+        let atel = arr.finish_at(700);
+        assert_eq!(atel.ttft_ms, Some(190));
+        assert_eq!(atel.input_tokens, Some(400));
+        assert_eq!(atel.output_tokens, Some(50));
+        assert_eq!(atel.cache_read_tokens, Some(250));
     }
 }

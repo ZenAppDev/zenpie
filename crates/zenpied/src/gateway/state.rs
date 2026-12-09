@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -90,6 +90,10 @@ pub struct Shared {
     pub(crate) config: Arc<RwLock<GatewayConfig>>,
     pub(crate) revision: AtomicU64,
     pub(crate) events: broadcast::Sender<Event>,
+    /// 实时监控（日志 / 追踪 / KeyPool 健康）SSE 合并节流：上次广播的相对毫秒戳。
+    monitor_last_emit_ms: AtomicU64,
+    /// 实时监控节流窗口内是否已挂起尾随补发任务（保证突发日志尾段绝不漏推）。
+    monitor_pending: AtomicBool,
     pub(crate) loader: Loader,
     pub(crate) bus: Arc<SlotBus>,
     pub(crate) keypools: Arc<HostKeyPools>,
@@ -114,6 +118,8 @@ pub struct Shared {
     /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     pub(crate) mcp_catalog: CatalogCache,
+    /// 供应商模型目录 SWR 缓存与刷新去重器（30m TTL + 手动强刷）。
+    pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
     /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
     pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
     /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
@@ -214,12 +220,17 @@ impl Shared {
         let (events, _) = broadcast::channel(256);
         let shared = Arc::new(Self {
             mcp_catalog: CatalogCache::new(dirs.cache.join("mcp-registries")),
+            provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
+                &dirs.cache,
+            )),
             dirs,
             instance_id,
             key,
             config,
             revision: AtomicU64::new(1),
             events,
+            monitor_last_emit_ms: AtomicU64::new(0),
+            monitor_pending: AtomicBool::new(false),
             loader,
             bus,
             keypools,
@@ -243,7 +254,22 @@ impl Shared {
             staged: Mutex::new(staged),
             dev_network: http_policy.allow_plain_http,
         });
-        shared.rebuild_keypools()?;
+        shared.init_keypools()?;
+        // 将日志与请求追踪接入事件驱动实时 SSE 推送（250ms 合并防抖，无订阅者零开销）
+        {
+            let weak_log = Arc::downgrade(&shared);
+            shared.logs.set_on_entry(Arc::new(move || {
+                if let Some(s) = weak_log.upgrade() {
+                    s.notify_monitor("log");
+                }
+            }));
+            let weak_trace = Arc::downgrade(&shared);
+            shared.traces.set_on_push(Arc::new(move || {
+                if let Some(s) = weak_trace.upgrade() {
+                    s.notify_monitor("trace");
+                }
+            }));
+        }
         // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（12 规范 §4.3）
         let weak = Arc::downgrade(&shared);
         shared
@@ -252,6 +278,7 @@ impl Shared {
                 let Some(s) = weak.upgrade() else {
                     return;
                 };
+                s.notify_monitor("keypool");
                 let (outcome_str, cooldown_ms) = match outcome {
                     KeyOutcome::Ok => ("ok", None),
                     KeyOutcome::RateLimited(d) => {
@@ -300,6 +327,43 @@ impl Shared {
         });
     }
 
+    /// 实时监控（日志、追踪、KeyPool 健康）事件驱动推送：
+    /// - 无任何 SSE 订阅者连接时直接返回，零分配、零定时任务；
+    /// - 有订阅者时首条立即广播 `monitor.updated`，250ms 窗口内的突发事件自动合并为一次尾随推送。
+    pub(crate) fn notify_monitor(self: &Arc<Self>, kind: &'static str) {
+        if self.events.receiver_count() == 0 {
+            return;
+        }
+        const COALESCE_MS: u64 = 250;
+        let now_ms = (self.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);
+        let last = self.monitor_last_emit_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last) >= COALESCE_MS
+            && self
+                .monitor_last_emit_ms
+                .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.emit("monitor.updated", json!({ "kind": kind }));
+            return;
+        }
+        if !self.monitor_pending.swap(true, Ordering::AcqRel)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let weak = Arc::downgrade(self);
+            handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(COALESCE_MS)).await;
+                let Some(s) = weak.upgrade() else { return };
+                s.monitor_pending.store(false, Ordering::Release);
+                if s.events.receiver_count() == 0 {
+                    return;
+                }
+                let ts = (s.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);
+                s.monitor_last_emit_ms.store(ts, Ordering::Release);
+                s.emit("monitor.updated", json!({ "kind": "coalesced" }));
+            });
+        }
+    }
+
     /// 修改配置：闭包里改，成功后落盘、递增修订号并广播 `config.changed`。
     pub(crate) fn mutate_config<T>(
         &self,
@@ -328,15 +392,66 @@ impl Shared {
             .clone()
     }
 
-    /// 按配置重建 KeyPool 并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。
-    pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
+    /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。
+    pub(crate) fn init_keypools(&self) -> Result<(), GatewayError> {
         let cfg = self.config();
         for (plugin, pools) in &cfg.keypools {
             for pool in pools.keys() {
                 self.replace_keypool(&cfg, plugin, pool)?;
             }
         }
+        self.keypools.retain_pools(|plugin, pool| {
+            cfg.keypools
+                .get(plugin)
+                .is_some_and(|pools| pools.contains_key(pool))
+        });
         self.restore_keypool_health();
+        Ok(())
+    }
+
+    /// 运行期按配置重建 KeyPool：保留其它 Key 的实时健康状态、清理已删池内存明文，并同步落盘健康态。
+    pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
+        self.rebuild_keypools_resetting(None)
+    }
+
+    /// 运行期按配置重建 KeyPool，并可选清除某把已轮换凭据的陈旧 `invalid`/`cooldown` 健康态。
+    pub(crate) fn rebuild_keypools_resetting(
+        &self,
+        reset_key: Option<(&str, &str, u64)>,
+    ) -> Result<(), GatewayError> {
+        let single = reset_key.map(|(p, pool, id)| vec![(p.to_string(), pool.to_string(), id)]);
+        self.rebuild_keypools_resetting_many(single.as_deref().unwrap_or(&[]))
+    }
+
+    /// 运行期按配置重建 KeyPool，并批量清除已轮换凭据的陈旧 `invalid`/`cooldown` 健康态。
+    pub(crate) fn rebuild_keypools_resetting_many(
+        &self,
+        reset_keys: &[(String, String, u64)],
+    ) -> Result<(), GatewayError> {
+        let now_ms = zenpie_x::now_unix_ms();
+        let mut live_health = self.keypools.export_health(now_ms);
+        if !reset_keys.is_empty() {
+            live_health.retain(|rec| {
+                !reset_keys.iter().any(|(plugin_id, pool_id, key_id)| {
+                    rec.plugin_id == *plugin_id && rec.pool_id == *pool_id && rec.key_id == *key_id
+                })
+            });
+        }
+        let cfg = self.config();
+        for (plugin, pools) in &cfg.keypools {
+            for pool in pools.keys() {
+                self.replace_keypool(&cfg, plugin, pool)?;
+            }
+        }
+        self.keypools.retain_pools(|plugin, pool| {
+            cfg.keypools
+                .get(plugin)
+                .is_some_and(|pools| pools.contains_key(pool))
+        });
+        if !live_health.is_empty() {
+            self.keypools.restore_health(&live_health, now_ms);
+        }
+        self.flush_keypool_health();
         Ok(())
     }
 
@@ -813,5 +928,64 @@ impl Shared {
         );
         self.emit("plugin.reloaded", json!({"id": id}));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::trace::TraceBuilder;
+
+    #[tokio::test]
+    async fn monitor_events_push_immediately_and_coalesce_bursts() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = Dirs::resolve(Some(&tmp.path().to_string_lossy())).expect("dirs");
+        dirs.ensure().expect("ensure");
+        let crash_guard = Arc::new(CrashGuard::open(&dirs.state).expect("crash guard"));
+        let shared = Shared::new(
+            dirs,
+            "inst_sse_test".into(),
+            MasterKey::from_bytes([7u8; 32]),
+            GatewayConfig::default(),
+            HostPolicy::default(),
+            HttpPolicy::default(),
+            crash_guard,
+            false,
+        )
+        .expect("shared");
+
+        // 无订阅者时零推送、不挂起任务
+        shared.logs.record_gateway("info", "test", "no subscriber");
+        assert!(!shared.monitor_pending.load(Ordering::Acquire));
+
+        let mut rx = shared.events.subscribe();
+        shared.logs.record_gateway("info", "test", "first log");
+        let first = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
+            .await
+            .expect("first event immediate")
+            .expect("ok");
+        assert_eq!(first.event, "monitor.updated");
+        assert_eq!(first.data["kind"], "log");
+
+        // 250ms 窗口内突发多条日志与追踪 → 合并为 1 条尾随事件
+        for i in 0..10 {
+            shared
+                .logs
+                .record_gateway("info", "burst", format!("line {i}"));
+        }
+        let mut tb = TraceBuilder::new(shared.instance_id(), "inference");
+        tb.trace.request_id = "req_sse_1".into();
+        shared.traces.push(tb.finish(200, None));
+
+        let trailing = tokio::time::timeout(std::time::Duration::from_millis(600), rx.recv())
+            .await
+            .expect("trailing coalesced event")
+            .expect("ok");
+        assert_eq!(trailing.event, "monitor.updated");
+        assert_eq!(trailing.data["kind"], "coalesced");
+        assert!(
+            rx.try_recv().is_err(),
+            "突发写入应合并为单次尾随推送，避免事件风暴"
+        );
     }
 }

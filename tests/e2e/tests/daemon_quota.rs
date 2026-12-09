@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use serde_json::json;
-use zenpie_api::{ProviderQuotaStatus, paths};
+use zenpie_api::{AddPoolKeyRequest, ProviderQuotaStatus, UpdatePoolKeyRequest, paths};
 use zenpie_client::AdminClient;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::{GuestVariant, guest_wasm};
@@ -254,4 +254,99 @@ async fn e2e_providers_quota_aggregates_statuses_isolates_errors_and_redacts_sec
             .and_then(|q| q.display.as_deref()),
         Some("$12.3456")
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_adaptive_quota_providers_list_and_keypool_rotation() {
+    let home = tempfile::tempdir().expect("home");
+    install_provider_fixture(home.path(), "e2e-minimax");
+
+    let daemon = Daemon::start(home.path(), &DaemonOptions::default());
+    let admin = daemon.admin_client();
+    activate_plugin(&admin, "e2e-minimax").await;
+
+    admin
+        .put_settings(
+            "e2e-minimax",
+            "default",
+            &json!({
+                "providers": [
+                    {"id": "minimax-cn", "name": "MiniMax CN", "auth": ["api_key"], "quota_supported": true},
+                    {"id": "minimax-global", "name": "MiniMax Global", "auth": ["api_key"], "quota_supported": true},
+                    {"id": "oauth-only", "name": "OAuth Demo", "auth": ["device_code"], "quota_supported": false}
+                ],
+                "quota_modes": {
+                    "minimax-cn": "windows_ok",
+                    "minimax-global": "windows_ok"
+                }
+            }),
+        )
+        .await
+        .expect("settings");
+
+    // 1. GET /api/v1/providers 即使 0 Key 也返回全部活跃供应商及认证方式
+    let providers = admin.providers().await.expect("providers");
+    assert_eq!(providers.len(), 3);
+    assert_eq!(providers[0].provider_id, "minimax-cn");
+    assert_eq!(providers[0].auth, vec!["api_key".to_string()]);
+    assert_eq!(providers[2].provider_id, "oauth-only");
+    assert_eq!(providers[2].auth, vec!["device_code".to_string()]);
+
+    // 2. 自适应配额：未绑定任何 Key 时返回空，不展示未绑定的区域
+    let none_bound = admin
+        .provider_quotas_configured()
+        .await
+        .expect("configured empty");
+    assert!(none_bound.entries.is_empty());
+
+    // 3. 仅绑定 minimax-cn 后：自适应配额只返回 minimax-cn，隐藏 minimax-global 与不支持配额的项
+    let added = admin
+        .add_pool_key(
+            "e2e-minimax",
+            "minimax-cn",
+            &AddPoolKeyRequest {
+                label: "cn-old".into(),
+                secret: "sk-cn-initial-1111".into(),
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .await
+        .expect("add cn key");
+    let key_id = added["id"].as_u64().expect("key id");
+
+    let cn_only = admin
+        .provider_quotas_configured()
+        .await
+        .expect("configured cn only");
+    assert_eq!(cn_only.entries.len(), 1);
+    assert_eq!(cn_only.entries[0].provider_id, "minimax-cn");
+    assert_eq!(cn_only.entries[0].status, ProviderQuotaStatus::Ok);
+
+    // 4. PUT /api/v1/keypools/... 原地轮换密钥并修改备注/权重
+    admin
+        .update_pool_key(
+            "e2e-minimax",
+            "minimax-cn",
+            key_id,
+            &UpdatePoolKeyRequest {
+                label: Some("cn-rotated".into()),
+                secret: Some("sk-cn-rotated-9999".into()),
+                weight: Some(3),
+                priority: Some(1),
+            },
+        )
+        .await
+        .expect("rotate key");
+    let pools = admin.keypools().await.expect("keypools");
+    let cn_pool = pools
+        .iter()
+        .find(|p| p.plugin == "e2e-minimax" && p.pool == "minimax-cn")
+        .expect("cn pool");
+    assert_eq!(cn_pool.keys.len(), 1);
+    assert_eq!(cn_pool.keys[0].label, "cn-rotated");
+    assert_eq!(cn_pool.keys[0].weight, 3);
+    assert_eq!(cn_pool.keys[0].priority, 1);
+    assert!(cn_pool.keys[0].masked.ends_with("9999"));
+    assert!(!cn_pool.keys[0].masked.contains("rotated"));
 }

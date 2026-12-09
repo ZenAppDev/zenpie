@@ -291,7 +291,7 @@ ZenPie 用一条极简硬规则根治这三类问题——**非传递单跳原�
 
 ### 7.2 纯 Rust TLS、每节点独立代理与企业自签 CA
 
-全链路复用纯 Rust 网络栈（`reqwest` 关闭默认特性 + `rustls-graviola` + `rustls-native-certs` + `webpki-roots`，坚守零 C 红线 [ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)）：
+全链路复用纯 Rust 网络栈（`reqwest` 关闭默认特性 + `rustls-graviola` + `rustls-native-certs` + `webpki-roots`，坚守零 C 红线 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）：
 
 - **非回环默认强制 HTTPS**：除 `127.0.0.1` / `::1` 外默认强制 HTTPS；仅允许对 `intranet` 私网节点显式开启 `allow_insecure_http = true`（GUI 显示琥珀色安全提示），`external` 公网地址拒绝明文 HTTP。
 - **每节点独立代理与根证书**：每个 Peer 可独立配置：
@@ -398,7 +398,7 @@ $$\text{EffectiveScope}(\text{Agent}) = \text{LocalScope}(\text{Agent}) \cap \te
 | Crate / 仓库 | 职责增量 | 架构红线约束 |
 | --- | --- | --- |
 | `zenpie-api` | `Status` 增加 `instance_id`、`zone`、`federation_protocol_version`；新增 Peer、联邦目录与联邦 HTTP 头常量 | 纯数据契约，零实现依赖，未知字段宽容 |
-| `zenpie-core` | `GatewayConfig` 增加 `instance_id`、`zone` 与 `peers`；复用 `enc:v1:` 与纯 Rust `net::http_client` | 网关全树零 C 编译（ADR-0004） |
+| `zenpie-core` | `GatewayConfig` 增加 `instance_id`、`zone` 与 `peers`；复用 `enc:v1:` 与纯 Rust `net::http_client` | 核心与宿主零 C 编译（ADR-0012） |
 | `zenpied` | 实现 `GET /v1/federation/catalog`（仅导出自有能力）、Peer 健康状态机、`/v1/*` 与 `/mcp` 单跳非传递转发（含防自连/防反代环路/防重试风暴）及 `/api/v1/peers*` | 绝不引入图形依赖或 `zenpie-agent` |
 | `zenpie-client` | 新增 `InstanceManager`：并行管理多个平等节点的 `AdminClient`、独立 SSE 重连与 `revision` 对账 | 仅依赖 `zenpie-api` 与纯 Rust `reqwest` + `rustls-graviola` |
 | `desktop` | 升级顶栏双态作用域切换器（全部节点联邦视图 + 任意节点透明下钻）、关联节点确认导入、模型来源分组与「设置 → 节点与联邦」抽屉；系统安全存储存各节点 Admin Key（ADR-0005）；MCP 矩阵按节点一行管理 Peer 工具；「用量与日志」跨节点调用链 | UI 层仍不依赖 `zenpie-core` / `zenpied` / `zenpie-plugin` |
