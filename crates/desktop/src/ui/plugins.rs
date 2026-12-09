@@ -64,12 +64,62 @@ fn plugins_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
     div()
         .flex_1()
         .min_h_0()
+        .w_full()
         .pb(px(32.))
         .pr(px(10.))
         .flex()
         .flex_col()
         .overflow_y_scrollbar()
         .id(id)
+}
+
+/// Root container for `PluginInspectorView` ensuring height constraints propagate from the
+/// 520px sheet container down into `plugins_scroll_column` instead of clipping overflow.
+fn plugin_inspector_root() -> Div {
+    div()
+        .flex_1()
+        .size_full()
+        .min_h_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InspectorSection {
+    Status,
+    SchemaForm,
+    RawJson,
+    Actions,
+    DeclNodes,
+    Permissions,
+}
+
+/// Section display order inside the plugin inspector body.
+///
+/// Plugins with a declarative `ConfigSchema` keep the guided form at the top and place the
+/// `高级 JSON 配置` escape hatch last; plugins without schema fields surface JSON config above
+/// read-only status tables and permissions so users can see and edit settings without scrolling
+/// past long tables first.
+fn inspector_section_order(has_schema_fields: bool) -> &'static [InspectorSection] {
+    if has_schema_fields {
+        &[
+            InspectorSection::Status,
+            InspectorSection::SchemaForm,
+            InspectorSection::Actions,
+            InspectorSection::DeclNodes,
+            InspectorSection::Permissions,
+            InspectorSection::RawJson,
+        ]
+    } else {
+        &[
+            InspectorSection::Status,
+            InspectorSection::RawJson,
+            InspectorSection::Actions,
+            InspectorSection::DeclNodes,
+            InspectorSection::Permissions,
+        ]
+    }
 }
 
 /// Rounded tonal list container that clips row hover layers to the 12px radius without letting
@@ -1312,6 +1362,7 @@ impl ShellView {
         });
 
         let panel = div()
+            .occlude()
             .w(px(520.))
             .flex_none()
             .h_full()
@@ -2755,6 +2806,7 @@ impl PluginInspectorView {
                     .flex_col();
                 table = table.child(
                     div()
+                        .flex_shrink_0()
                         .px(px(10.))
                         .py(px(7.))
                         .border_b_1()
@@ -2774,6 +2826,7 @@ impl PluginInspectorView {
                 for (r_idx, row) in rows.iter().take(40).enumerate() {
                     table = table.child(
                         div()
+                            .flex_shrink_0()
                             .px(px(10.))
                             .py(px(6.))
                             .when(r_idx > 0, |d| {
@@ -2843,6 +2896,7 @@ impl PluginInspectorView {
                     .into_any_element()
             }
             DeclNode::Form { children } => div()
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -3047,18 +3101,28 @@ impl Render for PluginInspectorView {
         }
 
         // 1. Live StatusView at top when present.
-        if let Some(sv) = &self.status_view {
-            body = body.child(self.render_status_view(sv, cx));
+        let mut status_block = if let Some(sv) = &self.status_view {
+            Some(self.render_status_view(sv, cx))
         } else if self.ui_loading {
-            body = body.child(tonal_section(&p).flex_shrink_0().p(px(12.)).child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                "正在加载插件配置界面…",
-            )));
-        }
+            Some(
+                tonal_section(&p)
+                    .flex_shrink_0()
+                    .p(px(12.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "正在加载插件配置界面…",
+                    ))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
         // 2. Generic `zenpie-decl 1.1` ConfigSchema Native Form.
-        if let Some(schema) = schema.as_ref().filter(|s| !s.fields.is_empty()) {
+        let mut schema_block = if let Some(schema) =
+            schema.as_ref().filter(|s| !s.fields.is_empty())
+        {
             let preview_map = self.current_draft_preview_map(cx);
             let mut normal_groups: Vec<(String, Vec<FieldSpec>)> = Vec::new();
             let mut advanced_fields: Vec<FieldSpec> = Vec::new();
@@ -3168,11 +3232,13 @@ impl Render for PluginInspectorView {
                         })),
                 ),
             );
-            body = body.child(form_box);
-        }
+            Some(form_box.into_any_element())
+        } else {
+            None
+        };
 
         // 3. ActionSpec buttons + inline confirmation / input panel.
-        if !all_actions.is_empty() {
+        let mut actions_block = if !all_actions.is_empty() {
             let mut action_row = div().flex().flex_wrap().gap(px(8.));
             for act in all_actions {
                 let label = if act.label.trim().is_empty() {
@@ -3311,11 +3377,13 @@ impl Render for PluginInspectorView {
                 actions_box = actions_box.child(confirm_panel);
             }
 
-            body = body.child(actions_box);
-        }
+            Some(actions_box.into_any_element())
+        } else {
+            None
+        };
 
         // 4. Read-only DeclNode views (KeyValue / Table / Meter / Link).
-        if !decl_nodes.is_empty() {
+        let mut decl_nodes_block = if !decl_nodes.is_empty() {
             let mut nodes_box = tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.));
             for node in &decl_nodes {
                 nodes_box = nodes_box.child(self.render_decl_node(node, cx));
@@ -3368,8 +3436,10 @@ impl Render for PluginInspectorView {
                         ),
                 );
             }
-            body = body.child(nodes_box);
-        }
+            Some(nodes_box.into_any_element())
+        } else {
+            None
+        };
 
         // 5. Permissions overview (plain Chinese).
         let mut perm_box = tonal_section(&p)
@@ -3394,7 +3464,7 @@ impl Render for PluginInspectorView {
                     perm_box.child(text(type_scale::SUB, p.text_secondary, format!("{k}：{v}")));
             }
         }
-        body = body.child(perm_box);
+        let mut perm_block = Some(perm_box.into_any_element());
 
         // 6. Collapsible `高级 JSON 配置` disclosure (escape hatch for legacy plugins).
         let mut raw_disclosure = tonal_section(&p)
@@ -3503,14 +3573,53 @@ impl Render for PluginInspectorView {
                     );
             }
         }
-        body = body.child(raw_disclosure);
-
-        if let Some(ui_err) = &self.ui_error {
-            body = body.child(text(
+        let mut raw_block = Some(raw_disclosure.into_any_element());
+        let mut ui_error_block = self.ui_error.as_ref().map(|ui_err| {
+            text(
                 type_scale::SUB,
                 p.text_tertiary(),
                 format!("提示：未能获取声明式表单（{ui_err}），已保留上方 JSON 配置入口。"),
-            ));
+            )
+            .flex_shrink_0()
+            .into_any_element()
+        });
+
+        for &section in inspector_section_order(has_schema_fields) {
+            match section {
+                InspectorSection::Status => {
+                    if let Some(el) = status_block.take() {
+                        body = body.child(el);
+                    }
+                }
+                InspectorSection::SchemaForm => {
+                    if let Some(el) = schema_block.take() {
+                        body = body.child(el);
+                    }
+                }
+                InspectorSection::RawJson => {
+                    if let Some(el) = raw_block.take() {
+                        body = body.child(el);
+                    }
+                    if let Some(err_note) = ui_error_block.take() {
+                        body = body.child(err_note);
+                    }
+                }
+                InspectorSection::Actions => {
+                    if let Some(el) = actions_block.take() {
+                        body = body.child(el);
+                    }
+                }
+                InspectorSection::DeclNodes => {
+                    if let Some(el) = decl_nodes_block.take() {
+                        body = body.child(el);
+                    }
+                }
+                InspectorSection::Permissions => {
+                    if let Some(el) = perm_block.take() {
+                        body = body.child(el);
+                    }
+                }
+            }
         }
 
         // Maintenance footer.
@@ -3611,12 +3720,7 @@ impl Render for PluginInspectorView {
                     })),
             );
 
-        div()
-            .size_full()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
+        plugin_inspector_root()
             .child(header)
             .child(body)
             .child(footer)
@@ -4108,5 +4212,62 @@ mod tests {
         assert_eq!(scroll_style.flex_shrink, Some(1.0));
         assert_eq!(scroll_style.min_size.height, Some(px(0.).into()));
         assert_eq!(scroll_style.flex_direction, Some(FlexDirection::Column));
+    }
+
+    #[core::prelude::v1::test]
+    fn plugin_inspector_root_and_scroll_column_keep_bounded_height_chain() {
+        let mut root = plugin_inspector_root();
+        let root_style = root.style();
+        assert_eq!(root_style.flex_grow, Some(1.0));
+        assert_eq!(root_style.flex_shrink, Some(1.0));
+        assert_eq!(root_style.min_size.height, Some(px(0.).into()));
+        assert_eq!(root_style.overflow.y, Some(Overflow::Hidden));
+        assert_eq!(root_style.flex_direction, Some(FlexDirection::Column));
+
+        let mut scroll = plugins_scroll_column(plugin_inspector_scroll_id("router-core"));
+        let scroll_style = scroll.style();
+        assert_eq!(scroll_style.flex_grow, Some(1.0));
+        assert_eq!(scroll_style.flex_shrink, Some(1.0));
+        assert_eq!(scroll_style.min_size.height, Some(px(0.).into()));
+        assert_eq!(scroll_style.flex_direction, Some(FlexDirection::Column));
+    }
+
+    #[core::prelude::v1::test]
+    fn inspector_section_order_puts_raw_json_first_when_schema_absent() {
+        let without_schema = inspector_section_order(false);
+        let raw_idx = without_schema
+            .iter()
+            .position(|&s| s == InspectorSection::RawJson)
+            .expect("RawJson present without schema");
+        let decl_idx = without_schema
+            .iter()
+            .position(|&s| s == InspectorSection::DeclNodes)
+            .expect("DeclNodes present without schema");
+        let perm_idx = without_schema
+            .iter()
+            .position(|&s| s == InspectorSection::Permissions)
+            .expect("Permissions present without schema");
+        assert!(raw_idx < decl_idx);
+        assert!(raw_idx < perm_idx);
+
+        let with_schema = inspector_section_order(true);
+        let schema_idx = with_schema
+            .iter()
+            .position(|&s| s == InspectorSection::SchemaForm)
+            .expect("SchemaForm present with schema");
+        let schema_decl_idx = with_schema
+            .iter()
+            .position(|&s| s == InspectorSection::DeclNodes)
+            .expect("DeclNodes present with schema");
+        let schema_perm_idx = with_schema
+            .iter()
+            .position(|&s| s == InspectorSection::Permissions)
+            .expect("Permissions present with schema");
+        let schema_raw_idx = with_schema
+            .iter()
+            .position(|&s| s == InspectorSection::RawJson)
+            .expect("RawJson present with schema");
+        assert!(schema_idx < schema_decl_idx);
+        assert!(schema_perm_idx < schema_raw_idx);
     }
 }

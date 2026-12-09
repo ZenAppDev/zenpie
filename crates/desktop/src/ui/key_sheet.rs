@@ -4304,6 +4304,8 @@ impl RouteCatalog {
                 .map(|m| m.protocols.clone())
                 .unwrap_or_else(|| opt.default_protocols.clone());
             RouterCandidateDto {
+                id: None,
+                description: None,
                 target: Some("provider".to_string()),
                 plugin: Some(opt.plugin_id.clone()),
                 provider: Some(opt.provider_id.clone()),
@@ -4361,6 +4363,10 @@ fn candidate_protocols_csv(c: &RouterCandidateDto) -> String {
 }
 
 struct CandidateRowInputs {
+    id: Option<String>,
+    description: Option<String>,
+    allow_cross_zone_fallback: Option<bool>,
+    allow_protocol_translation: Option<bool>,
     is_peer: bool,
     manual_override: bool,
     plugin: Entity<InputState>,
@@ -4369,6 +4375,25 @@ struct CandidateRowInputs {
     peer_id: Entity<InputState>,
     model: Entity<InputState>,
     protocols: Entity<InputState>,
+}
+
+fn assemble_saved_route_dto(
+    name: String,
+    strategy: String,
+    allow_cross_zone_fallback: bool,
+    allow_protocol_translation: bool,
+    decision: Option<Value>,
+    candidates: Vec<RouterCandidateDto>,
+) -> RouterRouteDto {
+    RouterRouteDto {
+        name,
+        strategy,
+        allow_cross_zone_fallback,
+        allow_protocol_translation,
+        auto_discovered: false,
+        decision,
+        candidates,
+    }
 }
 
 pub(super) fn router_config_to_legacy_settings(
@@ -4382,6 +4407,7 @@ pub(super) fn router_config_to_legacy_settings(
             name: r.name.clone(),
             strategy: r.strategy.clone(),
             allow_cross_zone_fallback: r.allow_cross_zone_fallback,
+            decision: r.decision.clone(),
             candidates: r
                 .candidates
                 .iter()
@@ -4396,6 +4422,8 @@ pub(super) fn router_config_to_legacy_settings(
                         Vec::new()
                     };
                     RouterCandidateDraft {
+                        id: c.id.clone(),
+                        description: c.description.clone(),
                         is_peer,
                         plugin: c.plugin.clone().unwrap_or_default(),
                         provider: c.provider.clone().unwrap_or_default(),
@@ -4423,6 +4451,8 @@ struct RouterRouteSheetView {
     router_config: RouterConfigDto,
     legacy_settings: Option<Value>,
     original_name: Option<String>,
+    decision: Option<Value>,
+    allow_protocol_translation: bool,
     name_input: Entity<InputState>,
     strategy_idx: usize,
     allow_cross_zone: bool,
@@ -4479,6 +4509,10 @@ pub(super) fn open_router_route_sheet(
     let allow_cross_zone = existing
         .as_ref()
         .is_some_and(|r| r.allow_cross_zone_fallback);
+    let decision = existing.as_ref().and_then(|r| r.decision.clone());
+    let allow_protocol_translation = existing
+        .as_ref()
+        .is_none_or(|r| r.allow_protocol_translation);
     let make_cand =
         |c: RouterCandidateDto, catalog: &RouteCatalog, window: &mut Window, cx: &mut App| {
             let is_peer = c.target.as_deref() == Some("peer")
@@ -4500,6 +4534,10 @@ pub(super) fn open_router_route_sheet(
                     || catalog.find_provider(&plugin_str, &provider_str).is_none()
             };
             CandidateRowInputs {
+                id: c.id,
+                description: c.description,
+                allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+                allow_protocol_translation: c.allow_protocol_translation,
                 is_peer,
                 manual_override,
                 plugin: cx.new(|cx| {
@@ -4550,6 +4588,8 @@ pub(super) fn open_router_route_sheet(
         router_config,
         legacy_settings,
         original_name: edit_route_name,
+        decision,
+        allow_protocol_translation,
         name_input,
         strategy_idx,
         allow_cross_zone,
@@ -4593,6 +4633,10 @@ impl RouterRouteSheetView {
                     .is_none()
         };
         self.candidates.push(CandidateRowInputs {
+            id: c.id,
+            description: c.description,
+            allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+            allow_protocol_translation: c.allow_protocol_translation,
             is_peer,
             manual_override,
             plugin: cx.new(|cx| {
@@ -4715,9 +4759,13 @@ impl RouterRouteSheetView {
                     return;
                 }
                 cands.push(RouterCandidateDto {
+                    id: c.id.clone(),
+                    description: c.description.clone(),
                     target: Some("peer".to_string()),
                     peer_id: Some(peer_id),
                     model,
+                    allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+                    allow_protocol_translation: c.allow_protocol_translation,
                     ..RouterCandidateDto::default()
                 });
             } else {
@@ -4731,6 +4779,8 @@ impl RouterRouteSheetView {
                     return;
                 }
                 cands.push(RouterCandidateDto {
+                    id: c.id.clone(),
+                    description: c.description.clone(),
                     target: Some("provider".to_string()),
                     plugin: Some(plugin),
                     provider: Some(provider.clone()),
@@ -4743,8 +4793,8 @@ impl RouterRouteSheetView {
                     } else {
                         Vec::new()
                     },
-                    allow_cross_zone_fallback: None,
-                    allow_protocol_translation: None,
+                    allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+                    allow_protocol_translation: c.allow_protocol_translation,
                 });
             }
         }
@@ -4759,14 +4809,14 @@ impl RouterRouteSheetView {
             .get(self.strategy_idx)
             .map(|(k, _)| (*k).to_string())
             .unwrap_or_else(|| "failover".to_string());
-        let new_route = RouterRouteDto {
-            name: name.clone(),
+        let new_route = assemble_saved_route_dto(
+            name.clone(),
             strategy,
-            allow_cross_zone_fallback: self.allow_cross_zone,
-            allow_protocol_translation: true,
-            auto_discovered: false,
-            candidates: cands,
-        };
+            self.allow_cross_zone,
+            self.allow_protocol_translation,
+            self.decision.clone(),
+            cands,
+        );
         if let Some(orig) = &self.original_name {
             if let Some(slot) = next.routes.iter_mut().find(|r| r.name == *orig) {
                 *slot = new_route;
@@ -5667,6 +5717,53 @@ mod tests {
         assert_eq!(
             format_reasoning_summary(&["low".into(), "medium".into(), "high".into()]),
             Some("支持思考: 浅/中/深".to_string())
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn route_sheet_save_and_legacy_conversion_preserve_decision_and_candidate_metadata() {
+        let decision_cfg = serde_json::json!({
+            "enabled": true,
+            "kind": "systemone",
+            "base_url": "https://decision.example.com/v1",
+            "model": "jev-latest",
+            "pool": "jev-main",
+            "min_confidence": 0.6
+        });
+        let saved = assemble_saved_route_dto(
+            "smart-coding".into(),
+            "failover".into(),
+            false,
+            true,
+            Some(decision_cfg.clone()),
+            vec![RouterCandidateDto {
+                id: Some("sonnet-default".into()),
+                description: Some("General coding".into()),
+                target: Some("provider".into()),
+                plugin: Some("provider-std".into()),
+                provider: Some("anthropic".into()),
+                model: "claude-sonnet-4-5".into(),
+                protocol: Some("anthropic".into()),
+                ..RouterCandidateDto::default()
+            }],
+        );
+        assert_eq!(saved.decision.as_ref(), Some(&decision_cfg));
+        assert_eq!(saved.candidates[0].id.as_deref(), Some("sonnet-default"));
+        assert_eq!(
+            saved.candidates[0].description.as_deref(),
+            Some("General coding")
+        );
+
+        let cfg = RouterConfigDto {
+            routes: vec![saved],
+            ..RouterConfigDto::default()
+        };
+        let legacy = router_config_to_legacy_settings(&serde_json::json!({}), &cfg);
+        assert_eq!(legacy["routes"][0]["decision"], decision_cfg);
+        assert_eq!(legacy["routes"][0]["candidates"][0]["id"], "sonnet-default");
+        assert_eq!(
+            legacy["routes"][0]["candidates"][0]["description"],
+            "General coding"
         );
     }
 }

@@ -1998,6 +1998,100 @@ mod tests {
     }
 
     #[test]
+    fn route_sync_preserves_decision_and_candidate_id_description_across_mirror() {
+        let mut cfg = GatewayConfig::default();
+        let decision_cfg = json!({
+            "enabled": true,
+            "kind": "systemone",
+            "base_url": "https://decision.example.com/v1",
+            "model": "jev-latest",
+            "pool": "jev-main",
+            "timeout_ms": 800,
+            "min_confidence": 0.6
+        });
+        let initial_router = json!({
+            "routes": [
+                {
+                    "name": "smart-coding",
+                    "strategy": "failover",
+                    "auto_discovered": false,
+                    "decision": decision_cfg,
+                    "candidates": [
+                        {
+                            "id": "sonnet-default",
+                            "description": "Routine feature work",
+                            "plugin": "provider-std",
+                            "provider": "openai",
+                            "model": "gpt-4o",
+                            "protocol": "openai"
+                        }
+                    ]
+                }
+            ]
+        });
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
+        cfg.sync_router_legacy_mirror();
+
+        let entries = vec![ProviderModelsEntry {
+            plugin_id: "provider-std".into(),
+            provider_id: "openai".into(),
+            label: "OpenAI".into(),
+            pool: "openai".into(),
+            protocols: vec!["openai".into()],
+            status: ProviderModelFetchStatus::Ok,
+            models: vec![item("gpt-4o", &["openai"]), item("gpt-5", &["openai"])],
+            ..ProviderModelsEntry::default()
+        }];
+
+        let (added, pruned) = sync_routes_with_config(&mut cfg, &entries);
+        assert_eq!(added, vec!["gpt-4o", "gpt-5"]);
+        assert_eq!(pruned, 0);
+
+        let smart = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "smart-coding")
+            .expect("smart-coding preserved");
+        assert_eq!(smart.decision.as_ref(), Some(&decision_cfg));
+        assert_eq!(smart.candidates[0].id.as_deref(), Some("sonnet-default"));
+        assert_eq!(
+            smart.candidates[0].description.as_deref(),
+            Some("Routine feature work")
+        );
+
+        let auto_gpt5 = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "gpt-5")
+            .expect("gpt-5 auto-discovered");
+        assert_eq!(auto_gpt5.decision, None);
+        assert_eq!(auto_gpt5.candidates[0].id, None);
+        assert_eq!(auto_gpt5.candidates[0].description, None);
+
+        let legacy = cfg.settings(ROUTER_CORE_ID, "default");
+        let legacy_routes = legacy["routes"].as_array().expect("routes array");
+        let legacy_smart = legacy_routes
+            .iter()
+            .find(|r| r["name"] == "smart-coding")
+            .expect("legacy smart-coding");
+        assert_eq!(legacy_smart["decision"], decision_cfg);
+        assert_eq!(legacy_smart["candidates"][0]["id"], "sonnet-default");
+        assert_eq!(
+            legacy_smart["candidates"][0]["description"],
+            "Routine feature work"
+        );
+        let legacy_auto = legacy_routes
+            .iter()
+            .find(|r| r["name"] == "gpt-5")
+            .expect("legacy gpt-5");
+        assert!(legacy_auto.get("decision").is_none());
+        assert!(legacy_auto["candidates"][0].get("id").is_none());
+        assert!(legacy_auto["candidates"][0].get("description").is_none());
+    }
+
+    #[test]
     fn provider_qualified_store_lookup_disambiguates_colliding_models_and_respects_visibility() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = ProviderModelsStore::open(dir.path());

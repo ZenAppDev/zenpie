@@ -1771,6 +1771,79 @@ mod tests {
     }
 
     #[test]
+    fn sync_router_legacy_mirror_preserves_decision_and_candidate_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+        let decision_cfg = serde_json::json!({
+            "enabled": true,
+            "kind": "openai_chat",
+            "base_url": "https://decision.example.com/v1",
+            "model": "router-judge",
+            "pool": "judge-pool",
+            "min_confidence": 0.72
+        });
+        let initial = serde_json::json!({
+            "schema_version": CONFIG_SCHEMA_VERSION,
+            "plugin_settings": {
+                "router-core": {
+                    "default": {
+                        "routes": [
+                            {
+                                "name": "smart-coding",
+                                "strategy": "failover",
+                                "decision": decision_cfg,
+                                "candidates": [
+                                    {
+                                        "id": "fast-tier",
+                                        "description": "Simple lookups",
+                                        "plugin": "provider-std",
+                                        "provider": "openai",
+                                        "model": "gpt-4o-mini",
+                                        "protocol": "openai"
+                                    }
+                                ]
+                            },
+                            {
+                                "name": "plain-model",
+                                "strategy": "failover",
+                                "auto_discovered": true,
+                                "candidates": [
+                                    {
+                                        "plugin": "provider-std",
+                                        "provider": "openai",
+                                        "model": "gpt-4o",
+                                        "protocol": "openai"
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&initial).expect("json")).expect("write");
+
+        let mut cfg = GatewayConfig::load(&path, &key).expect("load");
+        cfg.sync_router_legacy_mirror();
+
+        let mirrored = cfg.settings("router-core", "default");
+        assert_eq!(mirrored["routes"][0]["decision"], decision_cfg);
+        assert_eq!(mirrored["routes"][0]["candidates"][0]["id"], "fast-tier");
+        assert_eq!(
+            mirrored["routes"][0]["candidates"][0]["description"],
+            "Simple lookups"
+        );
+        assert!(mirrored["routes"][1].get("decision").is_none());
+        assert!(mirrored["routes"][1]["candidates"][0].get("id").is_none());
+        assert!(
+            mirrored["routes"][1]["candidates"][0]
+                .get("description")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn fresh_install_hubs_default_opt_in_and_explicit_toggle_persists() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("gateway.json");
