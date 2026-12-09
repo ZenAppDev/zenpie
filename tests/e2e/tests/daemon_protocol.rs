@@ -480,7 +480,20 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
     let body404 = resp_json(r404).await;
     assert_eq!(body404["error"]["code"], "model_not_found");
 
-    // `/v1/models` 仅暴露原生支持 openai_chat 的 gpt-only
+    // `/v1beta/models` 在未激活 protocol 插件时不包含非 Gemini 模型；`/v1/models` 不标记 translated
+    let gem_before = resp_json(
+        http_client()
+            .get(format!("{}/v1beta/models", d.inference_url()))
+            .header("x-goog-api-key", &key)
+            .send()
+            .await
+            .expect("gemini models"),
+    )
+    .await;
+    assert!(
+        gem_before["models"].as_array().expect("models").is_empty(),
+        "未激活 protocol 插件时 /v1beta/models 不应包含非 Gemini 模型"
+    );
     let models_before = resp_json(
         http_client()
             .get(format!("{}/v1/models", d.inference_url()))
@@ -490,14 +503,16 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
             .expect("models"),
     )
     .await;
-    let ids_before: Vec<&str> = models_before["data"]
+    let claude_before = models_before["data"]
         .as_array()
         .expect("data")
         .iter()
-        .filter_map(|m| m["id"].as_str())
-        .collect();
-    assert!(ids_before.contains(&"gpt-only"));
-    assert!(!ids_before.contains(&"claude-only"));
+        .find(|m| m["id"] == "claude-only")
+        .expect("claude-only listed for Anthropic clients");
+    assert!(
+        claude_before.get("translated").is_none(),
+        "未激活 protocol 插件时不应标记 translated"
+    );
 
     // 2. 激活 protocol 插件
     activate(&admin, "e2e-protocol").await;
@@ -506,7 +521,7 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
     assert_eq!(st.capabilities.as_ref().expect("caps").pairs.len(), 12);
     assert_eq!(st.translations_ok, 0);
 
-    // `/v1/models` 现在暴露可转换的 claude-only 且标记 translated: true
+    // `/v1/models` 为跨协议模型标记 translated: true，`/v1beta/models` 纳入可转换模型
     let models_after = resp_json(
         http_client()
             .get(format!("{}/v1/models", d.inference_url()))
@@ -523,6 +538,23 @@ async fn e2e_proto_001_zero_plugin_compat_and_same_protocol_zero_copy() {
         .find(|m| m["id"] == "claude-only")
         .expect("claude-only exposed");
     assert_eq!(claude_entry["translated"], true);
+    let gem_after = resp_json(
+        http_client()
+            .get(format!("{}/v1beta/models", d.inference_url()))
+            .header("x-goog-api-key", &key)
+            .send()
+            .await
+            .expect("gemini models after"),
+    )
+    .await;
+    assert!(
+        gem_after["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .any(|m| m["baseModelId"] == "claude-only"),
+        "激活 protocol 插件后 /v1beta/models 应暴露可转换模型"
+    );
 
     // 3. 同协议请求（OpenAI -> OpenAI 与 Anthropic -> Anthropic）完全不触发转换插件
     let r_oa = send_protocol_request(
@@ -1400,11 +1432,24 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     let body_v2 = r_v2.text().await.expect("v2 body");
     assert!(body_v2.contains("PART2_DONE"));
 
-    // 3. 停用全部 protocol 插件：/v1/models 立即收敛且异协议请求回退为 404
+    // 3. 停用全部 protocol 插件：/v1beta/models 立即收敛、/v1/models 去除 translated 标记且异协议请求回退为 404
     admin.disable("e2e-protocol-v2").await.expect("disable v2");
     let st_none = admin.protocol().await.expect("status none");
     assert!(st_none.active_plugin.is_none());
 
+    let gem_models = resp_json(
+        http_client()
+            .get(format!("{}/v1beta/models", d.inference_url()))
+            .header("x-goog-api-key", &key)
+            .send()
+            .await
+            .expect("gemini models"),
+    )
+    .await;
+    assert!(
+        gem_models["models"].as_array().expect("models").is_empty(),
+        "停用 protocol 后 /v1beta/models 应收敛掉 Anthropic-only 模型"
+    );
     let models = resp_json(
         http_client()
             .get(format!("{}/v1/models", d.inference_url()))
@@ -1415,8 +1460,12 @@ async fn e2e_proto_006_exclusive_hot_switch_drain_and_disable_fallback() {
     )
     .await;
     assert!(
-        models["data"].as_array().expect("data").is_empty(),
-        "停用 protocol 后 /v1/models 应收敛掉 Anthropic-only 模型"
+        models["data"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .all(|m| m.get("translated").is_none()),
+        "停用 protocol 后 /v1/models 不应再含 translated 标记"
     );
     let r_404 = send_protocol_request(
         &d.inference_url(),

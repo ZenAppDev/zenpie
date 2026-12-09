@@ -817,9 +817,6 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                     m.allow_protocol_translation,
                     &openai_targets,
                 );
-            if !native && !translated {
-                continue;
-            }
             let mut item = json!({
                 "id": m.id,
                 "object": "model",
@@ -850,9 +847,6 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                     || supports_any(&m.protocols, &["openai_chat", "openai_responses"]);
                 let translated =
                     !native && reachable_via_translation(&m.protocols, true, &openai_targets);
-                if !native && !translated {
-                    continue;
-                }
                 let qualified = format!("{}/{}", peer.id, m.id);
                 if !caller.models.is_empty()
                     && !caller
