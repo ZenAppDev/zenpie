@@ -73,7 +73,9 @@
               ├─ 统一 checkout 同一 planned sha 并复核 Cargo.toml   │
               ├─ 预热 crates.io + 仅网络故障重试的 --release 编译   │
               ├─ 打包双产物家族（桌面套件 + 无头 zenpied）与 .sha256 │
-              └─ macOS 额外封装 .dmg + .dmg.sha256                 │
+              ├─ macOS 额外封装 .dmg + .dmg.sha256                 │
+              └─ release-image：amd64 / arm64 原生构建 zenpied 镜像 │
+                 仅按摘要推送 GHCR，不挂标签                         │
                                      │                            │
                                      └─────────────┬──────────────┘
                                                    ▼
@@ -81,6 +83,11 @@
               ├─ 二次核对 tag == v<Cargo.toml> 且 HEAD == planned sha
               ├─ 创建 Git Tag + GitHub Release，上传全部归档与 .sha256
               └─ advance-main：无强推快进或安全重放版本提交回 main
+                                     │
+                                     ▼
+            [Stage 3b: release-image-tags → docker-latest]
+              ├─ 两个架构摘要合成多架构清单，挂 :vX.Y.Z
+              └─ 仅当该 Release 是 GitHub Latest 时挂 :latest
                                      │
                                      ▼
             [Stage 4: release-cleanup]（if: always()）
@@ -139,6 +146,18 @@
      - **默认推荐**：通过受限 GitHub App / Repository Ruleset Bypass，仅允许发版工作流对 `chore(release): bump to *` 提交执行无强推快进；
      - **严格只读主干备选**：若组织策略完全禁止自动化直推 `main`，`advance-main` 退化为自动开启 `chore(release): sync main to vX.Y.Z` 的同步 PR（已发布的 Tag 与 GitHub Release 均指向不可变的 `built_sha`，不受影响）。
 4. **临时引用必清理（`release-cleanup`）**：声明 `if: always()`，校验 `cleanup_ref` 严格匹配 `^ci/release-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$` 后删除远端临时分支，防止残留垃圾分支。
+
+### 3.6 Docker 镜像发布与 `latest` 标签
+
+无头 `zenpied` 官方镜像 `ghcr.io/zenappdev/zenpie/zenpied` 由根目录 `Dockerfile` 构建（`--profile dist --locked`，构建期 `CC=/usr/bin/false` 守住 ADR-0004），接入同一条 `[release]` 流水线：
+
+1. **原生双架构构建（`release-image`）**：与 `release-build` 并行，在 `ubuntu-24.04`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 Runner 上各自构建，不走 QEMU 模拟编译。镜像只按摘要推送（`push-by-digest`），**不挂任何标签**，摘要作为 Artifact 交给后续作业；`release-publish` 必须等待它成功，镜像构建失败即不发布 Release。
+2. **版本标签（`release-image-tags`）**：GitHub Release 创建成功后，用 `docker buildx imagetools create` 把两个摘要合成多架构清单并挂上不可变标签 `:vX.Y.Z`。镜像标签晚于 Release 出现，失败时可单独「Re-run failed jobs」，不会重跑 `gh release create`。
+3. **`latest` 跟随 GitHub Latest（`.github/workflows/docker-latest.yml`）**：`:latest` 永远指向 GitHub 上标为 **Latest** 的 Release 对应的 `:vX.Y.Z`，只重挂标签、从不重新构建。预发布（`--prerelease`）不会成为 Latest，因此不会移动 `:latest`。三种触发：
+   - 发版流水线挂完版本标签后以 `workflow_call` 调用（`GITHUB_TOKEN` 创建的 Release 不会再触发 `release` 事件）；
+   - 维护者在网页上把预发布转为正式版或手动「Set as the latest release」时，由 `release: [published, released, edited]` 事件触发；
+   - `workflow_dispatch` 手动对齐。
+   作业串行执行并每次重新读取 `GET /repos/{repo}/releases/latest`：无 Latest（404）或对应版本镜像不存在（接入本流程之前的 `<= v0.4.0`）时保持 `:latest` 不变；已指向同一摘要时直接跳过。
 
 ---
 

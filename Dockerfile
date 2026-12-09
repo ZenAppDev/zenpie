@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch zero-C OCI image for headless `zenpied` (04-cicd-ota.md §4.1 / ADR-0004).
-# Build: docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/zenappdev/zenpie/zenpied:latest .
+# Local: docker build -t zenpied:dev .
+# Release: built per-arch and pushed by .github/workflows/rust.yml (release-image), see 04-cicd-ota.md §3.6.
 
 FROM rust:1-slim-bookworm AS builder
 
@@ -18,9 +19,11 @@ RUN rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal \
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tests ./tests
+COPY tools ./tools
 
-RUN cargo build --release --locked -p zenpied --bin zenpied \
-    && strip target/release/zenpied || true
+# 与二进制发版同一 profile（release + codegen-units=1 + strip debuginfo）；
+# 不得用 `|| true` 兜底，否则编译失败会被吞掉，直到 COPY 阶段才报找不到产物
+RUN cargo build --profile dist --locked -p zenpied --bin zenpied
 
 FROM debian:bookworm-slim AS runtime
 
@@ -31,7 +34,7 @@ RUN apt-get update \
     && mkdir -p /data \
     && chown -R zenpie:zenpie /data
 
-COPY --from=builder /src/target/release/zenpied /usr/local/bin/zenpied
+COPY --from=builder /src/target/dist/zenpied /usr/local/bin/zenpied
 
 # 容器镜像由编排器更新，禁用进程内 OTA 自更新（04-cicd-ota.md §5.6）
 ENV ZENPIE_NO_UPDATE=1 \

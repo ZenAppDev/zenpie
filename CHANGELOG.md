@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 官方 Docker 镜像：每次发版同步推送多架构（`linux/amd64` + `linux/arm64`）无头 `zenpied` 镜像 `ghcr.io/zenappdev/zenpie/zenpied:vX.Y.Z`；GitHub 上标为 Latest 的版本额外打上 `:latest`。容器以无头模式运行，需通过 `ZENPIE_MASTER_KEY` 或数据卷内已有的 `master.key` 提供主密钥。
+
 ## [0.4.0] - 2026-12-09
 
 - 本地优先持久化与多层缓存：桌面端与网关目录统一收敛到 `~/.zenpie/`（自动无损迁移旧目录），新增本地持久化状态、条件刷新（ETag / SWR）与 Single-Flight 共享缓存，插件中心首帧零阻塞并支持离线兜底与损坏分级自愈。
