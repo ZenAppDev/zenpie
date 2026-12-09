@@ -10,7 +10,7 @@
 
 | # | 决策 |
 | --- | --- |
-| D1 | **槽位命名、内置兜底与首批 4 协议全量互转**：新增网关侧独占槽位 **`protocol`**（`cardinality = "exclusive"`，world `protocol-plugin`，官方外部插件 `protocol-hub`）；首批覆盖 **`openai_chat`**（`/v1/chat/completions`，兼容别名 `openai`）、**`openai_responses`**（`/v1/responses`）、**`anthropic`**（`/v1/messages`）与 **`gemini`**（`/v1beta/models/{m}:(stream)GenerateContent`）四套公开协议 12 组有向互转。磁盘未安装外部 `protocol` 插件时，宿主自动激活纯 Rust 内置兜底编解码器（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)，`active_plugin = Some("builtin")`）；安装外部插件后外部插件保持完全优先权（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)） |
+| D1 | **槽位命名、内置兜底与首批 4 协议全量互转**：新增网关侧独占槽位 **`protocol`**（`cardinality = "exclusive"`，world `protocol-plugin`，官方外部插件 `protocol-bridge`）；首批覆盖 **`openai_chat`**（`/v1/chat/completions`，兼容别名 `openai`）、**`openai_responses`**（`/v1/responses`）、**`anthropic`**（`/v1/messages`）与 **`gemini`**（`/v1beta/models/{m}:(stream)GenerateContent`）四套公开协议 12 组有向互转。磁盘未安装外部 `protocol` 插件时，宿主自动激活纯 Rust 内置兜底编解码器（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)，`active_plugin = Some("builtin")`）；安装外部插件后外部插件保持完全优先权（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)） |
 | D2 | **同协议优先 + 激活即启用跨协议**：同协议候选始终排在最前并走 `BodyHandle` 零拷贝直通；内置兜底或外部 `protocol` 插件生效时，路由默认允许同协议优先 + 异协议次选，同时在路由组/候选级提供 `allow_protocol_translation: bool`（缺省 `true`）用于显式禁转；`/v1/models` 与 `/v1beta/models` 同步按能力矩阵暴露可经转换到达的模型 |
 | D3 | **ABI `1.1` 黑盒契约 + IR 封装在转换层内部**：WIT 包次版本升至 `zenpie:plugin@1.1.0`（宿主 `GENERATIONS` 保留 `1.1` 与 `1.0` 兼容代，预发布 `0.1` 已按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 退役，存量 `1.0` 插件零重编）；WIT 仅暴露 `capabilities`、`translate-request`、`translate-response`，规范中间表示（Canonical IR）不锁死 ABI；对最终返回给客户端的非 2xx 上游错误体亦经 `translate-response` 转回入站协议格式（Failover 判定仍基于原始状态码） |
 | D4 | **双档有损降级（默认 `best_effort` + 可选 `strict`）**：默认 `best_effort` 尽力映射核心语义、安全丢弃不可表达字段并在 `RequestTrace` 与可选诊断头记录有损警告；开启 `strict` 时遇到不可无损表达的关键特性返回 `400 (unsupported_feature)` 明确拒绝 |
@@ -28,7 +28,7 @@ ZenPie 推理面默认奉行 **“同协议零拷贝直通”**，但在多 Agen
 
 - **不放入 `middleware.*`**：`middleware.on-request` 在 `router.select-candidates` **之前**执行（[12-middleware-and-observer.md §2](12-middleware-and-observer.md)），此时尚未确定命中的候选及其上游协议 `N`，且无法在主候选 `429/5xx` 触发跨源 Failover 到另一协议备候选时基于原始请求 `M` 重新转换。
 - **不散落在各 `provider.*` 插件**：避免 `provider-std`、`provider-zenmux`、`provider-minimax`、`provider-glm`、`provider-opendesign`、`provider-copilot` 及社区插件重复维护 M×N 编解码，保持 provider 聚焦鉴权、KeyPool、端点映射、额度与极少量上游 quirk 修补。
-- **保留独占 `protocol` 插件覆写与内置兜底双轨（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：在未安装外部 `protocol` 插件时，宿主内置的 [`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs) 自动提供四协议 12 组有向流式/非流式兜底转换；一旦用户在磁盘安装外部 `protocol` 插件（如官方 `protocol-hub` 或社区替代插件），外部插件立即取得优先权（启用或显式禁用均以外部插件状态为准）。
+- **保留独占 `protocol` 插件覆写与内置兜底双轨（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：在未安装外部 `protocol` 插件时，宿主内置的 [`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs) 自动提供四协议 12 组有向流式/非流式兜底转换；一旦用户在磁盘安装外部 `protocol` 插件（如官方 `protocol-bridge` 或社区替代插件），外部插件立即取得优先权（启用或显式禁用均以外部插件状态为准）。
 
 ### 1.2 六条硬原则
 
@@ -284,14 +284,14 @@ Agent / Client（入站协议 M ∈ {openai_chat, openai_responses, anthropic, g
 
 ---
 
-## 6. 参考官方插件设计（`ZenAppDev/zenpie-plugins` · `protocol-hub`）
+## 6. 参考官方插件设计（`ZenAppDev/zenpie-plugins` · `protocol-bridge`）
 
-官方首批参考插件维护在独立仓库 `ZenAppDev/zenpie-plugins/core/protocol-hub/`（`id = "protocol-hub"`，`slot = "protocol"`，`kind = "wasm"`，`abi_version = "1.1"`，纯 Rust 零 C 编译，零网络权限 `http_allow_hosts = []`）。
+官方首批参考插件维护在独立仓库 `ZenAppDev/zenpie-plugins/core/protocol-bridge/`（`id = "protocol-bridge"`，`slot = "protocol"`，`kind = "wasm"`，`abi_version = "1.1"`，纯 Rust 零 C 编译，零网络权限 `http_allow_hosts = []`）。
 
 ### 6.1 内部星型架构（`M → Canonical IR → N`）
 
 ```text
-core/protocol-hub/src/
+core/protocol-bridge/src/
 ├── lib.rs                 # WIT 1.1 导出入口、capabilities()、流式管道驱动
 ├── ir.rs                  # Canonical IR（Request / Message / Part / Tool / Response / StreamEvent / Error）
 ├── codecs/
@@ -371,20 +371,20 @@ core/protocol-hub/src/
 | `crates/zenpied` | 补齐 `/v1/responses` 入站；改造 `proxy_dispatch` 候选循环与联邦 Peer 入口兜底转换；暴露 `/api/v1/protocol` 与同步导出 | 不引入图形与 `zenpie-agent` |
 | `crates/zenpie-client` / `desktop` | 封装 `/api/v1/protocol`；在「模型与路由」呈现协议转换控制区、在「用量与日志」展示转换徽标与警告 | UI 不依赖 `zenpie-core`/`zenpied` |
 | `zenpie-plugins/core/router-core` | 接收 `translatable_protocols`，实现「同协议优先 + 可配置异协议次选」并输出 `RouteCandidate.protocol` | 兼容无转换插件旧网关 |
-| `zenpie-plugins/core/protocol-hub` | 官方参考独占插件：实现 `M → IR → N` 4 协议全量互转（含 SSE 增量状态机与 `best_effort`/`strict`） | `http_allow_hosts = []`，`wasm32-unknown-unknown` 纯 Rust |
+| `zenpie-plugins/core/protocol-bridge` | 官方参考独占插件：实现 `M → IR → N` 4 协议全量互转（含 SSE 增量状态机与 `best_effort`/`strict`） | `http_allow_hosts = []`，`wasm32-unknown-unknown` 纯 Rust |
 
 ### 8.2 分阶段推进顺序
 
 1. **Phase 0（前置 Spike · 1–2 天）**：编写最小 `wasmi` 流式 SSE 转换压测原型（复用 `spikes/wasmi` / `tests/e2e/benches`），实测 10k-token + Tool Call 增量流在 `wasmi` 解释器下的 TTFT、吞吐、Fuel 消耗与 32 路并发内存占用，校准 `fuel_slice` / `max_instances` 默认值。
 2. **Phase 1（契约与宿主底座）**：落地 WIT `1.1`、`zenpie-abi` 三代并行兼容、`Slot::Protocol`、独占槽位数据面租约排空机制与 `zenpie-plugin-test` 合规用例，确保全仓现有 `1.0`/`0.1` 插件零回归。
 3. **Phase 2（网关数据面与路由联动）**：`zenpied` 补齐 `/v1/responses`、候选循环按需转换、Peer 入口兜底转换、`/api/v1/protocol` 与 `TraceHop` 字段；`router-core` 升级两档选路。
-4. **Phase 3（官方 `protocol-hub` 插件与桌面端闭环）**：在 `zenpie-plugins` 交付 `core/protocol-hub`（4×4 全量 Golden Tests）与 `registry.json`；桌面端「模型与路由」接入状态面板与开关；全量跑通 §9 E2E 验收套件。
+4. **Phase 3（官方 `protocol-bridge` 插件与桌面端闭环）**：在 `zenpie-plugins` 交付 `core/protocol-bridge`（4×4 全量 Golden Tests）与 `registry.json`；桌面端「模型与路由」接入状态面板与开关；全量跑通 §9 E2E 验收套件。
 
 ---
 
 ## 9. E2E 验收锚点
 
-全部纳入 [06-e2e-testing.md](06-e2e-testing.md) Layer B（`daemon`）Hermetic 无外网验收体系（本地随机端口 + Fake OpenAI/Anthropic/Gemini 上游 + 真实编译的 `protocol-hub.wasm` 与 `router-core.wasm`）：
+全部纳入 [06-e2e-testing.md](06-e2e-testing.md) Layer B（`daemon`）Hermetic 无外网验收体系（本地随机端口 + Fake OpenAI/Anthropic/Gemini 上游 + 真实编译的 `protocol-bridge.wasm` 与 `router-core.wasm`）：
 
 | 锚点 | 验收重点 |
 | --- | --- |

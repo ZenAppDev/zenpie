@@ -911,9 +911,9 @@ mod tests {
     #[test]
     fn fake_host_enforces_protocol_exclusive_slot_mutex() {
         let mut host = FakeHost::new(PluginCapabilitiesSpec::default());
-        host.activate_slot("protocol", "protocol-hub")
+        host.activate_slot("protocol", "protocol-bridge")
             .expect("first protocol plugin activates");
-        assert_eq!(host.exclusive_occupant("protocol"), Some("protocol-hub"));
+        assert_eq!(host.exclusive_occupant("protocol"), Some("protocol-bridge"));
         let err = host
             .activate_slot("protocol", "protocol-alt")
             .expect_err("rival protocol plugin must conflict");
@@ -921,7 +921,7 @@ mod tests {
         let prev = host
             .switch_exclusive_slot("protocol", "protocol-alt")
             .expect("atomic switch");
-        assert_eq!(prev.as_deref(), Some("protocol-hub"));
+        assert_eq!(prev.as_deref(), Some("protocol-bridge"));
         assert_eq!(host.exclusive_occupant("protocol"), Some("protocol-alt"));
     }
 }
