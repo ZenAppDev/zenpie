@@ -590,9 +590,12 @@ fn synthesize_detailed_models(
     let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &str, &zenpie_api::ProviderModelItem)>> =
         BTreeMap::new();
     let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
+    let has_catalog = !provider_models.providers.is_empty();
 
     for entry in &provider_models.providers {
-        if entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty() {
+        if entry.status == ProviderModelFetchStatus::Unconfigured
+            || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
+        {
             continue;
         }
         let lbl = if entry.label.trim().is_empty() {
@@ -736,7 +739,7 @@ fn synthesize_detailed_models(
                     if default_effort.is_none() {
                         default_effort = item.default_reasoning_effort.clone();
                     }
-                } else {
+                } else if !has_catalog {
                     let origin = ModelProviderOrigin {
                         plugin: plugin.clone(),
                         provider: prov.clone(),
@@ -746,6 +749,9 @@ fn synthesize_detailed_models(
                         providers.push(origin);
                     }
                 }
+            }
+            if has_catalog && providers.is_empty() {
+                continue;
             }
         } else if let Some(matches) = pm_by_bare.get(id.as_str()) {
             for (plugin, prov, lbl, item) in matches {
@@ -792,7 +798,9 @@ fn synthesize_detailed_models(
 
     // Disambiguate colliding enabled models exposed by 2+ providers (`{provider_id}/{model_id}`).
     for entry in &provider_models.providers {
-        if entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty() {
+        if entry.status == ProviderModelFetchStatus::Unconfigured
+            || (entry.status != ProviderModelFetchStatus::Ok && entry.models.is_empty())
+        {
             continue;
         }
         let lbl = if entry.label.trim().is_empty() {
@@ -886,7 +894,6 @@ async fn fetch_detailed_models(
         && let Ok(items) = admin
             .inference_models_detailed(inference_url, &secret)
             .await
-        && !items.is_empty()
     {
         return items;
     }
@@ -3609,5 +3616,94 @@ mod tests {
         assert!(matches!(failed, Some(Update::Error(msg)) if msg.contains("timeout")));
 
         assert!(manual_ota_check_feedback(&UpdateState::Checking, false).is_none());
+    }
+
+    #[test]
+    fn synthesize_detailed_models_excludes_disabled_legacy_routes_and_unconfigured_providers() {
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel-coding".into(),
+                    label: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        ProviderModelItem {
+                            id: "glm-5.4".into(),
+                            enabled: true,
+                            ..ProviderModelItem::default()
+                        },
+                        ProviderModelItem {
+                            id: "glm-4.5".into(),
+                            enabled: false,
+                            ..ProviderModelItem::default()
+                        },
+                    ],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel".into(),
+                    label: "Zhipu GLM Pay As You Go (CN · BigModel)".into(),
+                    status: ProviderModelFetchStatus::Unconfigured,
+                    models: vec![ProviderModelItem {
+                        id: "glm-5.4".into(),
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux-builder".into(),
+                    label: "ZenMux Builder Plan".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        ProviderModelItem {
+                            id: "anthropic/claude-sonnet-4".into(),
+                            enabled: true,
+                            ..ProviderModelItem::default()
+                        },
+                        ProviderModelItem {
+                            id: "baidu/ernie-x1".into(),
+                            enabled: false,
+                            ..ProviderModelItem::default()
+                        },
+                    ],
+                    ..ProviderModelsEntry::default()
+                },
+            ],
+            ..ProviderModelsResponse::default()
+        };
+        let router = json!({
+            "routes": [
+                {
+                    "name": "glm-5.4",
+                    "candidates": [
+                        {"plugin": "provider-glm", "provider": "glm-bigmodel", "model": "glm-5.4"},
+                        {"plugin": "provider-glm", "provider": "glm-bigmodel-coding", "model": "glm-5.4"}
+                    ]
+                },
+                {
+                    "name": "baidu/ernie-x1",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "baidu/ernie-x1"}
+                    ]
+                }
+            ]
+        });
+
+        let items = synthesize_detailed_models(&pm, &router, &ModelPolicyDto::default());
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["glm-5.4", "anthropic/claude-sonnet-4"]);
+        assert!(
+            !ids.contains(&"glm-bigmodel-coding/glm-5.4"),
+            "single configured GLM provider must not duplicate into bare + qualified"
+        );
+        let glm = items.iter().find(|i| i.id == "glm-5.4").expect("glm-5.4");
+        assert_eq!(glm.providers.len(), 1);
+        assert_eq!(glm.providers[0].provider, "glm-bigmodel-coding");
     }
 }

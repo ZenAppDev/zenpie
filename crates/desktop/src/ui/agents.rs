@@ -11,7 +11,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{InferenceModelItem, ModelPolicyDto, ProviderModelsResponse};
+use zenpie_api::{InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelsResponse};
 
 use super::components::{
     c, diff_line_row, dot, empty_state_card, hairline_h, mono, page_header_bar, scroll_column,
@@ -20,7 +20,10 @@ use super::components::{
 use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_bytes, unified_diff_lines};
 use super::*;
-use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy, available_agent_models};
+use crate::agent_sync::{
+    AgentOwnershipMode, AgentSyncPolicy, available_agent_models_with_keypools,
+    is_provider_entry_configured,
+};
 use crate::plugins::PluginHost;
 use crate::session::{Command, LiveAgentRow};
 
@@ -123,6 +126,64 @@ fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
     }
 }
 
+/// Fixed column geometry shared by every row in the detected AI Tools list so tool names,
+/// model selector pills, thinking-effort pills, and trailing actions align vertically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AgentRowColumns {
+    name_w: f32,
+    model_w: f32,
+    effort_w: f32,
+    show_effort_col: bool,
+    row_gap: f32,
+}
+
+impl AgentRowColumns {
+    const NORMAL_NAME_W: f32 = 148.0;
+    const NORMAL_MODEL_W: f32 = 280.0;
+    const NORMAL_EFFORT_W: f32 = 132.0;
+    const COMPACT_NAME_W: f32 = 118.0;
+    const COMPACT_MODEL_W: f32 = 204.0;
+    const COMPACT_EFFORT_W: f32 = 120.0;
+
+    fn compute(drawer_open: bool, any_row_has_effort: bool) -> Self {
+        if drawer_open {
+            Self {
+                name_w: Self::COMPACT_NAME_W,
+                model_w: Self::COMPACT_MODEL_W,
+                effort_w: if any_row_has_effort {
+                    Self::COMPACT_EFFORT_W
+                } else {
+                    0.0
+                },
+                show_effort_col: any_row_has_effort,
+                row_gap: 10.0,
+            }
+        } else {
+            Self {
+                name_w: Self::NORMAL_NAME_W,
+                model_w: Self::NORMAL_MODEL_W,
+                effort_w: if any_row_has_effort {
+                    Self::NORMAL_EFFORT_W
+                } else {
+                    0.0
+                },
+                show_effort_col: any_row_has_effort,
+                row_gap: 12.0,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn model_col_x(self) -> f32 {
+        self.name_w + self.row_gap
+    }
+
+    #[cfg(test)]
+    fn effort_col_x(self) -> f32 {
+        self.name_w + self.row_gap + self.model_w + self.row_gap
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ModelPickerEntry {
     /// Selectable model ID (`claude-sonnet-4` or unambiguous `{provider_id}/{model_id}`).
@@ -151,11 +212,24 @@ impl ModelPickerEntry {
             format!("{} · {}", self.display_model, self.provider_label)
         }
     }
+
+    /// Whether a saved model ID (bare or `{provider_id}/{display_model}`) refers to this entry.
+    fn matches_model_id(&self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.id == trimmed
+            || (!self.provider_id.is_empty()
+                && format!("{}/{}", self.provider_id, self.display_model) == trimmed)
+    }
 }
 
-/// Build rich model picker entries from `detailed_models` + `provider_models`, ensuring every
-/// entry carries clear provider attribution, capped context limits, exact `reasoning_efforts`,
-/// and unambiguous `{provider_id}/{model_id}` choices whenever multiple providers share a model.
+/// Build rich model picker entries from `detailed_models` + `provider_models`, ensuring ONLY
+/// enabled models from configured providers appear, carrying clear provider attribution, capped
+/// context limits, exact `reasoning_efforts`, and deduplicated IDs (using `{provider_id}/{model_id}`
+/// ONLY when 2+ configured providers expose the same model).
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_model_picker_entries(
     detailed_models: &[InferenceModelItem],
     provider_models: &ProviderModelsResponse,
@@ -163,7 +237,30 @@ fn build_model_picker_entries(
     model_policy: &ModelPolicyDto,
     agent_id: &str,
 ) -> Vec<ModelPickerEntry> {
-    let mut provider_labels: BTreeMap<String, String> = BTreeMap::new();
+    build_model_picker_entries_with_keypools(
+        detailed_models,
+        provider_models,
+        router_settings,
+        model_policy,
+        agent_id,
+        None,
+    )
+}
+
+fn build_model_picker_entries_with_keypools(
+    detailed_models: &[InferenceModelItem],
+    provider_models: &ProviderModelsResponse,
+    router_settings: &serde_json::Value,
+    model_policy: &ModelPolicyDto,
+    agent_id: &str,
+    keypools: Option<&[PoolStatus]>,
+) -> Vec<ModelPickerEntry> {
+    let has_catalog = !provider_models.providers.is_empty();
+    let mut configured_provider_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut configured_provider_entries: BTreeMap<String, &zenpie_api::ProviderModelsEntry> =
+        BTreeMap::new();
+    let mut known_providers: BTreeSet<String> = BTreeSet::new();
+    let mut known_model_enabled: BTreeMap<String, bool> = BTreeMap::new();
     let mut bare_provider_count: BTreeMap<String, usize> = BTreeMap::new();
     let mut pm_by_pair: BTreeMap<(String, String), (String, &zenpie_api::ProviderModelItem)> =
         BTreeMap::new();
@@ -171,17 +268,30 @@ fn build_model_picker_entries(
         BTreeMap::new();
 
     for prov in &provider_models.providers {
+        known_providers.insert(prov.provider_id.clone());
+        let configured = is_provider_entry_configured(prov, keypools);
         let lbl = if prov.label.trim().is_empty() {
             prov.provider_id.clone()
         } else {
             prov.label.clone()
         };
-        provider_labels.insert(prov.provider_id.clone(), lbl.clone());
+        if configured {
+            configured_provider_labels.insert(prov.provider_id.clone(), lbl.clone());
+            configured_provider_entries.insert(prov.provider_id.clone(), prov);
+        }
         for m in &prov.models {
-            if !m.enabled || m.id.trim().is_empty() {
+            let mid = m.id.trim().to_string();
+            if mid.is_empty() {
                 continue;
             }
-            let mid = m.id.trim().to_string();
+            let active = configured && m.enabled;
+            let slot = known_model_enabled.entry(mid.clone()).or_insert(false);
+            if active {
+                *slot = true;
+            }
+            if !active {
+                continue;
+            }
             *bare_provider_count.entry(mid.clone()).or_insert(0) += 1;
             pm_by_pair.insert((prov.provider_id.clone(), mid.clone()), (lbl.clone(), m));
             pm_by_bare
@@ -191,8 +301,22 @@ fn build_model_picker_entries(
         }
     }
 
+    let origin_is_active = |provider_id: &str, model_id: &str| -> bool {
+        if !has_catalog {
+            return true;
+        }
+        let Some(prov) = configured_provider_entries.get(provider_id) else {
+            return false;
+        };
+        if let Some(item) = prov.models.iter().find(|m| m.id.trim() == model_id) {
+            return item.enabled;
+        }
+        !prov.selection_mode.eq_ignore_ascii_case("allowlist")
+    };
+
     let mut entries = Vec::new();
     let mut seen_ids = BTreeSet::new();
+    let mut seen_provider_models: BTreeSet<(String, String)> = BTreeSet::new();
 
     let make_ctx = |native: Option<u64>| -> (Option<u64>, bool) {
         let eff = model_policy.cap_context(Some(agent_id), native);
@@ -201,44 +325,131 @@ fn build_model_picker_entries(
     };
 
     for item in detailed_models {
-        let id = item.id.trim().to_string();
-        if id.is_empty() || !seen_ids.insert(id.clone()) {
+        let raw_id = item.id.trim().to_string();
+        if raw_id.is_empty() {
             continue;
         }
-        let (provider_id, provider_label) = if !item.providers.is_empty() {
-            let pid = item.providers[0].provider.clone();
-            let labels: Vec<String> = item
+
+        // Federated peer models are always surfaced cleanly under their peer badge.
+        if let Some(peer) = item.owned_by.strip_prefix("peer:") {
+            if !seen_ids.insert(raw_id.clone()) {
+                continue;
+            }
+            let display_model = raw_id
+                .strip_prefix(&format!("{peer}/"))
+                .filter(|r| !r.is_empty())
+                .unwrap_or(&raw_id)
+                .to_string();
+            let native_ctx = item.limit.as_ref().and_then(|l| l.context);
+            let (effective_context, context_capped) = make_ctx(native_ctx);
+            entries.push(ModelPickerEntry {
+                id: raw_id,
+                display_model,
+                provider_id: item.owned_by.clone(),
+                provider_label: format!("设备 {peer}"),
+                native_context: native_ctx,
+                effective_context,
+                context_capped,
+                reasoning_efforts: item.reasoning_efforts.clone(),
+            });
+            continue;
+        }
+
+        let mut is_multi_provider = false;
+        let (provider_id, provider_label, display_model) = if !item.providers.is_empty() {
+            let active_origins: Vec<&zenpie_api::ModelProviderOrigin> = item
                 .providers
+                .iter()
+                .filter(|o| {
+                    let bare = raw_id
+                        .strip_prefix(&format!("{}/", o.provider))
+                        .filter(|r| !r.is_empty())
+                        .unwrap_or(&raw_id);
+                    origin_is_active(&o.provider, bare)
+                })
+                .collect();
+            if active_origins.is_empty() {
+                continue;
+            }
+            is_multi_provider = active_origins.len() > 1;
+            let pid = active_origins[0].provider.clone();
+            let labels: Vec<String> = active_origins
                 .iter()
                 .map(|o| {
                     if o.label.trim().is_empty() {
-                        o.provider.clone()
+                        configured_provider_labels
+                            .get(&o.provider)
+                            .cloned()
+                            .unwrap_or_else(|| o.provider.clone())
                     } else {
                         o.label.clone()
                     }
                 })
                 .collect();
-            (pid, labels.join(" → "))
-        } else if let Some((prefix, _)) = id.split_once('/')
-            && let Some(lbl) = provider_labels.get(prefix)
+            let disp = raw_id
+                .strip_prefix(&format!("{pid}/"))
+                .filter(|r| !r.is_empty())
+                .unwrap_or(&raw_id)
+                .to_string();
+            (pid, labels.join(" → "), disp)
+        } else if let Some(matches) = pm_by_bare.get(&raw_id)
+            && let Some((pid, lbl, _)) = matches.first()
         {
-            (prefix.to_string(), lbl.clone())
-        } else if let Some(peer) = item.owned_by.strip_prefix("peer:") {
-            (item.owned_by.clone(), format!("设备 {peer}"))
-        } else if !item.owned_by.trim().is_empty() && item.owned_by != "zenpie" {
-            (item.owned_by.clone(), item.owned_by.clone())
+            // Match exact model IDs first (including aggregator IDs like `anthropic/claude-sonnet-4`
+            // owned by `zenmux-builder`) before checking `{provider_id}/{model_id}` prefixes.
+            (pid.clone(), lbl.clone(), raw_id.clone())
+        } else if let Some((prefix, rest)) = raw_id.split_once('/')
+            && let Some((lbl, _)) = pm_by_pair.get(&(prefix.to_string(), rest.to_string()))
+        {
+            (prefix.to_string(), lbl.clone(), rest.to_string())
+        } else if has_catalog && known_model_enabled.get(&raw_id) == Some(&false) {
+            continue;
+        } else if has_catalog
+            && let Some((prefix, rest)) = raw_id.split_once('/')
+            && known_providers.contains(prefix)
+            && !origin_is_active(prefix, rest)
+        {
+            continue;
+        } else if !item.owned_by.trim().is_empty()
+            && item.owned_by != "zenpie"
+            && (!has_catalog || configured_provider_labels.contains_key(&item.owned_by))
+        {
+            let lbl = configured_provider_labels
+                .get(&item.owned_by)
+                .cloned()
+                .unwrap_or_else(|| item.owned_by.clone());
+            (item.owned_by.clone(), lbl, raw_id.clone())
         } else {
-            (String::new(), String::new())
+            if has_catalog {
+                // Skip orphaned local models that do not match any configured enabled provider.
+                continue;
+            }
+            (String::new(), String::new(), raw_id.clone())
         };
 
-        let display_model = if !provider_id.is_empty() {
-            id.strip_prefix(&format!("{provider_id}/"))
-                .filter(|r| !r.is_empty())
-                .unwrap_or(&id)
-                .to_string()
+        let collided = bare_provider_count
+            .get(&display_model)
+            .copied()
+            .unwrap_or(0)
+            > 1;
+
+        let effective_id = if !is_multi_provider && !provider_id.is_empty() {
+            let key = (provider_id.clone(), display_model.clone());
+            if !seen_provider_models.insert(key) {
+                continue;
+            }
+            if collided {
+                format!("{provider_id}/{display_model}")
+            } else {
+                raw_id.clone()
+            }
         } else {
-            id.clone()
+            raw_id.clone()
         };
+
+        if !seen_ids.insert(effective_id.clone()) {
+            continue;
+        }
 
         let mut native_ctx = pm_by_pair
             .get(&(provider_id.clone(), display_model.clone()))
@@ -276,7 +487,7 @@ fn build_model_picker_entries(
 
         let (effective_context, context_capped) = make_ctx(native_ctx);
         entries.push(ModelPickerEntry {
-            id,
+            id: effective_id,
             display_model,
             provider_id,
             provider_label,
@@ -287,9 +498,13 @@ fn build_model_picker_entries(
         });
     }
 
-    // Supplement with provider-qualified `{provider_id}/{model_id}` entries whenever two providers
-    // share the same bare model name (or when `detailed_models` has not yet populated a model).
+    // Supplement with enabled models from configured providers not yet represented above
+    // (using `{provider_id}/{model_id}` ONLY when 2+ configured providers expose the same bare model
+    // or when the bare name is already owned by another route).
     for prov in &provider_models.providers {
+        if !is_provider_entry_configured(prov, keypools) {
+            continue;
+        }
         let lbl = if prov.label.trim().is_empty() {
             prov.provider_id.clone()
         } else {
@@ -300,6 +515,10 @@ fn build_model_picker_entries(
                 continue;
             }
             let bare = m.id.trim().to_string();
+            let pair_key = (prov.provider_id.clone(), bare.clone());
+            if seen_provider_models.contains(&pair_key) {
+                continue;
+            }
             let collided = bare_provider_count.get(&bare).copied().unwrap_or(0) > 1;
             let qualified = format!("{}/{bare}", prov.provider_id);
             let candidate_id = if collided || seen_ids.contains(&bare) {
@@ -308,6 +527,7 @@ fn build_model_picker_entries(
                 bare.clone()
             };
             if seen_ids.insert(candidate_id.clone()) {
+                seen_provider_models.insert(pair_key);
                 let native_ctx = m.limit.as_ref().and_then(|l| l.context);
                 let (effective_context, context_capped) = make_ctx(native_ctx);
                 entries.push(ModelPickerEntry {
@@ -324,20 +544,27 @@ fn build_model_picker_entries(
         }
     }
 
-    // Include any custom router routes/aliases that were not already listed.
-    let (_, fallback_ids) = available_agent_models(router_settings, provider_models);
+    // Include any active custom router routes or peer aliases not already listed (strictly filtered
+    // by enabled state and configured providers; never fabricates vendor chips from `/` prefixes).
+    let (_, fallback_ids) =
+        available_agent_models_with_keypools(router_settings, provider_models, keypools);
     for id in fallback_ids {
+        let already_represented = seen_ids.contains(&id)
+            || entries
+                .iter()
+                .any(|e| e.matches_model_id(&id) || e.display_model == id);
+        if already_represented {
+            continue;
+        }
         if seen_ids.insert(id.clone()) {
-            let (provider_id, provider_label, display_model) =
-                if let Some((prefix, rest)) = id.split_once('/') {
-                    let lbl = provider_labels
-                        .get(prefix)
-                        .cloned()
-                        .unwrap_or_else(|| prefix.to_string());
-                    (prefix.to_string(), lbl, rest.to_string())
-                } else {
-                    (String::new(), "自定义路由".into(), id.clone())
-                };
+            let (provider_id, provider_label, display_model) = if let Some((prefix, rest)) =
+                id.split_once('/')
+                && let Some(lbl) = configured_provider_labels.get(prefix)
+            {
+                (prefix.to_string(), lbl.clone(), rest.to_string())
+            } else {
+                (String::new(), "自定义路由".into(), id.clone())
+            };
             entries.push(ModelPickerEntry {
                 id,
                 display_model,
@@ -366,6 +593,7 @@ fn resolve_model_entry<'a>(
     entries
         .iter()
         .find(|e| e.id == trimmed)
+        .or_else(|| entries.iter().find(|e| e.matches_model_id(trimmed)))
         .or_else(|| entries.iter().find(|e| e.display_model == trimmed))
 }
 
@@ -384,8 +612,12 @@ impl ShellView {
             None,
         );
 
-        let (gateway_default_model, _) =
-            available_agent_models(&live.router_settings, &live.provider_models);
+        let (gateway_default_model, _) = available_agent_models_with_keypools(
+            &live.router_settings,
+            &live.provider_models,
+            Some(live.keypools.as_slice()),
+        );
+        let drawer_open = live.agent_preview.is_some();
 
         let detected_rows: Vec<&LiveAgentRow> =
             live.agent_rows.iter().filter(|r| r.active).collect();
@@ -456,8 +688,39 @@ impl ShellView {
                 ),
             ));
         } else {
-            let mut tools_section = tonal_section(p).overflow_hidden();
-            for (idx, row) in detected_rows.iter().enumerate() {
+            let row_entries: Vec<Vec<ModelPickerEntry>> = detected_rows
+                .iter()
+                .map(|row| {
+                    let agent_id = canonical_agent_id(&row.plugin_id);
+                    build_model_picker_entries_with_keypools(
+                        &live.detailed_models,
+                        &live.provider_models,
+                        &live.router_settings,
+                        &live.model_policy,
+                        &agent_id,
+                        Some(live.keypools.as_slice()),
+                    )
+                })
+                .collect();
+            let any_row_has_effort =
+                detected_rows
+                    .iter()
+                    .zip(row_entries.iter())
+                    .any(|(row, entries)| {
+                        let eff = row
+                            .policy
+                            .default_model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or(gateway_default_model.as_deref());
+                        eff.and_then(|mid| resolve_model_entry(mid, entries))
+                            .is_some_and(|e| !e.reasoning_efforts.is_empty())
+                    });
+            let cols = AgentRowColumns::compute(drawer_open, any_row_has_effort);
+
+            let mut tools_section = tonal_section(p).flex_shrink_0().overflow_hidden();
+            for (idx, (row, entries)) in detected_rows.iter().zip(row_entries).enumerate() {
                 if idx > 0 {
                     tools_section = tools_section.child(hairline_h(p));
                 }
@@ -466,6 +729,8 @@ impl ShellView {
                 tools_section = tools_section.child(self.agent_stacked_row(
                     live,
                     row,
+                    entries,
+                    cols,
                     gateway_default_model.as_deref(),
                     is_expanded,
                     is_effort_open,
@@ -478,7 +743,7 @@ impl ShellView {
         // ------------------------------------------------------------ Collapsible 未检测到其他工具
         if undetected_total > 0 {
             let hover_bg = state_layer_hover(p, false);
-            let mut folded = tonal_section(p).overflow_hidden().child(
+            let mut folded = tonal_section(p).flex_shrink_0().overflow_hidden().child(
                 div()
                     .id("agents-toggle-undetected")
                     .h(px(46.))
@@ -634,12 +899,15 @@ impl ShellView {
             .into_any_element()
     }
 
-    /// Compact 52px Google Workspace row for a detected AI tool, with inline discrete
-    /// `思考深度` picker and expandable sync mode / dimension settings.
+    /// Compact 52px Google Workspace row for a detected AI tool, with aligned fixed-width model
+    /// & thinking-effort columns and expandable sync mode / dimension settings.
+    #[allow(clippy::too_many_arguments)]
     fn agent_stacked_row(
         &self,
         live: &LiveMatrix,
         row: &LiveAgentRow,
+        entries: Vec<ModelPickerEntry>,
+        cols: AgentRowColumns,
         gateway_default_model: Option<&str>,
         is_expanded: bool,
         is_effort_open: bool,
@@ -652,14 +920,6 @@ impl ShellView {
         let display_name = friendly_tool_name(&pid, &row.name);
         let policy = row.policy.clone();
         let mode = policy.mode;
-
-        let entries = build_model_picker_entries(
-            &live.detailed_models,
-            &live.provider_models,
-            &live.router_settings,
-            &live.model_policy,
-            &agent_id,
-        );
 
         let pinned_model = policy
             .default_model
@@ -725,27 +985,33 @@ impl ShellView {
 
         let model_pill = div()
             .id(SharedString::from(format!("agent-pick-model-{pid}")))
+            .w(px(cols.model_w))
+            .flex_none()
             .h(px(30.))
-            .max_w(px(280.))
-            .px(px(11.))
+            .px(px(12.))
             .rounded_full()
             .bg(c(p.surface_container_high()))
             .hover(move |d| d.bg(hover_bg))
             .cursor_pointer()
             .flex()
             .items_center()
+            .justify_between()
             .gap(px(6.))
             .child(
                 text(type_scale::SUB, p.text_primary, model_pill_text)
+                    .flex_1()
+                    .min_w_0()
                     .font_weight(weight(500))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis(),
             )
             .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(px(12.))
-                    .text_color(c(p.text_secondary)),
+                div().flex_none().flex().items_center().child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(12.))
+                        .text_color(c(p.text_secondary)),
+                ),
             )
             .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
                 open_agent_model_sheet(
@@ -771,8 +1037,9 @@ impl ShellView {
             let active_eff = is_effort_open || current_effort.is_some();
             div()
                 .id(SharedString::from(format!("agent-effort-pill-{pid}")))
+                .w_full()
                 .h(px(30.))
-                .px(px(11.))
+                .px(px(12.))
                 .rounded_full()
                 .bg(if active_eff {
                     c(p.primary_container())
@@ -783,7 +1050,8 @@ impl ShellView {
                 .cursor_pointer()
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .justify_between()
+                .gap(px(6.))
                 .child(
                     text(
                         type_scale::SUB,
@@ -794,16 +1062,24 @@ impl ShellView {
                         },
                         eff_label,
                     )
+                    .flex_1()
+                    .min_w_0()
                     .font_weight(weight(500))
-                    .whitespace_nowrap(),
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
                 )
-                .child(Icon::new(IconName::ChevronDown).size(px(12.)).text_color(c(
-                    if active_eff {
-                        p.on_primary_container()
-                    } else {
-                        p.text_secondary
-                    },
-                )))
+                .child(
+                    div().flex_none().flex().items_center().child(
+                        Icon::new(IconName::ChevronDown).size(px(12.)).text_color(c(
+                            if active_eff {
+                                p.on_primary_container()
+                            } else {
+                                p.text_secondary
+                            },
+                        )),
+                    ),
+                )
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     with_agents_ui(|s| {
                         if s.effort_picker_agent.as_deref() == Some(pid_eff.as_str()) {
@@ -816,10 +1092,19 @@ impl ShellView {
                 }))
         });
 
+        let effort_col = cols.show_effort_col.then(|| {
+            let mut slot = div().w(px(cols.effort_w)).flex_none().flex().items_center();
+            if let Some(pill) = effort_pill {
+                slot = slot.child(pill);
+            }
+            slot
+        });
+
         // Optional Context Cap hint jumping directly to 路由与限制
         let cap_hint = context_cap.map(|cap| {
             div()
                 .id(SharedString::from(format!("agent-ctx-cap-{pid}")))
+                .max_w_full()
                 .h(px(28.))
                 .px(px(9.))
                 .rounded_full()
@@ -834,7 +1119,9 @@ impl ShellView {
                         format!("上下文上限 {}", format_context_tokens(cap)),
                     )
                     .font_features(TABULAR_NUMS.clone())
-                    .whitespace_nowrap(),
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.goto(PageId::Routing);
@@ -934,18 +1221,17 @@ impl ShellView {
                 cx.notify();
             }));
 
-        // Main compact 52px row
+        // Main compact 52px columnar row: Name | Fixed Model Pill | Fixed Effort Slot | Cap Hint | Trailing Actions
         let top_row = div()
             .min_h(px(52.))
             .px(px(18.))
             .py(px(8.))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(12.))
+            .gap(px(cols.row_gap))
             .child(
                 div()
-                    .w(px(156.))
+                    .w(px(cols.name_w))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -953,22 +1239,23 @@ impl ShellView {
                     .child(dot(p, status_dot))
                     .child(
                         text(type_scale::BODY, p.text_primary, display_name)
+                            .flex_1()
+                            .min_w_0()
                             .font_weight(weight(600))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis(),
                     ),
             )
+            .child(model_pill)
+            .when_some(effort_col, |d, col| d.child(col))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.))
-                    .child(model_pill)
-                    .when_some(effort_pill, |d, pill| d.child(pill))
+                    .overflow_hidden()
                     .when_some(cap_hint, |d, hint| d.child(hint)),
             )
             .child(
@@ -976,6 +1263,7 @@ impl ShellView {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap(px(8.))
                     .child(sync_btn)
                     .child(expand_btn),
@@ -2165,8 +2453,11 @@ impl Render for AgentDefaultModelSheet {
             );
         } else {
             for (idx, entry) in filtered.into_iter().enumerate() {
-                let is_selected = current == Some(entry.id.as_str());
-                let is_gw = self.gateway_default.as_deref() == Some(entry.id.as_str());
+                let is_selected = current.is_some_and(|cur| entry.matches_model_id(cur));
+                let is_gw = self
+                    .gateway_default
+                    .as_deref()
+                    .is_some_and(|gw| entry.matches_model_id(gw));
                 let picked = entry.id.clone();
 
                 let mut meta_parts = Vec::new();
@@ -2402,5 +2693,258 @@ mod tests {
         assert_eq!(zenmux.effective_context, Some(200_000));
         assert!(!zenmux.context_capped);
         assert!(zenmux.reasoning_efforts.is_empty());
+        // Colliding single-provider entries must not also emit a duplicate bare entry.
+        assert_eq!(entries.len(), 2);
+    }
+
+    #[core::prelude::v1::test]
+    fn model_picker_hides_disabled_vendors_and_never_duplicates_single_provider_glm() {
+        use zenpie_api::{PoolKeyStatus, PoolStatus, ProviderModelFetchStatus};
+
+        let keypools = vec![
+            PoolStatus {
+                plugin: "provider-glm".into(),
+                pool: "glm-bigmodel-coding".into(),
+                strategy: "round_robin".into(),
+                keys: vec![PoolKeyStatus {
+                    id: 1,
+                    health: "healthy".into(),
+                    ..Default::default()
+                }],
+            },
+            PoolStatus {
+                plugin: "provider-minimax".into(),
+                pool: "minimax-cn".into(),
+                strategy: "round_robin".into(),
+                keys: vec![PoolKeyStatus {
+                    id: 1,
+                    health: "healthy".into(),
+                    ..Default::default()
+                }],
+            },
+            PoolStatus {
+                plugin: "provider-zenmux".into(),
+                pool: "zenmux-builder".into(),
+                strategy: "round_robin".into(),
+                keys: vec![PoolKeyStatus {
+                    id: 1,
+                    health: "healthy".into(),
+                    ..Default::default()
+                }],
+            },
+        ];
+
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                // Unconfigured GLM Pay As You Go (no keypool) MUST NEVER leak.
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel".into(),
+                    label: "Zhipu GLM Pay As You Go (CN · BigModel)".into(),
+                    pool: "glm-bigmodel".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    models: vec![ProviderModelItem {
+                        id: "glm-5.4".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                // Configured GLM Coding Plan with 1 enabled model + 1 disabled model.
+                ProviderModelsEntry {
+                    plugin_id: "provider-glm".into(),
+                    provider_id: "glm-bigmodel-coding".into(),
+                    label: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                    pool: "glm-bigmodel-coding".into(),
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        ProviderModelItem {
+                            id: "glm-5.4".into(),
+                            enabled: true,
+                            limit: Some(ProviderModelLimit {
+                                context: Some(1_048_576),
+                                output: Some(64_000),
+                            }),
+                            reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                            ..Default::default()
+                        },
+                        ProviderModelItem {
+                            id: "glm-4.5".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                // Configured MiniMax (China) with 1 enabled model.
+                ProviderModelsEntry {
+                    plugin_id: "provider-minimax".into(),
+                    provider_id: "minimax-cn".into(),
+                    label: "MiniMax (China)".into(),
+                    pool: "minimax-cn".into(),
+                    selection_mode: "allowlist".into(),
+                    models: vec![ProviderModelItem {
+                        id: "MiniMax-M4".into(),
+                        enabled: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                // Configured ZenMux Builder Plan with 1 enabled model + multiple disabled vendor-prefixed models.
+                ProviderModelsEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux-builder".into(),
+                    label: "ZenMux Builder Plan".into(),
+                    pool: "zenmux-builder".into(),
+                    selection_mode: "allowlist".into(),
+                    models: vec![
+                        ProviderModelItem {
+                            id: "anthropic/claude-sonnet-4".into(),
+                            enabled: true,
+                            ..Default::default()
+                        },
+                        ProviderModelItem {
+                            id: "atria-asi/model-x".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                        ProviderModelItem {
+                            id: "baidu/ernie-x1".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                        ProviderModelItem {
+                            id: "deepseek/deepseek-r1".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                        ProviderModelItem {
+                            id: "qwen/qwen3-coder".into(),
+                            enabled: false,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Detailed models returned by /v1/models (even if a stale duplicate qualified entry crept in).
+        let detailed = vec![
+            InferenceModelItem {
+                id: "glm-5.4".into(),
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-glm".into(),
+                    provider: "glm-bigmodel-coding".into(),
+                    label: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                }],
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..Default::default()
+            },
+            InferenceModelItem {
+                id: "glm-bigmodel-coding/glm-5.4".into(),
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-glm".into(),
+                    provider: "glm-bigmodel-coding".into(),
+                    label: "Zhipu GLM Coding Plan (CN · BigModel)".into(),
+                }],
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..Default::default()
+            },
+            InferenceModelItem {
+                id: "MiniMax-M4".into(),
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-minimax".into(),
+                    provider: "minimax-cn".into(),
+                    label: "MiniMax (China)".into(),
+                }],
+                ..Default::default()
+            },
+            InferenceModelItem {
+                id: "anthropic/claude-sonnet-4".into(),
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux-builder".into(),
+                    label: "ZenMux Builder Plan".into(),
+                }],
+                ..Default::default()
+            },
+        ];
+
+        // Legacy router_settings containing ALL disabled ZenMux vendor routes + unconfigured GLM PayG.
+        let router_settings = serde_json::json!({
+            "default_route": "MiniMax-M4",
+            "routes": [
+                {"name": "glm-5.4", "candidates": [{"plugin": "provider-glm", "provider": "glm-bigmodel", "model": "glm-5.4"}]},
+                {"name": "glm-4.5", "candidates": [{"plugin": "provider-glm", "provider": "glm-bigmodel-coding", "model": "glm-4.5"}]},
+                {"name": "atria-asi/model-x", "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "atria-asi/model-x"}]},
+                {"name": "baidu/ernie-x1", "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "baidu/ernie-x1"}]},
+                {"name": "deepseek/deepseek-r1", "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "deepseek/deepseek-r1"}]},
+                {"name": "qwen/qwen3-coder", "candidates": [{"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "qwen/qwen3-coder"}]}
+            ]
+        });
+
+        let entries = build_model_picker_entries_with_keypools(
+            &detailed,
+            &pm,
+            &router_settings,
+            &ModelPolicyDto::default(),
+            "zed",
+            Some(&keypools),
+        );
+
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["glm-5.4", "MiniMax-M4", "anthropic/claude-sonnet-4"],
+            "ONLY enabled models from configured providers may appear, with zero bare+prefixed duplicates"
+        );
+
+        // Provider filter chips must contain ONLY the 3 configured providers — NEVER bogus vendor prefixes!
+        let provider_ids: BTreeSet<&str> = entries
+            .iter()
+            .filter(|e| !e.provider_id.is_empty())
+            .map(|e| e.provider_id.as_str())
+            .collect();
+        assert_eq!(
+            provider_ids,
+            BTreeSet::from(["glm-bigmodel-coding", "minimax-cn", "zenmux-builder"])
+        );
+        assert!(!provider_ids.contains("anthropic"));
+        assert!(!provider_ids.contains("baidu"));
+        assert!(!provider_ids.contains("deepseek"));
+        assert!(!provider_ids.contains("qwen"));
+        assert!(!provider_ids.contains("glm-bigmodel"));
+
+        // Legacy saved qualified ID `glm-bigmodel-coding/glm-5.4` still resolves to the single `glm-5.4` entry.
+        let resolved =
+            resolve_model_entry("glm-bigmodel-coding/glm-5.4", &entries).expect("resolved glm");
+        assert_eq!(resolved.id, "glm-5.4");
+        assert_eq!(resolved.reasoning_efforts.len(), 3);
+        assert!(resolved.matches_model_id("glm-bigmodel-coding/glm-5.4"));
+    }
+
+    #[core::prelude::v1::test]
+    fn agent_row_columns_align_model_and_effort_pills_identically_across_rows() {
+        let normal = AgentRowColumns::compute(false, true);
+        assert!(normal.show_effort_col);
+        assert_eq!(normal.name_w, AgentRowColumns::NORMAL_NAME_W);
+        assert_eq!(normal.model_w, AgentRowColumns::NORMAL_MODEL_W);
+        assert_eq!(normal.effort_w, AgentRowColumns::NORMAL_EFFORT_W);
+        // Every row uses the same fixed offsets regardless of model/provider label length.
+        assert_eq!(normal.model_col_x(), 160.0);
+        assert_eq!(normal.effort_col_x(), 452.0);
+        // Fits comfortably within MIN_WINDOW (960px) inner width (~796px) including trailing actions.
+        assert!(normal.effort_col_x() + normal.effort_w + 180.0 <= 796.0);
+
+        let no_effort = AgentRowColumns::compute(false, false);
+        assert!(!no_effort.show_effort_col);
+        assert_eq!(no_effort.effort_w, 0.0);
+
+        let drawer = AgentRowColumns::compute(true, true);
+        assert!(drawer.show_effort_col);
+        assert!(drawer.model_w < normal.model_w);
+        assert!(drawer.effort_col_x() < normal.effort_col_x());
     }
 }

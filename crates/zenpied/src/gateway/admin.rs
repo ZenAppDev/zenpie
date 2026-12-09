@@ -681,21 +681,36 @@ async fn remove_pool_key(
     State(s): State<Arc<Shared>>,
     Path((plugin, pool, key)): Path<(String, String, u64)>,
 ) -> AdminResult<Value> {
-    s.mutate_config("keypool.changed", |cfg| {
-        let keys = &mut cfg
-            .keypools
-            .get_mut(&plugin)
-            .and_then(|p| p.get_mut(&pool))
-            .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?
-            .keys;
-        let before = keys.len();
-        keys.retain(|k| k.id != key);
-        if keys.len() == before {
-            return Err(GatewayError::NotFound(format!("Key {key}")));
+    let pool_emptied = s.mutate_config("keypool.changed", |cfg| {
+        let is_empty = {
+            let keys = &mut cfg
+                .keypools
+                .get_mut(&plugin)
+                .and_then(|p| p.get_mut(&pool))
+                .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?
+                .keys;
+            let before = keys.len();
+            keys.retain(|k| k.id != key);
+            if keys.len() == before {
+                return Err(GatewayError::NotFound(format!("Key {key}")));
+            }
+            keys.is_empty()
+        };
+        if is_empty {
+            super::provider_models::prune_unconfigured_pool_routes(cfg, &plugin, &pool);
         }
-        Ok(())
+        Ok(is_empty)
     })?;
     s.rebuild_keypools()?;
+    if pool_emptied {
+        let evicted = s.provider_models.remove_pool(&plugin, &pool);
+        if evicted > 0 {
+            s.emit(
+                "provider.models_updated",
+                json!({"plugin_id": plugin, "pool": pool, "evicted": evicted}),
+            );
+        }
+    }
     s.emit("keypool.changed", json!({"plugin": plugin, "pool": pool}));
     Ok(Json(json!({"ok": true})))
 }

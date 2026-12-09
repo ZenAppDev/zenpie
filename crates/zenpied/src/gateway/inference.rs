@@ -51,8 +51,8 @@ use super::pipeline::{
 };
 use super::protocol::{TranslationError, attach_warning_header, normalize_protocol, same_protocol};
 use super::provider_models::{
-    EFFORT_ORDER, clamp_effort, is_anthropic_adaptive_model, is_gemini_3_or_newer,
-    normalize_effort_list,
+    EFFORT_ORDER, active_provider_plugins, clamp_effort, has_configured_key,
+    is_anthropic_adaptive_model, is_gemini_3_or_newer, normalize_effort_list,
 };
 use super::routing::{
     RouteFeatures, RouterStepReply, build_prompt_digest, extract_route_features,
@@ -745,7 +745,11 @@ fn resolve_provider_qualified_candidates(
     inbound_protocol: &str,
     translatable_protocols: &[String],
 ) -> Vec<RouteCandidate> {
-    let Some((entry, item)) = s.provider_models.find_by_provider_qualified(cfg, model) else {
+    let active_plugins = active_provider_plugins(s);
+    let Some((entry, item)) = s
+        .provider_models
+        .find_by_provider_qualified_for_active_plugins(cfg, &active_plugins, model)
+    else {
         return Vec::new();
     };
     let raw_protos = if item.protocols.is_empty() {
@@ -872,13 +876,62 @@ fn default_protocols() -> Vec<String> {
     ]
 }
 
-/// 收集本节点自有模型、支持协议、供应商来源与能力元数据（过滤停用模型，不含任何 Peer 模型，
+/// Determine whether a route candidate targeting `(plugin, provider, pool)` comes from an
+/// unconfigured active provider plugin and therefore must not leak into model catalogs.
+///
+/// Preserves explicit manual user aliases to a plugin that has no configured pools yet (such as
+/// pre-login OAuth aliases where `route_name != up_model` and `auto_discovered == false`), while
+/// strictly excluding auto-discovered routes, bare model routes (`route_name == up_model`), and
+/// unconfigured sibling variants of a plugin that already has another configured pool (e.g.
+/// unconfigured `glm-bigmodel` Pay-As-You-Go alongside configured `glm-bigmodel-coding`).
+#[allow(clippy::too_many_arguments)]
+fn is_unconfigured_provider_candidate(
+    cfg: &zenpie_core::config::GatewayConfig,
+    active_plugins: &BTreeSet<String>,
+    pm_snap: &zenpie_api::ProviderModelsResponse,
+    plugin: &str,
+    provider: &str,
+    pool: &str,
+    auto_discovered: bool,
+    route_name: &str,
+    up_model: &str,
+) -> bool {
+    if plugin.is_empty() || provider.is_empty() || !active_plugins.contains(plugin) {
+        return false;
+    }
+    let effective_pool = if pool.trim().is_empty() {
+        provider
+    } else {
+        pool.trim()
+    };
+    if has_configured_key(cfg, plugin, effective_pool) {
+        return false;
+    }
+    if auto_discovered || route_name == up_model {
+        return true;
+    }
+    let sibling_pool_configured = cfg
+        .keypools
+        .get(plugin)
+        .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()));
+    if sibling_pool_configured {
+        return true;
+    }
+    pm_snap.providers.iter().any(|e| {
+        e.plugin_id == plugin
+            && e.provider_id == provider
+            && e.status == ProviderModelFetchStatus::Unconfigured
+    })
+}
+
+/// 收集本节点自有模型、支持协议、供应商来源与能力元数据（过滤停用模型与未配置供应商，不含任何 Peer 模型，
 /// 用于 `/v1/models`、`/v1beta/models` 与 `/v1/federation/catalog`）。
 async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
     let cfg = s.config();
-    let pm_snap = s
-        .provider_models
-        .snapshot_with_config(super::now_secs(), &cfg);
+    let active_plugins = active_provider_plugins(s);
+    let pm_snap =
+        s.provider_models
+            .snapshot_for_active_plugins(super::now_secs(), &cfg, &active_plugins);
     let router_cfg = if !cfg.router.is_empty() {
         cfg.router.clone()
     } else {
@@ -889,6 +942,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
 
     let mut provider_labels: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut provider_only_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut provider_only_plugins: BTreeMap<String, String> = BTreeMap::new();
     let mut model_meta: BTreeMap<(String, String, String), zenpie_api::ProviderModelItem> =
         BTreeMap::new();
     let mut model_id_index: BTreeMap<
@@ -896,6 +950,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         Vec<(String, String, String, zenpie_api::ProviderModelItem)>,
     > = BTreeMap::new();
     for entry in &pm_snap.providers {
+        if entry.status == ProviderModelFetchStatus::Unconfigured {
+            continue;
+        }
         let lbl = if entry.label.trim().is_empty() {
             entry.provider_id.clone()
         } else {
@@ -908,6 +965,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         provider_only_labels
             .entry(entry.provider_id.clone())
             .or_insert_with(|| lbl.clone());
+        provider_only_plugins
+            .entry(entry.provider_id.clone())
+            .or_insert_with(|| entry.plugin_id.clone());
         for item in &entry.models {
             model_meta.insert(
                 (
@@ -956,7 +1016,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 .get("allow_protocol_translation")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let mut raw_origins: Vec<(String, String, String)> = m
+            let exact_route = router_cfg.resolve_route_exact(id);
+            let route_auto_discovered = exact_route.as_ref().is_some_and(|r| r.auto_discovered);
+            let mut raw_origins: Vec<(String, String, String, String)> = m
                 .get("origins")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -979,7 +1041,30 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(id)
                                 .to_string();
-                            Some((plugin, provider, up_model))
+                            let pool = o
+                                .get("pool")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    exact_route.as_ref().and_then(|r| {
+                                        r.candidates
+                                            .iter()
+                                            .find(|c| {
+                                                !c.is_peer()
+                                                    && c.provider.as_deref()
+                                                        == Some(provider.as_str())
+                                                    && (plugin.is_empty()
+                                                        || c.plugin.as_deref()
+                                                            == Some(plugin.as_str()))
+                                            })
+                                            .and_then(|c| c.pool.clone())
+                                            .filter(|s| !s.trim().is_empty())
+                                    })
+                                })
+                                .unwrap_or_else(|| provider.clone());
+                            Some((plugin, provider, pool, up_model))
                         })
                         .collect()
                 })
@@ -989,7 +1074,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if raw_origins.is_empty()
-                && let Some(route) = router_cfg.resolve_route_exact(id)
+                && let Some(route) = &exact_route
             {
                 for c in &route.candidates {
                     if c.is_peer() {
@@ -998,13 +1083,20 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     }
                     let plugin = c.plugin.as_deref().unwrap_or_default().trim().to_string();
                     let provider = c.provider.as_deref().unwrap_or_default().trim().to_string();
+                    let pool = c
+                        .pool
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&provider)
+                        .to_string();
                     let up_model = if c.model.trim().is_empty() {
                         id.to_string()
                     } else {
                         c.model.trim().to_string()
                     };
                     if !provider.is_empty() {
-                        raw_origins.push((plugin, provider, up_model));
+                        raw_origins.push((plugin, provider, pool, up_model));
                     }
                 }
             }
@@ -1015,20 +1107,41 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let mut default_effort: Option<String> = None;
 
             if !raw_origins.is_empty() {
-                for (plugin, provider, up_model) in &raw_origins {
-                    if !plugin.is_empty()
+                for (plugin, provider, pool, up_model) in &raw_origins {
+                    let eff_plugin = if !plugin.is_empty() {
+                        plugin.clone()
+                    } else {
+                        provider_only_plugins
+                            .get(provider)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    if !eff_plugin.is_empty()
                         && !provider.is_empty()
-                        && !cfg.is_model_enabled(plugin, provider, up_model)
+                        && !cfg.is_model_enabled(&eff_plugin, provider, up_model)
                     {
                         continue;
                     }
+                    if is_unconfigured_provider_candidate(
+                        &cfg,
+                        &active_plugins,
+                        &pm_snap,
+                        &eff_plugin,
+                        provider,
+                        pool,
+                        route_auto_discovered,
+                        id,
+                        up_model,
+                    ) {
+                        continue;
+                    }
                     let label = provider_labels
-                        .get(&(plugin.clone(), provider.clone()))
+                        .get(&(eff_plugin.clone(), provider.clone()))
                         .or_else(|| provider_only_labels.get(provider))
                         .cloned()
                         .unwrap_or_else(|| provider.clone());
                     let origin = ModelProviderOrigin {
-                        plugin: plugin.clone(),
+                        plugin: eff_plugin.clone(),
                         provider: provider.clone(),
                         label,
                     };
@@ -1038,9 +1151,9 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     bare_providers
                         .entry(up_model.clone())
                         .or_default()
-                        .insert((plugin.clone(), provider.clone()));
+                        .insert((eff_plugin.clone(), provider.clone()));
                     if let Some(meta) =
-                        model_meta.get(&(plugin.clone(), provider.clone(), up_model.clone()))
+                        model_meta.get(&(eff_plugin.clone(), provider.clone(), up_model.clone()))
                     {
                         if merged_limit.is_none() && meta.limit.is_some() {
                             merged_limit = meta.limit.clone();
@@ -1100,8 +1213,8 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     }
 
     // Disambiguate colliding enabled models via `{provider_id}/{model_id}` whenever
-    // 2+ enabled providers expose the same bare model ID, or when an enabled provider
-    // is not covered by the bare model's route candidates.
+    // 2+ configured enabled providers expose the same bare model ID, or when an enabled configured
+    // provider is not yet covered by a bare route candidate.
     let mut enabled_provider_count: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &pm_snap.providers {
         if entry.status != ProviderModelFetchStatus::Ok {
@@ -1130,7 +1243,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let already_on_bare = bare_providers.get(&item.id).is_some_and(|set| {
                 set.contains(&(entry.plugin_id.clone(), entry.provider_id.clone()))
             });
-            if !seen_ids.contains(&item.id) || (already_on_bare && !collides) {
+            if already_on_bare && !collides {
                 continue;
             }
             let qualified = format!("{}/{}", entry.provider_id, item.id);
@@ -3922,9 +4035,16 @@ async fn proxy_dispatch(
         }
         let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
         let eff_model = candidate.model.as_deref().unwrap_or(&model);
-        if !candidate.plugin.is_empty()
+        let eff_plugin = if !candidate.plugin.is_empty() {
+            candidate.plugin.clone()
+        } else {
+            s.provider_models
+                .resolve_plugin_for_provider(&candidate.provider)
+                .unwrap_or_default()
+        };
+        if !eff_plugin.is_empty()
             && !candidate.provider.is_empty()
-            && !cfg_snapshot.is_model_enabled(&candidate.plugin, &candidate.provider, eff_model)
+            && !cfg_snapshot.is_model_enabled(&eff_plugin, &candidate.provider, eff_model)
         {
             tb.hop(provider_hop(
                 candidate,
@@ -6040,6 +6160,77 @@ mod tests {
         // Non-effort 400 error MUST NOT trigger effort clamping
         let unrelated = br#"{"error":{"message":"Invalid max_tokens value, must be low or high"}}"#;
         assert_eq!(parse_effort_refusal_accepted(unrelated, "xhigh"), None);
+    }
+
+    #[test]
+    fn unconfigured_provider_candidate_guard_excludes_siblings_and_legacy_bare_routes() {
+        let mut cfg = zenpie_core::config::GatewayConfig::default();
+        let master = zenpie_core::crypto::MasterKey::generate().expect("master key");
+        cfg.add_pool_key(
+            &master,
+            "provider-glm",
+            "glm-bigmodel-coding",
+            zenpie_core::config::NewPoolKey {
+                label: "coding",
+                secret: "sk-coding",
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .expect("add key");
+        let active_plugins =
+            BTreeSet::from(["provider-glm".to_string(), "provider-copilot".to_string()]);
+        let empty_pm = zenpie_api::ProviderModelsResponse::default();
+
+        // Configured variant is allowed.
+        assert!(!is_unconfigured_provider_candidate(
+            &cfg,
+            &active_plugins,
+            &empty_pm,
+            "provider-glm",
+            "glm-bigmodel-coding",
+            "glm-bigmodel-coding",
+            true,
+            "glm-5.4",
+            "glm-5.4",
+        ));
+        // Unconfigured sibling variant (Pay-As-You-Go) is ALWAYS excluded, even on manual routes.
+        assert!(is_unconfigured_provider_candidate(
+            &cfg,
+            &active_plugins,
+            &empty_pm,
+            "provider-glm",
+            "glm-bigmodel",
+            "glm-bigmodel",
+            false,
+            "my-glm",
+            "glm-5.4",
+        ));
+        // Legacy pre-auto_discovered bare model route (`route_name == up_model`) without keys is excluded.
+        assert!(is_unconfigured_provider_candidate(
+            &cfg,
+            &active_plugins,
+            &empty_pm,
+            "provider-copilot",
+            "copilot",
+            "copilot",
+            false,
+            "gpt-4o",
+            "gpt-4o",
+        ));
+        // Manual pre-login alias (`route_name != up_model`, `auto_discovered == false`, no sibling keys)
+        // stays visible (preserves pre-OAuth manual alias compatibility).
+        assert!(!is_unconfigured_provider_candidate(
+            &cfg,
+            &active_plugins,
+            &empty_pm,
+            "provider-copilot",
+            "copilot",
+            "copilot",
+            false,
+            "copilot",
+            "gpt-4o",
+        ));
     }
 }
 
