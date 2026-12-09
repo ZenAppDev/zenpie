@@ -7,7 +7,9 @@
   },
   "scripts": {
     "context:setup": "docstrata init",
-    "context:check": "docstrata check --no-write",
+    "context:check": "docstrata check --no-write && node scripts/context-lint.mjs",
+    "context:lint": "node scripts/context-lint.mjs",
+    "context:test": "node --test scripts/context-lint.test.mjs",
     "context:index": "docstrata index"
   },
   "devDependencies": {
