@@ -41,6 +41,8 @@ allow = [
   "Unicode-DFS-2016",
   "Zlib",
   "MPL-2.0",
+  # Eclipse Public License 2.0（弱著佐权文件级许可）；仅 Windows MSVC 构建引入 vc-ltl 共享系统 CRT（ADR-0012）
+  "EPL-2.0",
   "CC0-1.0",
   "BSL-1.0",
   "OpenSSL",
@@ -74,8 +76,8 @@ deny = [
   { name = "bzip2-sys" },
   # 自带 C 源码的数据库驱动
   { name = "libsqlite3-sys" },
-  # 自带 C 源码的字体栈：ADR-0004 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
-  # 网关树由 tests/deps 的 gateway-zero-c 规则另行拦截，不受这里的 wrappers 影响。
+  # 自带 C 源码的字体栈：ADR-0012 只允许 gpui 在 Linux 桌面经 zed-font-kit 引入；
+  # 核心与网关树由 tests/deps 的 gateway-zero-c 规则另行拦截，不受这里的 wrappers 影响。
   { name = "freetype-sys", wrappers = ["zed-font-kit"] },
 ]
 

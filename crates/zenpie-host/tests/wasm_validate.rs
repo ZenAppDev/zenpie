@@ -273,7 +273,7 @@ async fn lazy_translation_does_not_trap_at_fuel_slice_boundary() {
     assert!(out.value.is_none());
 }
 
-// ---------- 0.1 兼容代（core-wasm-abi.md §8 第 4 条） ----------
+// ---------- 预发布 0.1 已退役，不再支持（core-wasm-abi.md §11） ----------
 
 /// 0.1 SDK 产出的 observer：段、导入模块与导出名全部带 0.1 版本号。
 fn legacy_module(extra: &str) -> Vec<u8> {
@@ -291,29 +291,27 @@ fn legacy_module(extra: &str) -> Vec<u8> {
     wat::parse_str(&wat).unwrap_or_else(|e| panic!("WAT 不合法：{e}\n{wat}"))
 }
 
-fn check_legacy(bytes: &[u8]) -> Result<(), LoadError> {
-    WasmRuntime::default()
-        .compile(bytes, &manifest_with_abi("observer", "0.1"))
-        .map(|_| ())
-}
-
 #[test]
-fn legacy_0_1_plugins_still_load() {
+fn legacy_0_1_plugins_are_rejected() {
+    let rt = WasmRuntime::default();
     let imports = r#"(import "zenpie:plugin/host@0.1.0" "log" (func (param i32 i32) (result i64)))
   (import "zenpie:abi@0.1" "take" (func (param i32 i32)))"#;
-    check_legacy(&legacy_module(imports)).expect("0.1 插件必须继续可加载");
-}
-
-#[test]
-fn generations_cannot_be_mixed() {
-    // 0.1 段 + 1.0 导入：按 0.1 代核对，1.0 模块名不在白名单内
-    let new_import =
-        r#"(import "zenpie:plugin/host@1.0.0" "log" (func (param i32 i32) (result i64)))"#;
+    // 0.1 段 + 0.1 清单：预发布代已退役，必须拒绝
     assert_eq!(
-        check_legacy(&legacy_module(new_import))
+        rt.compile(
+            &legacy_module(imports),
+            &manifest_with_abi("observer", "0.1")
+        )
+        .expect_err("0.1 插件必须被拒")
+        .code(),
+        "abi_incompatible"
+    );
+    // 0.1 段 + 1.0 清单
+    assert_eq!(
+        rt.compile(&legacy_module(""), &manifest("observer"))
             .expect_err("必须被拒")
             .code(),
-        "abi_import_unknown"
+        "abi_incompatible"
     );
     // 1.0 段 + 0.1 导入
     let old_import =
@@ -324,15 +322,7 @@ fn generations_cannot_be_mixed() {
             .code(),
         "abi_import_unknown"
     );
-    // 段说 0.1、清单说 1.0
-    assert_eq!(
-        WasmRuntime::default()
-            .compile(&legacy_module(""), &manifest("observer"))
-            .expect_err("必须被拒")
-            .code(),
-        "abi_incompatible"
-    );
-    // 段的 abi 与 wit 不是同一代
+    // 段的 abi 与 wit 不匹配
     let skewed = r#"(@custom "zenpie:abi" "{\"abi\":\"1.0\",\"wit\":\"zenpie:plugin@0.1.0\",\"worlds\":[\"observer-plugin\"]}")"#;
     assert_eq!(
         check(&module("", Some(skewed)), "observer")
@@ -340,22 +330,4 @@ fn generations_cannot_be_mixed() {
             .code(),
         "abi_incompatible"
     );
-}
-
-#[tokio::test]
-async fn legacy_0_1_exports_are_called_by_their_own_name() {
-    let m = manifest_with_abi("observer", "0.1");
-    let rt = WasmRuntime::default();
-    let compiled = rt.compile(&legacy_module(""), &m).expect("compile");
-    let plugin = rt.plugin(compiled, &m, zenpie_host::wasm::HostServices::default());
-    let out = plugin
-        .call(
-            &zenpie_host::bus::CallContext::host(),
-            "observer",
-            "on-event",
-            b"{}".to_vec(),
-        )
-        .await
-        .expect("宿主必须按 @0.1.0 导出名调用旧插件");
-    assert!(out.value.is_none());
 }

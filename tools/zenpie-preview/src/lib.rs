@@ -17,7 +17,7 @@ use zenpie_host::{HostPolicy, Manifest};
 /// 声明式界面文档（插件 `dump_decl` 或开发者离线编写的 `ui.json`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeclDocument {
-    /// `zenpie-decl` 协议版本（支持 `"0.1"` / `"1.0"` / `"1.x"` 前向兼容）。
+    /// `zenpie-decl` 协议版本（支持 `"1.0"` / `"1.x"` 前向兼容）。
     #[serde(default = "default_decl_version")]
     pub decl_version: String,
     /// 页面标准模板。
@@ -140,8 +140,8 @@ fn validate_decl_version(version: &str) -> Result<()> {
         .next()
         .and_then(|s| s.parse().ok())
         .with_context(|| format!("非法 decl_version：`{version}`"))?;
-    if major > 1 {
-        bail!("不支持的主版本 decl_version `{version}`（当前预览器支持 0.x 与 1.x 前向降级）");
+    if major != 1 {
+        bail!("不支持的主版本 decl_version `{version}`（当前预览器仅支持 1.x 前向降级）");
     }
     Ok(())
 }
@@ -316,5 +316,14 @@ cardinality = "multi"
 
         assert!(preview_plugin_dir(&tmp, Some(&decl_path)).is_err());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_legacy_0_1_decl_version() {
+        let err = validate_decl_version("0.1").expect_err("0.1 decl_version must be rejected");
+        assert!(err.to_string().contains("1.x"));
+        assert!(validate_decl_version("1.0").is_ok());
+        assert!(validate_decl_version("1.2").is_ok());
+        assert!(validate_decl_version("2.0").is_err());
     }
 }

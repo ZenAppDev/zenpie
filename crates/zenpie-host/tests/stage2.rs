@@ -17,8 +17,8 @@ fn manifest(id: &str, slot: &str, kind: &str) -> Manifest {
 schema_version = 1
 id = "{id}"
 name = "{id}"
-version = "0.1.0"
-abi_version = "0.1"
+version = "1.0.0"
+abi_version = "1.0"
 kind = "{kind}"
 activation = "lazy"
 repository = "https://github.com/example/{id}"

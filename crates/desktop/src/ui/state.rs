@@ -1,0 +1,744 @@
+//! 实时运行态数据模型（`LiveMatrix`）、后台会话订阅、窗口几何持久化与公共格式化工具。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{
+    KeySummary, LogEntry, McpServerInfo, McpServerTestResult, MiddlewareBinding, ObserverBinding,
+    PeerInfo, PipelineConfig, PipelineStatus, PoolStatus, ProviderDescriptorInfo,
+    ProviderModelsResponse, ProviderQuotaResponse, StorageStats, SyncStatus, ZoneProfile,
+};
+
+use super::*;
+use crate::agent_sync::GlobalRulesSnapshot;
+use crate::federation::TraceRow;
+use crate::matrix::MatrixRow;
+use crate::plugins::{
+    ApprovalDialogModel, LocalPluginsSnapshot, RemoteCatalogSnapshot, RemoveConfirmModel,
+};
+use crate::prefs::DesktopPrefs;
+use crate::session::{
+    self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, Update,
+};
+
+/// 逐行 Diff 的行类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiffKind {
+    Context,
+    Removed,
+    Added,
+}
+
+/// 逐行 Diff 的一行结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DiffLine {
+    pub(super) kind: DiffKind,
+    pub(super) text: String,
+}
+
+/// 基于 LCS 计算 `before` 与 `after` 的真实逐行增删对比（超出行数保护上限时回退为整块替换）。
+pub(super) fn unified_diff_lines(before: Option<&str>, after: Option<&str>) -> Vec<DiffLine> {
+    let old: Vec<&str> = before.map(|s| s.lines().collect()).unwrap_or_default();
+    let new: Vec<&str> = after.map(|s| s.lines().collect()).unwrap_or_default();
+    if old == new {
+        return Vec::new();
+    }
+    const MAX_LCS_LINES: usize = 400;
+    if old.len() > MAX_LCS_LINES || new.len() > MAX_LCS_LINES {
+        let mut out = Vec::with_capacity(old.len() + new.len());
+        for l in old {
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: l.to_string(),
+            });
+        }
+        for l in new {
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: l.to_string(),
+            });
+        }
+        return out;
+    }
+    let m = old.len();
+    let n = new.len();
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if old[i] == new[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if old[i] == new[j] {
+            out.push(DiffLine {
+                kind: DiffKind::Context,
+                text: old[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(DiffLine {
+                kind: DiffKind::Removed,
+                text: old[i].to_string(),
+            });
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: DiffKind::Added,
+                text: new[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < m {
+        out.push(DiffLine {
+            kind: DiffKind::Removed,
+            text: old[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < n {
+        out.push(DiffLine {
+            kind: DiffKind::Added,
+            text: new[j].to_string(),
+        });
+        j += 1;
+    }
+    out
+}
+
+/// 命令面板动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PaletteAction {
+    Goto(PageId),
+    ToggleTheme,
+    RefreshPlugins,
+    CheckUpdates,
+}
+
+/// 命令面板候选项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PaletteItem {
+    pub(super) title: String,
+    pub(super) subtitle: String,
+    pub(super) keywords: String,
+    pub(super) action: PaletteAction,
+}
+
+/// 按关键词（不区分大小写、多词 AND 匹配）过滤命令面板条目。
+pub(super) fn filter_palette_items(query: &str, items: &[PaletteItem]) -> Vec<PaletteItem> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .filter(|item| {
+            let hay = format!(
+                "{} {} {}",
+                item.title.to_lowercase(),
+                item.subtitle.to_lowercase(),
+                item.keywords.to_lowercase()
+            );
+            terms.iter().all(|t| hay.contains(t))
+        })
+        .cloned()
+        .collect()
+}
+
+pub(super) type RowKey = (String, String);
+
+pub(super) fn row_key(row: &MatrixRow) -> RowKey {
+    (row.plugin_id.clone(), row.assignment.id.clone())
+}
+
+pub(super) fn pipeline_status_to_config(status: &PipelineStatus) -> PipelineConfig {
+    PipelineConfig {
+        middlewares: status
+            .middlewares
+            .iter()
+            .map(|m| MiddlewareBinding {
+                plugin_id: m.plugin_id.clone(),
+                enabled: m.enabled,
+                surfaces: m.surfaces.clone(),
+                on_error: m.on_error,
+                timeout_ms: m.timeout_ms,
+            })
+            .collect(),
+        observers: status
+            .observers
+            .iter()
+            .map(|o| ObserverBinding {
+                plugin_id: o.plugin_id.clone(),
+                enabled: o.enabled,
+                events: o.events.clone(),
+                queue_capacity: o.queue_capacity,
+                flush_interval_secs: o.flush_interval_secs,
+                timeout_ms: o.timeout_ms,
+            })
+            .collect(),
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct LiveMatrix {
+    pub(super) tx: UnboundedSender<Command>,
+    pub(super) rows: Vec<MatrixRow>,
+    pub(super) agents: Vec<String>,
+    pub(super) selected: BTreeMap<String, String>,
+    pub(super) drafts: BTreeMap<RowKey, MatrixRow>,
+    /// Skills 批量勾选集合（供「全选 / 一键应用默认配置」使用）。
+    pub(super) skills_checked: BTreeSet<String>,
+    pub(super) overview: Option<LiveOverview>,
+    pub(super) keypools: Vec<PoolStatus>,
+    /// 全部活跃供应商插件声明的供应商与认证能力（即使尚未配置任何 Key 也展示）。
+    pub(super) providers: Vec<ProviderDescriptorInfo>,
+    /// 供应商模型目录 SWR 缓存快照（支持自动与手动刷新）。
+    pub(super) provider_models: ProviderModelsResponse,
+    /// 是否正在手动拉取上游供应商最新模型目录。
+    pub(super) provider_models_refreshing: bool,
+    /// 「模型与路由」页子标签（`0 = 供应商与凭据池`、`1 = 路由与默认模型`）。
+    pub(super) models_tab: usize,
+    /// 已接入的远程 MCP 服务及其脱敏鉴权头与 KeyPool 状态。
+    pub(super) mcp_servers: Vec<McpServerInfo>,
+    /// 当前激活 MCP 总控插件的 `default` 模块设置（用于读写联网搜索源等配置）。
+    pub(super) mcp_settings: serde_json::Value,
+    /// 各 MCP 服务的最近一次连通性测试结果。
+    pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
+    /// 待二次确认删除的 MCP 服务 id。
+    pub(super) pending_delete_mcp: Option<String>,
+    /// 当前激活路由插件（`router-core`）的 `default` 模块设置。
+    pub(super) router_settings: serde_json::Value,
+    /// `provider-std` 插件的 `default` 模块设置（用于管理自定义 OpenAI/Anthropic/Gemini 实例）。
+    pub(super) provider_std_settings: serde_json::Value,
+    pub(super) peers: Vec<PeerInfo>,
+    /// 本机推理面客户端 API Key 清单（仅元数据与安全域约束）。
+    pub(super) api_keys: Vec<KeySummary>,
+    /// 本机管理面 Admin Key 清单（仅元数据）。
+    pub(super) admin_keys: Vec<KeySummary>,
+    /// 本机安全域 Profile 策略清单。
+    pub(super) zone_profiles: Vec<ZoneProfile>,
+    /// 刚签发的一次性 API/管理 Key 明文展示横幅（点击“我已保存”即清除）。
+    pub(super) issued_key: Option<IssuedKeyBanner>,
+    pub(super) logs: Vec<LogEntry>,
+    pub(super) traces: Vec<TraceRow>,
+    /// 供应商配额与余额快照（仅按需查询，绝不随 SSE 周期自动轮询）。
+    pub(super) provider_quotas: Option<ProviderQuotaResponse>,
+    /// 是否正在拉取供应商配额（刷新期间保留旧快照不闪空）。
+    pub(super) provider_quotas_loading: bool,
+    /// 后端 SSE 实时事件流当前是否已建立连接。
+    pub(super) sse_connected: bool,
+    /// 最近一次收到后端 SSE 监控推送的时间戳（Unix 秒）。
+    pub(super) usage_last_refreshed: Option<u64>,
+    pub(super) pipeline: PipelineStatus,
+    pub(super) log_filter: usize,
+    pub(super) autostart: bool,
+    pub(super) ota: Option<OtaSnapshot>,
+    /// 本机已安装插件与独占槽位（瞬时就绪，永不被远端拉取阻塞，11 规范 §4.3）。
+    pub(super) local_plugins: Option<LocalPluginsSnapshot>,
+    /// 远端仓库目录缓存（独立状态槽，后台 SWR 增量更新）。
+    pub(super) remote_catalog: Option<RemoteCatalogSnapshot>,
+    /// 远端索引是否正在后台同步中（仅切换按钮轻文案，不清空列表）。
+    pub(super) catalog_syncing: bool,
+    /// `~/.zenpie/` 存储与缓存空间占用统计。
+    pub(super) storage: Option<StorageStats>,
+    /// 跨设备同步状态（13 规范 §8.3）。
+    pub(super) sync: Option<SyncStatus>,
+    /// 刚生成的一次性 `SyncKey` 恢复口令（仅本地展示，点击隐藏即清除）。
+    pub(super) generated_sync_key: Option<String>,
+    /// 桌面端 UI 持久化偏好（`config/desktop.json`）。
+    pub(super) prefs: DesktopPrefs,
+    pub(super) plugin_tab: usize,
+    pub(super) approval: Option<ApprovalDialogModel>,
+    /// 插件卸载二次确认弹窗模型。
+    pub(super) pending_remove: Option<RemoveConfirmModel>,
+    pub(super) agent_rows: Vec<LiveAgentRow>,
+    /// 全局受管指令规则（`~/.zenpie/config/AGENTS.md`）实时快照。
+    pub(super) global_rules: GlobalRulesSnapshot,
+    pub(super) agent_preview: Option<(String, zenpie_agent::Preview)>,
+    pub(super) status: Status,
+    pub(super) message: Option<String>,
+}
+
+impl LiveMatrix {
+    pub(super) fn current(&self, plugin: &str) -> Option<&MatrixRow> {
+        let mut rows = self.rows.iter().filter(|r| r.plugin_id == plugin);
+        self.selected
+            .get(plugin)
+            .and_then(|id| rows.clone().find(|r| &r.assignment.id == id))
+            .or_else(|| rows.next())
+    }
+
+    pub(super) fn edit(&mut self, plugin: &str, change: impl FnOnce(&mut MatrixRow)) {
+        if let Some(current) = self.current(plugin).cloned() {
+            let draft = self.drafts.entry(row_key(&current)).or_insert(current);
+            change(draft);
+        }
+    }
+
+    pub(super) fn plugin_update_count(&self) -> usize {
+        self.local_plugins.as_ref().map_or(0, |s| s.update_count)
+    }
+
+    pub(super) fn is_dirty(&self, saved: &MatrixRow) -> bool {
+        self.drafts
+            .get(&row_key(saved))
+            .is_some_and(|draft| draft != saved)
+    }
+}
+
+pub(super) fn format_bytes(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if bytes >= GIB {
+        format!("{:.2} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub(super) fn format_synced_ago(ts: Option<u64>) -> String {
+    let Some(ts) = ts else {
+        return "尚未同步".into();
+    };
+    let elapsed = zenpie_x::now_unix_secs().saturating_sub(ts);
+    if elapsed < 60 {
+        "刚刚同步".into()
+    } else if elapsed < 3600 {
+        format!("上次同步：{} 分钟前", elapsed / 60)
+    } else if elapsed < 86_400 {
+        format!("上次同步：{} 小时前", elapsed / 3600)
+    } else {
+        format!("上次同步：{} 天前", elapsed / 86_400)
+    }
+}
+
+impl ShellView {
+    /// 监听窗口尺寸、位置与最大化变更并节流持久化到 `config/desktop.json`。
+    pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.record_window_bounds(window, cx);
+        });
+        self.window_bounds_sub = Some(sub);
+    }
+
+    fn record_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let wb = window.window_bounds();
+        let (bounds, maximized) = match wb {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) => (b, true),
+            WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let w = f32::from(bounds.size.width).max(size::MIN_WINDOW.0);
+        let h = f32::from(bounds.size.height).max(size::MIN_WINDOW.1);
+        let x = f32::from(bounds.origin.x);
+        let y = f32::from(bounds.origin.y);
+
+        let Some(live) = &mut self.live else { return };
+        let prev = &live.prefs.window;
+        let unchanged = prev.maximized == maximized
+            && (prev.width - w).abs() < 2.0
+            && (prev.height - h).abs() < 2.0
+            && prev.x.is_some_and(|px| (px - x).abs() < 2.0)
+            && prev.y.is_some_and(|py| (py - y).abs() < 2.0);
+        if unchanged {
+            return;
+        }
+        live.prefs.window.maximized = maximized;
+        if !maximized {
+            live.prefs.window.width = w;
+            live.prefs.window.height = h;
+            live.prefs.window.x = Some(x);
+            live.prefs.window.y = Some(y);
+        }
+        // 拖动缩放窗口时 400ms 防抖写盘，避免每帧落盘
+        self.bounds_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                this.persist_prefs();
+            });
+        }));
+    }
+
+    /// 连接本机网关，通过纯事件驱动 SSE 订阅能力分配、插件中心、实时监控与状态变更（零前端轮询）。
+    pub fn connect_local(&mut self, cx: &mut Context<Self>) {
+        let (tx, mut updates) = session::connect();
+        let start_on_usage = self.page == PageId::Usage;
+        if start_on_usage {
+            let _ = tx.send(Command::RefreshProviderQuotas);
+        }
+        self.capabilities.clear();
+        self.nav = NavModel::build(&[]);
+        self.live = Some(LiveMatrix {
+            tx,
+            rows: vec![],
+            agents: vec![],
+            selected: BTreeMap::new(),
+            drafts: BTreeMap::new(),
+            skills_checked: BTreeSet::new(),
+            overview: None,
+            keypools: vec![],
+            providers: vec![],
+            provider_models: ProviderModelsResponse::default(),
+            provider_models_refreshing: false,
+            models_tab: 0,
+            mcp_servers: vec![],
+            mcp_settings: serde_json::Value::Null,
+            mcp_test_results: BTreeMap::new(),
+            pending_delete_mcp: None,
+            router_settings: serde_json::Value::Null,
+            provider_std_settings: serde_json::Value::Null,
+            peers: vec![],
+            api_keys: vec![],
+            admin_keys: vec![],
+            zone_profiles: vec![],
+            issued_key: None,
+            logs: vec![],
+            traces: vec![],
+            provider_quotas: None,
+            provider_quotas_loading: start_on_usage,
+            sse_connected: false,
+            usage_last_refreshed: None,
+            pipeline: PipelineStatus::default(),
+            log_filter: 0,
+            autostart: false,
+            ota: None,
+            local_plugins: None,
+            remote_catalog: None,
+            catalog_syncing: false,
+            storage: None,
+            sync: None,
+            generated_sync_key: None,
+            prefs: DesktopPrefs::default(),
+            plugin_tab: 1,
+            approval: None,
+            pending_remove: None,
+            agent_rows: vec![],
+            global_rules: GlobalRulesSnapshot::default(),
+            agent_preview: None,
+            status: Status::Idle,
+            message: Some("正在连接网关…".into()),
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(update) = updates.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        let Some(live) = &mut this.live else { return };
+                        match update {
+                            Update::Snapshot(caps, rows, agents) => {
+                                this.nav = NavModel::build(&caps);
+                                this.capabilities = caps;
+                                live.rows = rows;
+                                live.agents = agents;
+                                // 仅在初始连接阶段清掉「正在连接网关…」，不覆盖用户操作产生的错误提示
+                                if live.status == Status::Idle {
+                                    live.message = None;
+                                }
+                                live.status = Status::Ok;
+                                // 若当前页指向已被卸载/停用的能力插件，优雅回退至总览
+                                if let PageId::Capability(pid) = &this.page
+                                    && !this.capabilities.iter().any(|c| &c.plugin_id == pid)
+                                {
+                                    this.page = PageId::Overview;
+                                }
+                            }
+                            Update::Overview(ov) => {
+                                live.overview = Some(ov);
+                            }
+                            Update::KeyPools(pools) => {
+                                live.keypools = pools;
+                            }
+                            Update::Providers(providers) => {
+                                live.providers = providers;
+                            }
+                            Update::ProviderModels(models) => {
+                                live.provider_models = models;
+                            }
+                            Update::ProviderModelsRefreshing(loading) => {
+                                live.provider_models_refreshing = loading;
+                            }
+                            Update::McpServers(servers) => {
+                                live.mcp_servers = servers;
+                                live.pending_delete_mcp = None;
+                            }
+                            Update::McpSettings(settings) => {
+                                live.mcp_settings = settings;
+                            }
+                            Update::McpServerTested(res) => {
+                                live.mcp_test_results.insert(res.id.clone(), res);
+                            }
+                            Update::RouterSettings(settings) => {
+                                live.router_settings = settings;
+                            }
+                            Update::ProviderStdSettings(settings) => {
+                                live.provider_std_settings = settings;
+                            }
+                            Update::Peers(peers) => {
+                                live.peers = peers;
+                            }
+                            Update::ApiKeys(keys) => {
+                                live.api_keys = keys;
+                            }
+                            Update::AdminKeys(keys) => {
+                                live.admin_keys = keys;
+                            }
+                            Update::ZoneProfiles(profiles) => {
+                                live.zone_profiles = profiles;
+                            }
+                            Update::IssuedKey(banner) => {
+                                live.issued_key = Some(banner);
+                            }
+                            Update::Logs(logs) => {
+                                live.logs = logs;
+                                live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
+                            }
+                            Update::Traces(traces) => {
+                                live.traces = traces;
+                                live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
+                            }
+                            Update::ProviderQuotas(quotas) => {
+                                live.provider_quotas = Some(quotas);
+                            }
+                            Update::ProviderQuotasLoading(loading) => {
+                                live.provider_quotas_loading = loading;
+                            }
+                            Update::Pipeline(pipeline) => {
+                                live.pipeline = pipeline;
+                            }
+                            Update::Autostart(enabled) => {
+                                live.autostart = enabled;
+                            }
+                            Update::Ota(ota) => {
+                                if ota.topbar_hint.is_some() {
+                                    this.ota_hint = ota.topbar_hint.clone();
+                                }
+                                live.ota = Some(ota);
+                            }
+                            Update::QuitApp => {
+                                cx.quit();
+                                return;
+                            }
+                            Update::Saved(row) => {
+                                let id = row_key(&row);
+                                if live.drafts.get(&id) == Some(&row) {
+                                    live.drafts.remove(&id);
+                                }
+                                if let Some(saved) = live.rows.iter_mut().find(|r| row_key(r) == id)
+                                {
+                                    *saved = row;
+                                }
+                                live.message = Some("分配已保存".into());
+                            }
+                            Update::SavedBatch(rows) => {
+                                let count = rows.len();
+                                for row in rows {
+                                    let id = row_key(&row);
+                                    live.drafts.remove(&id);
+                                    if let Some(saved) =
+                                        live.rows.iter_mut().find(|r| row_key(r) == id)
+                                    {
+                                        *saved = row;
+                                    }
+                                }
+                                live.message = Some(format!("已批量更新 {count} 项配置"));
+                            }
+                            Update::LocalPlugins(local) => {
+                                live.local_plugins = Some(local);
+                            }
+                            Update::RemoteCatalog(remote) => {
+                                live.remote_catalog = Some(remote);
+                            }
+                            Update::CatalogSyncing(syncing) => {
+                                live.catalog_syncing = syncing;
+                            }
+                            Update::Storage(stats) => {
+                                live.storage = Some(stats);
+                            }
+                            Update::Sync(sync) => {
+                                live.sync = Some(sync);
+                            }
+                            Update::GeneratedSyncKey(phrase) => {
+                                live.generated_sync_key = Some(phrase);
+                            }
+                            Update::DesktopPrefs(prefs) => {
+                                live.plugin_tab = prefs.plugin_center_tab.min(2);
+                                live.selected = prefs.selections.clone();
+                                live.prefs = prefs;
+                            }
+                            Update::Approval(dialog) => {
+                                live.approval = Some(dialog);
+                            }
+                            Update::Agents(rows) => {
+                                let snaps: BTreeMap<String, String> = live
+                                    .agent_rows
+                                    .iter()
+                                    .filter_map(|r| {
+                                        r.last_snapshot
+                                            .as_ref()
+                                            .map(|s| (r.plugin_id.clone(), s.clone()))
+                                    })
+                                    .collect();
+                                live.agent_rows = rows
+                                    .into_iter()
+                                    .map(|mut r| {
+                                        if r.last_snapshot.is_none() {
+                                            r.last_snapshot = snaps.get(&r.plugin_id).cloned();
+                                        }
+                                        r
+                                    })
+                                    .collect();
+                            }
+                            Update::GlobalRules(snap) => {
+                                live.global_rules = snap;
+                            }
+                            Update::AgentPreview { plugin_id, preview } => {
+                                live.agent_preview = Some((plugin_id, preview));
+                            }
+                            Update::AgentSynced {
+                                plugin_id,
+                                snapshot,
+                            } => {
+                                live.agent_preview = None;
+                                if let Some(r) = live
+                                    .agent_rows
+                                    .iter_mut()
+                                    .find(|r| r.plugin_id == plugin_id)
+                                {
+                                    r.last_snapshot = Some(snapshot);
+                                }
+                            }
+                            Update::ZedCredentials(cred) => {
+                                let task = match cred.api_key {
+                                    Some(secret) => cx.write_credentials(
+                                        &cred.api_url,
+                                        "Bearer",
+                                        secret.as_bytes(),
+                                    ),
+                                    None => cx.delete_credentials(&cred.api_url),
+                                };
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(err) = task.await {
+                                        let _ = this.update(cx, |this, cx| {
+                                            if let Some(live) = &mut this.live {
+                                                live.message = Some(format!(
+                                                    "同步 Zed 系统钥匙串失败（可在 Zed LLM 设置中手动填入 API Key）：{err}"
+                                                ));
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }
+                            Update::SseConnected(connected) => {
+                                live.sse_connected = connected;
+                                if connected && live.status == Status::Idle {
+                                    live.status = Status::Ok;
+                                }
+                            }
+                            Update::Notice(msg) => {
+                                live.approval = None;
+                                live.pending_remove = None;
+                                live.status = Status::Ok;
+                                live.message = Some(msg);
+                            }
+                            Update::Error(message) => {
+                                live.status = Status::Error;
+                                live.message = Some(message);
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 将当前主题、页面、插件中心页签、窗口几何与选中态异步写入 `config/desktop.json`（不阻塞渲染帧，11 规范 §3.1）。
+    pub(super) fn persist_prefs(&mut self) {
+        let mode = self.mode;
+        let page = self.page.clone();
+        if let Some(live) = &mut self.live {
+            live.prefs.set_theme_mode(mode);
+            live.prefs.set_last_page(&page);
+            live.prefs.plugin_center_tab = live.plugin_tab.min(2);
+            live.prefs.selections = live.selected.clone();
+            let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn unified_diff_computes_added_removed_and_context_lines() {
+        let before = "line1\nold_url = \"http://old\"\nline3\n";
+        let after = "line1\nnew_url = \"http://127.0.0.1:3625\"\nline3\nextra = true\n";
+        let lines = unified_diff_lines(Some(before), Some(after));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Context,
+            text: "line1".into(),
+        }));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Removed,
+            text: "old_url = \"http://old\"".into(),
+        }));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Added,
+            text: "new_url = \"http://127.0.0.1:3625\"".into(),
+        }));
+        assert!(lines.contains(&DiffLine {
+            kind: DiffKind::Added,
+            text: "extra = true".into(),
+        }));
+        assert!(unified_diff_lines(Some(after), Some(after)).is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn palette_filter_matches_multi_term_case_insensitively() {
+        let items = vec![
+            PaletteItem {
+                title: "模型与路由".into(),
+                subtitle: "管理供应商凭据池".into(),
+                keywords: "models keypool".into(),
+                action: PaletteAction::Goto(PageId::Models),
+            },
+            PaletteItem {
+                title: "检查客户端更新".into(),
+                subtitle: "纯 Rust OTA".into(),
+                keywords: "ota update check".into(),
+                action: PaletteAction::CheckUpdates,
+            },
+        ];
+        assert_eq!(filter_palette_items("", &items).len(), 2);
+        let hits = filter_palette_items("OTA update", &items);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].action, PaletteAction::CheckUpdates);
+        assert!(filter_palette_items("nonexistent", &items).is_empty());
+    }
+}

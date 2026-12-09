@@ -1,13 +1,17 @@
 //! `desktop::ui`：gpui-kit 渲染层（02-layout.md §2–§5）。
 //!
 //! 只做「把 [`crate::shell`] 与 [`crate::pages`] 算好的结构画出来」：尺寸与颜色一律来自
-//! [`crate::tokens`]，插件不能传像素或 CSS（§3）。交互控件用 gpui-component（开关、复选框、分段按钮），
-//! 布局与排版用 gpui 原语，保证与 Token 精确一致。
+//! [`crate::tokens`]，插件不能传像素或 CSS（§3）。交互控件用 gpui-component（开关、复选框、按钮、抽屉），
+//! 布局与排版用 gpui 原语，保证深浅双皮肤高对比度与像素级对齐。
+
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Theme, ThemeMode as KitThemeMode, TitleBar};
+use gpui_kit::component::{
+    ActiveTheme, Icon, IconName, Theme, ThemeMode as KitThemeMode, ThemeTokens, TitleBar,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use zenpie_decl::{DeclNode, LoadMode};
@@ -20,45 +24,36 @@ use crate::pages::{
 use crate::shell::{CapabilityPlugin, NavModel, NavSection, PageId, template_for, title_for};
 use crate::tokens::{Palette, ThemeMode, grid_columns, sidebar_collapsed, size, type_scale};
 
-fn c(v: u32) -> Hsla {
-    rgb(v).into()
+mod agents;
+mod components;
+mod hub_drawer;
+mod key_sheet;
+mod matrix;
+mod models;
+mod overlays;
+mod overview;
+mod plugins;
+mod settings;
+mod state;
+mod usage;
+
+/// 保持 `hub_drawer.rs` 兼容路径 `super::live::format_synced_ago` 无需改动。
+mod live {
+    pub(super) use super::state::format_synced_ago;
 }
 
-fn weight(w: u16) -> FontWeight {
-    FontWeight(f32::from(w))
-}
+use components::{
+    c, dot, hairline_h, hairline_v, mono, mono_chip, page_header_bar, status_color, text, weight,
+};
+use state::LiveMatrix;
 
-fn text(scale: (f32, u16, f32), color: u32, s: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(scale.0))
-        .font_weight(weight(scale.1))
-        .line_height(px(scale.2))
-        .text_color(c(color))
-        .child(s.into())
-}
+const BRAND_ICON_LIGHT_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
+const BRAND_ICON_DARK_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
 
-fn mono(color: u32, s: impl Into<SharedString>) -> Div {
-    text(type_scale::CODE, color, s).font_family("Menlo")
-}
-
-fn status_color(p: &Palette, s: Status) -> u32 {
-    match s {
-        Status::Ok => p.ok,
-        Status::Warn => p.warn,
-        Status::Error => p.error,
-        Status::Idle => p.text_secondary,
-    }
-}
-
-fn dot(p: &Palette, s: Status) -> Div {
-    div().size(px(8.)).rounded_full().bg(c(status_color(p, s)))
-}
-
-fn hairline_h(p: &Palette) -> Div {
-    div().h(px(1.)).w_full().bg(c(p.hairline))
-}
-
-/// 让 gpui-component 的控件色与 Token 一致：主强调色、边框、开关轨道。
+/// 将 Alabaster 浅色 / Graphite 深色皮肤完整同步到 `gpui-component` 与 `gpui-base` 全部令牌，
+/// 确保主按钮白字、幽灵按钮、输入框、抽屉、标题栏窗口控制按钮在双主题下均保持清晰高对比。
 pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     let kit_mode = match mode {
         ThemeMode::Light => KitThemeMode::Light,
@@ -66,49 +61,165 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     };
     Theme::change(kit_mode, window, cx);
     let p = mode.palette();
+    let white = c(0xFFFFFF);
+    let dark_mode = p.is_dark();
+
     let theme = Theme::global_mut(cx);
-    theme.primary = c(p.accent);
-    theme.primary_hover = c(p.accent);
-    theme.primary_active = c(p.accent);
-    theme.button_primary = c(p.accent);
-    theme.button_primary_hover = c(p.accent);
-    theme.button_primary_active = c(p.accent);
-    theme.ring = c(p.accent);
-    theme.switch = c(p.hairline);
-    theme.border = c(p.hairline);
-    theme.input = c(p.hairline);
+    theme.font_size = px(type_scale::BODY.0);
+    theme.mono_font_size = px(type_scale::CODE.0);
+    theme.radius = px(6.);
+    theme.radius_lg = px(10.);
+
+    // 基础画布与文字
     theme.background = c(p.canvas);
     theme.foreground = c(p.text_primary);
+    theme.muted = c(p.surface_subtle());
     theme.muted_foreground = c(p.text_secondary);
-    // 分段控件的选中指示用强调色（02-layout.md §1.1「分段选中指示」）
-    theme.accent = c(p.accent).opacity(0.14);
-    theme.accent_foreground = c(p.accent);
-    // 控件实际读取的是 gpui-base 的 Token（开关、复选框、主按钮），两套都要对齐。
-    let tokens = &mut theme.tokens;
-    tokens.primary = c(p.accent).into();
-    tokens.primary_hover = c(p.accent).into();
-    tokens.primary_active = c(p.accent).into();
-    tokens.button_primary = c(p.accent).into();
-    tokens.button_primary_hover = c(p.accent).into();
-    tokens.button_primary_active = c(p.accent).into();
-    tokens.ring = c(p.accent).into();
-    tokens.border = c(p.hairline).into();
-    tokens.input = c(p.hairline).into();
-    tokens.background = c(p.canvas).into();
-    tokens.foreground = c(p.text_primary).into();
-    tokens.muted_foreground = c(p.text_secondary).into();
-    tokens.accent = c(p.accent).opacity(0.14).into();
-    tokens.accent_foreground = c(p.accent).into();
+    theme.border = c(p.hairline);
+    theme.input = c(p.border_strong());
+    theme.ring = c(p.accent);
+    theme.caret = c(p.accent);
+    theme.selection = c(p.accent).opacity(if dark_mode { 0.28 } else { 0.20 });
+
+    // 浮层、侧栏、标题栏与列表
+    theme.popover = c(p.elevated);
+    theme.popover_foreground = c(p.text_primary);
+    theme.sidebar = c(p.sidebar);
+    theme.sidebar_foreground = c(p.text_primary);
+    theme.sidebar_border = c(p.hairline);
+    theme.sidebar_accent = c(p.hover);
+    theme.sidebar_accent_foreground = c(p.accent_text());
+    theme.sidebar_primary = c(p.accent);
+    theme.sidebar_primary_foreground = white;
+    theme.title_bar = c(p.sidebar);
+    theme.title_bar_border = c(p.hairline);
+    theme.colors.list = c(p.elevated);
+    theme.list_even = c(p.surface_subtle());
+    theme.list_head = c(p.surface_subtle());
+    theme.list_hover = c(p.hover);
+    theme.list_active = c(p.accent).opacity(if dark_mode { 0.16 } else { 0.10 });
+    theme.list_active_border = c(p.accent);
+    theme.group_box = c(p.elevated);
+    theme.group_box_foreground = c(p.text_primary);
+    theme.overlay = Hsla::black().opacity(if dark_mode { 0.52 } else { 0.32 });
+
+    // 强调色与主按钮（深浅两套主题均强制纯白前景字，杜绝蓝底黑字）
+    theme.primary = c(p.accent);
+    theme.primary_hover = c(p.accent_hover());
+    theme.primary_active = c(p.accent_active());
+    theme.primary_foreground = white;
+    theme.button_primary = c(p.accent);
+    theme.button_primary_hover = c(p.accent_hover());
+    theme.button_primary_active = c(p.accent_active());
+    theme.button_primary_foreground = white;
+
+    // 默认按钮与次级/幽灵按钮（显式同步 secondary_foreground 与 button_foreground，杜绝深色黑字）
+    theme.button = c(p.elevated);
+    theme.button_hover = c(p.hover);
+    theme.button_active = c(p.border_strong());
+    theme.button_foreground = c(p.text_primary);
+    theme.secondary = c(p.surface_subtle());
+    theme.secondary_hover = c(p.hover);
+    theme.secondary_active = c(p.border_strong());
+    theme.secondary_foreground = c(p.text_primary);
+    theme.button_secondary = c(p.surface_subtle());
+    theme.button_secondary_hover = c(p.hover);
+    theme.button_secondary_active = c(p.border_strong());
+    theme.button_secondary_foreground = c(p.text_primary);
+
+    // Accent（悬停高亮与幽灵按钮 hover）
+    theme.accent = c(p.hover);
+    theme.accent_foreground = c(p.text_primary);
+
+    // 语义状态色
+    theme.danger = c(p.error);
+    theme.danger_hover = c(p.error).opacity(0.88);
+    theme.danger_active = c(p.error).opacity(0.76);
+    theme.danger_foreground = white;
+    theme.button_danger = c(p.error);
+    theme.button_danger_hover = c(p.error).opacity(0.88);
+    theme.button_danger_active = c(p.error).opacity(0.76);
+    theme.button_danger_foreground = white;
+
+    theme.warning = c(p.warn);
+    theme.warning_hover = c(p.warn).opacity(0.88);
+    theme.warning_active = c(p.warn).opacity(0.76);
+    theme.warning_foreground = white;
+    theme.button_warning = c(p.warn);
+    theme.button_warning_hover = c(p.warn).opacity(0.88);
+    theme.button_warning_active = c(p.warn).opacity(0.76);
+    theme.button_warning_foreground = white;
+
+    theme.success = c(p.ok);
+    theme.success_hover = c(p.ok).opacity(0.88);
+    theme.success_active = c(p.ok).opacity(0.76);
+    theme.success_foreground = white;
+    theme.button_success = c(p.ok);
+    theme.button_success_hover = c(p.ok).opacity(0.88);
+    theme.button_success_active = c(p.ok).opacity(0.76);
+    theme.button_success_foreground = white;
+
+    theme.info = c(p.accent);
+    theme.info_hover = c(p.accent_hover());
+    theme.info_active = c(p.accent_active());
+    theme.info_foreground = white;
+    theme.button_info = c(p.accent);
+    theme.button_info_hover = c(p.accent_hover());
+    theme.button_info_active = c(p.accent_active());
+    theme.button_info_foreground = white;
+
+    theme.link = c(p.accent_text());
+    theme.link_hover = c(p.accent_text()).opacity(0.85);
+    theme.link_active = c(p.accent);
+
+    // 开关、滚动条与标签页
+    theme.switch = c(p.border_strong());
+    theme.switch_thumb = white;
+    theme.scrollbar = Hsla::transparent_black();
+    theme.scrollbar_thumb = c(p.text_secondary).opacity(if dark_mode { 0.28 } else { 0.24 });
+    theme.scrollbar_thumb_hover = c(p.text_secondary).opacity(if dark_mode { 0.48 } else { 0.42 });
+    theme.tab = c(p.sidebar);
+    theme.tab_bar = c(p.sidebar);
+    theme.tab_active = c(p.elevated);
+    theme.tab_foreground = c(p.text_secondary);
+    theme.tab_active_foreground = c(p.text_primary);
+    theme.table = c(p.elevated);
+    theme.table_head = c(p.surface_subtle());
+    theme.table_head_foreground = c(p.text_secondary);
+    theme.table_hover = c(p.hover);
+    theme.table_row_border = c(p.hairline);
+
+    // 一次性从 ThemeColor 同步全部 gpui-base ThemeTokens，绝不出现字段漏同步
+    theme.tokens = ThemeTokens::from(&theme.colors);
 }
 
-mod hub_drawer;
-mod live;
-use live::LiveMatrix;
+fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
+    match page {
+        PageId::Overview => IconName::LayoutDashboard,
+        PageId::Models => IconName::Cpu,
+        PageId::Agents => IconName::Bot,
+        PageId::Plugins => IconName::GalleryVerticalEnd,
+        PageId::Usage => IconName::ChartPie,
+        PageId::Settings => IconName::Settings,
+        PageId::Capability(id) => {
+            let slot = capabilities
+                .iter()
+                .find(|c| &c.plugin_id == id)
+                .map(|c| c.slot.as_str());
+            match slot {
+                Some("mcp") => IconName::Network,
+                Some("skills") => IconName::BookOpen,
+                _ => IconName::SquareTerminal,
+            }
+        }
+    }
+}
 
 /// 主窗口视图：顶部栏 + 左侧导航 + 主内容区。
-#[derive(Debug)]
 pub struct ShellView {
     mode: ThemeMode,
+    brand_light: Arc<Image>,
+    brand_dark: Arc<Image>,
     capabilities: Vec<CapabilityPlugin>,
     nav: NavModel,
     page: PageId,
@@ -126,6 +237,18 @@ pub struct ShellView {
     scope: InstanceScope,
     scope_menu_open: bool,
     zone_filter: usize,
+    window_bounds_sub: Option<Subscription>,
+    bounds_save_task: Option<Task<()>>,
+}
+
+impl std::fmt::Debug for ShellView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellView")
+            .field("mode", &self.mode)
+            .field("page", &self.page)
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ShellView {
@@ -133,8 +256,18 @@ impl ShellView {
     pub fn new(page: PageId, mode: ThemeMode, drawer: bool) -> Self {
         let capabilities = demo_capabilities();
         let nav = NavModel::build(&capabilities);
+        let brand_light = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            BRAND_ICON_LIGHT_PNG.to_vec(),
+        ));
+        let brand_dark = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            BRAND_ICON_DARK_PNG.to_vec(),
+        ));
         let mut view = Self {
             mode,
+            brand_light,
+            brand_dark,
             capabilities,
             nav,
             page: PageId::Overview,
@@ -152,6 +285,8 @@ impl ShellView {
             scope: InstanceScope::FederationAll,
             scope_menu_open: false,
             zone_filter: 0,
+            window_bounds_sub: None,
+            bounds_save_task: None,
         };
         view.goto(page);
         view
@@ -168,7 +303,20 @@ impl ShellView {
         self.ota_hint = hint;
     }
 
-    fn goto(&mut self, page: PageId) {
+    /// 唯一权威的主题切换入口：更新本地色板、同步 `gpui-component` 全局主题并持久化。
+    pub(super) fn set_theme(
+        &mut self,
+        mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = mode;
+        apply_theme(mode, Some(window), cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    pub(super) fn goto(&mut self, page: PageId) {
         if let PageContent::MasterDetail(md) = demo_page(&page, false) {
             self.load_mode = md.detail.load_mode;
             self.targets_specific = md.detail.targets_specific;
@@ -186,7 +334,7 @@ impl ShellView {
         self.persist_prefs();
     }
 
-    fn palette(&self) -> &'static Palette {
+    pub(super) fn palette(&self) -> &'static Palette {
         self.mode.palette()
     }
 
@@ -195,17 +343,22 @@ impl ShellView {
         let left_pad = if cfg!(target_os = "macos") {
             size::MACOS_TRAFFIC_LIGHTS + 8.
         } else {
-            16.
+            14.
         };
         let shortcut = if cfg!(target_os = "macos") {
             "⌘K"
         } else {
             "Ctrl+K"
         };
-        let theme_label = match self.mode {
-            ThemeMode::Light => "深色",
-            ThemeMode::Dark => "浅色",
+        let (theme_icon, theme_label) = match self.mode {
+            ThemeMode::Light => (IconName::Moon, "深色"),
+            ThemeMode::Dark => (IconName::Sun, "浅色"),
         };
+        let brand_img = match self.mode {
+            ThemeMode::Light => self.brand_light.clone(),
+            ThemeMode::Dark => self.brand_dark.clone(),
+        };
+
         let has_peers = self.live.as_ref().is_some_and(|l| !l.peers.is_empty());
         let scope_label = if !has_peers {
             "本地".to_string()
@@ -218,7 +371,7 @@ impl ShellView {
                         .filter(|pr| pr.health == zenpie_api::PeerHealth::Online)
                         .count();
                     let total = 1 + peers.len();
-                    format!("全部节点（联邦）· {online}/{total} 在线")
+                    format!("联邦 · {online}/{total}")
                 }
                 InstanceScope::Node(id) if id == "local" => "本机网关".to_string(),
                 InstanceScope::Node(id) => self
@@ -229,25 +382,36 @@ impl ShellView {
                     .unwrap_or_else(|| id.clone()),
             }
         };
+        let live_status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
+
+        // 所有 TitleBar 内的可点击控件必须加 `.occlude()`，防止 Windows WM_NCHITTEST 返回 HTCAPTION 吞掉点击！
         let left_scope = if has_peers {
             div()
                 .id("toggle-scope-menu")
-                .px(px(8.))
-                .py(px(4.))
+                .occlude()
+                .flex_none()
+                .h(px(26.))
+                .px(px(9.))
                 .rounded(px(6.))
                 .bg(c(p.elevated))
                 .border_1()
                 .border_color(c(p.hairline))
+                .hover(|d| d.bg(c(p.hover)))
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(text(type_scale::BODY, p.text_primary, scope_label).font_weight(weight(500)))
-                .child(dot(
-                    p,
-                    self.live.as_ref().map_or(Status::Ok, |live| live.status),
-                ))
-                .child(text(type_scale::SUB, p.text_secondary, "▾"))
+                .child(dot(p, live_status))
+                .child(
+                    text(type_scale::SUB, p.text_primary, scope_label)
+                        .font_weight(weight(500))
+                        .whitespace_nowrap(),
+                )
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(12.))
+                        .text_color(c(p.text_secondary)),
+                )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.scope_menu_open = !this.scope_menu_open;
                     cx.notify();
@@ -255,99 +419,214 @@ impl ShellView {
                 .into_any_element()
         } else {
             div()
+                .flex_none()
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(999.))
+                .bg(c(p.elevated))
+                .border_1()
+                .border_color(c(p.hairline))
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .child(text(type_scale::BODY, p.text_primary, "本地").font_weight(weight(500)))
-                .child(dot(
-                    p,
-                    self.live.as_ref().map_or(Status::Ok, |live| live.status),
-                ))
+                .gap(px(6.))
+                .child(dot(p, live_status))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(weight(500))
+                        .text_color(c(p.text_primary))
+                        .whitespace_nowrap()
+                        .child("本地"),
+                )
                 .into_any_element()
         };
-        // TitleBar 在 Windows / Linux 自绘最小化 / 最大化 / 关闭按钮并接管拖动（02-layout.md §2.2）；
-        // macOS 上红绿灯由系统绘制，这里只负责避让。
-        let content = div()
+
+        let left_zone = div()
             .flex_1()
-            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(img(brand_img).size(px(22.)).rounded(px(5.)))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(weight(600))
+                            .text_color(c(p.text_primary))
+                            .whitespace_nowrap()
+                            .child("ZenPie"),
+                    ),
+            )
+            .child(div().h(px(16.)).child(hairline_v(p)))
+            .child(left_scope)
+            .when_some(
+                self.live.as_ref().and_then(|live| live.message.clone()),
+                |bar, message| {
+                    let msg_color = if live_status == Status::Error {
+                        p.error
+                    } else {
+                        p.text_secondary
+                    };
+                    bar.child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            text(type_scale::SUB, msg_color, message)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        ),
+                    )
+                },
+            );
+
+        let center_cmd = div()
+            .id("open-command-palette")
+            .occlude()
+            .flex_initial()
+            .w(px(340.))
+            .min_w(px(180.))
+            .max_w(px(400.))
+            .h(px(28.))
+            .px(px(10.))
             .flex()
             .items_center()
             .justify_between()
-            .pr(px(16.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.hairline))
+            .hover(|d| d.border_color(c(p.border_strong())))
+            .cursor_pointer()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(left_scope)
-                    .when_some(
-                        self.live.as_ref().and_then(|live| live.message.clone()),
-                        |bar, message| bar.child(text(type_scale::SUB, p.text_secondary, message)),
+                    .gap(px(7.))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(13.))
+                            .text_color(c(p.text_tertiary())),
+                    )
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "搜索插件、Agent、模型或动作…",
+                        )
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
                     ),
             )
+            .child(mono_chip(p, shortcut, cx))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.palette_open = !this.palette_open;
+                this.palette_query.clear();
+                this.palette_selected = 0;
+                if let Some(fh) = &this.focus_handle {
+                    window.focus(fh, cx);
+                }
+                cx.notify();
+            }));
+
+        let right_zone = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .when_some(self.ota_hint.clone(), |bar, hint| {
+                bar.child(
+                    div()
+                        .id("ota-hint")
+                        .occlude()
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(9.))
+                        .rounded(px(6.))
+                        .bg(c(p.accent).opacity(if p.is_dark() { 0.16 } else { 0.10 }))
+                        .border_1()
+                        .border_color(c(p.accent).opacity(0.28))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(weight(500))
+                                .text_color(c(p.accent_text()))
+                                .whitespace_nowrap()
+                                .child(hint),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.goto(PageId::Settings);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 div()
-                    .id("open-command-palette")
-                    .w(px(size::COMMAND_BAR_W.1))
-                    .h(px(28.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                    .id("toggle-theme")
+                    .occlude()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(9.))
                     .rounded(px(6.))
                     .bg(c(p.elevated))
                     .border_1()
                     .border_color(c(p.hairline))
+                    .hover(|d| d.bg(c(p.hover)).border_color(c(p.border_strong())))
                     .cursor_pointer()
-                    .child(text(
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "搜索插件、Agent、模型或动作…",
-                    ))
-                    .child(text(type_scale::SUB, p.text_secondary, shortcut))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.palette_open = !this.palette_open;
-                        this.palette_query.clear();
-                        this.palette_selected = 0;
-                        if let Some(fh) = &this.focus_handle {
-                            window.focus(fh, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
-                    .when_some(self.ota_hint.clone(), |bar, hint| {
-                        bar.child(
-                            div()
-                                .id("ota-hint")
-                                .cursor_pointer()
-                                .child(text(type_scale::SUB, p.accent, hint))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.goto(PageId::Settings);
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                    .gap(px(5.))
+                    .child(
+                        Icon::new(theme_icon)
+                            .size(px(13.))
+                            .text_color(c(p.text_secondary)),
+                    )
                     .child(
                         div()
-                            .id("toggle-theme")
-                            .cursor_pointer()
-                            .child(text(type_scale::SUB, p.accent, theme_label))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.mode = match this.mode {
-                                    ThemeMode::Light => ThemeMode::Dark,
-                                    ThemeMode::Dark => ThemeMode::Light,
-                                };
-                                apply_theme(this.mode, Some(window), cx);
-                                this.persist_prefs();
-                                cx.notify();
-                            })),
-                    ),
+                            .text_size(px(12.))
+                            .font_weight(weight(500))
+                            .text_color(c(p.text_primary))
+                            .whitespace_nowrap()
+                            .child(theme_label),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let next = match this.mode {
+                            ThemeMode::Light => ThemeMode::Dark,
+                            ThemeMode::Dark => ThemeMode::Light,
+                        };
+                        this.set_theme(next, window, cx);
+                    })),
             );
+
+        // 严守 `flex_1 + min_w_0 + overflow_hidden`，保证右侧窗口最小化/最大化/关闭按钮永不被挤出屏幕
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .pr(px(10.))
+            .child(left_zone)
+            .child(center_cmd)
+            .child(right_zone);
+
         TitleBar::new()
             .h(px(size::TOPBAR_H))
             .pl(px(left_pad))
@@ -366,77 +645,159 @@ impl ShellView {
         };
         let mut col = div()
             .w(px(width))
+            .flex_none()
             .h_full()
             .flex()
             .flex_col()
             .py(px(12.))
+            .gap(px(2.))
             .bg(c(p.sidebar))
             .border_r_1()
             .border_color(c(p.hairline));
-        for (i, section) in [NavSection::Core, NavSection::Capability, NavSection::System]
-            .into_iter()
-            .enumerate()
-        {
-            if i > 0 {
+
+        let mut rendered_any_section = false;
+        for section in [NavSection::Core, NavSection::Capability, NavSection::System] {
+            let items: Vec<_> = self.nav.section(section).collect();
+            // 02-layout.md §6：独占槽位未激活时，左侧「能力中心」不出现空壳菜单或孤立分割线
+            if items.is_empty() {
+                continue;
+            }
+            if rendered_any_section {
                 col = col.child(div().px(px(12.)).py(px(8.)).child(hairline_h(p)));
             }
+            rendered_any_section = true;
+
             if section == NavSection::Capability && !collapsed {
-                col = col.child(div().px(px(16.)).pb(px(4.)).child(text(
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "能力中心",
-                )));
+                col = col.child(
+                    div().px(px(16.)).pb(px(4.)).child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(weight(600))
+                            .line_height(px(16.))
+                            .text_color(c(p.text_tertiary()))
+                            .child("能力中心"),
+                    ),
+                );
             }
-            for item in self.nav.section(section) {
+
+            for item in items {
                 let active = item.page == self.page;
                 let target = item.page.clone();
-                let label = if collapsed {
-                    item.glyph.clone()
-                } else if item.page == PageId::Plugins {
-                    let count = self.live.as_ref().map_or(0, |l| l.plugin_update_count());
-                    if count > 0 {
-                        format!("{}  {count}", item.label)
+                let icon = nav_icon(&item.page, &self.capabilities);
+                let update_badge = if item.page == PageId::Plugins {
+                    self.live
+                        .as_ref()
+                        .map(|l| l.plugin_update_count())
+                        .filter(|&n| n > 0)
+                } else {
+                    None
+                };
+
+                let icon_color = if active {
+                    p.accent_text()
+                } else {
+                    p.text_secondary
+                };
+                let label_color = if active {
+                    if p.is_dark() {
+                        p.text_primary
                     } else {
-                        item.label.clone()
+                        p.accent_text()
                     }
                 } else {
-                    item.label.clone()
+                    p.text_primary
                 };
-                col = col.child(
-                    div()
-                        .id(SharedString::from(format!("nav-{}", item.page.as_key())))
-                        .mx(px(8.))
-                        .h(px(32.))
-                        .px(px(if collapsed { 0. } else { 10. }))
-                        .flex()
-                        .items_center()
-                        .when(collapsed, |d| d.justify_center())
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(c(p.hover)))
-                        .hover(|d| d.bg(c(p.hover)))
-                        .child(
-                            text(
-                                type_scale::BODY,
-                                if active { p.accent } else { p.text_primary },
-                                label,
-                            )
-                            .when(active, |d| d.font_weight(weight(600))),
+
+                let row = div()
+                    .id(SharedString::from(format!("nav-{}", item.page.as_key())))
+                    .relative()
+                    .mx(px(8.))
+                    .h(px(34.))
+                    .px(px(if collapsed { 0. } else { 10. }))
+                    .flex()
+                    .items_center()
+                    .when(collapsed, |d| d.justify_center())
+                    .when(!collapsed, |d| d.justify_between())
+                    .gap(px(8.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(active, |d| {
+                        d.bg(if p.is_dark() {
+                            c(p.accent).opacity(0.16)
+                        } else {
+                            c(p.elevated)
+                        })
+                        .border_1()
+                        .border_color(if p.is_dark() {
+                            c(p.accent).opacity(0.28)
+                        } else {
+                            c(p.hairline)
+                        })
+                    })
+                    .when(!active, |d| d.hover(|h| h.bg(c(p.hover))))
+                    .when(active && !collapsed, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(7.))
+                                .bottom(px(7.))
+                                .w(px(3.))
+                                .rounded_full()
+                                .bg(c(p.accent)),
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.goto(target.clone());
-                            this.drawer = false;
-                            cx.notify();
-                        })),
-                );
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .min_w_0()
+                            .child(Icon::new(icon).size(px(15.)).text_color(c(icon_color)))
+                            .when(!collapsed, |d| {
+                                d.child(
+                                    text(type_scale::BODY, label_color, item.label.clone())
+                                        .when(active, |t| t.font_weight(weight(600)))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                )
+                            }),
+                    )
+                    .when(!collapsed, |d| {
+                        d.when_some(update_badge, |d, count| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(999.))
+                                    .bg(c(p.accent).opacity(if p.is_dark() { 0.22 } else { 0.12 }))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_weight(weight(600))
+                                            .text_color(c(p.accent_text()))
+                                            .child(count.to_string()),
+                                    ),
+                            )
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.goto(target.clone());
+                        this.drawer = false;
+                        cx.notify();
+                    }));
+
+                col = col.child(row);
             }
         }
         col
     }
 
-    fn page_header(&self, title: &str) -> Div {
+    pub(super) fn page_header(&self, title: &str) -> Div {
         let p = self.palette();
-        text(type_scale::H1, p.text_primary, title.to_string()).pb(px(16.))
+        text(type_scale::H1, p.text_primary, title.to_string())
     }
 
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -462,12 +823,12 @@ impl ShellView {
             PageContent::MasterDetail(md) => self.master_detail(&title, md, cx).into_any_element(),
             PageContent::GridCards(g) => self.grid_cards(&title, g, window, cx).into_any_element(),
             PageContent::FormSettings(f) => self.form_settings(&title, f, cx).into_any_element(),
-            PageContent::Dashboard(d) => self.dashboard(&title, d).into_any_element(),
+            PageContent::Dashboard(d) => self.dashboard(&title, d, cx).into_any_element(),
             PageContent::Unsupported => self.unsupported(&title).into_any_element(),
         }
     }
 
-    fn padded(&self) -> Div {
+    pub(super) fn padded(&self) -> Div {
         div()
             .size_full()
             .pt(px(size::CONTENT_PAD.0))
@@ -476,45 +837,63 @@ impl ShellView {
             .flex_col()
     }
 
-    /// 连通分段控件（02-layout.md §1.3）：轨道 `bg.hover`，选中段抬升底色 + 强调色文字。
-    fn segmented(
+    /// 连通分段控件（02-layout.md §1.3）：高对比深浅适配，回调直传 `&mut Window` 支持主题即时生效。
+    pub(super) fn segmented(
         &self,
         id: &str,
         options: &[String],
         selected: usize,
-        on_select: impl Fn(&mut Self, usize) + Clone + 'static,
+        on_select: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
         let mut track = div()
             .flex()
-            .p(px(2.))
+            .p(px(3.))
             .gap(px(2.))
-            .rounded(px(7.))
-            .bg(c(p.hover));
+            .rounded(px(8.))
+            .bg(c(p.segment_track()))
+            .border_1()
+            .border_color(c(p.hairline));
         for (i, label) in options.iter().enumerate() {
             let active = i == selected;
             let f = on_select.clone();
+            let fg = if active {
+                if p.is_dark() {
+                    p.text_primary
+                } else {
+                    p.accent_text()
+                }
+            } else {
+                p.text_secondary
+            };
             track = track.child(
                 div()
                     .id(SharedString::from(format!("{id}-{i}")))
                     .h(px(26.))
-                    .px(px(10.))
+                    .px(px(11.))
                     .flex()
                     .items_center()
                     .rounded(px(5.))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(c(p.elevated)).shadow_sm())
+                    .when(active, |d| {
+                        d.bg(c(p.segment_active()))
+                            .border_1()
+                            .border_color(if p.is_dark() {
+                                c(p.border_strong())
+                            } else {
+                                c(p.hairline)
+                            })
+                            .shadow_xs()
+                    })
+                    .when(!active, |d| d.hover(|h| h.bg(c(p.hover).opacity(0.6))))
                     .child(
-                        text(
-                            type_scale::SUB,
-                            if active { p.accent } else { p.text_secondary },
-                            label.clone(),
-                        )
-                        .when(active, |d| d.font_weight(weight(600))),
+                        text(type_scale::SUB, fg, label.clone())
+                            .when(active, |d| d.font_weight(weight(600)))
+                            .whitespace_nowrap(),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        f(this, i);
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        f(this, i, window, cx);
                         cx.notify();
                     })),
             );
@@ -522,7 +901,7 @@ impl ShellView {
         div().flex().child(track)
     }
 
-    // ------------------------------------------------------------------ 模板 A：MasterDetail
+    // ------------------------------------------------------------------ 模板 A：MasterDetail (Demo)
 
     fn master_detail(
         &self,
@@ -535,11 +914,12 @@ impl ShellView {
             "md-filter",
             &md.filters,
             self.filter,
-            |this, i| this.filter = i,
+            |this, i, _, _| this.filter = i,
             cx,
         );
         let mut list = div()
             .w(px(size::MASTER_LIST_W))
+            .flex_none()
             .h_full()
             .flex()
             .flex_col()
@@ -558,7 +938,7 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .child(text(type_scale::GROUP, p.text_primary, title.to_string()))
-                            .child(text(type_scale::BODY, p.accent, "+")),
+                            .child(text(type_scale::BODY, p.accent_text(), "+")),
                     )
                     .child(
                         div()
@@ -595,23 +975,35 @@ impl ShellView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .px(px(12.))
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .child(
                                         text(type_scale::BODY, p.text_primary, row.title.clone())
-                                            .font_weight(weight(500)),
+                                            .font_weight(weight(500))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
                                     )
-                                    .child(text(
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        row.summary.clone(),
-                                    )),
+                                    .child(
+                                        text(
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            row.summary.clone(),
+                                        )
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                    ),
                             )
                             .child(dot(p, row.status)),
                     ),
@@ -639,7 +1031,7 @@ impl ShellView {
                     .flex_col()
                     .gap(px(4.))
                     .child(text(type_scale::H1, p.text_primary, d.title.clone()))
-                    .child(mono(p.text_secondary, d.source.clone())),
+                    .child(mono(p.text_secondary, d.source.clone(), cx)),
             )
             .child(
                 Switch::new("detail-enabled")
@@ -671,7 +1063,7 @@ impl ShellView {
             "agent-scope",
             &["全局默认".to_string(), "指定 Agent".to_string()],
             usize::from(self.targets_specific),
-            |this, i| this.targets_specific = i == 1,
+            |this, i, _, _| this.targets_specific = i == 1,
             cx,
         );
         let mut grid = div().flex().flex_wrap().gap(px(12.)).w(px(420.));
@@ -697,7 +1089,7 @@ impl ShellView {
                 "动态渐进 Dynamic".to_string(),
             ],
             usize::from(self.load_mode == LoadMode::Dynamic),
-            |this, i| {
+            |this, i, _, _| {
                 this.load_mode = if i == 1 {
                     LoadMode::Dynamic
                 } else {
@@ -710,6 +1102,7 @@ impl ShellView {
         let mut body = div()
             .id("detail-body")
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .px(px(size::CONTENT_PAD.1))
             .py(px(size::SECTION_GAP))
@@ -742,6 +1135,7 @@ impl ShellView {
             .child(Button::new("save").label("保存变更").primary());
         div()
             .flex_1()
+            .min_w_0()
             .h_full()
             .flex()
             .flex_col()
@@ -788,6 +1182,7 @@ impl ShellView {
         }
     }
 
+    /// 通用均分对齐表（使用 `flex_1 + min_w_0 + overflow_hidden`，保证表头与数据列等宽对齐）。
     fn table(&self, columns: &[String], rows: &[Vec<String>]) -> impl IntoElement {
         let p = self.palette();
         let row = |cells: &[String], head: bool| {
@@ -795,14 +1190,20 @@ impl ShellView {
                 .h(px(size::TABLE_ROW_H))
                 .flex()
                 .items_center()
+                .gap(px(12.))
                 .border_b_1()
                 .border_color(c(p.hairline))
                 .children(cells.iter().map(move |cell| {
-                    div().flex_1().child(if head {
-                        text(type_scale::SUB, p.text_secondary, cell.clone())
-                    } else {
-                        text(type_scale::BODY, p.text_primary, cell.clone())
-                    })
+                    div().flex_1().min_w_0().overflow_hidden().child(
+                        if head {
+                            text(type_scale::SUB, p.text_secondary, cell.clone())
+                        } else {
+                            text(type_scale::BODY, p.text_primary, cell.clone())
+                        }
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
+                    )
                 }))
         };
         div()
@@ -812,7 +1213,7 @@ impl ShellView {
             .children(rows.iter().map(move |r| row(r, false)))
     }
 
-    // ------------------------------------------------------------------ 模板 B：GridCards
+    // ------------------------------------------------------------------ 模板 B：GridCards (Demo)
 
     fn grid_cards(
         &self,
@@ -821,6 +1222,7 @@ impl ShellView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let p = self.palette();
         let width = f32::from(window.viewport_size().width);
         let mut cols = grid_columns(width);
         let mut grid = div().flex().flex_wrap().gap(px(size::GRID_GAP));
@@ -835,11 +1237,9 @@ impl ShellView {
             0.
         };
         let avail = (width - sidebar - drawer - 2. * size::CONTENT_PAD.1).max(320.);
-        // 向下取整并留 1px：分割线等亚像素累计会让「刚好放满」的最后一张卡片换行
         let card_w = |cols: usize| {
             ((avail - size::GRID_GAP * (cols as f32 - 1.)) / cols as f32).floor() - 1.
         };
-        // 抽屉打开时主区变窄：单张卡片窄于 MIN_CARD_W 就减列，保证 4 项开关与底行不挤压
         while cols > 1 && card_w(cols) < size::MIN_CARD_W {
             cols -= 1;
         }
@@ -850,20 +1250,28 @@ impl ShellView {
         let main = self
             .padded()
             .flex_1()
+            .gap(px(14.))
+            .child(page_header_bar(
+                p,
+                title.to_string(),
+                None,
+                Some(
+                    Button::new("detect-all")
+                        .label("全部检测")
+                        .outline()
+                        .compact()
+                        .into_any_element(),
+                ),
+            ))
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .items_start()
-                    .child(self.page_header(title))
-                    .child(
-                        Button::new("detect-all")
-                            .label("全部检测")
-                            .outline()
-                            .compact(),
-                    ),
-            )
-            .child(div().id("grid-scroll").overflow_y_scroll().child(grid));
+                    .id("grid-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pb(px(28.))
+                    .child(grid),
+            );
         div()
             .size_full()
             .flex()
@@ -882,10 +1290,11 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .rounded(px(size::CARD_RADIUS))
+            .rounded(px(size::CARD_RADIUS + 2.))
             .bg(c(p.elevated))
             .border_1()
             .border_color(c(p.hairline))
+            .hover(|d| d.border_color(c(p.border_strong())))
             .cursor_pointer()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if this.page == PageId::Agents {
@@ -897,6 +1306,8 @@ impl ShellView {
                 div()
                     .flex()
                     .justify_between()
+                    .items_center()
+                    .gap(px(8.))
                     .child(text((15., 600, 21.), p.text_primary, card.name.clone()))
                     .child(text(
                         type_scale::SUB,
@@ -904,7 +1315,12 @@ impl ShellView {
                         card.status_text.clone(),
                     )),
             )
-            .child(mono(p.text_secondary, card.path.clone()))
+            .child(
+                mono(p.text_secondary, card.path.clone(), cx)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            )
             .when(self.page == PageId::Agents, |d| {
                 d.child(div().flex().flex_wrap().gap(px(12.)).children(
                     dims.iter().enumerate().map(|(k, dim)| {
@@ -920,12 +1336,12 @@ impl ShellView {
                     .justify_between()
                     .items_center()
                     .gap(px(12.))
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(text(
+                    .child(div().flex_1().min_w_0().truncate().child(text(
                         type_scale::SUB,
                         p.text_secondary,
                         card.summary.clone(),
                     )))
-                    .child(text(type_scale::SUB, p.accent, card.action.clone()).flex_none()),
+                    .child(text(type_scale::SUB, p.accent_text(), card.action.clone()).flex_none()),
             )
     }
 
@@ -933,6 +1349,7 @@ impl ShellView {
         let p = self.palette();
         div()
             .w(px(size::DRAWER_W))
+            .flex_none()
             .h_full()
             .flex()
             .flex_col()
@@ -952,7 +1369,7 @@ impl ShellView {
                             .flex_col()
                             .gap(px(4.))
                             .child(text(type_scale::GROUP, p.text_primary, d.title.clone()))
-                            .child(mono(p.text_secondary, d.subtitle.clone())),
+                            .child(mono(p.text_secondary, d.subtitle.clone(), cx)),
                     )
                     .child(
                         div()
@@ -1003,14 +1420,15 @@ impl ShellView {
                     ))
                     .children(d.diff.iter().map(|(sign, line)| {
                         let (fg, bg) = match sign {
-                            '+' => (p.ok, Some(p.hover)),
-                            '-' => (p.error, Some(p.hover)),
+                            '+' => (p.ok, Some(c(p.ok).opacity(0.10))),
+                            '-' => (p.error, Some(c(p.error).opacity(0.10))),
                             _ => (p.text_secondary, None),
                         };
-                        div()
-                            .px(px(6.))
-                            .when_some(bg, |d, bg| d.bg(c(bg)))
-                            .child(mono(fg, format!("{sign} {line}")))
+                        div().px(px(6.)).when_some(bg, |d, bg| d.bg(bg)).child(mono(
+                            fg,
+                            format!("{sign} {line}"),
+                            cx,
+                        ))
                     })),
             )
             .child(
@@ -1032,7 +1450,7 @@ impl ShellView {
             )
     }
 
-    // ------------------------------------------------------------------ 模板 C：FormSettings
+    // ------------------------------------------------------------------ 模板 C：FormSettings (Demo)
 
     fn form_settings(
         &self,
@@ -1064,9 +1482,9 @@ impl ShellView {
                         .checked(*on)
                         .into_any_element(),
                     Control::Segmented(opts, sel) => self
-                        .segmented(&id, opts, *sel, |_, _| {}, cx)
+                        .segmented(&id, opts, *sel, |_, _, _, _| {}, cx)
                         .into_any_element(),
-                    Control::Text(v) => mono(p.text_primary, v.clone()).into_any_element(),
+                    Control::Text(v) => mono(p.text_primary, v.clone(), cx).into_any_element(),
                 };
                 g = g.child(
                     div()
@@ -1126,17 +1544,19 @@ impl ShellView {
                 div()
                     .id("form-scroll")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .pt(px(size::CONTENT_PAD.0))
+                    .pb(px(28.))
                     .px(px(size::CONTENT_PAD.1))
                     .child(form),
             )
             .children(sticky)
     }
 
-    // ------------------------------------------------------------------ 模板 D：Dashboard
+    // ------------------------------------------------------------------ 模板 D：Dashboard (Demo)
 
-    fn dashboard(&self, title: &str, d: DashboardPage) -> impl IntoElement {
+    fn dashboard(&self, title: &str, d: DashboardPage, _cx: &App) -> impl IntoElement {
         let p = self.palette();
         let mut metrics = div()
             .flex()
@@ -1147,6 +1567,7 @@ impl ShellView {
             metrics = metrics.child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .px(px(16.))
                     .when(i > 0, |x| x.border_l_1().border_color(c(p.hairline)))
                     .flex()
@@ -1177,12 +1598,13 @@ impl ShellView {
                 div()
                     .flex_1()
                     .h(px((v / max * f64::from(chart_h - 8.)) as f32))
-                    .rounded_t(px(2.))
+                    .rounded_t(px(3.))
                     .bg(c(p.accent))
             }));
         self.padded()
             .id("dashboard-scroll")
             .overflow_y_scroll()
+            .pb(px(28.))
             .gap(px(size::SECTION_GAP))
             .child(self.page_header(title))
             .child(metrics)
@@ -1210,11 +1632,14 @@ impl ShellView {
 
     fn unsupported(&self, title: &str) -> impl IntoElement {
         let p = self.palette();
-        self.padded().child(self.page_header(title)).child(text(
-            type_scale::BODY,
-            p.text_secondary,
-            "此页面使用了新版模板，请更新桌面端后查看。",
-        ))
+        self.padded()
+            .gap(px(12.))
+            .child(self.page_header(title))
+            .child(text(
+                type_scale::BODY,
+                p.text_secondary,
+                "此页面使用了新版模板，请更新桌面端后查看。",
+            ))
     }
 }
 
@@ -1250,7 +1675,7 @@ impl Render for ShellView {
                     return;
                 }
                 let all = this.command_palette_items();
-                let filtered = live::filter_palette_items(&this.palette_query, &all);
+                let filtered = state::filter_palette_items(&this.palette_query, &all);
                 match ks.key.as_str() {
                     "escape" => {
                         this.palette_open = false;

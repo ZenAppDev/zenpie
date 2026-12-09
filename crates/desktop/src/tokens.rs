@@ -31,13 +31,13 @@ pub struct Palette {
 
 /// 浅色主题（默认 · Alabaster）。
 pub const LIGHT: Palette = Palette {
-    canvas: 0xFAFAFB,
-    sidebar: 0xF3F4F6,
+    canvas: 0xF8F9FB,
+    sidebar: 0xF1F3F6,
     elevated: 0xFFFFFF,
-    hover: 0xECEEF2,
-    hairline: 0xE4E6EB,
-    text_primary: 0x111827,
-    text_secondary: 0x525B6B,
+    hover: 0xE7EBF1,
+    hairline: 0xE1E5EC,
+    text_primary: 0x0F172A,
+    text_secondary: 0x525E71,
     accent: 0x2563EB,
     ok: 0x16A34A,
     warn: 0xD97706,
@@ -46,18 +46,69 @@ pub const LIGHT: Palette = Palette {
 
 /// 深色主题（Graphite）。
 pub const DARK: Palette = Palette {
-    canvas: 0x0F1115,
-    sidebar: 0x15181F,
-    elevated: 0x1B1F29,
-    hover: 0x222733,
-    hairline: 0x262B36,
-    text_primary: 0xF3F5F8,
-    text_secondary: 0x94A0B4,
+    canvas: 0x0D1015,
+    sidebar: 0x12161E,
+    elevated: 0x181D27,
+    hover: 0x222938,
+    hairline: 0x283042,
+    text_primary: 0xF3F6FA,
+    text_secondary: 0x9AA6BA,
     accent: 0x3B82F6,
     ok: 0x22C55E,
     warn: 0xF59E0B,
     error: 0xEF4444,
 };
+
+impl Palette {
+    /// 当前色板是否为深色主题。
+    pub const fn is_dark(&self) -> bool {
+        self.canvas == DARK.canvas
+    }
+
+    /// 强调色文字（深色下提亮为高对比天钴蓝，避免蓝字在深底发暗）。
+    pub const fn accent_text(&self) -> u32 {
+        if self.is_dark() {
+            0x60A5FA
+        } else {
+            self.accent
+        }
+    }
+
+    /// 主强调按钮悬停态底色。
+    pub const fn accent_hover(&self) -> u32 {
+        if self.is_dark() { 0x2563EB } else { 0x1D4ED8 }
+    }
+
+    /// 主强调按钮按下态底色。
+    pub const fn accent_active(&self) -> u32 {
+        if self.is_dark() { 0x1D4ED8 } else { 0x1E40AF }
+    }
+
+    /// 次级微抬升面（表头、代码片、徽标底色）。
+    pub const fn surface_subtle(&self) -> u32 {
+        if self.is_dark() { 0x141923 } else { 0xF3F5F8 }
+    }
+
+    /// 分段控件轨道底色。
+    pub const fn segment_track(&self) -> u32 {
+        if self.is_dark() { 0x141923 } else { 0xE8ECF2 }
+    }
+
+    /// 分段控件选中滑块底色。
+    pub const fn segment_active(&self) -> u32 {
+        if self.is_dark() { 0x263042 } else { 0xFFFFFF }
+    }
+
+    /// 强化描边（输入框、轮廓按钮、选中卡片）。
+    pub const fn border_strong(&self) -> u32 {
+        if self.is_dark() { 0x354055 } else { 0xCBD3DF }
+    }
+
+    /// 三级弱化文字（时间戳、快捷键提示、占位符）。
+    pub const fn text_tertiary(&self) -> u32 {
+        if self.is_dark() { 0x738096 } else { 0x64748B }
+    }
+}
 
 /// 主题。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,8 +142,10 @@ pub mod size {
     pub const COLLAPSE_BELOW: f32 = 1080.0;
     /// 最小窗口。
     pub const MIN_WINDOW: (f32, f32) = (960.0, 640.0);
-    /// 默认窗口。
-    pub const DEFAULT_WINDOW: (f32, f32) = (1240.0, 800.0);
+    /// 历史旧版默认窗口尺寸（用于识别未手动调整过的旧配置并无感升级）。
+    pub const LEGACY_DEFAULT_WINDOW: (f32, f32) = (1240.0, 800.0);
+    /// 默认窗口（越过 1280px 三列网格断点并兼顾高分屏与 1080p 缩放屏）。
+    pub const DEFAULT_WINDOW: (f32, f32) = (1400.0, 880.0);
     /// macOS 红绿灯避让宽度。
     pub const MACOS_TRAFFIC_LIGHTS: f32 = 76.0;
     /// 命令面板条宽度（最小、最大）。

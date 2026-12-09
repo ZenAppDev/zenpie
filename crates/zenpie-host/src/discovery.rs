@@ -1846,7 +1846,7 @@ mod tests {
             path: format!("core/{id}"),
             version: version.into(),
             tag: format!("{id}-v{version}"),
-            abi_version: "0.1".into(),
+            abi_version: "1.0".into(),
             decl_version: None,
             min_host_version: None,
             kind: PluginKind::Wasm,
@@ -1890,6 +1890,12 @@ mod tests {
         let p = HostPolicy::default();
         let mut e = entry("a", "1.0.0");
         assert!(compatibility(&e, v, &p).is_ok());
+        e.abi_version = "0.1".into();
+        assert!(
+            compatibility(&e, v, &p).is_err(),
+            "legacy 0.1 ABI must be rejected"
+        );
+        e.abi_version = "1.0".into();
         e.min_host_version = Some("0.2.0".into());
         assert!(compatibility(&e, v, &p).expect_err("old").contains("0.2.0"));
         e.min_host_version = None;

@@ -36,8 +36,8 @@ pub const LOCAL_PROBE_MODULE: &str = "zenpie:plugin/host-local-probe@1.0.0";
 
 /// 宿主兼容的一个 ABI 版本：同一张函数表在 Core 层的全部命名（core-wasm-abi.md §8 第 4 条）。
 ///
-/// `1.0` 与 `0.1` 的函数集合、签名与 JSON 编码完全一致，只有模块名与导出名里的版本号不同，
-/// 因此宿主把同一套导入实现挂到两组模块名下即可同时加载两代插件。
+/// 同主版本下的 `1.x` 次版本复用同一套基础函数表与 JSON 编码，仅模块名与导出名里的版本号不同，
+/// 因此宿主把同一套导入实现按代别名挂载即可兼容同主版本下的多个次版本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbiGeneration {
     /// `zenpie:abi` 段与 `plugin.toml` 里的 `abi_version`（`major.minor`）。
@@ -90,20 +90,10 @@ pub const CURRENT: AbiGeneration = AbiGeneration {
     local_probe_module: LOCAL_PROBE_MODULE,
 };
 
-/// `1.0` 之前的预发布代（`0.1`）：v0.1.x / v0.2.x 宿主时期发布的插件。
+/// 宿主当前支持的全部 ABI 代，当前代在前。
 ///
-/// 宿主在 `2.0` 之前继续加载它们，插件作者不需要为 `1.0` 定版重新编译。
-pub const LEGACY_0_1: AbiGeneration = AbiGeneration {
-    abi: "0.1",
-    wit_package: "zenpie:plugin@0.1.0",
-    wit_version: "0.1.0",
-    abi_module: "zenpie:abi@0.1",
-    host_module: "zenpie:plugin/host@0.1.0",
-    local_probe_module: "zenpie:plugin/host-local-probe@0.1.0",
-};
-
-/// 宿主同时支持的全部代，当前代在前。
-pub const GENERATIONS: &[AbiGeneration] = &[CURRENT, LEGACY_0_1];
+/// 预发布 `0.1` 兼容代已退役，宿主仅支持 `1.0` 起按 SemVer 演进的代。
+pub const GENERATIONS: &[AbiGeneration] = &[CURRENT];
 
 /// 按 `zenpie:abi` 段的 `abi` / `wit` 字段找到对应的代（两者都精确匹配）。
 ///
@@ -499,7 +489,7 @@ mod tests {
 
     #[test]
     fn generations_share_one_function_table() {
-        assert_eq!(GENERATIONS.first(), Some(&CURRENT));
+        assert_eq!(GENERATIONS, &[CURRENT]);
         for g in GENERATIONS {
             assert_eq!(
                 g.import(g.host_module, "http-send").map(|f| f.sig),
@@ -510,10 +500,10 @@ mod tests {
             assert!(g.wit_package.ends_with(g.wit_version));
         }
         assert_eq!(
-            LEGACY_0_1.export_name("mcp-hub", "call-tool"),
-            "zenpie:plugin/mcp-hub@0.1.0#call-tool"
+            CURRENT.export_name("mcp-hub", "call-tool"),
+            "zenpie:plugin/mcp-hub@1.0.0#call-tool"
         );
-        assert!(CURRENT.import(LEGACY_0_1.host_module, "log").is_none());
+        assert!(CURRENT.import("zenpie:plugin/host@0.1.0", "log").is_none());
     }
 
     #[test]
@@ -522,7 +512,11 @@ mod tests {
         assert_eq!(cur("1.0"), Some(&CURRENT));
         assert_eq!(cur("1.9"), None, "插件要求的次版本高于宿主");
         assert_eq!(cur("2.0"), None);
-        assert_eq!(generation("0.1", "zenpie:plugin@0.1.0"), Some(&LEGACY_0_1));
+        assert_eq!(
+            generation("0.1", "zenpie:plugin@0.1.0"),
+            None,
+            "预发布 0.1 代已不再支持"
+        );
         assert_eq!(generation("0.2", "zenpie:plugin@0.1.0"), None);
         assert_eq!(
             generation("1.0", "zenpie:plugin@0.1.0"),

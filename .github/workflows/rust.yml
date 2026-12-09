@@ -95,18 +95,19 @@ jobs:
   gateway-zero-c:
     needs: classify-push
     if: *run-rust
-    # ADR-0004：网关侧必须在不存在的 C 编译器下也能构建成功。
-    name: Gateway Build (no C compiler)
+    # ADR-0012：网关核心与宿主库（zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
+    # 仅 zenpied 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
+    name: Core & Host Build (no C compiler)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build gateway crates with CC disabled
+      - name: Build core & host crates with CC disabled
         env:
           CC: /bin/false
           CXX: /bin/false
-        run: cargo build -p zenpied -p zenpie-host -p zenpie-core
+        run: cargo build -p zenpie-host -p zenpie-core
 
   publishable:
     needs: classify-push
@@ -142,7 +143,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux desktop build dependencies
-        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0004）
+        # gpui（桌面端）在 Linux 上需要 X11 / Wayland / fontconfig 开发包；网关侧不需要（ADR-0012）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update

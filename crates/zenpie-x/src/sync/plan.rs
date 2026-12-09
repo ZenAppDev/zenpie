@@ -60,6 +60,9 @@ pub struct SyncConfig {
     /// 是否同步跨设备桌面偏好（默认开，不含窗口坐标）。
     #[serde(default = "default_true")]
     pub sync_desktop_prefs: bool,
+    /// 是否同步受管 `AGENTS.md` 全局与模板指令规则（默认开；落盘原生 Agent 仍走 `Plan-Only` 审批）。
+    #[serde(default = "default_true")]
+    pub sync_agents_md: bool,
     /// 后台只读 `git fetch` 提示周期（分钟，默认 15；0 表示关闭定时检查）。
     #[serde(default = "default_auto_fetch_mins")]
     pub auto_fetch_interval_mins: u32,
@@ -79,6 +82,7 @@ impl Default for SyncConfig {
             sync_secrets: false,
             sync_peers_template: false,
             sync_desktop_prefs: true,
+            sync_agents_md: true,
             auto_fetch_interval_mins: default_auto_fetch_mins(),
             proxy: default_proxy(),
         }

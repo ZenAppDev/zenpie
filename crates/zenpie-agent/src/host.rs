@@ -125,6 +125,8 @@ pub struct LocalPlugin {
     pub enabled: bool,
     /// 是否存在上一版本回退快照。
     pub can_rollback: bool,
+    /// 声明的能力（权限审批与插件详情展示用）。
+    pub capabilities: Value,
     /// 状态。
     #[serde(flatten)]
     pub state: LocalState,
@@ -211,6 +213,72 @@ fn host_version() -> Version {
     env!("CARGO_PKG_VERSION")
         .parse()
         .unwrap_or(Version::new(0, 0, 0))
+}
+
+fn read_manifest(dir: &Path) -> Option<Manifest> {
+    Manifest::parse(&std::fs::read_to_string(dir.join("plugin.toml")).ok()?).ok()
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            clear_readonly_recursive(&entry.path());
+        }
+    }
+}
+
+/// 跨平台清理目录：删除前清除只读属性，Windows 遇到短暂文件占用时按指数退避重试。
+fn remove_dir_all_resilient(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    clear_readonly_recursive(path);
+    let mut attempt = 0u32;
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt < 5 => {
+                let retryable = matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::DirectoryNotEmpty
+                ) || matches!(e.raw_os_error(), Some(5 | 32 | 145));
+                if !retryable {
+                    return Err(e);
+                }
+                attempt += 1;
+                clear_readonly_recursive(path);
+                std::thread::sleep(std::time::Duration::from_millis(20u64 << (attempt - 1)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn cleanup_staging_dirs(plugins_dir: &Path, id: &str) {
+    let staging_root = plugins_dir.join(".staging");
+    for entry in std::fs::read_dir(&staging_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.is_dir() && read_manifest(&path).is_some_and(|m| m.id == id) {
+            let _ = remove_dir_all_resilient(&path);
+        }
+    }
 }
 
 /// 本机插件宿主。
@@ -619,6 +687,9 @@ impl LocalHost {
                         .unwrap_or_default(),
                     enabled: active.contains(id),
                     can_rollback: self.has_rollback(id),
+                    capabilities: m
+                        .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
+                        .unwrap_or(Value::Null),
                     state: r.state.clone(),
                 }
             })
@@ -909,12 +980,119 @@ impl LocalHost {
         Ok(version)
     }
 
+    /// 彻底卸载本机槽位插件（`skills` / `agent`）：拒绝网关槽位插件、停用并从 `agent-active.json` 移除、
+    /// 吊销本机信任账本、清理插件目录 / 回滚快照 / 暂存目录与安装来源记录，同时保留受管技能库与 Agent 备份快照。
+    pub async fn remove_plugin(&self, id: &str) -> Result<(), HostError> {
+        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let plugins_dir = self.plugins_dir();
+        let dir = plugins_dir.join(id);
+        let rollback = plugins_dir.join(".rollback").join(id);
+        let record_dir = lock(&self.records).get(id).map(|r| r.dir.clone());
+        let manifest = read_manifest(&dir)
+            .or_else(|| record_dir.as_deref().and_then(read_manifest))
+            .or_else(|| {
+                std::fs::read_dir(&rollback)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find_map(|e| {
+                        e.path()
+                            .is_dir()
+                            .then(|| read_manifest(&e.path()))
+                            .flatten()
+                    })
+            })
+            .or_else(|| lock(&self.staged).get(id).map(|s| s.manifest.clone()));
+        if let Some(m) = &manifest
+            && !m.modules.iter().any(|md| !md.slot.runs_in_gateway())
+        {
+            return Err(HostError::InvalidPlan(format!(
+                "{id} 是网关槽位插件，应由 zenpied 卸载与管理"
+            )));
+        }
+        let known = dir.exists()
+            || record_dir.as_ref().is_some_and(|d| d.exists())
+            || rollback.exists()
+            || InstallState::load(&self.data_dir, id).is_some()
+            || lock(&self.records).contains_key(id)
+            || lock(&self.staged).contains_key(id);
+        if !known {
+            return Err(HostError::NotFound(id.to_string()));
+        }
+
+        let active_bytes = {
+            let mut active = lock(&self.active);
+            if active.remove(id) {
+                Some(serde_json::to_vec_pretty(&*active).map_err(io)?)
+            } else {
+                None
+            }
+        };
+        if let Some(bytes) = active_bytes {
+            zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes)
+                .map_err(io)?;
+        }
+
+        self.loader.deactivate(id).await;
+        if let Some(staged) = lock(&self.staged).remove(id)
+            && staged.dir.exists()
+        {
+            let _ = remove_dir_all_resilient(&staged.dir);
+        }
+        discovery::remove_staged_meta(&self.dirs.state, id);
+        cleanup_staging_dirs(&plugins_dir, id);
+
+        let ledger_text = {
+            let mut ledger = lock(&self.ledger);
+            if ledger.revoke(id).is_some() {
+                Some(ledger.to_toml().map_err(io)?)
+            } else {
+                None
+            }
+        };
+        if let Some(text) = ledger_text {
+            zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
+                .map_err(io)?;
+        }
+
+        remove_dir_all_resilient(&dir).map_err(io)?;
+        if let Some(rec_dir) = record_dir
+            && rec_dir != dir
+            && rec_dir.parent() == Some(plugins_dir.as_path())
+        {
+            remove_dir_all_resilient(&rec_dir).map_err(io)?;
+        }
+        remove_dir_all_resilient(&rollback).map_err(io)?;
+        InstallState::remove(&self.data_dir, id).map_err(io)?;
+        self.refresh().await?;
+        Ok(())
+    }
+
     /// 锁定或解除本机插件版本锁定。
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), HostError> {
         let mut st = InstallState::load(&self.data_dir, id)
             .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
         st.pinned = pinned;
         st.save(&self.data_dir, id).map_err(io)
+    }
+
+    /// 热重载本机插件（Wasm 旁路重建新一代并原子切流；未激活或声明式插件执行目录刷新）。
+    pub async fn reload_plugin(&self, id: &str) -> Result<(), HostError> {
+        let (dir, candidate, state) = {
+            let records = lock(&self.records);
+            let rec = records
+                .get(id)
+                .ok_or_else(|| HostError::NotFound(id.to_string()))?;
+            (rec.dir.clone(), rec.candidate.clone(), rec.state.clone())
+        };
+        let c = candidate.ok_or_else(|| HostError::NotFound(id.to_string()))?;
+        if c.manifest.kind == PluginKind::Wasm && state == LocalState::Active {
+            self.loader
+                .reload(&dir, &c)
+                .await
+                .map_err(|e| HostError::Plugin(e.to_string()))?;
+        }
+        self.refresh().await
     }
 
     /// 启用 / 停用（持久化后刷新）。
@@ -1106,5 +1284,165 @@ impl LocalHost {
     /// 完整标准目录。
     pub fn dirs(&self) -> &Dirs {
         &self.dirs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decl_manifest(id: &str, slot: &str, cardinality: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+id = "{id}"
+name = "{id}"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test local plugin"
+
+[[modules]]
+slot = "{slot}"
+name = "default"
+cardinality = "{cardinality}"
+"#
+        )
+    }
+
+    #[tokio::test]
+    async fn remove_plugin_cleans_local_plugin_and_preserves_user_assets() {
+        let root = tempfile::tempdir().expect("root");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
+
+        let id = "agent-demo";
+        let plugin_dir = dirs.plugins().join(id);
+        let data_dir = plugin_dir.join("data");
+        std::fs::create_dir_all(&data_dir).expect("mkdir plugin");
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            decl_manifest(id, "agent", "multi"),
+        )
+        .expect("write manifest");
+        let ro_file = data_dir.join("ro.txt");
+        std::fs::write(&ro_file, "readonly").expect("write ro");
+        let mut perms = std::fs::metadata(&ro_file).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_file, perms).expect("set ro");
+
+        // 构造回滚快照、暂存目录与受保护的用户资产（skills / agent-snapshots）
+        let rb_dir = dirs.plugins().join(".rollback").join(id).join("0.9.0");
+        std::fs::create_dir_all(&rb_dir).expect("mkdir rb");
+        std::fs::write(
+            rb_dir.join("plugin.toml"),
+            decl_manifest(id, "agent", "multi"),
+        )
+        .expect("write rb");
+
+        let stale_staging = dirs.plugins().join(".staging").join("agent-demo-deadbeef");
+        std::fs::create_dir_all(&stale_staging).expect("mkdir staging");
+        std::fs::write(
+            stale_staging.join("plugin.toml"),
+            decl_manifest(id, "agent", "multi"),
+        )
+        .expect("write staging");
+
+        let user_skill = dirs.data.join("skills").join("my-skill").join("SKILL.md");
+        std::fs::create_dir_all(user_skill.parent().expect("parent")).expect("mkdir skill");
+        std::fs::write(&user_skill, "# keep me\n").expect("write skill");
+        let user_snap = dirs
+            .data
+            .join(SNAPSHOT_DIR)
+            .join("snap-1")
+            .join("meta.json");
+        std::fs::create_dir_all(user_snap.parent().expect("parent")).expect("mkdir snap");
+        std::fs::write(&user_snap, "{}").expect("write snap");
+
+        InstallState {
+            source_id: Some("official".into()),
+            repository: format!("https://github.com/example/{id}"),
+            installed_version: "1.0.0".into(),
+            installed_tag: Some("agent-demo-v1.0.0".into()),
+            package_sha256: None,
+            combined_sha256: "0".repeat(64),
+            pinned: false,
+            origin_kind: "registry".into(),
+        }
+        .save(&dirs.data, id)
+        .expect("save state");
+
+        let host = LocalHost::open_with_dirs(
+            dirs.clone(),
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open LocalHost");
+        host.refresh().await.expect("refresh");
+        let sha = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.sha256)
+            .expect("sha");
+        host.confirm(id, &sha).await.expect("confirm");
+        host.set_enabled(id, true).await.expect("enable");
+        assert!(
+            host.plugins()
+                .iter()
+                .any(|p| p.id == id && p.state == LocalState::Active)
+        );
+
+        host.remove_plugin(id).await.expect("remove local plugin");
+
+        assert!(!plugin_dir.exists());
+        assert!(!dirs.plugins().join(".rollback").join(id).exists());
+        assert!(!stale_staging.exists());
+        assert!(InstallState::load(&dirs.data, id).is_none());
+        assert!(host.plugins().iter().all(|p| p.id != id));
+        assert!(lock(&host.ledger).get(id).is_none());
+        assert!(!lock(&host.active).contains(id));
+        assert!(user_skill.is_file(), "卸载本机插件不得删除受管技能库");
+        assert!(
+            user_snap.is_file(),
+            "卸载本机插件不得删除 Agent 配置备份快照"
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_plugin_rejects_gateway_slot_plugins() {
+        let root = tempfile::tempdir().expect("root");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
+
+        let gw_id = "provider-demo";
+        let gw_dir = dirs.plugins().join(gw_id);
+        std::fs::create_dir_all(&gw_dir).expect("mkdir gw");
+        std::fs::write(
+            gw_dir.join("plugin.toml"),
+            decl_manifest(gw_id, "provider", "multi"),
+        )
+        .expect("write manifest");
+
+        let host =
+            LocalHost::open_with_dirs(dirs, FsLocalProbe::new(sandbox.path()).with_path_env(None))
+                .expect("open LocalHost");
+        host.refresh().await.expect("refresh");
+
+        let err = host
+            .remove_plugin(gw_id)
+            .await
+            .expect_err("LocalHost must reject gateway-slot plugins");
+        assert!(
+            matches!(err, HostError::InvalidPlan(_)),
+            "unexpected {err:?}"
+        );
+        assert!(
+            gw_dir.join("plugin.toml").is_file(),
+            "拒绝卸载网关插件时不得删除其目录"
+        );
     }
 }

@@ -529,6 +529,19 @@ pub struct NewPoolKey<'a> {
     pub priority: u32,
 }
 
+/// 更新一把池 Key 的参数（仅非 `None` 字段会生效）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UpdatePoolKey<'a> {
+    /// 新备注（`None` 保持原样）。
+    pub label: Option<&'a str>,
+    /// 新明文（`None` 保持原密文；`Some` 重新加密并轮换）。
+    pub secret: Option<&'a str>,
+    /// 新权重（`None` 保持原样，自动钳制 `>= 1`）。
+    pub weight: Option<u32>,
+    /// 新优先级（`None` 保持原样）。
+    pub priority: Option<u32>,
+}
+
 /// 解密后的一把 Key。
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlainKey {
@@ -695,6 +708,67 @@ impl GatewayConfig {
         Ok(id)
     }
 
+    /// 原地更新池内一把 Key（支持仅改备注/权重/优先级，或同时轮换加密明文）。
+    ///
+    /// 返回 `Ok(Some(true))` 表示凭据明文已轮换，`Ok(Some(false))` 表示仅更新了元数据，
+    /// `Ok(None)` 表示池或 Key 不存在。
+    pub fn update_pool_key(
+        &mut self,
+        key: &MasterKey,
+        plugin_id: &str,
+        pool_id: &str,
+        key_id: u64,
+        update: UpdatePoolKey<'_>,
+    ) -> Result<Option<bool>, ConfigError> {
+        let Some(stored) = self
+            .keypools
+            .get_mut(plugin_id)
+            .and_then(|pools| pools.get_mut(pool_id))
+            .and_then(|pool| pool.keys.iter_mut().find(|k| k.id == key_id))
+        else {
+            return Ok(None);
+        };
+        let mut secret_rotated = false;
+        if let Some(secret) = update.secret {
+            let context = key_context(plugin_id, pool_id, key_id);
+            let sealed = key
+                .seal(&context, secret.as_bytes())
+                .map_err(|source| ConfigError::Crypto { context, source })?;
+            stored.secret = sealed;
+            secret_rotated = true;
+        }
+        if let Some(label) = update.label {
+            stored.label = label.to_string();
+        }
+        if let Some(weight) = update.weight {
+            stored.weight = weight.max(1);
+        }
+        if let Some(priority) = update.priority {
+            stored.priority = priority;
+        }
+        Ok(Some(secret_rotated))
+    }
+
+    /// 删除整个 KeyPool（并在该插件下无剩余池时一并清理空表），返回池是否存在。
+    pub fn remove_pool(&mut self, plugin_id: &str, pool_id: &str) -> bool {
+        let Some(pools) = self.keypools.get_mut(plugin_id) else {
+            return false;
+        };
+        let removed = pools.remove(pool_id).is_some();
+        if pools.is_empty() {
+            self.keypools.remove(plugin_id);
+        }
+        removed
+    }
+
+    /// 判断指定插件的指定 KeyPool 是否至少配置了一把 Key。
+    pub fn has_pool_keys(&self, plugin_id: &str, pool_id: &str) -> bool {
+        self.keypools
+            .get(plugin_id)
+            .and_then(|pools| pools.get(pool_id))
+            .is_some_and(|spec| !spec.keys.is_empty())
+    }
+
     /// 某个插件某个模块的设置（没有时为空对象）。
     pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
         self.plugin_settings
@@ -757,6 +831,102 @@ mod tests {
             GatewayConfig::load(&dir.path().join("missing.json"), &key).expect("default"),
             GatewayConfig::default()
         );
+    }
+
+    #[test]
+    fn update_pool_key_rotates_secret_and_updates_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+        let mut cfg = GatewayConfig::default();
+        assert!(!cfg.has_pool_keys("provider-minimax", "minimax-cn"));
+        let id = cfg
+            .add_pool_key(
+                &key,
+                "provider-minimax",
+                "minimax-cn",
+                NewPoolKey {
+                    label: "cn-old",
+                    secret: "sk-old-secret",
+                    weight: 1,
+                    priority: 0,
+                },
+            )
+            .expect("add");
+        assert!(cfg.has_pool_keys("provider-minimax", "minimax-cn"));
+        assert!(!cfg.has_pool_keys("provider-minimax", "minimax-global"));
+
+        // Metadata-only update keeps secret untouched.
+        let rotated = cfg
+            .update_pool_key(
+                &key,
+                "provider-minimax",
+                "minimax-cn",
+                id,
+                UpdatePoolKey {
+                    label: Some("cn-renamed"),
+                    secret: None,
+                    weight: Some(0), // clamped to 1
+                    priority: Some(3),
+                },
+            )
+            .expect("meta update");
+        assert_eq!(rotated, Some(false));
+        let keys = cfg
+            .pool_keys(&key, "provider-minimax", "minimax-cn")
+            .expect("keys");
+        assert_eq!(keys[0].label, "cn-renamed");
+        assert_eq!(keys[0].secret, "sk-old-secret");
+        assert_eq!(keys[0].weight, 1);
+        assert_eq!(keys[0].priority, 3);
+
+        // Secret rotation re-seals under the same key_id and never leaks plaintext on disk.
+        let rotated = cfg
+            .update_pool_key(
+                &key,
+                "provider-minimax",
+                "minimax-cn",
+                id,
+                UpdatePoolKey {
+                    label: None,
+                    secret: Some("sk-new-secret"),
+                    weight: Some(4),
+                    priority: None,
+                },
+            )
+            .expect("secret rotate");
+        assert_eq!(rotated, Some(true));
+        cfg.save(&path).expect("save");
+        let raw = std::fs::read_to_string(&path).expect("read");
+        assert!(!raw.contains("sk-old-secret") && !raw.contains("sk-new-secret"));
+        let loaded = GatewayConfig::load(&path, &key).expect("load");
+        let keys = loaded
+            .pool_keys(&key, "provider-minimax", "minimax-cn")
+            .expect("keys");
+        assert_eq!(keys[0].id, id);
+        assert_eq!(keys[0].label, "cn-renamed");
+        assert_eq!(keys[0].secret, "sk-new-secret");
+        assert_eq!(keys[0].weight, 4);
+        assert_eq!(keys[0].priority, 3);
+
+        // Missing pool / key returns Ok(None).
+        assert_eq!(
+            cfg.update_pool_key(
+                &key,
+                "provider-minimax",
+                "minimax-cn",
+                999,
+                UpdatePoolKey::default()
+            )
+            .expect("missing key"),
+            None
+        );
+
+        // Removing the last pool cleans up the empty plugin entry too.
+        assert!(cfg.remove_pool("provider-minimax", "minimax-cn"));
+        assert!(!cfg.remove_pool("provider-minimax", "minimax-cn"));
+        assert!(!cfg.has_pool_keys("provider-minimax", "minimax-cn"));
+        assert!(!cfg.keypools.contains_key("provider-minimax"));
     }
 
     #[test]

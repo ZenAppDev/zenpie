@@ -23,7 +23,7 @@
 1. **本地优先、首帧零网络阻塞（Local-First, Zero-Network First Paint）**：桌面端冷启动、切页或打开「插件中心」「总览」「MCP」「Skills」「Agent 接入」时，**必须第一时间从本地磁盘与持久缓存渲染全部已安装插件、槽位状态、偏好与上次同步快照**。任何外网请求（插件 `registry.json`、MCP 黄页、`skills.sh`、OTA Release、远端节点探活）一律在首帧后后台异步执行，**绝对禁止用远端索引拉取挡住本地已有插件的展示**。
 2. **本地资产与远端索引彻底解耦（Split Local Inventory vs Remote Sync）**：本机已安装插件清单、独占槽位状态与本地设置属于**纯本地确定性状态**，永不依赖外网；远端仓库目录与更新比对属于**可缓存、可延迟、可离线回退的异步视图**。两者在数据结构、管理面 API、桌面端状态通道和 SSE 事件上严格拆开。
 3. **缓存先行 + SWR 后台刷新（Cache-First & Stale-While-Revalidate）**：所有外部索引与只读元数据都在本地持久缓存。打开界面默认**秒读本地缓存**并标注“上次同步时间”；缓存处于 `fresh_ttl` 内**零网络请求**；过期或用户主动点击「刷新」时走 **Single-Flight 同源去重 + `ETag` / `If-None-Match` 增量刷新**，双宿主（`zenpied` 与 `zenpie-agent`）共享同一份索引缓存，彻底杜绝重复打网。
-4. **纯 Rust 零 C、无 SQLite、人类可读原子落盘（Zero-C, Atomic, Auditable）**：坚守 D6 零 C 红线（[ADR-0004](../adr/0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)），不引入 `libsqlite3-sys` 或重型嵌入式数据库；全部持久文件采用纯 Rust 原子落盘（同目录临时文件 + `fsync` + 原子 `rename`），配置与元数据用带 `schema_version` 的 JSON/TOML，结构化日志用按日滚动 JSONL，敏感凭据统一经纯 Rust `aes-gcm` + `hkdf`（`enc:v1:`）加密。
+4. **纯 Rust 零 C、无 SQLite、人类可读原子落盘（Zero-C, Atomic, Auditable）**：坚守 D6 零 C 红线（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)），不引入 `libsqlite3-sys` 或重型嵌入式数据库；全部持久文件采用纯 Rust 原子落盘（同目录临时文件 + `fsync` + 原子 `rename`），配置与元数据用带 `schema_version` 的 JSON/TOML，结构化日志用按日滚动 JSONL，敏感凭据统一经纯 Rust `aes-gcm` + `hkdf`（`enc:v1:`）加密。
 5. **真源、运行态、缓存严格分目录，单进程单写者**：`config/` 与 `data/` 为用户持久真源，永不自动清空；`state/` 存放可恢复运行态与已读基线；`cache/` 任意文件被外部删除都可平滑重建而不丢配置、凭据或已读状态；每个文件明确唯一写入进程，彻底消除跨进程写竞争。
 
 ---
