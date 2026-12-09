@@ -137,3 +137,20 @@ test("CHANGELOG 和 docs/archive 描述历史，不检查", () => {
   });
   assert.equal(lint(root, "--base", base).code, 0);
 });
+
+test("第三方托管的 skill（impeccable 与 skills-lock.json 锁定项）豁免检查，自研 skill 仍严格检查", () => {
+  const { root, base } = repo({ ".github/ci.yml": "" });
+  write(root, {
+    "skills-lock.json": JSON.stringify({ version: 2, skills: { animate: { source: "emilkowalski/skills" } } }),
+    ".agents/skills/impeccable/SKILL.md": "---\nname: impeccable\ndescription: d\n---\n",
+    ".agents/skills/impeccable/reference/hooks.md": "见 `.github/hooks/impeccable.json`。\n",
+    ".agents/skills/animate/SKILL.md": "---\nname: animate\ndescription: d\n---\n",
+  });
+  assert.equal(lint(root, "--base", base).code, 0);
+  write(root, {
+    ".agents/skills/custom/SKILL.md": "---\nname: custom\ndescription: d\n---\n",
+  });
+  const r = lint(root, "--base", base);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /\.agents\/skills\/custom\/SKILL\.md .*disable-model-invocation: true/);
+});

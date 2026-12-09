@@ -22,8 +22,11 @@ const ALWAYS_ON_MAX_BYTES = 6144;
 const COPY_MIN_LINES = 8;
 // 历史类文件按定义描述过去的状态，不检查。
 const HISTORY = [/^CHANGELOG\.md$/, /^docs\/archive\//];
+// 由外部 CLI（`npx impeccable install` 或 `skills-lock.json` 锁定的 `npx skills add`）同步到仓库的第三方 skill，不改上游正文。
+const BUILTIN_VENDORED_SKILLS = new Set(["impeccable"]);
 const SOURCE_FILE = /\.(rs|wit|toml|json|ts|mjs|js|py|sh|ps1|ya?ml)$/;
 const SKILL_FILE = /^\.[^/]+\/skills\/[^/]+\/SKILL\.md$/;
+const SKILL_PATH = /^\.[^/]+\/skills\/([^/]+)\//;
 
 function git(args, opts = {}) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...opts });
@@ -69,8 +72,27 @@ function makeSnapshot(fileList, readRaw) {
 
 // ---------- Markdown 解析 ----------
 
-function isDoc(f) {
-  return f.endsWith(".md") && !HISTORY.some((re) => re.test(f));
+function vendoredSkillsOf(snap) {
+  const names = new Set(BUILTIN_VENDORED_SKILLS);
+  const raw = snap.read("skills-lock.json");
+  if (raw !== null) {
+    try {
+      const parsed = JSON.parse(raw);
+      for (const name of Object.keys(parsed?.skills ?? {})) names.add(name);
+    } catch {
+      // 忽略损坏的锁文件，按默认集合继续检查
+    }
+  }
+  return names;
+}
+
+function isVendoredSkill(f, vendored) {
+  const m = f.match(SKILL_PATH);
+  return m !== null && vendored.has(m[1]);
+}
+
+function isDoc(f, vendored) {
+  return f.endsWith(".md") && !HISTORY.some((re) => re.test(f)) && !isVendoredSkill(f, vendored);
 }
 
 // 返回 { blocks: [{ line, lines }], prose: [{ line, text }] }，line 从 1 开始。
@@ -156,13 +178,13 @@ function looksLikePath(p) {
   return /\.\w+$/.test(segments.at(-1)) || p.endsWith("/") || /[*?[]/.test(p) || segments.length >= 3;
 }
 
-function checkStaleRefs(snap, topDirs) {
+function checkStaleRefs(snap, topDirs, vendored) {
   const scripts = packageScripts(snap);
   const crates = cargoPackages(snap);
   const pathExists = (p) => snap.files.has(p) || snap.dirs.has(p);
   const out = [];
   for (const file of snap.files) {
-    if (!isDoc(file)) continue;
+    if (!isDoc(file, vendored)) continue;
     for (const { line, text } of parseMarkdown(snap.read(file)).prose) {
       for (const [, span] of text.matchAll(/`([^`]+)`/g)) {
         const token = span.trim();
@@ -218,10 +240,10 @@ function buildSourceIndex(snap) {
   return index;
 }
 
-function checkCodeCopy(snap, sourceIndex) {
+function checkCodeCopy(snap, sourceIndex, vendored) {
   const out = [];
   for (const file of snap.files) {
-    if (!isDoc(file)) continue;
+    if (!isDoc(file, vendored)) continue;
     for (const block of parseMarkdown(snap.read(file)).blocks) {
       const lines = normalizeCode(block.lines);
       for (let i = 0; i + COPY_MIN_LINES <= lines.length; i++) {
@@ -240,10 +262,10 @@ function checkCodeCopy(snap, sourceIndex) {
   return out;
 }
 
-function checkSkills(snap) {
+function checkSkills(snap, vendored) {
   const out = [];
   for (const file of snap.files) {
-    if (!SKILL_FILE.test(file)) continue;
+    if (!SKILL_FILE.test(file) || isVendoredSkill(file, vendored)) continue;
     const fm = snap.read(file).match(/^---\n([\s\S]*?)\n---/);
     const body = fm ? fm[1] : "";
     const required = [
@@ -265,11 +287,12 @@ function checkSkills(snap) {
 }
 
 function runChecks(snap, ctx) {
+  const vendored = vendoredSkillsOf(snap);
   return [
     ...checkAlwaysOn(snap),
-    ...checkStaleRefs(snap, ctx.topDirs),
-    ...checkCodeCopy(snap, ctx.sourceIndex),
-    ...checkSkills(snap),
+    ...checkStaleRefs(snap, ctx.topDirs, vendored),
+    ...checkCodeCopy(snap, ctx.sourceIndex, vendored),
+    ...checkSkills(snap, vendored),
   ];
 }
 
