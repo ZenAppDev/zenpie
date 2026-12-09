@@ -12,7 +12,8 @@ npm run context:setup
 ```
 
 常用命令：
-- `npm run context:check`：校验文档目录、失效链接与索引同步（本地 `pre-commit` 钩子和 CI 均会自动运行）
+- `npm run context:check`：先运行 `docstrata check`，检查文档目录、失效链接和索引是否同步；再运行 `scripts/context-lint.mjs`，检查常驻上下文大小、失效的路径引用、文档中抄写的源码和 skill 的加载方式。CI 会运行完整检查，本地 `pre-commit` 钩子只运行 `docstrata check`
+- `npm run context:lint -- --all`：列出仓库中全部存量问题，`context:check` 默认只拦截本次改动新增的问题
 - `npm run context:index`：修改或新增 ADR 后刷新 `docs/INDEX.md` 与 `AGENTS.md` 清单
 - `npx docstrata record --title "<English conclusion title>"`：记录新的 ADR
 
