@@ -2,8 +2,9 @@
 //! native right-click menu model, and lightweight background live sync.
 //!
 //! This module stays 100% safe Rust inside the `#![forbid(unsafe_code)]` `desktop`
-//! library crate. Platform-specific Win32 cursor/monitor/DPI FFI lives in
-//! `crates/desktop/src/main.rs` and registers via [`register_anchor_probe`].
+//! library crate. Platform-specific Win32 cursor/monitor/DPI and borderless popup
+//! FFI lives in `crates/desktop/src/main.rs` and registers via [`register_anchor_probe`]
+//! and [`register_popup_window_configurator`].
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -314,6 +315,79 @@ pub fn resolve_anchor(raw_physical_rect: Option<(f64, f64, f64, f64)>) -> Option
         .ok()
         .and_then(|g| *g)
         .and_then(|probe| probe(raw_physical_rect))
+}
+
+/// Win32 `WS_POPUP` window style flag (borderless popup without non-client frame/shadow).
+pub const WIN32_WS_POPUP: u32 = 0x8000_0000;
+/// Win32 `WS_CAPTION` (`WS_BORDER | WS_DLGFRAME`) window style mask.
+pub const WIN32_WS_CAPTION: u32 = 0x00C0_0000;
+/// Win32 `WS_BORDER` window style flag.
+pub const WIN32_WS_BORDER: u32 = 0x0080_0000;
+/// Win32 `WS_DLGFRAME` window style flag.
+pub const WIN32_WS_DLGFRAME: u32 = 0x0040_0000;
+/// Win32 `WS_THICKFRAME` sizing border window style flag.
+pub const WIN32_WS_THICKFRAME: u32 = 0x0004_0000;
+/// Win32 `WS_EX_TOOLWINDOW` extended style flag set by GPUI for `WindowKind::PopUp`.
+pub const WIN32_WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+/// Win32 `WS_EX_TOPMOST` extended style flag set by GPUI for `WindowKind::PopUp`.
+pub const WIN32_WS_EX_TOPMOST: u32 = 0x0000_0008;
+
+/// Convert a GPUI Windows `WindowKind::PopUp` style (`WS_OVERLAPPED` promoted by Win32 to
+/// `WS_CAPTION`) into a true borderless `WS_POPUP` style while preserving visibility and
+/// sibling-clipping bits.
+///
+/// Stripping `WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME` prevents Windows DWM from
+/// attaching an 8px/square non-client frame and shadow around the DirectComposition swapchain
+/// behind GPUI's `16px`/`14px` rounded tray cards.
+pub const fn strip_popup_frame_style(style: u32) -> u32 {
+    (style & !(WIN32_WS_CAPTION | WIN32_WS_BORDER | WIN32_WS_DLGFRAME | WIN32_WS_THICKFRAME))
+        | WIN32_WS_POPUP
+}
+
+/// Returns `true` when an HWND's `GWL_EXSTYLE` matches GPUI's `WindowKind::PopUp` signature
+/// (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`), distinguishing tray popups from the main window.
+pub const fn is_gpui_popup_ex_style(ex_style: u32) -> bool {
+    let required = WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST;
+    (ex_style & required) == required
+}
+
+/// Validate a screen-space client rect `(x, y, width, height)` for preserving exact popup
+/// placement when switching from `WS_CAPTION` (non-zero NC border) to borderless `WS_POPUP`.
+pub const fn popup_client_screen_rect(
+    client_origin: (i32, i32),
+    client_size: (i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    if client_size.0 > 0 && client_size.1 > 0 {
+        Some((
+            client_origin.0,
+            client_origin.1,
+            client_size.0,
+            client_size.1,
+        ))
+    } else {
+        None
+    }
+}
+
+/// Platform tray popup window configurator hook registered by `main.rs` on Windows.
+pub type PopupWindowConfigurator = fn();
+
+static POPUP_WINDOW_CONFIGURATOR: RwLock<Option<PopupWindowConfigurator>> = RwLock::new(None);
+
+/// Register the platform tray popup window style configurator (called once at startup in `main.rs`).
+pub fn register_popup_window_configurator(configurator: PopupWindowConfigurator) {
+    if let Ok(mut guard) = POPUP_WINDOW_CONFIGURATOR.write() {
+        *guard = Some(configurator);
+    }
+}
+
+/// Apply the registered platform popup window style hook, if any (no-op on macOS/Linux/tests).
+pub fn configure_popup_window() {
+    if let Ok(guard) = POPUP_WINDOW_CONFIGURATOR.read()
+        && let Some(configurator) = *guard
+    {
+        configurator();
+    }
 }
 
 // ---------------------------------------------------------------- Close-to-tray decision
@@ -2149,5 +2223,44 @@ mod tests {
         assert_eq!(reqs, 2);
         assert_eq!(tokens, 2000);
         assert_eq!(avg_ms, Some(500));
+    }
+
+    #[test]
+    fn strips_win32_caption_frame_bits_and_enables_ws_popup() {
+        // Observed Win32 GWL_STYLE for GPUI `WindowKind::PopUp` (`WS_VISIBLE | WS_CLIPSIBLINGS | WS_CAPTION`).
+        const WS_VISIBLE: u32 = 0x1000_0000;
+        const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+        let initial = WS_VISIBLE | WS_CLIPSIBLINGS | WIN32_WS_CAPTION | WIN32_WS_THICKFRAME;
+        let stripped = strip_popup_frame_style(initial);
+        assert_ne!(stripped & WIN32_WS_POPUP, 0);
+        assert_ne!(stripped & WS_VISIBLE, 0);
+        assert_ne!(stripped & WS_CLIPSIBLINGS, 0);
+        assert_eq!(stripped & WIN32_WS_CAPTION, 0);
+        assert_eq!(stripped & WIN32_WS_BORDER, 0);
+        assert_eq!(stripped & WIN32_WS_DLGFRAME, 0);
+        assert_eq!(stripped & WIN32_WS_THICKFRAME, 0);
+        // Idempotent on second application.
+        assert_eq!(strip_popup_frame_style(stripped), stripped);
+    }
+
+    #[test]
+    fn identifies_gpui_popup_ex_style_and_validates_client_screen_rect() {
+        const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+        const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
+        assert!(is_gpui_popup_ex_style(
+            WIN32_WS_EX_TOOLWINDOW | WIN32_WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP
+        ));
+        assert!(!is_gpui_popup_ex_style(
+            WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP
+        ));
+        assert!(!is_gpui_popup_ex_style(WIN32_WS_EX_TOOLWINDOW));
+        assert!(!is_gpui_popup_ex_style(WIN32_WS_EX_TOPMOST));
+
+        assert_eq!(
+            popup_client_screen_rect((-320, 480), (660, 636)),
+            Some((-320, 480, 660, 636))
+        );
+        assert_eq!(popup_client_screen_rect((100, 100), (0, 400)), None);
+        assert_eq!(popup_client_screen_rect((100, 100), (400, -1)), None);
     }
 }

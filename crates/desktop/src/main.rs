@@ -492,16 +492,109 @@ mod win_shell {
 #[cfg(windows)]
 #[allow(
     unsafe_code,
-    reason = "Windows 托盘弹窗锚点定位需调用 user32/gdi/shcore 的 GetCursorPos、MonitorFromPoint、GetMonitorInfoW 与 GetDpiForMonitor 计算逻辑工作区"
+    reason = "Windows 托盘弹窗锚点定位与无边框 WS_POPUP 样式需调用 user32/gdi/shcore 的 GetCursorPos、MonitorFromPoint、GetMonitorInfoW、GetDpiForMonitor 及 EnumWindows/SetWindowLongW/SetWindowPos"
 )]
 mod win_tray_anchor {
-    use desktop::tray::{RectF, TrayAnchor, infer_anchor_edge};
-    use windows::Win32::Foundation::POINT;
+    use desktop::tray::{
+        RectF, TrayAnchor, infer_anchor_edge, is_gpui_popup_ex_style, popup_client_screen_rect,
+        strip_popup_frame_style,
+    };
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect, GetCursorPos,
+        GetWindowLongW, GetWindowThreadProcessId, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos,
+    };
+    use windows::core::BOOL;
+
+    /// Strip the implicit `WS_CAPTION` non-client frame from GPUI `WindowKind::PopUp` HWNDs
+    /// (`Zed::Window` + `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) and convert them into borderless
+    /// `WS_POPUP` windows at the exact same screen-space client rect.
+    ///
+    /// Without this, Win32 promotes `dwstyle = 0` (`WS_OVERLAPPED`) to `WS_CAPTION`, causing
+    /// Windows DWM to paint an 8px/square non-client frame shadow behind GPUI's `16px`/`14px`
+    /// rounded DirectComposition surfaces.
+    fn configure_popup_windows() {
+        struct EnumState {
+            pid: u32,
+        }
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let state = unsafe { &*(lparam.0 as *const EnumState) };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != state.pid {
+                return BOOL(1);
+            }
+            let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if !is_gpui_popup_ex_style(ex_style) {
+                return BOOL(1);
+            }
+            let mut class_buf = [0u16; 64];
+            let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+            if len <= 0 || String::from_utf16_lossy(&class_buf[..len as usize]) != "Zed::Window" {
+                return BOOL(1);
+            }
+
+            let cur_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+            let next_style = strip_popup_frame_style(cur_style);
+            if next_style == cur_style {
+                return BOOL(1);
+            }
+
+            let mut client = RECT::default();
+            let has_client = unsafe { GetClientRect(hwnd, &mut client) }.is_ok();
+            let mut origin = POINT {
+                x: client.left,
+                y: client.top,
+            };
+            let mapped = has_client && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool();
+
+            unsafe {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+            }
+            if mapped
+                && let Some((x, y, w, h)) = popup_client_screen_rect(
+                    (origin.x, origin.y),
+                    (client.right - client.left, client.bottom - client.top),
+                )
+            {
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                };
+            } else {
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                };
+            }
+            BOOL(1)
+        }
+
+        let state = EnumState {
+            pid: std::process::id(),
+        };
+        let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&raw const state) as isize)) };
+    }
 
     pub(super) fn probe_anchor(
         raw_physical_rect: Option<(f64, f64, f64, f64)>,
@@ -583,6 +676,7 @@ mod win_tray_anchor {
 
     pub(super) fn register_probe() {
         desktop::tray::register_anchor_probe(probe_anchor);
+        desktop::tray::register_popup_window_configurator(configure_popup_windows);
     }
 }
 

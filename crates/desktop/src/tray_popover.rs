@@ -1,8 +1,15 @@
-//! Google Material Design 3 Frosted Glass System Tray Mini Popover (`440px` wide × `340..500px`).
+//! Google Material Design 3 System Tray Mini Popover (`440px` wide × `340..500px`)
+//! and Right-Click Quick Menu (`248px` wide × `220..340px`).
 //!
-//! 100% safe Rust GPUI view (`#![forbid(unsafe_code)]`) featuring:
-//! - Native frosted vibrancy (`WindowBackgroundAppearance::Blurred`) harmonized with [`DesktopPrefs`]
-//!   and [`Palette::resolve`], plus Material 3 entrance motion (`crate::ui::motion::animate_popover_enter`);
+//! 100% safe Rust GPUI views (`#![forbid(unsafe_code)]`) featuring:
+//! - Crisp rounded window compositing across platforms:
+//!   - macOS: native frosted vibrancy (`WindowBackgroundAppearance::Blurred`) harmonized with
+//!     [`DesktopPrefs`] and [`Palette::resolve`];
+//!   - Windows (10 & 11): per-pixel DirectComposition alpha (`WindowBackgroundAppearance::Transparent`)
+//!     with `gpui_base::Root`'s default square background cleared to transparent and the implicit
+//!     `WS_CAPTION` frame stripped to borderless `WS_POPUP`, eliminating square/8px DWM corner
+//!     artifacts outside GPUI's `16px`/`14px` rounded borders;
+//! - Material 3 entrance motion (`crate::ui::motion::animate_popover_enter`);
 //! - Edge-aware `打开主窗口` placement (`PopoverAnchorEdge::Top` -> top header on macOS;
 //!   `PopoverAnchorEdge::Bottom` -> bottom footer beside `退出` on Windows);
 //! - Blur-to-hide (`observe_window_activation`) and `Esc`-to-hide without destroying app state;
@@ -145,14 +152,82 @@ pub fn desired_popover_height(snapshot: &TraySnapshot, tab: PopoverTab) -> f32 {
     }
 }
 
-/// Resolve the frosted glass [`WindowBackdrop`] for the mini popover.
+/// Resolve the tray popup [`WindowBackdrop`] for a given target OS.
 ///
-/// Always uses at least [`WindowBackdrop::Blurred`] so the mini popover maintains a crisp
-/// Google Material 3 frosted-glass presentation regardless of whether the main window is solid.
+/// - **Windows (`is_windows = true`)**: always uses [`WindowBackdrop::Transparent`] so GPUI's
+///   DirectComposition premultiplied-alpha swapchain clips cleanly to our exact `16px`/`14px`
+///   rounded card contour without DWM rectangular/8px acrylic or Mica corner bleed on Windows 10/11.
+/// - **Non-Windows (macOS)**: uses at least [`WindowBackdrop::Blurred`] so native `NSVisualEffectView`
+///   frosted vibrancy stays active even when the main window uses a solid preset.
+pub const fn popover_backdrop_for_os(palette: &Palette, is_windows: bool) -> WindowBackdrop {
+    if is_windows {
+        WindowBackdrop::Transparent
+    } else {
+        match palette.backdrop {
+            WindowBackdrop::Opaque => WindowBackdrop::Blurred,
+            other => other,
+        }
+    }
+}
+
+/// Resolve the tray popup [`WindowBackdrop`] for the current compile target.
 pub const fn popover_backdrop(palette: &Palette) -> WindowBackdrop {
-    match palette.backdrop {
-        WindowBackdrop::Opaque => WindowBackdrop::Blurred,
-        other => other,
+    popover_backdrop_for_os(palette, cfg!(target_os = "windows"))
+}
+
+/// Resolve the outer rounded card background opacity for tray popups.
+///
+/// On Windows, where DirectComposition renders per-pixel alpha directly over sharp desktop content
+/// without a rectangular DWM blur pass, a higher translucent opacity preserves crisp legibility
+/// while still hinting ambient desktop color. On macOS, native blur vibrancy allows lower opacity.
+pub fn popup_surface_alpha(palette: &Palette, is_quick_menu: bool, is_windows: bool) -> f32 {
+    if is_windows {
+        if palette.is_translucent() {
+            if is_quick_menu { 0.93 } else { 0.92 }
+        } else if is_quick_menu {
+            0.96
+        } else {
+            0.95
+        }
+    } else if is_quick_menu {
+        if palette.is_translucent() { 0.82 } else { 0.90 }
+    } else if palette.is_translucent() {
+        if palette.is_dark() { 0.80 } else { 0.78 }
+    } else {
+        0.88
+    }
+}
+
+/// Resolve gradient stop opacity for tray popups on translucent gradient themes.
+pub fn popup_gradient_alpha(base_alpha: f32, is_windows: bool) -> f32 {
+    let clamped = base_alpha.clamp(0.0, 1.0);
+    if is_windows {
+        clamped.max(0.92)
+    } else {
+        clamped
+    }
+}
+
+/// Resolve the outer `1px` border color for tray popups.
+///
+/// On Windows (borderless `WS_POPUP` without a DWM window shadow), a slightly higher-contrast
+/// border cleanly separates dark cards from dark wallpapers and light cards from white windows.
+pub fn popup_border_color(palette: &Palette, is_windows: bool) -> Hsla {
+    if is_windows {
+        c(palette.border_strong).opacity(if palette.is_dark() { 0.58 } else { 0.68 })
+    } else {
+        c(palette.hairline).opacity(if palette.is_dark() { 0.72 } else { 0.85 })
+    }
+}
+
+/// Clear `gpui_base::Root`'s default full-window square background (`WindowState::style`)
+/// so pixels outside our rounded `16px`/`14px` tray surfaces stay 100% transparent.
+fn clear_popup_root_background(window: &mut Window, cx: &mut App) {
+    if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
+        root.update(cx, |root, cx| {
+            root.style().background = Some(gpui_kit::Fill::Color(Hsla::transparent_black().into()));
+            cx.notify();
+        });
     }
 }
 
@@ -317,6 +392,11 @@ impl TrayPopoverView {
         );
         self.palette = self.prefs.resolve_palette(self.system_is_dark);
         self.apply_frosted_theme(window, cx);
+        crate::tray::configure_popup_window();
+        cx.defer_in(window, |_this, window, cx| {
+            clear_popup_root_background(window, cx);
+            crate::tray::configure_popup_window();
+        });
         window.focus(&self.focus_handle, cx);
         if window.is_window_active() {
             self.was_activated = true;
@@ -339,6 +419,7 @@ impl TrayPopoverView {
                 this.system_is_dark = dark;
                 this.palette = this.prefs.resolve_palette(dark);
                 this.apply_frosted_theme(window, cx);
+                clear_popup_root_background(window, cx);
                 cx.notify();
             }
         }));
@@ -346,14 +427,18 @@ impl TrayPopoverView {
 
     fn apply_frosted_theme(&self, window: &mut Window, cx: &mut Context<Self>) {
         let scale = clamp_text_scale(self.prefs.text_scale);
+        // Pass `None` for `window` so `apply_theme_spec` updates global theme tokens without
+        // applying the main window's `Mica`/`MicaAlt` backdrop to this popup HWND (on Windows
+        // GPUI's `Transparent` arm does not clear `DWMWA_SYSTEMBACKDROP_TYPE` once set).
         apply_theme_spec(
             &self.palette,
             self.prefs.ui_font.as_deref(),
             self.prefs.mono_font.as_deref(),
             scale,
-            Some(window),
+            None,
             cx,
         );
+        window.set_rem_size(px(16.0 * scale));
         window.set_background_appearance(window_background_appearance(popover_backdrop(
             &self.palette,
         )));
@@ -1829,11 +1914,8 @@ impl Render for TrayPopoverView {
             PopoverTab::Tools => self.render_tools_tab(&snap, cx).into_any_element(),
         };
 
-        let frosted_alpha = if p.is_translucent() {
-            if p.is_dark() { 0.80 } else { 0.78 }
-        } else {
-            0.88
-        };
+        let is_windows = cfg!(target_os = "windows");
+        let frosted_alpha = popup_surface_alpha(&p, false, is_windows);
 
         let mut surface = div()
             .id("zenpie-tray-popover-root")
@@ -1843,7 +1925,7 @@ impl Render for TrayPopoverView {
             .rounded(px(16.))
             .overflow_hidden()
             .border_1()
-            .border_color(c(p.hairline).opacity(if p.is_dark() { 0.72 } else { 0.85 }))
+            .border_color(popup_border_color(&p, is_windows))
             .font_family(ui_font_family)
             .text_color(c(p.text_primary))
             .flex()
@@ -1888,8 +1970,14 @@ impl Render for TrayPopoverView {
         if let Some(grad) = p.shell_gradient {
             surface = surface.bg(linear_gradient(
                 grad.angle_deg,
-                linear_color_stop(c(grad.start_rgb).opacity(grad.start_alpha), 0.0),
-                linear_color_stop(c(grad.end_rgb).opacity(grad.end_alpha), 1.0),
+                linear_color_stop(
+                    c(grad.start_rgb).opacity(popup_gradient_alpha(grad.start_alpha, is_windows)),
+                    0.0,
+                ),
+                linear_color_stop(
+                    c(grad.end_rgb).opacity(popup_gradient_alpha(grad.end_alpha, is_windows)),
+                    1.0,
+                ),
             ));
         } else {
             surface = surface.bg(c(p.sidebar).opacity(frosted_alpha));
@@ -2013,7 +2101,7 @@ impl TrayMenuView {
         }
     }
 
-    /// Attach window frosted backdrop, theme tokens, focus, appearance sync, and blur-to-hide.
+    /// Attach window backdrop, theme tokens, focus, appearance sync, and blur-to-hide.
     pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.system_is_dark = matches!(
             window.appearance(),
@@ -2021,6 +2109,11 @@ impl TrayMenuView {
         );
         self.palette = self.prefs.resolve_palette(self.system_is_dark);
         self.apply_frosted_theme(window, cx);
+        crate::tray::configure_popup_window();
+        cx.defer_in(window, |_this, window, cx| {
+            clear_popup_root_background(window, cx);
+            crate::tray::configure_popup_window();
+        });
         window.focus(&self.focus_handle, cx);
         if window.is_window_active() {
             self.was_activated = true;
@@ -2043,6 +2136,7 @@ impl TrayMenuView {
                 this.system_is_dark = dark;
                 this.palette = this.prefs.resolve_palette(dark);
                 this.apply_frosted_theme(window, cx);
+                clear_popup_root_background(window, cx);
                 cx.notify();
             }
         }));
@@ -2050,14 +2144,17 @@ impl TrayMenuView {
 
     fn apply_frosted_theme(&self, window: &mut Window, cx: &mut Context<Self>) {
         let scale = clamp_text_scale(self.prefs.text_scale);
+        // Pass `None` for `window` so `apply_theme_spec` updates global theme tokens without
+        // applying the main window's `Mica`/`MicaAlt` backdrop to this popup HWND.
         apply_theme_spec(
             &self.palette,
             self.prefs.ui_font.as_deref(),
             self.prefs.mono_font.as_deref(),
             scale,
-            Some(window),
+            None,
             cx,
         );
+        window.set_rem_size(px(16.0 * scale));
         window.set_background_appearance(window_background_appearance(popover_backdrop(
             &self.palette,
         )));
@@ -2109,7 +2206,8 @@ impl Render for TrayMenuView {
         } else {
             p.text_tertiary
         };
-        let frosted_alpha = if p.is_translucent() { 0.82 } else { 0.90 };
+        let is_windows = cfg!(target_os = "windows");
+        let frosted_alpha = popup_surface_alpha(&p, true, is_windows);
 
         let mut surface = div()
             .id("zenpie-tray-quick-menu-root")
@@ -2118,7 +2216,7 @@ impl Render for TrayMenuView {
             .rounded(px(14.))
             .overflow_hidden()
             .border_1()
-            .border_color(c(p.hairline).opacity(if p.is_dark() { 0.72 } else { 0.85 }))
+            .border_color(popup_border_color(&p, is_windows))
             .p(px(6.))
             .font_family(ui_font_family)
             .text_color(c(p.text_primary))
@@ -2134,8 +2232,14 @@ impl Render for TrayMenuView {
         if let Some(grad) = p.shell_gradient {
             surface = surface.bg(linear_gradient(
                 grad.angle_deg,
-                linear_color_stop(c(grad.start_rgb).opacity(grad.start_alpha), 0.0),
-                linear_color_stop(c(grad.end_rgb).opacity(grad.end_alpha), 1.0),
+                linear_color_stop(
+                    c(grad.start_rgb).opacity(popup_gradient_alpha(grad.start_alpha, is_windows)),
+                    0.0,
+                ),
+                linear_color_stop(
+                    c(grad.end_rgb).opacity(popup_gradient_alpha(grad.end_alpha, is_windows)),
+                    1.0,
+                ),
             ));
         } else {
             surface = surface.bg(c(p.elevated).opacity(frosted_alpha));
@@ -2466,15 +2570,58 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn popover_backdrop_always_uses_vibrant_blur_or_mica() {
-        let solid = Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
-        assert_eq!(popover_backdrop(&solid), WindowBackdrop::Blurred);
-
-        let frosted = Palette::for_preset(ThemePreset::FrostedLight, AccentPreset::GoogleBlue);
-        assert_eq!(popover_backdrop(&frosted), WindowBackdrop::Mica);
-
+    fn popover_backdrop_uses_transparent_on_windows_and_vibrancy_on_macos() {
+        let solid_light = Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+        let solid_dark = Palette::for_preset(ThemePreset::GoogleDark, AccentPreset::Indigo);
+        let frosted_light =
+            Palette::for_preset(ThemePreset::FrostedLight, AccentPreset::GoogleBlue);
+        let frosted_dark = Palette::for_preset(ThemePreset::FrostedObsidian, AccentPreset::Indigo);
         let aurora = Palette::for_preset(ThemePreset::AuroraGlass, AccentPreset::Indigo);
-        assert_eq!(popover_backdrop(&aurora), WindowBackdrop::Blurred);
+        let mist = Palette::for_preset(ThemePreset::MistGradient, AccentPreset::Teal);
+
+        // Windows always uses per-pixel Transparent to eliminate DWM square/8px corner artifacts
+        // across every solid, Mica, MicaAlt, and gradient theme preset.
+        for palette in [
+            solid_light,
+            solid_dark,
+            frosted_light,
+            frosted_dark,
+            aurora,
+            mist,
+        ] {
+            assert_eq!(
+                popover_backdrop_for_os(&palette, true),
+                WindowBackdrop::Transparent
+            );
+            assert!(popup_surface_alpha(&palette, false, true) >= 0.90);
+            assert!(popup_surface_alpha(&palette, true, true) >= 0.90);
+            assert!(popup_gradient_alpha(0.84, true) >= 0.92);
+        }
+
+        // macOS preserves native vibrant blur/backdrop selection.
+        assert_eq!(
+            popover_backdrop_for_os(&solid_light, false),
+            WindowBackdrop::Blurred
+        );
+        assert_eq!(
+            popover_backdrop_for_os(&frosted_light, false),
+            WindowBackdrop::Mica
+        );
+        assert_eq!(
+            popover_backdrop_for_os(&frosted_dark, false),
+            WindowBackdrop::MicaAlt
+        );
+        assert_eq!(
+            popover_backdrop_for_os(&aurora, false),
+            WindowBackdrop::Blurred
+        );
+        assert!((popup_gradient_alpha(0.84, false) - 0.84).abs() < 1e-6);
+
+        // Compile-target wrapper matches cfg!(target_os = "windows").
+        assert_eq!(
+            popover_backdrop(&frosted_dark),
+            popover_backdrop_for_os(&frosted_dark, cfg!(target_os = "windows"))
+        );
     }
 
     #[core::prelude::v1::test]
