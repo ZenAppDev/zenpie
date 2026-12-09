@@ -82,6 +82,7 @@ mod win_console {
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
     const FILE_TYPE_UNKNOWN: u32 = 0x0000;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
     const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
     #[link(name = "kernel32")]
@@ -90,6 +91,17 @@ mod win_console {
         fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
         fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
         fn GetFileType(h_file: *mut c_void) -> u32;
+        fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+
+    /// 清除标准句柄的 `HANDLE_FLAG_INHERIT`，防止脱离 OTA helper 或重拉起进程继承调用方管道导致挂起。
+    pub(super) fn clear_std_handle_inheritance() {
+        for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = unsafe { GetStdHandle(kind) };
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+            }
+        }
     }
 
     fn valid_std_handle(kind: u32) -> Option<*mut c_void> {
@@ -1266,7 +1278,7 @@ enum TrayPopupKind {
 struct TrayCoordinator {
     store: TrayStore,
     sync: Arc<TraySyncHandle>,
-    config_dir: std::path::PathBuf,
+    dirs: zenpie_x::dirs::Dirs,
     event_tx: tokio::sync::mpsc::UnboundedSender<TrayEvent>,
     active_popup: Rc<Cell<Option<(TrayPopupKind, AnyWindowHandle)>>>,
     popup_dismissed: Rc<Cell<Option<(TrayPopupKind, Instant)>>>,
@@ -1338,7 +1350,7 @@ impl TrayCoordinator {
         }
 
         self.sync.refresh_all();
-        let prefs = DesktopPrefs::load(&self.config_dir).0;
+        let prefs = DesktopPrefs::load(&self.dirs.config).0;
         let snap = self.store.snapshot();
         let placed = match kind {
             TrayPopupKind::MiniPopover => {
@@ -1437,10 +1449,26 @@ impl TrayCoordinator {
         // Drop native tray immediately so Windows removes the notification icon cleanly.
         let _ = self.native_tray.borrow_mut().take();
         let sync = self.sync.clone();
+        let dirs = self.dirs.clone();
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .spawn(async move {
-                    sync.shutdown_for_quit(scope, Duration::from_secs(4));
+                    let pending_ota = scope != QuitScope::UiOnly
+                        && desktop::updater::has_pending_update(
+                            &dirs.data,
+                            env!("CARGO_PKG_VERSION"),
+                        );
+                    if pending_ota || scope == QuitScope::All {
+                        let daemon_bin = desktop::daemonctl::DaemonCtl::sibling_binary();
+                        desktop::updater::drain_local_daemon_blocking(
+                            &dirs.runtime,
+                            daemon_bin.as_deref(),
+                            Duration::from_secs(10),
+                        );
+                        sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(2));
+                    } else {
+                        sync.shutdown_for_quit(scope, Duration::from_secs(4));
+                    }
                 })
                 .await;
             cx.update(|cx| cx.quit());
@@ -1497,9 +1525,21 @@ impl TrayCoordinator {
 
 fn main() -> ExitCode {
     // 04-cicd-ota.md §5.5.4 第 1 步：最早期拦截 --zenpie-apply-update，绝不触碰单实例锁或清理函数
-    match zenpie_x::ota::replace::parse_apply_args(std::env::args()) {
+    match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
-            return match zenpie_x::ota::replace::run_apply_helper(&apply, cfg!(windows)) {
+            #[cfg(windows)]
+            win_console::clear_std_handle_inheritance();
+            // On Windows, wait for parent zenpie-desktop stdin pipe EOF first (anti-PID-reuse
+            // barrier), then if relaunching, ensure any lingering local zenpied is fully drained
+            // before atomic replacement swaps `zenpied.exe`.
+            if cfg!(windows) {
+                let mut sink = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+            }
+            if apply.relaunch {
+                desktop::updater::drain_daemon_for_manifest(&apply.manifest);
+            }
+            return match zenpie_x::ota::replace::run_apply_helper(&apply, false) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("zenpie-desktop: {e}");
@@ -1653,6 +1693,32 @@ fn main() -> ExitCode {
                 zenpie_x::ota::PendingUpdate::None => {}
             }
         }
+        // If an older local `zenpied` survived OTA or manual upgrade (e.g. background QuitUiOnly
+        // or Windows rename-aside), drain it before tray sync starts so Desktop spawns the new
+        // sibling `zenpied` binary cleanly and immediately cleans up unlocked `.zenpie-previous*`.
+        if let Some(daemon_bin) = desktop::daemonctl::DaemonCtl::sibling_binary() {
+            match desktop::daemonctl::align_running_daemon_version_blocking(
+                dirs,
+                &daemon_bin,
+                env!("CARGO_PKG_VERSION"),
+                desktop::daemonctl::DEFAULT_STOP_TIMEOUT,
+            ) {
+                Ok(desktop::daemonctl::AlignOutcome::DrainedStale {
+                    from_version,
+                    to_version,
+                }) => {
+                    tracing::info!(
+                        from = %from_version,
+                        to = %to_version,
+                        "drained stale local zenpied on startup for automatic upgrade"
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("启动期对齐本机 zenpied 版本失败（将由会话层重试）：{e}");
+                }
+            }
+        }
     }
     let daemon_preexisting = if !args.demo
         && args.exit_after.is_none()
@@ -1775,7 +1841,7 @@ fn main() -> ExitCode {
                         let coord = TrayCoordinator {
                             store,
                             sync,
-                            config_dir: dirs.config.clone(),
+                            dirs: dirs.clone(),
                             event_tx,
                             active_popup: Rc::new(Cell::new(None)),
                             popup_dismissed: Rc::new(Cell::new(None)),
@@ -1846,7 +1912,8 @@ fn main() -> ExitCode {
                         .detach();
 
                         // Ensure OS-level quit (Cmd+Q / OTA QuitApp) also removes the tray icon
-                        // immediately and drains any owned daemon cleanly.
+                        // immediately and drains any owned daemon (or any local daemon when an
+                        // OTA update is staged to swap binaries on exit).
                         let coord_quit = coord.clone();
                         cx.on_app_quit(move |cx| {
                             let already = coord_quit.quit_started.replace(true);
@@ -1854,14 +1921,33 @@ fn main() -> ExitCode {
                             coord_quit.close_popup(cx);
                             let _ = coord_quit.native_tray.borrow_mut().take();
                             let sync = coord_quit.sync.clone();
+                            let dirs = coord_quit.dirs.clone();
                             let bg = cx.background_executor().clone();
                             async move {
                                 if !already {
                                     bg.spawn(async move {
-                                        sync.shutdown_for_quit(
-                                            QuitScope::OwnedOnly,
-                                            Duration::from_secs(3),
+                                        let pending_ota = desktop::updater::has_pending_update(
+                                            &dirs.data,
+                                            env!("CARGO_PKG_VERSION"),
                                         );
+                                        if pending_ota {
+                                            let daemon_bin =
+                                                desktop::daemonctl::DaemonCtl::sibling_binary();
+                                            desktop::updater::drain_local_daemon_blocking(
+                                                &dirs.runtime,
+                                                daemon_bin.as_deref(),
+                                                Duration::from_secs(10),
+                                            );
+                                            sync.shutdown_for_quit(
+                                                QuitScope::UiOnly,
+                                                Duration::from_secs(2),
+                                            );
+                                        } else {
+                                            sync.shutdown_for_quit(
+                                                QuitScope::OwnedOnly,
+                                                Duration::from_secs(3),
+                                            );
+                                        }
                                     })
                                     .await;
                                 }
@@ -1940,13 +2026,30 @@ fn main() -> ExitCode {
                                 coord.begin_graceful_quit(QuitScope::OwnedOnly, cx);
                                 return false;
                             }
-                            if !daemon_preexisting && let Some(dirs) = close_dirs.clone() {
+                            let pending_ota = close_dirs.as_ref().is_some_and(|d| {
+                                desktop::updater::has_pending_update(
+                                    &d.data,
+                                    env!("CARGO_PKG_VERSION"),
+                                )
+                            });
+                            if (!daemon_preexisting || pending_ota)
+                                && let Some(dirs) = close_dirs.clone()
+                            {
                                 let _ = win_install::hide_main_window();
                                 let runtime = dirs.runtime;
+                                let daemon_bin = desktop::daemonctl::DaemonCtl::sibling_binary();
                                 cx.spawn(async move |cx| {
                                     cx.background_executor()
                                         .spawn(async move {
-                                            stop_owned_daemon_blocking(&runtime);
+                                            if pending_ota {
+                                                desktop::updater::drain_local_daemon_blocking(
+                                                    &runtime,
+                                                    daemon_bin.as_deref(),
+                                                    Duration::from_secs(10),
+                                                );
+                                            } else {
+                                                stop_owned_daemon_blocking(&runtime);
+                                            }
                                         })
                                         .await;
                                     cx.update(|cx| cx.quit());

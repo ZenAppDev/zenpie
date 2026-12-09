@@ -897,6 +897,20 @@ pub enum SelfInstallOutcome {
     FallbackInPlace(String),
 }
 
+/// Pure decision deciding whether `maybe_self_install` should drain a running local `zenpied`
+/// before replacing `~/.zenpie/bin/zenpied.exe`.
+///
+/// Only drains when a companion `zenpied.exe` exists next to the installer binary, differs from
+/// the installed copy, and no installed `zenpie-desktop.exe` is currently running (so we never
+/// disrupt an active desktop session).
+pub const fn should_drain_daemon_before_install(
+    sibling_daemon_exists: bool,
+    daemon_identical: bool,
+    desktop_locked: bool,
+) -> bool {
+    sibling_daemon_exists && !daemon_identical && !desktop_locked
+}
+
 /// Perform Windows self-install on release launch outside `~/.zenpie/bin/`.
 ///
 /// `signal_existing` is invoked if `~/.zenpie/bin/zenpie-desktop.exe` is locked by a running
@@ -923,6 +937,22 @@ where
             return SelfInstallOutcome::Skipped(reason);
         }
         InstallDecision::Install => {}
+    }
+
+    let desktop_dst = ctx.canonical_bin_dir.join(WINDOWS_DESKTOP_EXE);
+    let daemon_dst = ctx.canonical_bin_dir.join(WINDOWS_DAEMON_EXE);
+    let sibling_daemon = ctx.current_exe.parent().map(|p| p.join(WINDOWS_DAEMON_EXE));
+    let sibling_daemon_exists = sibling_daemon.as_deref().is_some_and(Path::is_file);
+    let daemon_identical = sibling_daemon
+        .as_deref()
+        .is_some_and(|src| files_identical_by_sha256(src, &daemon_dst).unwrap_or(false));
+    let desktop_locked = crate::daemonctl::is_windows_image_locked(&desktop_dst);
+    if should_drain_daemon_before_install(sibling_daemon_exists, daemon_identical, desktop_locked) {
+        let _ = crate::daemonctl::stop_local_daemon_blocking(
+            &dirs.runtime,
+            Some(&daemon_dst),
+            std::time::Duration::from_secs(10),
+        );
     }
 
     let report = match install_binaries_into(&ctx.current_exe, &ctx.canonical_bin_dir) {
@@ -1284,5 +1314,15 @@ mod tests {
                 "manual shortcuts must not pass --minimized: {spec:?}"
             );
         }
+    }
+
+    #[test]
+    fn drain_daemon_before_install_decision_matrix() {
+        assert!(should_drain_daemon_before_install(true, false, false));
+        assert!(!should_drain_daemon_before_install(false, false, false));
+        assert!(!should_drain_daemon_before_install(true, true, false));
+        assert!(!should_drain_daemon_before_install(true, false, true));
+        assert!(!should_drain_daemon_before_install(true, true, true));
+        assert!(!should_drain_daemon_before_install(false, true, true));
     }
 }
