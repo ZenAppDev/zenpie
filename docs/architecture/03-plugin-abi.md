@@ -182,7 +182,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 - **模块与基数一致**：`[[modules]]` 至少包含 1 项，模块名在插件内唯一，且 `cardinality` 必须与槽位内置基数一致（不得伪报）。
 - **导航槽位限制**：`[ui].nav_slot = "capability"` 仅允许独占槽位使用；多例插件（如 `provider`、`agent`）必须设为 `"none"`，由宿主统一聚合展示。
 - **最小权限默认拒绝**：`[capabilities]` 缺省全为空 / `false`，未声明能力一律拒绝；`agent_paths` 与 `probe_binaries` 仅允许 `skills` / `agent` 本地槽位声明。
-- **provider 内网能力需要宿主 v0.4.2+**：`allow_private_network = true` 仅允许纯 provider 插件声明，放行白名单目标的 RFC1918 私网与 IPv6 ULA（包括 DNS 解析结果）；回环、链路本地、CGNAT 与云元数据地址仍拒绝。旧宿主会忽略该字段，因此依赖此能力的插件必须将 `min_host_version` 设为 `0.4.2` 或更高版本。
+- **provider 内网能力需要宿主 v0.4.3+**：`allow_private_network = true` 仅允许纯 provider 插件声明，放行白名单目标的 RFC1918 私网与 IPv6 ULA（包括 DNS 解析结果）；回环、链路本地、CGNAT 与云元数据地址仍拒绝。旧宿主会忽略该字段，因此依赖此能力的插件必须将 `min_host_version` 设为 `0.4.3` 或更高版本。
 - **资源期望受宿主钳制**：`[limits]`（`max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`）仅作期望值，运行期受宿主硬上限钳制。
 
 ---

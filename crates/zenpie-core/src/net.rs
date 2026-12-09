@@ -5,6 +5,7 @@
 //!
 //! 关键点（零 C 依赖实测报告 §2）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
 
+#[cfg(any(test, feature = "test-dns"))]
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -57,8 +58,8 @@ pub struct NetConfig {
     /// 最多跟随的重定向次数。默认 `0`：插件出站不跟随重定向，3xx 原样交给插件，
     /// 下一跳由插件重新发起、重新经过 `http_allow_hosts` 白名单（否则上游可 302 到内网或白名单外主机）。
     pub max_redirects: usize,
-    /// 测试用 DNS 解析结果注入；生产配置保持为空。注入结果仍经过目标地址策略过滤。
-    #[doc(hidden)]
+    /// 测试用 DNS 解析结果注入；注入结果仍经过目标地址策略过滤。
+    #[cfg(any(test, feature = "test-dns"))]
     pub dns_overrides: BTreeMap<String, Vec<IpAddr>>,
 }
 
@@ -73,6 +74,7 @@ impl Default for NetConfig {
             connect_timeout: Duration::from_secs(10),
             user_agent: concat!("zenpie/", env!("CARGO_PKG_VERSION")).to_string(),
             max_redirects: 0,
+            #[cfg(any(test, feature = "test-dns"))]
             dns_overrides: BTreeMap::new(),
         }
     }
@@ -166,6 +168,7 @@ pub fn private_network_destination(ip: IpAddr) -> bool {
 #[derive(Debug)]
 struct PublicDns {
     allow_private_networks: bool,
+    #[cfg(any(test, feature = "test-dns"))]
     overrides: Arc<BTreeMap<String, Vec<IpAddr>>>,
 }
 
@@ -173,8 +176,10 @@ impl reqwest::dns::Resolve for PublicDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
         let allow_private_networks = self.allow_private_networks;
+        #[cfg(any(test, feature = "test-dns"))]
         let overrides = self.overrides.clone();
         Box::pin(async move {
+            #[cfg(any(test, feature = "test-dns"))]
             let resolved: Vec<SocketAddr> = if let Some(ips) = overrides.get(&host) {
                 ips.iter()
                     .copied()
@@ -183,6 +188,9 @@ impl reqwest::dns::Resolve for PublicDns {
             } else {
                 tokio::net::lookup_host((host.as_str(), 0)).await?.collect()
             };
+            #[cfg(not(any(test, feature = "test-dns")))]
+            let resolved: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             let addrs: Vec<_> = resolved
                 .into_iter()
                 .filter(|address| {
@@ -191,7 +199,12 @@ impl reqwest::dns::Resolve for PublicDns {
                 })
                 .collect();
             if addrs.is_empty() {
-                return Err(std::io::Error::other("主机未解析到允许的网络地址").into());
+                let message = if allow_private_networks {
+                    "主机未解析到公网或 RFC1918/ULA 地址"
+                } else {
+                    "主机未解析到允许的公网地址"
+                };
+                return Err(std::io::Error::other(message).into());
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
@@ -265,6 +278,7 @@ fn build_http_client(
     if !has_effective_proxy && dns_policy != DnsPolicy::Unrestricted {
         builder = builder.dns_resolver(Arc::new(PublicDns {
             allow_private_networks: dns_policy == DnsPolicy::PrivateNetworks,
+            #[cfg(any(test, feature = "test-dns"))]
             overrides: Arc::new(config.dns_overrides.clone()),
         }));
     }
