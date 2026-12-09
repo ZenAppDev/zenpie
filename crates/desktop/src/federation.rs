@@ -366,10 +366,22 @@ pub struct TraceRow {
     pub agent: String,
     /// 请求的模型或工具。
     pub target: String,
+    /// 最终承接本次请求的供应商 / 节点标签（如 `zenmux`、`peer:corp-gpu`、`MCP`）。
+    pub provider: String,
     /// 返回给调用方的 HTTP 状态。
     pub status: u16,
     /// 入口节点总耗时（毫秒）。
     pub total_ms: u64,
+    /// 首字耗时 TTFT（毫秒）。
+    pub ttft_ms: Option<u64>,
+    /// 输入 Token 总数（统一含缓存读取与写入）。
+    pub input_tokens: Option<u64>,
+    /// 输出 Token 总数。
+    pub output_tokens: Option<u64>,
+    /// Prompt Cache 命中读取 Token 数。
+    pub cache_read_tokens: Option<u64>,
+    /// Prompt Cache 写入创建 Token 数。
+    pub cache_write_tokens: Option<u64>,
     /// 调用链（每跳带状态与延迟），如 `claude → 本机 → corp-gpu 200·42ms ⟶ [公司机房] provider-std/openai:qwen 200·38ms`。
     pub chain: String,
     /// 是否触发了用户显式放行的跨安全域回退。
@@ -465,13 +477,47 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         }
         parts.push(seg);
     }
+    let resolved_provider = entry
+        .hops
+        .iter()
+        .rev()
+        .find(|h| h.outcome == "ok")
+        .or_else(|| entry.hops.last())
+        .map(|h| match h.target.as_str() {
+            "peer" => format!("peer:{}", h.peer_id.as_deref().unwrap_or("?")),
+            "mcp" => "MCP".into(),
+            _ => match (h.provider.as_deref(), h.plugin.as_deref()) {
+                (Some(prov), _) if !prov.is_empty() => prov.to_string(),
+                (_, Some(plug)) if !plug.is_empty() => plug.to_string(),
+                _ => "provider".into(),
+            },
+        })
+        .unwrap_or_else(|| "—".into());
+
+    let downstream_tel = downstream.first().map(|r| &r.trace);
     TraceRow {
         request_id: entry.request_id.clone(),
         kind: entry.kind.clone(),
         agent: entry.agent.clone().unwrap_or_else(|| "—".into()),
         target: entry.model.clone().unwrap_or_else(|| "—".into()),
+        provider: resolved_provider,
         status: entry.status,
         total_ms: entry.total_ms,
+        ttft_ms: entry
+            .ttft_ms
+            .or_else(|| downstream_tel.and_then(|d| d.ttft_ms)),
+        input_tokens: entry
+            .input_tokens
+            .or_else(|| downstream_tel.and_then(|d| d.input_tokens)),
+        output_tokens: entry
+            .output_tokens
+            .or_else(|| downstream_tel.and_then(|d| d.output_tokens)),
+        cache_read_tokens: entry
+            .cache_read_tokens
+            .or_else(|| downstream_tel.and_then(|d| d.cache_read_tokens)),
+        cache_write_tokens: entry
+            .cache_write_tokens
+            .or_else(|| downstream_tel.and_then(|d| d.cache_write_tokens)),
         chain: parts.join(" → "),
         cross_zone_fallback: entry.cross_zone_fallback,
         linked: any_linked,
@@ -870,6 +916,11 @@ mod tests {
             via: via.iter().map(|s| s.to_string()).collect(),
             status: 200,
             total_ms: 80,
+            ttft_ms: Some(25),
+            input_tokens: Some(400),
+            output_tokens: Some(80),
+            cache_read_tokens: Some(200),
+            cache_write_tokens: Some(50),
             cross_zone_fallback: false,
             hops,
         }
@@ -946,6 +997,12 @@ mod tests {
         let unlinked = trace_row(&entry, &[]);
         assert!(!unlinked.linked, "对端未纳入直管时只展示本节点视角");
         assert_eq!(unlinked.target, "code-model");
+        assert_eq!(unlinked.provider, "peer:cloud-hk");
+        assert_eq!(unlinked.ttft_ms, Some(25));
+        assert_eq!(unlinked.input_tokens, Some(400));
+        assert_eq!(unlinked.output_tokens, Some(80));
+        assert_eq!(unlinked.cache_read_tokens, Some(200));
+        assert_eq!(unlinked.cache_write_tokens, Some(50));
     }
 
     #[test]

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- 正式退役 ABI 0.1（ADR-0011）：宿主统一执行 Core Wasm ABI `1.0`，不再加载 `0.1` 过渡期插件；官方插件仓同步发布 15 个 `1.0.0` 正式插件包。
+- 桌面端界面与工作流全面重构：升级应用主骨架与主题视觉、双宿主插件中心、供应商与 KeyPool 抽屉、逐 Agent 接管与维度开关（支持合并/全量接管及 Zed 钥匙串同步）以及完整的跨设备 Git 同步设置页。
+- 供应商模型自动发现与 MCP 服务管理：新增上游 `/models` 自动与手动发现引擎（30 分钟磁盘 SWR 缓存、SingleFlight 去重与增量路由同步），以及内置精选 MCP 目录、自定义 HTTP/stdio MCP 服务 CRUD 与连通性测试。
+- 实时 Token、Prompt Cache 与 TTFT 遥测：推理管线在零延迟透传的同时提取首字延迟、Token 用量及缓存读写统计，经 SSE 零轮询推送至桌面端「用量与日志」视图。
+- 运行时性能与 Windows 零外部运行库依赖（ADR-0012）：`zenpied` 与 `zenpie-desktop` 接入 `mimalloc` 全局分配器与 Fat LTO 发布优化，Windows MSVC 产物经 `vc-ltl` 链接系统内置 CRT 消除 `VCRUNTIME140.dll` 依赖，核心库 `zenpie-core` / `zenpie-host` 继续保持零 C 零豁免守门。
 - 官方 Docker 镜像：每次发版同步推送多架构（`linux/amd64` + `linux/arm64`）无头 `zenpied` 镜像 `ghcr.io/zenappdev/zenpie/zenpied:vX.Y.Z`；GitHub 上标为 Latest 的版本额外打上 `:latest`。容器以无头模式运行，需通过 `ZENPIE_MASTER_KEY` 或数据卷内已有的 `master.key` 提供主密钥。
 
 ## [0.4.0] - 2026-12-09

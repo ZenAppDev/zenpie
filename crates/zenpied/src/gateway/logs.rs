@@ -55,7 +55,6 @@ impl From<DiskLogLine> for LogEntry {
 }
 
 /// 内存环形缓冲 + JSONL 持久刷盘日志汇。
-#[derive(Debug)]
 pub struct PersistentLogSink {
     logs_dir: PathBuf,
     keypools: Arc<HostKeyPools>,
@@ -64,6 +63,15 @@ pub struct PersistentLogSink {
     events: Mutex<VecDeque<(String, String, Value)>>,
     notify: Arc<Notify>,
     max_file_bytes: u64,
+    on_entry: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for PersistentLogSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersistentLogSink")
+            .field("logs_dir", &self.logs_dir)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PersistentLogSink {
@@ -81,7 +89,13 @@ impl PersistentLogSink {
             events: Mutex::new(VecDeque::new()),
             notify: Arc::new(Notify::new()),
             max_file_bytes: MAX_LOG_FILE_BYTES,
+            on_entry: Mutex::new(None),
         }
+    }
+
+    /// 注册日志写入回调（供网关向已连接的桌面端推送实时监控 SSE 事件；无订阅者时零开销）。
+    pub fn set_on_entry(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_entry.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
     }
 
     /// 供网关自身记录脱敏审计/运行日志。
@@ -124,6 +138,14 @@ impl PersistentLogSink {
         };
         if should_notify {
             self.notify.notify_one();
+        }
+        let cb = self
+            .on_entry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = cb {
+            cb();
         }
     }
 

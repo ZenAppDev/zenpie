@@ -12,7 +12,7 @@ use desktop::daemonctl::{ADMIN_KEY_FILE, DaemonCtl, DaemonOptions};
 use desktop::matrix::{Capability, Matrix};
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
-use zenpie_api::NewKeyRequest;
+use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, NewKeyRequest, UpdateMcpServerRequest};
 use zenpie_client::AdminClient;
 use zenpie_decl::{LoadMode, Targets};
 use zenpie_e2e::daemon::{TEST_MASTER_KEY, http_client, zenpied_bin};
@@ -389,4 +389,167 @@ async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     drop(second);
     ctl.stop().await.expect("stop");
     assert!(!DaemonCtl::probe(Some(home)).await, "排空后网关已退出");
+}
+
+async fn find_tools(inf: &str, key: &str, query: &str) -> Vec<String> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "zenpie_find_tools",
+            "arguments": {"query": query}
+        }
+    });
+    let resp = http_client()
+        .post(format!("{inf}/mcp"))
+        .header("authorization", format!("Bearer {key}"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("send find_tools");
+    let v: Value = serde_json::from_slice(&resp.bytes().await.expect("bytes")).expect("json");
+    let text = v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    let parsed: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    parsed["tools"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 验证：1) `web_search` 与 `fetch` 切为 `Dynamic` 时隐藏出顶层 `tools/list`，归入 `zenpie_find_tools` 按需发现；
+/// 2) `/api/v1/mcp/servers` 手动新增、查看掩码密钥、原地轮换密钥、删除并清理 KeyPool。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_mcp_servers_crud_and_dynamic_web_search_find_tools() {
+    let up = Upstream::start().await;
+    mcp_fake(
+        &up,
+        "ctx7",
+        json!([{"name": "resolve_lib", "description": "Resolve library docs", "inputSchema": {"type": "object"}}]),
+    );
+    let root = tempfile::tempdir().expect("root");
+    let home = root.path();
+    install_official(home, "core/mcp-hub");
+
+    let ctl = DaemonCtl::start(&options(home)).await.expect("start");
+    let admin = ctl.admin().clone();
+    activate(&admin, "mcp-hub").await;
+
+    let base = up.base_url();
+    // 1. 手动新增带自定义头 CONTEXT7_API_KEY 的远程 MCP 服务
+    let created = admin
+        .add_mcp_server(&AddMcpServerRequest {
+            id: Some("context7".into()),
+            label: "Context7".into(),
+            url: format!("{base}/ctx7"),
+            auth_headers: vec![McpAuthHeaderInput {
+                name: "CONTEXT7_API_KEY".into(),
+                bearer: false,
+                pool: None,
+                secret: Some("ctx7sk-initial-1234".into()),
+                label: Some("main".into()),
+            }],
+            agents: vec!["claude".into()],
+            ..AddMcpServerRequest::default()
+        })
+        .await
+        .expect("add mcp server");
+    assert_eq!(created.id, "context7");
+    assert_eq!(created.auth_headers.len(), 1);
+    assert_eq!(created.auth_headers[0].name, "context7_api_key");
+    assert!(created.auth_headers[0].keys[0].masked.ends_with("1234"));
+
+    // 2. 原地轮换密钥并重命名
+    let pool_name = created.auth_headers[0].pool.clone();
+    let updated = admin
+        .update_mcp_server(
+            "context7",
+            &UpdateMcpServerRequest {
+                label: Some("Context7 Pro".into()),
+                url: None,
+                auth_headers: Some(vec![McpAuthHeaderInput {
+                    name: "CONTEXT7_API_KEY".into(),
+                    bearer: false,
+                    pool: Some(pool_name),
+                    secret: Some("ctx7sk-rotated-8888".into()),
+                    label: Some("rotated".into()),
+                }]),
+                ..UpdateMcpServerRequest::default()
+            },
+        )
+        .await
+        .expect("update mcp server");
+    assert_eq!(updated.label, "Context7 Pro");
+    assert!(updated.auth_headers[0].keys[0].masked.ends_with("8888"));
+
+    // 3. 配置搜索源并将 web_search & fetch 设为动态渐进（LoadMode::Dynamic）
+    let mut settings = admin
+        .settings("mcp-hub", "default")
+        .await
+        .expect("settings");
+    settings["search"] = json!({"sources": [{"id": "anysearch", "kind": "anysearch"}]});
+    admin
+        .put_settings("mcp-hub", "default", &settings)
+        .await
+        .expect("save search source");
+    let matrix = Matrix::new(admin.clone(), None);
+    let rows = matrix.rows().await.expect("rows");
+    for tool_id in ["web_search", "fetch"] {
+        let mut a = rows
+            .iter()
+            .find(|r| r.assignment.id == tool_id)
+            .expect("search tool row")
+            .assignment
+            .clone();
+        a.enabled = true;
+        a.targets = Targets::Specific {
+            agents: vec!["claude".into()],
+        };
+        a.load_mode = LoadMode::Dynamic;
+        matrix.set(Capability::Mcp, a).await.expect("set dynamic");
+    }
+
+    let claude = api_key(&admin, "claude").await;
+    let inf = ctl.inference_url().to_string();
+    let top_tools = tools(&inf, &claude).await;
+    assert!(
+        top_tools.contains(&"zenpie_find_tools".to_string()),
+        "动态模式下应暴露 zenpie_find_tools：{top_tools:?}"
+    );
+    assert!(
+        !top_tools.contains(&"web_search".to_string()) && !top_tools.contains(&"fetch".to_string()),
+        "动态模式下 web_search / fetch 不应出现在顶层 tools/list：{top_tools:?}"
+    );
+
+    let ws_hits = find_tools(&inf, &claude, "web search").await;
+    assert!(
+        ws_hits.contains(&"web_search".to_string()),
+        "zenpie_find_tools(\"web search\") 应命中 web_search：{ws_hits:?}"
+    );
+    let fetch_hits = find_tools(&inf, &claude, "web_fetch").await;
+    assert!(
+        fetch_hits.contains(&"fetch".to_string()),
+        "zenpie_find_tools(\"web_fetch\") 应命中 fetch：{fetch_hits:?}"
+    );
+
+    // 4. 删除 MCP 服务并验证关联凭据池一并清理
+    admin.delete_mcp_server("context7").await.expect("delete");
+    assert!(admin.mcp_servers().await.expect("list").is_empty());
+    assert!(
+        !admin
+            .keypools()
+            .await
+            .expect("pools")
+            .iter()
+            .any(|p| p.plugin == "mcp-hub")
+    );
+
+    ctl.stop().await.expect("stop");
 }

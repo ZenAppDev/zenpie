@@ -37,7 +37,7 @@
 | `context` | `ubuntu-latest` | PR 标题 Conventional Commits 正则校验；`npm run context:check`（`docstrata` 目录、失效链接与索引同步） | 拦住不合规标题、散放文档与断链 |
 | `fmt-lint` | `ubuntu-latest`、`windows-latest` | `cargo fmt --all -- --check`；`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`；`cargo clippy --workspace --all-targets --locked -- -D warnings`；未用代码检查 | 拦住格式漂移、文档断链、编译警告与死代码 |
 | `deps-guard` | `ubuntu-latest` | `cargo-deny check bans licenses sources`；`cargo test -p zenpie-deps-guard`（`tests/deps` 架构分层与 C 依赖审计）；`cargo auditable` 构建元数据 | 拦住违规许可证、越层依赖与未登记的 C 源码依赖 |
-| `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行网关侧构建断言 | 验证无头网关全树（含 `wasmi`）真·零 C 编译（ADR-0004、ADR-0002） |
+| `gateway-zero-c` | `ubuntu-latest` | 在 `CC=/bin/false CXX=/bin/false` 环境下执行核心与宿主库构建断言（`zenpie-host` / `zenpie-core`） | 验证核心与宿主全树（含 `wasmi` 与纯 Rust TLS）真·零 C 编译（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)、ADR-0002） |
 | `contract-package` | `ubuntu-latest` | `cargo package` 验证 `zenpie-decl`、`zenpie-abi`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` | 拦住独立发版契约 crate 误引宿主内部路径 |
 | `check-platforms` | `windows-latest`（x64）、`windows-11-arm`（ARM64）、`macos-latest`（Apple Silicon）、`ubuntu-24.04`（x64） | 原生执行 `cargo test --workspace --locked`（可接入 `cargo-nextest` 与 `insta` 快照校验）；Linux / Windows 增跑桌面端无头布局测试 | 验证三平台原生编译、平台封装与桌面布局一致 |
 | `check-release` | `ubuntu-latest` | 执行发版与打包脚本的 `--self-test` 回归测试（版本仲裁、Changelog 校验、Release Notes 组装、无强推主干推进、crates.io 网络重试识别与打包路径校验） | 拦住改坏发版脚本，避免等到真正发版时才暴露 |
@@ -46,10 +46,10 @@
 - **Linux（`ubuntu-24.04`）**：桌面端 `gpui` 需经统一依赖脚本安装 `pkg-config`、`libfontconfig1-dev`、`libfreetype6-dev`、`fonts-dejavu-core`、`libxcb*`、`libxkbcommon*`、`libwayland-dev`、`libvulkan-dev` 与 `mesa-vulkan-drivers`；**严禁因网络层引入 `libssl-dev`**（HTTP/TLS 全走纯 Rust `rustls-graviola`）。
 - **macOS**：完整 Xcode 可离线编译 Metal shader；仅装 CommandLineTools 的环境（含轻量开发机）通过 `gpui` 的 `runtime_shaders` 特性兜底构建。
 
-### 2.3 零 C 编译分层守门（对齐 ADR-0004 与 ADR-0002）
+### 2.3 零 C 编译分层守门（对齐 ADR-0012 与 ADR-0002）
 
-- **网关侧（硬红线）**：Wasm 插件引擎已定案采用 100% 纯 Rust 的 `wasmi`（ADR-0002），因此整个网关依赖树（`zenpied` + `zenpie-core` + `zenpie-host` 含 `wasmi`）在 macOS / Windows / Linux 三平台均无 C 源码编译，`gateway-zero-c` 作业对全网关强制执行 `CC=/bin/false CXX=/bin/false` 全通过，且严禁引入 `ring`。
-- **桌面侧（受控白名单）**：仅因 `gpui` 图形栈引入三个已审计来源——`freetype-sys`（仅限 Linux）、`psm`（只汇编）、`embed-resource`（仅限 Windows）；`tests/deps` 强制校验 macOS / Windows 构建树不得出现 `freetype-sys`，任何新增 `cc`/`cmake`/`bindgen` 使用者未登记审计结论即拦截。
+- **核心与宿主库（零豁免硬红线）**：Wasm 插件引擎定案采用 100% 纯 Rust 的 `wasmi`（ADR-0002），网络与密码学全走纯 Rust `reqwest` + `rustls-graviola`，因此 `zenpie-core` 与 `zenpie-host` 在三平台均无任何 C 源码编译，`gateway-zero-c` 作业对它们强制执行 `CC=/bin/false CXX=/bin/false` 全通过，`tests/deps`（`TreeScope::CoreZeroC`）零豁免拦截。
+- **可执行入口与桌面侧（受控审计白名单）**：`zenpied` 与 `desktop` 可执行入口经白名单启用 Microsoft `mimalloc`（`libmimalloc-sys`，MIT；Windows MSVC 另以零 `cc` 依赖的 `vc-ltl` 共享系统 CRT，EPL-2.0），全仓硬封禁清单（`ring`、`aws-lc-*`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`、`freetype-sys`）在网关侧零豁免；桌面端另仅因 `gpui-kit` 图形栈按平台放行已审计来源（Linux：`freetype-sys`、`wayland-backend`；Windows：`embed-resource`、`vswhom-sys`），任何新增未审计的 `cc`/`cmake`/`bindgen` 使用者即拦截。
 
 ---
 
@@ -104,7 +104,7 @@
 ### 3.2 版本仲裁（`release-plan`）与临时引用隔离
 
 1. **已占版本并集**：同时拉取远端 Git Tags（`git ls-remote --tags origin 'refs/tags/v*'`，peeled annotated tag 优先于 tag object）与 GitHub Releases 列表（防止已删 Tag 但仍残留 Release 占名），合并为已占稳定版本集合。
-2. **严格三段式语义版本**：工作区 `[workspace.package].version` 必须满足 `MAJOR.MINOR.PATCH`；若对应 `v<version>` 尚空闲则直接选用；若已占用或低于现有最高稳定标签，则从 `max(workspace, highest_tag)` 起逐次递增 `PATCH` 直至找到首个空闲版本。
+2. **严格三段式语义版本**：工作区 `[workspace.package].version` 必须满足 `MAJOR.MINOR.PATCH`；若对应 `v<version>` 尚空闲则直接选用；若已占用或低于现有最高稳定标签，则从 `max(workspace, highest_tag)` 起逐次递增 `PATCH`，**`PATCH` 满 9 进位 `MINOR`（`0.4.9 → 0.5.0`；`MINOR` 不自动进位至 `1.0.0`，避免意外跨越主版本）**，直至找到首个空闲版本。
 3. **原子清单改写**：需要自动升版时，脚本先在内存中完成三份文件的改写与合法性校验，全部通过后再落盘，避免半改脏树：
    - `Cargo.toml`：仅改写 `[workspace.package]` 下的 `version` 及内部工作区依赖版本号，绝不触碰第三方依赖锁定的版本。
    - `Cargo.lock`：仅改写所有工作区内部 crate 的 `version` 字段，保持外部依赖完全不动。
@@ -129,7 +129,7 @@
 - **错误精准分流**：构建命令 `cargo build --release --locked --target <triple>`（`RUSTFLAGS="-Dwarnings"`）失败后，剥离 ANSI 转义序列匹配瞬时网络特征（DNS 解析失败、`download of config.json failed`、`connection reset`、`SSL connect error`、crate 下载校验损坏等）：
   - **网络/下载瞬时错误**：最多重试 5 次（线性退避 `15s * attempt`）。
   - **任何 Rust 编译、类型或 Clippy 错误**：第 1 次即立刻非零退出，绝不浪费算力空转重试。
-- **发布构建 Profile**：发版使用独立的 release 优化参数（如 `opt-level = 3`、`lto = "fat"` 或三平台权衡后的 `thin`、`codegen-units = 1`、`panic = "abort"`），并附带 `cargo auditable` 依赖审计元数据，与 PR 校验阶段解耦。
+- **发布构建 Profile**：主仓 `[profile.release]` 与继承它的 `[profile.dist]` 统一启用 `opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`，并附带 `cargo auditable` 依赖审计元数据，与 PR 校验阶段解耦；Windows MSVC 产物另经 `vc-ltl` 共享系统 CRT 以免独立分发 `VCRUNTIME140.dll`。
 
 ### 3.5 无强推主干推进（`advance-main`）与保护分支兼容
 
@@ -149,7 +149,7 @@
 
 ### 3.6 Docker 镜像发布与 `latest` 标签
 
-无头 `zenpied` 官方镜像 `ghcr.io/zenappdev/zenpie/zenpied` 由根目录 `Dockerfile` 构建（`--profile dist --locked`，构建期 `CC=/usr/bin/false` 守住 ADR-0004），接入同一条 `[release]` 流水线：
+无头 `zenpied` 官方镜像 `ghcr.io/zenappdev/zenpie/zenpied` 由根目录 `Dockerfile` 构建（`--profile dist --locked`，先以 `CC=/usr/bin/false` 断言 `zenpie-host`/`zenpie-core` 零 C，再构建启用白名单 `mimalloc` 的 `zenpied`，对齐 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)），接入同一条 `[release]` 流水线：
 
 1. **原生双架构构建（`release-image`）**：与 `release-build` 并行，在 `ubuntu-24.04`（`linux/amd64`）与 `ubuntu-24.04-arm`（`linux/arm64`）原生 Runner 上各自构建，不走 QEMU 模拟编译。镜像只按摘要推送（`push-by-digest`），**不挂任何标签**，摘要作为 Artifact 交给后续作业；`release-publish` 必须等待它成功，镜像构建失败即不发布 Release。
 2. **版本标签（`release-image-tags`）**：GitHub Release 创建成功后，用 `docker buildx imagetools create` 把两个摘要合成多架构清单并挂上不可变标签 `:vX.Y.Z`。镜像标签晚于 Release 出现，失败时可单独「Re-run failed jobs」，不会重跑 `gh release create`。

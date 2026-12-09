@@ -1,4 +1,4 @@
-//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0004）。
+//! 基于 `cargo tree --target <triple>` 的零 C 判定（ADR-0012）。
 //!
 //! 为什么不用 `cargo metadata`：metadata 的特性是**跨全部目标平台统一**计算的，即使加了
 //! `--filter-platform` 也一样。gpui-kit 资源包只在 wasm 上依赖 `reqwest + rustls/ring`，
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     AUDITED_CC_CONSUMERS, BANNED_FFI_CRATES, BUILD_TOOL_CRATES, DESKTOP_BANNED_EXCEPTIONS,
-    Violation,
+    GATEWAY_AUDITED_CC_CONSUMERS, Violation,
 };
 
 /// 一棵依赖树：出现过的包与父子关系（按包名，版本差异不影响零 C 判定）。
@@ -66,21 +66,46 @@ impl TreeGraph {
     }
 }
 
-/// 零 C 判定。
-///
-/// - `gateway = true`：网关树（`zenpied` / `zenpie-host` / `zenpie-core`），不看任何白名单；
-/// - `gateway = false`：全工作区（含桌面），按 `os` 套用 ADR-0004 的桌面白名单。
+/// 零 C 判定范围（ADR-0012）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeScope {
+    /// 核心与宿主库（`zenpie-host` / `zenpie-core`）：零豁免，严禁任何 C 源码与构建工具使用者。
+    CoreZeroC,
+    /// 网关可执行入口（`zenpied`）：严禁 `BANNED_FFI_CRATES`，仅放行 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`）。
+    GatewayBin,
+    /// 全工作区（含桌面端）：按 `os` 套用桌面豁免与 [`AUDITED_CC_CONSUMERS`]。
+    Workspace,
+}
+
+/// 零 C 判定（兼容入口：`gateway = true` 对应 [`TreeScope::CoreZeroC`]，`false` 对应 [`TreeScope::Workspace`]）。
 pub fn check_zero_c(tree: &TreeGraph, os: &str, gateway: bool) -> Vec<Violation> {
+    check_zero_c_scope(
+        tree,
+        os,
+        if gateway {
+            TreeScope::CoreZeroC
+        } else {
+            TreeScope::Workspace
+        },
+    )
+}
+
+/// 按分层范围执行零 C 判定（ADR-0012）。
+pub fn check_zero_c_scope(tree: &TreeGraph, os: &str, scope_kind: TreeScope) -> Vec<Violation> {
     let mut out = Vec::new();
-    let scope = if gateway { "网关" } else { "工作区" };
+    let (scope, strict_rule) = match scope_kind {
+        TreeScope::CoreZeroC => ("核心/宿主", true),
+        TreeScope::GatewayBin => ("网关", true),
+        TreeScope::Workspace => ("工作区", false),
+    };
     for name in &tree.nodes {
-        let exempt = !gateway
+        let exempt = scope_kind == TreeScope::Workspace
             && DESKTOP_BANNED_EXCEPTIONS
                 .iter()
                 .any(|(n, allowed)| n == name && *allowed == os);
         if BANNED_FFI_CRATES.contains(&name.as_str()) && !exempt {
             out.push(Violation {
-                rule: if gateway {
+                rule: if strict_rule {
                     "gateway-zero-c"
                 } else {
                     "banned-crate"
@@ -89,15 +114,25 @@ pub fn check_zero_c(tree: &TreeGraph, os: &str, gateway: bool) -> Vec<Violation>
             });
         }
     }
+    let audited_list: &[crate::AuditedCc] = match scope_kind {
+        TreeScope::CoreZeroC => &[],
+        TreeScope::GatewayBin => GATEWAY_AUDITED_CC_CONSUMERS,
+        TreeScope::Workspace => AUDITED_CC_CONSUMERS,
+    };
     for name in tree.cc_consumers() {
-        let audited = !gateway
-            && AUDITED_CC_CONSUMERS
-                .iter()
-                .any(|a| a.name == name && a.os.contains(&os));
+        let audited = audited_list
+            .iter()
+            .any(|a| a.name == name && a.os.contains(&os));
         if !audited {
             out.push(Violation {
-                rule: if gateway { "gateway-zero-c" } else { "unaudited-cc-consumer" },
-                detail: format!("{scope}树（{os}）中 {name} 会调用 C/C++ 构建工具，未在 AUDITED_CC_CONSUMERS 登记"),
+                rule: if strict_rule {
+                    "gateway-zero-c"
+                } else {
+                    "unaudited-cc-consumer"
+                },
+                detail: format!(
+                    "{scope}树（{os}）中 {name} 会调用 C/C++ 构建工具，未在允许白名单登记"
+                ),
             });
         }
     }
@@ -150,10 +185,28 @@ mod tests {
     }
 
     #[test]
-    fn gateway_has_no_whitelist() {
+    fn core_zero_c_has_no_whitelist_and_gateway_bin_only_allows_mimalloc() {
         let g = parse(SAMPLE);
         let v = check_zero_c(&g, "linux", true);
         assert!(v.iter().all(|v| v.rule == "gateway-zero-c"));
         assert_eq!(v.len(), 3, "{v:?}"); // freetype-sys 本身 + 两个构建工具使用者
+
+        let mimalloc_tree = parse(
+            "\
+0zenpied v0.4.0 (/w/crates/zenpied)
+1mimalloc v0.1.52
+2libmimalloc-sys v0.1.49
+3cc v1.13.0
+",
+        );
+        assert!(
+            check_zero_c_scope(&mimalloc_tree, "linux", TreeScope::GatewayBin).is_empty(),
+            "zenpied 入口允许经审计的 libmimalloc-sys"
+        );
+        assert_eq!(
+            check_zero_c_scope(&mimalloc_tree, "linux", TreeScope::CoreZeroC).len(),
+            1,
+            "zenpie-host / zenpie-core 严禁 libmimalloc-sys"
+        );
     }
 }

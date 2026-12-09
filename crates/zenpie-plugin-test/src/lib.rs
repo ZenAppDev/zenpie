@@ -474,7 +474,7 @@ impl ConformanceSuite {
         if input.id.trim().is_empty() {
             issues.push("empty plugin id".to_string());
         }
-        // 与宿主一致：当前代与仍兼容的旧代都通过（core-wasm-abi.md §8 第 4 条）
+        // 与宿主一致：仅允许已登记的 ABI 代（core-wasm-abi.md §8 第 4 条）
         if !abi::GENERATIONS.iter().any(|g| g.abi == input.abi_version) {
             issues.push(format!(
                 "abi_version `{}` is not supported (expected one of {:?})",

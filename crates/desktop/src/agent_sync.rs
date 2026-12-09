@@ -16,6 +16,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
+use zenpie_api::ProviderModelsResponse;
 use zenpie_api::{NewKeyRequest, PluginState};
 use zenpie_client::AdminClient;
 
@@ -25,6 +26,474 @@ use crate::federation::{
 
 const AGENT_KEYS_FILE: &str = "desktop-agent-keys.json";
 const GLOBAL_RULES_FILE: &str = "AGENTS.md";
+const AGENT_POLICIES_FILE: &str = "agent-sync-policies.json";
+const SKILL_MANIFEST_FILE: &str = ".zenpie-managed.json";
+
+fn default_true() -> bool {
+    true
+}
+
+/// 单个 Agent 的接管模式（保留私有 / 合并共管 / 全权交给 ZenPie 接管）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentOwnershipMode {
+    /// 私有保留：不主动修改该 Agent 的任何配置；如之前同步过，可点击「预览解绑 Diff」干净移除 ZenPie 条目。
+    Private,
+    /// 合并共管（默认）：保留该 Agent 既有的私有 `AGENTS.md` / `MCP` / `Skills`，仅合并写入 ZenPie 受管条目与区块。
+    #[default]
+    Merge,
+    /// 全权接管：由 ZenPie 接管已勾选维度的全部配置（替换私有规则正文、用 ZenPie 聚合入口覆盖私有 MCP 列表、清理非 ZenPie 技能；落盘前强制展示完整 Diff 并自动创建还原快照）。
+    FullTakeover,
+}
+
+impl AgentOwnershipMode {
+    /// 传给官方 `agent-*` 插件 `plan-sync` 的协议模式字符串。
+    pub fn as_plan_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Merge => "merge",
+            Self::FullTakeover => "full_takeover",
+        }
+    }
+
+    /// 界面可读中文短标签。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Private => "私有保留",
+            Self::Merge => "合并共管",
+            Self::FullTakeover => "全权接管",
+        }
+    }
+}
+
+/// 单个 Agent 的持久化接管与分维度同步策略（`<config-dir>/agent-sync-policies.json`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSyncPolicy {
+    /// 接管模式（默认 `Merge`）。
+    #[serde(default)]
+    pub mode: AgentOwnershipMode,
+    /// 是否同步模型与路由入口（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub sync_models: bool,
+    /// 是否同步 MCP 聚合网关接入（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub sync_mcp: bool,
+    /// 是否同步静态 Skills（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub sync_skills: bool,
+    /// 是否同步全局 `AGENTS.md` 指令规则（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub sync_rules: bool,
+    /// 该 Agent 独立指定的默认模型（`None` 跟随网关 `router-core` 的 `default_route`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+impl Default for AgentSyncPolicy {
+    fn default() -> Self {
+        Self {
+            mode: AgentOwnershipMode::Merge,
+            sync_models: true,
+            sync_mcp: true,
+            sync_skills: true,
+            sync_rules: true,
+            default_model: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AgentSyncPoliciesFile {
+    #[serde(default = "schema_v1")]
+    schema_version: u32,
+    #[serde(default)]
+    policies: BTreeMap<String, AgentSyncPolicy>,
+}
+
+impl Default for AgentSyncPoliciesFile {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            policies: BTreeMap::new(),
+        }
+    }
+}
+
+/// 读取 `<config-dir>/agent-sync-policies.json`（文件损坏时自动隔离备份并回退默认）。
+pub fn load_agent_sync_policies(config_dir: &Path) -> BTreeMap<String, AgentSyncPolicy> {
+    let path = config_dir.join(AGENT_POLICIES_FILE);
+    let (file, _): (AgentSyncPoliciesFile, _) = zenpie_x::load_json_or_quarantine(&path);
+    file.policies
+}
+
+/// 原子更新单个 Agent 的同步策略并返回全部策略表。
+pub fn save_agent_sync_policy(
+    config_dir: &Path,
+    plugin_id: &str,
+    policy: AgentSyncPolicy,
+) -> Result<BTreeMap<String, AgentSyncPolicy>, String> {
+    let path = config_dir.join(AGENT_POLICIES_FILE);
+    let mut policies = load_agent_sync_policies(config_dir);
+    policies.insert(plugin_id.to_string(), policy);
+    let file = AgentSyncPoliciesFile {
+        schema_version: 1,
+        policies: policies.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&file)
+        .map_err(|e| format!("序列化 {AGENT_POLICIES_FILE} 失败：{e}"))?;
+    zenpie_x::atomic_write(&path, &bytes)
+        .map_err(|e| format!("保存 {AGENT_POLICIES_FILE} 失败：{e}"))?;
+    Ok(policies)
+}
+
+/// 探测单个本机 Agent 现有的私有与受管配置（纯只读，供 GUI 展示与全权接管预览）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AgentPrivateState {
+    /// 目标全局规则文件是否存在。
+    pub has_rules_file: bool,
+    /// 规则文件中是否包含 ZenPie 受管区块之外的手写/私有正文。
+    pub has_private_rules: bool,
+    /// 规则文件中是否已写入本插件的 `<!-- zenpie:begin -->` 受管区块。
+    pub has_managed_rules: bool,
+    /// 在原生配置文件中检出的非 ZenPie 私有 MCP 服务名称列表。
+    pub private_mcp_names: Vec<String>,
+    /// 技能目录中非 ZenPie 管理的私有 Skill 目录名列表。
+    pub private_skill_names: Vec<String>,
+    /// 技能目录中由当前插件托管的 ZenPie Skill 目录名列表。
+    pub managed_skill_names: Vec<String>,
+    /// 全局技能根目录虚拟路径（如 `~/.config/opencode/skills`）。
+    pub skills_dir: Option<String>,
+}
+
+impl AgentPrivateState {
+    /// 是否检测到任何私有配置（手写规则、私有 MCP 或私有 Skills）。
+    pub fn has_any_private(&self) -> bool {
+        self.has_private_rules
+            || !self.private_mcp_names.is_empty()
+            || !self.private_skill_names.is_empty()
+    }
+}
+
+fn default_os_config_dir(home: &Path) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(a);
+        }
+        return home.join("AppData/Roaming");
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from)
+}
+
+fn resolve_global_virtual_path(virt: &str, home: &Path, os_config_dir: &Path) -> Option<PathBuf> {
+    let (base, rest) = if let Some(r) = virt.strip_prefix("~/") {
+        (home, r)
+    } else if let Some(r) = virt.strip_prefix("$HOME/") {
+        (home, r)
+    } else {
+        let r = virt.strip_prefix("$CONFIG_DIR/")?;
+        (os_config_dir, r)
+    };
+    if rest.contains('\\')
+        || rest
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(base.join(rest))
+}
+
+fn parse_manifest_agent_paths(plugins_dir: &Path, plugin_id: &str) -> Vec<String> {
+    let manifest_path = plugins_dir.join(plugin_id).join("plugin.toml");
+    let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+        return Vec::new();
+    };
+    let mut inside = false;
+    let mut paths = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("agent_paths") {
+            inside = true;
+        }
+        if inside {
+            for seg in t.split('"').skip(1).step_by(2) {
+                if !seg.is_empty() {
+                    paths.push(seg.to_string());
+                }
+            }
+            if t.ends_with(']') {
+                break;
+            }
+        }
+    }
+    paths
+}
+
+fn strip_jsonc_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn inspect_rules_text(doc: &str, plugin_id: &str) -> (bool, bool) {
+    let owner_marker = format!("<!-- zenpie:begin owner=\"{plugin_id}\"");
+    let mut has_managed = false;
+    let mut in_managed_block = false;
+    let mut outside = String::new();
+    for line in doc.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("<!-- zenpie:begin") {
+            if trimmed.starts_with(&owner_marker) {
+                has_managed = true;
+            }
+            in_managed_block = true;
+            continue;
+        }
+        if trimmed == "<!-- zenpie:end -->" {
+            in_managed_block = false;
+            continue;
+        }
+        if !in_managed_block {
+            outside.push_str(line);
+            outside.push('\n');
+        }
+    }
+    let has_private = !outside.trim().is_empty();
+    (has_private, has_managed)
+}
+
+fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut BTreeSet<String>) {
+    let clean = strip_jsonc_comments(raw);
+    let Ok(val) = serde_json::from_str::<Value>(&clean) else {
+        return;
+    };
+    let maps = [
+        val.get("mcp")
+            .and_then(|m| m.get("servers"))
+            .and_then(Value::as_object),
+        val.get("mcpServers").and_then(Value::as_object),
+        val.get("context_servers").and_then(Value::as_object),
+    ];
+    for map in maps.into_iter().flatten() {
+        for key in map.keys() {
+            if !key.eq_ignore_ascii_case("zenpie") {
+                out.insert(key.clone());
+            }
+        }
+    }
+}
+
+fn inspect_private_mcp_from_toml(raw: &str, out: &mut BTreeSet<String>) {
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t
+            .strip_prefix("[mcp_servers.")
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            let name = rest
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            if !name.is_empty() && !name.eq_ignore_ascii_case("zenpie") {
+                out.insert(name.to_string());
+            }
+        }
+    }
+}
+
+/// 探测当前用户主目录下指定 Agent 的私有配置状态（规则、MCP、Skills）。
+pub fn inspect_agent_private_state(plugins_dir: &Path, plugin_id: &str) -> AgentPrivateState {
+    let Some(home) = zenpie_x::dirs::home_dir() else {
+        return AgentPrivateState::default();
+    };
+    let os_config = default_os_config_dir(&home);
+    inspect_agent_private_state_in_dirs(plugins_dir, plugin_id, &home, &os_config)
+}
+
+/// 在指定沙箱 `home` / `os_config_dir` 中只读探测 Agent 私有与受管配置（单测与 E2E 共用）。
+pub fn inspect_agent_private_state_in_dirs(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    home: &Path,
+    os_config_dir: &Path,
+) -> AgentPrivateState {
+    let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
+    let mut state = AgentPrivateState::default();
+    let mut private_mcps = BTreeSet::new();
+
+    for virt in &paths {
+        if virt.starts_with("$WORKSPACE/") {
+            continue;
+        }
+        if let Some(dir_virt) = virt.strip_suffix("/**").or_else(|| virt.strip_suffix("/*")) {
+            if state.skills_dir.is_none() {
+                state.skills_dir = Some(dir_virt.to_string());
+            }
+            if let Some(real_dir) = resolve_global_virtual_path(dir_virt, home, os_config_dir)
+                && real_dir.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&real_dir)
+            {
+                for entry in entries.flatten() {
+                    if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                        continue;
+                    }
+                    let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                        continue;
+                    };
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    let manifest = entry.path().join(SKILL_MANIFEST_FILE);
+                    let owned_by_plugin = std::fs::read_to_string(&manifest)
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                        .and_then(|v| {
+                            v.get("owner")
+                                .and_then(Value::as_str)
+                                .map(|o| o == plugin_id)
+                        })
+                        .unwrap_or(false);
+                    if owned_by_plugin {
+                        state.managed_skill_names.push(name);
+                    } else if std::fs::read_dir(entry.path())
+                        .ok()
+                        .and_then(|mut it| it.next())
+                        .is_some()
+                    {
+                        state.private_skill_names.push(name);
+                    }
+                }
+            }
+            continue;
+        }
+        if virt.ends_with(".md") || virt.ends_with(".rules") {
+            if let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
+                && let Ok(doc) = std::fs::read_to_string(&real)
+            {
+                state.has_rules_file = true;
+                let (has_priv, has_managed) = inspect_rules_text(&doc, plugin_id);
+                state.has_private_rules |= has_priv;
+                state.has_managed_rules |= has_managed;
+            }
+            continue;
+        }
+        if (virt.ends_with(".json") || virt.ends_with(".jsonc"))
+            && let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
+            && let Ok(raw) = std::fs::read_to_string(&real)
+        {
+            inspect_private_mcp_from_jsonc(&raw, &mut private_mcps);
+        } else if virt.ends_with(".toml")
+            && let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
+            && let Ok(raw) = std::fs::read_to_string(&real)
+        {
+            inspect_private_mcp_from_toml(&raw, &mut private_mcps);
+        }
+    }
+
+    state.private_mcp_names = private_mcps.into_iter().collect();
+    state.private_skill_names.sort();
+    state.managed_skill_names.sort();
+    state
+}
+
+fn collect_skill_files_recursive(virt_prefix: &str, real_dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(real_dir) else {
+        return;
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|e| e.file_name());
+    for entry in items {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.contains('/') || name.contains('\\') {
+            continue;
+        }
+        let next_virt = format!("{virt_prefix}/{name}");
+        if ft.is_dir() {
+            collect_skill_files_recursive(&next_virt, &entry.path(), out);
+        } else if ft.is_file() {
+            out.push(next_virt);
+        }
+    }
+}
+
+/// 收集全权接管模式下待清理的非 ZenPie 私有技能文件虚拟路径（跳过符号链接，确保 Plan-Only 可预览且可回滚）。
+pub fn collect_private_skill_prune_files(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    home: &Path,
+    os_config_dir: &Path,
+    keep_skill_names: &BTreeSet<String>,
+) -> Vec<String> {
+    let private_state =
+        inspect_agent_private_state_in_dirs(plugins_dir, plugin_id, home, os_config_dir);
+    let Some(skills_virt) = private_state.skills_dir else {
+        return Vec::new();
+    };
+    let Some(skills_real) = resolve_global_virtual_path(&skills_virt, home, os_config_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for dir_name in private_state.private_skill_names {
+        if keep_skill_names.contains(&dir_name) {
+            continue;
+        }
+        let sub_virt = format!("{}/{dir_name}", skills_virt.trim_end_matches('/'));
+        collect_skill_files_recursive(&sub_virt, &skills_real.join(&dir_name), &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
 
 /// 操作系统安全存储中的 Agent 推理 API Key 后端（与节点管理 Key 使用不同账户前缀隔离，ADR-0005）。
 #[derive(Debug, Default, Clone, Copy)]
@@ -170,9 +639,114 @@ impl AgentKeyStore {
     }
 }
 
+/// 返回全局受管指令规则文件路径（`<config-dir>/AGENTS.md`）。
+pub fn global_rules_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(GLOBAL_RULES_FILE)
+}
+
+/// 全局受管指令规则（`<config-dir>/AGENTS.md`）的只读快照，供桌面端展示与编辑。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GlobalRulesSnapshot {
+    /// 磁盘绝对路径。
+    pub path: PathBuf,
+    /// 文件是否已存在。
+    pub exists: bool,
+    /// 当前文本正文（不存在时为空串）。
+    pub content: String,
+    /// 字节大小。
+    pub bytes: usize,
+}
+
+/// 读取 `<config-dir>/AGENTS.md` 的完整快照（区分不存在与空文件）。
+pub fn load_global_rules_snapshot(config_dir: &Path) -> Result<GlobalRulesSnapshot, String> {
+    let path = global_rules_path(config_dir);
+    match std::fs::read_to_string(&path) {
+        Ok(content) => {
+            let bytes = content.len();
+            Ok(GlobalRulesSnapshot {
+                path,
+                exists: true,
+                content,
+                bytes,
+            })
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(GlobalRulesSnapshot {
+            path,
+            exists: false,
+            content: String::new(),
+            bytes: 0,
+        }),
+        Err(e) => Err(format!("读取全局规则 {} 失败：{e}", path.display())),
+    }
+}
+
+/// 原子保存 `<config-dir>/AGENTS.md`（统一 LF 换行），并返回最新快照。
+pub fn save_global_rules(config_dir: &Path, content: &str) -> Result<GlobalRulesSnapshot, String> {
+    let path = global_rules_path(config_dir);
+    let normalized = if content.trim().is_empty() {
+        Vec::new()
+    } else {
+        zenpie_x::sync::normalize_lf(content)
+    };
+    zenpie_x::atomic_write(&path, &normalized)
+        .map_err(|e| format!("保存全局规则 {} 失败：{e}", path.display()))?;
+    let saved = String::from_utf8(normalized).unwrap_or_default();
+    let bytes = saved.len();
+    Ok(GlobalRulesSnapshot {
+        path,
+        exists: true,
+        content: saved,
+        bytes,
+    })
+}
+
+/// 单个 Agent 插件的规则文件落点信息（从已安装 `plugin.toml` 的 `agent_paths` 解析，无需拉起 Wasm）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AgentRulesSupport {
+    /// 全局级受管 Markdown 路径（如 `~/.claude/CLAUDE.md`、`~/.config/opencode/AGENTS.md`）。
+    pub global_path: Option<String>,
+    /// 项目级受管规则路径（如 `$WORKSPACE/AGENTS.md`、`$WORKSPACE/.rules`）。
+    pub workspace_path: Option<String>,
+}
+
+/// 从 `<data-dir>/plugins/<plugin-id>/plugin.toml` 解析该 Agent 的规则文件目标路径。
+pub fn rules_support_from_manifest(plugins_dir: &Path, plugin_id: &str) -> AgentRulesSupport {
+    let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
+    let mut support = AgentRulesSupport::default();
+    for path in paths {
+        let is_rule_file = path.ends_with(".md") || path.ends_with(".rules");
+        if !is_rule_file {
+            continue;
+        }
+        if path.starts_with("$WORKSPACE/") {
+            if support.workspace_path.is_none() {
+                support.workspace_path = Some(path);
+            }
+        } else if support.global_path.is_none() {
+            support.global_path = Some(path);
+        }
+    }
+    support
+}
+
+/// 本地 Agent 同步选项（控制是否同步全局 `AGENTS.md` 受管规则区块）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentSyncOptions {
+    /// 是否包含 `~/.zenpie/config/AGENTS.md` 全局受管规则（默认 `true`）。
+    pub include_rules: bool,
+}
+
+impl Default for AgentSyncOptions {
+    fn default() -> Self {
+        Self {
+            include_rules: true,
+        }
+    }
+}
+
 /// 读取 `<config-dir>/AGENTS.md` 作为全局受管指令规则；文件不存在或全空白时返回 `Ok(None)`。
 pub fn read_global_rules(config_dir: &Path) -> Result<Option<String>, String> {
-    let path = config_dir.join(GLOBAL_RULES_FILE);
+    let path = global_rules_path(config_dir);
     match std::fs::read_to_string(&path) {
         Ok(content) => {
             if content.trim().is_empty() {
@@ -223,8 +797,11 @@ pub fn extract_static_skills(index: &Value) -> Vec<Value> {
 
 /// 合并运行中网关 `/v1/models` 列表与活跃路由设置，输出去重且确定有序的 `gateway.models`。
 ///
-/// 若 `router_settings` 声明了 `default_route`，会将其置顶（`agent-claude` / `agent-codex` / `agent-pi`
-/// 以首项作为默认模型）；当 `/v1/models` 为空时，自动回退读取 `routes[].name`、`aliases` 键与 `models[]`。
+/// - 若 `router_settings` 声明了 `default_route`，会将其置顶（`agent-claude` / `agent-codex` / `agent-opencode` / `agent-pi`
+///   以首项作为默认模型）；
+/// - 自动剔除指向已有本地路由组名的冗余短别名（如 `aliases.default -> MiniMax-M4`、`aliases.minimax -> MiniMax-M4`），
+///   避免把网关侧兼容别名当作假模型污染 Agent 模型选择器；指向远端联邦节点（`<peer_id>/<model>`）或独立目标的别名仍原样保留；
+/// - 当 `/v1/models` 为空时，自动回退读取 `routes[].name`、非冗余 `aliases` 键与 `models[]`。
 pub fn merge_gateway_models(
     live_models: &[String],
     router_settings: Option<&Value>,
@@ -244,6 +821,8 @@ pub fn merge_gateway_models(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let mut route_names = BTreeSet::new();
+    let mut redundant_aliases = BTreeSet::new();
     let mut fallback = Vec::new();
     if let Some(settings) = router_settings {
         for route in settings
@@ -258,18 +837,25 @@ pub fn merge_gateway_models(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
+                route_names.insert(name.to_string());
                 fallback.push(name.to_string());
             }
         }
         if let Some(aliases) = settings.get("aliases").and_then(Value::as_object) {
-            let mut alias_names: Vec<&str> = aliases
-                .keys()
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let mut alias_pairs: Vec<(&str, Option<&str>)> = aliases
+                .iter()
+                .filter_map(|(k, v)| {
+                    let key = k.trim();
+                    (!key.is_empty()).then_some((key, v.as_str().map(str::trim)))
+                })
                 .collect();
-            alias_names.sort_unstable();
-            for alias in alias_names {
+            alias_pairs.sort_unstable_by_key(|(k, _)| *k);
+            for (alias, target) in alias_pairs {
+                let points_to_existing_route = target.is_some_and(|t| route_names.contains(t));
+                if points_to_existing_route && default_route != Some(alias) {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
                 fallback.push(alias.to_string());
             }
         }
@@ -295,7 +881,11 @@ pub fn merge_gateway_models(
 
     if !live_models.is_empty() {
         for m in live_models {
-            push(m);
+            let trimmed = m.trim();
+            if redundant_aliases.contains(trimmed) {
+                continue;
+            }
+            push(trimmed);
         }
     } else {
         for m in &fallback {
@@ -306,13 +896,130 @@ pub fn merge_gateway_models(
     out
 }
 
-/// 构造符合全部官方 `agent-*` 插件（`zenpie_plugins_kit::agent::plan`）的 `plan-sync` 输入 JSON。
+/// 应用单个 Agent 指定的默认模型：若已配置非空 `default_model`，将其置顶到模型列表第 0 项
+/// （如原列表不存在则前置追加），使所有 Agent 插件（OpenCode / Claude / Codex / Pi / Dsh / Zed）
+/// 自动将该模型写入各自的默认模型字段，且不影响网关全局 `default_route`。
+pub fn apply_agent_default_model(
+    mut models: Vec<String>,
+    default_model: Option<&str>,
+) -> Vec<String> {
+    let Some(preferred) = default_model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return models;
+    };
+    if let Some(pos) = models.iter().position(|m| m == preferred) {
+        if pos > 0 {
+            let item = models.remove(pos);
+            models.insert(0, item);
+        }
+    } else {
+        models.insert(0, preferred.to_string());
+    }
+    models
+}
+
+/// 聚合可供桌面端「Agent 接入」选择的 ZenPie 模型列表，返回 `(网关默认模型, 去重有序候选模型列表)`。
+///
+/// 排序优先级：`router-core` 的 `default_route` > `routes[].name` > 非冗余别名（如对等联邦节点别名）
+/// > 供应商模型目录已发现模型，同时过滤指向本机既有路由的冗余别名（如 `default`、`minimax`）。
+pub fn available_agent_models(
+    router_settings: &Value,
+    provider_models: &ProviderModelsResponse,
+) -> (Option<String>, Vec<String>) {
+    let gateway_default = router_settings
+        .get("default_route")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let mut seen = BTreeSet::new();
+    let mut models = Vec::new();
+    let mut push = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            models.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(def) = gateway_default.as_deref() {
+        push(def);
+    }
+
+    let mut route_names = BTreeSet::new();
+    let mut redundant_aliases = BTreeSet::new();
+    if let Some(obj) = router_settings.as_object() {
+        for route in obj
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = route.get("name").and_then(Value::as_str).map(str::trim)
+                && !name.is_empty()
+            {
+                route_names.insert(name.to_string());
+                push(name);
+            }
+        }
+        if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
+            for (alias, target) in aliases {
+                let alias = alias.trim();
+                let target_is_local = target
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|t| route_names.contains(t));
+                if target_is_local {
+                    redundant_aliases.insert(alias.to_string());
+                } else {
+                    push(alias);
+                }
+            }
+        }
+    }
+
+    for entry in &provider_models.providers {
+        for item in &entry.models {
+            let id = item.id.trim();
+            if !id.is_empty() && !redundant_aliases.contains(id) {
+                push(id);
+            }
+        }
+    }
+
+    (gateway_default, models)
+}
+
+/// 构造符合全部官方 `agent-*` 插件（`zenpie_plugins_kit::agent::plan`）的 `plan-sync` 输入 JSON（合并共管全维度默认）。
 pub fn build_agent_sync_input(
     base_url: &str,
     api_key: Option<&str>,
     models: &[String],
     rules: Option<&str>,
     skills: &[Value],
+) -> Value {
+    build_agent_sync_input_with_policy(
+        base_url,
+        api_key,
+        models,
+        rules,
+        skills,
+        &[],
+        &[],
+        &AgentSyncPolicy::default(),
+    )
+}
+
+/// 按单个 Agent 的 [`AgentSyncPolicy`] 构造 `plan-sync` 输入 JSON（含接管模式、维度开关与待清理技能列表）。
+#[allow(clippy::too_many_arguments)]
+pub fn build_agent_sync_input_with_policy(
+    base_url: &str,
+    api_key: Option<&str>,
+    models: &[String],
+    rules: Option<&str>,
+    skills: &[Value],
+    remove_skills: &[String],
+    prune_files: &[String],
+    policy: &AgentSyncPolicy,
 ) -> Value {
     let mut gateway = Map::new();
     gateway.insert(
@@ -329,12 +1036,37 @@ pub fn build_agent_sync_input(
 
     let mut root = Map::new();
     root.insert("scope".into(), Value::String("global".into()));
+    if policy.mode == AgentOwnershipMode::FullTakeover {
+        root.insert("mode".into(), Value::String("full_takeover".into()));
+    }
+    if !policy.sync_models {
+        root.insert("sync_models".into(), Value::Bool(false));
+    }
+    if !policy.sync_mcp {
+        root.insert("sync_mcp".into(), Value::Bool(false));
+    }
     root.insert("gateway".into(), Value::Object(gateway));
-    if let Some(body) = rules.filter(|r| !r.trim().is_empty()) {
+    if policy.sync_rules
+        && let Some(body) = rules.filter(|r| !r.trim().is_empty())
+    {
         root.insert("rules".into(), Value::String(body.to_string()));
     }
-    if !skills.is_empty() {
-        root.insert("skills".into(), Value::Array(skills.to_vec()));
+    if policy.sync_skills {
+        if !skills.is_empty() {
+            root.insert("skills".into(), Value::Array(skills.to_vec()));
+        }
+        if !remove_skills.is_empty() {
+            root.insert(
+                "remove_skills".into(),
+                Value::Array(remove_skills.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if policy.mode == AgentOwnershipMode::FullTakeover && !prune_files.is_empty() {
+            root.insert(
+                "prune_files".into(),
+                Value::Array(prune_files.iter().cloned().map(Value::String).collect()),
+            );
+        }
     }
     Value::Object(root)
 }
@@ -434,8 +1166,39 @@ pub async fn plan_agent_sync(
     inference_url: &str,
     plugin_id: &str,
 ) -> Result<Preview, String> {
+    plan_agent_sync_with_options(
+        admin,
+        host,
+        config_dir,
+        data_dir,
+        inference_url,
+        plugin_id,
+        AgentSyncOptions::default(),
+    )
+    .await
+}
+
+/// 带同步选项的端到端 `plan-sync`（支持按 Agent 开关是否同步全局 `AGENTS.md`）。
+pub async fn plan_agent_sync_with_options(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    options: AgentSyncOptions,
+) -> Result<Preview, String> {
     let store = AgentKeyStore::in_data_dir(data_dir);
-    plan_agent_sync_with_store(admin, host, config_dir, &store, inference_url, plugin_id).await
+    plan_agent_sync_with_store_options(
+        admin,
+        host,
+        config_dir,
+        &store,
+        inference_url,
+        plugin_id,
+        options,
+    )
+    .await
 }
 
 /// 指定 [`AgentKeyStore`] 执行 `plan-sync`（供无头测试注入内存或文件安全后端）。
@@ -447,37 +1210,264 @@ pub async fn plan_agent_sync_with_store(
     inference_url: &str,
     plugin_id: &str,
 ) -> Result<Preview, String> {
+    plan_agent_sync_with_store_options(
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        AgentSyncOptions::default(),
+    )
+    .await
+}
+
+/// 带完整 [`AgentSyncPolicy`] 的端到端 `plan-sync`（生产路径：自动解析当前用户主目录用于检测受管/私有技能）。
+pub async fn plan_agent_sync_with_policy(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+) -> Result<Preview, String> {
+    let store = AgentKeyStore::in_data_dir(data_dir);
+    let home = zenpie_x::dirs::home_dir();
+    let os_config = home.as_deref().map(default_os_config_dir);
+    plan_agent_sync_with_store_policy(
+        admin,
+        host,
+        config_dir,
+        &store,
+        inference_url,
+        plugin_id,
+        policy,
+        home.as_deref(),
+        os_config.as_deref(),
+    )
+    .await
+}
+
+/// Zed 同步落盘后需同步到平台系统钥匙串的凭据动作。
+///
+/// Zed 要求 `language_models.openai_compatible.ZenPie` 必须在 OS 钥匙串中存在以 `api_url` 为键、
+/// `Bearer` 为用户名的凭据条目（Windows `zed:url=<api_url>`、macOS Internet Password、Linux `zed-github-account`），
+/// 否则 `OpenAiCompatibleLanguageModelProvider::is_authenticated` 返回 `false`，Agent 模型下拉列表会隐藏全部 ZenPie 模型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZedCredentialSync {
+    /// 写入或更新 Zed 钥匙串条目。
+    Write { api_url: String },
+    /// 解绑时删除对应 `api_url` 的 Zed 钥匙串条目。
+    Delete { api_url: String },
+}
+
+fn extract_zed_zenpie_api_url(raw: &str) -> Option<String> {
+    let cleaned = strip_jsonc_comments(raw);
+    let val: Value = serde_json::from_str(&cleaned).ok()?;
+    val.pointer("/language_models/openai_compatible/ZenPie/api_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// 根据 `agent-zed` 已审阅的 `Preview` 判断应用落盘后需要写入还是清理 Zed 系统钥匙串凭据。
+pub fn zed_credential_sync_for_preview(
+    plugin_id: &str,
+    preview: &Preview,
+    inference_url: &str,
+) -> Option<ZedCredentialSync> {
+    if plugin_id != "agent-zed" {
+        return None;
+    }
+    let default_api_url = format!("{}/v1", inference_url.trim_end_matches('/'));
+    if let Some(ch) = preview
+        .changes
+        .iter()
+        .find(|c| c.path == "$CONFIG_DIR/zed/settings.json")
+    {
+        let before_url = ch.before.as_deref().and_then(extract_zed_zenpie_api_url);
+        let after_url = ch.after.as_deref().and_then(extract_zed_zenpie_api_url);
+        return match (before_url, after_url) {
+            (_, Some(api_url)) => Some(ZedCredentialSync::Write { api_url }),
+            (Some(api_url), None) => Some(ZedCredentialSync::Delete { api_url }),
+            (None, None) => None,
+        };
+    }
+    Some(ZedCredentialSync::Write {
+        api_url: default_api_url,
+    })
+}
+
+fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
+    match err {
+        zenpie_agent::HostError::NotReady { id, state } => {
+            if state == "Inactive" {
+                format!("插件 {id} 尚未启用，请在卡片右上角点击「启用插件」后再预览 Diff")
+            } else if state.starts_with("PendingConfirmation") {
+                format!("插件 {id} 待确认信任，请前往「插件中心」点击「确认信任」后再预览 Diff")
+            } else {
+                format!("插件 {id} 未就绪（{state}），请前往「插件中心」检查状态或重新安装")
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// 生成「解绑 ZenPie」预览（用于私有保留模式下干净撤回 ZenPie 写入的键、受管区块与受管技能，保留所有用户私有配置）。
+pub async fn plan_agent_unsync(
+    host: &LocalHost,
+    plugin_id: &str,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+) -> Result<Preview, String> {
     let agent_id = resolve_agent_id(host, plugin_id).await;
-    let api_key = ensure_agent_api_key(admin, store, &agent_id).await?;
-
-    let router_settings = load_router_settings(admin).await;
-    let live_models = admin
-        .inference_models(inference_url, &api_key)
+    let plugins_dir = host.dirs().plugins();
+    let managed_skills = match (user_home, os_config_dir) {
+        (Some(h), Some(c)) => {
+            inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, h, c).managed_skill_names
+        }
+        _ => inspect_agent_private_state(&plugins_dir, plugin_id).managed_skill_names,
+    };
+    let input = build_agent_unsync_input("global", &managed_skills);
+    host.plan_unsync(plugin_id, &agent_id, input)
         .await
-        .unwrap_or_default();
-    let models = merge_gateway_models(&live_models, router_settings.as_ref());
+        .map_err(format_host_plan_error)
+}
 
-    let rules = read_global_rules(config_dir)?;
-    let skills = if host.skills_hub().is_some() {
-        let index = host
-            .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
-            .await
-            .map_err(|e| e.to_string())?;
-        extract_static_skills(&index)
+/// 指定 [`AgentKeyStore`] 与 [`AgentSyncOptions`] 执行 `plan-sync`。
+pub async fn plan_agent_sync_with_store_options(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    store: &AgentKeyStore,
+    inference_url: &str,
+    plugin_id: &str,
+    options: AgentSyncOptions,
+) -> Result<Preview, String> {
+    let policy = AgentSyncPolicy {
+        sync_rules: options.include_rules,
+        ..AgentSyncPolicy::default()
+    };
+    plan_agent_sync_with_store_policy(
+        admin,
+        host,
+        config_dir,
+        store,
+        inference_url,
+        plugin_id,
+        &policy,
+        None,
+        None,
+    )
+    .await
+}
+
+/// 指定 [`AgentKeyStore`]、[`AgentSyncPolicy`] 与可选沙箱主目录执行 `plan-sync`（供无头 E2E 完整验证私有/合并/全权接管）。
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_agent_sync_with_store_policy(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    store: &AgentKeyStore,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+    user_home: Option<&Path>,
+    os_config_dir: Option<&Path>,
+) -> Result<Preview, String> {
+    if policy.mode == AgentOwnershipMode::Private {
+        return Err(format!(
+            "{plugin_id} 当前设为「私有保留」模式：ZenPie 不会写入其配置（可切为「合并共管 / 全权接管」，或点击「预览解绑」撤回旧条目）"
+        ));
+    }
+
+    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let api_key = if policy.sync_models || policy.sync_mcp {
+        Some(ensure_agent_api_key(admin, store, &agent_id).await?)
+    } else {
+        None
+    };
+
+    let models = if policy.sync_models {
+        let router_settings = load_router_settings(admin).await;
+        let live_models = match api_key.as_deref() {
+            Some(key) => admin
+                .inference_models(inference_url, key)
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let merged = merge_gateway_models(&live_models, router_settings.as_ref());
+        apply_agent_default_model(merged, policy.default_model.as_deref())
     } else {
         Vec::new()
     };
 
-    let input = build_agent_sync_input(
+    let rules = if policy.sync_rules {
+        read_global_rules(config_dir)?
+    } else {
+        None
+    };
+
+    let (skills, remove_skills, prune_files) = if policy.sync_skills {
+        let skills = if host.skills_hub().is_some() {
+            let index = host
+                .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
+                .await
+                .map_err(|e| e.to_string())?;
+            extract_static_skills(&index)
+        } else {
+            Vec::new()
+        };
+        let keep_names: BTreeSet<String> = skills
+            .iter()
+            .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let plugins_dir = host.dirs().plugins();
+        let (remove_skills, prune_files) =
+            if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {
+                let inspected =
+                    inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, home, os_cfg);
+                let stale: Vec<String> = inspected
+                    .managed_skill_names
+                    .into_iter()
+                    .filter(|name| !keep_names.contains(name))
+                    .collect();
+                let prune = if policy.mode == AgentOwnershipMode::FullTakeover {
+                    collect_private_skill_prune_files(
+                        &plugins_dir,
+                        plugin_id,
+                        home,
+                        os_cfg,
+                        &keep_names,
+                    )
+                } else {
+                    Vec::new()
+                };
+                (stale, prune)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+        (skills, remove_skills, prune_files)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+
+    let input = build_agent_sync_input_with_policy(
         inference_url,
-        Some(&api_key),
+        api_key.as_deref(),
         &models,
         rules.as_deref(),
         &skills,
+        &remove_skills,
+        &prune_files,
+        policy,
     );
     host.plan_sync(plugin_id, &agent_id, input)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(format_host_plan_error)
 }
 
 #[cfg(test)]
@@ -552,7 +1542,8 @@ mod tests {
     }
 
     #[test]
-    fn merge_gateway_models_promotes_default_route_and_falls_back_to_router_settings() {
+    fn merge_gateway_models_promotes_default_route_filters_redundant_aliases_and_keeps_peer_aliases()
+     {
         let settings = json!({
             "default_route": "MiniMax-M4",
             "routes": [
@@ -560,44 +1551,104 @@ mod tests {
                 {"name": "MiniMax-M4"}
             ],
             "aliases": {
+                "default": "MiniMax-M4",
+                "minimax": "MiniMax-M4",
                 "fast": "MiniMax-M3",
-                "smart": "MiniMax-M4"
+                "claude-sonnet": "cloud-hk/claude-sonnet"
             }
         });
 
-        // 实时 /v1/models 存在时：保留全部模型并将 default_route 置顶
+        // 实时 /v1/models 存在时：保留真实路由与远端别名、将 default_route 置顶，并过滤指向本地已有路由的冗余别名（default / minimax / fast）
         let merged = merge_gateway_models(
             &[
                 "MiniMax-M3".into(),
                 "MiniMax-M4".into(),
+                "default".into(),
+                "minimax".into(),
+                "fast".into(),
+                "claude-sonnet".into(),
                 "peer-a/claude-sonnet".into(),
             ],
             Some(&settings),
         );
         assert_eq!(
             merged,
-            vec!["MiniMax-M4", "MiniMax-M3", "peer-a/claude-sonnet"]
+            vec![
+                "MiniMax-M4",
+                "MiniMax-M3",
+                "claude-sonnet",
+                "peer-a/claude-sonnet"
+            ]
         );
 
-        // 实时 /v1/models 为空时：回退到 router settings（default_route 优先 + routes + 排序后的 aliases）
+        // 实时 /v1/models 为空时：回退到 router settings（default_route 优先 + routes + 非冗余 peer 别名）
         let fallback = merge_gateway_models(&[], Some(&settings));
-        assert_eq!(fallback, vec!["MiniMax-M4", "MiniMax-M3", "fast", "smart"]);
+        assert_eq!(fallback, vec!["MiniMax-M4", "MiniMax-M3", "claude-sonnet"]);
     }
 
     #[test]
-    fn read_global_rules_handles_missing_blank_and_markdown_files() {
+    fn read_and_save_global_rules_and_parse_manifest_rules_support() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let empty = load_global_rules_snapshot(dir.path()).expect("missing snapshot");
+        assert!(!empty.exists);
+        assert!(empty.content.is_empty());
         assert_eq!(read_global_rules(dir.path()).expect("missing"), None);
 
         std::fs::write(dir.path().join("AGENTS.md"), "  \n\t\n").expect("write blank");
         assert_eq!(read_global_rules(dir.path()).expect("blank"), None);
 
-        let body = "# ZenPie Global Instructions\n\n- Reply concisely.\n";
-        std::fs::write(dir.path().join("AGENTS.md"), body).expect("write rules");
+        let saved = save_global_rules(
+            dir.path(),
+            "# ZenPie Global Instructions\r\n\r\n- Reply concisely.",
+        )
+        .expect("save rules");
+        assert!(saved.exists);
+        assert_eq!(
+            saved.content,
+            "# ZenPie Global Instructions\n\n- Reply concisely.\n"
+        );
         assert_eq!(
             read_global_rules(dir.path()).expect("rules").as_deref(),
-            Some(body)
+            Some("# ZenPie Global Instructions\n\n- Reply concisely.\n")
         );
+
+        // 校验从 plugin.toml 解析规则路径
+        let plugins_dir = dir.path().join("plugins");
+        std::fs::create_dir_all(plugins_dir.join("agent-opencode")).expect("mkdir oc");
+        std::fs::write(
+            plugins_dir.join("agent-opencode/plugin.toml"),
+            "agent_paths = [\n  \"~/.config/opencode/opencode.json\",\n  \"~/.config/opencode/AGENTS.md\",\n  \"$WORKSPACE/AGENTS.md\",\n]\n",
+        )
+        .expect("write oc manifest");
+        let oc = rules_support_from_manifest(&plugins_dir, "agent-opencode");
+        assert_eq!(
+            oc.global_path.as_deref(),
+            Some("~/.config/opencode/AGENTS.md")
+        );
+        assert_eq!(oc.workspace_path.as_deref(), Some("$WORKSPACE/AGENTS.md"));
+
+        std::fs::create_dir_all(plugins_dir.join("agent-zed")).expect("mkdir zed");
+        std::fs::write(
+            plugins_dir.join("agent-zed/plugin.toml"),
+            "agent_paths = [\n  \"$CONFIG_DIR/zed/settings.json\",\n  \"$CONFIG_DIR/zed/AGENTS.md\",\n  \"$WORKSPACE/.rules\",\n]\n",
+        )
+        .expect("write zed manifest");
+        let zed = rules_support_from_manifest(&plugins_dir, "agent-zed");
+        assert_eq!(
+            zed.global_path.as_deref(),
+            Some("$CONFIG_DIR/zed/AGENTS.md")
+        );
+        assert_eq!(zed.workspace_path.as_deref(), Some("$WORKSPACE/.rules"));
+
+        std::fs::create_dir_all(plugins_dir.join("agent-workspace-only")).expect("mkdir ws");
+        std::fs::write(
+            plugins_dir.join("agent-workspace-only/plugin.toml"),
+            "agent_paths = [\n  \"$WORKSPACE/.rules\",\n]\n",
+        )
+        .expect("write ws manifest");
+        let ws_only = rules_support_from_manifest(&plugins_dir, "agent-workspace-only");
+        assert_eq!(ws_only.global_path, None);
+        assert_eq!(ws_only.workspace_path.as_deref(), Some("$WORKSPACE/.rules"));
     }
 
     #[test]
@@ -630,6 +1681,232 @@ mod tests {
         assert_eq!(
             file_store.get("pi").expect("get file"),
             Some(("key_2".into(), "zpk_fallback_456".into()))
+        );
+    }
+
+    #[test]
+    fn agent_sync_policy_persists_and_inspects_private_configs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(load_agent_sync_policies(dir.path()).is_empty());
+
+        let policy = AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            sync_models: true,
+            sync_mcp: true,
+            sync_skills: true,
+            sync_rules: false,
+            default_model: Some("claude-sonnet-4".into()),
+        };
+        let saved = save_agent_sync_policy(dir.path(), "agent-opencode", policy.clone())
+            .expect("save policy");
+        assert_eq!(saved.get("agent-opencode"), Some(&policy));
+        assert_eq!(
+            load_agent_sync_policies(dir.path()).get("agent-opencode"),
+            Some(&policy)
+        );
+
+        let home = dir.path().join("home");
+        let plugins_dir = dir.path().join("plugins");
+        std::fs::create_dir_all(plugins_dir.join("agent-opencode")).expect("mkdir plugin");
+        std::fs::write(
+            plugins_dir.join("agent-opencode/plugin.toml"),
+            "agent_paths = [\n  \"~/.config/opencode/opencode.json\",\n  \"~/.config/opencode/AGENTS.md\",\n  \"~/.config/opencode/skills/**\",\n]\n",
+        )
+        .expect("manifest");
+        let oc_dir = home.join(".config/opencode");
+        std::fs::create_dir_all(oc_dir.join("skills/my-private-skill")).expect("mkdir priv skill");
+        std::fs::create_dir_all(oc_dir.join("skills/zen-skill")).expect("mkdir zen skill");
+        std::fs::write(
+            oc_dir.join("opencode.json"),
+            r#"{
+              // user comment
+              "mcp": { "servers": { "browse": {"type": "local"}, "zenpie": {"type": "remote"} } }
+            }"#,
+        )
+        .expect("write oc json");
+        std::fs::write(
+            oc_dir.join("AGENTS.md"),
+            "# My Private Header\n<!-- zenpie:begin owner=\"agent-opencode\" sha256=\"0000\" -->\nmanaged\n<!-- zenpie:end -->\n",
+        )
+        .expect("write agents md");
+        std::fs::write(
+            oc_dir.join("skills/my-private-skill/SKILL.md"),
+            "# Private skill\n",
+        )
+        .expect("write priv skill");
+        std::fs::write(
+            oc_dir.join("skills/zen-skill/.zenpie-managed.json"),
+            r#"{"owner":"agent-opencode","files":{}}"#,
+        )
+        .expect("write managed manifest");
+
+        let inspected = inspect_agent_private_state_in_dirs(
+            &plugins_dir,
+            "agent-opencode",
+            &home,
+            &home.join(".config"),
+        );
+        assert!(inspected.has_rules_file);
+        assert!(inspected.has_private_rules);
+        assert!(inspected.has_managed_rules);
+        assert_eq!(inspected.private_mcp_names, vec!["browse"]);
+        assert_eq!(inspected.private_skill_names, vec!["my-private-skill"]);
+        assert_eq!(inspected.managed_skill_names, vec!["zen-skill"]);
+        assert!(inspected.has_any_private());
+
+        let prune = collect_private_skill_prune_files(
+            &plugins_dir,
+            "agent-opencode",
+            &home,
+            &home.join(".config"),
+            &BTreeSet::new(),
+        );
+        assert_eq!(
+            prune,
+            vec!["~/.config/opencode/skills/my-private-skill/SKILL.md"]
+        );
+
+        let takeover_input = build_agent_sync_input_with_policy(
+            "http://127.0.0.1:3625",
+            Some("zpk_1"),
+            &["MiniMax-M4".into()],
+            Some("# Rules"),
+            &[],
+            &["zen-skill".into()],
+            &prune,
+            &AgentSyncPolicy {
+                mode: AgentOwnershipMode::FullTakeover,
+                ..AgentSyncPolicy::default()
+            },
+        );
+        assert_eq!(takeover_input["mode"], "full_takeover");
+        assert_eq!(takeover_input["remove_skills"], json!(["zen-skill"]));
+        assert_eq!(takeover_input["prune_files"], json!(prune));
+    }
+
+    #[test]
+    fn per_agent_default_model_promotes_or_prepends_and_collects_available_models() {
+        let base = vec![
+            "MiniMax-M4".to_string(),
+            "claude-sonnet-4".to_string(),
+            "gpt-5".to_string(),
+        ];
+        assert_eq!(apply_agent_default_model(base.clone(), None), base);
+        assert_eq!(apply_agent_default_model(base.clone(), Some("   ")), base);
+        assert_eq!(
+            apply_agent_default_model(base.clone(), Some("claude-sonnet-4")),
+            vec![
+                "claude-sonnet-4".to_string(),
+                "MiniMax-M4".to_string(),
+                "gpt-5".to_string(),
+            ]
+        );
+        assert_eq!(
+            apply_agent_default_model(base, Some("office-gpu/deepseek-r1")),
+            vec![
+                "office-gpu/deepseek-r1".to_string(),
+                "MiniMax-M4".to_string(),
+                "claude-sonnet-4".to_string(),
+                "gpt-5".to_string(),
+            ]
+        );
+
+        let router = json!({
+            "default_route": "MiniMax-M4",
+            "routes": [
+                {"name": "claude-sonnet-4"},
+                {"name": "MiniMax-M4"}
+            ],
+            "aliases": {
+                "default": "MiniMax-M4",
+                "minimax": "MiniMax-M4",
+                "remote-claude": "peer-office/claude-sonnet-4"
+            }
+        });
+        let provider_models = ProviderModelsResponse {
+            providers: vec![zenpie_api::ProviderModelsEntry {
+                plugin_id: "provider-std".into(),
+                provider_id: "openai".into(),
+                models: vec![
+                    zenpie_api::ProviderModelItem {
+                        id: "gpt-5".into(),
+                        ..Default::default()
+                    },
+                    zenpie_api::ProviderModelItem {
+                        id: "MiniMax-M4".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (gw_default, avail) = available_agent_models(&router, &provider_models);
+        assert_eq!(gw_default.as_deref(), Some("MiniMax-M4"));
+        assert_eq!(
+            avail,
+            vec![
+                "MiniMax-M4".to_string(),
+                "claude-sonnet-4".to_string(),
+                "remote-claude".to_string(),
+                "gpt-5".to_string(),
+            ]
+        );
+
+        // 旧格式 JSON 缺省 default_model 仍应兼容反序列化为 None
+        let legacy: AgentSyncPolicy =
+            serde_json::from_str(r#"{"mode":"merge","sync_models":true}"#).expect("legacy policy");
+        assert_eq!(legacy.default_model, None);
+    }
+
+    #[test]
+    fn zed_credential_sync_detects_write_delete_and_non_zed_skip() {
+        let sync_preview = Preview {
+            agent: "agent-zed".into(),
+            digest: "d1".into(),
+            changes: vec![zenpie_agent::FileChange {
+                path: "$CONFIG_DIR/zed/settings.json".into(),
+                real: PathBuf::from("settings.json"),
+                before: Some("{}".into()),
+                after: Some(
+                    r#"{"language_models":{"openai_compatible":{"ZenPie":{"api_url":"http://127.0.0.1:3625/v1"}}}}"#
+                        .into(),
+                ),
+            }],
+        };
+        assert_eq!(
+            zed_credential_sync_for_preview(
+                "agent-opencode",
+                &sync_preview,
+                "http://127.0.0.1:3625"
+            ),
+            None
+        );
+        assert_eq!(
+            zed_credential_sync_for_preview("agent-zed", &sync_preview, "http://127.0.0.1:3625"),
+            Some(ZedCredentialSync::Write {
+                api_url: "http://127.0.0.1:3625/v1".into(),
+            })
+        );
+
+        let unsync_preview = Preview {
+            agent: "agent-zed".into(),
+            digest: "d2".into(),
+            changes: vec![zenpie_agent::FileChange {
+                path: "$CONFIG_DIR/zed/settings.json".into(),
+                real: PathBuf::from("settings.json"),
+                before: Some(
+                    r#"{"language_models":{"openai_compatible":{"ZenPie":{"api_url":"http://127.0.0.1:3625/v1"}}}}"#
+                        .into(),
+                ),
+                after: Some(r#"{"language_models":{"openai_compatible":{}}}"#.into()),
+            }],
+        };
+        assert_eq!(
+            zed_credential_sync_for_preview("agent-zed", &unsync_preview, "http://127.0.0.1:3625"),
+            Some(ZedCredentialSync::Delete {
+                api_url: "http://127.0.0.1:3625/v1".into(),
+            })
         );
     }
 }

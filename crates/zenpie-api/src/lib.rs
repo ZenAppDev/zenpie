@@ -60,8 +60,16 @@ pub mod paths {
     pub const API_KEYS: &str = "/api/v1/api-keys";
     /// KeyPool 概览。
     pub const KEYPOOLS: &str = "/api/v1/keypools";
+    /// 全部活跃模型供应商插件声明的供应商列表（不触发上游配额查询）。
+    pub const PROVIDERS: &str = "/api/v1/providers";
     /// 全部活跃模型供应商的配额与余额聚合快照（按需查询，03-plugin-abi.md §3.3）。
     pub const PROVIDERS_QUOTA: &str = "/api/v1/providers/quota";
+    /// 供应商模型目录缓存快照（纯本地零阻塞读取，含各供应商拉取状态与 stale 标记）。
+    pub const PROVIDERS_MODELS: &str = "/api/v1/providers/models";
+    /// 手动强制刷新供应商模型目录（绕过 Fresh TTL，可选增量同步路由）。
+    pub const PROVIDERS_MODELS_REFRESH: &str = "/api/v1/providers/models/refresh";
+    /// 已接入的远程 MCP 服务列表与手动新增入口。
+    pub const MCP_SERVERS: &str = "/api/v1/mcp/servers";
     /// 订阅源。
     pub const SOURCES: &str = "/api/v1/plugins/sources";
     /// 纯本地只读索引目录（仅读本地缓存与已读基线，严禁外网请求，11 规范 §4.3）。
@@ -167,6 +175,26 @@ pub mod paths {
     /// `/api/v1/keypools/{plugin}/{pool}/strategy`。
     pub fn pool_strategy(plugin: &str, pool: &str) -> String {
         format!("/api/v1/keypools/{plugin}/{pool}/strategy")
+    }
+
+    /// `/api/v1/providers/{plugin}/{provider}/authorize`。
+    pub fn provider_authorize(plugin: &str, provider: &str) -> String {
+        format!("/api/v1/providers/{plugin}/{provider}/authorize")
+    }
+
+    /// `/api/v1/providers/{plugin}/{provider}/finish`。
+    pub fn provider_finish(plugin: &str, provider: &str) -> String {
+        format!("/api/v1/providers/{plugin}/{provider}/finish")
+    }
+
+    /// `/api/v1/mcp/servers/{id}`。
+    pub fn mcp_server(id: &str) -> String {
+        format!("/api/v1/mcp/servers/{id}")
+    }
+
+    /// `/api/v1/mcp/servers/{id}/test`。
+    pub fn mcp_server_test(id: &str) -> String {
+        format!("/api/v1/mcp/servers/{id}/test")
     }
 }
 
@@ -535,8 +563,23 @@ pub struct RequestTrace {
     pub via: Vec<String>,
     /// 返回给调用方的 HTTP 状态。
     pub status: u16,
-    /// 本节点总耗时（毫秒；流式响应为发出响应头的时间）。
+    /// 本节点总耗时（毫秒；流式响应会在流结束时回填完整耗时）。
     pub total_ms: u64,
+    /// 首字耗时 TTFT（毫秒：从请求进入网关到收到上游首个内容块/Token 的耗时）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    /// 输入 Token 总数（统一含缓存读取与缓存写入，便于跨协议计算缓存命中率）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    /// 输出 Token 总数（Gemini 含 thinking Token）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// Prompt Cache 命中读取 Token 数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    /// Prompt Cache 写入创建 Token 数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
     /// 本次是否触发了用户显式放行的跨安全域回退（08 规范 §4.3）。
     #[serde(default)]
     pub cross_zone_fallback: bool,
@@ -558,6 +601,181 @@ pub struct AddPoolKeyRequest {
     /// 优先级。
     #[serde(default)]
     pub priority: u32,
+}
+
+/// 原地更新 KeyPool 内一把 Key（支持仅改备注/权重/优先级，或轮换凭据明文）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdatePoolKeyRequest {
+    /// 新备注（省略保持不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 新明文（省略保持原密文；提供时重新加密并重置该 Key 健康态）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// 新权重（省略保持不变，最小为 1）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u32>,
+    /// 新优先级（省略保持不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u32>,
+}
+
+/// 活跃供应商插件声明的一个可用供应商（`GET /api/v1/providers`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderDescriptorInfo {
+    /// 所属插件 id（如 `"provider-minimax"`、`"provider-copilot"`）。
+    pub plugin_id: String,
+    /// 插件展示名称。
+    #[serde(default)]
+    pub plugin_name: String,
+    /// 供应商 id（通常即默认 KeyPool 名称）。
+    pub provider_id: String,
+    /// 供应商展示名称。
+    #[serde(default)]
+    pub name: String,
+    /// 支持的认证方式（如 `["api_key"]`、`["device_code"]`、`["api_key", "oauth"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth: Vec<String>,
+    /// 是否支持配额查询。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_supported: Option<bool>,
+    /// 独立配额管理 KeyPool 提示（省略时默认同 `provider_id`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pool: Option<String>,
+}
+
+/// 订阅/OAuth 供应商登录第一步请求（`POST /api/v1/providers/{plugin}/{provider}/authorize`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderAuthorizeRequest {
+    /// 认证方式（如 `"device_code"`、`"oauth"`、`"bigmodel"`；空字符串表示默认方式）。
+    #[serde(default)]
+    pub method: String,
+}
+
+/// 订阅/OAuth 供应商登录第二步请求（`POST /api/v1/providers/{plugin}/{provider}/finish`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderFinishRequest {
+    /// `authorize` 返回的会话标识。
+    pub auth_id: String,
+    /// 可选用户回填码或回调参数。
+    #[serde(default)]
+    pub input: String,
+    /// 写入 KeyPool 时的备注标签（空时网关默认 `"subscription"`）。
+    #[serde(default)]
+    pub label: String,
+}
+
+/// MCP 远程服务的单个鉴权请求头视图（不含明文，仅含关联 KeyPool 与掩码状态）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerAuthHeaderInfo {
+    /// 请求头名称（小写，如 `"authorization"`、`"context7_api_key"`、`"x-api-key"`）。
+    pub name: String,
+    /// 关联的 KeyPool 名称（位于当前 MCP 总控插件命名空间下）。
+    pub pool: String,
+    /// 是否自动附加 `Bearer ` 前缀。
+    #[serde(default)]
+    pub bearer: bool,
+    /// 该池当前配置的 Key 状态（仅含掩码与健康态，不含明文）。
+    #[serde(default)]
+    pub keys: Vec<PoolKeyStatus>,
+}
+
+/// 已接入的一个远程 MCP 服务视图（`GET /api/v1/mcp/servers`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerInfo {
+    /// 所属 MCP 总控插件 id（通常为 `"mcp-hub"`）。
+    pub plugin_id: String,
+    /// 服务 id（如 `"context7"`、`"mcp-github"`）。
+    pub id: String,
+    /// 展示名称。
+    #[serde(default)]
+    pub label: String,
+    /// Streamable HTTP 端点 URL。
+    pub url: String,
+    /// 兼容旧配置的单一 Bearer `auth_pool` 名称（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_pool: Option<String>,
+    /// 归一化后的全部鉴权请求头（同时兼容旧 `auth_pool` 与新版 `auth_headers`）。
+    #[serde(default)]
+    pub auth_headers: Vec<McpServerAuthHeaderInfo>,
+    /// 来源元数据（如 `{"kind": "registry", ...}` 或 `{"kind": "manual"}`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
+}
+
+/// 新增或更新远程 MCP 服务时的单条鉴权请求头输入。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpAuthHeaderInput {
+    /// 请求头名称（如 `"authorization"`、`"context7_api_key"`、`"x-api-key"`）。
+    pub name: String,
+    /// 是否自动附加 `Bearer ` 前缀。
+    #[serde(default)]
+    pub bearer: bool,
+    /// 可选指定复用的已有池名（更新已有请求头且不换 secret 时保持原池）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
+    /// 新凭据明文；更新时省略或留空表示保留原 KeyPool 凭据不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// 写入 KeyPool 时的备注标签（省略时默认使用请求头名称）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// 手动添加远程 MCP 服务请求（`POST /api/v1/mcp/servers`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AddMcpServerRequest {
+    /// 目标 MCP 总控插件 id（省略时自动使用当前激活的 `mcp` 槽位插件）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    /// 可选自定义服务 id（省略时按名称自动生成）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// 展示名称。
+    pub label: String,
+    /// Streamable HTTP 端点 URL。
+    pub url: String,
+    /// 鉴权请求头列表（明文经 `enc:v1:` 加密存入 KeyPool）。
+    #[serde(default)]
+    pub auth_headers: Vec<McpAuthHeaderInput>,
+    /// 初始可见 Agent 列表（为空时默认全部 Agent 可见）。
+    #[serde(default)]
+    pub agents: Vec<String>,
+}
+
+/// 修改远程 MCP 服务请求（`PUT /api/v1/mcp/servers/{id}`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateMcpServerRequest {
+    /// 目标 MCP 总控插件 id（省略时自动使用当前激活的 `mcp` 槽位插件）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    /// 新展示名称（省略保持不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 新端点 URL（省略保持不变；变更时自动同步主机白名单）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 新鉴权请求头完整列表（`None` 保持不变；`Some` 替换并同步 KeyPool）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_headers: Option<Vec<McpAuthHeaderInput>>,
+}
+
+/// 测试远程 MCP 服务连通性响应（`POST /api/v1/mcp/servers/{id}/test`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerTestResult {
+    /// 服务 id。
+    pub id: String,
+    /// 是否连通成功。
+    pub ok: bool,
+    /// 探测到的工具数量（成功且插件支持时有值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_count: Option<usize>,
+    /// 本次探测耗时（毫秒）。
+    #[serde(default)]
+    pub latency_ms: u64,
+    /// 提示或已脱敏错误信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 fn one() -> u32 {
@@ -733,6 +951,144 @@ pub struct ProviderQuotaResponse {
     /// 各活跃 provider 的配额条目（按 `(plugin_id, provider_id)` 排序）。
     #[serde(default)]
     pub entries: Vec<ProviderQuotaEntry>,
+}
+
+/// 单个供应商模型目录拉取状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ProviderModelFetchStatus {
+    /// 最近一次拉取成功。
+    #[default]
+    Ok,
+    /// 尚未配置任何凭据（自动刷新跳过）。
+    Unconfigured,
+    /// 插件不支持 `provider.models`。
+    Unsupported,
+    /// 最近一次拉取失败（保留旧缓存并标为 stale）。
+    Error,
+}
+
+/// 归一化模型上下文与输出上限。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderModelLimit {
+    /// 上下文窗口上限（token）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    /// 单次最大输出（token）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+}
+
+/// 归一化后的单条供应商模型元数据。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderModelItem {
+    /// 模型 ID（推理请求与路由主键）。
+    pub id: String,
+    /// 展示名（缺省回退为 `id`）。
+    #[serde(default)]
+    pub name: String,
+    /// 归属方 / 厂商标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+    /// 该模型支持的对外协议（`openai` / `anthropic` / `gemini`）。
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    /// 上下文与输出上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ProviderModelLimit>,
+    /// 能力描述（如推理、工具调用、多模态输入）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Value>,
+    /// 推荐推理接口标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_api: Option<String>,
+    /// 支持的推理接口列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_apis: Vec<String>,
+}
+
+/// 单个 `(plugin_id, provider_id)` 的模型目录缓存条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderModelsEntry {
+    /// 插件 id（如 `"provider-std"`、`"provider-minimax"`）。
+    pub plugin_id: String,
+    /// 供应商 id（如 `"openai"`、`"minimax-cn"`）。
+    pub provider_id: String,
+    /// 展示名称。
+    #[serde(default)]
+    pub label: String,
+    /// 凭据所在的 KeyPool 名称。
+    #[serde(default)]
+    pub pool: String,
+    /// 供应商默认协议集合。
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    /// 最近一次拉取状态。
+    #[serde(default)]
+    pub status: ProviderModelFetchStatus,
+    /// 已发现的模型列表（上游失败时保留最近一次成功结果）。
+    #[serde(default)]
+    pub models: Vec<ProviderModelItem>,
+    /// 最近一次成功拉取的 Unix 秒时间戳（`0` 表示从未成功）。
+    #[serde(default)]
+    pub fetched_at: u64,
+    /// 缓存是否已过 Fresh TTL 或处于失败降级态。
+    #[serde(default)]
+    pub stale: bool,
+    /// 最近一次脱敏后的错误提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// 最近一次拉取耗时（毫秒）。
+    #[serde(default)]
+    pub latency_ms: u64,
+    /// 本次刷新较上次新增的模型 ID。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    /// 本次刷新较上次下线的模型 ID。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+/// `GET /api/v1/providers/models` 与 `POST /api/v1/providers/models/refresh` 响应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ProviderModelsResponse {
+    /// 自动刷新 Fresh TTL（秒）。
+    #[serde(default)]
+    pub ttl_secs: u64,
+    /// 最近一次成功刷新时间（Unix 秒）。
+    #[serde(default)]
+    pub updated_at: u64,
+    /// 各供应商模型目录条目。
+    #[serde(default)]
+    pub providers: Vec<ProviderModelsEntry>,
+    /// 本次刷新增量写入 `router-core` 的新路由 ID。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes_added: Vec<String>,
+}
+
+/// `POST /api/v1/providers/models/refresh` 请求体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshProviderModelsRequest {
+    /// 仅刷新指定插件；为空时覆盖全部活跃 `provider` 插件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    /// 仅刷新指定 provider；为空时覆盖匹配插件下的全部已配置 provider。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// 是否将新发现模型仅增量追加到 `router-core` 路由（默认 `true`，绝不改动已有路由）。
+    #[serde(default = "default_true")]
+    pub sync_routes: bool,
+}
+
+impl Default for RefreshProviderModelsRequest {
+    fn default() -> Self {
+        Self {
+            plugin_id: None,
+            provider_id: None,
+            sync_routes: true,
+        }
+    }
 }
 
 /// `GET /api/v1/logs` 的一条已打码日志。
@@ -1842,6 +2198,9 @@ pub struct SyncConfigDto {
     /// 是否同步跨设备桌面偏好（默认 `true`，不含窗口坐标）。
     #[serde(default = "default_true")]
     pub sync_desktop_prefs: bool,
+    /// 是否同步受管 `AGENTS.md` 全局与模板指令规则（默认 `true`；不直接改写原生 Agent 文件）。
+    #[serde(default = "default_true")]
+    pub sync_agents_md: bool,
     /// 后台定时只读 fetch 周期（分钟，默认 15；0 为关闭）。
     #[serde(default = "default_sync_auto_fetch")]
     pub auto_fetch_interval_mins: u32,
@@ -1872,6 +2231,7 @@ impl Default for SyncConfigDto {
             sync_secrets: false,
             sync_peers_template: false,
             sync_desktop_prefs: true,
+            sync_agents_md: true,
             auto_fetch_interval_mins: default_sync_auto_fetch(),
             proxy: default_sync_proxy(),
             sync_key_phrase: None,
@@ -2249,5 +2609,161 @@ mod tests {
         let wire = serde_json::to_string(&resp).expect("ser");
         let back: ProviderQuotaResponse = serde_json::from_str(&wire).expect("de");
         assert_eq!(back, resp);
+    }
+
+    #[test]
+    fn provider_and_mcp_server_dtos_roundtrip() {
+        assert_eq!(paths::PROVIDERS, "/api/v1/providers");
+        assert_eq!(paths::PROVIDERS_MODELS, "/api/v1/providers/models");
+        assert_eq!(
+            paths::PROVIDERS_MODELS_REFRESH,
+            "/api/v1/providers/models/refresh"
+        );
+        let refresh_req: RefreshProviderModelsRequest =
+            serde_json::from_str("{}").expect("default refresh req");
+        assert!(refresh_req.sync_routes);
+        let models_resp = ProviderModelsResponse {
+            ttl_secs: 1800,
+            updated_at: 1_700_000_000,
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-minimax".into(),
+                provider_id: "minimax-cn".into(),
+                label: "MiniMax CN".into(),
+                pool: "minimax-cn".into(),
+                protocols: vec!["openai".into(), "anthropic".into()],
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![ProviderModelItem {
+                    id: "MiniMax-M5".into(),
+                    name: "MiniMax M5".into(),
+                    protocols: vec!["openai".into(), "anthropic".into()],
+                    ..ProviderModelItem::default()
+                }],
+                fetched_at: 1_700_000_000,
+                added: vec!["MiniMax-M5".into()],
+                ..ProviderModelsEntry::default()
+            }],
+            routes_added: vec!["MiniMax-M5".into()],
+        };
+        let models_wire = serde_json::to_string(&models_resp).expect("ser models");
+        let models_back: ProviderModelsResponse =
+            serde_json::from_str(&models_wire).expect("de models");
+        assert_eq!(models_back, models_resp);
+        assert_eq!(paths::MCP_SERVERS, "/api/v1/mcp/servers");
+        assert_eq!(
+            paths::mcp_server("context7"),
+            "/api/v1/mcp/servers/context7"
+        );
+        assert_eq!(
+            paths::mcp_server_test("context7"),
+            "/api/v1/mcp/servers/context7/test"
+        );
+        assert_eq!(
+            paths::provider_authorize("provider-copilot", "copilot"),
+            "/api/v1/providers/provider-copilot/copilot/authorize"
+        );
+        assert_eq!(
+            paths::provider_finish("provider-copilot", "copilot"),
+            "/api/v1/providers/provider-copilot/copilot/finish"
+        );
+
+        let update = UpdatePoolKeyRequest {
+            label: Some("cn-main".into()),
+            secret: Some("sk-rotated".into()),
+            weight: Some(2),
+            priority: Some(0),
+        };
+        assert_eq!(
+            serde_json::from_str::<UpdatePoolKeyRequest>(
+                &serde_json::to_string(&update).expect("ser update")
+            )
+            .expect("de update"),
+            update
+        );
+
+        let prov = ProviderDescriptorInfo {
+            plugin_id: "provider-copilot".into(),
+            plugin_name: "GitHub Copilot".into(),
+            provider_id: "copilot".into(),
+            name: "GitHub Copilot".into(),
+            auth: vec!["device_code".into()],
+            quota_supported: Some(true),
+            quota_pool: None,
+        };
+        assert_eq!(
+            serde_json::from_str::<ProviderDescriptorInfo>(
+                &serde_json::to_string(&prov).expect("ser prov")
+            )
+            .expect("de prov"),
+            prov
+        );
+
+        let server = McpServerInfo {
+            plugin_id: "mcp-hub".into(),
+            id: "context7".into(),
+            label: "Context7".into(),
+            url: "https://mcp.context7.com/mcp".into(),
+            auth_pool: Some("context7".into()),
+            auth_headers: vec![McpServerAuthHeaderInfo {
+                name: "authorization".into(),
+                pool: "context7".into(),
+                bearer: true,
+                keys: vec![PoolKeyStatus {
+                    id: 1,
+                    label: "main".into(),
+                    masked: "ctx7••••1234".into(),
+                    health: "healthy".into(),
+                    cooldown_secs: None,
+                    weight: 1,
+                    priority: 0,
+                }],
+            }],
+            source: None,
+        };
+        assert_eq!(
+            serde_json::from_str::<McpServerInfo>(
+                &serde_json::to_string(&server).expect("ser server")
+            )
+            .expect("de server"),
+            server
+        );
+    }
+
+    #[test]
+    fn request_trace_telemetry_fields_default_and_roundtrip() {
+        // 旧版 1.0 载荷不含 ttft/tokens/cache 字段，应向后兼容反序列化为 None
+        let legacy = serde_json::json!({
+            "request_id": "req_legacy",
+            "instance_id": "inst_a",
+            "started_at_ms": 1_700_000_000_000u64,
+            "kind": "inference",
+            "status": 200,
+            "total_ms": 120
+        });
+        let parsed: RequestTrace = serde_json::from_value(legacy).expect("de legacy trace");
+        assert_eq!(parsed.ttft_ms, None);
+        assert_eq!(parsed.input_tokens, None);
+        assert_eq!(parsed.output_tokens, None);
+        assert_eq!(parsed.cache_read_tokens, None);
+        assert_eq!(parsed.cache_write_tokens, None);
+
+        let full = RequestTrace {
+            request_id: "req_tel".into(),
+            instance_id: "inst_a".into(),
+            started_at_ms: 1_700_000_000_000,
+            kind: "inference".into(),
+            model: Some("claude-sonnet-4".into()),
+            protocol: Some("anthropic".into()),
+            status: 200,
+            total_ms: 1_800,
+            ttft_ms: Some(320),
+            input_tokens: Some(1_000),
+            output_tokens: Some(250),
+            cache_read_tokens: Some(750),
+            cache_write_tokens: Some(100),
+            ..Default::default()
+        };
+        let wire = serde_json::to_string(&full).expect("ser trace");
+        let back: RequestTrace = serde_json::from_str(&wire).expect("de trace");
+        assert_eq!(back, full);
     }
 }

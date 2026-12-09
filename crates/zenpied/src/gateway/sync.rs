@@ -105,6 +105,7 @@ fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>) -> SyncConfigDto {
         sync_secrets: cfg.sync_secrets,
         sync_peers_template: cfg.sync_peers_template,
         sync_desktop_prefs: cfg.sync_desktop_prefs,
+        sync_agents_md: cfg.sync_agents_md,
         auto_fetch_interval_mins: cfg.auto_fetch_interval_mins,
         proxy: cfg.proxy.clone(),
         sync_key_phrase: None,
@@ -724,7 +725,7 @@ fn merge_plugin_settings(cfg: &mut GatewayConfig, settings_val: Option<&Value>) 
 
 // ------------------------------------------------------------------ 本机 local/* 规范导出/导入（严格不触碰原生 Agent 文件）
 
-/// 导出本机 `local/profiles/*` 与跨设备 `local/desktop-prefs.json`（硬排除窗口坐标）。
+/// 导出本机 `local/profiles/*`、`local/agents-md/*` 与跨设备 `local/desktop-prefs.json`（硬排除窗口坐标）。
 fn export_local_files(
     s: &Shared,
     sync_cfg: &SyncConfig,
@@ -771,6 +772,50 @@ fn export_local_files(
         }
     }
 
+    // 受管 AGENTS.md 全局与模板指令规则（13 规范 §3.1，统一 LF 换行；绝不直接读取/改写原生 Agent 文件）
+    if sync_cfg.sync_agents_md {
+        let global_agents = s.dirs.global_agents_md_path();
+        if global_agents
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
+        {
+            let raw =
+                fs::read_to_string(&global_agents).map_err(|e| SyncError::Io(e.to_string()))?;
+            if !raw.trim().is_empty() {
+                files.insert("local/agents-md/AGENTS.md".into(), normalize_lf(&raw));
+            }
+        }
+        let agents_md_dir = s.dirs.agents_md_dir();
+        if agents_md_dir.is_dir() {
+            let mut entries: Vec<_> = fs::read_dir(&agents_md_dir)
+                .map_err(|e| SyncError::Io(e.to_string()))?
+                .flatten()
+                .collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                let p = entry.path();
+                let Some(fname) = p.file_name().and_then(|x| x.to_str()) else {
+                    continue;
+                };
+                if !fname.ends_with(".md")
+                    || fname.eq_ignore_ascii_case("AGENTS.md")
+                    || fname.contains('/')
+                    || fname.contains('\\')
+                    || fname.contains("..")
+                {
+                    continue;
+                }
+                let raw = fs::read_to_string(&p).map_err(|e| SyncError::Io(e.to_string()))?;
+                if !raw.trim().is_empty() {
+                    files.insert(format!("local/agents-md/{fname}"), normalize_lf(&raw));
+                }
+            }
+        }
+    }
+
     // 跨设备桌面偏好（硬排除窗口坐标 { x, y, width, height }，13 规范 §3.2）
     if sync_cfg.sync_desktop_prefs {
         let desktop_path = s.dirs.desktop_config_path();
@@ -794,7 +839,7 @@ fn export_local_files(
     Ok(files)
 }
 
-/// 导入 `local/*` 到 `~/.zenpie/config/`；若更新了 Profile，仅返回受影响 Agent id 列表标记为 `PendingSync`，
+/// 导入 `local/*` 到 `~/.zenpie/config/`；若更新了 Profile 或 `AGENTS.md`，仅返回受影响 Agent id 列表标记为 `PendingSync`，
 /// 绝不直接修改 `~/.claude` / `~/.codex` 等原生配置文件（13 规范 §3.2 / §6.2 / `E2E-SYNC-005`）。
 fn import_local_files(
     s: &Shared,
@@ -829,6 +874,29 @@ fn import_local_files(
                 .map_err(|e| SyncError::Io(e.to_string()))?;
             collect_profile_agents(&resolved, &mut pending_agents);
             applied.push(rel.clone());
+        } else if rel == "local/agents-md/AGENTS.md" {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
+            atomic_write(&s.dirs.global_agents_md_path(), &normalize_lf(text))
+                .map_err(|e| SyncError::Io(e.to_string()))?;
+            collect_installed_or_default_agents(s, &mut pending_agents);
+            applied.push(rel.clone());
+        } else if let Some(fname) = rel.strip_prefix("local/agents-md/") {
+            if fname.is_empty()
+                || !fname.ends_with(".md")
+                || fname.eq_ignore_ascii_case("AGENTS.md")
+                || fname.contains('/')
+                || fname.contains('\\')
+                || fname.contains("..")
+            {
+                return Err(SyncError::ExcludedPath(rel.clone()));
+            }
+            let text = std::str::from_utf8(bytes)
+                .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
+            atomic_write(&s.dirs.agents_md_dir().join(fname), &normalize_lf(text))
+                .map_err(|e| SyncError::Io(e.to_string()))?;
+            collect_installed_or_default_agents(s, &mut pending_agents);
+            applied.push(rel.clone());
         } else if rel == "local/desktop-prefs.json" {
             let val: Value = serde_json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
@@ -855,6 +923,30 @@ fn import_local_files(
         }
     }
     Ok((applied, pending_agents.into_iter().collect()))
+}
+
+fn collect_installed_or_default_agents(s: &Shared, out: &mut BTreeSet<String>) {
+    let mut found = false;
+    if let Ok(entries) = fs::read_dir(s.dirs.plugins()) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() || !p.join("plugin.toml").is_file() {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|n| n.to_str())
+                && let Some(agent_id) = name.strip_prefix("agent-")
+                && !agent_id.is_empty()
+            {
+                out.insert(agent_id.to_string());
+                found = true;
+            }
+        }
+    }
+    if !found {
+        for default_agent in ["claude", "codex"] {
+            out.insert(default_agent.to_string());
+        }
+    }
 }
 
 fn collect_profile_agents(profile: &Value, out: &mut BTreeSet<String>) {
@@ -952,6 +1044,19 @@ fn verify_and_open_remote_secrets(
 fn has_local_domain_data(s: &Shared, sync_cfg: &SyncConfig) -> bool {
     s.dirs.profiles_dir().is_dir()
         || (sync_cfg.sync_desktop_prefs && s.dirs.desktop_config_path().is_file())
+        || (sync_cfg.sync_agents_md
+            && (s.dirs.global_agents_md_path().is_file() || s.dirs.agents_md_dir().is_dir()))
+}
+
+fn remote_has_enabled_local_domain(
+    remote: &BTreeMap<String, Vec<u8>>,
+    sync_cfg: &SyncConfig,
+) -> bool {
+    remote.keys().any(|k| {
+        k.starts_with("local/profiles/")
+            || (sync_cfg.sync_desktop_prefs && k == "local/desktop-prefs.json")
+            || (sync_cfg.sync_agents_md && k.starts_with("local/agents-md/"))
+    })
 }
 
 fn is_empty_default_local_file(rel: &str, bytes: &[u8]) -> bool {
@@ -1009,7 +1114,7 @@ fn effective_base_hashes(
 fn filter_remote_for_scope(
     remote: &BTreeMap<String, Vec<u8>>,
     include_local: bool,
-    sync_secrets: bool,
+    sync_cfg: &SyncConfig,
 ) -> BTreeMap<String, Vec<u8>> {
     remote
         .iter()
@@ -1020,7 +1125,16 @@ fn filter_remote_for_scope(
             if k.starts_with("local/") && !include_local {
                 return false;
             }
-            if k.starts_with("secrets/") && !sync_secrets {
+            if k.as_str() == "local/desktop-prefs.json" && !sync_cfg.sync_desktop_prefs {
+                return false;
+            }
+            if k.starts_with("local/agents-md/") && !sync_cfg.sync_agents_md {
+                return false;
+            }
+            if k.as_str() == "gateway/peers-template.json" && !sync_cfg.sync_peers_template {
+                return false;
+            }
+            if k.starts_with("secrets/") && !sync_cfg.sync_secrets {
                 return false;
             }
             true
@@ -1041,12 +1155,13 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     };
 
     let (local_ahead, remote_ahead, converged, conflicts) = if cfg.enabled {
-        let include_local = has_local_domain_data(s, &cfg);
         let remote_full = state
             .last_remote_commit
             .as_deref()
             .and_then(|c| runner.read_tree(&s.dirs.sync_repo_dir(), c).ok())
             .unwrap_or_default();
+        let include_local =
+            has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
         let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
         let local_files = build_local_tree(
             s,
@@ -1056,7 +1171,7 @@ pub(crate) fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
             include_local,
         )
         .unwrap_or_default();
-        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
+        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
         let eff_base = effective_base_hashes(&state, &local_files);
         let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
         let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
@@ -1102,6 +1217,8 @@ pub(crate) fn update_sync_config(
     req: SyncConfigDto,
 ) -> Result<SyncConfigUpdateResponse, SyncError> {
     let mut cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
+    let prev_remote = cfg.remote_url.clone();
+    let prev_branch = cfg.branch.clone();
     cfg.enabled = req.enabled;
     cfg.remote_url = req.remote_url.trim().to_string();
     if !req.branch.trim().is_empty() {
@@ -1113,10 +1230,14 @@ pub(crate) fn update_sync_config(
     cfg.sync_secrets = req.sync_secrets;
     cfg.sync_peers_template = req.sync_peers_template;
     cfg.sync_desktop_prefs = req.sync_desktop_prefs;
+    cfg.sync_agents_md = req.sync_agents_md;
     cfg.auto_fetch_interval_mins = req.auto_fetch_interval_mins;
-    if !req.proxy.trim().is_empty() {
-        cfg.proxy = req.proxy.trim().to_string();
-    }
+    let proxy = req.proxy.trim();
+    cfg.proxy = if proxy.is_empty() {
+        "inherit".into()
+    } else {
+        proxy.to_string()
+    };
     cfg.validate()?;
 
     let mut generated_sync_key = None;
@@ -1137,6 +1258,17 @@ pub(crate) fn update_sync_config(
     }
 
     cfg.save(&s.dirs.sync_config_path())?;
+    // 切换仓库地址、分支或解绑清空仓库时，清理旧仓的基线哈希与残留冲突，避免跨仓误报三方冲突
+    if prev_remote != cfg.remote_url || prev_branch != cfg.branch {
+        let mut state = SyncState::load(&s.dirs.sync_state_path());
+        state.last_synced_commit = None;
+        state.last_synced_at = None;
+        state.last_remote_commit = None;
+        state.base_hashes.clear();
+        state.pending_conflicts.clear();
+        state.resolutions.clear();
+        let _ = state.save(&s.dirs.sync_state_path());
+    }
     s.emit("sync.status_changed", json!({"what": "config.updated"}));
     Ok(SyncConfigUpdateResponse {
         config: config_to_dto(&cfg, active_key.as_ref()),
@@ -1161,11 +1293,12 @@ pub(crate) fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
     state.last_remote_commit = remote_commit.clone();
 
     let key = load_sync_key(s)?;
-    let include_local = has_local_domain_data(s, &cfg);
     let remote_full = match &remote_commit {
         Some(c) => runner.read_tree(&repo_dir, c)?,
         None => BTreeMap::new(),
     };
+    let include_local =
+        has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
     let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
     let local_files = build_local_tree(
         s,
@@ -1174,7 +1307,7 @@ pub(crate) fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
         existing_secrets.as_ref(),
         include_local,
     )?;
-    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
+    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
     let eff_base = effective_base_hashes(&state, &local_files);
     let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
     state.pending_conflicts = plan.conflicts;
@@ -1203,7 +1336,7 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
 
     let key = load_sync_key(s)?;
     let include_local =
-        has_local_domain_data(s, &cfg) || remote_full.keys().any(|k| k.starts_with("local/"));
+        has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
     let existing_secrets = parse_remote_secrets(&remote_full)?;
     let local_files = build_local_tree(
         s,
@@ -1212,7 +1345,7 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         existing_secrets.as_ref(),
         include_local,
     )?;
-    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
+    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
 
     let mut state = SyncState::load(&s.dirs.sync_state_path());
     state.last_remote_commit = remote_commit.clone();
@@ -1359,7 +1492,7 @@ pub(crate) async fn sync_push(
             existing_secrets.as_ref(),
             include_local,
         )?;
-        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg.sync_secrets);
+        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
         let eff_base = effective_base_hashes(&state, &local_files);
         let plan = compute_three_way(&eff_base, &local_files, &remote_scoped, &state.resolutions);
 
@@ -1473,8 +1606,7 @@ pub(crate) async fn sync_push(
         ) {
             Ok(new_commit) => {
                 // 更新基线哈希（只记录受管域）
-                let final_scoped =
-                    filter_remote_for_scope(&merged_files, include_local, cfg.sync_secrets);
+                let final_scoped = filter_remote_for_scope(&merged_files, include_local, &cfg);
                 state.base_hashes = final_scoped
                     .iter()
                     .map(|(k, v)| (k.clone(), sha256_hex(v)))

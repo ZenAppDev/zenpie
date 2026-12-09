@@ -10,11 +10,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde_json::Value;
 use thiserror::Error;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     ApplyUpdateResult, PluginState, PluginSyncRequest, PluginUpdateDiff, PluginUpdateStatus,
-    RegistryEntryInfo, SourceSyncInfo,
+    RegistryEntryInfo, SourceInfo, SourceSyncInfo,
 };
 use zenpie_client::AdminClient;
 
@@ -99,6 +100,103 @@ pub struct InstalledPluginRow {
     pub update: Option<PluginUpdateStatus>,
     /// 是否有本地上一版本快照可供一键回退。
     pub can_rollback: bool,
+    /// 是否已锁定版本（不提示自动更新）。
+    pub pinned: bool,
+    /// 待确认态原因列表（非空表示当前处于 `PendingConfirmation`）。
+    pub pending_reasons: Vec<String>,
+    /// 清单声明的能力（供「权限与设置」抽屉只读展示）。
+    pub capabilities: Value,
+}
+
+/// 卸载二次确认弹窗数据模型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveConfirmModel {
+    /// 插件 id。
+    pub id: String,
+    /// 展示名称。
+    pub name: String,
+    /// 当前版本。
+    pub version: String,
+    /// 所属宿主。
+    pub host: PluginHost,
+    /// 声明槽位。
+    pub slots: Vec<String>,
+    /// 当前是否处于激活态。
+    pub active: bool,
+}
+
+/// 单个插件的「权限与设置」抽屉快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDetailSnapshot {
+    /// 插件 id。
+    pub id: String,
+    /// 所属宿主。
+    pub host: PluginHost,
+    /// 模块名（默认 `"default"`）。
+    pub module: String,
+    /// 网关运行期授权出站域名（本机插件恒为空）。
+    pub granted_hosts: Vec<String>,
+    /// 当前模块设置 JSON 对象。
+    pub settings: Value,
+}
+
+/// 插件中心原生抽屉异步请求（订阅源 / 单仓库安装 / 权限与设置）。
+#[derive(Debug, Clone)]
+pub enum PluginDrawerRequest {
+    /// 读取全部订阅源清单。
+    ListSources,
+    /// 添加社区或团队插件索引订阅源。
+    AddSource {
+        /// 订阅源 id。
+        id: String,
+        /// 仓库地址（https）。
+        repository: String,
+        /// 可选自定义 `registry.json` URL。
+        index_url: Option<String>,
+    },
+    /// 移除订阅源。
+    RemoveSource {
+        /// 订阅源 id。
+        id: String,
+    },
+    /// 从无 `registry.json` 的社区单插件 GitHub 仓库暂存预览安装。
+    PreviewInstallRepo {
+        /// 仓库地址（https）。
+        repository: String,
+    },
+    /// 读取单个插件的授权主机与模块设置。
+    LoadDetail {
+        /// 插件 id。
+        id: String,
+        /// 所属宿主。
+        host: PluginHost,
+        /// 模块名。
+        module: String,
+    },
+    /// 保存单个插件的授权主机与模块设置。
+    SaveDetail {
+        /// 插件 id。
+        id: String,
+        /// 所属宿主。
+        host: PluginHost,
+        /// 模块名。
+        module: String,
+        /// 网关插件的新授权主机列表（本机插件为 `None`）。
+        granted_hosts: Option<Vec<String>>,
+        /// 新的模块设置 JSON 对象。
+        settings: Value,
+    },
+}
+
+/// 插件中心原生抽屉异步响应。
+#[derive(Debug, Clone)]
+pub enum PluginDrawerResponse {
+    /// 订阅源列表。
+    Sources(Vec<SourceInfo>),
+    /// 单仓库暂存预览已推送至原生权限审批框。
+    PreviewReady,
+    /// 单个插件的权限与设置快照。
+    Detail(PluginDetailSnapshot),
 }
 
 /// 独占能力槽位视图的一行。
@@ -330,6 +428,18 @@ impl PluginCenter {
             .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
     }
 
+    fn is_pinned(data_dir: &Path, id: &str, update: Option<&PluginUpdateStatus>) -> bool {
+        if matches!(update, Some(PluginUpdateStatus::Pinned { .. })) {
+            return true;
+        }
+        let path = data_dir.join("plugin-state").join(format!("{id}.json"));
+        std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v.get("pinned").and_then(Value::as_bool))
+            .unwrap_or(false)
+    }
+
     /// 纯本地秒读双宿主已安装插件、独占槽位与基于本地共享缓存的更新比对（**严禁发起任何外网请求**，11 规范 §4.1 / §4.3）。
     pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
         let gw_plugins = self
@@ -372,8 +482,13 @@ impl PluginCenter {
                 PluginState::Failed { .. } => "加载失败".into(),
                 _ => "未知".into(),
             };
+            let pending_reasons = match &p.state {
+                PluginState::PendingConfirmation { reasons } => reasons.clone(),
+                _ => Vec::new(),
+            };
             let update = updates.get(&p.id).cloned();
             let can_rollback = Self::has_rollback(&self.data_dir, &p.id);
+            let pinned = Self::is_pinned(&self.data_dir, &p.id, update.as_ref());
             installed.push(InstalledPluginRow {
                 id: p.id,
                 name: p.name,
@@ -388,6 +503,9 @@ impl PluginCenter {
                 sha256: p.sha256,
                 update,
                 can_rollback,
+                pinned,
+                pending_reasons,
+                capabilities: p.capabilities,
             });
         }
 
@@ -402,7 +520,12 @@ impl PluginCenter {
                     LocalState::Failed { .. } => "加载失败".into(),
                     _ => "未知".into(),
                 };
+                let pending_reasons = match &p.state {
+                    LocalState::PendingConfirmation { reasons } => reasons.clone(),
+                    _ => Vec::new(),
+                };
                 let update = updates.get(&p.id).cloned();
+                let pinned = Self::is_pinned(&self.data_dir, &p.id, update.as_ref());
                 installed.push(InstalledPluginRow {
                     id: p.id,
                     name: p.name,
@@ -417,6 +540,9 @@ impl PluginCenter {
                     sha256: p.sha256,
                     update,
                     can_rollback: p.can_rollback,
+                    pinned,
+                    pending_reasons,
+                    capabilities: p.capabilities,
                 });
             }
         }
@@ -644,6 +770,287 @@ impl PluginCenter {
             applied,
             needs_individual_review,
         })
+    }
+
+    /// 启用或停用指定插件（双宿主统一分发）。
+    pub async fn set_enabled(
+        &self,
+        id: &str,
+        host: PluginHost,
+        enabled: bool,
+    ) -> Result<(), PluginCenterError> {
+        match host {
+            PluginHost::Gateway => if enabled {
+                self.admin.enable(id).await
+            } else {
+                self.admin.disable(id).await
+            }
+            .map(|_| ())
+            .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .set_enabled(id, enabled)
+                    .await
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+            }
+        }
+    }
+
+    /// 原子切换独占能力槽位激活项（网关 `router`/`mcp` 与本机 `skills` 双宿主通用）。
+    pub async fn switch_exclusive(
+        &self,
+        id: &str,
+        slot: &str,
+        host: PluginHost,
+    ) -> Result<(), PluginCenterError> {
+        match host {
+            PluginHost::Gateway => self
+                .admin
+                .activate_exclusive(id)
+                .await
+                .map(|_| ())
+                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .switch_exclusive(slot, id)
+                    .await
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+            }
+        }
+    }
+
+    /// 确认待确认态（`PendingConfirmation`）插件的联合 SHA-256 摘要（双宿主通用）。
+    pub async fn confirm_plugin(
+        &self,
+        id: &str,
+        host: PluginHost,
+        expected_sha256: &str,
+    ) -> Result<(), PluginCenterError> {
+        match host {
+            PluginHost::Gateway => self
+                .admin
+                .confirm(id, expected_sha256)
+                .await
+                .map(|_| ())
+                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .confirm(id, expected_sha256)
+                    .await
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+            }
+        }
+    }
+
+    /// 彻底卸载插件（双宿主统一分发：网关走 `DELETE /api/v1/plugins/{id}`，本机走 `LocalHost::remove_plugin`）。
+    pub async fn remove_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
+        match host {
+            PluginHost::Gateway => self
+                .admin
+                .remove_plugin(id)
+                .await
+                .map(|_| ())
+                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .remove_plugin(id)
+                    .await
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+            }
+        }
+    }
+
+    /// 列出全部插件索引订阅源。
+    pub async fn sources(&self) -> Result<Vec<SourceInfo>, PluginCenterError> {
+        self.admin
+            .sources()
+            .await
+            .map(|s| s.sources)
+            .map_err(|e| PluginCenterError::Gateway(e.to_string()))
+    }
+
+    /// 添加插件索引订阅源。
+    pub async fn add_source(
+        &self,
+        id: &str,
+        repository: &str,
+        index_url: Option<&str>,
+    ) -> Result<SourceInfo, PluginCenterError> {
+        self.admin
+            .add_source(id, repository, index_url)
+            .await
+            .map_err(|e| PluginCenterError::Gateway(e.to_string()))
+    }
+
+    /// 删除插件索引订阅源（已安装插件不受影响）。
+    pub async fn remove_source(&self, id: &str) -> Result<(), PluginCenterError> {
+        self.admin
+            .remove_source(id)
+            .await
+            .map(|_| ())
+            .map_err(|e| PluginCenterError::Gateway(e.to_string()))
+    }
+
+    /// 从无 `registry.json` 的社区单插件 GitHub 仓库暂存预览安装（Stage 0）。
+    pub async fn preview_install_repo(
+        &self,
+        repository: &str,
+    ) -> Result<ApprovalDialogModel, PluginCenterError> {
+        let diff = self
+            .admin
+            .install_repo_preview(repository, None)
+            .await
+            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+        Ok(ApprovalDialogModel::from_diff(diff, PluginHost::Gateway))
+    }
+
+    /// 锁定或解除插件版本锁定（双宿主通用）。
+    pub async fn set_pinned(
+        &self,
+        id: &str,
+        host: PluginHost,
+        pinned: bool,
+    ) -> Result<(), PluginCenterError> {
+        match host {
+            PluginHost::Gateway => if pinned {
+                self.admin.pin_plugin(id).await
+            } else {
+                self.admin.unpin_plugin(id).await
+            }
+            .map(|_| ())
+            .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .set_pinned(id, pinned)
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+            }
+        }
+    }
+
+    /// 热重载插件（网关经 `/api/v1/plugins/{id}/reload`，本机经 `LocalHost::reload_plugin`）。
+    pub async fn reload_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
+        match host {
+            PluginHost::Gateway => self
+                .admin
+                .reload_plugin(id)
+                .await
+                .map(|_| ())
+                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .reload_plugin(id)
+                    .await
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+            }
+        }
+    }
+
+    /// 读取单个插件的运行期授权主机与模块设置（双宿主通用）。
+    pub async fn load_plugin_detail(
+        &self,
+        id: &str,
+        host: PluginHost,
+        module: &str,
+    ) -> Result<PluginDetailSnapshot, PluginCenterError> {
+        match host {
+            PluginHost::Gateway => {
+                let granted_hosts = self
+                    .admin
+                    .granted_hosts(id)
+                    .await
+                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+                let settings = self
+                    .admin
+                    .settings(id, module)
+                    .await
+                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+                Ok(PluginDetailSnapshot {
+                    id: id.to_string(),
+                    host,
+                    module: module.to_string(),
+                    granted_hosts,
+                    settings,
+                })
+            }
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let settings = agent.settings(id, module);
+                Ok(PluginDetailSnapshot {
+                    id: id.to_string(),
+                    host,
+                    module: module.to_string(),
+                    granted_hosts: Vec::new(),
+                    settings,
+                })
+            }
+        }
+    }
+
+    /// 保存单个插件的运行期授权主机与模块设置（双宿主通用）。
+    pub async fn save_plugin_detail(
+        &self,
+        id: &str,
+        host: PluginHost,
+        module: &str,
+        granted_hosts: Option<&[String]>,
+        settings: &Value,
+    ) -> Result<PluginDetailSnapshot, PluginCenterError> {
+        if !settings.is_object() {
+            return Err(PluginCenterError::Decode(
+                "模块设置必须是合法的 JSON 对象".into(),
+            ));
+        }
+        match host {
+            PluginHost::Gateway => {
+                if let Some(hosts) = granted_hosts {
+                    self.admin
+                        .put_granted_hosts(id, hosts)
+                        .await
+                        .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+                }
+                self.admin
+                    .put_settings(id, module, settings)
+                    .await
+                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+            }
+            PluginHost::Local => {
+                let agent = self
+                    .agent
+                    .as_ref()
+                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                agent
+                    .set_settings(id, module, settings.clone())
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
+            }
+        }
+        self.load_plugin_detail(id, host, module).await
     }
 
     /// 一键回退至本地上一版本快照（双宿主通用，无需联网）。

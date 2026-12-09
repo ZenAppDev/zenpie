@@ -681,8 +681,8 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
-    // ------------------------------------------------ 兼容旧代（core-wasm-abi.md §8 第 4 条）
-    // 各代的函数集合、签名与 JSON 编码相同，只是模块名带的版本号不同：把同一套实现挂到旧模块名下。
+    // ------------------------------------------------ 兼容同主版本旧次版本代（core-wasm-abi.md §8 第 4 条）
+    // 将来 1.1+ 新增代时，把同一套实现经 alias_module 挂到旧模块名下。
     for g in GENERATIONS.iter().filter(|g| **g != CURRENT) {
         for (from, to) in [
             (HOST_MODULE, g.host_module),

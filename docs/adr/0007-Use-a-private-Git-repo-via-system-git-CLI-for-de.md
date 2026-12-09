@@ -9,7 +9,7 @@ created: 2026-12-08
 ## 背景
 
 M4 跨设备同步方案此前未定案（`E2E-ECO-002`）。
-方案必须同时守住 [PRODUCT.md](../../PRODUCT.md)（不做 SaaS、手动优先）、[ADR-0004](0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md)（网关零 C 编译）与 [11-persistence-and-caching.md](../architecture/11-persistence-and-caching.md)（单写者边界）。
+方案必须同时守住 [PRODUCT.md](../../PRODUCT.md)（不做 SaaS、手动优先）、[ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)（核心与宿主零 C 编译）与 [11-persistence-and-caching.md](../architecture/11-persistence-and-caching.md)（单写者边界）。
 
 ## 结论
 
@@ -22,7 +22,7 @@ M4 跨设备同步方案此前未定案（`E2E-ECO-002`）。
 ## 否决的方案
 
 - **自建云端同步 SaaS**：直接违背 [PRODUCT.md](../../PRODUCT.md) 不做云端 SaaS 与账号体系的红线。
-- **经 `git2`（`libgit2-sys`）内嵌 Git**：引入 C 源码与 `libssh2`/`openssl-sys`/`libz-sys`，破坏 [ADR-0004](0004-Gateway-stays-zero-C-while-desktop-C-sources-are.md) 零 C 红线。
+- **经 `git2`（`libgit2-sys`）内嵌 Git**：引入 C 源码与 `libssh2`/`openssl-sys`/`libz-sys`，破坏 [ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) 零 C 红线。
 - **引入纯 Rust `gix`**：依赖庞大，且三平台 `ssh-agent`、硬件密钥与系统凭据管理器兼容成本高；目标用户普遍已配好 `git`。
 - **基于 M3 对等联邦做 P2P CRDT 自动合并**：强依赖设备同时在线，且配置自动合并易静默覆写，违背手动优先原则。
 

@@ -52,15 +52,21 @@ def stable_tag_versions(tags: Iterable[str]) -> List[Version]:
     return sorted(set(out))
 
 
+PATCH_CARRY_MAX = 9
+
+
 def choose_version(workspace: Version, occupied: Iterable[Version]) -> Version:
-    """§3.2：空闲且不低于最高稳定标签就直接用；否则从 max(workspace, highest) 起递增 PATCH。"""
+    """§3.2：空闲且不低于最高稳定标签就直接用；否则从 max(workspace, highest) 起递增 PATCH，满 9 进位 MINOR（0.4.9 → 0.5.0，MINOR 不自动进位至 1.0.0）。"""
     occ = set(occupied)
     highest = max(occ) if occ else None
     if workspace not in occ and (highest is None or workspace > highest):
         return workspace
     cur = max(workspace, highest) if highest is not None else workspace
     while cur in occ or (highest is not None and cur <= highest):
-        cur = (cur[0], cur[1], cur[2] + 1)
+        if cur[2] >= PATCH_CARRY_MAX:
+            cur = (cur[0], cur[1] + 1, 0)
+        else:
+            cur = (cur[0], cur[1], cur[2] + 1)
     return cur
 
 

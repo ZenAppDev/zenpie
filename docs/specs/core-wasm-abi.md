@@ -1,7 +1,7 @@
 # Core Wasm ABI 规范（`zenpie:plugin@1.0.0` on `wasmi`）
 
 > 状态：**v1.0 定版**（2026-12-08，[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md) 范围：Track A Core Wasm + `declarative`），变更档位 **L2（公共 ABI）**。
-> 自 v1.0 起按 SemVer 演进（[03-plugin-abi.md §8.1](../architecture/03-plugin-abi.md)）；`0.1` 预发布插件按 §8 第 4 条继续兼容，见 §11。
+> 自 v1.0 起按 SemVer 演进（[03-plugin-abi.md §8.1](../architecture/03-plugin-abi.md)）；预发布 `0.1` 兼容代已退役，见 §11。
 > 上位约束：[ADR-0002](../adr/0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[03-plugin-abi.md §3 / §7](../architecture/03-plugin-abi.md)。
 > 实测依据：[wasmi spike 实测报告](../knowledge/wasmi-spike-results.md)（`spikes/wasmi/`）。
 
@@ -222,18 +222,15 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 - **宿主直接调用插件分配器写回结果**：重入挂起实例，见 §5.2。
 - **允许 WASI P1 或 wasm-bindgen 导入**：引入隐式 IO 与 JS 胶水，违反 [03-plugin-abi.md §3](../architecture/03-plugin-abi.md) 的「零隐式 IO」。
 
-## 11. 版本代与旧插件兼容（v1.0）
+## 11. 版本代与演进策略（v1.0）
 
-> 决策与否决方案见 [ADR-0009](../adr/0009-Version-contract-crates-at-1-0-and-keep-ABI-0-1.md)。
+> 决策与否决方案见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)。
 
-宿主按 `zenpie:abi` 段的 `abi` + `wit` **精确**选出插件所属的「代」（`zenpie_abi::core::GENERATIONS`），其后的导入白名单、导出名核对与运行期导出调用全部使用这一代的命名。当前登记两代：
+宿主按 `zenpie:abi` 段的 `abi` + `wit` **精确**选出插件所属的「代」（`zenpie_abi::core::GENERATIONS`），其后的导入白名单、导出名核对与运行期导出调用全部使用这一代的命名。当前仅登记 `1.0` 代（预发布 `0.1` 兼容代已退役）：
 
 | 代 | `abi` / `wit` | 导入模块 | 导出名 | 适用插件 |
 | --- | --- | --- | --- | --- |
 | 当前（`CURRENT`） | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `zenpie-plugin` 1.x SDK 产出的插件 |
-| 兼容（`LEGACY_0_1`） | `0.1` / `zenpie:plugin@0.1.0` | `zenpie:plugin/host@0.1.0`、`zenpie:plugin/host-local-probe@0.1.0`、`zenpie:abi@0.1` | `zenpie:plugin/<iface>@0.1.0#<fn>` | v0.1.x / v0.2.x 宿主时期发布的插件 |
 
-- 两代的函数集合、签名、JSON 编码与调用约定**完全相同**，差别只在模块名与导出名里的版本号。宿主把同一套导入实现经 `wasmi::Linker::alias_module` 挂到旧模块名下，没有第二份实现。
-- **禁止混用**：段声明哪一代，导入与导出就必须全部是那一代的命名；`abi` 与 `wit` 不属同一代、或段与 `plugin.toml` 的 `abi_version` 不一致，都以 `abi_incompatible` 拒绝。
-- **次版本演进**：将来的 `1.1` 只做加法（新增可选接口/方法、record 尾部可选字段）。由于 WIT 包版本拼在模块名里，`1.1` 宿主会把 `1.0` 也登记为一代，`abi = "1.0"` 的插件照常加载；Stage 0/1 粗筛按 SemVer 放行 `1.x`（插件次版本不高于宿主）。
-- **退役**：`0.1` 兼容代保留到 `2.0`，届时在宿主 CHANGELOG 中提前一个版本公告。
+- **禁止混用与旧代拒绝**：段声明哪一代，导入与导出就必须全部是那一代的命名；未登记的旧代（含预发布 `0.1`）、`abi` 与 `wit` 不属同一代、或段与 `plugin.toml` 的 `abi_version` 不一致，均以 `abi_incompatible` 拒绝。
+- **次版本演进**：将来的 `1.1` 只做加法（新增可选接口/方法、record 尾部可选字段）。由于 WIT 包版本拼在模块名里，`1.1` 宿主会把 `1.0` 也登记进 `GENERATIONS`，并用 `wasmi::Linker::alias_module` 把同一套导入实现挂到旧模块名下，`abi = "1.0"` 的插件照常加载；Stage 0/1 粗筛按 SemVer 放行 `1.x`（插件次版本不高于宿主）。
