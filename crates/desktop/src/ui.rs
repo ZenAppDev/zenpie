@@ -476,31 +476,52 @@ impl ShellView {
         self.reduce_motion
     }
 
+    /// Current close-to-tray preference (synced with `DesktopPrefs::close_to_tray`).
+    #[allow(dead_code)]
+    pub fn close_to_tray(&self) -> bool {
+        self.close_to_tray
+    }
+
     /// Current active Plugin Center category tab.
     #[allow(dead_code)]
     pub fn plugin_filter_tab(&self) -> PluginTab {
         self.live
             .as_ref()
-            .map_or(PluginTab::All, |l| l.plugin_filter_tab)
+            .map_or(PluginTab::All, |l| l.selected_plugin_tab)
+    }
+
+    /// Switch active Plugin Center category tab and persist to `config/desktop.json`.
+    #[allow(dead_code)]
+    pub(super) fn set_plugin_tab(&mut self, tab: PluginTab, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.selected_plugin_tab = tab;
+        }
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Select or clear the request trace shown in the Request Detail Sheet.
+    #[allow(dead_code)]
+    pub(super) fn select_trace(&mut self, trace_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.selected_trace_id = trace_id;
+        }
+        cx.notify();
     }
 
     /// Authoritative MCP capability visibility flag (`Status.mcp_enabled`).
     pub(super) fn is_mcp_enabled(&self) -> bool {
-        if let Some(live) = &self.live {
-            live.mcp_enabled
-                .unwrap_or_else(|| self.capabilities.iter().any(|c| c.slot == "mcp"))
-        } else {
-            self.capabilities.iter().any(|c| c.slot == "mcp")
+        match &self.live {
+            Some(live) => live.mcp_enabled,
+            None => self.capabilities.iter().any(|c| c.slot == "mcp"),
         }
     }
 
-    /// Authoritative Skills capability visibility flag (`Status.skills_enabled`).
+    /// Authoritative Skills capability visibility flag (`Status.skills_enabled` & `LocalHost`).
     pub(super) fn is_skills_enabled(&self) -> bool {
-        if let Some(live) = &self.live {
-            live.skills_enabled
-                .unwrap_or_else(|| self.capabilities.iter().any(|c| c.slot == "skills"))
-        } else {
-            self.capabilities.iter().any(|c| c.slot == "skills")
+        match &self.live {
+            Some(live) => live.skills_enabled,
+            None => self.capabilities.iter().any(|c| c.slot == "skills"),
         }
     }
 
@@ -730,6 +751,11 @@ impl ShellView {
     }
 
     pub(super) fn goto(&mut self, page: PageId) {
+        let page = match page {
+            PageId::Mcp if self.live.is_some() && !self.is_mcp_enabled() => PageId::Overview,
+            PageId::Skills if self.live.is_some() && !self.is_skills_enabled() => PageId::Overview,
+            other => other,
+        };
         if let PageContent::MasterDetail(md) = demo_page(&page, false) {
             self.load_mode = md.detail.load_mode;
             self.targets_specific = md.detail.targets_specific;
@@ -746,7 +772,7 @@ impl ShellView {
         }
         self.page = page;
         if let Some(live) = &mut self.live {
-            match self.page {
+            match &self.page {
                 PageId::Providers => live.models_tab = 0,
                 PageId::Routing => live.models_tab = 1,
                 PageId::Usage
@@ -754,6 +780,20 @@ impl ShellView {
                 {
                     live.provider_quotas_loading = true;
                     let _ = live.tx.send(crate::session::Command::RefreshProviderQuotas);
+                }
+                PageId::Logs => {
+                    let _ = live.tx.send(crate::session::Command::LoadLogFiles);
+                }
+                PageId::Settings(SettingsSection::Network) => {
+                    let _ = live.tx.send(crate::session::Command::LoadNetworkConfig);
+                }
+                PageId::Capability(pid)
+                    if !live.plugin_ui_cache.contains_key(pid)
+                        && !live.plugin_ui_loading.contains(pid) =>
+                {
+                    let _ = live
+                        .tx
+                        .send(crate::session::Command::LoadPluginUi(pid.clone()));
                 }
                 _ => {}
             }

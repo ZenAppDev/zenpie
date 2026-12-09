@@ -5,9 +5,12 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    KeySummary, LogEntry, McpServerInfo, McpServerTestResult, MiddlewareBinding, ObserverBinding,
-    PeerInfo, PipelineConfig, PipelineStatus, PoolStatus, ProtocolStatus, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, StorageStats, SyncStatus, ZoneProfile,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto, McpServerInfo,
+    McpServerTestResult, MiddlewareBinding, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto,
+    ObserverBinding, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
+    ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse,
+    ProviderQuotaResponse, RouterConfigDto, SearchConfigDto, StatusView, StorageStats, SyncStatus,
+    ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
@@ -22,6 +25,7 @@ use crate::prefs::DesktopPrefs;
 use crate::session::{
     self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, Update,
 };
+use crate::win_install::InstallInfo;
 
 /// 逐行 Diff 的行类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,8 +215,17 @@ pub(super) struct LiveMatrix {
     pub(super) keypools: Vec<PoolStatus>,
     /// 全部活跃供应商插件声明的供应商与认证能力（即使尚未配置任何 Key 也展示）。
     pub(super) providers: Vec<ProviderDescriptorInfo>,
+    /// Extended provider capability descriptors including generic `extra_pools` & protocols.
+    #[allow(dead_code)]
+    pub(super) provider_capabilities: Vec<ProviderCapabilityInfo>,
     /// 供应商模型目录 SWR 缓存快照（支持自动与手动刷新）。
     pub(super) provider_models: ProviderModelsResponse,
+    /// Global & per-agent context window cap and reasoning effort policy.
+    #[allow(dead_code)]
+    pub(super) model_policy: ModelPolicyDto,
+    /// Enriched `/v1/models` entries with provider origins, capped limits, and reasoning efforts.
+    #[allow(dead_code)]
+    pub(super) detailed_models: Vec<InferenceModelItem>,
     /// 是否正在手动拉取上游供应商最新模型目录。
     pub(super) provider_models_refreshing: bool,
     /// 「模型与路由」页子标签（`0 = 供应商与凭据池`、`1 = 路由与默认模型`）。
@@ -221,12 +234,21 @@ pub(super) struct LiveMatrix {
     pub(super) mcp_servers: Vec<McpServerInfo>,
     /// 当前激活 MCP 总控插件的 `default` 模块设置（用于读写联网搜索源等配置）。
     pub(super) mcp_settings: serde_json::Value,
+    /// Built-in MCP Hub typed overview (`GET /api/v1/mcp/config`).
+    #[allow(dead_code)]
+    pub(super) mcp_config: McpConfigDto,
+    /// Built-in WebSearch/Fetch typed source configuration (`GET /api/v1/mcp/search`).
+    #[allow(dead_code)]
+    pub(super) mcp_search: SearchConfigDto,
     /// 各 MCP 服务的最近一次连通性测试结果。
     pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     /// 待二次确认删除的 MCP 服务 id。
     pub(super) pending_delete_mcp: Option<String>,
     /// 当前激活路由插件（`router-core`）的 `default` 模块设置。
     pub(super) router_settings: serde_json::Value,
+    /// Built-in Router typed configuration (`GET /api/v1/router`).
+    #[allow(dead_code)]
+    pub(super) router_config: RouterConfigDto,
     /// `provider-std` 插件的 `default` 模块设置（用于管理自定义 OpenAI/Anthropic/Gemini 实例）。
     pub(super) provider_std_settings: serde_json::Value,
     pub(super) peers: Vec<PeerInfo>,
@@ -239,7 +261,29 @@ pub(super) struct LiveMatrix {
     /// 刚签发的一次性 API/管理 Key 明文展示横幅（点击“我已保存”即清除）。
     pub(super) issued_key: Option<IssuedKeyBanner>,
     pub(super) logs: Vec<LogEntry>,
+    /// Persistent diagnostic log files under `~/.zenpie/logs/` (gateway + desktop).
+    #[allow(dead_code)]
+    pub(super) log_files: Vec<LogFileInfo>,
+    /// Currently selected log file name in the log file browser.
+    pub(super) selected_log_file: Option<String>,
+    /// Last fetched tail text for `selected_log_file`.
+    #[allow(dead_code)]
+    pub(super) log_tail_content: String,
+    /// Whether a log tail read is currently in flight.
+    pub(super) log_tail_loading: bool,
     pub(super) traces: Vec<TraceRow>,
+    /// Currently selected `request_id` for the Request Detail Sheet.
+    #[allow(dead_code)]
+    pub(super) selected_trace_id: Option<String>,
+    /// Live network/proxy configuration (`~/.zenpie/config/network.toml`).
+    #[allow(dead_code)]
+    pub(super) network_config: NetworkConfigDto,
+    /// Most recent proxy connectivity test outcome.
+    #[allow(dead_code)]
+    pub(super) network_test_result: Option<Result<NetworkTestResultDto, String>>,
+    /// Whether a proxy connectivity probe is currently in flight.
+    #[allow(dead_code)]
+    pub(super) network_testing: bool,
     /// 供应商配额与余额快照（仅按需查询，绝不随 SSE 周期自动轮询）。
     pub(super) provider_quotas: Option<ProviderQuotaResponse>,
     /// 是否正在拉取供应商配额（刷新期间保留旧快照不闪空）。
@@ -268,12 +312,25 @@ pub(super) struct LiveMatrix {
     /// 桌面端 UI 持久化偏好（`config/desktop.json`）。
     pub(super) prefs: DesktopPrefs,
     pub(super) plugin_tab: usize,
-    /// Plugin Center category sub-tab (`All / Provider / Agent / Middleware / Observer / Catalog`).
-    pub(super) plugin_filter_tab: PluginTab,
-    /// Authoritative `mcp_enabled` flag from `Status` (`None` until first overview arrives).
-    pub(super) mcp_enabled: Option<bool>,
-    /// Authoritative `skills_enabled` flag from `Status` (`None` until first overview arrives).
-    pub(super) skills_enabled: Option<bool>,
+    /// Plugin Center category sub-tab (`All / Provider / Agent / Middleware / Observer / Catalog`), synced with `prefs`.
+    pub(super) selected_plugin_tab: PluginTab,
+    /// Authoritative `mcp_enabled` flag from `Status`.
+    pub(super) mcp_enabled: bool,
+    /// Authoritative `skills_enabled` flag from `Status` + `LocalHost::skills_enabled()`.
+    pub(super) skills_enabled: bool,
+    /// Cached `zenpie-decl 1.1` describe metadata per plugin ID.
+    pub(super) plugin_ui_cache: BTreeMap<String, PluginUiDescribe>,
+    /// Cached `zenpie-decl 1.1` live `StatusView` snapshots per plugin ID.
+    #[allow(dead_code)]
+    pub(super) plugin_status_views: BTreeMap<String, StatusView>,
+    /// Plugin IDs currently loading `ui-decl` metadata/views.
+    pub(super) plugin_ui_loading: BTreeSet<String>,
+    /// Last `ui-decl` load error message per plugin ID.
+    #[allow(dead_code)]
+    pub(super) plugin_ui_errors: BTreeMap<String, String>,
+    /// Snapshot of Windows `~/.zenpie/bin` self-install & Desktop/Start Menu shortcut status.
+    #[allow(dead_code)]
+    pub(super) install_info: InstallInfo,
     pub(super) approval: Option<ApprovalDialogModel>,
     /// 插件卸载二次确认弹窗模型。
     pub(super) pending_remove: Option<RemoveConfirmModel>,
@@ -378,6 +435,25 @@ pub(super) fn format_synced_ago(ts: Option<u64>) -> String {
     }
 }
 
+fn initial_install_info() -> InstallInfo {
+    if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
+        return crate::win_install::windows_install_info(&dirs);
+    }
+    InstallInfo {
+        bin_dir: std::path::PathBuf::new(),
+        installed_exe: std::path::PathBuf::new(),
+        current_exe: std::env::current_exe().ok(),
+        running_from_install_dir: false,
+        installed_exe_exists: false,
+        installed_daemon_exists: false,
+        desktop_shortcut: None,
+        desktop_shortcut_exists: false,
+        start_menu_shortcut: None,
+        start_menu_shortcut_exists: false,
+        portable_override: crate::win_install::is_no_install_env_active(),
+    }
+}
+
 impl ShellView {
     /// 监听窗口尺寸、位置、最大化与系统深浅外观变更。
     pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -457,8 +533,16 @@ impl ShellView {
         if start_on_usage {
             let _ = tx.send(Command::RefreshProviderQuotas);
         }
+        if self.page == PageId::Logs {
+            let _ = tx.send(Command::LoadLogFiles);
+        }
+        if self.page == PageId::Settings(SettingsSection::Network) {
+            let _ = tx.send(Command::LoadNetworkConfig);
+        }
+        if let PageId::Capability(pid) = &self.page {
+            let _ = tx.send(Command::LoadPluginUi(pid.clone()));
+        }
         self.capabilities.clear();
-        self.nav = NavModel::build(&[]);
         self.live = Some(LiveMatrix {
             tx,
             rows: vec![],
@@ -469,14 +553,20 @@ impl ShellView {
             overview: None,
             keypools: vec![],
             providers: vec![],
+            provider_capabilities: vec![],
             provider_models: ProviderModelsResponse::default(),
+            model_policy: ModelPolicyDto::default(),
+            detailed_models: vec![],
             provider_models_refreshing: false,
-            models_tab: 0,
+            models_tab: usize::from(self.page == PageId::Routing),
             mcp_servers: vec![],
             mcp_settings: serde_json::Value::Null,
+            mcp_config: McpConfigDto::default(),
+            mcp_search: SearchConfigDto::default(),
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,
+            router_config: RouterConfigDto::default(),
             provider_std_settings: serde_json::Value::Null,
             peers: vec![],
             api_keys: vec![],
@@ -484,7 +574,15 @@ impl ShellView {
             zone_profiles: vec![],
             issued_key: None,
             logs: vec![],
+            log_files: vec![],
+            selected_log_file: None,
+            log_tail_content: String::new(),
+            log_tail_loading: false,
             traces: vec![],
+            selected_trace_id: None,
+            network_config: NetworkConfigDto::default(),
+            network_test_result: None,
+            network_testing: false,
             provider_quotas: None,
             provider_quotas_loading: start_on_usage,
             sse_connected: false,
@@ -502,9 +600,14 @@ impl ShellView {
             generated_sync_key: None,
             prefs: DesktopPrefs::default(),
             plugin_tab: 1,
-            plugin_filter_tab: PluginTab::All,
-            mcp_enabled: None,
-            skills_enabled: None,
+            selected_plugin_tab: PluginTab::All,
+            mcp_enabled: true,
+            skills_enabled: true,
+            plugin_ui_cache: BTreeMap::new(),
+            plugin_status_views: BTreeMap::new(),
+            plugin_ui_loading: BTreeSet::new(),
+            plugin_ui_errors: BTreeMap::new(),
+            install_info: initial_install_info(),
             approval: None,
             pending_remove: None,
             agent_rows: vec![],
@@ -513,6 +616,7 @@ impl ShellView {
             status: Status::Idle,
             message: Some("正在连接网关…".into()),
         });
+        self.rebuild_nav();
 
         cx.spawn(async move |this, cx| {
             while let Some(update) = updates.recv().await {
@@ -532,8 +636,8 @@ impl ShellView {
                                 this.rebuild_nav();
                             }
                             Update::Overview(ov) => {
-                                live.mcp_enabled = Some(ov.status.mcp_enabled);
-                                live.skills_enabled = Some(ov.status.skills_enabled);
+                                live.mcp_enabled = ov.status.mcp_enabled;
+                                live.skills_enabled = ov.status.skills_enabled;
                                 live.overview = Some(ov);
                                 this.rebuild_nav();
                             }
@@ -542,6 +646,9 @@ impl ShellView {
                             }
                             Update::Providers(providers) => {
                                 live.providers = providers;
+                            }
+                            Update::ProviderCapabilities(caps) => {
+                                live.provider_capabilities = caps;
                             }
                             Update::ProviderModels(models) => {
                                 live.provider_models = models;
@@ -556,14 +663,89 @@ impl ShellView {
                             Update::McpSettings(settings) => {
                                 live.mcp_settings = settings;
                             }
+                            Update::McpConfig(cfg) => {
+                                live.mcp_config = cfg;
+                            }
+                            Update::McpSearch(search) => {
+                                live.mcp_search = search;
+                            }
                             Update::McpServerTested(res) => {
                                 live.mcp_test_results.insert(res.id.clone(), res);
                             }
                             Update::RouterSettings(settings) => {
                                 live.router_settings = settings;
                             }
+                            Update::RouterConfig(cfg) => {
+                                live.router_config = cfg;
+                            }
                             Update::ProviderStdSettings(settings) => {
                                 live.provider_std_settings = settings;
+                            }
+                            Update::ModelPolicy(policy) => {
+                                live.model_policy = policy;
+                            }
+                            Update::DetailedModels(models) => {
+                                live.detailed_models = models;
+                            }
+                            Update::NetworkConfig(cfg) => {
+                                live.network_config = cfg;
+                            }
+                            Update::NetworkTesting(testing) => {
+                                live.network_testing = testing;
+                            }
+                            Update::NetworkTestResult(res) => {
+                                live.network_test_result = Some(res);
+                            }
+                            Update::LogFiles(files) => {
+                                let auto_file = (this.page == PageId::Logs
+                                    && live.selected_log_file.is_none()
+                                    && !live.log_tail_loading)
+                                    .then(|| files.first().map(|f| f.name.clone()))
+                                    .flatten();
+                                live.log_files = files;
+                                if let Some(file) = auto_file {
+                                    live.selected_log_file = Some(file.clone());
+                                    live.log_tail_loading = true;
+                                    let _ = live.tx.send(Command::LoadLogTail { file, lines: 200 });
+                                }
+                            }
+                            Update::LogTailLoading(loading) => {
+                                live.log_tail_loading = loading;
+                            }
+                            Update::LogTail { file, content } => {
+                                live.selected_log_file = Some(file);
+                                live.log_tail_content = content;
+                            }
+                            Update::PluginUiLoading { plugin_id, loading } => {
+                                if loading {
+                                    live.plugin_ui_loading.insert(plugin_id);
+                                } else {
+                                    live.plugin_ui_loading.remove(&plugin_id);
+                                }
+                            }
+                            Update::PluginUiLoaded {
+                                plugin_id,
+                                describe,
+                                status_view,
+                                error,
+                            } => {
+                                if let Some(desc) = describe {
+                                    live.plugin_ui_cache.insert(plugin_id.clone(), desc);
+                                }
+                                if let Some(view) = status_view {
+                                    live.plugin_status_views.insert(plugin_id.clone(), view);
+                                }
+                                match error {
+                                    Some(err) => {
+                                        live.plugin_ui_errors.insert(plugin_id, err);
+                                    }
+                                    None => {
+                                        live.plugin_ui_errors.remove(&plugin_id);
+                                    }
+                                }
+                            }
+                            Update::InstallInfo(info) => {
+                                live.install_info = info;
                             }
                             Update::Peers(peers) => {
                                 live.peers = peers;
@@ -659,7 +841,7 @@ impl ShellView {
                             }
                             Update::DesktopPrefs(prefs) => {
                                 live.plugin_tab = prefs.plugin_center_tab.min(2);
-                                live.plugin_filter_tab = prefs.plugin_filter_tab;
+                                live.selected_plugin_tab = prefs.plugin_filter_tab;
                                 live.selected = prefs.selections.clone();
                                 let snapshot_prefs = prefs.clone();
                                 live.prefs = prefs;
@@ -793,7 +975,7 @@ impl ShellView {
             };
             live.prefs.set_last_page(&page);
             live.prefs.plugin_center_tab = live.plugin_tab.min(2);
-            live.prefs.plugin_filter_tab = live.plugin_filter_tab;
+            live.prefs.plugin_filter_tab = live.selected_plugin_tab;
             live.prefs.selections = live.selected.clone();
             let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));
         }
