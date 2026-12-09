@@ -2002,7 +2002,11 @@ mod tests {
         );
 
         // 3. External plugin active
-        let ext = vec![sample_protocol_plugin("protocol-bridge", "Protocol Bridge", true)];
+        let ext = vec![sample_protocol_plugin(
+            "protocol-bridge",
+            "Protocol Bridge",
+            true,
+        )];
         let plugin_status = ProtocolStatus {
             active_plugin: Some("protocol-bridge".into()),
             generation: Some(3),
