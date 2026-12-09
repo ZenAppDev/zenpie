@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Focusable as _, InteractiveElement as _,
@@ -196,9 +196,9 @@ impl RenderOnce for ZpButton {
                 c.slab,
                 c.ink,
                 Some(c.line_strong),
-                c.hover,
+                c.hover_on(c.slab),
                 c.ink,
-                c.pressed,
+                c.pressed_on(c.slab),
             ),
             ZpButtonVariant::Primary => (
                 c.ink,
@@ -406,6 +406,7 @@ impl RenderOnce for ZpInput {
         let border_color = if is_focused { c.line_strong } else { c.line };
 
         let inner = Input::new(&self.state)
+            .xsmall()
             .appearance(false)
             .cleanable(self.cleanable)
             .disabled(self.disabled);
@@ -705,7 +706,7 @@ impl RenderOnce for PageHead {
             .gap(tokens.spacing.xl)
             .child(
                 h_flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(tokens.spacing.xl)
                     .child(
                         h_flex()
@@ -1296,6 +1297,8 @@ impl RenderOnce for CheckboxGridCell {
         } else {
             c.bench
         };
+        let hover_bg = c.hover_on(bg);
+        let pressed_bg = c.pressed_on(bg);
         let label_color = if unsupported {
             c.ink_4
         } else if self.checked {
@@ -1337,8 +1340,8 @@ impl RenderOnce for CheckboxGridCell {
             .justify_between()
             .gap(tokens.spacing.sm)
             .when(!unsupported, |this| {
-                this.hover(move |s| s.bg(c.hover))
-                    .active(move |s| s.bg(c.pressed))
+                this.hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(pressed_bg))
                     .when_some(self.on_toggle, |this, cb| {
                         this.on_click(move |ev, window, cx| cb(ev, window, cx))
                     })
@@ -1568,7 +1571,8 @@ impl RenderOnce for AgentStrip {
                     .text_color(fg)
                     .zp_text(tokens.typography.label, &fonts)
                     .when(!is_unsupported, |this| {
-                        this.hover(move |s| s.bg(c.hover).border_color(c.line_strong))
+                        let chip_hover_bg = c.hover_on(bg);
+                        this.hover(move |s| s.bg(chip_hover_bg).border_color(c.line_strong))
                             .when_some(handler, |this, cb| {
                                 this.on_click(move |_, window, cx| cb(&chip_id, window, cx))
                             })
@@ -1576,12 +1580,12 @@ impl RenderOnce for AgentStrip {
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .child(label_text)
                     .when(has_warn_dot, |this| {
-                        // 右上角 warn 方点（Square Pixel Rule）
+                        // 右上角外锚 warn 方点（Square Pixel Rule，避免遮挡两位缩写字母）
                         this.child(
                             div()
                                 .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
+                                .top(px(-1.0))
+                                .right(px(-1.0))
                                 .size(px(4.0))
                                 .bg(c.warn),
                         )

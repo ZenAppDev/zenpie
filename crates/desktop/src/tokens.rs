@@ -206,6 +206,18 @@ impl ColorTokens {
             ThemeMode::Dark => Self::dark(),
         }
     }
+
+    /// 在给定实面表面上叠合半透明 `hover` 层（保留底面不丢失）。
+    #[inline]
+    pub fn hover_on(self, surface: Hsla) -> Hsla {
+        surface.blend(self.hover)
+    }
+
+    /// 在给定实面表面上叠合半透明 `pressed` 层（保留底面不丢失）。
+    #[inline]
+    pub fn pressed_on(self, surface: Hsla) -> Hsla {
+        surface.blend(self.pressed)
+    }
 }
 
 /// 字体语义角色（映射到随包分发的 Geist / Geist Mono / Geist Pixel Square）。
@@ -841,6 +853,45 @@ mod tests {
         assert_rgb_eq(c.diff_add_bg, 76, 195, 162, 0.075);
         assert_rgb_eq(c.diff_del_fg, 0xE9, 0x9D, 0x9D, 1.0);
         assert_rgb_eq(c.diff_del_bg, 223, 126, 126, 0.075);
+    }
+
+    #[test]
+    fn hover_and_pressed_blend_preserve_slab_surface() {
+        let light = ColorTokens::light();
+        let light_hover_slab = light.hover_on(light.slab).to_rgb();
+        let light_slab = light.slab.to_rgb();
+        assert!(
+            (light_hover_slab.a - 1.0).abs() < 0.001,
+            "叠合后应保持不透明实面"
+        );
+        assert!(
+            light_hover_slab.r < light_slab.r && light_hover_slab.r > 0.94,
+            "浅色 slab 悬停应在白色基础上轻微压暗，实际 r={}",
+            light_hover_slab.r
+        );
+        let light_pressed_slab = light.pressed_on(light.slab).to_rgb();
+        assert!(
+            light_pressed_slab.r < light_hover_slab.r,
+            "浅色 slab 按下应比悬停更深"
+        );
+
+        let dark = ColorTokens::dark();
+        let dark_hover_slab = dark.hover_on(dark.slab).to_rgb();
+        let dark_slab = dark.slab.to_rgb();
+        assert!(
+            (dark_hover_slab.a - 1.0).abs() < 0.001,
+            "深色叠合后应保持不透明实面"
+        );
+        assert!(
+            dark_hover_slab.r > dark_slab.r && dark_hover_slab.r < 0.15,
+            "深色 slab 悬停应在深实面基础上轻微提亮，实际 r={}",
+            dark_hover_slab.r
+        );
+        let dark_pressed_slab = dark.pressed_on(dark.slab).to_rgb();
+        assert!(
+            dark_pressed_slab.r > dark_hover_slab.r,
+            "深色 slab 按下应比悬停更亮"
+        );
     }
 
     #[test]

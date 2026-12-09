@@ -173,7 +173,8 @@ pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.colors.accent_foreground = c.ink;
 
         theme.colors.muted = c.cosmos;
-        theme.colors.muted_foreground = c.ink_3;
+        // gpui-component Input 占位符读取 muted_foreground，按 DESIGN.md 对齐 ink-4
+        theme.colors.muted_foreground = c.ink_4;
 
         theme.colors.border = c.line;
         theme.colors.input = c.line;
@@ -425,6 +426,7 @@ mod tests {
             assert_eq!(cx.theme().warning, light.warn);
             assert_eq!(cx.theme().success, light.live);
             assert_eq!(cx.theme().border, light.line);
+            assert_eq!(cx.theme().muted_foreground, light.ink_4);
             assert_eq!(cx.theme().radius, px(6.0));
             assert_eq!(cx.theme().radius_lg, px(8.0));
             assert_eq!(cx.theme().font_size, px(BASE_REM_PX));
@@ -440,6 +442,7 @@ mod tests {
             assert_eq!(cx.theme().foreground, dark.ink);
             assert_eq!(cx.theme().popover, dark.slab);
             assert_eq!(cx.theme().border, dark.line);
+            assert_eq!(cx.theme().muted_foreground, dark.ink_4);
             assert!(!cx.theme().shadow);
             assert!(!cx.theme().focus_ring);
 
