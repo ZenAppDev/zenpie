@@ -171,7 +171,7 @@ impl ShellView {
                                 .outline()
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.goto(PageId::Models);
+                                    this.goto(PageId::Providers);
                                     cx.notify();
                                 })),
                         )

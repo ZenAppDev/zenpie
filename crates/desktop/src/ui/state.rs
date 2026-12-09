@@ -120,6 +120,12 @@ pub(super) fn unified_diff_lines(before: Option<&str>, after: Option<&str>) -> V
 pub(super) enum PaletteAction {
     Goto(PageId),
     ToggleTheme,
+    SetThemePreset(ThemePreset),
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ToggleHideAccounts,
+    ToggleSidebar,
     RefreshPlugins,
     CheckUpdates,
 }
@@ -262,6 +268,12 @@ pub(super) struct LiveMatrix {
     /// 桌面端 UI 持久化偏好（`config/desktop.json`）。
     pub(super) prefs: DesktopPrefs,
     pub(super) plugin_tab: usize,
+    /// Plugin Center category sub-tab (`All / Provider / Agent / Middleware / Observer / Catalog`).
+    pub(super) plugin_filter_tab: PluginTab,
+    /// Authoritative `mcp_enabled` flag from `Status` (`None` until first overview arrives).
+    pub(super) mcp_enabled: Option<bool>,
+    /// Authoritative `skills_enabled` flag from `Status` (`None` until first overview arrives).
+    pub(super) skills_enabled: Option<bool>,
     pub(super) approval: Option<ApprovalDialogModel>,
     /// 插件卸载二次确认弹窗模型。
     pub(super) pending_remove: Option<RemoveConfirmModel>,
@@ -367,12 +379,35 @@ pub(super) fn format_synced_ago(ts: Option<u64>) -> String {
 }
 
 impl ShellView {
-    /// 监听窗口尺寸、位置与最大化变更并节流持久化到 `config/desktop.json`。
+    /// 监听窗口尺寸、位置、最大化与系统深浅外观变更。
     pub fn observe_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.system_is_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        self.refresh_palette();
+        self.sync_window_theme(window, cx);
+
         let sub = cx.observe_window_bounds(window, |this, window, cx| {
             this.record_window_bounds(window, cx);
         });
         self.window_bounds_sub = Some(sub);
+
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            let dark = matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            );
+            if this.system_is_dark != dark {
+                this.system_is_dark = dark;
+                if this.appearance_mode == AppearanceMode::System {
+                    this.refresh_palette();
+                    this.sync_window_theme(window, cx);
+                    cx.notify();
+                }
+            }
+        });
+        self.window_appearance_sub = Some(appearance_sub);
     }
 
     fn record_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -467,6 +502,9 @@ impl ShellView {
             generated_sync_key: None,
             prefs: DesktopPrefs::default(),
             plugin_tab: 1,
+            plugin_filter_tab: PluginTab::All,
+            mcp_enabled: None,
+            skills_enabled: None,
             approval: None,
             pending_remove: None,
             agent_rows: vec![],
@@ -483,7 +521,6 @@ impl ShellView {
                         let Some(live) = &mut this.live else { return };
                         match update {
                             Update::Snapshot(caps, rows, agents) => {
-                                this.nav = NavModel::build(&caps);
                                 this.capabilities = caps;
                                 live.rows = rows;
                                 live.agents = agents;
@@ -492,15 +529,13 @@ impl ShellView {
                                     live.message = None;
                                 }
                                 live.status = Status::Ok;
-                                // 若当前页指向已被卸载/停用的能力插件，优雅回退至总览
-                                if let PageId::Capability(pid) = &this.page
-                                    && !this.capabilities.iter().any(|c| &c.plugin_id == pid)
-                                {
-                                    this.page = PageId::Overview;
-                                }
+                                this.rebuild_nav();
                             }
                             Update::Overview(ov) => {
+                                live.mcp_enabled = Some(ov.status.mcp_enabled);
+                                live.skills_enabled = Some(ov.status.skills_enabled);
                                 live.overview = Some(ov);
+                                this.rebuild_nav();
                             }
                             Update::KeyPools(pools) => {
                                 live.keypools = pools;
@@ -624,8 +659,11 @@ impl ShellView {
                             }
                             Update::DesktopPrefs(prefs) => {
                                 live.plugin_tab = prefs.plugin_center_tab.min(2);
+                                live.plugin_filter_tab = prefs.plugin_filter_tab;
                                 live.selected = prefs.selections.clone();
+                                let snapshot_prefs = prefs.clone();
                                 live.prefs = prefs;
+                                this.hydrate_prefs(&snapshot_prefs);
                             }
                             Update::Approval(dialog) => {
                                 live.approval = Some(dialog);
@@ -720,14 +758,42 @@ impl ShellView {
         .detach();
     }
 
-    /// 将当前主题、页面、插件中心页签、窗口几何与选中态异步写入 `config/desktop.json`（不阻塞渲染帧，11 规范 §3.1）。
+    /// 将当前主题、字体、缩放、侧栏、隐私、页面与窗口几何异步写入 `config/desktop.json`（不阻塞渲染帧）。
     pub(super) fn persist_prefs(&mut self) {
         let mode = self.mode;
+        let theme_preset = self.theme_preset;
+        let appearance_mode = self.appearance_mode;
+        let accent = self.accent;
+        let ui_font = self.ui_font.clone();
+        let mono_font = self.mono_font.clone();
+        let text_scale = self.text_scale;
+        let close_to_tray = self.close_to_tray;
+        let reduce_motion = self.reduce_motion;
+        let hide_accounts = self.hide_accounts;
+        let sidebar_collapsed = self.sidebar_collapsed;
         let page = self.page.clone();
         if let Some(live) = &mut self.live {
-            live.prefs.set_theme_mode(mode);
+            live.prefs.theme_preset = theme_preset;
+            live.prefs.appearance_mode = appearance_mode;
+            live.prefs.accent = accent;
+            live.prefs.ui_font = ui_font;
+            live.prefs.mono_font = mono_font;
+            live.prefs.text_scale = text_scale;
+            live.prefs.close_to_tray = close_to_tray;
+            live.prefs.reduce_motion = reduce_motion;
+            live.prefs.hide_accounts = hide_accounts;
+            live.prefs.sidebar_collapsed = sidebar_collapsed;
+            live.prefs.theme = match appearance_mode {
+                AppearanceMode::System => "system".into(),
+                AppearanceMode::Dark => "dark".into(),
+                AppearanceMode::Light => match mode {
+                    ThemeMode::Dark => "dark".into(),
+                    ThemeMode::Light => "light".into(),
+                },
+            };
             live.prefs.set_last_page(&page);
             live.prefs.plugin_center_tab = live.plugin_tab.min(2);
+            live.prefs.plugin_filter_tab = live.plugin_filter_tab;
             live.prefs.selections = live.selected.clone();
             let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));
         }
@@ -766,10 +832,10 @@ mod tests {
     fn palette_filter_matches_multi_term_case_insensitively() {
         let items = vec![
             PaletteItem {
-                title: "模型与路由".into(),
+                title: "供应商与模型".into(),
                 subtitle: "管理供应商凭据池".into(),
-                keywords: "models keypool".into(),
-                action: PaletteAction::Goto(PageId::Models),
+                keywords: "models providers keypool".into(),
+                action: PaletteAction::Goto(PageId::Providers),
             },
             PaletteItem {
                 title: "检查客户端更新".into(),

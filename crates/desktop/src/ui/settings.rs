@@ -43,10 +43,135 @@ fn truncating_mono_chip(p: &Palette, label: impl Into<SharedString>, cx: &App) -
 }
 
 impl ShellView {
+    /// Bridge for dedicated「本地网关与密钥」page (`PageId::Gateway`) until Wave 3B upgrades it.
+    #[inline(never)]
+    pub(super) fn live_gateway_bridge(
+        &self,
+        live: &LiveMatrix,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let mut centered = div()
+            .w_full()
+            .max_w(px(820.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(16.));
+        centered = centered.child(page_header_bar(
+            p,
+            "本地网关与密钥",
+            Some("签发推理与管理访问密钥，并配置各网络区域的访问规则".into()),
+            None,
+        ));
+        centered = centered.child(self.settings_access_keys_card(live, cx));
+        centered = centered.child(self.settings_zone_profiles_card(live, cx));
+        self.padded()
+            .child(scroll_column("live-gateway-scroll").child(centered))
+            .into_any_element()
+    }
+
+    /// Bridge for 2nd-level Settings sub-pages (`Network` / `General` / `Sync` / `Storage`).
+    #[inline(never)]
+    pub(super) fn live_settings_section(
+        &self,
+        live: &LiveMatrix,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let (title, subtitle) = match section {
+            SettingsSection::Appearance => return self.live_appearance_settings(cx),
+            SettingsSection::Network => (
+                "网络与代理",
+                "管理节点访问权限、局域网/远端安全策略与对等连接",
+            ),
+            SettingsSection::General => (
+                "常规与托盘",
+                "设置开机自启、关闭时隐藏到托盘以及本机服务启停",
+            ),
+            SettingsSection::Sync => ("多设备同步", "跨设备安全同步配置与管理多节点连接"),
+            SettingsSection::Storage => (
+                "存储与更新",
+                "查看 ~/.zenpie 占用空间、清理缓存与检查软件更新",
+            ),
+        };
+        let mut centered = div()
+            .w_full()
+            .max_w(px(820.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(16.));
+        centered = centered.child(page_header_bar(p, title, Some(subtitle.into()), None));
+        match section {
+            SettingsSection::Appearance => {}
+            SettingsSection::Network => {
+                centered = centered.child(self.settings_zone_profiles_card(live, cx));
+                centered = centered.child(self.settings_federation_card(live, cx));
+            }
+            SettingsSection::General => {
+                centered = centered.child(
+                    surface_card(p).p(px(18.)).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(text(
+                                        type_scale::BODY,
+                                        p.text_primary,
+                                        "关闭窗口时隐藏到系统托盘",
+                                    ))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "保持本地服务在后台运行，可随时从托盘图标重新打开主窗口",
+                                    )),
+                            )
+                            .child(
+                                Switch::new("settings-close-to-tray")
+                                    .checked(self.close_to_tray)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.set_close_to_tray(*checked, cx);
+                                    })),
+                            ),
+                    ),
+                );
+                centered = centered.child(self.settings_general_card(live, cx));
+            }
+            SettingsSection::Sync => {
+                centered = centered.child(self.settings_sync_card(live, cx));
+                centered = centered.child(self.settings_federation_card(live, cx));
+            }
+            SettingsSection::Storage => {
+                centered = centered.child(self.settings_storage_card(live, cx));
+                centered = centered.child(self.settings_ota_card(live, cx));
+            }
+        }
+        self.padded()
+            .child(
+                scroll_column(SharedString::from(format!(
+                    "live-settings-{}-scroll",
+                    section.as_key()
+                )))
+                .child(centered),
+            )
+            .into_any_element()
+    }
+
     /// 实时「通用设置」页。
     ///
     /// 各分组卡片均经 `#[inline(never)] -> AnyElement` 独立建帧，避免 debug 构建下多个大型
     /// `Div` 临时值同帧叠加触发 Windows 主线程栈溢出。
+    #[allow(dead_code)]
     #[inline(never)]
     pub(super) fn live_settings(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();

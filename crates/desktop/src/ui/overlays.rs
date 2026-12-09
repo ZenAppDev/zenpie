@@ -1,78 +1,217 @@
-//! 顶栏浮层：命令面板（⌘K / Ctrl+K）、远端节点作用域提示条、多节点分组作用域下拉。
+//! Shell overlays: Command Palette (`⌘K / Ctrl+K`), Quick Appearance Popover,
+//! Remote Scope Banner, and Multi-Node Federation Scope Dropdown.
 
 use gpui_kit::component::{Icon, IconName};
 use zenpie_api::{NetworkZone, PeerHealth, PeerInfo};
 
-use super::components::{c, dot, hairline_h, mono, mono_chip, text, weight};
+use super::components::{
+    animate_popover_enter, c, dot, hairline_h, mono, mono_chip, scaled_rem, state_layer_hover,
+    text, weight,
+};
 use super::state::{PaletteAction, PaletteItem, filter_palette_items};
 use super::*;
 use crate::session::Command;
+use crate::tokens::{
+    AccentPreset, AppearanceMode, MAX_TEXT_SCALE, MIN_TEXT_SCALE, ThemePreset, format_text_scale,
+};
 
 impl ShellView {
-    /// 构造命令面板（⌘K / Ctrl+K）全部候选项。
+    /// Build all searchable entries for the `⌘K / Ctrl+K` Command Palette.
+    ///
+    /// Strictly omits MCP and Skills whenever disabled (`!is_mcp_enabled()` / `!is_skills_enabled()`).
     pub(super) fn command_palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![
             PaletteItem {
                 title: "总览".into(),
-                subtitle: "查看网关运行状态与健康摘要".into(),
+                subtitle: "查看本地服务状态、常用入口与近期运行摘要".into(),
                 keywords: "overview dashboard home status".into(),
                 action: PaletteAction::Goto(PageId::Overview),
             },
             PaletteItem {
-                title: "模型与路由".into(),
-                subtitle: "管理供应商凭据池、账号登录与负载均衡策略".into(),
-                keywords: "models providers keypool keys strategy".into(),
-                action: PaletteAction::Goto(PageId::Models),
-            },
-            PaletteItem {
-                title: "Agent 接入".into(),
-                subtitle: "预览 Diff、原子同步与一键回滚本机 Agent".into(),
-                keywords: "agents sync diff claude codex opencode zed".into(),
+                title: "AI 工具".into(),
+                subtitle: "一键同步常用 AI 编程工具的配置，支持变更预览与随时还原".into(),
+                keywords: "agents tools sync claude codex opencode pi dsh zed".into(),
                 action: PaletteAction::Goto(PageId::Agents),
             },
-            PaletteItem {
-                title: "插件中心".into(),
-                subtitle: "独占槽位、已安装插件与官方/社区仓库".into(),
-                keywords: "plugins registry install update rollback uninstall".into(),
-                action: PaletteAction::Goto(PageId::Plugins),
-            },
-            PaletteItem {
-                title: "用量与日志".into(),
-                subtitle: "实时查看配额、跨节点追踪与网关脱敏日志".into(),
-                keywords: "usage logs metrics quota".into(),
-                action: PaletteAction::Goto(PageId::Usage),
-            },
-            PaletteItem {
-                title: "通用设置".into(),
-                subtitle: "主题、开机自启、跨设备同步与纯 Rust OTA 更新".into(),
-                keywords: "settings theme autostart ota update sync".into(),
-                action: PaletteAction::Goto(PageId::Settings),
-            },
         ];
-        for cap in &self.capabilities {
+
+        if self.is_mcp_enabled() {
             items.push(PaletteItem {
-                title: format!("能力中心 · {}", cap.label),
-                subtitle: format!("{}（{} 槽位）", cap.plugin_id, cap.slot),
+                title: "工具与技能 · MCP 工具".into(),
+                subtitle: "管理内置与外部 MCP 工具、联网搜索源及分配范围".into(),
+                keywords: "capability mcp tools search web_search".into(),
+                action: PaletteAction::Goto(PageId::Mcp),
+            });
+        }
+        if self.is_skills_enabled() {
+            items.push(PaletteItem {
+                title: "工具与技能 · 技能库".into(),
+                subtitle: "管理本地与云端技能文件，按需分配给各 AI 工具".into(),
+                keywords: "capability skills library markdown".into(),
+                action: PaletteAction::Goto(PageId::Skills),
+            });
+        }
+        for cap in &self.capabilities {
+            if matches!(cap.slot.as_str(), "mcp" | "skills") {
+                continue;
+            }
+            items.push(PaletteItem {
+                title: format!("工具与技能 · {}", cap.label),
+                subtitle: format!("已启用的扩展能力（{}）", cap.plugin_id),
                 keywords: format!("capability {} {}", cap.plugin_id, cap.slot),
                 action: PaletteAction::Goto(PageId::Capability(cap.plugin_id.clone())),
             });
         }
-        items.push(PaletteItem {
-            title: "切换深色 / 浅色主题".into(),
-            subtitle: "立即切换 Alabaster 浅色 / Graphite 深色皮肤".into(),
-            keywords: "theme dark light".into(),
-            action: PaletteAction::ToggleTheme,
-        });
+
+        items.extend([
+            PaletteItem {
+                title: "模型供应商".into(),
+                subtitle: "添加与管理各平台账号、API 密钥与可用模型列表".into(),
+                keywords: "models providers keys openai anthropic gemini".into(),
+                action: PaletteAction::Goto(PageId::Providers),
+            },
+            PaletteItem {
+                title: "路由与限制".into(),
+                subtitle: "设置默认模型、名称映射与自动故障切换策略".into(),
+                keywords: "routing router strategy fallback alias".into(),
+                action: PaletteAction::Goto(PageId::Routing),
+            },
+            PaletteItem {
+                title: "本地网关与密钥".into(),
+                subtitle: "查看本地接口地址、签发访问密钥与访问权限".into(),
+                keywords: "gateway api keys token access".into(),
+                action: PaletteAction::Goto(PageId::Gateway),
+            },
+            PaletteItem {
+                title: "用量与额度".into(),
+                subtitle: "查看各平台余额、配额窗口与消耗趋势".into(),
+                keywords: "usage quota balance tokens cost metrics".into(),
+                action: PaletteAction::Goto(PageId::Usage),
+            },
+            PaletteItem {
+                title: "请求记录".into(),
+                subtitle: "查看近期模型调用记录、耗时与返回状态".into(),
+                keywords: "requests traces latency inspect".into(),
+                action: PaletteAction::Goto(PageId::Requests),
+            },
+            PaletteItem {
+                title: "运行日志".into(),
+                subtitle: "查看本地服务的实时运行日志与排查信息".into(),
+                keywords: "logs stream tail diagnostics".into(),
+                action: PaletteAction::Goto(PageId::Logs),
+            },
+            PaletteItem {
+                title: "插件管理".into(),
+                subtitle: "管理已安装扩展与浏览官方及社区插件市场".into(),
+                keywords: "plugins market install update rollback uninstall".into(),
+                action: PaletteAction::Goto(PageId::Plugins),
+            },
+            PaletteItem {
+                title: "设置 · 外观与字体".into(),
+                subtitle: "切换主题风格、强调色、字体、字号缩放与界面动效".into(),
+                keywords: "settings appearance theme font scale zoom motion glass".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Appearance)),
+            },
+            PaletteItem {
+                title: "设置 · 网络与代理".into(),
+                subtitle: "设置网络代理、服务端口与局域网访问权限".into(),
+                keywords: "settings network proxy http socks gateway".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Network)),
+            },
+            PaletteItem {
+                title: "设置 · 常规与托盘".into(),
+                subtitle: "设置开机启动、关闭时隐藏到托盘及服务重启".into(),
+                keywords: "settings general tray autostart service".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::General)),
+            },
+            PaletteItem {
+                title: "设置 · 多设备同步".into(),
+                subtitle: "在多台电脑之间安全同步配置与连接其他节点".into(),
+                keywords: "settings sync federation peers git".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Sync)),
+            },
+            PaletteItem {
+                title: "设置 · 存储与更新".into(),
+                subtitle: "查看本地占用空间、清理缓存与检查软件更新".into(),
+                keywords: "settings storage cache ota update version".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Storage)),
+            },
+            PaletteItem {
+                title: "切换浅色 / 深色模式".into(),
+                subtitle: "在当前主题系列的浅色与深色外观间即时切换".into(),
+                keywords: "theme dark light toggle mode".into(),
+                action: PaletteAction::ToggleTheme,
+            },
+            PaletteItem {
+                title: "放大界面文字".into(),
+                subtitle: format!(
+                    "当前缩放 {}（Ctrl/Cmd +）",
+                    format_text_scale(self.text_scale)
+                ),
+                keywords: "zoom in larger text scale font".into(),
+                action: PaletteAction::ZoomIn,
+            },
+            PaletteItem {
+                title: "缩小界面文字".into(),
+                subtitle: format!(
+                    "当前缩放 {}（Ctrl/Cmd -）",
+                    format_text_scale(self.text_scale)
+                ),
+                keywords: "zoom out smaller text scale font".into(),
+                action: PaletteAction::ZoomOut,
+            },
+            PaletteItem {
+                title: "重置文字缩放为 100%".into(),
+                subtitle: "恢复默认排版字号（Ctrl/Cmd 0）".into(),
+                keywords: "zoom reset default 100% text scale".into(),
+                action: PaletteAction::ZoomReset,
+            },
+            PaletteItem {
+                title: if self.hide_accounts {
+                    "显示账号与敏感信息".into()
+                } else {
+                    "隐藏账号与敏感信息（隐私模式）".into()
+                },
+                subtitle: "一键遮罩页面中的账号、邮箱与凭据标识，便于录屏或分享".into(),
+                keywords: "privacy hide accounts mask eye".into(),
+                action: PaletteAction::ToggleHideAccounts,
+            },
+            PaletteItem {
+                title: if self.sidebar_collapsed {
+                    "展开左侧导航栏".into()
+                } else {
+                    "折叠左侧导航栏为图标栏".into()
+                },
+                subtitle: "在 228px 抽屉与 64px 紧凑图标栏间切换（Ctrl/Cmd B）".into(),
+                keywords: "sidebar collapse expand drawer rail".into(),
+                action: PaletteAction::ToggleSidebar,
+            },
+        ]);
+
+        for &preset in ThemePreset::ALL {
+            items.push(PaletteItem {
+                title: format!("切换主题 · {}", preset.label()),
+                subtitle: preset.subtitle().into(),
+                keywords: format!(
+                    "theme preset {} {} {}",
+                    preset.as_key(),
+                    preset.label(),
+                    preset.subtitle()
+                ),
+                action: PaletteAction::SetThemePreset(preset),
+            });
+        }
+
         if self.live.is_some() {
             items.push(PaletteItem {
-                title: "刷新插件索引".into(),
-                subtitle: "拉取官方与已订阅社区仓库的 registry.json".into(),
-                keywords: "refresh plugins index discover".into(),
+                title: "刷新插件市场".into(),
+                subtitle: "获取官方与已订阅源的最新插件列表".into(),
+                keywords: "refresh plugins market discover".into(),
                 action: PaletteAction::RefreshPlugins,
             });
             items.push(PaletteItem {
-                title: "检查客户端更新".into(),
-                subtitle: "只读 HTTPS 查询官方最新稳定版".into(),
+                title: "检查软件更新".into(),
+                subtitle: "检查是否有新版 ZenPie 可用".into(),
                 keywords: "check ota update version".into(),
                 action: PaletteAction::CheckUpdates,
             });
@@ -95,11 +234,36 @@ impl ShellView {
                 self.drawer = false;
             }
             PaletteAction::ToggleTheme => {
-                let next = match self.mode {
-                    ThemeMode::Light => ThemeMode::Dark,
-                    ThemeMode::Dark => ThemeMode::Light,
+                let next = if self.palette().is_dark() {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
                 };
                 self.set_theme(next, window, cx);
+                return;
+            }
+            PaletteAction::SetThemePreset(preset) => {
+                self.set_theme_preset(preset, window, cx);
+                return;
+            }
+            PaletteAction::ZoomIn => {
+                self.step_zoom(1, window, cx);
+                return;
+            }
+            PaletteAction::ZoomOut => {
+                self.step_zoom(-1, window, cx);
+                return;
+            }
+            PaletteAction::ZoomReset => {
+                self.set_text_scale(1.0, window, cx);
+                return;
+            }
+            PaletteAction::ToggleHideAccounts => {
+                self.toggle_hide_accounts(cx);
+                return;
+            }
+            PaletteAction::ToggleSidebar => {
+                self.toggle_sidebar_collapsed(cx);
                 return;
             }
             PaletteAction::RefreshPlugins => {
@@ -108,20 +272,20 @@ impl ShellView {
                         force: true,
                         mark_seen: false,
                     });
-                    live.message = Some("正在同步插件索引…".into());
+                    live.message = Some("正在刷新插件列表…".into());
                 }
             }
             PaletteAction::CheckUpdates => {
                 if let Some(live) = &mut self.live {
                     let _ = live.tx.send(Command::OtaCheck);
-                    live.message = Some("正在检查客户端更新…".into());
+                    live.message = Some("正在检查软件更新…".into());
                 }
             }
         }
         cx.notify();
     }
 
-    /// ⌘K / Ctrl+K 命令面板模态层。
+    /// `⌘K / Ctrl+K` Command Palette modal overlay with smooth Material 3 entrance.
     pub(super) fn command_palette_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let all = self.command_palette_items();
@@ -129,7 +293,7 @@ impl ShellView {
         let selected = self.palette_selected.min(filtered.len().saturating_sub(1));
 
         let query_display = if self.palette_query.is_empty() {
-            "输入页面、插件或动作关键词（↑↓ 移动，Enter 执行）…".to_string()
+            "搜索页面、插件、主题或快捷指令（↑↓ 选择，Enter 执行）…".to_string()
         } else {
             self.palette_query.clone()
         };
@@ -141,11 +305,11 @@ impl ShellView {
 
         let mut list = div()
             .id("palette-list")
-            .max_h(px(340.))
+            .max_h(px(360.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(3.));
+            .gap(px(2.));
 
         if filtered.is_empty() {
             list = list.child(div().p(px(16.)).child(text(
@@ -157,17 +321,16 @@ impl ShellView {
             for (idx, item) in filtered.into_iter().enumerate() {
                 let is_sel = idx == selected;
                 let act = item.action.clone();
+                let hover_bg = state_layer_hover(p, is_sel);
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("palette-item-{idx}")))
-                        .px(px(12.))
+                        .px(px(14.))
                         .py(px(8.))
-                        .rounded(px(7.))
+                        .rounded(px(12.))
                         .cursor_pointer()
-                        .when(is_sel, |d| {
-                            d.bg(c(p.accent).opacity(if p.is_dark() { 0.16 } else { 0.10 }))
-                        })
-                        .hover(|d| d.bg(c(p.hover)))
+                        .when(is_sel, |d| d.bg(c(p.primary_container)))
+                        .hover(move |d| d.bg(hover_bg))
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -175,7 +338,7 @@ impl ShellView {
                             text(
                                 type_scale::BODY,
                                 if is_sel {
-                                    p.accent_text()
+                                    p.on_primary_container
                                 } else {
                                     p.text_primary
                                 },
@@ -183,7 +346,15 @@ impl ShellView {
                             )
                             .when(is_sel, |d| d.font_weight(weight(600))),
                         )
-                        .child(text(type_scale::SUB, p.text_secondary, item.subtitle))
+                        .child(text(
+                            type_scale::SUB,
+                            if is_sel {
+                                p.on_primary_container
+                            } else {
+                                p.text_secondary
+                            },
+                            item.subtitle,
+                        ))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.execute_palette_action(act.clone(), window, cx);
                         })),
@@ -193,10 +364,10 @@ impl ShellView {
 
         let card = div()
             .occlude()
-            .w(px(540.))
+            .w(px(560.))
             .p(px(14.))
-            .rounded(px(12.))
-            .bg(c(p.elevated))
+            .rounded(px(16.))
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_1()
             .border_color(c(p.border_strong()))
             .shadow_lg()
@@ -205,12 +376,10 @@ impl ShellView {
             .gap(px(10.))
             .child(
                 div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .bg(c(p.surface_subtle()))
-                    .border_1()
-                    .border_color(c(p.hairline))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .rounded_full()
+                    .bg(c(p.surface_container_high))
                     .flex()
                     .justify_between()
                     .items_center()
@@ -221,7 +390,7 @@ impl ShellView {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
+                            .gap(px(9.))
                             .child(
                                 Icon::new(IconName::Search)
                                     .size(px(15.))
@@ -253,8 +422,8 @@ impl ShellView {
             .occlude()
             .absolute()
             .inset_0()
-            .pt(px(88.))
-            .bg(Hsla::black().opacity(if p.is_dark() { 0.52 } else { 0.30 }))
+            .pt(px(84.))
+            .bg(Hsla::black().opacity(if p.is_dark() { 0.48 } else { 0.24 }))
             .flex()
             .items_start()
             .justify_center()
@@ -263,10 +432,290 @@ impl ShellView {
                 this.palette_query.clear();
                 cx.notify();
             }))
-            .child(card)
+            .child(animate_popover_enter(
+                card,
+                SharedString::from(format!("palette-card-{}", self.overlay_epoch)),
+                self.reduce_motion,
+            ))
     }
 
-    /// 聚焦到非本机远端节点时在内容区顶部展示高辨识度提醒条（02-layout.md §4.5）。
+    /// TopBar Quick Appearance Popover: 6 curated themes, 7 accents, System/Light/Dark, text zoom.
+    pub(super) fn appearance_popover_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        let dark_preview = p.is_dark();
+
+        let mode_options: Vec<String> = AppearanceMode::ALL
+            .iter()
+            .map(|m| m.label().to_string())
+            .collect();
+        let mode_idx = AppearanceMode::ALL
+            .iter()
+            .position(|&m| m == self.appearance_mode)
+            .unwrap_or(1);
+
+        let mut theme_grid = div().flex().flex_wrap().gap(px(8.));
+        for &preset in ThemePreset::ALL {
+            let active = self.theme_preset == preset;
+            let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
+            let hover_bg = state_layer_hover(p, active);
+            theme_grid = theme_grid.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "quick-theme-{}",
+                        preset.as_key()
+                    )))
+                    .w(px(148.))
+                    .p(px(8.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container)
+                    })
+                    .border_1()
+                    .border_color(if active { c(p.accent) } else { c(p.hairline) })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        // Mini Material 3 shell + rounded inner sheet preview
+                        div()
+                            .h(px(30.))
+                            .w_full()
+                            .rounded(px(7.))
+                            .p(px(3.))
+                            .bg(c(shell_rgb))
+                            .border_1()
+                            .border_color(c(p.hairline).opacity(0.6))
+                            .flex()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .w(px(22.))
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(2.))
+                                    .child(div().h(px(5.)).w_full().rounded_full().bg(c(pill_rgb)))
+                                    .child(
+                                        div()
+                                            .h(px(4.))
+                                            .w(px(15.))
+                                            .rounded_full()
+                                            .bg(c(canvas_rgb).opacity(0.6)),
+                                    ),
+                            )
+                            .child(div().flex_1().h_full().rounded(px(5.)).bg(c(canvas_rgb))),
+                    )
+                    .child(
+                        div()
+                            .text_size(scaled_rem(12.))
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .line_height(scaled_rem(16.))
+                            .text_color(c(if active {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            }))
+                            .whitespace_nowrap()
+                            .child(preset.label()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_theme_preset(preset, window, cx);
+                    })),
+            );
+        }
+
+        let mut accent_row = div().flex().items_center().gap(px(8.));
+        for &acc in AccentPreset::ALL {
+            let active = self.accent == acc;
+            accent_row = accent_row.child(
+                div()
+                    .id(SharedString::from(format!("quick-accent-{}", acc.as_key())))
+                    .size(px(26.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(c(acc.swatch()))
+                    .when(active, |d| d.border_2().border_color(c(p.text_primary)))
+                    .when(active, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .size(px(12.))
+                                .text_color(c(0xFFFFFF)),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_accent(acc, window, cx);
+                    })),
+            );
+        }
+
+        let can_zoom_out = self.text_scale > MIN_TEXT_SCALE + 0.001;
+        let can_zoom_in = self.text_scale < MAX_TEXT_SCALE - 0.001;
+        let card = div()
+            .occlude()
+            .w(px(336.))
+            .p(px(16.))
+            .rounded(px(16.))
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
+            .border_1()
+            .border_color(c(p.border_strong()))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(text(type_scale::GROUP, p.text_primary, "外观与排版"))
+                    .child(
+                        div()
+                            .id("quick-appearance-more")
+                            .px(px(10.))
+                            .py(px(3.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(state_layer_hover(p, false)))
+                            .child(text(type_scale::SUB, p.accent_text(), "全部字体设置"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.appearance_menu_open = false;
+                                this.goto(PageId::Settings(SettingsSection::Appearance));
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(self.segmented(
+                "quick-appearance-mode",
+                &mode_options,
+                mode_idx,
+                |this, idx, window, cx| {
+                    if let Some(&mode) = AppearanceMode::ALL.get(idx) {
+                        this.set_appearance_mode(mode, window, cx);
+                    }
+                },
+                cx,
+            ))
+            .child(theme_grid)
+            .child(hairline_h(p))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(text(type_scale::SUB, p.text_secondary, "动态强调色"))
+                    .child(accent_row),
+            )
+            .child(hairline_h(p))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(text(type_scale::SUB, p.text_secondary, "文字缩放"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("quick-zoom-out")
+                                    .size(px(28.))
+                                    .rounded_full()
+                                    .bg(c(p.surface_container_high))
+                                    .when(can_zoom_out, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|h| h.bg(state_layer_hover(p, false)))
+                                    })
+                                    .when(!can_zoom_out, |d| d.opacity(0.45))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Minus)
+                                            .size(px(13.))
+                                            .text_color(c(p.text_primary)),
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.step_zoom(-1, window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("quick-zoom-reset")
+                                    .px(px(10.))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .bg(c(p.surface_container))
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(state_layer_hover(p, false)))
+                                    .flex()
+                                    .items_center()
+                                    .child(mono(
+                                        p.text_primary,
+                                        format_text_scale(self.text_scale),
+                                        cx,
+                                    ))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.set_text_scale(1.0, window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("quick-zoom-in")
+                                    .size(px(28.))
+                                    .rounded_full()
+                                    .bg(c(p.surface_container_high))
+                                    .when(can_zoom_in, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|h| h.bg(state_layer_hover(p, false)))
+                                    })
+                                    .when(!can_zoom_in, |d| d.opacity(0.45))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Plus)
+                                            .size(px(13.))
+                                            .text_color(c(p.text_primary)),
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.step_zoom(1, window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("appearance-popover-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .pt(px(size::TOPBAR_H + 6.))
+            .pr(px(14.))
+            .flex()
+            .items_start()
+            .justify_end()
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.appearance_menu_open = false;
+                cx.notify();
+            }))
+            .child(animate_popover_enter(
+                card,
+                SharedString::from(format!("appearance-card-{}", self.overlay_epoch)),
+                self.reduce_motion,
+            ))
+    }
+
+    /// Remote federation peer notice banner inside the workspace sheet.
     pub(super) fn remote_scope_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let InstanceScope::Node(id) = &self.scope else {
             return None;
@@ -288,7 +737,7 @@ impl ShellView {
                 .px(px(16.))
                 .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.10 }))
                 .border_b_1()
-                .border_color(c(p.warn).opacity(0.30))
+                .border_color(c(p.warn).opacity(0.28))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -309,7 +758,7 @@ impl ShellView {
                             text(
                                 type_scale::SUB,
                                 p.warn,
-                                format!("当前视图已聚焦远端节点：{label} —— 操作将作用于该节点"),
+                                format!("当前视图已聚焦远端节点：{label}，操作将作用于该节点"),
                             )
                             .whitespace_nowrap()
                             .overflow_hidden()
@@ -329,7 +778,7 @@ impl ShellView {
         )
     }
 
-    /// 顶栏多节点分组作用域下拉浮层（本机 / 内网 / 远端，02-layout.md §4.5）。
+    /// TopBar multi-node federation scope dropdown.
     pub(super) fn scope_dropdown_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let peers = self
@@ -337,12 +786,13 @@ impl ShellView {
             .as_ref()
             .map(|l| l.peers.clone())
             .unwrap_or_default();
+        let hover_bg = state_layer_hover(p, false);
         let mut menu = div()
             .occlude()
             .w(px(310.))
             .p(px(8.))
-            .rounded(px(10.))
-            .bg(c(p.elevated))
+            .rounded(px(14.))
+            .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_1()
             .border_color(c(p.border_strong()))
             .shadow_lg()
@@ -352,17 +802,21 @@ impl ShellView {
             .child(
                 div()
                     .id("scope-opt-all")
-                    .px(px(10.))
+                    .px(px(12.))
                     .py(px(7.))
-                    .rounded(px(6.))
+                    .rounded_full()
                     .cursor_pointer()
                     .when(self.scope == InstanceScope::FederationAll, |d| {
-                        d.bg(c(p.hover))
+                        d.bg(c(p.primary_container))
                     })
-                    .hover(|d| d.bg(c(p.hover)))
+                    .hover(move |d| d.bg(hover_bg))
                     .child(text(
                         type_scale::BODY,
-                        p.text_primary,
+                        if self.scope == InstanceScope::FederationAll {
+                            p.on_primary_container
+                        } else {
+                            p.text_primary
+                        },
                         "全部节点（联邦汇总）",
                     ))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -372,7 +826,7 @@ impl ShellView {
                     })),
             )
             .child(hairline_h(p))
-            .child(div().px(px(10.)).pt(px(4.)).child(text(
+            .child(div().px(px(12.)).pt(px(4.)).child(text(
                 type_scale::SUB,
                 p.text_secondary,
                 "本机",
@@ -380,19 +834,27 @@ impl ShellView {
             .child(
                 div()
                     .id("scope-opt-local")
-                    .px(px(10.))
+                    .px(px(12.))
                     .py(px(7.))
-                    .rounded(px(6.))
+                    .rounded_full()
                     .cursor_pointer()
                     .when(self.scope == InstanceScope::Node("local".into()), |d| {
-                        d.bg(c(p.hover))
+                        d.bg(c(p.primary_container))
                     })
-                    .hover(|d| d.bg(c(p.hover)))
+                    .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .child(dot(p, Status::Ok))
-                    .child(text(type_scale::BODY, p.text_primary, "本机网关 (local)"))
+                    .child(text(
+                        type_scale::BODY,
+                        if self.scope == InstanceScope::Node("local".into()) {
+                            p.on_primary_container
+                        } else {
+                            p.text_primary
+                        },
+                        "本机网关 (local)",
+                    ))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.scope = InstanceScope::Node("local".into());
                         this.scope_menu_open = false;
@@ -410,7 +872,7 @@ impl ShellView {
             }
             menu = menu
                 .child(hairline_h(p))
-                .child(div().px(px(10.)).pt(px(4.)).child(text(
+                .child(div().px(px(12.)).pt(px(4.)).child(text(
                     type_scale::SUB,
                     p.text_secondary,
                     heading,
@@ -426,12 +888,12 @@ impl ShellView {
                 menu = menu.child(
                     div()
                         .id(SharedString::from(format!("scope-opt-{}", pr.id)))
-                        .px(px(10.))
+                        .px(px(12.))
                         .py(px(7.))
-                        .rounded(px(6.))
+                        .rounded_full()
                         .cursor_pointer()
-                        .when(is_sel, |d| d.bg(c(p.hover)))
-                        .hover(|d| d.bg(c(p.hover)))
+                        .when(is_sel, |d| d.bg(c(p.primary_container)))
+                        .hover(move |d| d.bg(hover_bg))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -445,10 +907,18 @@ impl ShellView {
                                 .gap(px(8.))
                                 .child(dot(p, st))
                                 .child(
-                                    text(type_scale::BODY, p.text_primary, pr.name.clone())
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis(),
+                                    text(
+                                        type_scale::BODY,
+                                        if is_sel {
+                                            p.on_primary_container
+                                        } else {
+                                            p.text_primary
+                                        },
+                                        pr.name.clone(),
+                                    )
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis(),
                                 ),
                         )
                         .child(mono(p.text_secondary, pr.id.clone(), cx).flex_none())
@@ -476,6 +946,10 @@ impl ShellView {
                 this.scope_menu_open = false;
                 cx.notify();
             }))
-            .child(menu)
+            .child(animate_popover_enter(
+                menu,
+                SharedString::from(format!("scope-card-{}", self.overlay_epoch)),
+                self.reduce_motion,
+            ))
     }
 }

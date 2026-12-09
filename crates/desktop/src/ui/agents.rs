@@ -239,7 +239,7 @@ impl ShellView {
                                     .ghost()
                                     .compact()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.goto(PageId::Settings);
+                                        this.goto(PageId::Settings(SettingsSection::General));
                                         cx.notify();
                                     })),
                             ),
