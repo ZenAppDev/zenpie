@@ -5,6 +5,7 @@
 //! `surface_canvas`), and Material 3 Expressive motion transitions while keeping pure layout
 //! state in [`crate::shell`] and [`crate::tokens`].
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -358,6 +359,8 @@ pub struct ShellView {
     window_bounds_sub: Option<Subscription>,
     window_appearance_sub: Option<Subscription>,
     bounds_save_task: Option<Task<()>>,
+    inspected_plugin_id: RefCell<Option<String>>,
+    plugin_inspector: RefCell<Option<Entity<plugins::PluginInspectorView>>>,
 }
 
 impl std::fmt::Debug for ShellView {
@@ -451,6 +454,8 @@ impl ShellView {
             window_bounds_sub: None,
             window_appearance_sub: None,
             bounds_save_task: None,
+            inspected_plugin_id: RefCell::new(None),
+            plugin_inspector: RefCell::new(None),
         };
         view.goto(page);
         view
@@ -783,6 +788,9 @@ impl ShellView {
             self.page_transition_seq = self.page_transition_seq.wrapping_add(1);
         }
         self.page = page;
+        if self.page != PageId::Plugins {
+            self.clear_plugin_inspector();
+        }
         if let Some(live) = &mut self.live {
             match &self.page {
                 PageId::Providers => live.models_tab = 0,

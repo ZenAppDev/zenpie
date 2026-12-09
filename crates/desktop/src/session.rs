@@ -2065,14 +2065,17 @@ async fn run(
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
                     Command::PluginAction { request, reply } => {
-                        let out = match *request {
-                            PluginDrawerRequest::ListSources => plugins
-                                .sources()
-                                .await
-                                .map(PluginDrawerResponse::Sources)
-                                .map_err(|e| e.to_string()),
+                        match *request {
+                            PluginDrawerRequest::ListSources => {
+                                let out = plugins
+                                    .sources()
+                                    .await
+                                    .map(PluginDrawerResponse::Sources)
+                                    .map_err(|e| e.to_string());
+                                let _ = reply.send(out);
+                            }
                             PluginDrawerRequest::AddSource { id, repository, index_url } => {
-                                match plugins.add_source(&id, &repository, index_url.as_deref()).await {
+                                let out = match plugins.add_source(&id, &repository, index_url.as_deref()).await {
                                     Ok(_) => {
                                         let _ = tx.send(Update::Notice(format!("已添加插件订阅源 {id}")));
                                         spawn_catalog_sync(plugins.clone(), tx.clone(), true, false);
@@ -2083,10 +2086,11 @@ async fn run(
                                             .map_err(|e| e.to_string())
                                     }
                                     Err(e) => Err(e.to_string()),
-                                }
+                                };
+                                let _ = reply.send(out);
                             }
                             PluginDrawerRequest::RemoveSource { id } => {
-                                match plugins.remove_source(&id).await {
+                                let out = match plugins.remove_source(&id).await {
                                     Ok(()) => {
                                         let _ = tx.send(Update::Notice(format!("已移除插件订阅源 {id}")));
                                         push_plugins_local(&plugins, false, tx).await;
@@ -2097,40 +2101,55 @@ async fn run(
                                             .map_err(|e| e.to_string())
                                     }
                                     Err(e) => Err(e.to_string()),
-                                }
+                                };
+                                let _ = reply.send(out);
                             }
                             PluginDrawerRequest::PreviewInstallRepo { repository } => {
-                                match plugins.preview_install_repo(&repository).await {
+                                let out = match plugins.preview_install_repo(&repository).await {
                                     Ok(dialog) => {
                                         let _ = tx.send(Update::Approval(dialog));
                                         Ok(PluginDrawerResponse::PreviewReady)
                                     }
                                     Err(e) => Err(e.to_string()),
-                                }
+                                };
+                                let _ = reply.send(out);
                             }
-                            PluginDrawerRequest::LoadDetail { id, host: h, module } => plugins
-                                .load_plugin_detail(&id, h, &module)
-                                .await
-                                .map(PluginDrawerResponse::Detail)
-                                .map_err(|e| e.to_string()),
+                            PluginDrawerRequest::LoadDetail { id, host: h, module } => {
+                                let plugins = plugins.clone();
+                                tokio::spawn(async move {
+                                    let out = match tokio::time::timeout(
+                                        Duration::from_secs(15),
+                                        plugins.load_plugin_detail(&id, h, &module),
+                                    )
+                                    .await
+                                    {
+                                        Ok(res) => res
+                                            .map(PluginDrawerResponse::Detail)
+                                            .map_err(|e| e.to_string()),
+                                        Err(_) => Err("读取插件配置超时，请点击右上角刷新重试".into()),
+                                    };
+                                    let _ = reply.send(out);
+                                });
+                            }
                             PluginDrawerRequest::SaveDetail { id, host: h, module, granted_hosts, settings } => {
                                 match plugins
                                     .save_plugin_detail(&id, h, &module, granted_hosts.as_deref(), &settings)
                                     .await
                                 {
                                     Ok(detail) => {
+                                        let _ = reply.send(Ok(PluginDrawerResponse::Detail(detail)));
                                         let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
                                         if let Ok(s) = snapshot(&admin, &host, &matrix).await {
                                             let _ = tx.send(s);
                                         }
                                         push_runtime_views(&admin, &host, tx).await;
-                                        Ok(PluginDrawerResponse::Detail(detail))
                                     }
-                                    Err(e) => Err(e.to_string()),
+                                    Err(e) => {
+                                        let _ = reply.send(Err(e.to_string()));
+                                    }
                                 }
                             }
-                        };
-                        let _ = reply.send(out);
+                        }
                     }
                     Command::ProbePeer { id } => match admin.probe_peer(&id).await {
                         Ok(info) => {
