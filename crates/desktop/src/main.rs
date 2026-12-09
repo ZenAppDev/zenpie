@@ -1,8 +1,7 @@
 //! ZenPie Desktop 入口。
 //!
 //! ```text
-//! zenpie-desktop [--page <overview|models|agents|capability:mcp-hub|plugins|usage|settings>]
-//!                [--theme light|dark] [--drawer] [--size 1400x880] [--exit-after-ms N]
+//! zenpie-desktop [--theme light|dark] [--size 1400x880] [--exit-after-ms N]
 //! zenpie-desktop --version
 //! zenpie-desktop --help
 //! ```
@@ -25,7 +24,6 @@ extern crate vc_ltl as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use desktop::shell::PageId;
 use desktop::tokens::{ThemeMode, size};
 use desktop::ui::BlankView;
 use gpui_kit::component::TitleBar;
@@ -35,10 +33,8 @@ const USAGE: &str = "\
 用法：zenpie-desktop [选项]
 
 选项：
-  --page <PAGE>          初始页面（overview|models|agents|capability:mcp-hub|plugins|usage|settings）
   --theme <light|dark>   初始主题
-  --drawer               启动时展开侧边抽屉
-  --demo                 以演示数据启动，不连接本机 zenpied
+  --demo                 以离线演示模式启动，不连接本机 zenpied
   --size <WxH>           初始窗口尺寸（如 1400x880）
   --exit-after-ms <MS>   渲染指定毫秒后自动干净退出
   -V, --version          打印版本号
@@ -225,9 +221,7 @@ mod win_icon {
 
 #[derive(Debug, PartialEq)]
 struct Args {
-    page: Option<PageId>,
     theme: Option<ThemeMode>,
-    drawer: bool,
     size: Option<(f32, f32)>,
     exit_after: Option<Duration>,
     demo: bool,
@@ -246,9 +240,7 @@ where
     S: AsRef<str>,
 {
     let mut args = Args {
-        page: None,
         theme: None,
-        drawer: false,
         size: None,
         exit_after: None,
         demo: false,
@@ -264,10 +256,6 @@ where
         match a {
             "--version" | "-V" => return Ok(CliAction::PrintVersion),
             "--help" | "-h" => return Ok(CliAction::PrintHelp),
-            "--page" => {
-                let v = value()?;
-                args.page = Some(PageId::parse(&v).ok_or_else(|| format!("未知页面 `{v}`"))?);
-            }
             "--theme" => {
                 args.theme = Some(match value()?.as_str() {
                     "light" => ThemeMode::Light,
@@ -275,7 +263,6 @@ where
                     other => return Err(format!("未知主题 `{other}`")),
                 });
             }
-            "--drawer" => args.drawer = true,
             "--demo" => args.demo = true,
             "--size" => {
                 let v = value()?;
@@ -435,10 +422,6 @@ fn main() -> ExitCode {
         desktop::prefs::DesktopPrefs::default()
     };
     let _initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
-    let _initial_page = args
-        .page
-        .clone()
-        .unwrap_or_else(|| saved_prefs.resolve_page(&[]));
     let initial_window = if let Some((w, h)) = args.size {
         desktop::prefs::WindowPrefs {
             x: None,
@@ -582,7 +565,6 @@ mod tests {
     fn parses_run_options_and_rejects_unknown_flags() {
         let action = parse_args([
             "--demo",
-            "--drawer",
             "--theme",
             "dark",
             "--size",
@@ -594,9 +576,7 @@ mod tests {
         assert_eq!(
             action,
             CliAction::Run(Args {
-                page: None,
                 theme: Some(ThemeMode::Dark),
-                drawer: true,
                 size: Some((1240.0, 800.0)),
                 exit_after: Some(Duration::from_millis(500)),
                 demo: true,

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use desktop::plugins::PluginCenter;
 use desktop::prefs::DesktopPrefs;
-use desktop::shell::PageId;
 use desktop::tokens::ThemeMode;
 use serde_json::{Value, json};
 use zenpie_agent::LocalHost;
@@ -327,8 +326,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     // 1. desktop.json 持久化
     let mut prefs = DesktopPrefs::default();
     prefs.set_theme_mode(ThemeMode::Dark);
-    prefs.set_last_page(&PageId::Plugins);
-    prefs.plugin_center_tab = 0;
+    prefs.last_scope = "node:cloud-hk".into();
     prefs.save(&dirs.config).expect("save desktop.json");
 
     // 2. agent-sync-state.json 持久化（通过 LocalHost::apply 落盘）
@@ -469,8 +467,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     let (loaded_prefs, q) = DesktopPrefs::load(&dirs.config);
     assert!(q.is_none());
     assert_eq!(loaded_prefs.theme_mode(), ThemeMode::Dark);
-    assert_eq!(loaded_prefs.resolve_page(&[]), PageId::Plugins);
-    assert_eq!(loaded_prefs.plugin_center_tab, 0);
+    assert_eq!(loaded_prefs.last_scope, "node:cloud-hk");
 
     // B. agent-sync-state.json 完整恢复
     let agent_host2 = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(&fake_user_home))
@@ -672,7 +669,7 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     let backup_path = backup.expect("desktop.json 损坏必须留证备份");
     assert!(backup_path.is_file());
     assert_eq!(prefs.theme_mode(), ThemeMode::Light);
-    assert_eq!(prefs.plugin_center_tab, 1);
+    assert_eq!(prefs.last_scope, "federation_all");
 
     // 3. data/gateway.json 密文损坏必须严格 fail-closed
     let master = test_master_key();
