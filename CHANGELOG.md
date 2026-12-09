@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- 修复桌面端「插件中心」独占能力槽位漏展示 `protocol` 的问题：在「独占能力槽位」页补齐 `protocol`（网关）槽位的当前状态、停用与候选切换入口，并在「全部已安装」页统一走原子切换激活与独占槽位卸载风险提示；同步补齐 `zenpie-plugin-test` 独占槽位互斥校验与跨 crate 一致性测试。
+- 优化发布流水线与官方 Docker 镜像：关闭镜像构建 provenance attestation，并将主 CI 工作流规范命名为 `.github/workflows/ci.yml`。
+
 ## [0.4.2] - 2026-12-09
 
 - 新增 M×N 跨协议转换与独占 `protocol` 槽位（Core Wasm ABI `1.1`，ADR-0010）：宿主同时兼容 ABI `1.0` 与 `1.1` 插件；配合官方 `protocol-hub` 插件与新版 `router-core`，支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Gemini 之间全量非流式/流式 SSE 互转、同协议零拷贝直通、异构 Failover、有损降级（`best_effort` / `strict`）及对等联邦兜底转换。
