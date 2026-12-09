@@ -24,8 +24,13 @@ extern crate vc_ltl as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use desktop::demo::DemoMode;
+use desktop::orrery::CameraPose;
 use desktop::tokens::{ThemeMode, size};
-use desktop::ui::{AppShell, AppShellOptions, GalleryView, NavTab, bind_shell_keys};
+use desktop::ui::{
+    AppShell, AppShellOptions, DesktopStore, GalleryView, NavTab, bind_capabilities_keys,
+    bind_models_keys, bind_shell_keys, parse_orrery_pose,
+};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
@@ -38,6 +43,7 @@ const USAGE: &str = "\
   --gallery                               启动 M1 基础组件与 Token 验收画廊
   --worst-case                            启用极端数据压测夹具（配合 break-ui）
   --page <workbench|models|capabilities>  初始打开页签
+  --orrery <expanded|operational>         天体仪 Hero 初始镜头姿态（344px 展开 / 86px 操作）
   --size <WxH>                            初始窗口尺寸（如 1400x880）
   --exit-after-ms <MS>                    渲染指定毫秒后自动干净退出
   -V, --version                           打印版本号
@@ -231,6 +237,7 @@ struct Args {
     gallery: bool,
     worst_case: bool,
     page: Option<NavTab>,
+    orrery: Option<CameraPose>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -253,6 +260,7 @@ where
         gallery: false,
         worst_case: false,
         page: None,
+        orrery: None,
     };
     let mut it = it.into_iter();
     while let Some(raw) = it.next() {
@@ -279,6 +287,12 @@ where
                 let raw_page = value()?;
                 args.page = Some(NavTab::from_cli_str(&raw_page).ok_or_else(|| {
                     format!("未知页面 `{raw_page}`，可选 workbench|models|capabilities")
+                })?);
+            }
+            "--orrery" => {
+                let raw_pose = value()?;
+                args.orrery = Some(parse_orrery_pose(&raw_pose).ok_or_else(|| {
+                    format!("未知天体仪姿态 `{raw_pose}`，可选 expanded|operational")
                 })?);
             }
             "--size" => {
@@ -433,8 +447,10 @@ fn main() -> ExitCode {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
 
+    let is_demo_launch = args.demo || args.worst_case;
+
     // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
-    let saved_prefs = if !args.demo
+    let saved_prefs = if !is_demo_launch
         && !args.gallery
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
     {
@@ -459,7 +475,7 @@ fn main() -> ExitCode {
 
     // 04-cicd-ota.md §5.5.4 第 3 步：非 demo / 非 gallery / 非冒烟模式下先抢占单实例锁，再做清理与启动对账
     let mut _single_instance: Option<DesktopSingleInstance> = None;
-    if !args.demo
+    if !is_demo_launch
         && !args.gallery
         && args.exit_after.is_none()
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
@@ -501,6 +517,8 @@ fn main() -> ExitCode {
             desktop::theme::register_fonts(cx);
             desktop::theme::apply_theme(initial_theme, cx);
             bind_shell_keys(cx);
+            bind_models_keys(cx);
+            bind_capabilities_keys(cx);
             let mut win_prefs = initial_window.clone();
             if !explicit_size {
                 let mut rects = Vec::new();
@@ -554,10 +572,12 @@ fn main() -> ExitCode {
                 ..TitleBar::window_options()
             };
             let open_gallery = args.gallery;
+            let initial_tab = args.page.unwrap_or(NavTab::Workbench);
             let shell_options = AppShellOptions::new()
-                .with_initial_tab(args.page.unwrap_or(NavTab::Workbench))
+                .with_initial_tab(initial_tab)
                 .demo_mode(args.demo)
-                .worst_case(args.worst_case);
+                .worst_case(args.worst_case)
+                .with_orrery_pose(args.orrery.unwrap_or(CameraPose::Expanded));
             if open_gallery {
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     #[cfg(windows)]
@@ -569,7 +589,17 @@ fn main() -> ExitCode {
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     #[cfg(windows)]
                     win_icon::apply_process_window_icons();
-                    cx.new(|cx| AppShell::new(shell_options, window, cx))
+                    let store = if is_demo_launch {
+                        let mode = if args.worst_case {
+                            DemoMode::WorstCase
+                        } else {
+                            DemoMode::Normal
+                        };
+                        cx.new(|cx| DesktopStore::new_demo(mode, initial_tab, cx))
+                    } else {
+                        cx.new(|cx| DesktopStore::connect_live(initial_tab, cx))
+                    };
+                    cx.new(|cx| AppShell::with_store(store, shell_options, window, cx))
                 })
                 .detach_and_log_err(cx);
             }
@@ -588,6 +618,7 @@ fn main() -> ExitCode {
 mod tests {
     use std::time::Duration;
 
+    use desktop::orrery::CameraPose;
     use desktop::tokens::ThemeMode;
     use desktop::ui::NavTab;
 
@@ -609,6 +640,8 @@ mod tests {
             "--worst-case",
             "--page",
             "models",
+            "--orrery",
+            "operational",
             "--theme",
             "dark",
             "--size",
@@ -627,9 +660,24 @@ mod tests {
                 gallery: true,
                 worst_case: true,
                 page: Some(NavTab::Models),
+                orrery: Some(CameraPose::Operational),
             })
+        );
+        assert_eq!(
+            parse_args(["--orrery", "expanded"]),
+            Ok(CliAction::Run(Args {
+                theme: None,
+                size: None,
+                exit_after: None,
+                demo: false,
+                gallery: false,
+                worst_case: false,
+                page: None,
+                orrery: Some(CameraPose::Expanded),
+            }))
         );
         assert!(parse_args(["--unknown"]).is_err());
         assert!(parse_args(["--page", "invalid"]).is_err());
+        assert!(parse_args(["--orrery", "invalid"]).is_err());
     }
 }
