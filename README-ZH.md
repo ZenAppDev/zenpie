@@ -53,7 +53,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ### 共享模型连接
 
-通过 `zenpied` 的 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 端点转发模型请求。内置路由引擎与四协议兜底转换开箱可用，供应商凭据由 `KeyPool` 管理轮换与故障回退。
+通过 `zenpied` 的 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 端点转发模型请求。内置路由引擎与四协议（12 组）兜底转换开箱可用，在「路由与限制」页提供协议转换矩阵与网关接入示例。供应商按品牌家族与区域/计费方案两级组织，支持 `KeyPool` 轮换与故障回退、可选配额/附加凭据池，以及跨网关目录与 AI 工具选型器的端到端模型启用过滤。
 
 ### 按 Agent 分配工具与 Skills
 
@@ -69,7 +69,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ### Material 3 工作台与系统托盘
 
-桌面端采用 Google Material 3 色调框架与日常中文文案，内置 6 套主题（实体双色、原生磨砂与半透明渐变）、7 种通过 WCAG AA 校验的强调色、自定义 UI/等宽字体与 `90–125%` 文本缩放，以及可折叠二级侧栏（全新安装默认隐藏 MCP 与技能库，启用或安装对应插件后显示）。Windows 与 macOS 常驻系统托盘，提供左键 `440px` 磨砂快捷浮层、右键 `248px` 自绘磨砂菜单（区分「仅退出界面」与「全部退出」）、关闭最小化到托盘与 `--minimized` 静默自启。[界面与布局指南](docs/architecture/02-layout.md)
+桌面端采用 Google Material 3 色调框架与日常中文文案，内置 6 套主题（实体双色、原生磨砂与半透明渐变）、7 种通过 WCAG AA 校验的强调色、自定义 UI/等宽字体与 `90–125%` 文本缩放、可折叠二级侧栏（全新安装默认隐藏 MCP 与技能库，启用或安装对应插件后显示），并在「用量与请求日志」提供实时 `Agent -> ZenPie -> Provider` 流向画布。Windows 与 macOS 常驻系统托盘，提供左键 `440px` 快捷浮层、右键 `248px` 自绘菜单（区分「仅退出界面」与「全部退出」）、关闭到托盘低内存回收（空闲销毁主窗口并脱离 GPU/VSync）、`--minimized` 无头静默自启，以及 OTA 更新后自动对齐重启本机 `zenpied`。[界面与布局指南](docs/architecture/02-layout.md)
 
 ## 总体架构
 

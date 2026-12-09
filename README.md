@@ -53,7 +53,7 @@ On Windows, run `.\zenpied.exe serve`. Open `http://127.0.0.1:3625/healthz` to c
 
 ### Share model connections
 
-Route model requests through `zenpied` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol fallback codec work out of the box, and provider credentials live in a `KeyPool` for rotation and failover.
+Route model requests through `zenpied` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol (12-pair) fallback codec work out of the box with a live protocol translation matrix and gateway snippets in **Models & Routing**. Providers are organized into a two-level brand-family and plan/region view with `KeyPool` rotation, optional quota/extra credential pools, and end-to-end model enable/disable filtering across gateway catalogs and AI tool pickers.
 
 ### Assign tools and Skills per agent
 
@@ -69,7 +69,7 @@ Manage local and remote `zenpied` instances from the desktop app, with security 
 
 ### Material 3 workspace and system tray
 
-The desktop app uses a Google Material 3 tonal shell with 6 themes (solid, frosted glass, and translucent gradients), 7 WCAG AA accents, custom UI/mono fonts with `90–125%` text scaling, and a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed). On Windows and macOS, ZenPie runs in the system tray with a `440px` frosted quick-status popover, a `248px` GPUI right-click menu with separate UI-only and full quit actions, close-to-tray, and `--minimized` login autostart. [Layout and UI guide](docs/architecture/02-layout.md)
+The desktop app uses a Google Material 3 tonal shell with 6 themes (solid, frosted glass, and translucent gradients), 7 WCAG AA accents, custom UI/mono fonts with `90–125%` text scaling, a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed), and a real-time `Agent -> ZenPie -> Provider` request flow canvas in **Request Logs**. On Windows and macOS, ZenPie runs in the system tray with a `440px` quick-status popover, a `248px` GPUI right-click menu (separate UI-only and full quit actions), close-to-tray low-memory mode (destroying the main window and detaching GPU/VSync while idle), `--minimized` headless login autostart, and automatic local `zenpied` version alignment after OTA updates. [Layout and UI guide](docs/architecture/02-layout.md)
 
 ## Architecture
 
