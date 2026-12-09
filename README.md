@@ -69,7 +69,12 @@ Manage local and remote `zenpied` instances from the desktop app. A node can use
 
 ## Architecture
 
-[![ZenPie microkernel and dual-host architecture](docs/architecture/assets/zenpie-architecture.png)](https://zenappdev.github.io/zenpie/zenpie-architecture.html)
+<a href="https://zenappdev.github.io/zenpie/zenpie-architecture.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/assets/zenpie-architecture-dark.png">
+    <img alt="ZenPie microkernel and dual-host architecture" src="docs/architecture/assets/zenpie-architecture.png">
+  </picture>
+</a>
 
 [Interactive diagram](https://zenappdev.github.io/zenpie/zenpie-architecture.html) · [HTML source](docs/architecture/assets/zenpie-architecture.html) · [Architecture guide](docs/architecture/01-architecture.md)
 

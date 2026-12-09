@@ -69,7 +69,12 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ## 总体架构
 
-[![ZenPie 微内核双宿主架构总览](docs/architecture/assets/zenpie-architecture.png)](https://zenappdev.github.io/zenpie/zenpie-architecture.html)
+<a href="https://zenappdev.github.io/zenpie/zenpie-architecture.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/assets/zenpie-architecture-dark.png">
+    <img alt="ZenPie 微内核双宿主架构总览" src="docs/architecture/assets/zenpie-architecture.png">
+  </picture>
+</a>
 
 [在线交互版](https://zenappdev.github.io/zenpie/zenpie-architecture.html) · [HTML 源码](docs/architecture/assets/zenpie-architecture.html) · [架构指南](docs/architecture/01-architecture.md)
 
