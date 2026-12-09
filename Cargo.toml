@@ -34,10 +34,10 @@ publish = false
 # 工作区内部 crate。契约 crate（abi / decl / api / plugin / plugin-test）独立发版、固定 1.x；
 # 其余跟随 [workspace.package].version，由发版流水线统一改写（scripts/release/releaselib.py）
 zenpie-decl = { version = "1.0.0", path = "crates/zenpie-decl" }
-zenpie-abi = { version = "1.0.0", path = "crates/zenpie-abi" }
-zenpie-plugin = { version = "1.0.0", path = "crates/zenpie-plugin" }
-zenpie-plugin-test = { version = "1.0.0", path = "crates/zenpie-plugin-test" }
-zenpie-api = { version = "1.0.0", path = "crates/zenpie-api" }
+zenpie-abi = { version = "1.1.0", path = "crates/zenpie-abi" }
+zenpie-plugin = { version = "1.1.0", path = "crates/zenpie-plugin" }
+zenpie-plugin-test = { version = "1.1.0", path = "crates/zenpie-plugin-test" }
+zenpie-api = { version = "1.1.0", path = "crates/zenpie-api" }
 zenpie-client = { version = "0.4.1", path = "crates/zenpie-client" }
 zenpie-edit = { version = "0.4.1", path = "crates/zenpie-edit" }
 zenpie-x = { version = "0.4.1", path = "crates/zenpie-x" }

@@ -9588,7 +9588,7 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zenpie-abi"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "wit-parser",
 ]
@@ -9614,7 +9614,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-api"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9747,7 +9747,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde_json",
  "zenpie-abi",
@@ -9755,7 +9755,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin-test"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",

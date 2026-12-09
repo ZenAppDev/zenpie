@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- 新增 M×N 跨协议转换与独占 `protocol` 槽位（Core Wasm ABI `1.1`，ADR-0010）：宿主同时兼容 ABI `1.0` 与 `1.1` 插件；配合官方 `protocol-hub` 插件与新版 `router-core`，支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Gemini 之间全量非流式/流式 SSE 互转、同协议零拷贝直通、异构 Failover、有损降级（`best_effort` / `strict`）及对等联邦兜底转换。
+- 面向插件和工具作者：契约 crate `zenpie-abi`、`zenpie-plugin`、`zenpie-plugin-test` 与 `zenpie-api` 独立升级至 `1.1.0`（`zenpie-decl` 保持 `1.0.0`），新增 `abi_section_1_1!`、`export_1_1!`、`protocol` 槽位接口常量与协议转换管理面查询契约；所有现有 ABI `1.0` 插件继续原样兼容。
+- 桌面端与管理面新增协议转换视图：新增 `GET /api/v1/protocol/status` 与 `PUT /api/v1/protocol/config`，在「模型与路由」页面展示当前生效的协议转换插件、支持的协议对矩阵与降级模式开关，并接入跨设备配置同步。
+
 ## [0.4.1] - 2026-12-09
 
 - 正式退役 ABI 0.1（ADR-0011）：宿主统一执行 Core Wasm ABI `1.0`，不再加载 `0.1` 过渡期插件；官方插件仓同步发布 15 个 `1.0.0` 正式插件包。
