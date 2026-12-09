@@ -1705,6 +1705,8 @@ fn translate_response(args: Value) -> Option<Value> {
 
     if mode == "trap_response_stream" {
         let _ = host::body_write_chunk(writer, b"data: {\"partial\":true}\n\n");
+        // 等待宿主把 200 响应头与首块刷出到 TCP 后再触发流中途 Trap
+        host::sleep_ms(50);
         panic!("protocol fixture trap mid-stream");
     }
 

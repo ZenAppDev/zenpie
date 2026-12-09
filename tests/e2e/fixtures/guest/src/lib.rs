@@ -634,11 +634,17 @@ mod gateway {
     #[cfg(target_arch = "wasm32")]
     fn provider_call(args: Value) -> Option<Value> {
         let mut req = args["req"].clone();
-        // 支持通过 settings.base_url 补全网关传入的相对路径（如 /v1/chat/completions），保持全绝对 URL 兼容
+        let provider_id = str_of(&args, "provider-id");
+        // 支持通过 settings.providers_map[provider_id] 或 settings.base_url 补全相对路径
         let url_str = str_of(&req, "url");
         if url_str.starts_with('/') {
             let cfg = host::settings("default", None).unwrap_or(Value::Null);
-            let base = str_of(&cfg, "base_url");
+            let mapped = cfg
+                .get("providers_map")
+                .and_then(|m| m.get(provider_id))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let base = mapped.unwrap_or_else(|| str_of(&cfg, "base_url"));
             if !base.is_empty() {
                 let full = format!("{}{url_str}", base.trim_end_matches('/'));
                 req["url"] = Value::String(full);
@@ -648,7 +654,7 @@ mod gateway {
             Ok(r) => r,
             Err(e) => return result(Err(e)),
         };
-        if str_of(&args, "provider-id") == "passthrough" {
+        if provider_id != "rewrite" {
             // 直通：上游响应体句柄原样交回，字节不进 Wasm 内存（§3.2）
             return result(Ok(resp));
         }
@@ -697,14 +703,127 @@ mod gateway {
         None
     }
 
-    /// `route-ctx.next = {slot, method, payload}` 时经总线转发；若 settings 配置了 `candidates` 则返回候选；否则返回默认候选。
+    #[cfg(target_arch = "wasm32")]
+    fn norm_router_proto(raw: &str) -> String {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai" | "openai_chat" => "openai_chat".into(),
+            "responses" | "openai_responses" => "openai_responses".into(),
+            "anthropic" => "anthropic".into(),
+            "gemini" => "gemini".into(),
+            other => other.to_string(),
+        }
+    }
+
+    /// `route-ctx.next = {slot, method, payload}` 时经总线转发；
+    /// 若 settings 配置了 `routes` 则执行两档（同协议优先 + 可转换异协议次选）选路与 `list-models`；
+    /// 若 settings 配置了 `candidates` 则直接返回候选；否则返回默认候选。
     #[cfg(target_arch = "wasm32")]
     fn select_candidates(args: Value) -> Option<Value> {
         let cfg = host::settings("default", None).unwrap_or(Value::Null);
+        let ctx = &args["route-ctx"];
+        if let Some(routes) = cfg.get("routes").and_then(Value::as_array) {
+            if str_of(ctx, "op") == "list-models" {
+                let mut items = Vec::new();
+                for r in routes {
+                    let Some(name) = r.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let mut protos: Vec<String> = Vec::new();
+                    for c in r
+                        .get("candidates")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let p = norm_router_proto(
+                            c.get("protocol")
+                                .and_then(Value::as_str)
+                                .unwrap_or("openai_chat"),
+                        );
+                        if !protos.contains(&p) {
+                            protos.push(p);
+                        }
+                    }
+                    let mut item = json!({"id": name, "protocols": protos});
+                    if r.get("allow_protocol_translation").and_then(Value::as_bool) == Some(false) {
+                        item["allow_protocol_translation"] = Value::Bool(false);
+                    }
+                    items.push(item);
+                }
+                return result(Ok(Value::Array(items)));
+            }
+            let model = str_of(ctx, "model");
+            let inbound = norm_router_proto(
+                ctx.get("canonical_protocol")
+                    .and_then(Value::as_str)
+                    .or_else(|| ctx.get("protocol").and_then(Value::as_str))
+                    .unwrap_or("openai_chat"),
+            );
+            let translatable: Vec<String> = ctx
+                .get("translatable_protocols")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(norm_router_proto)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(route) = routes
+                .iter()
+                .find(|r| r.get("name").and_then(Value::as_str) == Some(model))
+            else {
+                return result(Ok(json!([])));
+            };
+            let route_allow_tx = route
+                .get("allow_protocol_translation")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let route_allow_cz = route
+                .get("allow_cross_zone_fallback")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut tier1 = Vec::new();
+            let mut tier2 = Vec::new();
+            for c in route
+                .get("candidates")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let is_peer = str_of(c, "target") == "peer";
+                let cand_proto = c.get("protocol").and_then(Value::as_str).map(norm_router_proto);
+                let cand_allow_tx = c
+                    .get("allow_protocol_translation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(route_allow_tx);
+                let mut emitted = c.clone();
+                if is_peer && emitted.get("allow_cross_zone_fallback").is_none() {
+                    emitted["allow_cross_zone_fallback"] = Value::Bool(route_allow_cz);
+                }
+                if !cand_allow_tx {
+                    emitted["allow_protocol_translation"] = Value::Bool(false);
+                }
+                if is_peer && cand_proto.is_none() {
+                    tier1.push(emitted);
+                    continue;
+                }
+                let eff_proto = cand_proto.unwrap_or_else(|| "openai_chat".into());
+                if eff_proto == inbound {
+                    emitted["protocol"] = Value::String(eff_proto);
+                    tier1.push(emitted);
+                } else if cand_allow_tx && translatable.iter().any(|t| t == &eff_proto) {
+                    emitted["protocol"] = Value::String(eff_proto);
+                    tier2.push(emitted);
+                }
+            }
+            tier1.extend(tier2);
+            return result(Ok(Value::Array(tier1)));
+        }
         if let Some(cands) = cfg.get("candidates").filter(|v| v.is_array()) {
             return result(Ok(cands.clone()));
         }
-        forward(json!({"ctx": args["route-ctx"]}))
+        forward(json!({"ctx": ctx}))
     }
 
     #[cfg(target_arch = "wasm32")]
