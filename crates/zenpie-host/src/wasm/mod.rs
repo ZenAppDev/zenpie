@@ -211,11 +211,10 @@ impl WasmRuntime {
         } else {
             self.config.max_instances.max(1)
         };
-        if manifest.capabilities.allow_private_network
-            && slots.iter().all(|s| *s == Slot::Provider)
-            && let Some(private) = services.http_private.clone()
+        if manifest.capabilities.allow_private_network && slots.iter().all(|s| *s == Slot::Provider)
         {
-            services.http = Some(private);
+            // 未注入内网客户端时保持 None，让 http-send 明确返回 unsupported。
+            services.http = services.http_private.clone();
         }
         Arc::new(WasmPlugin {
             runtime: self.clone(),
@@ -223,7 +222,7 @@ impl WasmRuntime {
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
                 caps: manifest.capabilities.clone(),
-                is_provider: slots.iter().all(|s| *s == Slot::Provider),
+                is_provider: slots.contains(&Slot::Provider),
                 services,
             }),
             slots,

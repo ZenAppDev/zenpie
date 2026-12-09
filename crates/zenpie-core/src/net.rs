@@ -5,7 +5,8 @@
 //!
 //! 关键点（零 C 依赖实测报告 §2）：必须显式 `use_preconfigured_tls`，否则 `reqwest` 会自己再挑一个 provider。
 
-use std::net::IpAddr;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +57,9 @@ pub struct NetConfig {
     /// 最多跟随的重定向次数。默认 `0`：插件出站不跟随重定向，3xx 原样交给插件，
     /// 下一跳由插件重新发起、重新经过 `http_allow_hosts` 白名单（否则上游可 302 到内网或白名单外主机）。
     pub max_redirects: usize,
+    /// 测试用 DNS 解析结果注入；生产配置保持为空。注入结果仍经过目标地址策略过滤。
+    #[doc(hidden)]
+    pub dns_overrides: BTreeMap<String, Vec<IpAddr>>,
 }
 
 impl Default for NetConfig {
@@ -69,6 +73,7 @@ impl Default for NetConfig {
             connect_timeout: Duration::from_secs(10),
             user_agent: concat!("zenpie/", env!("CARGO_PKG_VERSION")).to_string(),
             max_redirects: 0,
+            dns_overrides: BTreeMap::new(),
         }
     }
 }
@@ -146,23 +151,58 @@ pub fn public_destination(ip: IpAddr) -> bool {
     }
 }
 
+/// 判断是否属于允许显式授权访问的内网：仅 RFC1918 与 IPv6 ULA（`fc00::/7`）。
+/// 回环、链路本地、CGNAT 与云元数据地址均不属于此范围。
+pub fn private_network_destination(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            a == 10 || a == 172 && (16..=31).contains(&b) || a == 192 && b == 168
+        }
+        IpAddr::V6(ip) => ip.segments()[0] & 0xfe00 == 0xfc00,
+    }
+}
+
 #[derive(Debug)]
-struct PublicDns;
+struct PublicDns {
+    allow_private_networks: bool,
+    overrides: Arc<BTreeMap<String, Vec<IpAddr>>>,
+}
 
 impl reqwest::dns::Resolve for PublicDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
+        let allow_private_networks = self.allow_private_networks;
+        let overrides = self.overrides.clone();
         Box::pin(async move {
-            let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .filter(|address| public_destination(address.ip()))
+            let resolved: Vec<SocketAddr> = if let Some(ips) = overrides.get(&host) {
+                ips.iter()
+                    .copied()
+                    .map(|ip| SocketAddr::new(ip, 0))
+                    .collect()
+            } else {
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect()
+            };
+            let addrs: Vec<_> = resolved
+                .into_iter()
+                .filter(|address| {
+                    public_destination(address.ip())
+                        || allow_private_networks && private_network_destination(address.ip())
+                })
                 .collect();
             if addrs.is_empty() {
-                return Err(std::io::Error::other("主机未解析到允许的公网地址").into());
+                return Err(std::io::Error::other("主机未解析到允许的网络地址").into());
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DnsPolicy {
+    PublicOnly,
+    PrivateNetworks,
+    Unrestricted,
 }
 
 /// 构建网关插件的出站客户端。直连时由连接器使用复核过的 DNS 地址。代理代解析的目标由代理策略约束。
@@ -170,15 +210,30 @@ pub fn plugin_http_client(
     config: &NetConfig,
     public_only: bool,
 ) -> Result<reqwest::Client, NetError> {
-    build_http_client(config, public_only)
+    build_http_client(
+        config,
+        if public_only {
+            DnsPolicy::PublicOnly
+        } else {
+            DnsPolicy::Unrestricted
+        },
+    )
+}
+
+/// 构建已确认 provider 的内网客户端：额外放行 RFC1918 与 IPv6 ULA，继续拒绝回环和链路本地地址。
+pub fn plugin_private_network_http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
+    build_http_client(config, DnsPolicy::PrivateNetworks)
 }
 
 /// 构建出站 `reqwest` 客户端。
 pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
-    build_http_client(config, false)
+    build_http_client(config, DnsPolicy::Unrestricted)
 }
 
-fn build_http_client(config: &NetConfig, public_only: bool) -> Result<reqwest::Client, NetError> {
+fn build_http_client(
+    config: &NetConfig,
+    dns_policy: DnsPolicy,
+) -> Result<reqwest::Client, NetError> {
     let mut builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config(config)?)
         .connect_timeout(config.connect_timeout)
@@ -207,8 +262,11 @@ fn build_http_client(config: &NetConfig, public_only: bool) -> Result<reqwest::C
         builder = next;
         has_effective_proxy = applied;
     }
-    if public_only && !has_effective_proxy {
-        builder = builder.dns_resolver(Arc::new(PublicDns));
+    if !has_effective_proxy && dns_policy != DnsPolicy::Unrestricted {
+        builder = builder.dns_resolver(Arc::new(PublicDns {
+            allow_private_networks: dns_policy == DnsPolicy::PrivateNetworks,
+            overrides: Arc::new(config.dns_overrides.clone()),
+        }));
     }
     builder.build().map_err(|e| NetError::Build(e.to_string()))
 }
@@ -242,5 +300,61 @@ mod tests {
             ..cfg
         };
         assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
+    }
+
+    #[tokio::test]
+    async fn private_dns_accepts_only_rfc1918_and_ula() {
+        use reqwest::dns::Resolve as _;
+
+        let injected = [
+            "8.8.8.8",
+            "10.58.131.197",
+            "172.16.1.10",
+            "192.168.1.10",
+            "fd12:3456::1",
+            "127.0.0.1",
+            "::1",
+            "169.254.169.254",
+            "fe80::1",
+            "100.64.0.1",
+        ]
+        .map(|ip| ip.parse::<IpAddr>().expect("IP"));
+        let overrides = Arc::new(BTreeMap::from([(
+            "ada.internal.test".to_string(),
+            injected.to_vec(),
+        )]));
+        let resolver = PublicDns {
+            allow_private_networks: true,
+            overrides: Arc::clone(&overrides),
+        };
+        let resolved: Vec<_> = resolver
+            .resolve("ada.internal.test".parse().expect("DNS name"))
+            .await
+            .expect("private DNS")
+            .map(|address| address.ip())
+            .collect();
+        assert_eq!(
+            resolved,
+            [
+                "8.8.8.8",
+                "10.58.131.197",
+                "172.16.1.10",
+                "192.168.1.10",
+                "fd12:3456::1",
+            ]
+            .map(|ip| ip.parse::<IpAddr>().expect("IP"))
+        );
+
+        let strict = PublicDns {
+            allow_private_networks: false,
+            overrides,
+        };
+        let resolved: Vec<_> = strict
+            .resolve("ada.internal.test".parse().expect("DNS name"))
+            .await
+            .expect("public DNS")
+            .map(|address| address.ip())
+            .collect();
+        assert_eq!(resolved, ["8.8.8.8".parse::<IpAddr>().expect("IP")]);
     }
 }

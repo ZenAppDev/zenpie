@@ -202,7 +202,7 @@ impl Shared {
         let private_transport = if http_policy.allow_private_ip {
             transport.clone()
         } else {
-            zenpie_core::net::plugin_http_client(&net, false)
+            zenpie_core::net::plugin_private_network_http_client(&net)
                 .map(ReqwestTransport::new)
                 .map_err(|e| GatewayError::Config(e.to_string()))?
         };

@@ -1465,7 +1465,7 @@ pub struct CapabilityDiff {
     /// 新增允许访问的 HTTP(S) 域名；普通插件仅 HTTPS，provider 可访问 HTTP。
     #[serde(default)]
     pub http_allow_hosts: Vec<String>,
-    /// 新允许 provider 访问私有、回环与链路本地地址。
+    /// 新允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
     #[serde(default)]
     pub allow_private_network: bool,
     /// 新增总线调用槽位。

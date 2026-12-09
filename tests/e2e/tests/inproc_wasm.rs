@@ -350,6 +350,39 @@ async fn e2e_loader_007_provider_plain_http_with_host_grant() {
     assert_eq!(http.recorded()[0].url, url);
 }
 
+/// 声明内网能力但嵌入方未注入内网客户端时，不得静默退回公网客户端。
+#[tokio::test]
+async fn e2e_loader_007_provider_private_network_requires_transport() {
+    let rt = runtime();
+    let http = FakeHttp::new();
+    let mut spec = PluginSpec::new("fixture-missing-private-transport", Slot::Provider)
+        .allow_hosts(&["10.0.0.8"]);
+    spec.capabilities.allow_private_network = true;
+    let plugin = load(
+        &rt,
+        &spec,
+        GuestVariant::Gateway,
+        HostServices {
+            http: Some(http.transport()),
+            ..HostServices::default()
+        },
+    );
+    let args = serde_json::to_vec(&json!({
+        "provider-id": "passthrough",
+        "cred": {},
+        "req": {"method": "GET", "url": "http://10.0.0.8/v1", "headers": [], "body": null},
+    }))
+    .expect("json");
+    let err = plugin
+        .call(&CallContext::host(), "provider", "call", args)
+        .await
+        .expect("call")
+        .into_result()
+        .expect_err("缺少内网客户端必须失败");
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err}");
+    assert!(http.recorded().is_empty(), "不得退回默认客户端");
+}
+
 /// E2E-LOADER-009: 运行期越权拦截——未授权域名、私有 IP、未开启 storage、非法存储键、
 /// 未声明的总线槽位均被宿主拒绝，且不产生任何外部副作用。
 #[tokio::test]

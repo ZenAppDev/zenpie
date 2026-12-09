@@ -325,7 +325,8 @@ impl ApprovalDialogModel {
         if diff.added.allow_private_network {
             permission_diffs.push(PermissionDiffLine {
                 category: "内网访问",
-                value: "允许 provider 解析并访问私有、回环及链路本地地址".into(),
+                value: "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝"
+                    .into(),
             });
         }
         for s in &diff.added.use_slots {

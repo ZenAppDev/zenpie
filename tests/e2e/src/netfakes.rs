@@ -41,48 +41,6 @@ async fn read_head(stream: &mut (impl AsyncReadExt + Unpin)) -> std::io::Result<
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// 本地明文 HTTP 服务：对任意请求返回 `plain-ok <path>`。
-#[derive(Debug)]
-pub struct PlainServer {
-    addr: SocketAddr,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl PlainServer {
-    /// 启动。
-    pub async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let task = tokio::spawn(async move {
-            while let Ok((mut tcp, _)) = listener.accept().await {
-                tokio::spawn(async move {
-                    let head = read_head(&mut tcp).await.unwrap_or_default();
-                    let path = head.split_whitespace().nth(1).unwrap_or("/");
-                    let body = format!("plain-ok {path}");
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = tcp.write_all(resp.as_bytes()).await;
-                    let _ = tcp.shutdown().await;
-                });
-            }
-        });
-        Self { addr, task }
-    }
-
-    /// `http://localhost:<port><path>`，用于覆盖域名解析到回环地址的真实链路。
-    pub fn url(&self, path: &str) -> String {
-        format!("http://localhost:{}{path}", self.addr.port())
-    }
-}
-
-impl Drop for PlainServer {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 /// 本地 HTTPS 服务：对任意请求返回 `tls-ok <path>`；`/redirect` 返回指向私有地址的 302。
 #[derive(Debug)]
 pub struct TlsServer {

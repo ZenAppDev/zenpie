@@ -182,6 +182,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 - **模块与基数一致**：`[[modules]]` 至少包含 1 项，模块名在插件内唯一，且 `cardinality` 必须与槽位内置基数一致（不得伪报）。
 - **导航槽位限制**：`[ui].nav_slot = "capability"` 仅允许独占槽位使用；多例插件（如 `provider`、`agent`）必须设为 `"none"`，由宿主统一聚合展示。
 - **最小权限默认拒绝**：`[capabilities]` 缺省全为空 / `false`，未声明能力一律拒绝；`agent_paths` 与 `probe_binaries` 仅允许 `skills` / `agent` 本地槽位声明。
+- **provider 内网能力需要宿主 v0.4.2+**：`allow_private_network = true` 仅允许纯 provider 插件声明，放行白名单目标的 RFC1918 私网与 IPv6 ULA（包括 DNS 解析结果）；回环、链路本地、CGNAT 与云元数据地址仍拒绝。旧宿主会忽略该字段，因此依赖此能力的插件必须将 `min_host_version` 设为 `0.4.2` 或更高版本。
 - **资源期望受宿主钳制**：`[limits]`（`max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`）仅作期望值，运行期受宿主硬上限钳制。
 
 ---
@@ -216,7 +217,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 
 ### Stage 5：隔离执行与闲置回收
 
-- 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略；仅用户确认 `allow_private_network = true` 的纯 provider 插件可使用不滤私网的独立客户端，DNS 解析结果同样放行）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）及 `host-local-probe`（核验规范化真实路径位于 `agent_paths` 白名单内，防符号链接逃逸）均在宿主侧强制守门。
+- 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略；仅用户确认 `allow_private_network = true` 的纯 provider 插件可使用额外放行 RFC1918/ULA 的独立客户端，DNS 解析结果使用同一判断，回环和链路本地地址仍拒绝）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）及 `host-local-probe`（核验规范化真实路径位于 `agent_paths` 白名单内，防符号链接逃逸）均在宿主侧强制守门。`--dev-allow-private-network` 是显式开发例外：不再单独确认内网能力，并允许所有插件访问 HTTP、回环和链路本地地址，不得用于生产。
 - 每次调用同时受 Fuel 指令预算与宿主 `tokio::time::timeout` 约束，指令耗尽在解释器边界安全中止。
 - **闲置回收**：`lazy` 插件连续 `idle_reclaim_secs` 无调用后自动释放 `StorePool` 实例（及 `mcp-hub` 懒启动的 stdio 子进程），保留内存中的 `Arc<wasmi::Module>` 以便下次瞬时恢复。
 

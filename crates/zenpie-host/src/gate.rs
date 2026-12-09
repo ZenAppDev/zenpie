@@ -184,7 +184,7 @@ pub enum PendingReason {
 pub struct CapabilityDelta {
     /// 新增的 HTTP(S) 主机。
     pub http_allow_hosts: Vec<String>,
-    /// 新允许 provider 访问私有、回环与链路本地地址。
+    /// 新允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
     pub allow_private_network: bool,
     /// 新增的总线槽位。
     pub use_slots: Vec<Slot>,

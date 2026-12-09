@@ -81,7 +81,7 @@ fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     if caps.get("allow_private_network").and_then(Value::as_bool) == Some(true) {
         rows.push((
             "内网访问",
-            "允许 provider 解析并访问私有、回环及链路本地地址".into(),
+            "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝".into(),
         ));
     }
     let use_slots = list("use_slots");

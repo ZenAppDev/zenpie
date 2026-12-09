@@ -94,7 +94,7 @@ pub struct ModuleDecl {
 pub struct Capabilities {
     /// 主机白名单，只写主机名；普通插件仅 HTTPS，provider 可访问 HTTP。
     pub http_allow_hosts: Vec<String>,
-    /// 是否允许 provider 访问私有、回环与链路本地地址（含 DNS 解析结果）。
+    /// 是否允许 provider 访问 RFC1918 私网与 IPv6 ULA（含 DNS 解析结果）。
     pub allow_private_network: bool,
     /// 可经能力总线调用的槽位。
     pub use_slots: Vec<Slot>,

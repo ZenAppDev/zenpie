@@ -101,7 +101,7 @@ impl HttpPolicy {
         granted: &[String],
         provider: bool,
     ) -> Result<(), PluginError> {
-        let allow_private = self.allow_private_ip || provider && caps.allow_private_network;
+        let allow_private = provider && caps.allow_private_network;
         let parsed = url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
@@ -143,15 +143,15 @@ impl HttpPolicy {
     }
 
     fn check_ip(&self, ip: IpAddr, allow_private: bool) -> Result<(), PluginError> {
-        if allow_private {
-            return Ok(());
-        }
-        if !zenpie_core::net::public_destination(ip) {
-            Err(PluginError::capability_denied(format!(
-                "不允许访问私有或回环地址 `{ip}`"
-            )))
-        } else {
+        let allowed = self.allow_private_ip
+            || zenpie_core::net::public_destination(ip)
+            || allow_private && zenpie_core::net::private_network_destination(ip);
+        if allowed {
             Ok(())
+        } else {
+            Err(PluginError::capability_denied(format!(
+                "目标地址 `{ip}` 不在允许的网络范围内"
+            )))
         }
     }
 }
@@ -1020,7 +1020,7 @@ impl LocalProbe for FsLocalProbe {
 pub struct HostServices {
     /// 默认出站 HTTP；直连时只解析公网地址。
     pub http: Option<Arc<dyn HttpTransport>>,
-    /// 声明 `allow_private_network` 的 provider 使用的出站 HTTP。
+    /// 声明 `allow_private_network` 的 provider 使用的出站 HTTP，仅额外放行 RFC1918 与 IPv6 ULA。
     pub http_private: Option<Arc<dyn HttpTransport>>,
     /// 出站策略。
     pub http_policy: HttpPolicy,
@@ -1149,15 +1149,43 @@ mod tests {
         );
         let mut private = c;
         private.allow_private_network = true;
-        assert!(
-            strict
-                .check_provider("http://127.0.0.1:11434/v1/chat", &private, &[])
-                .is_ok(),
-            "显式声明后允许 provider 访问白名单内网地址"
+        private.http_allow_hosts.extend(
+            [
+                "10.58.131.197",
+                "172.16.1.10",
+                "192.168.1.10",
+                "fd12:3456::1",
+                "169.254.169.254",
+                "::1",
+                "fe80::1",
+            ]
+            .map(str::to_string),
         );
+        for url in [
+            "http://10.58.131.197/v1/chat",
+            "http://172.16.1.10/v1/chat",
+            "http://192.168.1.10/v1/chat",
+            "http://[fd12:3456::1]/v1/chat",
+        ] {
+            assert!(
+                strict.check_provider(url, &private, &[]).is_ok(),
+                "显式声明后允许白名单 RFC1918/ULA：{url}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:11434/v1/chat",
+            "http://[::1]:11434/v1/chat",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fe80::1]/v1/chat",
+        ] {
+            assert!(
+                strict.check_provider(url, &private, &[]).is_err(),
+                "回环和链路本地地址必须继续拒绝：{url}"
+            );
+        }
         assert!(
             strict
-                .check("https://127.0.0.1:11434/v1/chat", &private, &[])
+                .check("https://10.58.131.197/v1/chat", &private, &[])
                 .is_err(),
             "非 provider 不得复用内网能力"
         );
