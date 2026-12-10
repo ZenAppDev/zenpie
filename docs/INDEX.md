@@ -80,6 +80,7 @@
 - [specs/core-wasm-abi.md](specs/core-wasm-abi.md)
 - [specs/decision-routing-scope.md](specs/decision-routing-scope.md)
 - [specs/local-detect-scope.md](specs/local-detect-scope.md)
+- [specs/passthrough-protocols-scope.md](specs/passthrough-protocols-scope.md)
 - [guides/dev-environment.md](guides/dev-environment.md)
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)
