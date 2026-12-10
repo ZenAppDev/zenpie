@@ -119,7 +119,7 @@ flowchart TD
 1. 不做规则引擎语法，配置里不引入条件、动作、子路由或跨组跳转，只保留协议与图片不兼容过滤、以及过滤后可用候选只剩 1 个时直接选用不调决策的纯代码判断。
 2. 不用固定超时，改为按每个决策后端近期耗时的 `p50/p90` 动态调整超时，并与连续失败合并为同一套 30 秒冷却探测熔断机制。
 3. 会话亲和性作为首期核心能力默认开启，以保护上游提示词缓存命中率为第一优先级，首轮决策一次后同会话锁定目标且故障切换后不自动回切。
-4. 外发保护采用路由组显式开启决策加宿主现有的系统域名授权弹窗，首期不做按调用方 API Key 安全域自动拦截，并在文档中写明摘要外发风险边界。
+4. 外发保护采用路由组显式开启决策加域名授权：用户在路线抽屉里打开决策并保存后，网关把决策后端的主机名写入 `router-core` 的授权主机（§3.6）。首期不做按调用方 API Key 安全域自动拦截，并在文档中写明摘要外发风险边界。
 5. 提案规范与宿主侧接口留在 `ZenAppDev/zenpie`，`router-core 0.4.0` 的实现 PR 提在 `ZenAppDev/zenpie-plugins` 并引用本文档路径。
 6. 会话亲和默认滑动有效期定为 60 分钟（每次命中顺延，可按路由组覆盖），对话过程中一旦遇到 `401`、`429`、`5xx`（含 `503`）或连接失败与超时即刻走故障切换，接管成功后亲和改绑到新目标且旧目标恢复也不切回。
 7. 多密钥池在轮询与随机模式下的 Key 级亲和首期作为已知限制留白、不改动宿主 `KeyPool`，建议开启决策的供应商使用默认的 `failover` 主备策略。
@@ -132,6 +132,7 @@ flowchart TD
 3. 在 `router-core` 内实现会话亲和表（LRU，即容量满时自动淘汰最久未使用的记录，上限 10,000 条），数据存在宿主内存的 `mem.*` 键里，支持滑动续期、四类打破条件与故障不回切。
 4. 在 `router-core` 内实现基于最近 50 次决策耗时的 `p50/p90` 动态超时（200ms–800ms）与延迟/故障统一熔断（冷却 30 秒后单请求探测恢复）。
 5. 在 `RequestTrace`（管理面可查的单次请求追踪记录）和新增的管理面路由状态查询中暴露决策结果、实际超时、亲和状态、当前 `p50/p90`、熔断状态与亲和命中率；沿用现有 `tests/e2e` 框架完成全部端到端验收。
+6. 桌面端路线抽屉提供动态决策、会话亲和和候选决策属性的原生表单，保存时自动授权决策后端的主机名（§3.6）。
 
 ### 2.3 暂不做及再做的触发条件
 
@@ -144,7 +145,7 @@ flowchart TD
 7. 本机或内网明文 `http://` 决策接口：首期只支持 HTTPS，不改动宿主现有的出站网络安全策略（`HttpPolicy`），等确有无证书直连本地小模型的需求时再单独做安全评审。
 8. 按调用方 API Key 安全域自动拦截外发决策：首期由用户在路由组显式开启并授权域名把关，等多安全域混用同一决策路由组成为真实痛点时再加联动拦截。
 9. 按下游推理模型本身的响应延迟动态调整候选顺序：现有候选连续 3 次失败降级机制已能隔离故障上游，等确实出现“上游不报错但长期极慢”需要自动重排时再评估。
-10. 桌面端专用规则面板与本地试算页签：沿用 `router-core` 现有的 `form_settings` 设置页（目前以只读表格展示路由组、候选链与别名，配置本身写在 `plugin_settings` JSON 里），只在表格里加决策与亲和相关的列，不单做定制界面。
+10. 本地试算页签（输入一段提问，预览会选中哪个候选）：`RequestTrace.decision` 和 `GET /api/v1/router/status` 已能查到真实请求的选择结果，等需要在不发请求的情况下预览时再做。原定的「不单做定制界面」已由 [ADR-0016](../adr/0016-Edit-decision-routing-in-the-native-route-drawer.md) 推翻，配置界面见 §3.6。
 11. 修改 `docs/architecture/06-e2e-testing.md` 及独立微基准、Wasm 内存页断言：性能与行为直接用 E2E 测试耗时和外呼次数断言把关，不触碰架构基线文档。
 
 > 外发边界风险说明：首期不做按调用方 Key 安全域的自动拦截；当用户在某个路由组上显式开启并授权了公网决策后端后，使用「仅限内网」API Key 访问该路由组时，脱敏截断后的首轮提问摘要仍会发往该公网决策后端，而完整的模型推理请求本身仍受网关原有的安全域规则保护。
@@ -487,6 +488,76 @@ pub struct RouteDecisionTrace {
 | 低置信度或无明确匹配 | `confidence < min_confidence`（默认 0.6）或返回 `"__none__"` | 按原有候选顺序返回 | 记为正常延迟样本、清零连续失败；将默认首位健康候选建为本会话亲和 | `"low_confidence"` / `"none_matched"` |
 | 返回内容非法 | 非 JSON、缺字段、概率越界或未知候选 id | 丢弃结果，按原有候选顺序返回 | 记一条脱敏警告日志，不阻塞请求 | `"invalid_output"` |
 | 选出的上游候选自身报错 | 首选上游返回 401/429/5xx/断连 | 宿主自动顺延尝试同组后续候选 | `on-outcome` 累加故障候选失败计数，并将该会话亲和切换到实际成功接管的新候选且不再回切 | 无（记录于 `hops`） |
+
+---
+
+### 3.6 路线抽屉里的决策表单
+
+动态决策、会话亲和和候选的决策属性都在「模型与服务 → 路由与限制」的路线抽屉（`crates/desktop/src/ui/key_sheet.rs` 的 `open_router_route_sheet`）里编辑，不再需要改 `router-core` 的 JSON 设置。为什么不用 JSON 或 `zenpie-decl` 声明，见 [ADR-0016](../adr/0016-Edit-decision-routing-in-the-native-route-drawer.md)。
+
+#### （1）通用规则
+
+- 表单只改写用户改过的键。`decision` 和候选里表单没有列出的键（例如 `affinity_capacity` 和候选级的 `allow_protocol_translation`）以及没改过的值，保存时原样保留。
+- 只有 `router-core` 是当前启用的独占路由插件时，决策才生效；内置路由不读 `decision`。其他情况下，「动态决策」分组显示一行提示「启用 Router Core 插件后生效」，字段仍可编辑和保存。
+- 「按提问自动选择目标」打开时才校验下面的字段。校验不通过时，在字段下方报错，不发保存请求。关闭开关时保留其余键，再次打开可以直接用。
+- 取值范围不超出 `router-core` 解析时的钳制范围（`ZenAppDev/zenpie-plugins` 仓库 `core/router-core/src/config.rs` 的 `DecisionConfig::from_route`）。超出范围时报错，表单不静默改值。
+
+#### （2）路由组字段
+
+「多目标策略」下方新增一个开关。决策和静态路由组都会用到它：
+
+| 配置字段 | 界面名称 | 控件 | 默认值 | 校验 |
+| --- | --- | --- | --- | --- |
+| `allow_protocol_translation` | 允许转换接口格式 | 开关 | 开 | 无 |
+
+「主用与备用目标」之后新增「动态决策」分组，字段写入路由组的 `decision` 对象：
+
+| 配置字段 | 界面名称 | 控件 | 默认值 | 校验 |
+| --- | --- | --- | --- | --- |
+| `enabled` | 按提问自动选择目标 | 开关 | 关 | 无 |
+| `kind` | 决策服务类型 | 单选：Jev、OpenAI 兼容接口 | `systemone`（Jev） | 只能是 `systemone` 或 `openai_chat` |
+| `base_url` | 服务地址 | 单行输入 | 空 | 必填；以 `https://` 开头；不带用户名和密码；主机名是域名或公网 IP |
+| `model` | 决策模型 | 单行输入 | 空 | 必填，去掉首尾空白后不为空 |
+| `pool` | 服务密钥 | 下拉：`router-core` 已有的密钥分组，末项「添加密钥」 | 空 | 必填；所选分组至少有 1 把密钥 |
+| `timeout_ms` | 最长等待（毫秒） | 整数输入 | 800 | 200–3000 |
+| `min_confidence` | 最低置信度 | 小数输入 | 0.6 | 0–1 |
+| `affinity_ttl_secs` | 会话保持时长（分钟） | 整数输入，保存时乘以 60 | 60 | 1–10080 |
+| `cooldown_secs` | 出错后暂停（秒） | 整数输入 | 30 | 1–3600 |
+| `instructions` | 补充说明 | 多行输入 | 空 | 选填；为空时删除该键 |
+
+- 「服务地址」下方显示保存后要授权的主机名，例如「保存后允许 Router Core 访问 `api.typesafe.ai`」。
+- 「添加密钥」把密钥写入 `router-core` 下的一个密钥分组，分组名默认为 `decision`，可以改。密钥经 `POST /api/v1/keypools/{plugin}/{pool}/keys` 加密保存，不进 `plugin_settings`。
+- `affinity_capacity` 不进表单。`router-core` 只读第一个开启决策的路由组上的值作为全局上限，找不到时读顶层的 `affinity_capacity`。按组编辑会让人以为每组各有上限。默认值 10,000 已是上限。
+
+#### （3）候选字段
+
+「按提问自动选择目标」打开时，每个候选卡片多出三个字段。关闭时隐藏，已有值保留：
+
+| 配置字段 | 界面名称 | 控件 | 默认值 | 校验 |
+| --- | --- | --- | --- | --- |
+| `id` | 候选标识 | 单行输入 | 已有值；没有时取目标模型名，同组重名时依次加 `-2`、`-3` | 必填；同组内唯一；不能是 `__none__` |
+| `description` | 适用场景 | 单行输入 | 空 | 选填；为空时删除该键，`router-core` 用插件、供应商和模型名生成说明 |
+| `supports_images` | 支持图片 | 勾选框 | 勾选 | 不勾选时写入 `false`；勾选时删除该键 |
+
+`supports_images` 只在开启决策的路由组里生效。静态路由组不按图片过滤候选。
+
+#### （4）保存
+
+1. 桌面端用 `PUT /api/v1/router` 提交整张路由表。宿主的 `RouteCandidateConfig`（`crates/zenpie-core/src/router.rs`）和 `RouterCandidateDto`（`crates/zenpie-api/src/lib.rs`）增加 `supports_images: Option<bool>`，值为 `None` 时不序列化。
+2. 网关在同一次配置写入里，取每个 `decision.enabled == true` 的路由组的 `base_url` 主机名，并入 `granted_hosts["router-core"]`。只增不删，与 MCP 服务管理写授权主机的做法相同。`base_url` 解析不出合法主机名时，返回 `400 invalid_input`，不写配置。网关只读 `decision` 的这两个键，其余键仍原样保存。
+3. 关闭决策或删除路由组时不撤销授权。需要撤销时，在插件管理里改「额外允许访问的域名」。
+4. 表单上线后，插件抽屉里 `router-core` 的「高级 JSON 配置」改为只读，并在抽屉顶部放「在路由与限制中编辑」入口。`PUT /api/v1/plugins/router-core/settings/default` 接口保留，供脚本和旧版桌面端使用。
+
+#### （5）`supports_images` 现状与必须成立的条件
+
+现状：宿主的 `RouteCandidateConfig` 没有 `supports_images` 字段，解析时直接丢掉。`GatewayConfig::sync_router_legacy_mirror` 和模型自动发现同步路由时（`crates/zenpied/src/gateway/provider_models.rs` 的 `router_settings_view`）都用 `RouterConfig` 重写 `plugin_settings["router-core"]["default"]` 的 `routes`。所以在「路由与限制」页保存一次（改路线、别名或默认模型都算），或者自动发现增删一次路由，候选上的 `supports_images: false` 就会消失，`router-core` 随后把这个候选当成支持图片。2026-12-10 在 `38e3775` 上用临时单测确认：加载含 `supports_images: false` 的配置后调用 `sync_router_legacy_mirror`，该键不见了。
+
+实现合入时，下列条件都要由测试覆盖：
+
+1. 「路由与限制」页保存后，`plugin_settings["router-core"]["default"]` 里候选的 `supports_images: false` 仍在；模型自动发现增删路由后也仍在。
+2. 保存开启决策的路由组后，`granted_hosts["router-core"]` 含 `base_url` 的主机名，首个需要决策的请求不出现 `fallback_reason = "host_not_granted"`。
+3. `decision` 里表单没有列出的键，保存前后不变。
+4. 开关打开且必填字段缺失或越界时，桌面端不发 `PUT /api/v1/router`。
 
 ---
 

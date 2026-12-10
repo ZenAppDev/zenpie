@@ -4,7 +4,7 @@
 
 <!-- docstrata:begin 以下由 docstrata 生成，手改会被覆盖 -->
 
-有效 12 条，共 12 条。
+有效 13 条，共 13 条。
 
 - [ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md) Use wasmi for pure Rust zero-C Wasm plugins · `Cargo.toml` +4 · 重查：wasmtime removes C helper compilation or wasmi adds native Component Model
 - [ADR-0003](0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md) Use a JSON field-named Core Wasm ABI instead of the Canonical ABI · `docs/specs/core-wasm-abi.md` +4 · 重查：wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
@@ -18,5 +18,6 @@
 - [ADR-0013](0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2 · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0014](0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · `PRODUCT.md` +8 · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
 - [ADR-0015](0015-Redact-then-restore-values-in-middleware-redact.md) Redact then restore values in middleware-redact · `docs/architecture/12-middleware-and-observer.md` +1 · 重查：the host adds a random-number import or a middleware-private context field, or mem.* storage from #42 is merged
+- [ADR-0016](0016-Edit-decision-routing-in-the-native-route-drawer.md) Edit decision routing in the native route drawer · `docs/specs/decision-routing-scope.md` +4 · 重查：zenpie-decl adds object-list fields, or a second router plugin ships its own decision config
 
 <!-- docstrata:end -->
