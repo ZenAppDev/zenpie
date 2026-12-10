@@ -144,7 +144,7 @@ pub fn disable(cfg: &AutostartConfig) -> Result<(), String> {
     autostart::disable(cfg).map_err(|e| e.to_string())
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn is_enabled_macos<FIs>(
     cfg: &AutostartConfig,
     hooks: MacOsLoginItemHooks,
@@ -162,7 +162,7 @@ where
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn enable_macos<FEn, FDis>(
     cfg: &AutostartConfig,
     hooks: MacOsLoginItemHooks,
@@ -194,7 +194,7 @@ where
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn disable_macos<FDis>(
     cfg: &AutostartConfig,
     hooks: MacOsLoginItemHooks,

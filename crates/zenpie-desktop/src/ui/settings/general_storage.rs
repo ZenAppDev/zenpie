@@ -201,7 +201,11 @@ impl ShellView {
                             .ghost()
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_plugins_tab(PluginTab::Catalog, cx);
+                                this.open_plugins(
+                                    PluginSection::Marketplace,
+                                    PluginCategory::Core,
+                                    cx,
+                                );
                             })),
                     ),
             );

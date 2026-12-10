@@ -4,24 +4,8 @@ use gpui_kit::Context;
 
 use crate::pages::{PageContent, demo_page};
 use crate::session::Command;
-use crate::shell::{NavModel, PageId, PluginCategory, PluginSection, PluginTab, SettingsSection};
+use crate::shell::{NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::ui::ShellView;
-
-fn map_section_category_to_legacy_tab(
-    section: PluginSection,
-    category: PluginCategory,
-) -> PluginTab {
-    match section {
-        PluginSection::Marketplace => PluginTab::Catalog,
-        PluginSection::Installed => match category {
-            PluginCategory::All | PluginCategory::Core | PluginCategory::Tools => PluginTab::All,
-            PluginCategory::Provider => PluginTab::Provider,
-            PluginCategory::Agent => PluginTab::Agent,
-            PluginCategory::Middleware => PluginTab::Middleware,
-            PluginCategory::Observer => PluginTab::Observer,
-        },
-    }
-}
 
 impl ShellView {
     /// Navigate directly to `page` (used by system tray deep-links) and close transient overlays.
@@ -56,9 +40,6 @@ impl ShellView {
     }
 
     /// Deep-link directly into `插件管理` with an explicit `(section, category)` selection.
-    ///
-    /// Also synchronizes temporary legacy `PluginTab` so untouched Wave 3 pages compile & behave
-    /// cleanly until `impl-ui-plugins` deletes `PluginTab`.
     pub fn open_plugins(
         &mut self,
         section: PluginSection,
@@ -69,9 +50,14 @@ impl ShellView {
             live.plugin_section = section;
             match section {
                 PluginSection::Installed => live.installed_plugin_category = category,
-                PluginSection::Marketplace => live.marketplace_plugin_category = category,
+                PluginSection::Marketplace => {
+                    live.marketplace_plugin_category = category;
+                    let _ = live.tx.send(Command::SyncPlugins {
+                        force: false,
+                        mark_seen: true,
+                    });
+                }
             }
-            live.selected_plugin_tab = map_section_category_to_legacy_tab(section, category);
         }
         self.goto(PageId::Plugins);
         cx.notify();
@@ -81,11 +67,6 @@ impl ShellView {
     pub fn set_plugin_section(&mut self, section: PluginSection, cx: &mut Context<Self>) {
         if let Some(live) = &mut self.live {
             live.plugin_section = section;
-            let cat = match section {
-                PluginSection::Installed => live.installed_plugin_category,
-                PluginSection::Marketplace => live.marketplace_plugin_category,
-            };
-            live.selected_plugin_tab = map_section_category_to_legacy_tab(section, cat);
         }
         self.persist_prefs();
         cx.notify();
@@ -97,47 +78,6 @@ impl ShellView {
             match live.plugin_section {
                 PluginSection::Installed => live.installed_plugin_category = category,
                 PluginSection::Marketplace => live.marketplace_plugin_category = category,
-            }
-            live.selected_plugin_tab =
-                map_section_category_to_legacy_tab(live.plugin_section, category);
-        }
-        self.persist_prefs();
-        cx.notify();
-    }
-
-    /// Legacy temporary PluginTab getter (retained for zero-conflict compilation with `ui/plugins.rs`).
-    pub fn plugin_filter_tab(&self) -> PluginTab {
-        self.live
-            .as_ref()
-            .map_or(PluginTab::All, |l| l.selected_plugin_tab)
-    }
-
-    /// Legacy temporary PluginTab setter (retained for zero-conflict compilation with `ui/plugins.rs`).
-    pub(in crate::ui) fn set_plugin_tab(&mut self, tab: PluginTab, cx: &mut Context<Self>) {
-        if let Some(live) = &mut self.live {
-            live.selected_plugin_tab = tab;
-            match tab {
-                PluginTab::Catalog => live.plugin_section = PluginSection::Marketplace,
-                PluginTab::All => {
-                    live.plugin_section = PluginSection::Installed;
-                    live.installed_plugin_category = PluginCategory::All;
-                }
-                PluginTab::Provider => {
-                    live.plugin_section = PluginSection::Installed;
-                    live.installed_plugin_category = PluginCategory::Provider;
-                }
-                PluginTab::Agent => {
-                    live.plugin_section = PluginSection::Installed;
-                    live.installed_plugin_category = PluginCategory::Agent;
-                }
-                PluginTab::Middleware => {
-                    live.plugin_section = PluginSection::Installed;
-                    live.installed_plugin_category = PluginCategory::Middleware;
-                }
-                PluginTab::Observer => {
-                    live.plugin_section = PluginSection::Installed;
-                    live.installed_plugin_category = PluginCategory::Observer;
-                }
             }
         }
         self.persist_prefs();

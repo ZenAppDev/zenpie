@@ -12,7 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-zenpie-desktop.workspace = true
 axum.workspace = true
 bytes.workspace = true
 dunce.workspace = true
@@ -38,6 +37,7 @@ tokio = { workspace = true, features = ["test-util"] }
 zenpie-agent.workspace = true
 zenpie-api.workspace = true
 zenpie-decl.workspace = true
+zenpie-desktop.workspace = true
 zenpie-plugin-test.workspace = true
 zip.workspace = true
 

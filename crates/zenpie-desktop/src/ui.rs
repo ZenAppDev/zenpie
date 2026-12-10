@@ -18,7 +18,9 @@ use zenpie_decl::LoadMode;
 
 use crate::federation::{looks_like_pairing_uri, zone_label};
 use crate::pages::{Status, demo_capabilities};
-use crate::shell::{CapabilityPlugin, NavGroupId, NavModel, PageId, PluginTab, SettingsSection};
+use crate::shell::{
+    CapabilityPlugin, NavGroupId, NavModel, PageId, PluginCategory, PluginSection, SettingsSection,
+};
 use crate::tokens::{
     AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
     sidebar_collapsed, size, type_scale,

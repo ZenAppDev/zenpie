@@ -375,7 +375,11 @@ impl ShellView {
                         .label("前往插件市场")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_plugins_tab(PluginTab::Catalog, cx);
+                            this.open_plugins(
+                                PluginSection::Marketplace,
+                                PluginCategory::Agent,
+                                cx,
+                            );
                         }))
                         .into_any_element(),
                 ),

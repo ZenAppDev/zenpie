@@ -8,6 +8,7 @@
 //! - §8 布局：`zenpie-desktop` UI 层不依赖 `zenpie-core`/`zenpie-gateway`/`zenpie-host`/`zenpie-plugin`；
 //!   `zenpie-gateway` 与无头 `zenpie --no-default-features` 不依赖图形框架与 `zenpie-agent`。
 
+pub mod hygiene;
 pub mod layers;
 pub mod tree;
 

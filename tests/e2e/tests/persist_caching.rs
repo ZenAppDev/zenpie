@@ -18,7 +18,7 @@ use zenpie_core::crypto::MasterKey;
 use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
 use zenpie_desktop::plugins::PluginCenter;
 use zenpie_desktop::prefs::DesktopPrefs;
-use zenpie_desktop::shell::PageId;
+use zenpie_desktop::shell::{PageId, PluginSection};
 use zenpie_desktop::tokens::ThemeMode;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_MASTER_KEY};
 use zenpie_e2e::netfakes::test_ca_path;
@@ -328,7 +328,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     let mut prefs = DesktopPrefs::default();
     prefs.set_theme_mode(ThemeMode::Dark);
     prefs.set_last_page(&PageId::Plugins);
-    prefs.plugin_center_tab = 0;
+    prefs.plugin_section = PluginSection::Marketplace;
     prefs.save(&dirs.config).expect("save desktop.json");
 
     // 2. agent-sync-state.json 持久化（通过 LocalHost::apply 落盘）
@@ -466,7 +466,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     assert!(q.is_none());
     assert_eq!(loaded_prefs.theme_mode(), ThemeMode::Dark);
     assert_eq!(loaded_prefs.resolve_page(&[]), PageId::Plugins);
-    assert_eq!(loaded_prefs.plugin_center_tab, 0);
+    assert_eq!(loaded_prefs.plugin_section, PluginSection::Marketplace);
 
     // B. agent-sync-state.json 完整恢复
     let agent_host2 = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(&fake_user_home))
@@ -668,7 +668,7 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     let backup_path = backup.expect("desktop.json 损坏必须留证备份");
     assert!(backup_path.is_file());
     assert_eq!(prefs.theme_mode(), ThemeMode::Light);
-    assert_eq!(prefs.plugin_center_tab, 1);
+    assert_eq!(prefs.plugin_section, PluginSection::Installed);
 
     // 3. data/gateway.json 密文损坏必须严格 fail-closed
     let master = test_master_key();

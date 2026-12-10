@@ -33,7 +33,6 @@ use crate::session::{
     self, Command, IssuedKeyBanner, LiveAgentRow, LiveOverview, OtaSnapshot, RemoteProbeReport,
     Update, WorkspaceServerSummary, WorkspaceTarget,
 };
-use crate::shell::{PluginCategory, PluginSection};
 use crate::win_install::InstallInfo;
 
 #[derive(Debug)]
@@ -100,7 +99,6 @@ pub(super) struct LiveMatrix {
     pub(super) sync: Option<SyncStatus>,
     pub(super) generated_sync_key: Option<String>,
     pub(super) prefs: DesktopPrefs,
-    pub(super) selected_plugin_tab: PluginTab,
     pub(super) plugin_section: PluginSection,
     pub(super) installed_plugin_category: PluginCategory,
     pub(super) marketplace_plugin_category: PluginCategory,
@@ -351,7 +349,6 @@ impl ShellView {
             sync: None,
             generated_sync_key: None,
             prefs: DesktopPrefs::default(),
-            selected_plugin_tab: PluginTab::All,
             plugin_section: PluginSection::Installed,
             installed_plugin_category: PluginCategory::All,
             marketplace_plugin_category: PluginCategory::All,
@@ -581,7 +578,6 @@ impl ShellView {
             Update::Sync(sync) => live.sync = Some(sync),
             Update::GeneratedSyncKey(phrase) => live.generated_sync_key = Some(phrase),
             Update::DesktopPrefs(prefs) => {
-                live.selected_plugin_tab = prefs.plugin_filter_tab;
                 live.plugin_section = prefs.plugin_section;
                 live.installed_plugin_category = prefs.installed_plugin_category;
                 live.marketplace_plugin_category = prefs.marketplace_plugin_category;
@@ -736,7 +732,6 @@ impl ShellView {
             live.prefs.hide_accounts = hide_accounts;
             live.prefs.sidebar_collapsed = sidebar_collapsed;
             live.prefs.set_last_page(&page);
-            live.prefs.plugin_filter_tab = live.selected_plugin_tab;
             live.prefs.plugin_section = live.plugin_section;
             live.prefs.installed_plugin_category = live.installed_plugin_category;
             live.prefs.marketplace_plugin_category = live.marketplace_plugin_category;

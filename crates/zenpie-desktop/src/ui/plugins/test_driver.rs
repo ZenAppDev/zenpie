@@ -22,7 +22,7 @@ use crate::plugins::{
 };
 use crate::prefs::DesktopPrefs;
 use crate::session::{Command, WorkspaceTarget};
-use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection, PluginTab};
+use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection};
 use crate::ui::ShellView;
 use crate::ui::state::LiveMatrix;
 use crate::win_install::windows_install_info;
@@ -103,7 +103,6 @@ impl ShellView {
             sync: None,
             generated_sync_key: None,
             prefs: DesktopPrefs::default(),
-            selected_plugin_tab: PluginTab::All,
             plugin_section: PluginSection::Installed,
             installed_plugin_category: PluginCategory::All,
             marketplace_plugin_category: PluginCategory::All,

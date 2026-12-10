@@ -11,7 +11,7 @@
 //! **异步语义**：宿主导入在 Wasm 端都是同步阻塞调用（宿主侧用 resumable 挂起实现异步，§5.4），
 //! 所以这里的 API 全部是同步函数，不存在并发执行。
 
-#![allow(
+#![expect(
     unsafe_code,
     reason = "FFI 边界：线性内存指针与宿主导入只能经 unsafe 访问"
 )]

@@ -163,3 +163,56 @@ fn workspace_contains_the_expected_crates() {
         );
     }
 }
+
+#[test]
+fn workspace_enforces_hygiene_and_file_size_redlines() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .output()
+        .expect("无法运行 git ls-files");
+    assert!(
+        out.status.success(),
+        "git ls-files 失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let tracked: Vec<&str> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| std::str::from_utf8(s).expect("git ls-files 路径必须是有效 UTF-8"))
+        .collect();
+    assert!(
+        tracked.len() >= 100,
+        "git ls-files 返回文件数异常偏少（{}），疑似未在仓库根运行",
+        tracked.len()
+    );
+
+    let mut violations = Vec::new();
+    for rel in tracked {
+        let full = repo_root.join(rel);
+        let Ok(bytes) = std::fs::read(&full) else {
+            // Unstaged deletions in a dirty worktree are skipped; existing tracked files are checked.
+            continue;
+        };
+        for v in zenpie_deps_guard::hygiene::check_tracked_file(rel, &bytes) {
+            violations.push(format!("[{}] {}", v.rule, v.detail));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "仓库违反代码红线（0 mod.rs / 单文件 <= {} 行 / 0 allow 属性）：\n{}",
+        zenpie_deps_guard::hygiene::MAX_TRACKED_FILE_LINES,
+        violations.join("\n")
+    );
+}

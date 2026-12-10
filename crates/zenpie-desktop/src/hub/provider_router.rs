@@ -98,11 +98,6 @@ pub(crate) fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstanc
     }
 }
 
-/// Compatibility hook kept as a pure no-op while `session.rs` is updated on a parallel branch.
-pub(crate) fn migrate_provider_std_settings(_settings: &Value) -> Option<Value> {
-    None
-}
-
 fn seed_provider_std_builtins(map: &mut Map<String, Value>) {
     for (id, kind, base) in PROVIDER_STD_BUILTINS {
         map.insert(id.to_string(), std_instance_entry(id, kind, base));

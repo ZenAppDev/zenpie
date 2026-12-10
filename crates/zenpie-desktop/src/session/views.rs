@@ -574,17 +574,8 @@ pub(super) async fn push_runtime_views(
     }
     let std_plugin_id = custom_instances_pid.as_deref().unwrap_or("provider-std");
     if plugins.iter().any(|p| p.id == std_plugin_id)
-        && let Ok(mut std_settings) = admin.settings(std_plugin_id, "default").await
+        && let Ok(std_settings) = admin.settings(std_plugin_id, "default").await
     {
-        if let Some(migrated) = crate::hub::migrate_provider_std_settings(&std_settings) {
-            match admin
-                .put_settings(std_plugin_id, "default", &migrated)
-                .await
-            {
-                Ok(_) => std_settings = migrated,
-                Err(e) => tracing::warn!("{std_plugin_id} 自定义接口迁移失败，下次刷新重试：{e}"),
-            }
-        }
         let _ = tx.send(Update::ProviderStdSettings(std_settings));
     }
     let _ = tx.send(Update::Peers(peers));

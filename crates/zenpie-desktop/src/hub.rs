@@ -22,8 +22,8 @@ use zenpie_client::AdminClient;
 
 pub(crate) use provider_router::{
     ProviderStdInstance, RouterCandidateDraft, RouterRouteDraft, apply_router_settings,
-    migrate_provider_std_settings, provider_std_instances, remove_provider_std_instance,
-    router_aliases_from_settings, router_routes_from_settings, upsert_provider_std_instance,
+    provider_std_instances, remove_provider_std_instance, router_aliases_from_settings,
+    router_routes_from_settings, upsert_provider_std_instance,
 };
 pub(crate) use search::{
     SEARCH_KIND_SPECS, SearchSourceDraft, already_added_single_instance_names,

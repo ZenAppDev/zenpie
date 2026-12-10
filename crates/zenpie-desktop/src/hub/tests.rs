@@ -233,7 +233,6 @@ fn provider_std_upsert_keeps_instances_configured_elsewhere() {
         next["instances"]["relay-anthropic"]["label"],
         "relay-anthropic"
     );
-    assert!(migrate_provider_std_settings(&current).is_none());
 }
 
 #[test]

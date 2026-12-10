@@ -573,18 +573,20 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
             let file_layer = tracing_subscriber::fmt::layer()
                 .with_writer(non_blocking)
                 .with_ansi(false)
-                .with_target(true);
+                .with_target(true)
+                .with_filter(filter.clone());
             let stderr_layer = also_stderr.then(|| {
                 tracing_subscriber::fmt::layer()
                     .with_writer(std::io::stderr)
                     .with_ansi(false)
                     .with_target(true)
+                    .with_filter(filter)
             });
+            let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
             let init_ok = tracing_subscriber::registry()
-                .with(filter)
                 .with(file_layer)
                 .with(stderr_layer)
-                .with(RuntimeLogBridgeLayer::global())
+                .with(bridge_layer)
                 .try_init()
                 .is_ok();
             if init_ok {
@@ -601,11 +603,12 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
                     .with_writer(std::io::stderr)
                     .with_ansi(false)
                     .with_target(true)
+                    .with_filter(filter)
             });
+            let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
             let init_ok = tracing_subscriber::registry()
-                .with(filter)
                 .with(stderr_layer)
-                .with(RuntimeLogBridgeLayer::global())
+                .with(bridge_layer)
                 .try_init()
                 .is_ok();
             if init_ok {
@@ -940,5 +943,55 @@ mod tests {
         assert_eq!(rows[2].0, "error");
         assert_eq!(rows[2].1, "zenpie::plugin");
         assert_eq!(rows[2].2, "load failed (plugin=tool-x)");
+    }
+
+    #[test]
+    fn per_layer_warn_filter_keeps_runtime_bridge_info_events() {
+        use std::sync::Mutex;
+
+        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let sink: RuntimeLogCallback = Arc::new(move |level, _target, msg| {
+            captured_cb
+                .lock()
+                .expect("lock")
+                .push(format!("{level}:{msg}"));
+        });
+
+        let warn_filter = parse_log_targets("warn").expect("parse warn");
+        let fmt_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let fmt_buf_writer = Arc::clone(&fmt_buf);
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .with_writer(move || {
+                struct VecWriter(Arc<Mutex<Vec<u8>>>);
+                impl Write for VecWriter {
+                    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                        self.0.lock().expect("lock").extend_from_slice(buf);
+                        Ok(buf.len())
+                    }
+                    fn flush(&mut self) -> io::Result<()> {
+                        Ok(())
+                    }
+                }
+                VecWriter(Arc::clone(&fmt_buf_writer))
+            })
+            .with_ansi(false)
+            .with_filter(warn_filter);
+        let bridge = RuntimeLogBridgeLayer::with_sink(sink).with_filter(LevelFilter::INFO);
+        let subscriber = tracing_subscriber::registry().with(fmt_layer).with(bridge);
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "gateway", "zenpie 网关已启动");
+            tracing::warn!(target: "gateway", "upstream slow");
+        });
+
+        let bridged = captured.lock().expect("lock").clone();
+        assert_eq!(
+            bridged,
+            vec!["info:zenpie 网关已启动", "warn:upstream slow"]
+        );
+        let plain = String::from_utf8(fmt_buf.lock().expect("lock").clone()).expect("utf8");
+        assert!(!plain.contains("zenpie 网关已启动"));
+        assert!(plain.contains("upstream slow"));
     }
 }

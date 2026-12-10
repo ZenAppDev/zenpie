@@ -66,7 +66,6 @@ impl LiveMatrix {
             sync: None,
             generated_sync_key: None,
             prefs: Default::default(),
-            selected_plugin_tab: PluginTab::All,
             plugin_section: PluginSection::Installed,
             installed_plugin_category: PluginCategory::All,
             marketplace_plugin_category: PluginCategory::All,

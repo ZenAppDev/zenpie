@@ -5,8 +5,8 @@
 use zenpie_decl::{DeclNode, PageLayout, validate_layout, validate_tree};
 use zenpie_desktop::pages::{DeclRender, PageContent, decl_render, demo_capabilities, demo_page};
 use zenpie_desktop::shell::{
-    CapabilityPlugin, NavGroupId, NavModel, NavSection, PageId, PluginTab, SettingsSection,
-    template_for,
+    CapabilityPlugin, NavGroupId, NavModel, NavSection, PageId, PluginCategory, PluginSection,
+    SettingsSection, template_for,
 };
 use zenpie_desktop::tokens::{
     AccentPreset, DARK, LIGHT, Palette, TEXT_SCALE_STEPS, ThemePreset, WindowBackdrop,
@@ -60,13 +60,14 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         vec![PageId::Usage, PageId::Requests, PageId::Logs]
     );
 
-    // Extend: Plugins with all 6 category tabs defined
+    // Extend: Plugins with 2 sections and 7 category pills defined
     let extend: Vec<_> = nav
         .section(NavSection::Extend)
         .map(|i| i.page.clone())
         .collect();
     assert_eq!(extend, vec![PageId::Plugins]);
-    assert_eq!(PluginTab::ALL.len(), 6);
+    assert_eq!(PluginSection::ALL.len(), 2);
+    assert_eq!(PluginCategory::ALL.len(), 7);
 
     // Pinned Footer: Settings with all 5 2nd-level sub-pages
     let settings = nav.group(NavGroupId::Settings).expect("settings group");

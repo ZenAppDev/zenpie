@@ -108,18 +108,17 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "registry", "smallvec", "tracing-log"] }
 
 [workspace.lints.cargo]
-# 禁止在 workspace.dependencies 残留未被引用的死条目，与 deny.toml + tests/deps 共同守门。
+# 禁止在 workspace.dependencies 与各成员 Cargo.toml 残留未被引用的死依赖，与 deny.toml + tests/deps 共同守门。
 unused_workspace_dependencies = "warn"
-# 骨架期允许「已声明但尚未调用」的依赖（如 desktop 的 zenpie-agent，D5 要求先接线）；
-# 接入完成后应逐 crate 收紧。注意这条 lint 要求 `package.workspace` 已设置才生效。
-unused_dependencies = "allow"
+unused_dependencies = "warn"
 
 [workspace.lints.rust]
+dead_code = "deny"
 unsafe_code = "warn"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
-# 只做仓库级共识的少量规则，避免一开始就把 `-D warnings` 拉满
+mod_module_files = "deny"
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"

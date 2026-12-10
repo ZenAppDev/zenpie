@@ -38,7 +38,7 @@ use crate::plugins::{
     resolve_installed_description,
 };
 use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection, PluginTab};
+use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, type_scale};
 
 // ------------------------------------------------------------------ Shared Helpers
@@ -181,28 +181,6 @@ pub(super) fn installed_category_count(
 // ------------------------------------------------------------------ ShellView 2-Axis Plugins Page
 
 impl ShellView {
-    /// 保留给并行未迁移页面（`agents` / `models` / `protocol` / `settings`）的兼容入口。
-    pub(in crate::ui) fn open_plugins_tab(&mut self, tab: PluginTab, cx: &mut Context<Self>) {
-        let (section, category) = match tab {
-            PluginTab::Catalog => (PluginSection::Marketplace, PluginCategory::All),
-            PluginTab::All => (PluginSection::Installed, PluginCategory::All),
-            PluginTab::Provider => (PluginSection::Installed, PluginCategory::Provider),
-            PluginTab::Agent => (PluginSection::Installed, PluginCategory::Agent),
-            PluginTab::Middleware => (PluginSection::Installed, PluginCategory::Middleware),
-            PluginTab::Observer => (PluginSection::Installed, PluginCategory::Observer),
-        };
-        if section == PluginSection::Marketplace
-            && let Some(live) = &mut self.live
-        {
-            let _ = live.tx.send(Command::SyncPlugins {
-                force: false,
-                mark_seen: true,
-            });
-        }
-        self.set_plugin_tab(tab, cx);
-        self.open_plugins(section, category, cx);
-    }
-
     /// 打开指定已安装插件的 `520px` 右侧滑出详情抽屉。
     pub fn open_plugin_inspector(&self, plugin_id: String) {
         *self.inspected_plugin_id.borrow_mut() = Some(plugin_id);

@@ -217,64 +217,6 @@ impl PluginCategory {
     }
 }
 
-/// Legacy Plugin Management tab kept temporarily for zero-conflict compilation with untouched pages
-/// until `impl-ui-plugins` migrates all call sites to [`PluginSection`] + [`PluginCategory`].
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginTab {
-    /// 全部插件。
-    #[default]
-    All,
-    /// 模型供应商插件。
-    Provider,
-    /// AI 工具插件。
-    Agent,
-    /// 请求处理插件。
-    Middleware,
-    /// 用量统计插件。
-    Observer,
-    /// 官方与社区插件市场。
-    Catalog,
-}
-
-impl PluginTab {
-    /// Ordered list of all legacy Plugin Management tabs.
-    pub const ALL: &'static [Self] = &[
-        Self::All,
-        Self::Provider,
-        Self::Agent,
-        Self::Middleware,
-        Self::Observer,
-        Self::Catalog,
-    ];
-
-    /// Stable key.
-    pub const fn as_key(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Provider => "provider",
-            Self::Agent => "agent",
-            Self::Middleware => "middleware",
-            Self::Observer => "observer",
-            Self::Catalog => "catalog",
-        }
-    }
-
-    /// Concise plain-Chinese display label.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Provider => "模型供应商",
-            Self::Agent => "AI 工具",
-            Self::Middleware => "请求处理",
-            Self::Observer => "用量统计",
-            Self::Catalog => "插件市场",
-        }
-    }
-}
-
 /// Page identifier across the 2-level ZenPie navigation hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PageId {

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection, PluginTab};
+use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
 use crate::tokens::{
     AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
     clamp_text_scale, size,
@@ -149,9 +149,6 @@ pub struct DesktopPrefs {
     /// Active category filter inside `插件市场`.
     #[serde(default)]
     pub marketplace_plugin_category: PluginCategory,
-    /// Temporary legacy Plugin Management tab kept while `impl-ui-plugins` migrates `ui/plugins.rs`.
-    #[serde(default)]
-    pub plugin_filter_tab: PluginTab,
     /// Last active workspace target (`local` or `node:<id>`).
     #[serde(default = "default_scope")]
     pub last_scope: String,
@@ -202,7 +199,6 @@ impl Default for DesktopPrefs {
             plugin_section: PluginSection::Installed,
             installed_plugin_category: PluginCategory::All,
             marketplace_plugin_category: PluginCategory::All,
-            plugin_filter_tab: PluginTab::All,
             last_scope: default_scope(),
             selections: BTreeMap::new(),
             filters: BTreeMap::new(),
@@ -397,7 +393,6 @@ mod tests {
         prefs.plugin_section = PluginSection::Marketplace;
         prefs.installed_plugin_category = PluginCategory::Core;
         prefs.marketplace_plugin_category = PluginCategory::Tools;
-        prefs.plugin_filter_tab = PluginTab::Provider;
         prefs.last_scope = "node:home-nas".into();
         prefs.save(tmp.path()).expect("save");
 
@@ -419,7 +414,6 @@ mod tests {
         assert_eq!(loaded.plugin_section, PluginSection::Marketplace);
         assert_eq!(loaded.installed_plugin_category, PluginCategory::Core);
         assert_eq!(loaded.marketplace_plugin_category, PluginCategory::Tools);
-        assert_eq!(loaded.plugin_filter_tab, PluginTab::Provider);
         assert_eq!(loaded.last_scope, "node:home-nas");
 
         // Corrupt JSON -> quarantined backup + safe Graphite default fallback
