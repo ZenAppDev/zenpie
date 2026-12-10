@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_x::archive::{ArchiveError, ExtractTarget, TarGzExtractOptions, extract_tar_gz_with};
+pub use zenpie_x::crypto::sha256_hex;
 
 use crate::{HostPolicy, Manifest};
 
@@ -134,11 +134,6 @@ pub fn pack(dir: &Path) -> Result<(Vec<u8>, String), PackageError> {
     let bytes = tar.into_inner().map_err(io)?.finish().map_err(io)?;
     let sha = sha256_hex(&bytes);
     Ok((bytes, sha))
-}
-
-/// 小写十六进制 SHA-256。
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn map_archive_error(err: ArchiveError) -> PackageError {

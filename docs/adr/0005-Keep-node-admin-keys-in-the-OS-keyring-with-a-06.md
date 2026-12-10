@@ -1,5 +1,5 @@
 ---
-sources: [crates/desktop/src/federation.rs, crates/desktop/Cargo.toml]
+sources: [crates/zenpie-desktop/src/federation.rs, crates/zenpie-desktop/Cargo.toml]
 recheck-when: "keyring switches its Linux backend to libdbus, zbus or secret-service gains a C build dependency, or gpui drops zbus"
 created: 2026-12-08
 ---
@@ -8,7 +8,7 @@ created: 2026-12-08
 
 ## 背景
 
-[08-multi-instance-federation.md §7.1](../architecture/08-multi-instance-federation.md) 要求桌面端把各节点的管理 Key（`X-Zenpie-Admin-Key`）存进系统安全存储，`zenpied` 绝不保存其他节点的管理 Key。M3 首版把它们明文写在 `<data-dir>/desktop-nodes.json`（`0600`）。
+[08-multi-instance-federation.md §7.1](../architecture/08-multi-instance-federation.md) 要求桌面端把远程服务器的管理密钥（`X-Zenpie-Admin-Key`）存进系统安全存储，`zenpie` 网关绝不保存其他服务器的管理密钥。早期原型曾把它们明文写在 `<data-dir>/desktop-nodes.json`（`0600`）。
 
 Linux 上访问 Secret Service 有两条路线。一条经 `libdbus`（`dbus` / `libdbus-sys`）链接系统 C 库，`vendored` 特性还会用 `cc` 现场编译 libdbus。另一条是纯 Rust 的 `zbus` D-Bus 实现。另外，无头机器、WSL、精简窗口管理器上常常没有 Secret Service 守护进程（gnome-keyring / KWallet），这时任何路线都存不进去。
 
@@ -16,7 +16,7 @@ Linux 上访问 Secret Service 有两条路线。一条经 `libdbus`（`dbus` / 
 
 1. **三平台都优先存系统安全存储**：桌面端经 `keyring` 4.x（`default-features = false, features = ["v1"]`）存取，服务名 `com.zenappdev.zenpie`，账户名 `node-admin-key:<节点 id>`。macOS 用 Keychain，Windows 用 Credential Manager，Linux 用 `zbus-secret-service-keyring-store`（纯 Rust `zbus` + `crypto-rust`）。
 2. **写入失败才降级到 `0600` 文件**：写系统安全存储失败（典型是 Linux 没有 Secret Service 守护进程）时，管理 Key 写进 `desktop-nodes.json`，按条标记 `admin_key_storage = "file"`。写入成功的条目文件里只留 `admin_key_storage = "system"`，不留明文。读不到安全存储条目时，该节点降级为只读推理节点，不阻断其他节点。设 `ZENPIE_SECRET_STORE=file` 可强制只用文件。
-3. **代码落点**：`crates/desktop/src/federation.rs` 的 `SecretBackend` / `SystemKeyring` / `DesktopNodeStore`；回退路径由单测 `falls_back_to_0600_file_when_secret_store_unavailable` 守住。
+3. **代码落点**：`crates/zenpie-desktop/src/federation.rs` 的 `SecretBackend` / `SystemKeyring` / `DesktopNodeStore`；回退路径由单测 `falls_back_to_0600_file_when_secret_store_unavailable` 守住。
 
 ## 否决的方案
 
@@ -45,5 +45,5 @@ for t in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; d
   cargo tree -p keyring --target $t -e normal,build -i cc
   cargo tree -p keyring --target $t -e normal --prefix none | grep -- '-sys v' | sort -u
 done
-cargo test -p zenpie-deps-guard && cargo test -p desktop --lib federation
+cargo test -p zenpie-deps-guard && cargo test -p zenpie-desktop --lib federation
 ```

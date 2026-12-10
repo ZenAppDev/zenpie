@@ -1,0 +1,785 @@
+//! 网关共享状态：配置、插件生命周期、KeyPool、事件。
+
+mod plugins;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, watch};
+use zenpie_api::{Event, PluginState};
+use zenpie_core::config::GatewayConfig;
+use zenpie_core::crypto::MasterKey;
+use zenpie_core::{KeyId, KeySlot, PoolConfig};
+use zenpie_host::bus::{PluginError, SlotBus};
+use zenpie_host::discovery::IndexSyncCoordinator;
+use zenpie_host::loader::Loader;
+use zenpie_host::probe::CrashGuard;
+use zenpie_host::wasm::{
+    DirStorage, HostKeyPools, HostServices, HttpPolicy, KeyOutcome, PersistedKeyHealth,
+    ReqwestTransport, SettingsProvider, WasmRuntime,
+};
+use zenpie_host::{Candidate, HostPolicy, Manifest, Slot, TrustLedger, Version};
+use zenpie_x::dirs::Dirs;
+
+use super::GatewayError;
+use super::logs::PersistentLogSink;
+
+/// 设置提供者：直接读网关配置；对当前活跃 `Slot::Router` 插件的 `"default"` 模块，
+/// 直接从一等 `cfg.router` 合成路由/别名/默认路由并与 `cfg.plugin_settings[id]["default"]` 中的插件私有键合并，
+/// 使 `router-core` 及社区路由插件不再依赖 `sync_router_legacy_mirror()` 镜像副本。
+pub(crate) struct ConfigSettings {
+    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) bus: Arc<SlotBus>,
+}
+
+pub(crate) fn synthesize_router_settings(
+    cfg: &GatewayConfig,
+    bus: &SlotBus,
+    plugin_id: &str,
+    module_id: &str,
+) -> Value {
+    let base = cfg.settings(plugin_id, module_id);
+    if module_id != "default" || cfg.router.is_empty() {
+        return base;
+    }
+    let is_active_router = match bus.active(Slot::Router) {
+        Some(route) => route.plugin_id == plugin_id,
+        None => plugin_id == "router-core",
+    };
+    if !is_active_router {
+        return base;
+    }
+    let mut out = match base {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    out.insert(
+        "routes".into(),
+        serde_json::to_value(&cfg.router.routes).unwrap_or_else(|_| json!([])),
+    );
+    out.insert(
+        "aliases".into(),
+        serde_json::to_value(&cfg.router.aliases).unwrap_or_else(|_| json!({})),
+    );
+    match &cfg.router.default_route {
+        Some(def) => {
+            out.insert("default_route".into(), json!(def));
+        }
+        None => {
+            out.remove("default_route");
+        }
+    }
+    Value::Object(out)
+}
+
+impl SettingsProvider for ConfigSettings {
+    fn settings(
+        &self,
+        plugin_id: &str,
+        module_id: &str,
+        _scope: Option<&str>,
+    ) -> Result<Value, PluginError> {
+        let cfg = self.config.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(synthesize_router_settings(
+            &cfg, &self.bus, plugin_id, module_id,
+        ))
+    }
+}
+
+/// 用户授权主机：直接读网关配置。
+pub(crate) struct ConfigGrants(pub(crate) Arc<RwLock<GatewayConfig>>);
+
+impl zenpie_host::wasm::HostGrants for ConfigGrants {
+    fn granted_hosts(&self, plugin_id: &str) -> Vec<String> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .granted_hosts
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// `state/keypool-health.json` 文件结构（绝不含任何明文凭据，11 规范 §3.2）。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct KeypoolHealthFile {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    updated_at_ms: u64,
+    #[serde(default)]
+    entries: Vec<PersistedKeyHealth>,
+}
+
+/// 网关里一个插件的记录。
+#[derive(Debug, Clone)]
+pub(crate) struct PluginRecord {
+    pub(crate) candidate: Option<Candidate>,
+    /// Stage 0 解析合法但被拒绝加载（如 ABI 0.1 / 摘要失败）时的清单，仅供展示与升级检测，绝不进入 `gate`/`Loader`。
+    pub(crate) rejected_manifest: Option<Manifest>,
+    /// 被拒绝插件的来源展示文案。
+    pub(crate) rejected_source: Option<String>,
+    pub(crate) dir: PathBuf,
+    pub(crate) state: PluginState,
+}
+
+/// 网关统一时钟源：生产模式下偏移恒为 0，仅在显式开启 `--dev-allow-private-network` 时可由本机 IPC 推进。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct OffsetClock {
+    offset_ms: Arc<AtomicU64>,
+}
+
+impl OffsetClock {
+    pub(crate) fn now_unix_ms(&self) -> u64 {
+        let base = zenpie_x::now_unix_ms();
+        base.saturating_add(self.offset_ms.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offset_ms(&self) -> u64 {
+        self.offset_ms.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn advance_ms(&self, delta_ms: u64) -> u64 {
+        self.offset_ms.fetch_add(delta_ms, Ordering::SeqCst);
+        self.now_unix_ms()
+    }
+}
+
+impl zenpie_core::Clock for OffsetClock {
+    fn now(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.offset_ms.load(Ordering::Relaxed))
+    }
+}
+
+/// 网关共享状态。
+pub struct Shared {
+    pub(crate) dirs: Dirs,
+    pub(crate) instance_id: String,
+    pub(crate) key: MasterKey,
+    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) revision: AtomicU64,
+    pub(crate) events: broadcast::Sender<Event>,
+    /// 实时监控（日志 / 追踪 / KeyPool 健康）SSE 合并节流：上次广播的相对毫秒戳。
+    monitor_last_emit_ms: AtomicU64,
+    /// 实时监控节流窗口内是否已挂起尾随补发任务（保证突发日志尾段绝不漏推）。
+    monitor_pending: AtomicBool,
+    pub(crate) loader: Loader,
+    pub(crate) bus: Arc<SlotBus>,
+    pub(crate) keypools: Arc<HostKeyPools>,
+    pub(crate) peers: Arc<super::federation::PeerManager>,
+    /// 跨节点请求追踪环形缓冲（08 规范 §6.2）。
+    pub(crate) traces: super::trace::TraceStore,
+    /// 中间件洋葱拦截链与异步只读观察者执行管线（12 规范）。
+    pub(crate) pipeline: super::pipeline::PipelineManager,
+    /// 独占 `protocol` 协议转换槽位协调器（14 规范）。
+    pub(crate) protocol: super::protocol::ProtocolManager,
+    /// Built-in pure-Rust model router state (round-robin cursors + 3-failure circuit breaker).
+    pub(crate) router_engine: Mutex<zenpie_core::router::RouterEngine>,
+    pub(crate) ledger: Mutex<TrustLedger>,
+    pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
+    pub(crate) guard: Arc<CrashGuard>,
+    pub(crate) host_policy: HostPolicy,
+    pub(crate) started: Instant,
+    pub(crate) shutdown: watch::Sender<bool>,
+    pub(crate) logs: Arc<PersistentLogSink>,
+    pub(crate) safe_mode: bool,
+    pub(crate) inference_addr: Mutex<String>,
+    pub(crate) admin_addr: Mutex<String>,
+    pub(crate) refresh_lock: tokio::sync::Mutex<()>,
+    /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置，支持热替换）。
+    pub(crate) http: ArcSwap<reqwest::Client>,
+    /// Plugin Wasm `http-send` transport handle for live proxy hot-reloading.
+    pub(crate) plugin_transport: Arc<ReqwestTransport>,
+    /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA) for live proxy hot-reloading.
+    pub(crate) plugin_private_transport: Arc<ReqwestTransport>,
+    /// Outbound HTTP policy (retained for rebuilding clients during live proxy hot-reload).
+    pub(crate) http_policy: HttpPolicy,
+    /// Per-`(provider_id, model)` HTTP 400 effort-refusal clamp cache (Magpie Tier 4 pattern).
+    pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
+    /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
+    pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
+    /// Bounded host-verified MCP Registry preview cache for TOCTOU-free confirm (max 64 entries).
+    pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
+    /// 供应商模型目录 SWR 缓存与刷新去重器（30m TTL + 手动强刷）。
+    pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
+    /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
+    pub(crate) keypool_health_dirty: Arc<tokio::sync::Notify>,
+    /// 已暂存、等待用户确认的安装 / 更新预览：`id → 暂存包`。
+    pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
+    /// 开发模式：允许 `http://` 与本机回环上的订阅源（仅 `--dev-allow-private-network`）。
+    pub(crate) dev_network: bool,
+    /// 网关统一时钟源（生产下偏移恒为 0）。
+    pub(crate) clock: OffsetClock,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("dirs", &self.dirs)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 网关运行在本机还是远端无头（决定能否加载本地槽位插件等）。
+pub(crate) fn host_version() -> Version {
+    env!("CARGO_PKG_VERSION")
+        .parse()
+        .unwrap_or(Version::new(0, 0, 0))
+}
+
+fn build_net_config(
+    gw_net: &zenpie_core::config::NetSettings,
+    network: Option<zenpie_x::proxy::NetworkConfig>,
+) -> Result<zenpie_core::net::NetConfig, GatewayError> {
+    let mut net = zenpie_core::net::NetConfig {
+        proxy: gw_net.proxy.clone(),
+        network,
+        ..zenpie_core::net::NetConfig::default()
+    };
+    for path in &gw_net.extra_roots {
+        net.extra_roots_pem.push(std::fs::read(path).map_err(|e| {
+            GatewayError::Config(format!("读取根证书 {} 失败：{e}", path.display()))
+        })?);
+    }
+    Ok(net)
+}
+
+struct OutboundClients {
+    discovery_http: reqwest::Client,
+    plugin_http: reqwest::Client,
+    plugin_private_http: reqwest::Client,
+}
+
+fn build_outbound_clients_from_net(
+    net: &zenpie_core::net::NetConfig,
+    allow_private_ip: bool,
+) -> Result<OutboundClients, GatewayError> {
+    // 宿主自发现与插件包下载需要跟随 GitHub Releases → CDN 的 302 重定向（URL 已经白名单校验且归档强制核验 SHA-256）；
+    // 插件出站 `transport` 仍严格保持 `max_redirects = 0`（防 302 绕过 `http_allow_hosts`）。
+    let discovery_net = zenpie_core::net::NetConfig {
+        max_redirects: 5,
+        ..net.clone()
+    };
+    let discovery_http = zenpie_core::net::http_client(&discovery_net)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let plugin_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    let plugin_private_http = if allow_private_ip {
+        plugin_http.clone()
+    } else {
+        zenpie_core::net::plugin_private_network_http_client(net)
+            .map_err(|e| GatewayError::Config(e.to_string()))?
+    };
+    Ok(OutboundClients {
+        discovery_http,
+        plugin_http,
+        plugin_private_http,
+    })
+}
+
+pub(crate) struct SharedInit {
+    pub(crate) dirs: Dirs,
+    pub(crate) instance_id: String,
+    pub(crate) key: MasterKey,
+    pub(crate) config: GatewayConfig,
+    pub(crate) host_policy: HostPolicy,
+    pub(crate) http_policy: HttpPolicy,
+    pub(crate) guard: Arc<CrashGuard>,
+    pub(crate) safe_mode: bool,
+}
+
+impl Shared {
+    pub(crate) fn new(init: SharedInit) -> Result<Arc<Self>, GatewayError> {
+        let SharedInit {
+            dirs,
+            instance_id,
+            key,
+            config,
+            host_policy,
+            http_policy,
+            guard,
+            safe_mode,
+        } = init;
+        let config = Arc::new(RwLock::new(config));
+        let bus = Arc::new(SlotBus::new());
+        let keypools = Arc::new(HostKeyPools::default());
+        let keypool_health_dirty = Arc::new(tokio::sync::Notify::new());
+        {
+            let notify = Arc::clone(&keypool_health_dirty);
+            keypools.set_on_change(Arc::new(move || {
+                notify.notify_one();
+            }));
+        }
+        let logs = Arc::new(PersistentLogSink::open(
+            dirs.logs.clone(),
+            Arc::clone(&keypools),
+        ));
+        let net_override = zenpie_x::proxy::load_network_config_if_exists(&dirs)
+            .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
+        let net = {
+            let cfg = config.read().unwrap_or_else(PoisonError::into_inner);
+            build_net_config(&cfg.net, net_override)?
+        };
+        let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
+        let plugin_transport = Arc::new(ReqwestTransport::new(clients.plugin_http));
+        let plugin_private_transport = Arc::new(ReqwestTransport::new(clients.plugin_private_http));
+        let discovery_http = clients.discovery_http;
+        let services = HostServices {
+            http: Some(Arc::clone(&plugin_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>),
+            http_private: Some(
+                Arc::clone(&plugin_private_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>
+            ),
+            http_policy,
+            host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
+            settings: Some(Arc::new(ConfigSettings {
+                config: Arc::clone(&config),
+                bus: Arc::clone(&bus),
+            })),
+            events: Some(logs.clone()),
+            logs: Some(logs.clone()),
+            storage: Some(Arc::new(DirStorage::new(dirs.plugins()))),
+            keypools: Some(keypools.clone()),
+            bus: Some(Arc::clone(&bus)),
+            local_probe: None,
+        };
+        let protocol_max_instances = config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .protocol
+            .max_instances;
+        let runtime_cfg = zenpie_host::wasm::RuntimeConfig {
+            protocol_max_instances,
+            // provider.call 等上游回复的时间按单次推理请求的预算算
+            provider_call_timeout: super::inference::REQUEST_BUDGET,
+            ..zenpie_host::wasm::RuntimeConfig::default()
+        };
+        let loader = Loader::new(WasmRuntime::new(runtime_cfg), Arc::clone(&bus), services)
+            .with_crash_guard(Arc::clone(&guard));
+        let ledger = match std::fs::read_to_string(dirs.data.join("trust-ledger.toml")) {
+            Ok(text) => TrustLedger::from_toml(&text).map_err(GatewayError::Config)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
+            Err(e) => return Err(GatewayError::Config(e.to_string())),
+        };
+        let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
+        let (events, _) = broadcast::channel(256);
+        let shared = Arc::new(Self {
+            mcp_preview_cache: Mutex::new(VecDeque::new()),
+            provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
+                &dirs.cache,
+            )),
+            dirs,
+            instance_id,
+            key,
+            config,
+            revision: AtomicU64::new(1),
+            events,
+            monitor_last_emit_ms: AtomicU64::new(0),
+            monitor_pending: AtomicBool::new(false),
+            loader,
+            bus,
+            keypools,
+            peers: Arc::new(super::federation::PeerManager::default()),
+            traces: super::trace::TraceStore::default(),
+            pipeline: super::pipeline::PipelineManager::default(),
+            protocol: super::protocol::ProtocolManager::default(),
+            router_engine: Mutex::new(zenpie_core::router::RouterEngine::default()),
+            ledger: Mutex::new(ledger),
+            plugins: Mutex::new(BTreeMap::new()),
+            guard,
+            host_policy,
+            started: Instant::now(),
+            shutdown: watch::channel(false).0,
+            logs,
+            safe_mode,
+            inference_addr: Mutex::new(String::new()),
+            admin_addr: Mutex::new(String::new()),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            http: ArcSwap::from_pointee(discovery_http),
+            plugin_transport,
+            plugin_private_transport,
+            dev_network: http_policy.allow_plain_http,
+            http_policy,
+            effort_clamp: Mutex::new(BTreeMap::new()),
+            sync_coord: Arc::new(IndexSyncCoordinator::default()),
+            keypool_health_dirty,
+            staged: Mutex::new(staged),
+            clock: OffsetClock::default(),
+        });
+        shared.init_keypools()?;
+        // 将日志与请求追踪接入事件驱动实时 SSE 推送（250ms 合并防抖，无订阅者零开销）
+        {
+            let weak_log = Arc::downgrade(&shared);
+            shared.logs.set_on_entry(Arc::new(move || {
+                if let Some(s) = weak_log.upgrade() {
+                    s.notify_monitor("log");
+                }
+            }));
+            let weak_trace = Arc::downgrade(&shared);
+            shared.traces.set_on_push(Arc::new(move || {
+                if let Some(s) = weak_trace.upgrade() {
+                    s.notify_monitor("trace");
+                }
+            }));
+        }
+        // 将 KeyPool 健康回报桥接到观察者总线的 keypool.outcome 标准事件（12 规范 §4.3）
+        let weak = Arc::downgrade(&shared);
+        shared
+            .keypools
+            .set_on_report(Arc::new(move |plugin_id, pool_id, key_id, outcome| {
+                let Some(s) = weak.upgrade() else {
+                    return;
+                };
+                s.notify_monitor("keypool");
+                let (outcome_str, cooldown_ms) = match outcome {
+                    KeyOutcome::Ok => ("ok", None),
+                    KeyOutcome::RateLimited(d) => {
+                        ("rate_limited", d.map(|dur| dur.as_millis() as u64))
+                    }
+                    KeyOutcome::TransientError => ("transient_error", None),
+                    KeyOutcome::Unauthorized => ("unauthorized", None),
+                };
+                s.pipeline.emit_event(
+                    &s,
+                    "keypool.outcome",
+                    json!({
+                        "plugin_id": plugin_id,
+                        "pool_id": pool_id,
+                        "key_id": key_id,
+                        "outcome": outcome_str,
+                        "cooldown_ms": cooldown_ms,
+                    }),
+                    &[],
+                );
+            }));
+        Ok(shared)
+    }
+
+    /// 请求优雅停机（管理面 `/api/v1/shutdown`、IPC `stop`、信号处理共用）。
+    pub fn request_shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
+
+    /// 本节点全局唯一不可变身份。
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    /// 当前配置修订号。
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    /// 网关当前 Unix 毫秒时间戳（与 `HostKeyPools` 共用同一时钟轴）。
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.clock.now_unix_ms()
+    }
+
+    /// 广播一条事件（无订阅者时静默丢弃）。
+    pub(crate) fn emit(&self, event: &str, data: Value) {
+        let _ = self.events.send(Event {
+            event: event.to_string(),
+            revision: self.revision(),
+            data,
+        });
+    }
+
+    /// 实时监控（日志、追踪、KeyPool 健康）事件驱动推送：
+    /// - 无任何 SSE 订阅者连接时直接返回，零分配、零定时任务；
+    /// - 有订阅者时首条立即广播 `monitor.updated`，250ms 窗口内的突发事件自动合并为一次尾随推送。
+    pub(crate) fn notify_monitor(self: &Arc<Self>, kind: &'static str) {
+        if self.events.receiver_count() == 0 {
+            return;
+        }
+        const COALESCE_MS: u64 = 250;
+        let now_ms = (self.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);
+        let last = self.monitor_last_emit_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last) >= COALESCE_MS
+            && self
+                .monitor_last_emit_ms
+                .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.emit("monitor.updated", json!({ "kind": kind }));
+            return;
+        }
+        if !self.monitor_pending.swap(true, Ordering::AcqRel)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let weak = Arc::downgrade(self);
+            handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(COALESCE_MS)).await;
+                let Some(s) = weak.upgrade() else { return };
+                s.monitor_pending.store(false, Ordering::Release);
+                if s.events.receiver_count() == 0 {
+                    return;
+                }
+                let ts = (s.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);
+                s.monitor_last_emit_ms.store(ts, Ordering::Release);
+                s.emit("monitor.updated", json!({ "kind": "coalesced" }));
+            });
+        }
+    }
+
+    /// 修改配置：闭包里改，成功后落盘、递增修订号并广播 `config.changed`。
+    pub(crate) fn mutate_config<T>(
+        &self,
+        what: &str,
+        f: impl FnOnce(&mut GatewayConfig) -> Result<T, GatewayError>,
+    ) -> Result<T, GatewayError> {
+        let out = {
+            let mut cfg = self.config.write().unwrap_or_else(PoisonError::into_inner);
+            let mut next = cfg.clone();
+            let out = f(&mut next)?;
+            next.save(&self.dirs.data.join("gateway.json"))
+                .map_err(|e| GatewayError::Config(e.to_string()))?;
+            *cfg = next;
+            out
+        };
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.emit("config.changed", json!({ "what": what }));
+        Ok(out)
+    }
+
+    /// 读配置快照。
+    pub(crate) fn config(&self) -> GatewayConfig {
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Snapshot of the outbound discovery/registry HTTP client (hot-swappable via `PUT /api/v1/network`).
+    pub(crate) fn http_client(&self) -> Arc<reqwest::Client> {
+        self.http.load_full()
+    }
+
+    /// Persist `network.toml` atomically and hot-swap `http` and plugin `ReqwestTransport`
+    /// without restarting the daemon.
+    pub(crate) fn apply_network_config(
+        &self,
+        net_cfg: &zenpie_x::proxy::NetworkConfig,
+    ) -> Result<zenpie_x::proxy::NetworkConfig, GatewayError> {
+        let normalized = net_cfg.normalized();
+        normalized
+            .validate()
+            .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        let gw_net = self.config().net;
+        let core_net = build_net_config(&gw_net, Some(normalized.clone()))?;
+        let clients =
+            build_outbound_clients_from_net(&core_net, self.http_policy.allow_private_ip)?;
+        zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
+            .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
+        self.http.store(Arc::new(clients.discovery_http));
+        self.plugin_transport.swap_client(clients.plugin_http);
+        self.plugin_private_transport
+            .swap_client(clients.plugin_private_http);
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.emit(
+            "network.updated",
+            json!({ "mode": format!("{:?}", normalized.mode).to_ascii_lowercase() }),
+        );
+        Ok(normalized)
+    }
+
+    /// Whether any installed plugin on disk declares `slot`.
+    pub(crate) fn has_installed_slot(&self, slot: Slot) -> bool {
+        lock(&self.plugins).values().any(|rec| {
+            rec.candidate
+                .as_ref()
+                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == slot))
+        })
+    }
+
+    /// Whether an external `Slot::Mcp` plugin is currently active on the gateway.
+    pub(crate) fn mcp_enabled(&self) -> bool {
+        self.bus.active(Slot::Mcp).is_some()
+            || lock(&self.plugins).values().any(|rec| {
+                matches!(rec.state, PluginState::Active { .. })
+                    && rec
+                        .candidate
+                        .as_ref()
+                        .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Mcp))
+            })
+    }
+
+    /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。
+    pub(crate) fn init_keypools(&self) -> Result<(), GatewayError> {
+        let cfg = self.config();
+        for (plugin, pools) in &cfg.keypools {
+            for pool in pools.keys() {
+                self.replace_keypool(&cfg, plugin, pool)?;
+            }
+        }
+        self.keypools.retain_pools(|plugin, pool| {
+            cfg.keypools
+                .get(plugin)
+                .is_some_and(|pools| pools.contains_key(pool))
+        });
+        self.restore_keypool_health();
+        Ok(())
+    }
+
+    /// 运行期按配置重建 KeyPool：保留其它 Key 的实时健康状态、清理已删池内存明文，并同步落盘健康态。
+    pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
+        self.rebuild_keypools_resetting(None)
+    }
+
+    /// 运行期按配置重建 KeyPool，并可选清除某把已轮换凭据的陈旧 `invalid`/`cooldown` 健康态。
+    pub(crate) fn rebuild_keypools_resetting(
+        &self,
+        reset_key: Option<(&str, &str, u64)>,
+    ) -> Result<(), GatewayError> {
+        let single = reset_key.map(|(p, pool, id)| vec![(p.to_string(), pool.to_string(), id)]);
+        self.rebuild_keypools_resetting_many(single.as_deref().unwrap_or(&[]))
+    }
+
+    /// 运行期按配置重建 KeyPool，并批量清除已轮换凭据的陈旧 `invalid`/`cooldown` 健康态。
+    pub(crate) fn rebuild_keypools_resetting_many(
+        &self,
+        reset_keys: &[(String, String, u64)],
+    ) -> Result<(), GatewayError> {
+        let now_ms = zenpie_x::now_unix_ms();
+        let mut live_health = self.keypools.export_health(now_ms);
+        if !reset_keys.is_empty() {
+            live_health.retain(|rec| {
+                !reset_keys.iter().any(|(plugin_id, pool_id, key_id)| {
+                    rec.plugin_id == *plugin_id && rec.pool_id == *pool_id && rec.key_id == *key_id
+                })
+            });
+        }
+        let cfg = self.config();
+        for (plugin, pools) in &cfg.keypools {
+            for pool in pools.keys() {
+                self.replace_keypool(&cfg, plugin, pool)?;
+            }
+        }
+        self.keypools.retain_pools(|plugin, pool| {
+            cfg.keypools
+                .get(plugin)
+                .is_some_and(|pools| pools.contains_key(pool))
+        });
+        if !live_health.is_empty() {
+            self.keypools.restore_health(&live_health, now_ms);
+        }
+        self.flush_keypool_health();
+        Ok(())
+    }
+
+    pub(crate) fn replace_keypool(
+        &self,
+        cfg: &GatewayConfig,
+        plugin: &str,
+        pool: &str,
+    ) -> Result<(), GatewayError> {
+        let spec = cfg
+            .keypools
+            .get(plugin)
+            .and_then(|pools| pools.get(pool))
+            .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?;
+        let keys = cfg
+            .pool_keys(&self.key, plugin, pool)
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
+        let slots = keys
+            .into_iter()
+            .map(|k| {
+                (
+                    KeySlot::new(KeyId(k.id))
+                        .with_weight(k.weight)
+                        .with_priority(k.priority),
+                    k.secret,
+                )
+            })
+            .collect();
+        self.keypools.insert(
+            plugin,
+            pool,
+            PoolConfig {
+                strategy: spec.strategy,
+                ..PoolConfig::default()
+            },
+            slots,
+            Arc::new(self.clock.clone()),
+        );
+        Ok(())
+    }
+
+    fn restore_keypool_health(&self) {
+        let path = self.dirs.keypool_health_path();
+        let (file, quarantined): (KeypoolHealthFile, _) = zenpie_x::load_json_or_quarantine(&path);
+        if let Some(backup) = quarantined {
+            tracing::warn!(
+                backup = %backup.display(),
+                "keypool-health.json 损坏，已备份并回退为默认健康态"
+            );
+        }
+        if !file.entries.is_empty() {
+            self.keypools
+                .restore_health(&file.entries, zenpie_x::now_unix_ms());
+        }
+    }
+
+    /// 立即将当前 KeyPool 冷却与失效状态原子落盘至 `state/keypool-health.json`（绝不含明文）。
+    pub fn flush_keypool_health(&self) {
+        let now_ms = zenpie_x::now_unix_ms();
+        let payload = KeypoolHealthFile {
+            schema_version: 1,
+            updated_at_ms: now_ms,
+            entries: self.keypools.export_health(now_ms),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+            let _ = zenpie_x::atomic_write(&self.dirs.keypool_health_path(), &bytes);
+        }
+    }
+
+    /// KeyPool 健康状态 1s 防抖后台落盘循环（11 规范 §3.2）。
+    pub(crate) async fn run_keypool_health_flusher(
+        self: Arc<Self>,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        loop {
+            let dirty = tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => false,
+                () = self.keypool_health_dirty.notified() => true,
+            };
+            if !dirty {
+                self.flush_keypool_health();
+                break;
+            }
+            // 1 秒防抖合并高频回报
+            let stopped = tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => true,
+                () = tokio::time::sleep(std::time::Duration::from_secs(1)) => false,
+            };
+            self.flush_keypool_health();
+            if stopped {
+                break;
+            }
+        }
+    }
+
+    /// 优雅停机前刷盘全部缓冲日志与运行态。
+    pub(crate) fn flush_on_shutdown(&self) {
+        self.flush_keypool_health();
+        self.logs.flush();
+    }
+
+    pub(crate) fn save_ledger(&self) -> Result<(), GatewayError> {
+        let text = lock(&self.ledger).to_toml().map_err(GatewayError::Config)?;
+        zenpie_x::atomic_write_restricted(
+            &self.dirs.data.join("trust-ledger.toml"),
+            text.as_bytes(),
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))
+    }
+}

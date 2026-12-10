@@ -1,89 +1,75 @@
-# zenpie 桌面端界面与布局纪律
+# ZenPie 桌面端界面与布局规范
 
-> 定位：只记录代码与测试无法覆盖的视觉、交互工艺、导航防膨胀和系统托盘边界；具体色板、字号、尺寸和组件实现以代码为准。
-> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[09-mcp-hub.md](09-mcp-hub.md)、[10-skills-hub.md](10-skills-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
-
-## 1. Google Material 3 视觉框架与主题引擎
-
-zenpie 桌面端采用 **Google Material 3 / Workspace 色调框架**：启动即进入实时工作区，不做欢迎横幅，以低噪色阶层级、充足留白、清晰排版和零术语日常中文文案承载高信息密度。
-
-### 1.1 色调层级与去噪
-
-- **壳层与工作表分离**：外层着色壳层（`surface_shell`）包裹 `16px` 圆角抬升主工作区工作表（`surface_canvas`），内容区最大宽度 `1200px`（常量真源见 [tokens.rs](../../crates/desktop/src/tokens.rs)）。
-- **禁止卡片套卡片**：用色阶容器（`surface_container`）、纵向留白与 `1px` 色调分隔线分区，不在边框卡片内再嵌套边框卡片。
-- **不放静态装饰胶囊**：卡片与列表不堆静态分类徽章；圆角胶囊只留给可交互控件和真实运行状态。
-- **单主操作与直白中文**：每个页面或抽屉最多 1 个主强调按钮；导航、顶栏、命令面板、设置页与托盘统一使用零术语日常中文文案，页面直接以 H1 开篇，标题上方不加眉标（eyebrow）或装饰编号。
-
-### 1.2 六套主题、动态强调色与排版动效
-
-- **6 套预设主题 × 7 种强调色**：内置实体双色 `GoogleLight`（纯净浅色，默认）/ `GoogleDark`（炭墨深色）、系统磨砂 `FrostedLight`（磨砂冰白，Windows 11 Mica / macOS 模糊）/ `FrostedObsidian`（磨砂黑曜，Windows 11 MicaAlt / macOS 模糊）、半透明渐变 `AuroraGlass`（极光渐变）/ `MistGradient`（晨雾渐变），配合 `AppearanceMode`（跟随系统 / 浅色 / 深色）与 7 种 Material 3 强调色（`GoogleBlue`、`Indigo`、`Teal`、`Emerald`、`Amber`、`Rose`、`Graphite`）。
-- **WCAG AA 对比度不变量**：全量 6 × 7 组合（含深色渐变变体）均由 [layout.rs](../../crates/desktop/tests/layout.rs) 验证主正文对比度 `> 12:1`，次正文、强调文字、主按钮与激活导航胶囊 `>= 4.5:1`。
-- **字体与 `90–125%` 缩放**：支持 UI 无衬线与等宽字体选择器及 5 档文本缩放（`90% / 100% / 110% / 115% / 125%`，通过 `rem` 基准全局联动并支持 `Ctrl/Cmd + / - / 0`）；偏好以 `schema_version = 2` 持久化于 `~/.zenpie/config/desktop.json`（[prefs.rs](../../crates/desktop/src/prefs.rs)）。等宽字体仅用于路径、模型 ID、API Key 掩码、端点、Diff 与日志；计数、延迟、额度与 Token 数值开启 `tabular-nums`；英文标签用句首大写，非代码正文不低于 13px。
-- **克制动效（`ui::motion`）**：[ui.rs](../../crates/desktop/src/ui.rs) 将二级导航展开（`150ms`）、页面切入（`160ms`）、浮层弹出（`170ms`）、侧栏宽度过渡（`180ms`）与抽屉滑入（`190ms`）统一收敛在 `150–220ms` 无回弹 `m3_ease_out` 缓动内，全部遵循 `reduce_motion` 偏好开关；列表与 Diff 滚动保持原生即时响应。
+> 定位：只记录代码与自动化检查表达不了的视觉层级、零黑话交互纪律、导航防膨胀约束与系统托盘行为；具体色板、字号、圆角和组件实现以代码为准。
+> 配套文档：[01-architecture.md](01-architecture.md)、[03-plugin-abi.md](03-plugin-abi.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[09-mcp-hub.md](09-mcp-hub.md)、[10-skills-hub.md](10-skills-hub.md)、[11-persistence-and-caching.md](11-persistence-and-caching.md)。
 
 ---
 
-## 2. 全局主骨架与二级可折叠导航
+## 1. 石墨中性视觉框架、主题与零空闲开销动效
 
-窗口断点、三平台标题栏与页面模板映射见 [shell.rs](../../crates/desktop/src/shell.rs)、[tokens.rs](../../crates/desktop/src/tokens.rs) 与 [layout.rs](../../crates/desktop/tests/layout.rs)。
+ZenPie 桌面端启动即进入实时工作台，不设欢迎横幅或营销卡片，统一使用直白自然的日常中文文案（零内部架构黑话）。
 
-### 2.1 顶栏与远端作用域提示
+### 1.1 色调层级与去噪纪律
 
-- 顶栏固定 `46px` 高，提供侧栏折叠切换、隐私掩码开关（隐藏账号与凭据片段）和快捷外观浮层；单节点运行时左侧仅显示本地实例，配置 2 个及以上节点后升级为「联邦视图 + 按本机 / 内网 / 远端分组下钻」双态选择器。
-- 切入非本机节点后，右侧常驻单行远端作用域提示（标明节点名与安全域）并提供返回联邦视图入口；远端作用域下的确认、更新与回滚弹窗顶部必须打印目标节点名、安全域、`instance_id` 与管理面 URL。
+- **中性石墨默认与工作表分离**：默认采用 `GraphiteLight`（纯净石墨浅色，深色系统对应 `GraphiteDark`，对齐 [ADR-0008](../adr/0008-Generate-brand-assets-from-code-with-graphite-li.md)）冷中性外层壳层包裹纯白抬升卡片画布，分段控件轨道比表面深一阶以突出滑动指示块微阴影，同心圆角满足 `inner_radius = outer_radius - track_padding`（真源见 [`crates/zenpie-desktop/src/tokens.rs`](../../crates/zenpie-desktop/src/tokens.rs)）。
+- **扁平页内展开、拒绝三层弹窗叠弹窗**：多密钥管理、完整模型列表、备用路线编辑、模型别名、4×4 接口格式兼容矩阵与发现黄页均在页内分段标签或可展开浅底面板中直接完成，不为高频操作叠加多层模态框。
+- **色盲友好状态与单主操作**：错误与异常状态同时绑定语义柔和底色与明确图形符号（不单靠红绿圆点区分）；每个页面或抽屉最多保留 1 个主强调按钮，页面直接以 H1 开篇。
 
-### 2.2 零手调 API 空状态
+### 1.2 主题、字体按需下载与 `0.0%` 空闲动效
 
-日常高频配置（供应商 `KeyPool`、路由、MCP、技能库、AI 工具同步）必须在原生表单与抽屉中完成闭环；任何空状态或配置页严禁提示用户手动调用 `POST /api/v1/...` 或命令行。
+- **多主题 × WCAG AA 强调色矩阵**：内置石墨中性、Material 3 实体双色、系统原生磨砂与半透明渐变等 12 套以上主题及 10 种以上强调色，全量组合均由 [`crates/zenpie-desktop/tests/layout.rs`](../../crates/zenpie-desktop/tests/layout.rs) 强制校验正文与交互控件满足 WCAG AA（`>= 4.5:1`，主正文 `> 12:1`）。
+- **精选字体与 `90–125%` 缩放**：提供 7 套字体方案（实时检测系统已装字体，支持按需一键下载开源字体至 `~/.zenpie/data/fonts/` 热加载生效）与 5 档全局文本缩放（`90%–125%`），持久化于 `~/.zenpie/config/desktop.json`（[`crates/zenpie-desktop/src/prefs.rs`](../../crates/zenpie-desktop/src/prefs.rs)）。数值列开启 `tabular-nums`，等宽字体仅用于路径、模型 ID、密钥掩码、接口地址、Diff 与日志。
+- **布局绑定动效与零空闲占用**：分段标签采用临界阻尼弹簧过渡位置与宽度（首次挂载直接到位不飞入），右侧滑出详情面板与顶栏浮层统一经 `Presence` 完成入场与退场并在退场后彻底卸载，加载骨架仅在首次拉取且列表为空时挂载；**静止与悬停后绝不持续请求动画帧，保持 `0.0%` 空闲 CPU/GPU 占用**，并完整遵循 `reduce_motion` 无障碍开关。
 
-### 2.3 二级可折叠侧栏与防膨胀规则
+---
 
-侧栏在 `228px` 展开态与 `64px` 图标轨之间切换（窗口 `< 1080px` 自动收起，支持 `Ctrl/Cmd + B` 切换）；选中项使用全圆角胶囊（full-pill），二级子项缩进并配 `1px` 纵向色调引导线。导航树由 [shell.rs](../../crates/desktop/src/shell.rs)、[layout.rs](../../crates/desktop/tests/layout.rs) 与 [manifest.rs](../../crates/zenpie-host/tests/manifest.rs) 守卫：
+## 2. 全局主骨架、远程服务器切换与二级侧栏
+
+### 2.1 常驻顶栏 `本机 ▾ / 远程服务器 ▾` 工作区切换器
+
+- 顶栏固定高度，左侧常驻工作区切换胶囊（即使尚未添加远程服务器也始终可见）：
+  - 本机模式显示 `● 本机 ▾`；展开浮层底部直接提供 **`+ 连接远程服务器…`**（支持一键粘贴 Docker 首启或 `zenpie key pair` 输出的 `zenpie://connect?...` 配对串，自动识别地址与管理密钥、测试连通性并存入系统钥匙串，见 [ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)）。
+  - 切换到远程 Linux Docker 服务器后，顶栏切换为醒目的远程服务器胶囊并展示单行提示条与一键 **`切回本机`** 入口，直接管理该服务器的模型供应商、密钥、路由、插件、MCP 服务与运行日志；同时支持在 `Ctrl/Cmd + K` 命令面板直接粘贴 `zenpie://connect?...` 配对串。
+- 顶栏右侧提供侧栏折叠切换、隐私掩码开关、快捷外观浮层与更新完成后自动收起的轻提示。
+
+### 2.2 二级可折叠侧栏与防膨胀硬规则
+
+侧栏在展开态与紧凑图标轨之间切换（支持 `Ctrl/Cmd + B` 及窄窗口自动收起），导航结构由 [`crates/zenpie-desktop/src/shell.rs`](../../crates/zenpie-desktop/src/shell.rs)、[`crates/zenpie-desktop/tests/layout.rs`](../../crates/zenpie-desktop/tests/layout.rs) 与 [`crates/zenpie-host/tests/manifest.rs`](../../crates/zenpie-host/tests/manifest.rs) 守卫：
 
 1. **顶部固定**：`总览`。
-2. **工作台**：`AI 工具` 与动态折叠组 `工具与技能`（包含 `MCP 工具`、`技能库` 及已激活的社区独占能力插件）。
-3. **模型与服务（折叠组）**：`模型供应商`、`路由与限制`、`本地网关与密钥`。
-4. **使用情况（折叠组）**：`用量与额度`、`请求记录`、`运行日志`。
-5. **扩展**：`插件管理`（聚合全部 / 模型源 / AI 工具 / 请求处理 / 数据统计 / 插件市场 6 个标签页）。
-6. **底部固定**：`设置` 折叠组（`外观与字体` / `网络与代理` / `常规与托盘` / `多设备同步` / `存储与更新`）与可点击复制的本地服务状态胶囊（如 `本地服务运行中 · :3625`）。
+2. **工作台**：`AI 工具`（仅展示已安装的适配器插件）与动态折叠组 `工具与技能`（按实际安装的独占插件动态展示 `MCP 服务`、`技能库` 及其他核心能力页；对应核心插件未安装或停用时不留空壳，整组无激活项时自动隐藏）。
+3. **模型与服务（折叠组）**：`模型供应商`（左栏品牌筛选 + 右栏「密钥与接入 / 可用模型 / 连接设置与诊断」三段式页内工作区）、`路由与转发`（备用路线与别名、上下文与思考深度、4×4 接口格式兼容、请求处理顺序）、`本地服务与密钥`。
+4. **使用情况（折叠组）**：`用量与额度`、`请求记录`（含真实流量流向画布与空闲待机视图）、`运行日志`。
+5. **插件管理**：顶层拆分为 **`已安装`** 与 **`插件市场`** 两个分段视图，下方共享 **7 类正交分类胶囊**——`全部` | `核心组件`（`mcp`、`skills`、`router`、`protocol`，含 4 卡核心组件状态栏） | `模型供应商`（`provider`） | `AI 工具`（`agent`） | `实用工具`（`tools`） | `请求处理`（`middleware`） | `用量统计`（`observer`），配合右侧滑出详情与设置面板。
+6. **底部固定**：`设置` 折叠组（`外观与字体` / `网络与代理` / `常规与托盘` / `多设备同步` / `存储与更新`）与简洁的本地服务状态提示（不含冗余端口号后缀）。
 
-**按需启用与严格隐藏约束**：
+**防膨胀与零手调 API 红线**：
 
-- 全新安装默认关闭内置 MCP 与技能库（`mcp_enabled = false`、`skills_enabled = false`），侧栏保持清爽不出现空壳入口；当存在旧数据迁移、安装外部 `mcp` / `skills` 独占插件，或在「插件管理」/「设置 -> 常规与托盘」一键开启时自动启用。
-- `mcp_enabled` 或 `skills_enabled` 关闭时严格隐藏对应子项；无任何启用能力时整组隐藏 `工具与技能` 父级（同时隐藏托盘浮层中的 `工具与技能` 标签页）。WebSearch 作为 MCP 工具归入 `MCP 工具`，不单设侧栏入口。
-- 多例插件（`provider.*`、`agent.*`、`middleware.*`、`observer.*`）及 `router` 扩展不允许向侧栏新增独立菜单，统一收敛在固定工作区或「插件管理」内部。
-
----
-
-## 3. 系统托盘与磨砂浮层
-
-托盘锚点计算、关闭策略与双浮层渲染实现于 [tray.rs](../../crates/desktop/src/tray.rs) 与 [tray_popover.rs](../../crates/desktop/src/tray_popover.rs)。
-
-- **Windows / macOS 常驻托盘（无原生 `muda` 菜单）**：Windows 与 macOS 仅依赖 `tray-icon` 承载托盘图标事件，所有交互浮层由 GPUI 按当前主题色板自绘磨砂渲染，不引入原生灰色 OS 菜单；Linux 保持零托盘依赖与关闭主窗口即退出的原有行为。
-- **左键 `440px` 磨砂迷你浮层（`TrayPopoverView`）**：固定宽 `440px`、自适应高 `340–500px`、`16px` 圆角、原生模糊背景与 `170ms` 入场动效，失焦或按 `Esc` 收起。`打开主窗口` 按钮按托盘停靠边就近放置（macOS 顶部菜单栏置于顶栏，Windows 底部任务栏置于底栏）；内含 3–4 个日常中文胶囊标签页：`AI 工具`、`用量`、`本地服务`，以及仅在 MCP 或技能库启用时显示的 `工具与技能`。
-- **右键 `248px` 磨砂快捷菜单（`TrayMenuView`）**：固定宽 `248px`、高 `220–340px`、`14px` 圆角自绘 GPUI 磨砂菜单，提供打开主窗口、本地服务暂停/恢复、复制服务地址、检查更新与双退出选项：`仅退出界面（保持本地服务运行）` 与 `全部退出（含本地服务）`。
-- **关闭入托盘与静默自启**：Windows 与 macOS 默认开启 `close_to_tray`，关闭主窗口隐藏到托盘并保持 `zenpied` 与 SSE 运行（`--demo`、`--exit-after-ms` 与显式退出除外）；登录自启默认附带 `--minimized` 静默驻留托盘（[win_install.rs](../../crates/desktop/src/win_install.rs)）。
+- 多例扩展插件（`provider`、`agent`、`tools`、`middleware`、`observer`）以及 `router`、`protocol` 严禁向一级侧栏插入菜单项。
+- `MCP 服务` 与 `技能库` 页内统一提供 **`已添加与分配 | 发现黄页`** 顶栏切换、全宽二维按 AI 工具启用矩阵与粘贴自动识别导入（支持直接粘贴 `mcpServers` JSON、`https://.../mcp` 或 `owner/repo`）；任何空状态严禁引导用户手敲 `curl` 或手调 `/api/v1/...`。
 
 ---
 
-## 4. 运行时体验边界
+## 3. 系统托盘、自绘磨砂浮层与低内存驻留
 
-- **本地优先、首帧零阻塞**：打开「插件管理」「MCP 工具」「技能库」首帧立即可见本地已装条目与缓存快照，不因等待远端索引遮罩本地列表；后台刷新失败仅轻态提示离线缓存与上次同步时间。
-- **配额按需加载**：[usage.rs](../../crates/desktop/src/ui/usage.rs) 仅在首次进入「用量与额度」、点击手动刷新或托盘浮层主动刷新时请求 `GET /api/v1/providers/quota`，严禁随 SSE 心跳或配置事件轮询上游额度接口。
-- **插件隔离与降级**：社区插件视图外围保留 `1px` 轻边界与来源抬头；未知声明节点 `DeclNode::Unknown` 与未知配置字段 `FieldKind::Unknown` 局部降级为单行提示；单插件超时或崩溃仅在局部报错并提供重试。
-- **远端无头节点与只读提示**：远端无头节点作用域下，「AI 工具」与「技能库」页明示本机落盘仅在 `zenpie-agent` 执行并提供返回入口；未配置管理 Key 的只读推理节点隐藏写操作控件。
+实现真源见 [`crates/zenpie-desktop/src/tray.rs`](../../crates/zenpie-desktop/src/tray.rs) 与 [`crates/zenpie-desktop/src/tray_popover.rs`](../../crates/zenpie-desktop/src/tray_popover.rs)：
+
+- **Windows / macOS 常驻托盘（零原生灰色菜单）**：仅使用 `tray-icon` 接收图标点击事件，左键 `440px` 快捷状态浮层与右键 `248px` 快捷菜单均由 GPUI 按当前主题自绘渲染，点击外部或按 `Esc` 自动收起。
+- **清晰区分两种退出**：右键菜单明确区分 **`仅退出界面（保持本地服务运行）`** 与 **`全部退出（含本地服务）`**。
+- **关闭到托盘低内存回收与静默自启**：默认关闭主窗口时销毁窗口并脱离 GPU/VSync 进入低内存驻留，保持后台 `zenpie serve` 运行；登录自启传入 `--gui --minimized` 静默驻留托盘（[`crates/zenpie-desktop/src/win_install.rs`](../../crates/zenpie-desktop/src/win_install.rs)）。
 
 ---
 
-## 5. 代码实现索引
+## 4. 运行时体验边界与代码索引
 
-| 关注点 | 真源路径 |
+- **本地优先首帧零阻塞**：打开「插件管理」「MCP 服务」「技能库」首帧直接渲染本地已装资产与缓存快照，后台刷新不遮罩已有列表。
+- **额度按需查询**：仅在进入「用量与额度」或用户主动刷新时请求 `GET /api/v1/providers/quota`，不随后台心跳轮询上游。
+- **远程服务器作用域边界**：切换到远程服务器工作区时，仅在本机执行的页面（`AI 工具`、本机 `技能库`）清晰说明原因并提供一键将本机 AI 工具接入该远程服务器的快捷入口；仅配置了 AI 调用密钥而无管理密钥的服务器自动以只读模式展示。
+
+| 模块关注点 | 源码真源 |
 | --- | --- |
-| Material 3 主题、强调色、字号与尺寸 | [tokens.rs](../../crates/desktop/src/tokens.rs) |
-| 桌面外观、字体、缩放与托盘偏好持久化 | [prefs.rs](../../crates/desktop/src/prefs.rs) |
-| 二级折叠导航、按需显隐与页面模板 | [shell.rs](../../crates/desktop/src/shell.rs)、[pages.rs](../../crates/desktop/src/pages.rs) |
-| `desktop::ui` 主壳层、动效与页面渲染 | [ui.rs](../../crates/desktop/src/ui.rs)、[crates/desktop/src/ui/](../../crates/desktop/src/ui/) |
-| 系统托盘状态、磨砂双浮层与 Windows 自安装 | [tray.rs](../../crates/desktop/src/tray.rs)、[tray_popover.rs](../../crates/desktop/src/tray_popover.rs)、[win_install.rs](../../crates/desktop/src/win_install.rs) |
-| 矩阵、插件与联邦控制器 | [matrix.rs](../../crates/desktop/src/matrix.rs)、[plugins.rs](../../crates/desktop/src/plugins.rs)、[federation.rs](../../crates/desktop/src/federation.rs) |
-| 声明式 UI 契约与测试 | [crates/zenpie-decl/](../../crates/zenpie-decl/)、[contract.rs](../../crates/zenpie-decl/tests/contract.rs) |
-| WCAG 对比度、布局与防膨胀回归测试 | [layout.rs](../../crates/desktop/tests/layout.rs)、[manifest.rs](../../crates/zenpie-host/tests/manifest.rs) |
+| 主题色板、强调色、字体方案与尺寸常量 | [`crates/zenpie-desktop/src/tokens.rs`](../../crates/zenpie-desktop/src/tokens.rs)、[`crates/zenpie-desktop/src/prefs.rs`](../../crates/zenpie-desktop/src/prefs.rs) |
+| 侧栏导航树、7 类插件分类与页面路由 | [`crates/zenpie-desktop/src/shell.rs`](../../crates/zenpie-desktop/src/shell.rs)、[`crates/zenpie-desktop/src/ui.rs`](../../crates/zenpie-desktop/src/ui.rs)、[`crates/zenpie-desktop/src/ui/`](../../crates/zenpie-desktop/src/ui/) |
+| 二维分配矩阵、页内发现黄页、插件管理与远程服务器连接 | [`crates/zenpie-desktop/src/matrix.rs`](../../crates/zenpie-desktop/src/matrix.rs)、[`crates/zenpie-desktop/src/hub.rs`](../../crates/zenpie-desktop/src/hub.rs)、[`crates/zenpie-desktop/src/plugins.rs`](../../crates/zenpie-desktop/src/plugins.rs)、[`crates/zenpie-desktop/src/federation.rs`](../../crates/zenpie-desktop/src/federation.rs) |
+| 系统托盘、自绘双浮层与 Windows 自安装 | [`crates/zenpie-desktop/src/tray.rs`](../../crates/zenpie-desktop/src/tray.rs)、[`crates/zenpie-desktop/src/tray_popover.rs`](../../crates/zenpie-desktop/src/tray_popover.rs)、[`crates/zenpie-desktop/src/win_install.rs`](../../crates/zenpie-desktop/src/win_install.rs) |
+| 声明式 UI 契约与 WCAG 对比度回归测试 | [`crates/zenpie-decl/`](../../crates/zenpie-decl/)、[`crates/zenpie-desktop/tests/layout.rs`](../../crates/zenpie-desktop/tests/layout.rs) |

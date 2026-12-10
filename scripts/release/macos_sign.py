@@ -306,6 +306,20 @@ def notarize_file(
         raise SigningError(f"stapler staple 连续 5 次失败：{last_err}")
 
 
+def stage_binaries_for_notarization(paths: Sequence[str], stage: str) -> List[str]:
+    """将待公证二进制拷贝到独立子目录，防止多个同名产物互相覆盖。"""
+    staged: List[str] = []
+    for idx, path in enumerate(paths):
+        parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        bucket = f"{idx:02d}-{parent}" if parent else f"{idx:02d}"
+        bucket_dir = os.path.join(stage, bucket)
+        os.makedirs(bucket_dir, exist_ok=True)
+        dst = os.path.join(bucket_dir, os.path.basename(path))
+        shutil.copy2(path, dst)
+        staged.append(dst)
+    return staged
+
+
 def sign_binaries(paths: Sequence[str], env: Mapping[str, str], *, notarize: bool = False) -> None:
     identity = env.get("APPLE_SIGNING_IDENTITY", "").strip()
     if not identity:
@@ -314,16 +328,14 @@ def sign_binaries(paths: Sequence[str], env: Mapping[str, str], *, notarize: boo
     keychain = env.get("APPLE_KEYCHAIN_PATH", "").strip()
     for path in paths:
         codesign_binary(path, identity, keychain)
-        print(f"Signed binary: {os.path.basename(path)}")
+        print(f"Signed binary: {path}")
 
     if notarize:
         work = tempfile.mkdtemp(prefix="zenpie-notary-bins-")
         try:
             stage = os.path.join(work, "binaries")
             os.makedirs(stage)
-            for path in paths:
-                dst = os.path.join(stage, os.path.basename(path))
-                shutil.copy2(path, dst)
+            stage_binaries_for_notarization(paths, stage)
             zip_path = os.path.join(work, "zenpie-macos-binaries.zip")
             _run(["ditto", "-c", "-k", stage, zip_path])
             notarize_file(zip_path, env, staple=False)
@@ -419,6 +431,24 @@ def self_test() -> None:
         with open(env_file, encoding="utf-8") as f:
             lines = f.read().splitlines()
         assert lines == [f"APPLE_SIGNING_IDENTITY={'A' * 40}", "APPLE_KEYCHAIN_PATH=/tmp/k"], lines
+
+        print("  · 同名二进制公证暂存无冲突")
+        dir_a = os.path.join(tmp, "a")
+        dir_b = os.path.join(tmp, "b")
+        os.makedirs(dir_a)
+        os.makedirs(dir_b)
+        p_a = os.path.join(dir_a, "zenpie")
+        p_b = os.path.join(dir_b, "zenpie")
+        with open(p_a, "wb") as f:
+            f.write(b"binary-a")
+        with open(p_b, "wb") as f:
+            f.write(b"binary-b")
+        stage = os.path.join(tmp, "notary-stage")
+        os.makedirs(stage)
+        staged = stage_binaries_for_notarization([p_a, p_b], stage)
+        assert len(staged) == 2 and staged[0] != staged[1], staged
+        assert open(staged[0], "rb").read() == b"binary-a"
+        assert open(staged[1], "rb").read() == b"binary-b"
 
     print("macos_sign self-test: ok")
 

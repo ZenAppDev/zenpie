@@ -8,7 +8,6 @@
   "docGovernance": true,
   "docDirs": [
     "adr",
-    "specs",
     "guides",
     "architecture",
     "knowledge",

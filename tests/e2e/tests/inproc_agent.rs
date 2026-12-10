@@ -265,10 +265,18 @@ async fn e2e_agent_001_official_agents_sync_and_restore_home() {
             .await
             .expect("detect");
         assert!(detect["binary"].is_null(), "{id}: 沙箱 PATH 为空");
-        let seeded = matches!(agent, "codex" | "claude" | "zed" | "dsh");
         assert_eq!(
-            detect["installed"], seeded,
-            "{id}: 空 PATH 下有预置配置文件的 Agent 判定为已安装，无配置的判定为未安装"
+            detect["installed"],
+            json!(false),
+            "{id}: 空 PATH 下未检测到可执行文件时应判定为未安装"
+        );
+        let seeded = matches!(agent, "codex" | "claude" | "zed" | "dsh");
+        let has_configs = detect["configs"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty());
+        assert_eq!(
+            has_configs, seeded,
+            "{id}: 空 PATH 下有预置配置文件的 Agent 仍应在 configs 列表中返回现有配置文件"
         );
 
         let index = host

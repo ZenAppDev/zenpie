@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// 默认桌面端自启标识。
 pub const DESKTOP_LABEL: &str = "com.zenappdev.zenpie.desktop";
 /// 默认守护进程自启标识。
-pub const DAEMON_LABEL: &str = "com.zenappdev.zenpied";
+pub const DAEMON_LABEL: &str = "com.zenappdev.zenpie.gateway";
 /// macOS 桌面发行包默认 `CFBundleIdentifier`（用于 LaunchAgent `AssociatedBundleIdentifiers` 归属）。
 pub const MACOS_APP_BUNDLE_ID: &str = "com.zenappdev.zenpie";
 
@@ -69,14 +69,14 @@ fn extract_plist_string_value(plist_xml: &str, key: &str) -> Option<String> {
 }
 
 impl AutostartConfig {
-    /// 为桌面端构建默认自启配置。
+    /// 为桌面端构建默认自启配置（显式传入 `--gui`）。
     pub fn desktop(program: PathBuf) -> Self {
         let bundle_id =
             infer_macos_bundle_id(&program).unwrap_or_else(|| MACOS_APP_BUNDLE_ID.into());
         Self {
             label: DESKTOP_LABEL.into(),
             program,
-            args: Vec::new(),
+            args: vec!["--gui".into()],
             description: "ZenPie Desktop".into(),
             associated_bundle_ids: vec![bundle_id],
         }
@@ -409,8 +409,8 @@ mod tests {
     fn sample_cfg() -> AutostartConfig {
         AutostartConfig {
             label: "com.zenappdev.zenpie.desktop".into(),
-            program: PathBuf::from("/Applications/ZenPie App/zenpie-desktop"),
-            args: vec!["--page".into(), "overview".into()],
+            program: PathBuf::from("/Applications/ZenPie App/zenpie"),
+            args: vec!["--gui".into(), "--page".into(), "overview".into()],
             description: "ZenPie Desktop".into(),
             associated_bundle_ids: vec![MACOS_APP_BUNDLE_ID.into()],
         }
@@ -421,7 +421,7 @@ mod tests {
         let cfg = sample_cfg();
         let plist = render_macos_plist(&cfg);
         assert!(plist.contains("<string>com.zenappdev.zenpie.desktop</string>"));
-        assert!(plist.contains("<string>/Applications/ZenPie App/zenpie-desktop</string>"));
+        assert!(plist.contains("<string>/Applications/ZenPie App/zenpie</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
         assert!(plist.contains("<key>LimitLoadToSessionType</key>"));
         assert!(plist.contains("<string>Aqua</string>"));
@@ -431,14 +431,14 @@ mod tests {
         let unit = render_linux_systemd_unit(&cfg);
         assert!(unit.contains("Description=ZenPie Desktop"));
         assert!(
-            unit.contains("ExecStart=\"/Applications/ZenPie App/zenpie-desktop\" --page overview")
+            unit.contains("ExecStart=\"/Applications/ZenPie App/zenpie\" --gui --page overview")
         );
         assert!(unit.contains("WantedBy=default.target"));
 
         let win = render_windows_command(&cfg);
         assert_eq!(
             win,
-            "\"/Applications/ZenPie App/zenpie-desktop\" --page overview"
+            "\"/Applications/ZenPie App/zenpie\" --gui --page overview"
         );
     }
 
@@ -448,7 +448,7 @@ mod tests {
         let app = dir.path().join("ZenPie.app");
         let macos = app.join("Contents/MacOS");
         std::fs::create_dir_all(&macos).expect("mkdir");
-        let exe = macos.join("zenpie-desktop");
+        let exe = macos.join("zenpie");
         std::fs::write(&exe, b"").expect("exe");
         std::fs::write(
             app.join("Contents/Info.plist"),
@@ -469,18 +469,19 @@ mod tests {
             desktop_cfg.associated_bundle_ids,
             vec!["com.zenappdev.zenpie.dev".to_string()]
         );
-        let daemon_cfg = AutostartConfig::daemon(macos.join("zenpied"));
+        assert_eq!(desktop_cfg.args, vec!["--gui".to_string()]);
+        let daemon_cfg = AutostartConfig::daemon(macos.join("zenpie"));
         assert_eq!(
             daemon_cfg.associated_bundle_ids,
             vec!["com.zenappdev.zenpie.dev".to_string()]
         );
 
-        let bare_desktop = AutostartConfig::desktop(PathBuf::from("/usr/local/bin/zenpie-desktop"));
+        let bare_desktop = AutostartConfig::desktop(PathBuf::from("/usr/local/bin/zenpie"));
         assert_eq!(
             bare_desktop.associated_bundle_ids,
             vec![MACOS_APP_BUNDLE_ID.to_string()]
         );
-        let bare_daemon = AutostartConfig::daemon(PathBuf::from("/usr/local/bin/zenpied"));
+        let bare_daemon = AutostartConfig::daemon(PathBuf::from("/usr/local/bin/zenpie"));
         assert!(bare_daemon.associated_bundle_ids.is_empty());
     }
 

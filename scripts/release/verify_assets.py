@@ -6,7 +6,7 @@ from package import FAMILIES, TARGETS, archive_name, sha256_file
 
 def verify(folder, version):
     names = {archive_name(family, version, target) for target in TARGETS for family in FAMILIES}
-    names.add(f'zenpie-desktop-v{version}-aarch64-apple-darwin.dmg')
+    names.add(f'zenpie-v{version}-aarch64-apple-darwin.dmg')
     expected = names | {name + '.sha256' for name in names}
     actual = {p.name for p in folder.iterdir()}
     if expected != actual:

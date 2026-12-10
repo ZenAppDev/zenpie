@@ -1,0 +1,510 @@
+//! 网关变体夹具（ABI `1.0`）：observer、mcp-hub.call-tool 与 middleware，并挂载 provider 与 router 子模块。
+
+use serde_json::Value;
+#[cfg(target_arch = "wasm32")]
+use serde_json::json;
+#[cfg(target_arch = "wasm32")]
+use zenpie_plugin::PluginError;
+use zenpie_plugin::result;
+
+#[cfg(target_arch = "wasm32")]
+use crate::{b64_encode, str_of};
+#[cfg(target_arch = "wasm32")]
+use zenpie_plugin::guest::host;
+
+mod provider;
+mod router;
+
+zenpie_plugin::abi_section!(
+    "provider-plugin",
+    "router-plugin",
+    "mcp-hub-plugin",
+    "middleware-plugin",
+    "observer-plugin"
+);
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn b64(s: &str) -> String {
+    b64_encode(s.as_bytes())
+}
+
+/// 最小 Base64 解码（避免为夹具引入额外依赖）。
+#[cfg(target_arch = "wasm32")]
+fn b64_decode(s: &str) -> Vec<u8> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in s.bytes() {
+        if b == b'=' {
+            break;
+        }
+        let Some(v) = val(b) else {
+            continue;
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn header_str(headers: &Value, name: &str) -> Option<String> {
+    let arr = headers.as_array()?;
+    for h in arr {
+        if str_of(h, "name").eq_ignore_ascii_case(name) {
+            let raw = b64_decode(str_of(h, "value"));
+            return Some(String::from_utf8_lossy(&raw).into_owned());
+        }
+    }
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn upsert_header(headers: &mut Vec<Value>, name: &str, value: &str) {
+    headers.retain(|h| !str_of(h, "name").eq_ignore_ascii_case(name));
+    headers.push(json!({"name": name, "value": b64(value)}));
+}
+
+// ------------------------------------------------------------ observer：行为开关 + 管线标准事件
+
+zenpie_plugin::export!("observer", "on-event", on_event);
+zenpie_plugin::export!("observer", "flush", flush);
+
+#[cfg(target_arch = "wasm32")]
+fn flush(_: Value) -> Option<Value> {
+    let cfg = host::settings("default", None).unwrap_or(Value::Null);
+    if str_of(&cfg, "mode") == "ledger" {
+        let count = host::storage_read("flush_count")
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            + 1;
+        let _ = host::storage_write("flush_count", count.to_string().as_bytes());
+        let events_len = host::storage_read("events.ndjson")
+            .ok()
+            .flatten()
+            .map(|b| String::from_utf8_lossy(&b).lines().count())
+            .unwrap_or(0);
+        let summary = json!({"flush_count": count, "events": events_len});
+        let _ = host::storage_write("flush.json", summary.to_string().as_bytes());
+    }
+    result(Ok(Value::Null))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn flush(_: Value) -> Option<Value> {
+    result(Ok(Value::Null))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn handle_standard_observer_event(event_type: &str, payload: &Value) -> Option<Value> {
+    let cfg = host::settings("default", None).unwrap_or(Value::Null);
+    match str_of(&cfg, "mode") {
+        "ledger" => {
+            let mut existing = host::storage_read("events.ndjson")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let line = json!({"event_type": event_type, "payload": payload}).to_string();
+            existing.extend_from_slice(line.as_bytes());
+            existing.push(b'\n');
+            result(host::storage_write("events.ndjson", &existing).map(|()| Value::Null))
+        }
+        "slow" => {
+            let ms = cfg["ms"].as_u64().unwrap_or(500);
+            host::sleep_ms(ms);
+            result(Ok(Value::Null))
+        }
+        "trap" => panic!("observer fixture trap on {event_type}"),
+        _ => result(Ok(Value::Null)),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn on_event(args: Value) -> Option<Value> {
+    let payload = args.get("payload").cloned().unwrap_or(Value::Null);
+    match str_of(&args, "event-type") {
+        "echo" => result(Ok(payload)),
+        "spin" => {
+            let mut x: u64 = 0;
+            loop {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }
+        "grow" => {
+            // 每轮 1 MiB，直到撞上宿主 ResourceLimiter 的线性内存上限
+            let mut hoard: Vec<Vec<u8>> = Vec::new();
+            loop {
+                hoard.push(vec![1u8; 1 << 20]);
+                std::hint::black_box(&hoard);
+            }
+        }
+        "panic" => panic!("fixture panic: {payload}"),
+        "sleep" => {
+            host::sleep_ms(payload["ms"].as_u64().unwrap_or(0));
+            result(Ok(json!("slept")))
+        }
+        "settings" => result(host::settings(str_of(&payload, "module"), None)),
+        "emit" => {
+            host::emit("default", &payload);
+            result(Ok(Value::Null))
+        }
+        "storage" => result(storage(&payload)),
+        "http" => result(http_text(&payload["req"])),
+        "http-full" => result(http_full(&payload["req"])),
+        "http-then-storage" => result(http_then_storage(&payload)),
+        "bus" => result(host::bus_invoke(
+            str_of(&payload, "slot"),
+            str_of(&payload, "method"),
+            &payload["payload"],
+        )),
+        "keypool" => {
+            let pool = str_of(&payload, "pool");
+            result(host::keypool_acquire(pool).map(|(key_id, _)| {
+                if let Some(outcome) = payload["report"].as_str() {
+                    host::keypool_report(
+                        pool,
+                        &key_id,
+                        outcome,
+                        payload["retry-after-ms"].as_u64(),
+                    );
+                }
+                json!(key_id)
+            }))
+        }
+        "log-secret" => {
+            let pool = str_of(&payload, "pool");
+            result(host::keypool_acquire(pool).map(|(key_id, secret)| {
+                host::log(2, &format!("using key {key_id} = {secret}"));
+                json!(key_id)
+            }))
+        }
+        "handles" => {
+            // 故意不释放：验证调用作用域结束时宿主回收全部句柄
+            let n = payload["n"].as_u64().unwrap_or(1);
+            for _ in 0..n {
+                let _ = host::body_from_bytes(b"leak");
+                let _ = host::body_new_pipe();
+            }
+            result(Ok(json!(n)))
+        }
+        "return-twice" => {
+            host::early_return(&json!({"ok": 1}));
+            host::early_return(&json!({"ok": 2}));
+            None
+        }
+        "large" => result(Ok(json!(
+            "x".repeat(payload["n"].as_u64().unwrap_or(0) as usize)
+        ))),
+        std_ev @ ("request.started" | "request.completed" | "request.failed"
+        | "keypool.outcome" | "mcp.tool_called" | "plugin.lifecycle") => {
+            handle_standard_observer_event(std_ev, &payload)
+        }
+        other => result(Err(PluginError::invalid_input(format!(
+            "unknown event `{other}`"
+        )))),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn on_event(_: Value) -> Option<Value> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn storage(p: &Value) -> Result<Value, PluginError> {
+    let key = str_of(p, "key");
+    match str_of(p, "op") {
+        "write" => host::storage_write(key, str_of(p, "value").as_bytes()).map(|()| Value::Null),
+        "read" => host::storage_read(key)
+            .map(|v| v.map_or(Value::Null, |b| json!(String::from_utf8_lossy(&b)))),
+        "delete" => host::storage_delete(key).map(|()| Value::Null),
+        other => Err(PluginError::invalid_input(format!(
+            "unknown storage op `{other}`"
+        ))),
+    }
+}
+
+/// 发请求并把响应体读成文本：`{"status": n, "body": "..."}`。
+#[cfg(target_arch = "wasm32")]
+fn http_text(req: &Value) -> Result<Value, PluginError> {
+    let resp = host::http_send(req)?;
+    let body = resp["body"].as_u64().unwrap_or(0) as u32;
+    let bytes = host::body_read_all(body)?;
+    Ok(json!({"status": resp["status"], "body": String::from_utf8_lossy(&bytes)}))
+}
+
+/// 发请求并返回状态码、正文与宿主测量的 `elapsed-ms`。
+#[cfg(target_arch = "wasm32")]
+fn http_full(req: &Value) -> Result<Value, PluginError> {
+    let resp = host::http_send(req)?;
+    let body = resp["body"].as_u64().unwrap_or(0) as u32;
+    let bytes = host::body_read_all(body)?;
+    Ok(json!({
+        "status": resp["status"],
+        "body": String::from_utf8_lossy(&bytes),
+        "elapsed-ms": resp.get("elapsed-ms").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// 先挂起在 `http-send`，恢复后再依次写入指定存储键（供重载排空写围栏测试）。
+#[cfg(target_arch = "wasm32")]
+fn http_then_storage(payload: &Value) -> Result<Value, PluginError> {
+    let resp = host::http_send(&payload["req"])?;
+    let body = resp["body"].as_u64().unwrap_or(0) as u32;
+    let _ = host::body_read_all(body)?;
+    if let Some(writes) = payload.get("writes").and_then(Value::as_array) {
+        for item in writes {
+            let k = str_of(item, "key");
+            let v = str_of(item, "value");
+            host::storage_write(k, v.as_bytes())?;
+        }
+    }
+    Ok(json!({"status": resp["status"]}))
+}
+
+// ------------------------------------------------------------ mcp-hub.call-tool：KeyPool + 受控 HTTP
+//
+// 夹具把 `call-tool` 的 `args.endpoint` 当作搜索上游，演示 `web_search` 这类反射工具的宿主能力链路。
+
+zenpie_plugin::export!("mcp-hub", "call-tool", search);
+
+#[cfg(target_arch = "wasm32")]
+fn search(args: Value) -> Option<Value> {
+    let q = &args["args"];
+    let pool = "search-main";
+    let outcome = (|| {
+        let (key_id, secret) = host::keypool_acquire(pool)?;
+        let req = json!({
+            "method": "POST",
+            "url": q["endpoint"],
+            "headers": [{"name": "authorization", "value": b64(&format!("Bearer {secret}"))}],
+            "body": host::body_from_bytes(q.to_string().as_bytes()),
+            "timeout-ms": 5000,
+        });
+        let resp = host::http_send(&req)?;
+        let status = resp["status"].as_u64().unwrap_or(0);
+        let body = host::body_read_all(resp["body"].as_u64().unwrap_or(0) as u32)?;
+        match status {
+            200 => {
+                host::keypool_report(pool, &key_id, "ok", None);
+                let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                Ok(json!({"key-id": key_id, "upstream": v}))
+            }
+            429 => {
+                host::keypool_report(pool, &key_id, "rate-limited", Some(30_000));
+                Err(PluginError::quota_exhausted(
+                    "upstream rate limited",
+                    Some(30_000),
+                ))
+            }
+            401 | 403 => {
+                host::keypool_report(pool, &key_id, "unauthorized", None);
+                Err(PluginError::new("unauthorized", "invalid api key"))
+            }
+            s => {
+                host::keypool_report(pool, &key_id, "transient-error", None);
+                Err(PluginError::internal(format!("upstream status {s}")))
+            }
+        }
+    })();
+    result(outcome)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search(_: Value) -> Option<Value> {
+    None
+}
+
+// ------------------------------------------------------------ middleware：洋葱编排 / 短路 / 流式管道 / 故障隔离
+
+zenpie_plugin::export!("middleware", "on-request", mw_on_request);
+zenpie_plugin::export!("middleware", "on-response", mw_on_response);
+
+#[cfg(target_arch = "wasm32")]
+fn mw_on_request(args: Value) -> Option<Value> {
+    let cfg = host::settings("default", None).unwrap_or(Value::Null);
+    let ctx = &args["ctx"];
+    let req = &args["req"];
+    match str_of(&cfg, "mode") {
+        "passthrough" | "sse_redact" => result(Ok(
+            json!({"req": null, "short-circuit": null, "meta": null}),
+        )),
+        "tag" => {
+            let tag = str_of(&cfg, "tag");
+            let mut headers = req["headers"].as_array().cloned().unwrap_or_default();
+            let trigger_sc = header_str(&req["headers"], "x-trigger-sc").is_some_and(|v| v == tag)
+                || cfg["short_circuit"].as_bool().unwrap_or(false);
+            if trigger_sc {
+                let body_json = json!({
+                    "short_circuited_by": tag,
+                    "seen_meta": ctx["middleware_meta"],
+                });
+                let body_h = host::body_from_bytes(body_json.to_string().as_bytes());
+                return result(Ok(json!({
+                    "req": null,
+                    "short-circuit": {
+                        "status": 200,
+                        "headers": [
+                            {"name": "content-type", "value": b64("application/json")},
+                            {"name": "x-mw-short-circuit", "value": b64(tag)}
+                        ],
+                        "body": body_h,
+                    },
+                    "meta": {"tag": tag, "short_circuit": true}
+                })));
+            }
+            let prev = header_str(&req["headers"], "x-mw-req-order").unwrap_or_default();
+            let next = if prev.is_empty() {
+                tag.to_string()
+            } else {
+                format!("{prev},{tag}")
+            };
+            upsert_header(&mut headers, "x-mw-req-order", &next);
+            let mut new_req = req.clone();
+            new_req["headers"] = Value::Array(headers);
+            result(Ok(json!({
+                "req": new_req,
+                "short-circuit": null,
+                "meta": {"tag": tag, "prev_meta_keys": ctx["middleware_meta"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()}
+            })))
+        }
+        "trap" => panic!("middleware fixture intentional trap"),
+        "sleep" => {
+            host::sleep_ms(cfg["ms"].as_u64().unwrap_or(500));
+            result(Ok(
+                json!({"req": null, "short-circuit": null, "meta": null}),
+            ))
+        }
+        "forge_via" => {
+            let mut headers = req["headers"].as_array().cloned().unwrap_or_default();
+            upsert_header(&mut headers, "x-zenpie-via", "inst_forged_by_mw");
+            let mut new_req = req.clone();
+            new_req["headers"] = Value::Array(headers);
+            result(Ok(
+                json!({"req": new_req, "short-circuit": null, "meta": null}),
+            ))
+        }
+        "rewrite_model" => {
+            let target_model = str_of(&cfg, "target_model");
+            let body_h = req["body"].as_u64().unwrap_or(0) as u32;
+            let raw = match host::body_read_all(body_h) {
+                Ok(b) => b,
+                Err(e) => return result(Err(e)),
+            };
+            let mut obj: Value = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
+            obj["model"] = Value::String(target_model.to_string());
+            let new_h = host::body_from_bytes(obj.to_string().as_bytes());
+            let mut new_req = req.clone();
+            new_req["body"] = Value::from(new_h);
+            result(Ok(
+                json!({"req": new_req, "short-circuit": null, "meta": null}),
+            ))
+        }
+        _ => result(Ok(
+            json!({"req": null, "short-circuit": null, "meta": null}),
+        )),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mw_on_request(_: Value) -> Option<Value> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn mw_on_response(args: Value) -> Option<Value> {
+    let cfg = host::settings("default", None).unwrap_or(Value::Null);
+    let ctx = &args["ctx"];
+    let resp = &args["resp"];
+    match str_of(&cfg, "mode") {
+        "passthrough" => {
+            // 零拷贝原样透传原响应体句柄，不触碰字节流
+            result(Ok(resp.clone()))
+        }
+        "tag" => {
+            let tag = str_of(&cfg, "tag");
+            let mut headers = resp["headers"].as_array().cloned().unwrap_or_default();
+            let prev = header_str(&resp["headers"], "x-mw-resp-order").unwrap_or_default();
+            let next = if prev.is_empty() {
+                tag.to_string()
+            } else {
+                format!("{prev},{tag}")
+            };
+            upsert_header(&mut headers, "x-mw-resp-order", &next);
+            if let Some(sc_by) = ctx["short_circuited_by"].as_str() {
+                upsert_header(&mut headers, "x-mw-ctx-sc-by", sc_by);
+            }
+            if let Some(meta_obj) = ctx["middleware_meta"].as_object() {
+                let mut keys: Vec<&str> = meta_obj.keys().map(String::as_str).collect();
+                keys.sort();
+                upsert_header(&mut headers, "x-mw-meta-keys", &keys.join(","));
+            }
+            let mut new_resp = resp.clone();
+            new_resp["headers"] = Value::Array(headers);
+            result(Ok(new_resp))
+        }
+        "sse_redact" => {
+            let find = cfg["find"].as_str().unwrap_or("SECRET_TOKEN");
+            let replace = cfg["replace"].as_str().unwrap_or("[REDACTED]");
+            let upstream = resp["body"].as_u64().unwrap_or(0) as u32;
+            let (reader, writer) = host::body_new_pipe();
+            let mut headers = resp["headers"].as_array().cloned().unwrap_or_default();
+            upsert_header(&mut headers, "x-mw-redacted", "true");
+            let status = resp["status"].as_u64().unwrap_or(200);
+            // 提前返回响应头 + 新管道读句柄，实现零缓冲流式改写
+            host::early_return(&json!({
+                "ok": {
+                    "status": status,
+                    "headers": headers,
+                    "body": reader,
+                }
+            }));
+            let mut buf = vec![0u8; 4096];
+            loop {
+                match host::body_read_chunk(upstream, &mut buf) {
+                    Ok(Some(n)) => {
+                        let text = String::from_utf8_lossy(&buf[..n]);
+                        let out = text.replace(find, replace);
+                        if host::body_write_chunk(writer, out.as_bytes()).is_err() {
+                            host::body_drop(upstream);
+                            host::body_finish(writer, None);
+                            return None;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        host::body_drop(upstream);
+                        host::body_finish(writer, Some(&e));
+                        return None;
+                    }
+                }
+            }
+            host::body_drop(upstream);
+            host::body_finish(writer, None);
+            None
+        }
+        _ => result(Ok(resp.clone())),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mw_on_response(_: Value) -> Option<Value> {
+    None
+}

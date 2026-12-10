@@ -20,6 +20,15 @@ pub enum PluginKind {
 }
 
 impl PluginKind {
+    /// 线上形态的固定 `kebab-case` 字符串（与 `#[serde(rename_all = "kebab-case")]` 完全一致）。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PluginKind::Declarative => "declarative",
+            PluginKind::Wasm => "wasm",
+            PluginKind::RustDylib => "rust-dylib",
+        }
+    }
+
     /// 该形态对应的产物文件名；`declarative` 没有单一产物。
     pub const fn entry_name(self) -> Option<&'static str> {
         match self {

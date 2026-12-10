@@ -1,5 +1,5 @@
-# 桌面端窗口冒烟（Windows）：逐页拉起真实窗口、全屏截图、校验干净退出。
-# 用法：desktop-smoke.ps1 -Bin <zenpie-desktop.exe> -Out <截图输出目录>
+﻿# 桌面端窗口冒烟（Windows）：逐页拉起真实窗口、全屏截图、校验干净退出。
+# 用法：desktop-smoke.ps1 -Bin <zenpie.exe> -Out <截图输出目录>
 param([string]$Bin, [string]$Out)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -11,7 +11,7 @@ foreach ($spec in $specs) {
   $name = "windows-" + ($page -replace ":", "-")
   $extra = @()
   if ($spec.Length -gt 1) { $extra = $spec[1..($spec.Length - 1)] }
-  $argv = @("--demo", "--page", $page) + $extra + @("--size", "1240x800", "--exit-after-ms", "12000")
+  $argv = @("--gui", "--demo", "--page", $page) + $extra + @("--size", "1240x800", "--exit-after-ms", "12000")
   $p = Start-Process -FilePath $Bin -ArgumentList $argv -PassThru -RedirectStandardError "$Out\$name.log"
   Start-Sleep -Seconds 8
   if ($p.HasExited) { Write-Host "::error::$page 窗口提前退出"; Get-Content "$Out\$name.log"; $status = 1; continue }

@@ -5,7 +5,6 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/architecture/assets/**'
-      - 'docs/archive/assets/m0-desktop/**'
       - 'assets/brand/web/**'
       - 'assets/brand/svg/logo/**'
       - 'assets/brand/svg/symbol/**'
@@ -32,8 +31,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # 04-cicd-ota.md §3.6：无头 zenpied 官方镜像（GHCR 仓库名必须小写）
-  IMAGE: ghcr.io/zenappdev/zenpie/zenpied
+  # 04-cicd-ota.md §3.6：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
+  IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
   fmt:
@@ -66,9 +65,9 @@ jobs:
 
   gateway-zero-c:
     if: *pr-checks
-    # ADR-0012：网关核心与宿主库（zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
-    # 仅 zenpied 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
-    name: Core & Host Build (no C compiler)
+    # ADR-0012：核心、宿主与网关库（zenpie-gateway / zenpie-host / zenpie-core，含 wasmi 与纯 Rust TLS）必须在无 C 编译器下构建成功；
+    # 仅 zenpie 可执行入口经白名单审计启用 mimalloc（libmimalloc-sys），其余 C 依赖由 deps 守门严禁。
+    name: Core, Host & Gateway Build (no C compiler)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -76,11 +75,11 @@ jobs:
         with:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
-      - name: Build core & host crates with CC disabled
+      - name: Build core, host & gateway crates with CC disabled
         env:
           CC: /bin/false
           CXX: /bin/false
-        run: cargo build -p zenpie-host -p zenpie-core
+        run: cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core
 
   publishable:
     if: *pr-checks
@@ -188,12 +187,12 @@ jobs:
 
   desktop-smoke:
     if: *manual-e2e
-    # E2E-DESKTOP-001 图形轨道（0.x 开发阶段按需手动触发）：三平台拉起真实窗口，截取 4 套模板并校验干净退出。
+    # E2E-DESKTOP-001 图形轨道（0.x 开发阶段按需手动触发；仅 macOS / Windows 发布桌面 GUI，Linux 为纯无头发行版）。
     name: Desktop Smoke (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -201,25 +200,15 @@ jobs:
         with:
           toolchain: nightly
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev \
-            libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 \
-            mesa-vulkan-drivers xvfb imagemagick fonts-noto-cjk
-      - name: Build zenpie-desktop
-        run: cargo build -p desktop --bin zenpie-desktop
-      - name: Smoke (Linux, Xvfb + lavapipe)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1280x860x24" .github/scripts/desktop-smoke.sh target/debug/zenpie-desktop shots linux
+      - name: Build zenpie
+        run: cargo build -p zenpie --bin zenpie
       - name: Smoke (macOS)
         if: runner.os == 'macOS'
-        run: .github/scripts/desktop-smoke.sh target/debug/zenpie-desktop shots macos
+        run: .github/scripts/desktop-smoke.sh target/debug/zenpie shots macos
       - name: Smoke (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .github/scripts/desktop-smoke.ps1 -Bin target\debug\zenpie-desktop.exe -Out shots
+        run: .github/scripts/desktop-smoke.ps1 -Bin target\debug\zenpie.exe -Out shots
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -262,8 +251,6 @@ jobs:
           - {os: macos-latest, target: aarch64-apple-darwin}
           - {os: windows-latest, target: x86_64-pc-windows-msvc}
           - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
-          - {os: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
@@ -291,10 +278,6 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: python3 scripts/release/macos_sign.py setup
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1
       - name: Ensure unzip is available on Windows
         if: runner.os == 'Windows'
         run: |
@@ -334,18 +317,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-auditable
-      - run: python scripts/release/cargo_release_build.py --target "$TARGET" -p desktop -p zenpied
-      - name: Sign and notarize macOS binaries
+      - name: Build zenpie (macOS and Windows)
+        run: python scripts/release/cargo_release_build.py --target "$TARGET" -p zenpie --bin zenpie
+      - name: Sign and notarize macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/dist/zenpie-desktop" "target/$TARGET/dist/zenpied" --notarize
-      - run: |
-          for family in zenpie-desktop zenpied; do
-            python scripts/release/package.py --family "$family" --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
-          done
+        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/dist/zenpie" --notarize
+      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/dist" --out dist
       - name: Package, sign, and notarize macOS DMG
         if: runner.os == 'macOS'
         env:
@@ -399,15 +380,15 @@ jobs:
           # 关闭默认 provenance attestation，避免多架构索引在 GHCR 中多出 unknown/unknown 条目
           provenance: false
           labels: |
-            org.opencontainers.image.title=zenpied
-            org.opencontainers.image.description=ZenPie headless gateway daemon
+            org.opencontainers.image.title=zenpie
+            org.opencontainers.image.description=ZenPie headless gateway
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.release-plan.outputs.version }}
             org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=zenpied-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=zenpied-${{ matrix.arch }}
+          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
@@ -452,7 +433,7 @@ jobs:
           python3 scripts/release/verify_assets.py dist "$VERSION"
           python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
           python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
-          gh release create "$TAG" dist/* --verify-tag --prerelease --title "ZenPie $TAG" --notes-file release-notes.md
+          gh release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md
           python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
 
   release-image-tags:
@@ -491,7 +472,7 @@ jobs:
           done
           docker buildx imagetools create \
             --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --annotation "index:org.opencontainers.image.description=ZenPie headless gateway daemon" \
+            --annotation "index:org.opencontainers.image.description=ZenPie headless gateway" \
             --annotation "index:org.opencontainers.image.version=$VERSION" \
             --annotation "index:org.opencontainers.image.revision=$SHA" \
             --annotation "index:org.opencontainers.image.licenses=MIT" \

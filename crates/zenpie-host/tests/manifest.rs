@@ -112,6 +112,7 @@ fn parses_local_agent_example() {
 
 #[test]
 fn slot_cardinality_is_a_host_rule() {
+    assert_eq!(Slot::ALL.len(), 9);
     for exclusive in [Slot::Router, Slot::Mcp, Slot::Skills, Slot::Protocol] {
         assert_eq!(exclusive.cardinality(), Cardinality::Exclusive);
     }
@@ -120,9 +121,73 @@ fn slot_cardinality_is_a_host_rule() {
         Slot::Agent,
         Slot::Middleware,
         Slot::Observer,
+        Slot::Tools,
     ] {
         assert_eq!(multi.cardinality(), Cardinality::Multi);
     }
+    assert_eq!(Slot::Tools.as_str(), "tools");
+    assert_eq!(Slot::parse("tools"), Some(Slot::Tools));
+}
+
+#[test]
+fn plugin_kind_as_str_matches_kebab_case_serde() {
+    for (kind, expected) in [
+        (PluginKind::Declarative, "declarative"),
+        (PluginKind::Wasm, "wasm"),
+        (PluginKind::RustDylib, "rust-dylib"),
+    ] {
+        assert_eq!(kind.as_str(), expected);
+        let serialized = serde_json::to_value(kind).expect("serialize kind");
+        assert_eq!(serialized, serde_json::Value::String(expected.to_string()));
+    }
+}
+
+#[test]
+fn parses_and_validates_tools_slot_manifest() {
+    let tools_manifest = r#"
+schema_version = 1
+id = "tool-cleaner"
+name = "Cache & Plugin Cleaner"
+version = "0.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "清理残留插件缓存与孤儿快照的维护工具"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+
+[ui]
+nav_slot = "none"
+
+[capabilities]
+storage = true
+"#;
+    let m = parse_ok(tools_manifest);
+    assert_eq!(m.primary_slot(), Some(Slot::Tools));
+    assert_eq!(m.modules[0].cardinality, Cardinality::Multi);
+
+    let bad_exclusive =
+        tools_manifest.replace(r#"cardinality = "multi""#, r#"cardinality = "exclusive""#);
+    let err = Manifest::parse(&bad_exclusive)
+        .expect("parse")
+        .validate(&HostPolicy::default())
+        .expect_err("tools 伪报为 exclusive 必须拒绝");
+    assert!(matches!(err, ManifestError::CardinalityMismatch { .. }));
+
+    let bad_nav = tools_manifest.replace(
+        "nav_slot = \"none\"",
+        "nav_slot = \"capability\"\nlayout = \"dashboard\"",
+    );
+    let err_nav = Manifest::parse(&bad_nav)
+        .expect("parse")
+        .validate(&HostPolicy::default())
+        .expect_err("tools 多例槽位不得进入能力中心侧栏");
+    assert!(matches!(err_nav, ManifestError::InvalidNavSlot { .. }));
 }
 
 #[test]
@@ -141,6 +206,7 @@ fn local_slots_do_not_run_in_gateway() {
     assert!(Slot::Provider.runs_in_gateway());
     assert!(Slot::Mcp.runs_in_gateway());
     assert!(Slot::Protocol.runs_in_gateway());
+    assert!(Slot::Tools.runs_in_gateway());
 }
 
 // ---------- 版本兼容 ----------

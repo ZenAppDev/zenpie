@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::SyncError;
+pub use crate::crypto::sha256_hex;
 use crate::dirs::Dirs;
 
 /// 跨 OS 路径映射上下文（导出归约为逻辑前缀，导入还原为目标机原生路径）。
@@ -342,18 +342,6 @@ fn sort_json(value: &Value) -> Value {
         Value::Array(arr) => Value::Array(arr.iter().map(sort_json).collect()),
         other => other.clone(),
     }
-}
-
-/// 计算字节流的十六进制小写 SHA-256 摘要。
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
 }
 
 #[cfg(test)]

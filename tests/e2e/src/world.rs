@@ -303,7 +303,7 @@ impl E2eWorld {
         outcome
     }
 
-    /// When：模拟用户经原生对话框或 `zenpied plugins confirm` 确认放行插件，将信任快照原子写入 `trust-ledger.toml`。
+    /// When：模拟用户经原生对话框或 `zenpie plugins confirm` 确认放行插件，将信任快照原子写入 `trust-ledger.toml`。
     pub fn when_confirm_trust(&mut self, plugin_id: &str) {
         let scan = scan_root(&self.plugins_dir, &self.host_policy);
         let candidates = self.build_candidates(&scan);

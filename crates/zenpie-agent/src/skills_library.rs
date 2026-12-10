@@ -28,19 +28,15 @@ const MODULE: &str = "default";
 struct Installed {
     plugin: String,
     initial_assignment: Assignment,
-    /// Normalized POSIX relative path under `<data>/skills/` (defaults to `<id>` for legacy lock entries).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    path: Option<String>,
+    /// Normalized POSIX relative path under `<data>/skills/`.
+    path: String,
     #[serde(flatten)]
     source: Metadata,
 }
 
 impl Installed {
-    fn rel_path(&self, id: &str) -> Result<String, HostError> {
-        match self.path.as_deref() {
-            Some(p) => normalize_skill_rel_path(p),
-            None => normalize_skill_rel_path(id),
-        }
+    fn rel_path(&self) -> Result<String, HostError> {
+        normalize_skill_rel_path(&self.path)
     }
 }
 
@@ -243,7 +239,7 @@ impl LocalSettings {
             .skills
             .get(id)
             .ok_or_else(|| err(format!("技能 {id} 未在锁文件中登记")))?;
-        let rel_path = installed.rel_path(id)?;
+        let rel_path = installed.rel_path()?;
         let dir = resolve_skill_dir(&self.skills_root(), &rel_path)?;
         read_verified(&dir, &installed.source)
     }
@@ -281,7 +277,7 @@ impl LocalSettings {
             .into_iter()
             .filter(|(_, s)| s.plugin == plugin)
         {
-            let rel_path = installed.rel_path(&id)?;
+            let rel_path = installed.rel_path()?;
             let source = installed.source;
             if !portable_part(&id) || id != source.name {
                 return Err(err("技能锁文件包含非法 ID"));
@@ -460,7 +456,7 @@ impl LocalSettings {
         }
         let installed = Installed {
             plugin: plugin.into(),
-            path: Some(rel_path),
+            path: rel_path,
             source: review.metadata.clone(),
             initial_assignment: Assignment {
                 id: id.clone(),

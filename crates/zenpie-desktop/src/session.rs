@@ -1,0 +1,523 @@
+//! 窗口与本机/远程服务器宿主之间的异步通信。所有网络、OTA、自启和插件调用都在后台运行。
+
+mod commands;
+mod commands_ops;
+mod commands_sync;
+mod models;
+mod plugin_sync;
+mod remote;
+#[cfg(test)]
+mod tests;
+mod views;
+mod worker;
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use zenpie_agent::Preview;
+use zenpie_api::{
+    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
+    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
+    PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
+    RouterConfigDto, Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto,
+    SyncResolutionChoice, SyncStatus, UpdatePeerRequest, UpdateProviderModelsSelectionRequest,
+    WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+};
+use zenpie_x::ota::{ReleaseOffer, UpdateState};
+
+use crate::agent_sync::{
+    AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
+};
+use crate::federation::TraceRow;
+use crate::matrix::MatrixRow;
+use crate::plugins::{
+    ApprovalDialogModel, LocalPluginsSnapshot, PluginDrawerRequest, PluginDrawerResponse,
+    PluginHost, RemoteCatalogSnapshot,
+};
+use crate::prefs::DesktopPrefs;
+use crate::shell::CapabilityPlugin;
+use crate::updater::UpdatePreferences;
+use crate::win_install::InstallInfo;
+
+/// 桌面端当前操控的工作区目标：本机服务 vs 单台受管远程服务器。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum WorkspaceTarget {
+    #[default]
+    Local,
+    Remote(String),
+}
+
+impl WorkspaceTarget {
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self, Self::Local)
+    }
+
+    pub(crate) fn remote_id(&self) -> Option<&str> {
+        match self {
+            Self::Local => None,
+            Self::Remote(id) => Some(id.as_str()),
+        }
+    }
+
+    pub(crate) fn to_scope_key(&self) -> String {
+        match self {
+            Self::Local => "local".into(),
+            Self::Remote(id) => format!("node:{id}"),
+        }
+    }
+
+    pub(crate) fn from_scope_key(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "local" || trimmed == "federation_all" {
+            return Self::Local;
+        }
+        if let Some(id) = trimmed.strip_prefix("node:") {
+            let id = id.trim();
+            if id.is_empty() || id == "local" {
+                Self::Local
+            } else {
+                Self::Remote(id.to_string())
+            }
+        } else {
+            Self::Remote(trimmed.to_string())
+        }
+    }
+}
+
+/// 顶栏工作区下拉列表中的单台远程服务器摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceServerSummary {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) zone: NetworkZone,
+    pub(crate) inference_url: String,
+    pub(crate) admin_url: Option<String>,
+    /// 是否已配置管理密钥（`true` = 可直接切换工作区管理；`false` = 仅调用只读）。
+    pub(crate) manageable: bool,
+    pub(crate) online: Option<bool>,
+    pub(crate) latency_ms: Option<u64>,
+    pub(crate) version: Option<String>,
+    pub(crate) last_error: Option<String>,
+}
+
+/// 「连接远程服务器」弹窗的管理接口探活结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteProbeReport {
+    pub(crate) admin_url: String,
+    pub(crate) inference_url: String,
+    pub(crate) version: String,
+    pub(crate) instance_id: String,
+    pub(crate) zone: NetworkZone,
+    pub(crate) model_count: usize,
+    pub(crate) latency_ms: u64,
+}
+
+/// 「连接远程服务器」保存并连接请求（自定义 `Debug` 避免明文密钥写入日志）。
+#[derive(Clone)]
+pub(crate) struct ConnectRemoteRequest {
+    pub(crate) id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) zone: NetworkZone,
+    pub(crate) inference_url: String,
+    pub(crate) admin_url: String,
+    pub(crate) admin_key: String,
+    pub(crate) api_key: Option<String>,
+    pub(crate) allow_local_forwarding: bool,
+    pub(crate) allow_insecure_http: bool,
+    pub(crate) switch_immediately: bool,
+}
+
+impl std::fmt::Debug for ConnectRemoteRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectRemoteRequest")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("zone", &self.zone)
+            .field("inference_url", &self.inference_url)
+            .field("admin_url", &self.admin_url)
+            .field("admin_key", &"<redacted>")
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("allow_local_forwarding", &self.allow_local_forwarding)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("switch_immediately", &self.switch_immediately)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LiveAgentRow {
+    pub(crate) plugin_id: String,
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) active: bool,
+    pub(crate) detected: bool,
+    pub(crate) binary_path: Option<String>,
+    pub(crate) last_snapshot: Option<String>,
+    pub(crate) rules_support: AgentRulesSupport,
+    pub(crate) private_state: AgentPrivateState,
+    pub(crate) policy: AgentSyncPolicy,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct IssuedKeyBanner {
+    pub(crate) kind: String,
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) secret: String,
+}
+
+/// 写往 Zed 平台钥匙串的凭据同步载荷（自定义 `Debug` 避免明文密钥进入任何日志）。
+#[derive(Clone)]
+pub(crate) struct ZedCredentialUpdate {
+    pub(crate) api_url: String,
+    pub(crate) api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ZedCredentialUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZedCredentialUpdate")
+            .field("api_url", &self.api_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LiveOverview {
+    pub(crate) status: GatewayStatus,
+    pub(crate) active_plugins: usize,
+    pub(crate) total_plugins: usize,
+    pub(crate) agent_count: usize,
+    pub(crate) pool_count: usize,
+    pub(crate) key_count: usize,
+    pub(crate) healthy_keys: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct OtaSnapshot {
+    pub(crate) prefs: UpdatePreferences,
+    pub(crate) state: UpdateState,
+    pub(crate) topbar_hint: Option<String>,
+    pub(crate) auto_disabled: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum Command {
+    /// 切换顶栏工作区目标（`本机` vs 已保存的受管 `远程服务器`）。
+    SelectWorkspaceScope(WorkspaceTarget),
+    /// 刷新顶栏远程服务器列表与后台连通延迟探测。
+    RefreshWorkspaceServers,
+    /// 测试远程服务器管理接口地址与管理密钥。
+    ProbeRemoteServer {
+        admin_url: String,
+        admin_key: String,
+    },
+    /// 保存远程服务器管理密钥至系统安全存储，按需配置本机直接转发，并可立即切换过去。
+    ConnectRemoteServer(ConnectRemoteRequest),
+    /// 从桌面端移除远程服务器记录（并清理系统安全存储中的管理密钥）。
+    RemoveRemoteServer {
+        id: String,
+    },
+    Hub {
+        request: Box<crate::hub::Request>,
+        reply: crate::hub::Reply,
+    },
+    SaveMatrix(MatrixRow),
+    SaveMatrixBatch(Vec<MatrixRow>),
+    RefreshProviderQuotas,
+    SyncPlugins {
+        force: bool,
+        mark_seen: bool,
+    },
+    ApplySafePluginUpdates,
+    SaveDesktopPrefs(DesktopPrefs),
+    ClearCache,
+    PreviewUpdate {
+        id: String,
+        host: PluginHost,
+    },
+    PreviewInstall {
+        id: String,
+        source: Option<String>,
+        host: PluginHost,
+    },
+    ConfirmApply {
+        dialog: ApprovalDialogModel,
+        confirmed_sha256: String,
+    },
+    Rollback {
+        id: String,
+        host: PluginHost,
+    },
+    RemovePlugin {
+        id: String,
+        host: PluginHost,
+    },
+    SetPluginEnabled {
+        id: String,
+        host: PluginHost,
+        enabled: bool,
+    },
+    SwitchExclusive {
+        id: String,
+        slot: String,
+        host: PluginHost,
+    },
+    SetPluginPinned {
+        id: String,
+        host: PluginHost,
+        pinned: bool,
+    },
+    SwitchPluginToRegistrySource {
+        id: String,
+        host: PluginHost,
+    },
+    ReloadPlugin {
+        id: String,
+        host: PluginHost,
+    },
+    ConfirmPlugin {
+        id: String,
+        host: PluginHost,
+        expected_sha256: String,
+    },
+    PluginAction {
+        request: Box<PluginDrawerRequest>,
+        reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
+    },
+    ProbePeer {
+        id: String,
+    },
+    AddPeer(AddPeerRequest),
+    UpdatePeer {
+        id: String,
+        req: UpdatePeerRequest,
+    },
+    RemovePeer {
+        id: String,
+    },
+    CreateApiKey(NewKeyRequest),
+    RemoveApiKey {
+        id: String,
+    },
+    CreateAdminKey {
+        label: String,
+    },
+    RemoveAdminKey {
+        id: String,
+    },
+    AddZoneProfile(ZoneProfile),
+    UpdateZoneProfile(ZoneProfile),
+    RemoveZoneProfile {
+        id: String,
+    },
+    RestartDaemon,
+    ShutdownDaemon,
+    SetPoolStrategy {
+        plugin: String,
+        pool: String,
+        strategy: String,
+    },
+    RemovePoolKey {
+        plugin: String,
+        pool: String,
+        key_id: u64,
+    },
+    RefreshProviderModels {
+        plugin_id: Option<String>,
+        provider_id: Option<String>,
+        sync_routes: bool,
+    },
+    TestMcpServer {
+        id: String,
+    },
+    DeleteMcpServer {
+        id: String,
+    },
+    SaveMcpSearchSources {
+        plugin_id: String,
+        sources: Vec<crate::hub::SearchSourceDraft>,
+    },
+    SaveRouterSettings(serde_json::Value),
+    SavePipeline(PipelineConfig),
+    SaveProtocol(ProtocolConfig),
+    FlushObserver {
+        id: String,
+    },
+    SaveGlobalRules {
+        content: String,
+    },
+    SaveAgentSyncPolicy {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+    },
+    PlanAgentSync {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+    },
+    PlanAgentUnsync {
+        plugin_id: String,
+    },
+    ApplyAgentSync {
+        plugin_id: String,
+        preview: Preview,
+    },
+    RollbackAgentSync {
+        plugin_id: String,
+        snapshot: String,
+    },
+    RedetectAgents,
+    SetAutostart(bool),
+    SetUpdatePrefs(UpdatePreferences),
+    OtaCheck,
+    OtaDownload(ReleaseOffer),
+    OtaRestartAndApply,
+    SyncFetch,
+    SyncPull {
+        apply: bool,
+    },
+    SyncPush {
+        message: Option<String>,
+    },
+    SyncResolve {
+        path: String,
+        choice: SyncResolutionChoice,
+    },
+    SyncUpdateConfig(SyncConfigDto),
+    SyncExportSnapshot {
+        include_secrets: bool,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
+    SyncImportSnapshot {
+        json: String,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
+    SaveRouterConfig(RouterConfigDto),
+    UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
+    SaveModelPolicy(ModelPolicyDto),
+    SetWebSearchMode(WebSearchMode),
+    LoadNetworkConfig,
+    SaveNetworkConfig(NetworkConfigDto),
+    TestNetworkProxy {
+        config: Option<NetworkConfigDto>,
+        test_url: Option<String>,
+    },
+    LoadLogFiles,
+    LoadLogTail {
+        file: String,
+        lines: usize,
+    },
+    OpenLogsDir,
+    LoadPluginUi(String),
+    InvokePluginAction {
+        plugin_id: String,
+        action_id: String,
+        payload: serde_json::Value,
+    },
+    #[cfg(target_os = "windows")]
+    RecreateWindowsShortcuts,
+    CloseForTray,
+}
+
+#[derive(Debug)]
+pub(crate) enum Update {
+    WorkspaceState {
+        active: WorkspaceTarget,
+        local_inference_url: String,
+        servers: Vec<WorkspaceServerSummary>,
+    },
+    RemoteProbeTesting(bool),
+    RemoteProbeResult(Result<RemoteProbeReport, String>),
+    RemoteConnectBusy(bool),
+    RemoteConnectResult(Result<String, String>),
+    Snapshot(Vec<CapabilityPlugin>, Vec<MatrixRow>, Vec<String>),
+    Overview(LiveOverview),
+    KeyPools(Vec<PoolStatus>),
+    Providers(Vec<ProviderDescriptorInfo>),
+    ProviderCapabilities(Vec<ProviderCapabilityInfo>),
+    ProviderModels(ProviderModelsResponse),
+    ProviderModelsRefreshing(bool),
+    McpServers(Vec<McpServerInfo>),
+    McpSettings(serde_json::Value),
+    McpServerTested(McpServerTestResult),
+    RouterSettings(serde_json::Value),
+    RouterConfig(RouterConfigDto),
+    ProviderStdSettings(serde_json::Value),
+    ModelPolicy(ModelPolicyDto),
+    WebSearchPolicy(WebSearchPolicyDto),
+    DetailedModels(Vec<InferenceModelItem>),
+    NetworkConfig(NetworkConfigDto),
+    NetworkTesting(bool),
+    NetworkTestResult(Result<zenpie_api::NetworkTestResultDto, String>),
+    LogFiles(Vec<LogFileInfo>),
+    LogTailLoading(bool),
+    LogTail {
+        file: String,
+        content: String,
+    },
+    PluginUiLoading {
+        plugin_id: String,
+        loading: bool,
+    },
+    PluginUiLoaded {
+        plugin_id: String,
+        describe: Option<PluginUiDescribe>,
+        status_view: Option<StatusView>,
+        error: Option<String>,
+    },
+    InstallInfo(InstallInfo),
+    Peers(Vec<PeerInfo>),
+    ApiKeys(Vec<KeySummary>),
+    AdminKeys(Vec<KeySummary>),
+    ZoneProfiles(Vec<ZoneProfile>),
+    IssuedKey(IssuedKeyBanner),
+    Logs(Vec<LogEntry>),
+    Traces(Vec<TraceRow>),
+    ProviderQuotas(ProviderQuotaResponse),
+    ProviderQuotasLoading(bool),
+    Pipeline(PipelineStatus),
+    Protocol(ProtocolStatus),
+    Autostart(bool),
+    Ota(OtaSnapshot),
+    QuitApp,
+    Saved(MatrixRow),
+    SavedBatch(Vec<MatrixRow>),
+    LocalPlugins(LocalPluginsSnapshot),
+    RemoteCatalog(RemoteCatalogSnapshot),
+    CatalogSyncing(bool),
+    Storage(StorageStats),
+    Sync(SyncStatus),
+    GeneratedSyncKey(String),
+    DesktopPrefs(DesktopPrefs),
+    Approval(ApprovalDialogModel),
+    Agents(Vec<LiveAgentRow>),
+    GlobalRules(GlobalRulesSnapshot),
+    AgentPreview {
+        plugin_id: String,
+        preview: Preview,
+    },
+    AgentSynced {
+        plugin_id: String,
+        snapshot: String,
+    },
+    ZedCredentials(ZedCredentialUpdate),
+    SseConnected(bool),
+    Notice(String),
+    Error(String),
+}
+
+pub(crate) fn connect() -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
+    let (commands, requests) = unbounded_channel();
+    let (events, updates) = unbounded_channel();
+    std::thread::spawn(move || {
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+            .and_then(|rt| rt.block_on(worker::run(requests, &events)));
+        if let Err(message) = result {
+            let _ = events.send(Update::Error(message));
+        }
+        crate::tray_memory::collect_allocator_memory();
+    });
+    (commands, updates)
+}

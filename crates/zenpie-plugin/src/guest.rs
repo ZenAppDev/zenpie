@@ -1,5 +1,5 @@
 //! Wasm 端运行时胶水（`wasm32-unknown-unknown`），严格按 Core Wasm ABI 规范实现
-//! （[`docs/specs/core-wasm-abi.md`](../../../docs/specs/core-wasm-abi.md)）。
+//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4）。
 //!
 //! 作者不直接碰指针：
 //! - ABI `1.0` 插件使用 [`crate::abi_section!`]、[`crate::export!`] 与 [`host`]；
@@ -11,7 +11,7 @@
 //! **异步语义**：宿主导入在 Wasm 端都是同步阻塞调用（宿主侧用 resumable 挂起实现异步，§5.4），
 //! 所以这里的 API 全部是同步函数，不存在并发执行。
 
-#![allow(
+#![expect(
     unsafe_code,
     reason = "FFI 边界：线性内存指针与宿主导入只能经 unsafe 访问"
 )]

@@ -5,9 +5,10 @@
 //! - [`archive`]：纯 Rust 安全 `.tar.gz` 解压与流式限额哈希；
 //! - [`atomic_write`]：原子写（§2.2「原子写与动态加载」）；
 //! - [`autostart`]：三平台用户级开机自启（LaunchAgent / systemd --user / HKCU Run）；
+//! - [`crypto`]：基于 `graviola` 的统一纯 Rust 密码学原语（SHA-256、HMAC、HKDF、AES-256-GCM、CSPRNG）；
 //! - [`dirs`]：三平台标准目录与 `ZENPIE_HOME` 隔离；
 //! - [`ipc`]：本机 IPC 与单实例（Unix 域套接字 / Windows 命名管道）；
-//! - [`logging`]：按日轮转持久化诊断日志（`tracing-appender`）与设置页日志列表/尾部读取；
+//! - [`logging`]：按日轮转持久化诊断日志与设置页日志列表/尾部读取；
 //! - [`process`]：跨平台子进程辅助（Windows `CREATE_NO_WINDOW` 静默拉起）；
 //! - [`proxy`]：统一单机代理配置（`config/network.toml`）、跨平台系统代理探测与连通性测试；
 //! - [`tls`]：纯 Rust `rustls-graviola` 客户端 TLS 配置原语。
@@ -16,6 +17,7 @@
 
 pub mod archive;
 pub mod autostart;
+pub mod crypto;
 pub mod dirs;
 pub mod ipc;
 pub mod logging;

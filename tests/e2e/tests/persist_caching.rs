@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use desktop::plugins::PluginCenter;
-use desktop::prefs::DesktopPrefs;
-use desktop::shell::PageId;
-use desktop::tokens::ThemeMode;
 use serde_json::{Value, json};
 use zenpie_agent::LocalHost;
 use zenpie_api::{PluginState, PluginSyncRequest};
 use zenpie_core::config::{GatewayConfig, NewPoolKey};
 use zenpie_core::crypto::MasterKey;
 use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
+use zenpie_desktop::plugins::PluginCenter;
+use zenpie_desktop::prefs::DesktopPrefs;
+use zenpie_desktop::shell::{PageId, PluginSection};
+use zenpie_desktop::tokens::ThemeMode;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, TEST_MASTER_KEY};
 use zenpie_e2e::netfakes::test_ca_path;
 use zenpie_e2e::upstream::{Reply, Upstream};
@@ -328,7 +328,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     let mut prefs = DesktopPrefs::default();
     prefs.set_theme_mode(ThemeMode::Dark);
     prefs.set_last_page(&PageId::Plugins);
-    prefs.plugin_center_tab = 0;
+    prefs.plugin_section = PluginSection::Marketplace;
     prefs.save(&dirs.config).expect("save desktop.json");
 
     // 2. agent-sync-state.json 持久化（通过 LocalHost::apply 落盘）
@@ -347,12 +347,8 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         }],
         digest: String::new(),
     };
-    let digest = format!(
-        "{:x}",
-        <sha2::Sha256 as sha2::Digest>::digest(
-            serde_json::to_vec(&preview.changes).expect("changes")
-        )
-    );
+    let digest =
+        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&preview.changes).expect("changes"));
     let preview = zenpie_agent::Preview {
         digest: digest.clone(),
         ..preview
@@ -397,7 +393,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     cfg.save(&dirs.data.join("gateway.json")).expect("save gw");
 
     // 生成初始 KeyPool 健康态（k1=cooldown 300s, k2=invalid）写入 state/keypool-health.json
-    // 验明文件绝不含明文密钥，再由真实 zenpied 进程启动加载、优雅停机刷盘并二次重启复核
+    // 验明文件绝不含明文密钥，再由真实 zenpie serve 进程启动加载、优雅停机刷盘并二次重启复核
     let pools_helper = HostKeyPools::default();
     pools_helper.insert(
         "provider-std",
@@ -439,7 +435,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     )
     .expect("write health");
 
-    // 启动真实 zenpied 进程 #1：同步索引并标记已读，产生 JSONL 启动日志，优雅停机刷盘
+    // 启动真实 zenpie serve 进程 #1：同步索引并标记已读，产生 JSONL 启动日志，优雅停机刷盘
     {
         let d1 = Daemon::start(world.root(), &DaemonOptions::default());
         let admin1 = d1.admin_client();
@@ -459,7 +455,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         d1.stop();
     }
 
-    // 核查 zenpied 停机刷盘后的 keypool-health.json 绝不含明文密钥且保留冷却/失效记录
+    // 核查 zenpie 网关停机刷盘后的 keypool-health.json 绝不含明文密钥且保留冷却/失效记录
     let health_raw = fs::read_to_string(dirs.keypool_health_path()).expect("read health");
     assert!(!health_raw.contains("sk-live-secret-key"));
     assert!(health_raw.contains("cooldown") && health_raw.contains("invalid"));
@@ -470,7 +466,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     assert!(q.is_none());
     assert_eq!(loaded_prefs.theme_mode(), ThemeMode::Dark);
     assert_eq!(loaded_prefs.resolve_page(&[]), PageId::Plugins);
-    assert_eq!(loaded_prefs.plugin_center_tab, 0);
+    assert_eq!(loaded_prefs.plugin_section, PluginSection::Marketplace);
 
     // B. agent-sync-state.json 完整恢复
     let agent_host2 = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(&fake_user_home))
@@ -480,7 +476,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         .expect("restored agent sync state");
     assert_eq!(restored_sync.last_snapshot_id, snap_id);
 
-    // C. 重启真实 zenpied 进程 #2：恢复 KeyPool 冷却/失效、JSONL 历史日志、索引缓存与已读基线
+    // C. 重启真实 zenpie serve 进程 #2：恢复 KeyPool 冷却/失效、JSONL 历史日志、索引缓存与已读基线
     let d2 = Daemon::start(world.root(), &DaemonOptions::default());
     let client2 = d2.admin_client();
 
@@ -501,7 +497,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
     let logs = client2.logs().await.expect("logs");
     assert!(
         logs.iter()
-            .filter(|l| l.message.contains("zenpied 已启动"))
+            .filter(|l| l.message.contains("zenpie 网关已启动"))
             .count()
             >= 2,
         "重启后应从 JSONL 回填上一进程历史启动日志，当前日志数：{}",
@@ -672,7 +668,7 @@ async fn e2e_persist_006_graded_self_heal_and_safe_clear_cache() {
     let backup_path = backup.expect("desktop.json 损坏必须留证备份");
     assert!(backup_path.is_file());
     assert_eq!(prefs.theme_mode(), ThemeMode::Light);
-    assert_eq!(prefs.plugin_center_tab, 1);
+    assert_eq!(prefs.plugin_section, PluginSection::Installed);
 
     // 3. data/gateway.json 密文损坏必须严格 fail-closed
     let master = test_master_key();

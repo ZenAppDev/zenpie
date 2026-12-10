@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     AUDITED_CC_CONSUMERS, BANNED_FFI_CRATES, BUILD_TOOL_CRATES, DESKTOP_BANNED_EXCEPTIONS,
-    GATEWAY_AUDITED_CC_CONSUMERS, Violation,
+    GATEWAY_AUDITED_CC_CONSUMERS, GRAPHICS_CRATES, Violation,
 };
 
 /// 一棵依赖树：出现过的包与父子关系（按包名，版本差异不影响零 C 判定）。
@@ -69,12 +69,24 @@ impl TreeGraph {
 /// 零 C 判定范围（ADR-0012）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeScope {
-    /// 核心与宿主库（`zenpie-host` / `zenpie-core`）：零豁免，严禁任何 C 源码与构建工具使用者。
+    /// 核心、宿主与网关库（`zenpie-gateway` / `zenpie-host` / `zenpie-core`）：零豁免，严禁任何 C 源码与构建工具使用者。
     CoreZeroC,
-    /// 网关可执行入口（`zenpied`）：严禁 `BANNED_FFI_CRATES`，仅放行 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`、`embed-resource`、`vswhom-sys`）。
+    /// 无头网关可执行入口（`zenpie --no-default-features`）：严禁 `BANNED_FFI_CRATES`，仅放行 [`GATEWAY_AUDITED_CC_CONSUMERS`]（`libmimalloc-sys`、`embed-resource`、`vswhom-sys`）。
     GatewayBin,
     /// 全工作区（含桌面端）：按 `os` 套用桌面豁免与 [`AUDITED_CC_CONSUMERS`]。
     Workspace,
+}
+
+/// 校验无头依赖树不包含任何图形框架 crate（用于 `zenpie --no-default-features` 与 `zenpie-gateway`）。
+pub fn check_headless(tree: &TreeGraph, os: &str, root: &str) -> Vec<Violation> {
+    tree.nodes
+        .iter()
+        .filter(|name| GRAPHICS_CRATES.contains(&name.as_str()))
+        .map(|name| Violation {
+            rule: "headless-daemon",
+            detail: format!("{root}（{os}）不得依赖图形框架 {name}"),
+        })
+        .collect()
 }
 
 /// 零 C 判定（兼容入口：`gateway = true` 对应 [`TreeScope::CoreZeroC`]，`false` 对应 [`TreeScope::Workspace`]）。
@@ -144,22 +156,22 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "\
-0desktop v0.0.0 (/w/crates/desktop)
+0zenpie-desktop v0.0.1 (/w/crates/zenpie-desktop)
 1gpui-kit v0.13.0
 2zed-font-kit v0.14.1
 3freetype-sys v0.20.1
 4cc v1.13.0
 2embed-resource v3.0.12
 3cc v1.13.0 (*)
-1zenpie-decl v0.0.0 (/w/crates/zenpie-decl)
-0zenpied v0.0.0 (/w/crates/zenpied)
+1zenpie-decl v1.0.0 (/w/crates/zenpie-decl)
+0zenpie-gateway v0.0.1 (/w/crates/zenpie-gateway)
 1serde v1.0.0
 ";
 
     #[test]
     fn parses_depth_prefixed_output() {
         let g = parse(SAMPLE);
-        assert!(g.nodes.contains("freetype-sys") && g.nodes.contains("zenpied"));
+        assert!(g.nodes.contains("freetype-sys") && g.nodes.contains("zenpie-gateway"));
         assert_eq!(
             g.children["gpui-kit"],
             ["embed-resource", "zed-font-kit"].map(String::from).into()
@@ -190,10 +202,11 @@ mod tests {
         let v = check_zero_c(&g, "linux", true);
         assert!(v.iter().all(|v| v.rule == "gateway-zero-c"));
         assert_eq!(v.len(), 3, "{v:?}"); // freetype-sys 本身 + 两个构建工具使用者
+        assert_eq!(check_headless(&g, "linux", "zenpie").len(), 1);
 
         let audited_gateway_tree = parse(
             "\
-0zenpied v0.4.0 (/w/crates/zenpied)
+0zenpie v0.0.1 (/w/crates/zenpie)
 1mimalloc v0.1.52
 2libmimalloc-sys v0.1.49
 3cc v1.13.0
@@ -206,12 +219,13 @@ mod tests {
         );
         assert!(
             check_zero_c_scope(&audited_gateway_tree, "windows", TreeScope::GatewayBin).is_empty(),
-            "zenpied 入口允许经审计的 libmimalloc-sys / embed-resource / vswhom-sys"
+            "无头 zenpie 入口允许经审计的 libmimalloc-sys / embed-resource / vswhom-sys"
         );
+        assert!(check_headless(&audited_gateway_tree, "windows", "zenpie").is_empty());
         assert_eq!(
             check_zero_c_scope(&audited_gateway_tree, "windows", TreeScope::CoreZeroC).len(),
             3,
-            "zenpie-host / zenpie-core 严禁任何 cc 使用者"
+            "zenpie-gateway / zenpie-host / zenpie-core 严禁任何 cc 使用者"
         );
     }
 }

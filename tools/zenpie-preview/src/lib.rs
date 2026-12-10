@@ -9,10 +9,69 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use zenpie_decl::{DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, validate_layout, validate_tree};
-use zenpie_host::{HostPolicy, Manifest};
+use thiserror::Error;
+use zenpie_decl::{
+    DeclNode, MAX_DEPTH, MAX_NODES, PageLayout, UiDeclError, validate_layout, validate_tree,
+};
+use zenpie_host::{HostPolicy, Manifest, ManifestError};
+
+/// `zenpie-preview` 离线校验与渲染错误。
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum PreviewError {
+    /// 读取清单或声明式界面文件失败。
+    #[error("{context}：{source}")]
+    Io {
+        /// 上下文说明（含路径）。
+        context: String,
+        /// 底层 IO 错误。
+        #[source]
+        source: std::io::Error,
+    },
+    /// `plugin.toml` 解析失败。
+    #[error("解析 plugin.toml 失败（{path}）：{source}")]
+    ManifestParse {
+        /// 清单文件路径。
+        path: String,
+        /// 清单解析错误。
+        #[source]
+        source: ManifestError,
+    },
+    /// Stage 0 清单校验失败。
+    #[error("Stage 0 清单校验失败（{path}）：{source}")]
+    ManifestValidate {
+        /// 清单文件路径。
+        path: String,
+        /// 清单校验错误。
+        #[source]
+        source: ManifestError,
+    },
+    /// 声明式界面 JSON 解析或序列化失败。
+    #[error("{context}：{source}")]
+    Json {
+        /// 上下文说明。
+        context: String,
+        /// JSON 错误。
+        #[source]
+        source: serde_json::Error,
+    },
+    /// 页面模板或节点树违反 `zenpie-decl` 边界。
+    #[error("{context}：{source}")]
+    Decl {
+        /// 上下文说明。
+        context: String,
+        /// 声明式树校验错误。
+        #[source]
+        source: UiDeclError,
+    },
+    /// `decl_version` 或节点总数超出预览器支持范围。
+    #[error("{0}")]
+    InvalidDocument(String),
+}
+
+/// `zenpie-preview` 统一返回结果。
+pub type Result<T, E = PreviewError> = std::result::Result<T, E>;
 
 /// 声明式界面文档（插件 `dump_decl` 或开发者离线编写的 `ui.json`）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,13 +116,22 @@ pub struct PreviewReport {
 /// 离线校验插件目录与声明式界面文档并产出预览报告。
 pub fn preview_plugin_dir(plugin_dir: &Path, decl_path: Option<&Path>) -> Result<PreviewReport> {
     let manifest_path = plugin_dir.join("plugin.toml");
-    let manifest_text = std::fs::read_to_string(&manifest_path)
-        .with_context(|| format!("读取插件清单失败：{}", manifest_path.display()))?;
-    let manifest = Manifest::parse(&manifest_text)
-        .with_context(|| format!("解析 plugin.toml 失败：{}", manifest_path.display()))?;
+    let manifest_text =
+        std::fs::read_to_string(&manifest_path).map_err(|source| PreviewError::Io {
+            context: format!("读取插件清单失败：{}", manifest_path.display()),
+            source,
+        })?;
+    let manifest =
+        Manifest::parse(&manifest_text).map_err(|source| PreviewError::ManifestParse {
+            path: manifest_path.display().to_string(),
+            source,
+        })?;
     manifest
         .validate(&HostPolicy::default())
-        .with_context(|| format!("Stage 0 清单校验失败：{}", manifest_path.display()))?;
+        .map_err(|source| PreviewError::ManifestValidate {
+            path: manifest_path.display().to_string(),
+            source,
+        })?;
 
     let doc = if let Some(path) = decl_path {
         load_decl_document(path)?
@@ -77,13 +145,21 @@ pub fn preview_plugin_dir(plugin_dir: &Path, decl_path: Option<&Path>) -> Result
     };
 
     validate_decl_version(&doc.decl_version)?;
-    validate_layout(&doc.layout).context("页面模板校验失败")?;
+    validate_layout(&doc.layout).map_err(|source| PreviewError::Decl {
+        context: "页面模板校验失败".into(),
+        source,
+    })?;
     let total_nodes: usize = doc.nodes.iter().map(DeclNode::node_count).sum();
     if total_nodes > MAX_NODES {
-        bail!("声明式节点总数超出上限：{total_nodes} > {MAX_NODES}");
+        return Err(PreviewError::InvalidDocument(format!(
+            "声明式节点总数超出上限：{total_nodes} > {MAX_NODES}"
+        )));
     }
     for node in &doc.nodes {
-        validate_tree(node).context("声明式节点树超限或结构非法")?;
+        validate_tree(node).map_err(|source| PreviewError::Decl {
+            context: "声明式节点树超限或结构非法".into(),
+            source,
+        })?;
     }
     let max_depth = doc.nodes.iter().map(DeclNode::depth).max().unwrap_or(0);
     let unknown_nodes = count_unknown(&doc.nodes);
@@ -124,10 +200,14 @@ pub fn preview_plugin_dir(plugin_dir: &Path, decl_path: Option<&Path>) -> Result
 
 /// 从 JSON 文件读取声明式界面文档。
 pub fn load_decl_document(path: &Path) -> Result<DeclDocument> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("读取声明式界面文件失败：{}", path.display()))?;
-    serde_json::from_str(&raw)
-        .with_context(|| format!("解析声明式界面 JSON 失败：{}", path.display()))
+    let raw = std::fs::read_to_string(path).map_err(|source| PreviewError::Io {
+        context: format!("读取声明式界面文件失败：{}", path.display()),
+        source,
+    })?;
+    serde_json::from_str(&raw).map_err(|source| PreviewError::Json {
+        context: format!("解析声明式界面 JSON 失败：{}", path.display()),
+        source,
+    })
 }
 
 fn validate_decl_version(version: &str) -> Result<()> {
@@ -135,13 +215,15 @@ fn validate_decl_version(version: &str) -> Result<()> {
     let major: u32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .with_context(|| format!("非法 decl_version：`{version}`"))?;
+        .ok_or_else(|| PreviewError::InvalidDocument(format!("非法 decl_version：`{version}`")))?;
     let _minor: u32 = parts
         .next()
         .and_then(|s| s.parse().ok())
-        .with_context(|| format!("非法 decl_version：`{version}`"))?;
+        .ok_or_else(|| PreviewError::InvalidDocument(format!("非法 decl_version：`{version}`")))?;
     if major != 1 {
-        bail!("不支持的主版本 decl_version `{version}`（当前预览器仅支持 1.x 前向降级）");
+        return Err(PreviewError::InvalidDocument(format!(
+            "不支持的主版本 decl_version `{version}`（当前预览器仅支持 1.x 前向降级）"
+        )));
     }
     Ok(())
 }

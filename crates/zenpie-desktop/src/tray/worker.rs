@@ -1,0 +1,698 @@
+//! Lightweight background tray live sync worker: gateway SSE subscription, command dispatch,
+//! quota pulls, pause/resume toggle, per-agent context cap persistence, and graceful quit.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
+use zenpie_agent::LocalHost;
+use zenpie_client::AdminClient;
+use zenpie_x::dirs::Dirs;
+
+use crate::daemonctl::{DaemonCtl, DaemonOptions};
+use crate::tray_memory::{
+    TrayRefreshThrottle, TraySyncMode, collect_allocator_memory, should_process_tray_sse_event,
+};
+use crate::updater::DesktopUpdater;
+
+use super::snapshot::{
+    build_agent_items, build_quota_items, find_daemon_binary, open_local_host_refreshed,
+    probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc, strip_http_scheme,
+};
+use super::{QuitScope, TrayStore, format_tray_context_cap};
+
+/// Commands accepted by the background tray sync worker.
+#[derive(Debug)]
+pub(super) enum SyncCommand {
+    RefreshAll,
+    RefreshQuotas,
+    ToggleGateway,
+    CheckUpdates,
+    UpdateNow,
+    SetAgentContextCap {
+        agent_id: String,
+        cap: Option<u64>,
+    },
+    SetIdle(bool),
+    GracefulShutdown {
+        scope: QuitScope,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// Control handle for the lightweight background tray sync worker.
+pub struct TraySyncHandle {
+    tx: UnboundedSender<SyncCommand>,
+}
+
+impl std::fmt::Debug for TraySyncHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraySyncHandle").finish_non_exhaustive()
+    }
+}
+
+impl TraySyncHandle {
+    /// Request an immediate lightweight refresh of gateway status, agents, and usage.
+    pub fn refresh_all(&self) {
+        let _ = self.tx.send(SyncCommand::RefreshAll);
+    }
+
+    /// Request an on-demand provider quota refresh.
+    pub fn refresh_quotas(&self) {
+        let _ = self.tx.send(SyncCommand::RefreshQuotas);
+    }
+
+    /// Pause a running local gateway or start a paused one.
+    pub fn toggle_gateway(&self) {
+        let _ = self.tx.send(SyncCommand::ToggleGateway);
+    }
+
+    /// Trigger a manual OTA update check.
+    pub fn check_updates(&self) {
+        let _ = self.tx.send(SyncCommand::CheckUpdates);
+    }
+
+    /// Trigger a direct check -> download -> verify -> apply & relaunch update flow (or safe
+    /// ADR-0013 plugin updates when the app itself is already up to date).
+    pub fn update_now(&self) {
+        let _ = self.tx.send(SyncCommand::UpdateNow);
+    }
+
+    /// Persist a per-agent context window cap (`None` = follow global policy) via gateway admin API.
+    pub fn set_agent_context_cap(&self, agent_id: String, cap: Option<u64>) {
+        let _ = self
+            .tx
+            .send(SyncCommand::SetAgentContextCap { agent_id, cap });
+    }
+
+    /// Notify the sync worker whether the desktop app has entered or exited pure tray-idle mode
+    /// (zero windows open). In idle mode SSE pulls are throttled to minimize background wakeups.
+    pub fn set_idle(&self, idle: bool) {
+        let _ = self.tx.send(SyncCommand::SetIdle(idle));
+    }
+
+    /// Gracefully finish the sync worker for app quit according to [`QuitScope`].
+    ///
+    /// - [`QuitScope::UiOnly`]: detaches immediately without stopping `zenpie`.
+    /// - [`QuitScope::All`]: stops local `zenpie` (spawned or attached) cleanly before returning.
+    /// - [`QuitScope::OwnedOnly`]: stops `zenpie` only if desktop spawned it.
+    pub fn shutdown_for_quit(&self, scope: QuitScope, timeout: Duration) {
+        let (reply_tx, mut reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(SyncCommand::GracefulShutdown {
+                scope,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let started = Instant::now();
+        while started.elapsed() < timeout {
+            if reply_rx.try_recv().is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+/// Spawn a lightweight background thread that keeps [`TrayStore`] live via gateway SSE even when
+/// the main window is hidden to tray, and executes gateway pause/resume, quota refresh, OTA check,
+/// and clean owned-daemon shutdown on Quit.
+pub fn spawn_tray_sync_worker(
+    store: TrayStore,
+    dirs: Dirs,
+    daemon_preexisting: bool,
+    on_changed: Arc<dyn Fn() + Send + Sync>,
+) -> TraySyncHandle {
+    spawn_tray_sync_worker_with_options(store, dirs, daemon_preexisting, false, false, on_changed)
+}
+
+/// Spawn the background tray sync worker with explicit initial idle mode and optional
+/// headless daemon startup (used when `--minimized` starts directly into tray-idle without
+/// creating the main window or its `session` worker).
+pub fn spawn_tray_sync_worker_with_options(
+    store: TrayStore,
+    dirs: Dirs,
+    daemon_preexisting: bool,
+    start_idle: bool,
+    ensure_daemon_on_start: bool,
+    on_changed: Arc<dyn Fn() + Send + Sync>,
+) -> TraySyncHandle {
+    spawn_tray_sync_worker_with_callbacks(
+        store,
+        dirs,
+        daemon_preexisting,
+        start_idle,
+        ensure_daemon_on_start,
+        on_changed,
+        None,
+    )
+}
+
+/// Spawn the background tray sync worker with an explicit `on_quit_for_update` callback fired once
+/// a direct tray update has drained local `zenpie` and armed a single `--relaunch` replacer.
+pub fn spawn_tray_sync_worker_with_callbacks(
+    store: TrayStore,
+    dirs: Dirs,
+    daemon_preexisting: bool,
+    start_idle: bool,
+    ensure_daemon_on_start: bool,
+    on_changed: Arc<dyn Fn() + Send + Sync>,
+    on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> TraySyncHandle {
+    let (tx, mut rx) = unbounded_channel::<SyncCommand>();
+    let _ = std::thread::Builder::new()
+        .name("zenpie-tray-sync".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            rt.block_on(async move {
+                let mut worker = SyncWorker::new(
+                    store,
+                    dirs,
+                    daemon_preexisting,
+                    start_idle,
+                    on_changed,
+                    on_quit_for_update,
+                );
+                worker
+                    .initialize(ensure_daemon_on_start, daemon_preexisting)
+                    .await;
+                worker.run(&mut rx).await;
+            });
+            collect_allocator_memory();
+        });
+    TraySyncHandle { tx }
+}
+
+/// Cohesive runtime state of the background tray sync loop.
+pub(super) struct SyncWorker {
+    pub(super) store: TrayStore,
+    pub(super) dirs: Dirs,
+    pub(super) on_changed: Arc<dyn Fn() + Send + Sync>,
+    pub(super) on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(super) host: Option<Arc<LocalHost>>,
+    pub(super) updater: Option<DesktopUpdater>,
+    pub(super) admin: Option<(AdminClient, String)>,
+    pub(super) stream: Option<zenpie_client::EventStream>,
+    pub(super) owned_daemon: bool,
+    pub(super) user_paused: bool,
+    pub(super) throttle: TrayRefreshThrottle,
+}
+
+impl SyncWorker {
+    pub(super) fn new(
+        store: TrayStore,
+        dirs: Dirs,
+        daemon_preexisting: bool,
+        start_idle: bool,
+        on_changed: Arc<dyn Fn() + Send + Sync>,
+        on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let initial_mode = if start_idle {
+            TraySyncMode::Idle
+        } else {
+            TraySyncMode::Active
+        };
+        Self {
+            store,
+            dirs,
+            on_changed,
+            on_quit_for_update,
+            host: None,
+            updater: None,
+            admin: None,
+            stream: None,
+            owned_daemon: !daemon_preexisting,
+            user_paused: false,
+            throttle: TrayRefreshThrottle::new(initial_mode),
+        }
+    }
+
+    pub(super) fn is_idle(&self) -> bool {
+        self.throttle.mode() == TraySyncMode::Idle
+    }
+
+    fn publish_offline_agents(&self) {
+        let agents = build_agent_items(self.host.as_deref(), &self.dirs.config, None, None);
+        self.store.update(|snap| {
+            snap.summary.gateway_running = false;
+            snap.summary.active_agents = agents.len();
+            snap.agents = agents;
+        });
+        (self.on_changed)();
+    }
+
+    async fn initialize(&mut self, ensure_daemon_on_start: bool, daemon_preexisting: bool) {
+        self.host = open_local_host_refreshed(&self.dirs).await;
+
+        // Initial lightweight cached update check: preserve `DesktopUpdater` only when an update is
+        // actually available or staged so `UpdateNow` reuses the discovered `ReleaseOffer` directly
+        // without re-checking, while keeping zero idle HTTP client pinned when already up to date.
+        if !DesktopUpdater::auto_disabled()
+            && let Ok(mut u) = DesktopUpdater::for_current_process_dirs(self.dirs.clone())
+        {
+            if u.hydrate_from_shared_or_staged() {
+                let state = u.state().clone();
+                self.record_initial_update_state(u, state);
+            } else if u.prefs().auto_check {
+                let state = u.check_cached(false).await.clone();
+                self.record_initial_update_state(u, state);
+            }
+        }
+
+        // When booted directly into headless tray mode (`--minimized`), no main-window `session`
+        // worker is spawned yet, so start local `zenpie` here to preserve autostart semantics.
+        if ensure_daemon_on_start && !daemon_preexisting {
+            if let Some(conn) = probe_local_admin(&self.dirs).await {
+                self.admin = Some(conn);
+                self.owned_daemon = false;
+            } else if let Some(bin) = find_daemon_binary(&self.dirs)
+                && let Ok(ctl) = DaemonCtl::start(&DaemonOptions::new(bin)).await
+            {
+                self.owned_daemon = !ctl.attached();
+                self.admin = Some((ctl.admin().clone(), strip_http_scheme(ctl.inference_url())));
+            }
+        }
+
+        // Perform one initial snapshot pull while `host` is populated so agent count & summary are
+        // immediately accurate, then drop `LocalHost` if starting in tray-idle mode.
+        if self.admin.is_none() && !self.user_paused {
+            self.admin = probe_local_admin(&self.dirs).await;
+        }
+        if let Some((client, addr)) = &self.admin {
+            let ok = pull_live_snapshot(
+                client,
+                addr,
+                &self.dirs,
+                self.host.as_deref(),
+                &self.store,
+                self.on_changed.as_ref(),
+                false,
+            )
+            .await;
+            self.throttle.mark_pulled(Instant::now());
+            if !ok {
+                self.admin = None;
+            }
+        } else {
+            self.publish_offline_agents();
+        }
+        if self.is_idle() {
+            self.host = None;
+            collect_allocator_memory();
+        }
+    }
+
+    async fn pull_throttled_event_snapshot(&mut self) {
+        if let Some((client, addr)) = &self.admin {
+            let lightweight = self.is_idle();
+            let ok = pull_live_snapshot(
+                client,
+                addr,
+                &self.dirs,
+                self.host.as_deref(),
+                &self.store,
+                self.on_changed.as_ref(),
+                lightweight,
+            )
+            .await;
+            self.throttle.mark_pulled(Instant::now());
+            if !ok {
+                self.admin = None;
+                self.stream = None;
+            } else if lightweight {
+                collect_allocator_memory();
+            }
+        } else {
+            self.throttle.mark_pulled(Instant::now());
+        }
+    }
+
+    async fn run(&mut self, rx: &mut UnboundedReceiver<SyncCommand>) {
+        let mut reconnect_delay = Duration::from_millis(600);
+        loop {
+            if self.admin.is_none() && !self.user_paused {
+                if let Some(conn) = probe_local_admin(&self.dirs).await {
+                    let lightweight = self.is_idle();
+                    if pull_live_snapshot(
+                        &conn.0,
+                        &conn.1,
+                        &self.dirs,
+                        self.host.as_deref(),
+                        &self.store,
+                        self.on_changed.as_ref(),
+                        lightweight,
+                    )
+                    .await
+                    {
+                        self.admin = Some(conn);
+                        reconnect_delay = Duration::from_millis(600);
+                        self.throttle.mark_pulled(Instant::now());
+                    }
+                } else if self.host.is_some() {
+                    // Still show locally installed agents even before gateway finishes booting.
+                    self.publish_offline_agents();
+                }
+            }
+
+            if let Some((client, _)) = &self.admin
+                && self.stream.is_none()
+                && let Ok(s) = client.events().await
+            {
+                self.stream = Some(s);
+            }
+
+            if self.stream.is_some() {
+                let deferred_wait = self.throttle.next_deferred_delay(Instant::now());
+                enum Wake {
+                    Command(Option<SyncCommand>),
+                    Deferred,
+                    Sse(Option<Result<zenpie_api::Event, zenpie_client::ClientError>>),
+                }
+                let wake = {
+                    let sse = self.stream.as_mut().expect("checked is_some");
+                    tokio::select! {
+                        cmd = rx.recv() => Wake::Command(cmd),
+                        () = async {
+                            if let Some(delay) = deferred_wait {
+                                tokio::time::sleep(delay).await;
+                            }
+                        }, if deferred_wait.is_some() => Wake::Deferred,
+                        ev = sse.next() => Wake::Sse(ev),
+                    }
+                };
+                match wake {
+                    Wake::Command(Some(cmd)) => {
+                        if self.handle_command(cmd).await {
+                            break;
+                        }
+                    }
+                    Wake::Command(None) => break,
+                    Wake::Deferred => {
+                        self.pull_throttled_event_snapshot().await;
+                    }
+                    Wake::Sse(Some(Ok(event))) => {
+                        if !should_process_tray_sse_event(&event.event) {
+                            continue;
+                        }
+                        let now = Instant::now();
+                        if !self.throttle.should_pull_for_sse(now) {
+                            self.throttle.mark_deferred();
+                            continue;
+                        }
+                        self.pull_throttled_event_snapshot().await;
+                    }
+                    Wake::Sse(_) => {
+                        self.stream = None;
+                        if let Some((client, addr)) = &self.admin {
+                            let lightweight = self.is_idle();
+                            if !pull_live_snapshot(
+                                client,
+                                addr,
+                                &self.dirs,
+                                self.host.as_deref(),
+                                &self.store,
+                                self.on_changed.as_ref(),
+                                lightweight,
+                            )
+                            .await
+                            {
+                                self.admin = None;
+                            }
+                            self.throttle.mark_pulled(Instant::now());
+                        }
+                    }
+                }
+            } else {
+                tokio::select! {
+                    cmd = rx.recv() => {
+                        let Some(cmd) = cmd else { break };
+                        if self.handle_command(cmd).await {
+                            break;
+                        }
+                    }
+                    () = tokio::time::sleep(reconnect_delay) => {
+                        reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(5));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) async fn handle_command(&mut self, cmd: SyncCommand) -> bool {
+        match cmd {
+            SyncCommand::SetIdle(idle) => {
+                if idle {
+                    self.throttle.set_mode(TraySyncMode::Idle);
+                    // Keep `LocalHost` warm across tray-idle so opening the tray popup never has to
+                    // cold-rebuild the wasmi engine and re-scan local plugins from disk; only throttle
+                    // background SSE pulls.
+                    collect_allocator_memory();
+                } else {
+                    self.throttle.set_mode(TraySyncMode::Active);
+                }
+                false
+            }
+            SyncCommand::RefreshAll => {
+                if let Some(h) = self.host.as_ref() {
+                    let _ = h.refresh().await;
+                } else {
+                    self.host = open_local_host_refreshed(&self.dirs).await;
+                }
+                if self.admin.is_none() {
+                    self.admin = probe_local_admin(&self.dirs).await;
+                }
+                if let Some((client, addr)) = self.admin.as_ref() {
+                    let ok = pull_live_snapshot(
+                        client,
+                        addr,
+                        &self.dirs,
+                        self.host.as_deref(),
+                        &self.store,
+                        self.on_changed.as_ref(),
+                        false,
+                    )
+                    .await;
+                    self.throttle.mark_pulled(Instant::now());
+                    if !ok {
+                        self.admin = None;
+                        self.stream = None;
+                    }
+                } else {
+                    self.publish_offline_agents();
+                }
+                false
+            }
+            SyncCommand::SetAgentContextCap { agent_id, cap } => {
+                self.handle_set_agent_context_cap(agent_id, cap).await;
+                false
+            }
+            SyncCommand::RefreshQuotas => {
+                self.handle_refresh_quotas().await;
+                false
+            }
+            SyncCommand::ToggleGateway => {
+                self.handle_toggle_gateway().await;
+                false
+            }
+            SyncCommand::CheckUpdates => {
+                self.handle_check_updates().await;
+                false
+            }
+            SyncCommand::UpdateNow => {
+                self.handle_update_now().await;
+                false
+            }
+            SyncCommand::GracefulShutdown { scope, reply } => {
+                self.handle_graceful_shutdown(scope, reply).await;
+                true
+            }
+        }
+    }
+
+    async fn handle_set_agent_context_cap(&mut self, agent_id: String, cap: Option<u64>) {
+        self.store.update(|s| {
+            for agent in &mut s.agents {
+                if agent.agent_id == agent_id {
+                    agent.context_cap = cap;
+                }
+            }
+        });
+        (self.on_changed)();
+
+        if self.admin.is_none() {
+            self.admin = probe_local_admin(&self.dirs).await;
+        }
+        let Some((client, _)) = self.admin.as_ref() else {
+            self.store.update(|s| {
+                s.status_notice = Some("本地服务未运行，无法保存上下文上限".into());
+            });
+            (self.on_changed)();
+            return;
+        };
+        let mut policy = client.model_policy().await.unwrap_or_default();
+        match cap {
+            Some(tokens) => {
+                policy.per_agent_max_context_tokens.insert(agent_id, tokens);
+            }
+            None => {
+                policy.per_agent_max_context_tokens.remove(&agent_id);
+            }
+        }
+        match client.put_model_policy(&policy).await {
+            Ok(saved) => {
+                let cap_label = cap
+                    .map(format_tray_context_cap)
+                    .unwrap_or_else(|| "跟随全局".to_string());
+                self.store.update(|s| {
+                    for agent in &mut s.agents {
+                        agent.global_context_cap = saved.global_max_context_tokens;
+                        agent.context_cap = saved
+                            .per_agent_max_context_tokens
+                            .get(&agent.agent_id)
+                            .copied();
+                    }
+                    s.status_notice = Some(format!("已切换上下文上限为 {cap_label}"));
+                });
+            }
+            Err(err) => {
+                self.store.update(|s| {
+                    s.status_notice = Some(format!("切换上下文上限失败：{err}"));
+                });
+            }
+        }
+        (self.on_changed)();
+    }
+
+    async fn handle_refresh_quotas(&mut self) {
+        if self.admin.is_none() {
+            self.admin = probe_local_admin(&self.dirs).await;
+        }
+        let Some((client, _)) = self.admin.as_ref() else {
+            return;
+        };
+        self.store.update(|s| s.quotas_loading = true);
+        (self.on_changed)();
+        match client.provider_quotas_configured().await {
+            Ok(resp) => {
+                let items = build_quota_items(&resp);
+                self.store.update(|s| {
+                    s.quotas = items;
+                    s.quotas_loading = false;
+                    s.status_notice = None;
+                });
+            }
+            Err(e) => {
+                self.store.update(|s| {
+                    s.quotas_loading = false;
+                    s.status_notice = Some(format!("额度刷新失败：{e}"));
+                });
+            }
+        }
+        (self.on_changed)();
+    }
+
+    async fn handle_toggle_gateway(&mut self) {
+        let running = self.store.snapshot().summary.gateway_running;
+        self.store.update(|s| {
+            s.gateway_busy = true;
+            s.status_notice = None;
+        });
+        (self.on_changed)();
+
+        if running {
+            self.user_paused = true;
+            self.stream = None;
+            self.admin = None;
+            match stop_local_daemon_ipc(&self.dirs).await {
+                Ok(()) => {
+                    self.store.update(|s| {
+                        s.summary.gateway_running = false;
+                        s.uptime_secs = 0;
+                        s.gateway_busy = false;
+                        s.status_notice = Some("本地服务已暂停".into());
+                    });
+                }
+                Err(err) => {
+                    self.store.update(|s| {
+                        s.gateway_busy = false;
+                        s.status_notice = Some(err);
+                    });
+                }
+            }
+        } else {
+            self.user_paused = false;
+            if let Some(bin) = find_daemon_binary(&self.dirs) {
+                match DaemonCtl::start(&DaemonOptions::new(bin)).await {
+                    Ok(ctl) => {
+                        self.owned_daemon = !ctl.attached();
+                        let client = ctl.admin().clone();
+                        let addr = strip_http_scheme(ctl.inference_url());
+                        let lightweight = self.is_idle();
+                        let _ = pull_live_snapshot(
+                            &client,
+                            &addr,
+                            &self.dirs,
+                            self.host.as_deref(),
+                            &self.store,
+                            self.on_changed.as_ref(),
+                            lightweight,
+                        )
+                        .await;
+                        self.throttle.mark_pulled(Instant::now());
+                        self.admin = Some((client, addr));
+                        self.store.update(|s| {
+                            s.gateway_busy = false;
+                            s.status_notice = Some("本地服务已启动".into());
+                        });
+                    }
+                    Err(err) => {
+                        self.store.update(|s| {
+                            s.gateway_busy = false;
+                            s.status_notice = Some(format!("启动本地服务失败：{err}"));
+                        });
+                    }
+                }
+            } else {
+                self.store.update(|s| {
+                    s.gateway_busy = false;
+                    s.status_notice = Some("未找到本地服务程序（zenpie）".into());
+                });
+            }
+        }
+        (self.on_changed)();
+    }
+
+    async fn handle_graceful_shutdown(&mut self, scope: QuitScope, reply: oneshot::Sender<()>) {
+        self.stream = None;
+        self.host = None;
+        if let Some(u) = self.updater.as_mut() {
+            if scope == QuitScope::UiOnly {
+                // Never let an un-restarted background helper try to replace `zenpie.exe`
+                // when the user chose UI-only exit (leaving `zenpie` running). Note that a
+                // `QuitForUpdate` `--relaunch` helper was already detached via `keep_until_exit`.
+                u.cancel_armed_background();
+            } else {
+                u.keep_armed_until_exit();
+            }
+        }
+        self.updater = None;
+        let active_admin = self.admin.take();
+        if scope.should_stop_daemon(self.owned_daemon)
+            && stop_local_daemon_ipc(&self.dirs).await.is_err()
+            && let Some((client, _)) = active_admin
+        {
+            let _ = client.shutdown().await;
+        }
+        let _ = reply.send(());
+    }
+}

@@ -1,7 +1,7 @@
 //! 工作区分层表：`docs/architecture/01-architecture.md` §8 的可执行版本。
 //!
 //! 用「允许集」而不是「禁止边」表达：新增 crate 时默认什么都依赖不了，
-//! 必须显式登记才能连边。这样 §8 的意图（`desktop` 只经管理 API 契约与网关通信、
+//! 必须显式登记才能连边。这样 §8 的意图（`zenpie-desktop` 只经管理 API 契约与网关通信、
 //! 独立发版的契约 crate 不能反向依赖宿主）不会因为漏写一条禁止边而失效。
 
 /// 一个 crate 在分层里的位置与它被允许依赖的下层。
@@ -78,7 +78,7 @@ pub const LAYERS: &[Layer] = &[
     Layer {
         name: "zenpie-client",
         role: "管理 API 客户端",
-        allows: &["zenpie-api"],
+        allows: &["zenpie-api", "zenpie-x"],
     },
     // ---------- L3 外壳与进程 ----------
     Layer {
@@ -95,8 +95,8 @@ pub const LAYERS: &[Layer] = &[
         ],
     },
     Layer {
-        name: "zenpied",
-        role: "网关守护进程（无头）",
+        name: "zenpie-gateway",
+        role: "网关库与运行时（无头、真零 C）",
         allows: &[
             "zenpie-abi",
             "zenpie-api",
@@ -116,8 +116,8 @@ pub const LAYERS: &[Layer] = &[
         name: "zenpie-e2e",
         role: "端到端测试承载 crate（仅本仓库，不发布）",
         allows: &[
-            // Layer C：无头驱动 desktop 的 daemonctl 与能力中心矩阵（06-e2e-testing.md §1）
-            "desktop",
+            // Layer C：无头驱动 zenpie-desktop 的 daemonctl 与能力中心矩阵（06-e2e-testing.md §1）
+            "zenpie-desktop",
             "zenpie-abi",
             "zenpie-agent",
             "zenpie-api",
@@ -136,16 +136,30 @@ pub const LAYERS: &[Layer] = &[
         role: "插件声明式界面离线预览工具（不发布）",
         allows: &["zenpie-decl", "zenpie-host"],
     },
-    // 桌面端：只能经管理 API 契约与网关通信；内嵌 zenpie-agent 见 D5；
-    // 不得依赖 zenpie-core / zenpied / zenpie-plugin（§8 红线）。
+    // 桌面端库：只能经管理 API 契约与网关通信；内嵌 zenpie-agent 见 D5；
+    // 不得依赖 zenpie-core / zenpie-gateway / zenpie-host / zenpie-plugin（§8 红线）。
     Layer {
-        name: "desktop",
-        role: "gpui 桌面端外壳",
+        name: "zenpie-desktop",
+        role: "gpui 桌面端外壳库",
         allows: &[
             "zenpie-agent",
             "zenpie-api",
             "zenpie-client",
             "zenpie-decl",
+            "zenpie-x",
+        ],
+    },
+    // 统一单二进制入口：组合 CLI/网关与可选 GUI（`gui` feature），
+    // 核心隔离红线继续由 `zenpie-gateway` 与 `zenpie-desktop` 的严格分层保证。
+    Layer {
+        name: "zenpie",
+        role: "统一单二进制入口（默认 CLI/网关，--gui 启动桌面）",
+        allows: &[
+            "zenpie-api",
+            "zenpie-core",
+            "zenpie-desktop",
+            "zenpie-gateway",
+            "zenpie-host",
             "zenpie-x",
         ],
     },
@@ -222,14 +236,17 @@ mod tests {
     /// §8 红线逐条固化。
     #[test]
     fn section_8_red_lines() {
-        assert!(!allowed("desktop", "zenpie-core"));
-        assert!(!allowed("desktop", "zenpied"));
-        assert!(!allowed("desktop", "zenpie-plugin"));
+        assert!(!allowed("zenpie-desktop", "zenpie-core"));
+        assert!(!allowed("zenpie-desktop", "zenpie-gateway"));
+        assert!(!allowed("zenpie-desktop", "zenpie-host"));
+        assert!(!allowed("zenpie-desktop", "zenpie-plugin"));
+        assert!(!allowed("zenpie-desktop", "zenpie"));
         // D5：桌面端内嵌本地加载器，这条必须允许。
-        assert!(allowed("desktop", "zenpie-agent"));
-        // zenpied 不得碰本地加载器与图形外壳。
-        assert!(!allowed("zenpied", "zenpie-agent"));
-        assert!(!allowed("zenpied", "desktop"));
+        assert!(allowed("zenpie-desktop", "zenpie-agent"));
+        // zenpie-gateway 不得碰本地加载器与图形外壳。
+        assert!(!allowed("zenpie-gateway", "zenpie-agent"));
+        assert!(!allowed("zenpie-gateway", "zenpie-desktop"));
+        assert!(!allowed("zenpie-gateway", "zenpie"));
         // 独立发版的契约 crate 不能反向依赖宿主。
         assert!(!allowed("zenpie-decl", "zenpie-host"));
         assert!(!allowed("zenpie-plugin", "zenpie-host"));

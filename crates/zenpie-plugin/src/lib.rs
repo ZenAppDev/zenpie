@@ -1,10 +1,10 @@
-//! 插件作者 SDK（`1.0`）：用纯 Rust 编写 Core Wasm 插件（03-plugin-abi.md §5）。
+//! 插件作者 SDK（`1.x`）：用纯 Rust 编写 Core Wasm 插件
+//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4–§5）。
 //!
-//! - [`abi_section!`]：写入 `zenpie:abi` 自定义段，声明实现的 world（core-wasm-abi.md §2）；
-//! - [`export!`]：把 `fn(Value) -> Option<Value>` 导出为 `zenpie:plugin/<iface>@1.0.0#<fn>`（§3、§5.1）；
-//! - `guest::host`：全部宿主导入的安全封装（`wasm32` 目标下可用）。
+//! - [`abi_section!`] / [`abi_section_1_1!`]：写入 `zenpie:abi` 自定义段，声明实现的 world（§4.2）；
+//! - [`export!`] / [`export_1_1!`]：把 `fn(Value) -> Option<Value>` 导出为 `zenpie:plugin/<iface>@<ver>#<fn>`（§4.4）；
+//! - `guest::host` / `guest::v1_1::host`：全部宿主导入的安全封装（`wasm32` 目标下可用）。
 //!
-//! 产出的插件声明 `abi_version = "1.0"`，需要 `zenpie` v0.3.0 及以上的宿主。
 //! Track B（`rust-dylib`）不在 `1.0` 范围内（ADR-0006）。
 
 #![deny(unsafe_code)]
@@ -166,7 +166,7 @@ macro_rules! __abi_parts_1_1 {
     };
 }
 
-/// 声明 ABI `1.0` 插件实现的 world，写入 `zenpie:abi` 自定义段（core-wasm-abi.md §2）。
+/// 声明 ABI `1.0` 插件实现的 world，写入 `zenpie:abi` 自定义段（`03-plugin-abi.md` §4.2）。
 ///
 /// ```ignore
 /// zenpie_plugin::abi_section!("mcp-hub-plugin", "observer-plugin");

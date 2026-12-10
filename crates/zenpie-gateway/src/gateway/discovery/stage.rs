@@ -1,0 +1,674 @@
+//! 插件安装包暂存预览、原子应用、回滚、卸载与管理路由。
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zenpie_api::{CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse};
+use zenpie_host::TrustRecord;
+use zenpie_host::discovery::{self, InstallState, Source, Sources, UpdateDiff, UpdateStatus};
+
+use super::{cleanup_staging_dirs, de, fresh_ttl_secs, read_manifest, remove_dir_all_resilient};
+use crate::gateway::admin::AdminError;
+use crate::gateway::state::host_version;
+use crate::gateway::{GatewayError, Shared, lock};
+
+impl Shared {
+    /// 暂存一个索引条目并返回 Diff：`id` 已安装时按其绑定来源更新，否则从 `source`（缺省官方源）首次安装。
+    pub async fn preview(
+        &self,
+        id: &str,
+        source: Option<&str>,
+    ) -> Result<UpdateDiff, GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let (dir, current) = match discovery::find_installed_plugin_dir(&self.dirs.plugins(), id) {
+            Some((d, m)) => (d, Some(m)),
+            None => (self.dirs.plugins().join(id), None),
+        };
+        let state = InstallState::load(&self.dirs.data, id);
+        let sources = self.sources()?;
+        let source_id = match &current {
+            Some(manifest) => {
+                discovery::resolve_installed_source_id(manifest, state.as_ref(), &sources)
+                    .map_err(de)?
+            }
+            None => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
+        };
+        if source.is_some_and(|s| s != source_id) {
+            return Err(GatewayError::Invalid("来源不一致".into()));
+        }
+        let src = sources
+            .get(&source_id)
+            .cloned()
+            .ok_or_else(|| GatewayError::NotFound(format!("插件来源 {source_id}")))?;
+        // 用户显式触发暂存预览：走 Single-Flight + ETag 条件刷新（未变则 304 复用，离线自动回落缓存）
+        let http = self.http_client();
+        let fetched = self
+            .sync_coord
+            .sync_source(
+                &http,
+                &src,
+                &self.dirs.cache,
+                zenpie_x::now_unix_secs(),
+                fresh_ttl_secs(),
+                true,
+            )
+            .await
+            .map_err(de)?;
+        let entry = fetched
+            .index
+            .get(id)
+            .cloned()
+            .ok_or_else(|| GatewayError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
+        discovery::compatibility(&entry, host_version(), &self.host_policy)
+            .map_err(GatewayError::Invalid)?;
+        if entry
+            .slots
+            .iter()
+            .any(|s| s.slot == "skills" || s.slot == "agent")
+        {
+            return Err(GatewayError::Invalid(format!(
+                "{id} 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理"
+            )));
+        }
+        discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
+            .map_err(de)?;
+        let (archive, _) =
+            discovery::download_cached(&http, &entry.download_url, &entry.sha256, &self.dirs.cache)
+                .await
+                .map_err(de)?;
+        let current_sha = current
+            .as_ref()
+            .and_then(|m| {
+                state
+                    .as_ref()
+                    .map(|s| s.combined_sha256.clone())
+                    .or_else(|| zenpie_host::digest_dir(&dir, m).ok())
+            })
+            .unwrap_or_default();
+        let staged = discovery::stage_archive(
+            &archive,
+            &entry,
+            &src,
+            &self.dirs.plugins(),
+            current.as_ref().map(|m| (m, current_sha.as_str())),
+            &self.host_policy,
+        )
+        .map_err(de)?;
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
+        let diff = staged.diff.clone();
+        lock(&self.staged).insert(id.to_string(), staged);
+        Ok(diff)
+    }
+
+    /// 从本地开发目录暂存插件并返回 Diff（`zenpied plugins install --dev <dir>`）。
+    pub fn preview_dev(&self, dir: &Path) -> Result<UpdateDiff, GatewayError> {
+        if !dir.is_dir() {
+            return Err(GatewayError::Invalid(format!(
+                "插件目录不存在或不是目录：{}",
+                dir.display()
+            )));
+        }
+        let manifest = read_manifest(dir).ok_or_else(|| {
+            GatewayError::Invalid(format!("目录 {} 缺少合法的 plugin.toml", dir.display()))
+        })?;
+        if manifest.modules.iter().any(|m| !m.slot.runs_in_gateway()) {
+            return Err(GatewayError::Invalid(format!(
+                "{} 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理",
+                manifest.id
+            )));
+        }
+        let id = manifest.id.clone();
+        discovery::check_plugin_id(&id).map_err(de)?;
+        let installed_dir = self.dirs.plugins().join(&id);
+        let current = read_manifest(&installed_dir);
+        let current_sha = current
+            .as_ref()
+            .and_then(|m| {
+                InstallState::load(&self.dirs.data, &id)
+                    .map(|s| s.combined_sha256)
+                    .or_else(|| zenpie_host::digest_dir(&installed_dir, m).ok())
+            })
+            .unwrap_or_default();
+        let staged = discovery::stage_dir(
+            dir,
+            &self.dirs.plugins(),
+            current.as_ref().map(|m| (m, current_sha.as_str())),
+            &self.host_policy,
+        )
+        .map_err(de)?;
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
+        let diff = staged.diff.clone();
+        lock(&self.staged).insert(id, staged);
+        Ok(diff)
+    }
+
+    /// 从社区单插件仓库地址直接暂存（无 `registry.json` 时自动回退探测最新 Release）。
+    pub async fn preview_repo(
+        &self,
+        repository: &str,
+        release_api_url: Option<&str>,
+    ) -> Result<UpdateDiff, GatewayError> {
+        let repo = repository.trim().trim_end_matches('/');
+        let https = repo.starts_with("https://");
+        if !(https || (self.dev_network && repo.starts_with("http://"))) {
+            return Err(GatewayError::Invalid(format!(
+                "仓库地址 {repo} 必须是 https 地址"
+            )));
+        }
+        let http = self.http_client();
+        let (tag, download_url, expected_sha) =
+            discovery::resolve_standalone_release(&http, repo, release_api_url)
+                .await
+                .map_err(de)?;
+        let (archive, _) =
+            discovery::download_cached(&http, &download_url, &expected_sha, &self.dirs.cache)
+                .await
+                .map_err(de)?;
+        let staged = discovery::stage_standalone_archive(
+            &archive,
+            repo,
+            &tag,
+            &expected_sha,
+            &self.dirs.plugins(),
+            None,
+            &self.host_policy,
+        )
+        .map_err(de)?;
+        if staged
+            .manifest
+            .modules
+            .iter()
+            .any(|m| !m.slot.runs_in_gateway())
+        {
+            let id = staged.manifest.id.clone();
+            let _ = remove_dir_all_resilient(&staged.dir);
+            return Err(GatewayError::Invalid(format!(
+                "{id} 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理"
+            )));
+        }
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
+        let id = staged.manifest.id.clone();
+        let diff = staged.diff.clone();
+        lock(&self.staged).insert(id, staged);
+        Ok(diff)
+    }
+
+    /// 原子切换独占槽位：停用同独占槽位上的旧插件并激活目标插件 `id`（官方与社区零特权差异）。
+    pub async fn activate_exclusive(self: &Arc<Self>, id: &str) -> Result<Value, GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let target_slots: BTreeSet<zenpie_host::Slot> = {
+            let plugins = lock(&self.plugins);
+            let rec = plugins
+                .get(id)
+                .ok_or_else(|| GatewayError::NotFound(format!("插件 {id}")))?;
+            let cand = rec
+                .candidate
+                .as_ref()
+                .ok_or_else(|| GatewayError::Invalid(format!("插件 {id} 不可加载")))?;
+            cand.manifest
+                .modules
+                .iter()
+                .filter(|m| m.slot.cardinality() == zenpie_host::Cardinality::Exclusive)
+                .map(|m| m.slot)
+                .collect()
+        };
+        if target_slots.is_empty() {
+            return Err(GatewayError::Invalid(format!(
+                "插件 {id} 不声明任何独占槽位，请直接 enable"
+            )));
+        }
+        let displaced: Vec<String> = {
+            let plugins = lock(&self.plugins);
+            plugins
+                .iter()
+                .filter(|(other_id, rec)| {
+                    other_id.as_str() != id
+                        && rec.candidate.as_ref().is_some_and(|c| {
+                            c.manifest
+                                .modules
+                                .iter()
+                                .any(|m| target_slots.contains(&m.slot))
+                        })
+                })
+                .map(|(other_id, _)| other_id.clone())
+                .collect()
+        };
+        self.mutate_config("plugin.exclusive_switch", |cfg| {
+            cfg.active_plugins
+                .retain(|p| p != id && !displaced.iter().any(|d| d == p));
+            cfg.active_plugins.push(id.to_string());
+            cfg.active_plugins.sort();
+            Ok(())
+        })?;
+        self.refresh_plugins().await?;
+        self.emit(
+            "plugin.exclusive_switched",
+            json!({"id": id, "displaced": displaced}),
+        );
+        Ok(json!({"ok": true, "active": id, "displaced": displaced}))
+    }
+
+    /// 彻底卸载网关插件：拒绝本机槽位插件、排空观察者、清理配置/管线/主机授权、
+    /// 吊销信任账本并清理插件目录、暂存目录与回滚快照。
+    pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let plugins_dir = self.dirs.plugins();
+        let dir = plugins_dir.join(id);
+        let rollback = plugins_dir.join(".rollback").join(id);
+        let record_dir = lock(&self.plugins).get(id).map(|r| r.dir.clone());
+        let manifest = read_manifest(&dir)
+            .or_else(|| record_dir.as_deref().and_then(read_manifest))
+            .or_else(|| {
+                std::fs::read_dir(&rollback)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find_map(|e| {
+                        e.path()
+                            .is_dir()
+                            .then(|| read_manifest(&e.path()))
+                            .flatten()
+                    })
+            })
+            .or_else(|| lock(&self.staged).get(id).map(|s| s.manifest.clone()));
+        if let Some(m) = &manifest
+            && m.modules.iter().any(|md| !md.slot.runs_in_gateway())
+        {
+            return Err(GatewayError::Invalid(format!(
+                "{id} 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理"
+            )));
+        }
+        let known = dir.exists()
+            || record_dir.as_ref().is_some_and(|d| d.exists())
+            || rollback.exists()
+            || InstallState::load(&self.dirs.data, id).is_some()
+            || lock(&self.plugins).contains_key(id)
+            || lock(&self.staged).contains_key(id);
+        if !known {
+            return Err(GatewayError::NotFound(format!("插件 {id}")));
+        }
+        if self.loader.has_slot(id, zenpie_host::Slot::Observer) {
+            self.pipeline
+                .drain_observer(id, crate::gateway::pipeline::OBSERVER_DRAIN_BUDGET)
+                .await;
+        }
+        let cfg_snapshot = self.config();
+        let pipeline_changed = cfg_snapshot
+            .pipeline
+            .middlewares
+            .iter()
+            .any(|m| m.plugin_id == id)
+            || cfg_snapshot
+                .pipeline
+                .observers
+                .iter()
+                .any(|o| o.plugin_id == id);
+        let has_config_refs = cfg_snapshot.active_plugins.iter().any(|p| p == id)
+            || pipeline_changed
+            || cfg_snapshot.granted_hosts.contains_key(id);
+        if has_config_refs {
+            self.mutate_config("plugin.removed", |cfg| {
+                cfg.active_plugins.retain(|p| p != id);
+                cfg.pipeline.middlewares.retain(|m| m.plugin_id != id);
+                cfg.pipeline.observers.retain(|o| o.plugin_id != id);
+                cfg.granted_hosts.remove(id);
+                Ok(())
+            })?;
+        }
+        self.loader.deactivate(id).await;
+        if let Some(staged) = lock(&self.staged).remove(id)
+            && staged.dir.exists()
+        {
+            let _ = remove_dir_all_resilient(&staged.dir);
+        }
+        discovery::remove_staged_meta(&self.dirs.state, id);
+        cleanup_staging_dirs(&plugins_dir, id);
+        lock(&self.ledger).revoke(id);
+        self.save_ledger()?;
+        remove_dir_all_resilient(&dir).map_err(de)?;
+        if let Some(rec_dir) = record_dir
+            && rec_dir != dir
+            && rec_dir.parent() == Some(plugins_dir.as_path())
+        {
+            remove_dir_all_resilient(&rec_dir).map_err(de)?;
+        }
+        remove_dir_all_resilient(&rollback).map_err(de)?;
+        InstallState::remove(&self.dirs.data, id).map_err(de)?;
+        self.refresh_plugins().await?;
+        if pipeline_changed {
+            self.emit("pipeline.updated", json!({"removed": id}));
+        }
+        self.emit("plugin.removed", json!({"id": id}));
+        Ok(())
+    }
+
+    /// 应用暂存包：落盘、写信任账本（用户已在原生对话框确认 `confirmed_sha256`）、热重载；新版起不来自动回滚。
+    pub async fn apply_staged(
+        self: &Arc<Self>,
+        id: &str,
+        confirmed_sha256: &str,
+    ) -> Result<Value, GatewayError> {
+        let staged = lock(&self.staged)
+            .remove(id)
+            .ok_or_else(|| GatewayError::Invalid(format!("没有 {id} 的暂存预览，请先查看更新")))?;
+        discovery::remove_staged_meta(&self.dirs.state, id);
+        let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
+        let rollback_root = self.dirs.plugins().join(".rollback").join(id);
+        let was_installed =
+            discovery::find_installed_plugin_dir(&self.dirs.plugins(), id).is_some();
+        discovery::apply(
+            &self.dirs.plugins(),
+            &self.dirs.data,
+            &staged,
+            confirmed_sha256,
+        )
+        .map_err(de)?;
+        if let Some(t) = &old_trust
+            && was_installed
+        {
+            let bytes = serde_json::to_vec(t).map_err(de)?;
+            zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(de)?;
+        }
+        // 用户确认的就是这份摘要：按新来源写入信任账本
+        {
+            let candidate = zenpie_host::Candidate {
+                manifest: staged.manifest.clone(),
+                sha256: staged.state.combined_sha256.clone(),
+                source: staged.state.source_label(),
+            };
+            lock(&self.ledger).confirm(&candidate);
+        }
+        self.save_ledger()?;
+        self.refresh_plugins().await?;
+        let state = lock(&self.plugins).get(id).map(|r| r.state.clone());
+        if let Some(zenpie_api::PluginState::Failed { reason }) = &state
+            && was_installed
+        {
+            // 新版实例化失败：自动回退到旧版与旧信任记录，不断流
+            tracing::warn!(plugin = %id, "新版启动失败，自动回滚：{reason}");
+            let rolled = self.rollback_plugin(id).await?;
+            return Ok(json!({"applied": false, "rolled_back": rolled, "reason": reason}));
+        }
+        self.emit(
+            "plugin.updated",
+            json!({"id": id, "version": staged.manifest.version}),
+        );
+        Ok(json!({"applied": true, "id": id, "version": staged.manifest.version, "state": state}))
+    }
+
+    /// 回退到最近一份快照，并恢复当时的信任记录。
+    pub async fn rollback_plugin(self: &Arc<Self>, id: &str) -> Result<String, GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let root = self.dirs.plugins().join(".rollback").join(id);
+        let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let (version, _) =
+            discovery::rollback(&self.dirs.plugins(), &self.dirs.data, id).map_err(de)?;
+        match trust {
+            Some(t) => lock(&self.ledger).restore(t),
+            None => {
+                lock(&self.ledger).revoke(id);
+            }
+        }
+        self.save_ledger()?;
+        self.refresh_plugins().await?;
+        self.emit("plugin.rolled_back", json!({"id": id, "version": version}));
+        Ok(version)
+    }
+
+    /// 版本锁定（缺少安装记录的同源旧插件会按 ADR-0013 严格仓库匹配补建安装记录）。
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), GatewayError> {
+        discovery::check_plugin_id(id).map_err(de)?;
+        let mut st = match InstallState::load(&self.dirs.data, id) {
+            Some(st) => st,
+            None => {
+                let (dir, manifest) =
+                    discovery::find_installed_plugin_dir(&self.dirs.plugins(), id)
+                        .ok_or_else(|| GatewayError::NotFound(format!("插件 {id} 的安装记录")))?;
+                let sources = self.sources()?;
+                let source_id = discovery::resolve_installed_source_id(&manifest, None, &sources)
+                    .map_err(de)?;
+                let src = sources
+                    .get(&source_id)
+                    .ok_or_else(|| GatewayError::NotFound(format!("插件来源 {source_id}")))?;
+                let combined_sha256 = zenpie_host::digest_dir(&dir, &manifest).unwrap_or_default();
+                InstallState {
+                    source_id: Some(src.id.clone()),
+                    repository: src.repository.clone(),
+                    installed_version: manifest.version.clone(),
+                    installed_tag: None,
+                    package_sha256: None,
+                    combined_sha256,
+                    pinned,
+                    origin_kind: "registry".into(),
+                }
+            }
+        };
+        st.pinned = pinned;
+        st.save(&self.dirs.data, id).map_err(de)
+    }
+
+    /// 无头批量更新：只自动放行「权限未扩张且未升格 rust-dylib」的更新（§6.1 `--yes-unchanged-perms`）。
+    pub async fn update_unchanged_perms(self: &Arc<Self>) -> Result<Value, GatewayError> {
+        let mut applied = Vec::new();
+        let mut needs_review = Vec::new();
+        for u in self.check_updates().await? {
+            let UpdateStatus::UpdateAvailable { id, .. } = u else {
+                continue;
+            };
+            let diff = self.preview(&id, None).await?;
+            if diff.requires_individual_confirmation {
+                lock(&self.staged).remove(&id);
+                needs_review.push(
+                    json!({"id": id, "added": diff.added, "kind_escalated": diff.kind_escalated}),
+                );
+            } else {
+                applied.push(self.apply_staged(&id, &diff.new_combined_sha256).await?);
+            }
+        }
+        Ok(json!({"applied": applied, "needs_review": needs_review}))
+    }
+}
+
+// ------------------------------------------------------------------ 管理 API
+
+type R<T> = Result<Json<T>, AdminError>;
+
+pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
+    Router::new()
+        .route(
+            zenpie_api::paths::SOURCES,
+            get(list_sources).post(add_source),
+        )
+        .route(
+            "/api/v1/plugins/sources/{id}",
+            axum::routing::delete(remove_source),
+        )
+        .route(zenpie_api::paths::PLUGIN_CATALOG, get(catalog_route))
+        .route(zenpie_api::paths::PLUGIN_UPDATES, get(updates_route))
+        .route(zenpie_api::paths::PLUGIN_SYNC, post(sync_route))
+        .route(zenpie_api::paths::DISCOVER, post(discover_route))
+        .route(zenpie_api::paths::CHECK_UPDATES, post(check_updates_route))
+        .route(zenpie_api::paths::INSTALL, post(install_preview))
+        .route("/api/v1/plugins/{id}/update/preview", post(update_preview))
+        .route("/api/v1/plugins/{id}/update/apply", post(update_apply))
+        .route("/api/v1/plugins/{id}/rollback", post(rollback_route))
+        .route("/api/v1/plugins/{id}/pin", post(pin_route))
+        .route("/api/v1/plugins/{id}/unpin", post(unpin_route))
+        .route(
+            "/api/v1/plugins/{id}/activate-exclusive",
+            post(activate_exclusive_route),
+        )
+        .route("/api/v1/plugins/{id}", axum::routing::delete(remove_route))
+}
+
+async fn list_sources(State(s): State<Arc<Shared>>) -> R<Sources> {
+    Ok(Json(s.sources()?))
+}
+
+#[derive(Deserialize)]
+struct AddSourceReq {
+    id: String,
+    repository: String,
+    #[serde(default)]
+    index_url: Option<String>,
+}
+
+async fn add_source(State(s): State<Arc<Shared>>, Json(r): Json<AddSourceReq>) -> R<Source> {
+    Ok(Json(s.add_source(
+        &r.id,
+        &r.repository,
+        r.index_url.as_deref(),
+    )?))
+}
+
+async fn remove_source(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+    s.remove_source(&id)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize, Default)]
+struct CatalogQuery {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    mark_seen: bool,
+}
+
+async fn catalog_route(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<CatalogQuery>,
+) -> R<PluginCatalogResponse> {
+    Ok(Json(s.catalog_local(q.source.as_deref(), q.mark_seen)?))
+}
+
+async fn updates_route(State(s): State<Arc<Shared>>) -> R<Vec<UpdateStatus>> {
+    Ok(Json(s.updates_local()?))
+}
+
+async fn sync_route(
+    State(s): State<Arc<Shared>>,
+    body: Option<Json<PluginSyncRequest>>,
+) -> R<PluginSyncResponse> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    Ok(Json(s.sync_indexes(&req).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct DiscoverReq {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    mark_seen: bool,
+    #[serde(default)]
+    cache_mode: Option<CacheMode>,
+}
+
+async fn discover_route(State(s): State<Arc<Shared>>, body: Option<Json<DiscoverReq>>) -> R<Value> {
+    let r = body.map(|b| b.0).unwrap_or_default();
+    let mode = r.cache_mode.unwrap_or(CacheMode::ForceRefresh);
+    Ok(Json(
+        s.discover_with_mode(r.source.as_deref(), r.mark_seen, mode)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct CheckUpdatesReq {
+    #[serde(default)]
+    cache_mode: Option<CacheMode>,
+}
+
+async fn check_updates_route(
+    State(s): State<Arc<Shared>>,
+    body: Option<Json<CheckUpdatesReq>>,
+) -> R<Vec<UpdateStatus>> {
+    let mode = body
+        .and_then(|b| b.0.cache_mode)
+        .unwrap_or(CacheMode::ForceRefresh);
+    Ok(Json(s.check_updates_with_mode(mode).await?))
+}
+
+#[derive(Deserialize)]
+struct InstallReq {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    release_api_url: Option<String>,
+}
+
+async fn install_preview(State(s): State<Arc<Shared>>, Json(r): Json<InstallReq>) -> R<UpdateDiff> {
+    if let Some(repo) = r.repository.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Ok(Json(
+            s.preview_repo(repo, r.release_api_url.as_deref()).await?,
+        ));
+    }
+    let id = r.id.ok_or_else(|| {
+        AdminError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "需要提供插件 id 或单插件仓库 repository",
+        )
+    })?;
+    Ok(Json(s.preview(&id, r.source.as_deref()).await?))
+}
+
+async fn update_preview(
+    State(s): State<Arc<Shared>>,
+    UrlPath(id): UrlPath<String>,
+) -> R<UpdateDiff> {
+    Ok(Json(s.preview(&id, None).await?))
+}
+
+#[derive(Deserialize)]
+struct ApplyReq {
+    expected_combined_sha256: String,
+}
+
+async fn update_apply(
+    State(s): State<Arc<Shared>>,
+    UrlPath(id): UrlPath<String>,
+    Json(r): Json<ApplyReq>,
+) -> R<Value> {
+    Ok(Json(
+        s.apply_staged(&id, &r.expected_combined_sha256).await?,
+    ))
+}
+
+async fn rollback_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+    let v = s.rollback_plugin(&id).await?;
+    Ok(Json(json!({"version": v})))
+}
+
+async fn pin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+    s.set_pinned(&id, true)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn unpin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+    s.set_pinned(&id, false)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn remove_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
+    s.remove_plugin(&id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn activate_exclusive_route(
+    State(s): State<Arc<Shared>>,
+    UrlPath(id): UrlPath<String>,
+) -> R<Value> {
+    Ok(Json(s.activate_exclusive(&id).await?))
+}

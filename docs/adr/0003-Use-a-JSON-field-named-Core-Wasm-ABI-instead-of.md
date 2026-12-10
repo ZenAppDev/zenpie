@@ -1,5 +1,5 @@
 ---
-sources: [docs/specs/core-wasm-abi.md, "crates/zenpie-abi/**", "crates/zenpie-host/**", "crates/zenpie-plugin/**", "wit/**"]
+sources: [docs/architecture/03-plugin-abi.md, "crates/zenpie-abi/**", "crates/zenpie-host/**", "crates/zenpie-plugin/**", "wit/**"]
 recheck-when: wasmi gains native Component Model support or plugin control-plane payloads routinely exceed tens of KB
 created: 2026-12-07
 ---
@@ -8,14 +8,14 @@ created: 2026-12-07
 
 ## 背景
 
-ADR-0002 定案用 `wasmi` 执行 Core Wasm 插件，但 `wasmi` 2.0.5 没有 Component Model，WIT 到 Core Wasm 之间缺一层调用约定。完整约定见 [Core Wasm ABI 规范](../specs/core-wasm-abi.md)，本条只记录其中改回去代价高的取舍。
+ADR-0002 定案用 `wasmi` 执行 Core Wasm 插件，但 `wasmi` 2.0.5 没有 Component Model，WIT 到 Core Wasm 之间缺一层调用约定。完整约定见 [03-plugin-abi.md §4](../architecture/03-plugin-abi.md)，本条只记录其中改回去代价高的取舍。
 
 ## 结论
 
 1. **控制面用按字段名编码的 JSON，不用 Canonical ABI**：每个 WIT 函数的参数编码为一个 JSON 对象，导出与导入的 Core 签名统一为 `(ptr, len) -> i64`。接收方忽略未知字段，因此次版本可以给 record 追加可选字段而不破坏旧插件。Canonical ABI 的 record 按位置编码，做不到这一点。
 2. **只有数据面例外**：`body-*` 与 `storage-read/write/delete` 直接传原始字节，返回 i64 状态字（`>= 0` 成功、`i64::MIN` 为空、其余为错误长度）。
-3. **导入的返回值经宿主收件箱交付**，插件用 `zenpie:abi@0.1#take` 取回；插件挂起期间宿主不执行任何插件代码。
-4. **提供 `zenpie:abi@0.1#return` 提前返回**（语义同 CM 的 `task.return`），流式改写可以先交出响应头再继续写管道。
+3. **导入的返回值经宿主收件箱交付**，插件用 `zenpie:abi@1.x#take` 取回；插件挂起期间宿主不执行任何插件代码。
+4. **提供 `zenpie:abi@1.x#return` 提前返回**（语义同 CM 的 `task.return`），流式改写可以先交出响应头再继续写管道。
 
 2026-12-07 在 Apple M4 Pro / rustc 1.100.1 / wasmi 2.0.5 上实测（`spikes/wasmi/`）：
 

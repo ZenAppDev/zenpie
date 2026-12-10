@@ -3,10 +3,10 @@
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
-use anyhow::Result;
 use clap::Parser;
-use zenpie_preview::preview_plugin_dir;
+use zenpie_preview::{PreviewError, Result, preview_plugin_dir};
 
 /// ZenPie 插件声明式界面离线预览与校验工具。
 #[derive(Debug, Parser)]
@@ -22,13 +22,27 @@ struct Cli {
     json: bool,
 }
 
-fn main() -> Result<()> {
+fn run() -> Result<()> {
     let cli = Cli::parse();
     let report = preview_plugin_dir(&cli.plugin_dir, cli.decl.as_deref())?;
     if cli.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        let json = serde_json::to_string_pretty(&report).map_err(|source| PreviewError::Json {
+            context: "序列化校验报告失败".into(),
+            source,
+        })?;
+        println!("{json}");
     } else {
         println!("{}", report.rendered_tree);
     }
     Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
 }

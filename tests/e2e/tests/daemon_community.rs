@@ -30,7 +30,7 @@ fn cli_json(d: &Daemon, args: &[&str]) -> Value {
 /// E2E-DISCOVERY-003：
 /// 1. 社区多插件源与官方源零特权差异安装第一个 `router` 插件；
 /// 2. 独立社区单插件仓库（无 `registry.json`）经 GitHub Release API + `.zenpie-plugin` + `.sha256` 直装第二个 `router` 插件；
-/// 3. `activate-exclusive` 与 `zenpied plugins switch` 原子切换独占槽位，旧占据者自动停用、新占据者激活；
+/// 3. `activate-exclusive` 与 `zenpie plugins switch` 原子切换独占槽位，旧占据者自动停用、新占据者激活；
 /// 4. `pin` 版本锁阻止该插件被更新。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
@@ -220,7 +220,7 @@ async fn e2e_discovery_003_community_repo_and_exclusive_slot_switch() {
         a_mid.state
     );
 
-    // 通过 CLI `zenpied plugins switch` 原子切回 community-router
+    // 通过 CLI `zenpie plugins switch` 原子切回 community-router
     let (ok_sw, out_sw) = cli_raw(&d, &["plugins", "switch", "community-router"]);
     assert!(ok_sw, "cli switch failed: {out_sw}");
     let list_after = admin.plugins().await.expect("plugins after");

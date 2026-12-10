@@ -1,6 +1,6 @@
 # wasmi spike 实测报告
 
-> 实测日期：2026-12-07。探针：[`spikes/wasmi/`](../../spikes/wasmi/README.md)。验证对象：[Core Wasm ABI 规范](../specs/core-wasm-abi.md)。
+> 实测日期：2026-12-07。探针：[`spikes/wasmi/`](../../spikes/wasmi/README.md)。验证对象：[Core Wasm ABI 规范](../architecture/03-plugin-abi.md)。
 > 环境：Apple M4 Pro / macOS（aarch64），rustc 1.100.1，`wasmi` 2.0.5（关闭 `wat` / `memory64` / `simd`），guest 以 `opt-level = "s"` + LTO + `panic = "abort"` 编译，宿主为 tokio `current_thread` 运行时。
 > 数据取自同机连续两轮运行的第二轮，两轮各项差异在 10% 以内。上游 HTTP 为内存假数据，测的是 ABI 与解释器本身的开销，不含真实网络。
 
