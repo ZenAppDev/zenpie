@@ -20,11 +20,11 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
-use zenpie_host::catalog_cache::CatalogCache;
 use zenpie_host::discovery::{self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, Staged};
 use zenpie_host::loader::Loader;
 use zenpie_host::wasm::{
-    DirStorage, FsLocalProbe, HostServices, LocalProbe, SettingsProvider, WasmRuntime,
+    DirStorage, FsLocalProbe, HostServices, HttpPolicy, HttpTransport, LocalProbe,
+    ReqwestTransport, SettingsProvider, WasmRuntime,
 };
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, TrustLedger,
@@ -33,7 +33,7 @@ use zenpie_host::{
 use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
-use crate::skills_library::{BUILTIN_SKILLS_HUB_ID, LocalSettings};
+use crate::skills_library::LocalSettings;
 use crate::sync::{Preview, SyncError, SyncExecutor};
 
 const LEDGER_FILE: &str = "agent-trust-ledger.toml";
@@ -298,7 +298,8 @@ pub struct LocalHost {
     agent_detections: Mutex<BTreeMap<String, (bool, Option<String>)>>,
     refresh_lock: tokio::sync::Mutex<()>,
     settings: Arc<LocalSettings>,
-    skill_catalog: CatalogCache,
+    plugin_transport: Arc<ReqwestTransport>,
+    http_policy: HttpPolicy,
     saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
     sync_state: Mutex<AgentSyncStateFile>,
     http: RwLock<zenpie_x::ota::HttpClient>,
@@ -468,8 +469,7 @@ impl LocalHost {
         for (plugin, modules) in &mut saved {
             for (module, value) in modules.iter_mut() {
                 if module == "default"
-                    && (plugin == BUILTIN_SKILLS_HUB_ID
-                        || value.get("skills").is_some_and(Value::is_array))
+                    && value.get("skills").is_some_and(Value::is_array)
                     && settings
                         .compact_for_persistence(plugin, module, value)
                         .unwrap_or(false)
@@ -491,19 +491,32 @@ impl LocalHost {
             zenpie_x::load_json_or_quarantine(&dirs.agent_sync_state_path());
         let host_policy = HostPolicy::default();
         let staged = discovery::load_valid_staged(&dirs.state, &host_policy);
+        let net_cfg = zenpie_x::proxy::load_network_config(&dirs).ok();
+        let http_policy = HttpPolicy::default();
+        let plugin_net = zenpie_core::net::NetConfig {
+            network: net_cfg.clone(),
+            ..zenpie_core::net::NetConfig::default()
+        };
+        let plugin_http =
+            zenpie_core::net::plugin_http_client(&plugin_net, !http_policy.allow_private_ip)
+                .map_err(io)?;
+        let plugin_transport = Arc::new(ReqwestTransport::new(plugin_http));
         let services = HostServices {
+            http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
+            http_policy,
             local_probe: Some(Arc::new(probe.clone())),
             settings: Some(Arc::clone(&settings) as Arc<dyn zenpie_host::wasm::SettingsProvider>),
             storage: Some(Arc::new(DirStorage::new(data_dir.join("plugins")))),
             ..HostServices::default()
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
-        let http = zenpie_x::proxy::load_network_config(&dirs)
-            .ok()
-            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], &cfg).ok())
+        let http = net_cfg
+            .as_ref()
+            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], cfg).ok())
             .map_or_else(|| zenpie_x::ota::http_client().map_err(io), Ok)?;
         let host = Self {
-            skill_catalog: CatalogCache::new(dirs.cache.join("skills-registries")),
+            plugin_transport,
+            http_policy,
             probe: probe.clone(),
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
             dirs,
@@ -538,12 +551,20 @@ impl LocalHost {
         self
     }
 
-    /// 重新读取 `<config>/network.toml` 并热替换本机宿主的出站 HTTP 客户端，
-    /// 使更新代理配置后无需重启即可影响本机插件更新检查与技能发现。
+    /// 重新读取 `<config>/network.toml` 并热替换本机宿主的出站 HTTP 客户端与插件 `ReqwestTransport`，
+    /// 使更新代理配置后无需重启即可影响本机插件更新检查、技能下载与插件出站 `http-send`。
     pub fn refresh_http_client(&self) -> Result<(), HostError> {
         let cfg = zenpie_x::proxy::load_network_config(&self.dirs).map_err(io)?;
         let next = zenpie_x::ota::http_client_with_network_config(&[], &cfg).map_err(io)?;
+        let plugin_net = zenpie_core::net::NetConfig {
+            network: Some(cfg),
+            ..zenpie_core::net::NetConfig::default()
+        };
+        let next_plugin =
+            zenpie_core::net::plugin_http_client(&plugin_net, !self.http_policy.allow_private_ip)
+                .map_err(io)?;
         *self.http.write().unwrap_or_else(PoisonError::into_inner) = next;
+        self.plugin_transport.swap_client(next_plugin);
         Ok(())
     }
 
@@ -557,7 +578,9 @@ impl LocalHost {
     ) -> Result<(), HostError> {
         zenpie_host::discovery::check_plugin_id(plugin_id)
             .map_err(|e| HostError::NotFound(e.to_string()))?;
-        if self.skills_hub().as_deref() == Some(plugin_id) || plugin_id == BUILTIN_SKILLS_HUB_ID {
+        if self.skills_hub().as_deref() == Some(plugin_id)
+            || (module_id == "default" && value.get("skills").is_some_and(Value::is_array))
+        {
             self.settings
                 .compact_for_persistence(plugin_id, module_id, &mut value)?;
         }
@@ -572,16 +595,13 @@ impl LocalHost {
         *saved = next;
         drop(saved);
         self.settings.memory.set(plugin_id, module_id, value);
-        if plugin_id == BUILTIN_SKILLS_HUB_ID {
-            self.settings.set_active_skills(self.skills_hub());
-        }
         Ok(())
     }
 
-    /// 读插件设置。受管技能在界面只显示元数据，运行时再读取并复核文件。
+    /// 读插件设置。受管技能在界面只显示元数据，运行时由活跃 `Slot::Skills` 插件按需懒读。
     pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
         if self.skills_hub().as_deref() == Some(plugin_id)
-            && let Ok(value) = self.settings.view(plugin_id, module_id, false)
+            && let Ok(value) = self.settings.view(plugin_id, module_id)
         {
             return value;
         }
@@ -591,29 +611,75 @@ impl LocalHost {
             .unwrap_or_else(|_| json!({}))
     }
 
-    /// 秒读同一查询的 skills.sh 缓存。
-    pub fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
-        skills_discovery::cached_search(&self.skill_catalog, query)
+    fn require_active_skills_plugin(&self) -> Result<String, HostError> {
+        self.active_skills_plugin()
+            .ok_or_else(|| HostError::Skill("未激活 Skills 插件".into()))
     }
 
-    /// 后台校验 skills.sh 缓存。
+    /// 秒读活跃 `Slot::Skills` 插件内缓存的同一 `skills.sh` 查询（`cache_only = true`，零外网请求）。
+    pub async fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
+        let id = self.require_active_skills_plugin()?;
+        let raw = self
+            .ui_call(
+                &id,
+                "invoke-action",
+                json!({
+                    "action": "skills-search",
+                    "query": query,
+                    "source": "skills_sh",
+                    "cache_only": true,
+                    "force": false,
+                    "now_unix_secs": zenpie_x::now_unix_secs(),
+                }),
+            )
+            .await?;
+        skills_discovery::parse_plugin_search_page(raw)
+    }
+
+    /// 委托活跃 `Slot::Skills` 插件执行 `skills.sh` 搜索与 SWR 缓存校验。
     pub async fn search_skills(
         &self,
         query: &str,
         force: bool,
     ) -> Result<Option<SearchPage>, HostError> {
-        let http = self.http_client();
-        skills_discovery::search(&self.skill_catalog, &http, query, force).await
+        let id = self.require_active_skills_plugin()?;
+        let raw = self
+            .ui_call(
+                &id,
+                "invoke-action",
+                json!({
+                    "action": "skills-search",
+                    "query": query,
+                    "source": "skills_sh",
+                    "cache_only": false,
+                    "force": force,
+                    "now_unix_secs": zenpie_x::now_unix_secs(),
+                }),
+            )
+            .await?;
+        skills_discovery::parse_plugin_search_page(raw)
     }
 
-    /// 解析 GitHub 仓库及可选子目录，并列出固定提交中的候选技能。
+    /// 委托活跃 `Slot::Skills` 插件解析 GitHub 仓库及可选子目录，并经宿主严格校验后返回固定提交候选列表。
     pub async fn discover_skills(
         &self,
         repository: &str,
         skill: Option<&str>,
     ) -> Result<RepositorySkills, HostError> {
-        let http = self.http_client();
-        skills_discovery::discover(&self.skill_catalog, &http, repository, skill).await
+        let id = self.require_active_skills_plugin()?;
+        let raw = self
+            .ui_call(
+                &id,
+                "invoke-action",
+                json!({
+                    "action": "skills-discover",
+                    "repository": repository,
+                    "skill": skill,
+                    "now_unix_secs": zenpie_x::now_unix_secs(),
+                }),
+            )
+            .await?;
+        skills_discovery::parse_plugin_discover(raw)
     }
 
     /// 拉取固定提交的文件，生成只读审阅。
@@ -648,53 +714,9 @@ impl LocalHost {
         })
     }
 
-    /// Whether the built-in Skills Hub is enabled.
-    ///
-    /// Defaults to `false` on fresh empty installs so new users start with a clean sidebar, while
-    /// seamlessly auto-enabling (`true`) when existing skills exist (`skills-lock.json`,
-    /// `<data>/skills/local/`, or legacy `skills-hub` assignments/skills in `agent-settings.json`).
-    /// An explicit `enabled` boolean stored in `agent-settings.json` always takes precedence.
-    pub fn builtin_skills_enabled(&self) -> bool {
-        let (explicit, has_legacy) = {
-            let saved = lock(&self.saved_settings);
-            let default_val = saved
-                .get(BUILTIN_SKILLS_HUB_ID)
-                .and_then(|mods| mods.get("default"));
-            let explicit = default_val
-                .and_then(|v| v.get("enabled"))
-                .and_then(Value::as_bool);
-            let has_legacy = default_val.is_some_and(|v| {
-                v.get("skills")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| !a.is_empty())
-                    || v.get("assignments")
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| !a.is_empty())
-            });
-            (explicit, has_legacy)
-        };
-        if let Some(enabled) = explicit {
-            return enabled;
-        }
-        has_legacy || self.settings.has_locked_skills() || self.settings.has_local_skills()
-    }
-
-    /// Enable or disable the built-in Skills Hub (persisted in `agent-settings.json`).
-    pub fn set_builtin_skills_enabled(&self, enabled: bool) -> Result<(), HostError> {
-        let mut current = self.settings(BUILTIN_SKILLS_HUB_ID, "default");
-        if !current.is_object() {
-            current = json!({});
-        }
-        if let Some(obj) = current.as_object_mut() {
-            obj.insert("enabled".into(), Value::Bool(enabled));
-        }
-        self.set_settings(BUILTIN_SKILLS_HUB_ID, "default", current)
-    }
-
-    /// Whether Skills capability is effectively enabled (either an external active `skills` plugin
-    /// or the built-in Skills Hub when no external `skills` plugin overrides it).
+    /// Whether an external `Slot::Skills` plugin is currently active.
     pub fn skills_enabled(&self) -> bool {
-        self.skills_hub().is_some()
+        self.active_skills_plugin().is_some()
     }
 
     /// External active `skills` slot plugin ID, if one is explicitly installed and enabled.
@@ -707,39 +729,27 @@ impl LocalHost {
         })
     }
 
-    /// 当前上线的 `skills` 总控 id：优先使用显式启用的外部 `skills` 插件；外部插件未启用且
-    /// 内置开关开启时返回内置 `skills-hub`；关闭时返回 `None`（桌面端据此严格隐藏 Skills 页面与托盘）。
+    /// 当前上线的 `skills` 总控插件 id（纯插件模式：未激活 `Slot::Skills` 插件时返回 `None`）。
     pub fn skills_hub(&self) -> Option<String> {
-        if let Some(ext) = self.active_skills_plugin() {
-            return Some(ext);
-        }
-        self.builtin_skills_enabled()
-            .then(|| BUILTIN_SKILLS_HUB_ID.to_string())
+        self.active_skills_plugin()
     }
 
-    /// 调用 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）：
-    /// 若已启用外部 `skills` 插件则委派给它，否则直接在宿主内运行内置 Skills Hub（零插件开箱即用）。
+    /// 调用活跃 `Slot::Skills` 插件的 `skills-hub` 接口（`list-index` / `load-skill` / `load-asset`）。
     pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
-        if let Some(id) = self.active_skills_plugin() {
-            self.settings.view(&id, "default", false)?;
-            let plugin = self
-                .loader
-                .plugin(&id)
-                .await
-                .map_err(|e| HostError::Plugin(e.to_string()))?;
-            let bytes = serde_json::to_vec(&args).map_err(io)?;
-            return plugin
-                .call(&CallContext::host(), "skills-hub", function, bytes)
-                .await
-                .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
-                .into_result()
-                .map_err(|e| HostError::Plugin(e.to_string()));
-        }
-        if !self.skills_enabled() {
-            return Err(HostError::Skill("Skills 功能未启用".into()));
-        }
-        self.settings
-            .builtin_call(BUILTIN_SKILLS_HUB_ID, function, &args)
+        let id = self.require_active_skills_plugin()?;
+        self.settings.view(&id, "default")?;
+        let plugin = self
+            .loader
+            .plugin(&id)
+            .await
+            .map_err(|e| HostError::Plugin(e.to_string()))?;
+        let bytes = serde_json::to_vec(&args).map_err(io)?;
+        plugin
+            .call(&CallContext::host(), "skills-hub", function, bytes)
+            .await
+            .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
+            .into_result()
+            .map_err(|e| HostError::Plugin(e.to_string()))
     }
 
     /// Invoke a local plugin's `ui-decl` export (`describe` / `render-view` / `invoke-action`).
@@ -1853,7 +1863,7 @@ cardinality = "{cardinality}"
     }
 
     #[tokio::test]
-    async fn builtin_skills_hub_works_out_of_the_box_with_empty_plugin_dir() {
+    async fn skills_hub_requires_active_skills_plugin_and_denies_when_inactive() {
         let root = tempfile::tempdir().expect("root");
         let sandbox = tempfile::tempdir().expect("sandbox");
         let dirs = Dirs::under(root.path());
@@ -1868,123 +1878,51 @@ cardinality = "{cardinality}"
 
         assert!(host.plugins().is_empty());
         assert_eq!(host.active_skills_plugin(), None);
-        // Fresh empty install defaults to opt-in (disabled) until explicitly enabled or populated.
         assert!(!host.skills_enabled());
         assert_eq!(host.skills_hub(), None);
-        assert!(host.call_skills("list-index", json!({})).await.is_err());
 
-        host.set_builtin_skills_enabled(true)
-            .expect("enable builtin skills");
-        assert!(host.skills_enabled());
-        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
+        for res in [
+            host.call_skills("list-index", json!({})).await.map(|_| ()),
+            host.cached_skill_search("pdf").await.map(|_| ()),
+            host.search_skills("pdf", false).await.map(|_| ()),
+            host.discover_skills("example/skills", None)
+                .await
+                .map(|_| ()),
+        ] {
+            let err = res.expect_err("inactive Slot::Skills must fail cleanly");
+            assert!(
+                matches!(err, HostError::Skill(ref msg) if msg.contains("未激活 Skills 插件")),
+                "unexpected error: {err:?}"
+            );
+        }
 
-        host.set_settings(
-            BUILTIN_SKILLS_HUB_ID,
-            "default",
-            json!({
-                "skills": [
-                    {
-                        "id": "pdf",
-                        "name": "PDF Helper",
-                        "summary": "Read and edit PDFs",
-                        "files": {
-                            "SKILL.md": "# PDF\nUse pdftotext.",
-                            "scripts/run.sh": "echo hi"
-                        }
-                    },
-                    {
-                        "id": "web",
-                        "name": "Web Research",
-                        "summary": "Dynamic web skill",
-                        "files": {
-                            "SKILL.md": "# Web\nSearch docs."
-                        }
-                    }
-                ],
-                "assignments": [
-                    {"id": "pdf", "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "static"},
-                    {"id": "web", "targets": {"mode": "global"}, "load_mode": "dynamic"}
-                ]
-            }),
+        // Installing and enabling a `Slot::Skills` plugin flips `skills_enabled()` / `skills_hub()`.
+        let ext_id = "skills-custom";
+        let ext_dir = dirs.plugins().join(ext_id);
+        std::fs::create_dir_all(&ext_dir).expect("mkdir ext");
+        std::fs::write(
+            ext_dir.join("plugin.toml"),
+            decl_manifest(ext_id, "skills", "exclusive"),
         )
-        .expect("set builtin skills settings");
-
-        // Claude sees both pdf (static with files) and web (dynamic without files).
-        let claude = host
-            .call_skills("list-index", json!({"scope": {"agent": "claude"}}))
-            .await
-            .expect("list-index claude");
-        let items = claude["skills"].as_array().expect("skills array");
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["id"], "pdf");
-        assert_eq!(items[0]["files"]["scripts/run.sh"], "echo hi");
-        assert_eq!(items[1]["id"], "web");
-        assert!(items[1].get("files").is_none());
-
-        // Codex only sees global dynamic web skill.
-        let codex = host
-            .call_skills("list-index", json!({"scope": {"agent": "codex"}}))
-            .await
-            .expect("list-index codex");
-        let codex_items = codex["skills"].as_array().expect("codex skills");
-        assert_eq!(codex_items.len(), 1);
-        assert_eq!(codex_items[0]["id"], "web");
-
-        // L2 load-skill returns SKILL.md body.
-        let loaded = host
-            .call_skills("load-skill", json!({"skill-id": "pdf"}))
-            .await
-            .expect("load-skill");
-        assert_eq!(loaded["body"], "# PDF\nUse pdftotext.");
-
-        // L3 load-asset returns standard Base64 ("echo hi" -> "ZWNobyBoaQ==").
-        let asset = host
-            .call_skills(
-                "load-asset",
-                json!({"skill-id": "pdf", "rel-path": "scripts/run.sh"}),
-            )
-            .await
-            .expect("load-asset");
-        assert_eq!(asset, json!("ZWNobyBoaQ=="));
-
-        // Disabling built-in Skills hides the hub cleanly and blocks call_skills.
-        host.set_builtin_skills_enabled(false)
-            .expect("disable builtin skills");
+        .expect("write manifest");
+        host.refresh().await.expect("refresh ext");
         assert!(!host.skills_enabled());
-        assert_eq!(host.skills_hub(), None);
-        assert!(host.call_skills("list-index", json!({})).await.is_err());
-
-        // Re-enabling restores out-of-the-box functionality immediately.
-        host.set_builtin_skills_enabled(true)
-            .expect("re-enable builtin skills");
+        let sha = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == ext_id)
+            .and_then(|p| p.sha256)
+            .expect("sha");
+        host.confirm(ext_id, &sha).await.expect("confirm");
+        host.set_enabled(ext_id, true).await.expect("enable");
         assert!(host.skills_enabled());
-        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
+        assert_eq!(host.skills_hub().as_deref(), Some(ext_id));
 
-        // Persistence check (#36/#38/#40): agent-settings.json MUST NOT contain inline file contents,
-        // local skills live on disk under data/skills/local/<id>/ with normalized POSIX relative paths.
-        let persisted_raw =
-            std::fs::read_to_string(dirs.data.join(SETTINGS_FILE)).expect("read agent-settings");
-        assert!(
-            !persisted_raw.contains("Use pdftotext"),
-            "agent-settings.json must never persist inline SKILL.md content"
-        );
-        assert!(
-            !persisted_raw.contains("\"files\""),
-            "agent-settings.json must never contain inline files blobs"
-        );
-        assert!(dirs.data.join("skills/local/pdf/SKILL.md").is_file());
-        assert!(dirs.data.join("skills/local/pdf/scripts/run.sh").is_file());
-        let view = host.settings(BUILTIN_SKILLS_HUB_ID, "default");
-        let pdf_meta = view["skills"]
-            .as_array()
-            .expect("skills meta")
-            .iter()
-            .find(|s| s["id"] == "pdf")
-            .expect("pdf meta");
-        assert_eq!(pdf_meta["origin"], "local");
-        assert_eq!(pdf_meta["path"], "local/pdf");
-        assert_eq!(pdf_meta["source"]["kind"], "local");
-        assert!(pdf_meta.get("files").is_none());
+        // Disabling the external plugin immediately disables Skills with zero built-in fallback.
+        host.set_enabled(ext_id, false).await.expect("disable ext");
+        assert!(!host.skills_enabled());
+        assert!(host.skills_hub().is_none());
+        assert!(host.call_skills("list-index", json!({})).await.is_err());
     }
 
     #[tokio::test]
@@ -1994,6 +1932,16 @@ cardinality = "{cardinality}"
         let sandbox = tempfile::tempdir().expect("sandbox");
         let dirs = Dirs::under(root.path());
         dirs.ensure().expect("ensure dirs");
+
+        // Install a declarative `skills-hub` plugin so `host.settings("skills-hub", "default")`
+        // exercises the active `Slot::Skills` metadata view.
+        let plugin_dir = dirs.plugins().join("skills-hub");
+        std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            decl_manifest("skills-hub", "skills", "exclusive"),
+        )
+        .expect("write plugin manifest");
 
         // Simulate a bloated legacy agent-settings.json (~100 KB inline file blob) + a locked remote skill.
         let big_body = format!("# Custom Local Skill\n{}", "A".repeat(64 * 1024));
@@ -2068,15 +2016,12 @@ cardinality = "{cardinality}"
         .expect("write bloated");
         assert!(std::fs::metadata(&settings_path).expect("meta").len() > 100_000);
 
-        // Opening LocalHost immediately compacts agent-settings.json on disk, externalizes local files,
-        // and auto-enables Skills because locked/legacy entries exist.
+        // Opening LocalHost immediately compacts agent-settings.json on disk and externalizes local files.
         let host = LocalHost::open_with_dirs(
             dirs.clone(),
             FsLocalProbe::new(sandbox.path()).with_path_env(None),
         )
         .expect("open LocalHost");
-        assert!(host.skills_enabled());
-        assert_eq!(host.skills_hub().as_deref(), Some(BUILTIN_SKILLS_HUB_ID));
         let after_size = std::fs::metadata(&settings_path).expect("meta after").len();
         assert!(
             after_size < 2048,
@@ -2085,15 +2030,21 @@ cardinality = "{cardinality}"
         let persisted = std::fs::read_to_string(&settings_path).expect("read compacted");
         assert!(!persisted.contains("\"files\""));
         assert!(!persisted.contains("AAAA"));
-
-        // Local private skill files were safely preserved on disk under data/skills/local/my-private/
         assert!(dirs.data.join("skills/local/my-private/SKILL.md").is_file());
-        // Verify clear separation between remote (path="remote-docs", origin="remote") and local (path="local/my-private", origin="local").
-        let idx = host
-            .call_skills("list-index", json!({"scope": {}}))
-            .await
-            .expect("list-index");
-        let items = idx["skills"].as_array().expect("items");
+
+        // Activate `skills-hub` plugin and verify metadata-only separation of remote vs local skills.
+        host.refresh().await.expect("refresh");
+        let sha = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == "skills-hub")
+            .and_then(|p| p.sha256)
+            .expect("sha");
+        host.confirm("skills-hub", &sha).await.expect("confirm");
+        host.set_enabled("skills-hub", true).await.expect("enable");
+
+        let view = host.settings("skills-hub", "default");
+        let items = view["skills"].as_array().expect("items");
         assert_eq!(items.len(), 2);
         let local_item = items
             .iter()
@@ -2101,12 +2052,8 @@ cardinality = "{cardinality}"
             .expect("local item");
         assert_eq!(local_item["origin"], "local");
         assert_eq!(local_item["path"], "local/my-private");
-        assert!(
-            local_item["files"]["SKILL.md"]
-                .as_str()
-                .expect("static local body")
-                .starts_with("# Custom Local Skill")
-        );
+        assert!(local_item.get("files").is_none());
+
         let remote_item = items
             .iter()
             .find(|i| i["id"] == "remote-docs")
@@ -2114,18 +2061,7 @@ cardinality = "{cardinality}"
         assert_eq!(remote_item["origin"], "remote");
         assert_eq!(remote_item["path"], "remote-docs");
         assert_eq!(remote_item["source"]["kind"], "github");
-        assert!(
-            remote_item.get("files").is_none(),
-            "dynamic skill must not read files in list-index"
-        );
-
-        // On-demand load-skill reads remote skill directly from disk with SHA-256 verification.
-        let remote_loaded = host
-            .call_skills("load-skill", json!({"skill-id": "remote-docs"}))
-            .await
-            .expect("load remote skill");
-        assert_eq!(remote_loaded["body"], remote_md);
-        assert_eq!(remote_loaded["path"], "remote-docs");
+        assert!(remote_item.get("files").is_none());
 
         // Relative path validator rejects OS-specific absolute paths and traversal.
         assert!(crate::skills_library::normalize_skill_rel_path(r"C:\Users\me\skills\a").is_err());
@@ -2137,119 +2073,22 @@ cardinality = "{cardinality}"
         );
     }
 
-    #[tokio::test]
-    async fn skills_hub_auto_enables_for_existing_local_dir_lock_or_external_plugin() {
-        // 1. Existing `<data>/skills/local/<id>/` auto-enables built-in Skills Hub.
-        let root_local = tempfile::tempdir().expect("root local");
+    #[test]
+    fn refresh_http_client_hot_swaps_plugin_transport() {
+        let root = tempfile::tempdir().expect("root");
         let sandbox = tempfile::tempdir().expect("sandbox");
-        let dirs_local = Dirs::under(root_local.path());
-        dirs_local.ensure().expect("ensure dirs");
-        let local_skill = dirs_local.data.join("skills/local/my-local/SKILL.md");
-        std::fs::create_dir_all(local_skill.parent().expect("parent")).expect("mkdir local skill");
-        std::fs::write(&local_skill, "# Local\nHello").expect("write local skill");
-        let host_local = LocalHost::open_with_dirs(
-            dirs_local,
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open local host");
-        assert!(host_local.builtin_skills_enabled());
-        assert!(host_local.skills_enabled());
-        // Explicit disable overrides disk presence without deleting files.
-        host_local
-            .set_builtin_skills_enabled(false)
-            .expect("explicit disable");
-        assert!(!host_local.skills_enabled());
-        assert!(local_skill.is_file());
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
 
-        // 2. Existing `skills-lock.json` entry auto-enables built-in Skills Hub.
-        let root_lock = tempfile::tempdir().expect("root lock");
-        let dirs_lock = Dirs::under(root_lock.path());
-        dirs_lock.ensure().expect("ensure dirs");
-        let lock_json = json!({
-            "schema_version": 1,
-            "skills": {
-                "doc-helper": {
-                    "plugin": "skills-hub",
-                    "initial_assignment": {
-                        "id": "doc-helper",
-                        "label": "doc-helper",
-                        "enabled": true,
-                        "targets": {"mode": "global"},
-                        "load_mode": "dynamic"
-                    },
-                    "name": "doc-helper",
-                    "summary": "Locked skill",
-                    "repository": "https://github.com/example/skills",
-                    "subpath": "doc-helper",
-                    "commit_sha": "abcdef",
-                    "from_skills_sh": false,
-                    "content_sha256": "0".repeat(64),
-                    "file_hashes": {}
-                }
-            }
-        });
-        std::fs::write(
-            dirs_lock.data.join("skills-lock.json"),
-            serde_json::to_vec_pretty(&lock_json).expect("lock bytes"),
-        )
-        .expect("write lock");
-        let host_lock = LocalHost::open_with_dirs(
-            dirs_lock,
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open lock host");
-        assert!(host_lock.builtin_skills_enabled());
-        assert!(host_lock.skills_enabled());
-
-        // 3. External `Slot::Skills` plugin installed & enabled turns `skills_enabled()` on.
-        let root_ext = tempfile::tempdir().expect("root ext");
-        let dirs_ext = Dirs::under(root_ext.path());
-        dirs_ext.ensure().expect("ensure dirs");
-        let ext_id = "skills-custom";
-        let ext_dir = dirs_ext.plugins().join(ext_id);
-        std::fs::create_dir_all(&ext_dir).expect("mkdir ext");
-        std::fs::write(
-            ext_dir.join("plugin.toml"),
-            decl_manifest(ext_id, "skills", "exclusive"),
-        )
-        .expect("write manifest");
-        let host_ext = LocalHost::open_with_dirs(
-            dirs_ext,
-            FsLocalProbe::new(sandbox.path()).with_path_env(None),
-        )
-        .expect("open ext host");
-        host_ext.refresh().await.expect("refresh");
-        assert!(!host_ext.skills_enabled());
-        let sha = host_ext
-            .plugins()
-            .into_iter()
-            .find(|p| p.id == ext_id)
-            .and_then(|p| p.sha256)
-            .expect("sha");
-        host_ext.confirm(ext_id, &sha).await.expect("confirm");
-        host_ext.set_enabled(ext_id, true).await.expect("enable");
-        assert!(host_ext.skills_enabled());
-        assert_eq!(host_ext.skills_hub().as_deref(), Some(ext_id));
-
-        // Disabling the external plugin turns `skills_enabled()` off, and opting back into built-in
-        // Skills Hub works cleanly even while the external plugin remains installed on disk.
-        host_ext
-            .set_enabled(ext_id, false)
-            .await
-            .expect("disable ext");
-        host_ext
-            .set_builtin_skills_enabled(false)
-            .expect("disable builtin");
-        assert!(!host_ext.skills_enabled());
-        assert!(host_ext.skills_hub().is_none());
-
-        host_ext
-            .set_builtin_skills_enabled(true)
-            .expect("enable builtin");
-        assert!(host_ext.skills_enabled());
-        assert_eq!(
-            host_ext.skills_hub().as_deref(),
-            Some(BUILTIN_SKILLS_HUB_ID)
+        let host =
+            LocalHost::open_with_dirs(dirs, FsLocalProbe::new(sandbox.path()).with_path_env(None))
+                .expect("open LocalHost");
+        let before = host.plugin_transport.client();
+        host.refresh_http_client().expect("refresh http client");
+        let after = host.plugin_transport.client();
+        assert!(
+            !Arc::ptr_eq(&before, &after),
+            "refresh_http_client must hot-swap plugin ReqwestTransport client"
         );
     }
 

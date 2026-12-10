@@ -14,19 +14,18 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    ADMIN_HEADER, AddPoolKeyRequest, ApiError, Assignment, ConfirmRequest, KeyPoolSpec, KeySummary,
-    LogFileInfo, LogTailResponse, McpConfigDto, ModelPolicyDto, NetworkConfigDto,
-    NetworkTestRequest, NetworkTestResultDto, NetworkZone, NewKeyRequest, NewKeyResponse,
-    ObserverFlushResult, PipelineConfig, PipelineStatus, PluginState, PoolKeyStatus, PoolStatus,
-    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderQuotaEntry,
-    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace,
-    RouterCandidateDto, RouterConfigDto, RouterRouteDto, RouterStatus, SearchConfigDto,
-    SearchSourceDto, SkillsConfigDto, Status, UpdateMcpConfigRequest, UpdatePoolKeyRequest,
+    ADMIN_HEADER, AddPoolKeyRequest, ApiError, ConfirmRequest, KeyPoolSpec, KeySummary,
+    LogFileInfo, LogTailResponse, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
+    NetworkTestResultDto, NetworkZone, NewKeyRequest, NewKeyResponse, ObserverFlushResult,
+    PipelineConfig, PipelineStatus, PluginState, PoolKeyStatus, PoolStatus, ProtocolConfig,
+    ProtocolStatus, ProviderCapabilityInfo, ProviderQuotaEntry, ProviderQuotaResponse,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, RequestTrace, RouterCandidateDto, RouterConfigDto,
+    RouterRouteDto, RouterStatus, Status, UpdatePoolKeyRequest, WebSearchMode, WebSearchPolicyDto,
     ZoneProfile, mask_secret, paths,
 };
 use zenpie_core::config::{
-    AdminKeyRecord, ApiKeyRecord, GatewayConfig, McpAssignmentRecord, ModelPolicyConfig,
-    NewPoolKey, SearchSourceRecord, UpdatePoolKey, ZoneProfileRecord,
+    AdminKeyRecord, ApiKeyRecord, GatewayConfig, ModelPolicyConfig, NewPoolKey, UpdatePoolKey,
+    WebSearchMode as CoreWebSearchMode, ZoneProfileRecord,
 };
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret};
 use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
@@ -38,6 +37,7 @@ use zenpie_host::wasm::{CallError, HostKeyPools, unwrap_result};
 use super::{GatewayError, Shared, discovery, now_secs};
 
 /// 管理面错误响应。
+#[derive(Debug)]
 pub(crate) struct AdminError(StatusCode, String, String);
 
 impl AdminError {
@@ -151,11 +151,9 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::PIPELINE, get(get_pipeline).put(put_pipeline))
         .route(paths::PROTOCOL, get(get_protocol).put(put_protocol))
         .route(paths::ROUTER, get(get_router).put(put_router))
-        .route(paths::MCP_CONFIG, get(get_mcp_config).put(put_mcp_config))
-        .route(paths::MCP_SEARCH, get(get_mcp_search).put(put_mcp_search))
         .route(
-            paths::SKILLS_CONFIG,
-            get(get_skills_config).put(put_skills_config),
+            paths::WEB_SEARCH_POLICY,
+            get(get_web_search_policy).put(put_web_search_policy),
         )
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
         .merge(discovery::admin_routes())
@@ -203,10 +201,11 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
 }
 
 async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
+    let cfg = s.config();
     Json(Status {
         version: env!("CARGO_PKG_VERSION").to_string(),
         instance_id: s.instance_id().to_string(),
-        zone: zenpie_api::NetworkZone::parse_lossy(&s.config().zone),
+        zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
         federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
         inference_addr: super::lock(&s.inference_addr).clone(),
         admin_addr: super::lock(&s.admin_addr).clone(),
@@ -214,7 +213,8 @@ async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
         safe_mode: s.safe_mode,
         revision: s.revision(),
         mcp_enabled: s.mcp_enabled(),
-        skills_enabled: s.skills_enabled(),
+        skills_enabled: false,
+        web_search_mode: api_web_search_mode(cfg.web_search_mode),
     })
 }
 
@@ -321,22 +321,17 @@ async fn get_settings(
     Path((id, module)): Path<(String, String)>,
 ) -> Json<Value> {
     let cfg = s.config();
-    if module == "default" {
-        if id == "router-core" && !cfg.router.is_empty() {
-            let mut out = match cfg.settings(&id, &module) {
-                Value::Object(m) => m,
-                _ => serde_json::Map::new(),
-            };
-            if let Value::Object(router_obj) = cfg.router.to_legacy_value() {
-                for (k, v) in router_obj {
-                    out.insert(k, v);
-                }
+    if module == "default" && id == "router-core" && !cfg.router.is_empty() {
+        let mut out = match cfg.settings(&id, &module) {
+            Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        if let Value::Object(router_obj) = cfg.router.to_legacy_value() {
+            for (k, v) in router_obj {
+                out.insert(k, v);
             }
-            return Json(Value::Object(out));
         }
-        if id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-            return Json(cfg.mcp_hub_settings_view());
-        }
+        return Json(Value::Object(out));
     }
     Json(cfg.settings(&id, &module))
 }
@@ -354,12 +349,8 @@ async fn put_settings(
         ));
     }
     s.mutate_config("plugin.settings", |cfg| {
-        if module == "default" {
-            if id == "router-core" {
-                cfg.router = RouterConfig::from_legacy_value(&value);
-            } else if id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-                cfg.apply_mcp_hub_settings(&value);
-            }
+        if module == "default" && id == "router-core" {
+            cfg.router = RouterConfig::from_legacy_value(&value);
         }
         cfg.plugin_settings
             .entry(id.clone())
@@ -2209,174 +2200,68 @@ async fn put_router(
     Ok(Json(json!({"ok": true, "revision": s.revision()})))
 }
 
-fn search_to_dto(cfg: &zenpie_core::config::SearchHubConfig) -> SearchConfigDto {
-    SearchConfigDto {
-        sources: cfg
-            .sources
+pub(crate) fn api_web_search_mode(mode: CoreWebSearchMode) -> WebSearchMode {
+    match mode {
+        CoreWebSearchMode::Auto => WebSearchMode::Auto,
+        CoreWebSearchMode::NativeOnly => WebSearchMode::NativeOnly,
+        CoreWebSearchMode::Emulate => WebSearchMode::Emulate,
+        CoreWebSearchMode::Off => WebSearchMode::Off,
+    }
+}
+
+fn core_web_search_mode(mode: WebSearchMode) -> CoreWebSearchMode {
+    match mode {
+        WebSearchMode::Auto => CoreWebSearchMode::Auto,
+        WebSearchMode::NativeOnly => CoreWebSearchMode::NativeOnly,
+        WebSearchMode::Emulate => CoreWebSearchMode::Emulate,
+        WebSearchMode::Off => CoreWebSearchMode::Off,
+        _ => CoreWebSearchMode::Auto,
+    }
+}
+
+fn web_search_policy_to_dto(cfg: &GatewayConfig) -> WebSearchPolicyDto {
+    WebSearchPolicyDto {
+        mode: api_web_search_mode(cfg.web_search_mode),
+        per_provider: cfg
+            .provider_web_search_modes
             .iter()
-            .map(|src| SearchSourceDto {
-                id: src.id.clone(),
-                kind: src.kind.clone(),
-                base_url: src.base_url.clone(),
-                pool: src.pool.clone(),
-                enabled: src.enabled,
-            })
+            .map(|(k, v)| (k.clone(), api_web_search_mode(*v)))
             .collect(),
     }
 }
 
-fn search_from_dto(dto: SearchConfigDto) -> Vec<SearchSourceRecord> {
-    let mut seen_ids = std::collections::BTreeSet::new();
-    dto.sources
-        .into_iter()
-        .filter_map(|src| {
-            let id = src.id.trim().to_string();
-            if id.is_empty() || !seen_ids.insert(id.to_ascii_lowercase()) {
-                return None;
-            }
-            let kind = if src.kind.trim().is_empty() {
-                id.to_ascii_lowercase()
-            } else {
-                src.kind.trim().to_ascii_lowercase()
-            };
-            Some(SearchSourceRecord {
-                id,
-                kind,
-                base_url: src
-                    .base_url
-                    .map(|u| u.trim().to_string())
-                    .filter(|u| !u.is_empty()),
-                pool: src
-                    .pool
-                    .map(|p| p.trim().to_string())
-                    .filter(|p| !p.is_empty()),
-                enabled: src.enabled,
-            })
-        })
-        .collect()
-}
-
-fn assignments_from_config(cfg: &GatewayConfig) -> Vec<Assignment> {
-    let view = cfg.mcp_hub_settings_view();
-    zenpie_decl::assignments_of(&view)
-}
-
-fn assignments_to_records(assignments: Vec<Assignment>) -> Vec<McpAssignmentRecord> {
-    assignments
-        .into_iter()
-        .filter_map(|a| {
-            let val = serde_json::to_value(a).ok()?;
-            serde_json::from_value::<McpAssignmentRecord>(val).ok()
-        })
-        .collect()
-}
-
-async fn get_mcp_config(State(s): State<Arc<Shared>>) -> AdminResult<McpConfigDto> {
+async fn get_web_search_policy(State(s): State<Arc<Shared>>) -> Json<WebSearchPolicyDto> {
     let cfg = s.config();
-    let servers = super::mcp_servers::list_servers_for(&s, &cfg)?;
-    let assignments = assignments_from_config(&cfg);
-    let search = search_to_dto(&cfg.search);
-    Ok(Json(McpConfigDto {
-        enabled: cfg.mcp.enabled,
-        servers,
-        assignments,
-        search,
-    }))
+    Json(web_search_policy_to_dto(&cfg))
 }
 
-async fn put_mcp_config(
+async fn put_web_search_policy(
     State(s): State<Arc<Shared>>,
-    Json(req): Json<UpdateMcpConfigRequest>,
-) -> AdminResult<Value> {
-    // When turning MCP Hub off, also deactivate any active external `Slot::Mcp` plugin so
-    // `Status.mcp_enabled` (`bus.active(Slot::Mcp).is_some() || cfg.mcp.enabled`) flips cleanly.
-    let external_mcp_ids: Vec<String> = if req.enabled == Some(false) {
-        super::lock(&s.plugins)
-            .iter()
-            .filter_map(|(id, rec)| {
-                let is_mcp = rec.candidate.as_ref().is_some_and(|c| {
-                    c.manifest
-                        .modules
-                        .iter()
-                        .any(|m| m.slot == zenpie_host::Slot::Mcp)
-                });
-                is_mcp.then(|| id.clone())
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut deactivated_external = false;
-    s.mutate_config("mcp.config_updated", |cfg| {
-        if let Some(enabled) = req.enabled {
-            cfg.mcp.enabled = enabled;
-            if !enabled && !external_mcp_ids.is_empty() {
-                let before = cfg.active_plugins.len();
-                cfg.active_plugins
-                    .retain(|id| !external_mcp_ids.iter().any(|ext| ext == id));
-                deactivated_external = cfg.active_plugins.len() != before;
-            }
+    Json(req): Json<WebSearchPolicyDto>,
+) -> AdminResult<WebSearchPolicyDto> {
+    let mut sanitized = std::collections::BTreeMap::new();
+    for (key, mode) in req.per_provider {
+        let trimmed = key.trim();
+        if trimmed.is_empty() || trimmed.len() > 160 {
+            return Err(AdminError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "无效的供应商联网搜索策略键",
+            ));
         }
-        if let Some(assignments) = req.assignments {
-            cfg.mcp.assignments = assignments_to_records(assignments);
-        }
-        if let Some(search) = req.search {
-            cfg.search.sources = search_from_dto(search);
-        }
-        cfg.sync_mcp_legacy_mirror();
-        Ok(())
-    })?;
-    if deactivated_external
-        || (req.enabled == Some(false) && s.bus.active(zenpie_host::Slot::Mcp).is_some())
-    {
-        s.refresh_plugins().await?;
+        sanitized.insert(trimmed.to_string(), core_web_search_mode(mode));
     }
-    s.emit("mcp.changed", json!({"source": "admin"}));
-    s.emit(
-        "plugin.settings_changed",
-        json!({"id": super::mcp_hub::BUILTIN_MCP_HUB_ID, "module": "default"}),
-    );
-    Ok(Json(json!({"ok": true, "revision": s.revision()})))
-}
-
-async fn get_mcp_search(State(s): State<Arc<Shared>>) -> Json<SearchConfigDto> {
-    let cfg = s.config();
-    Json(search_to_dto(&cfg.search))
-}
-
-async fn put_mcp_search(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SearchConfigDto>,
-) -> AdminResult<Value> {
-    s.mutate_config("mcp.search_updated", |cfg| {
-        cfg.search.sources = search_from_dto(req);
-        cfg.sync_mcp_legacy_mirror();
-        Ok(())
+    let global_mode = core_web_search_mode(req.mode);
+    let updated = s.mutate_config("web_search.policy_updated", |cfg| {
+        cfg.web_search_mode = global_mode;
+        cfg.provider_web_search_modes = sanitized.clone();
+        Ok(web_search_policy_to_dto(cfg))
     })?;
-    s.emit("mcp.changed", json!({"source": "search"}));
     s.emit(
-        "plugin.settings_changed",
-        json!({"id": super::mcp_hub::BUILTIN_MCP_HUB_ID, "module": "default"}),
+        "web_search.policy_changed",
+        json!({ "mode": updated.mode.as_str() }),
     );
-    Ok(Json(json!({"ok": true, "revision": s.revision()})))
-}
-
-async fn get_skills_config(State(s): State<Arc<Shared>>) -> Json<SkillsConfigDto> {
-    Json(SkillsConfigDto {
-        enabled: s.config().skills.enabled,
-    })
-}
-
-async fn put_skills_config(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<SkillsConfigDto>,
-) -> AdminResult<Value> {
-    s.mutate_config("skills.config_updated", |cfg| {
-        cfg.skills.enabled = req.enabled;
-        Ok(())
-    })?;
-    s.emit("skills.changed", json!({"enabled": req.enabled}));
-    Ok(Json(json!({"ok": true, "revision": s.revision()})))
+    Ok(Json(updated))
 }
 
 async fn get_pipeline(State(s): State<Arc<Shared>>) -> Json<PipelineStatus> {

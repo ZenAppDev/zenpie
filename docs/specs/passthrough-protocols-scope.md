@@ -2,7 +2,7 @@
 
 > 状态：阶段 1 方案提案（只含规范文档，不修改 `docs/architecture/`，档位 L2） · 日期：2026-12-10
 > 关联文档：[PRODUCT.md](../../PRODUCT.md)、[core-wasm-abi.md](core-wasm-abi.md)、[decision-routing-scope.md](decision-routing-scope.md)、[08-multi-instance-federation.md](../architecture/08-multi-instance-federation.md)、[12-middleware-and-observer.md](../architecture/12-middleware-and-observer.md)、[14-protocol-translation.md](../architecture/14-protocol-translation.md)。
-> ADR 核对：[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)、[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)、[ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md) 记录的测试条件均未变化，沿用原结论。
+> ADR 核对：[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)、[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)、[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md) 记录的测试条件均未变化，沿用原结论。
 
 ## 1. 做完后的效果与范围边界
 

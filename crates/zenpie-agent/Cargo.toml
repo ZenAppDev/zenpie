@@ -18,6 +18,7 @@ tempfile.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+zenpie-core.workspace = true
 zenpie-decl.workspace = true
 zenpie-edit.workspace = true
 zenpie-host.workspace = true

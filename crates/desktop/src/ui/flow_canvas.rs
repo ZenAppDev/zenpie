@@ -1,28 +1,29 @@
-//! High-craft Swiss-instrument real-time `Agent -> ZenPie -> Provider` orbital flow canvas
-//! rendered at the top of the Request Logs (`请求记录`) page.
+//! High-craft Swiss-instrument real-time `Agent <-> ZenPie <-> Model` neon-charging orbital flow
+//! canvas rendered at the top of the Request Logs (`请求记录`) page.
 //!
 //! Architecture & design invariants:
 //! - Pure-data geometry (`CubicBezier`, `TiltedEllipse`, `FlowLayout`), real telemetry metrics
-//!   (`FlowTelemetry`), topology normalization (`FlowSnapshot`), and deterministic animation
-//!   lifecycle (`FlowEngine`) live cleanly separated from GPUI painting so every curve, node
-//!   coordinate, metric, and decay phase is exhaustively unit-tested.
-//! - Zero fake traffic: every agent node, provider node, key ratio (`healthy/total`), gateway port,
-//!   throughput (`tok/s`), latency (`首字延迟`), and live request pulse comes directly from real
-//!   gateway traces (enriched with live keypool health). When no requests have arrived yet, renders
-//!   a calm standby orbital instrument with zero side nodes or hairlines, igniting the instant a
-//!   real request arrives.
+//!   (`FlowTelemetry`), topology normalization (`FlowSnapshot`), and deterministic 4-phase
+//!   round-trip animation lifecycle (`FlowEngine`) live cleanly separated from GPUI painting so
+//!   every curve, node coordinate, metric, outbound charge, return response stream, and decay phase
+//!   is exhaustively unit-tested.
+//! - Zero fake traffic: every agent node, provider/model node, key ratio (`healthy/total`),
+//!   throughput (`tok/s`), latency (`首字延迟`), and live neon charging pulse comes directly from
+//!   real gateway traces (enriched with live keypool health). When no requests have arrived yet,
+//!   renders a calm standby orbital instrument with zero side nodes or hairlines, igniting the
+//!   instant a real request arrives.
 //! - Official ZenPie geometric symbol is painted as crisp resolution-independent vectors derived
 //!   from `assets/brand/svg/symbol/zenpie-symbol-graphite-*.svg` (ADR-0008).
 //! - Zero background CPU/GPU waste: the cached `FlowCanvasView` entity is dropped when leaving
 //!   `PageId::Requests` or closing the window; 60fps animation frames run strictly while this page
 //!   is visible, window is active/hovered, `reduce_motion` is off, and active flights/ripples are
-//!   in motion.
+//!   in motion, stopping completely (`0%` CPU) once idle.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
@@ -54,20 +55,33 @@ const LIVE_TPS_WINDOW_MS: u64 = 90_000;
 /// Traces newer than this threshold when first opening the page receive a subtle settling glow.
 const INITIAL_RECENT_TRACE_WINDOW_MS: u64 = 20_000;
 
-/// Duration of Phase 1 (`Agent -> ZenPie Hub`) packet flight in seconds.
-const PHASE1_SECS: f32 = 1.05;
+/// Duration of Phase 1 (`Agent -> ZenPie Hub` outbound neon charge) in seconds.
+const PHASE1_SECS: f32 = 0.85;
 
-/// Duration of Phase 2 (`ZenPie Hub -> Provider`) packet flight in seconds.
-const PHASE2_SECS: f32 = 1.05;
+/// Duration of Phase 2 (`ZenPie Hub -> Model/Provider` outbound neon charge) in seconds.
+const PHASE2_SECS: f32 = 0.85;
 
-/// Total afterglow lifetime of a successful route highlight in seconds.
+/// Brief model processing charge peak at the Provider node before the return stream launches.
+const PROVIDER_DWELL_SECS: f32 = 0.24;
+
+/// Duration of Phase 3 (`Model/Provider -> ZenPie Hub` return neon stream) in seconds.
+const PHASE3_SECS: f32 = 0.85;
+
+/// Duration of Phase 4 (`ZenPie Hub -> Agent` return neon delivery) in seconds.
+const PHASE4_SECS: f32 = 0.85;
+
+/// Total active 4-phase round-trip transit duration (`Agent -> Hub -> Provider -> Hub -> Agent`).
+const ROUND_TRIP_SECS: f32 =
+    PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS + PHASE4_SECS;
+
+/// Total afterglow lifetime of a successful round-trip flight in seconds.
 const SUCCESS_LIFETIME_SECS: f32 = 5.6;
 
-/// Total dashed fade-out lifetime of an error route in seconds.
-const ERROR_LIFETIME_SECS: f32 = 6.2;
+/// Total dashed fade-out lifetime of an error flight in seconds.
+const ERROR_LIFETIME_SECS: f32 = 5.4;
 
 /// Lifetime of a radial hub impact ripple in seconds.
-const HUB_RIPPLE_SECS: f32 = 1.35;
+const HUB_RIPPLE_SECS: f32 = 1.25;
 
 /// Number of vertical precision ticks in the top-left throughput meter.
 const METER_TICK_COUNT: usize = 24;
@@ -76,7 +90,7 @@ const METER_TICK_COUNT: usize = 24;
 const SEEN_ID_CAPACITY: usize = 256;
 
 /// Maximum concurrent flights kept in memory (protects GPU frame budget during bursts).
-const MAX_CONCURRENT_FLIGHTS: usize = 24;
+const MAX_CONCURRENT_FLIGHTS: usize = 18;
 
 thread_local! {
     static FLOW_VIEW_CACHE: RefCell<Option<WeakEntity<FlowCanvasView>>> = const { RefCell::new(None) };
@@ -446,6 +460,7 @@ pub(crate) struct AgentNode {
 pub(crate) struct ProviderNode {
     pub(crate) key: String,
     pub(crate) label: String,
+    pub(crate) latest_model: Option<String>,
     pub(crate) healthy_keys: usize,
     pub(crate) total_keys: usize,
     pub(crate) recent_requests: usize,
@@ -486,7 +501,6 @@ pub(crate) struct FlowTelemetry {
 /// Pure immutable snapshot fed to the flow canvas on every state sync.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FlowSnapshot {
-    pub(crate) gateway_port: String,
     pub(crate) gateway_online: bool,
     pub(crate) agents: Vec<AgentNode>,
     pub(crate) providers: Vec<ProviderNode>,
@@ -656,6 +670,28 @@ pub(crate) fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> Stri
     }
 }
 
+/// Shorten a raw model or MCP target name cleanly for right-arc sub-labels and live phase pills.
+pub(crate) fn short_model_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "—" || trimmed == "-" {
+        return None;
+    }
+    // Strip optional `provider/` namespace prefix so `anthropic/claude-sonnet-4` reads crisply.
+    let base = trimmed
+        .rsplit_once('/')
+        .map(|(_, m)| m.trim())
+        .filter(|m| !m.is_empty())
+        .unwrap_or(trimmed);
+    const MAX_CHARS: usize = 22;
+    let count = base.chars().count();
+    if count <= MAX_CHARS {
+        Some(base.to_string())
+    } else {
+        let truncated: String = base.chars().take(MAX_CHARS - 1).collect();
+        Some(format!("{truncated}…"))
+    }
+}
+
 /// Compact tabular latency formatting (`9ms`, `1.2s`, `2m10s`) for the mini-ticker.
 pub(crate) fn format_duration_ms_compact(ms: u64) -> String {
     if ms >= 60_000 {
@@ -793,7 +829,6 @@ pub(crate) struct FlowSnapshotInput<'a> {
     pub(crate) providers: &'a [ProviderDescriptorInfo],
     pub(crate) keypools: &'a [PoolStatus],
     pub(crate) overview: Option<&'a LiveOverview>,
-    pub(crate) gateway_port: String,
     pub(crate) gateway_online: bool,
     pub(crate) now_ms: u64,
 }
@@ -806,7 +841,6 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         providers,
         keypools,
         overview,
-        gateway_port,
         gateway_online,
         now_ms,
     } = input;
@@ -905,6 +939,15 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         } else {
             canonical_provider_key(&tr.provider)
         };
+        let raw_model = if tr.kind == "mcp" {
+            tr.target.as_str()
+        } else {
+            tr.actual_model
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(tr.target.as_str())
+        };
+        let model_label = short_model_label(raw_model);
         let entry = provider_map.entry(pkey.clone()).or_insert_with(|| {
             let label = descriptor_labels
                 .get(&pkey)
@@ -918,14 +961,20 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
             ProviderNode {
                 key: pkey.clone(),
                 label,
+                latest_model: model_label.clone(),
                 healthy_keys,
                 total_keys,
                 recent_requests: 0,
             }
         });
-        entry.recent_requests += 1;
         let ts = provider_recency.entry(pkey.clone()).or_insert(0);
-        *ts = (*ts).max(tr.started_at_ms);
+        if tr.started_at_ms >= *ts {
+            *ts = tr.started_at_ms;
+            if model_label.is_some() {
+                entry.latest_model = model_label;
+            }
+        }
+        entry.recent_requests += 1;
 
         let akey = canonical_agent_key(&tr.agent);
         if seen_edges.insert((akey.clone(), pkey.clone())) {
@@ -976,7 +1025,6 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
         .collect();
 
     FlowSnapshot {
-        gateway_port,
         gateway_online,
         agents,
         providers: provider_nodes,
@@ -986,19 +1034,13 @@ pub(crate) fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSna
     }
 }
 
-fn build_snapshot(
-    live: &LiveMatrix,
-    gateway_port: String,
-    gateway_online: bool,
-    now_ms: u64,
-) -> FlowSnapshot {
+fn build_snapshot(live: &LiveMatrix, gateway_online: bool, now_ms: u64) -> FlowSnapshot {
     build_snapshot_from_parts(FlowSnapshotInput {
         traces: &live.traces,
         agent_rows: &live.agent_rows,
         providers: &live.providers,
         keypools: &live.keypools,
         overview: live.overview.as_ref(),
-        gateway_port,
         gateway_online,
         now_ms,
     })
@@ -1006,19 +1048,41 @@ fn build_snapshot(
 
 // ------------------------------------------------------------------ Deterministic Animation Engine
 
-/// Active traveling flight spawned by a real incoming request trace.
+/// Direction of a traveling neon-charging surge along a cubic Bezier conduit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlowDirection {
+    /// Outbound request traveling `Agent -> Hub -> Provider` (`t: 0.0 -> 1.0`).
+    Forward,
+    /// Return response flowing `Provider -> Hub -> Agent` (`t: 1.0 -> 0.0`).
+    Reverse,
+}
+
+/// Visual polarity of an expanding radial ripple emitted from the ZenPie Hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RippleKind {
+    /// Outbound request arrived at the Hub (`Agent -> Hub`).
+    Outbound,
+    /// Upstream response returned through the Hub (`Provider -> Hub`).
+    Return,
+    /// Failed request impacted the Hub.
+    Error,
+}
+
+/// Active round-trip flight spawned by a real incoming request trace.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FlowFlight {
     pub(crate) request_id: String,
     pub(crate) agent_key: String,
     pub(crate) provider_key: String,
+    pub(crate) model_label: String,
     pub(crate) is_error: bool,
     pub(crate) spawned_at: f64,
-    pub(crate) hub_rippled: bool,
+    pub(crate) outbound_hub_rippled: bool,
+    pub(crate) return_hub_rippled: bool,
 }
 
 impl FlowFlight {
-    /// Total lifetime (including calm afterglow decay) before this flight expires.
+    /// Total lifetime (including calm neon afterglow decay) before this flight expires.
     #[inline]
     pub(crate) fn lifetime_secs(&self) -> f32 {
         if self.is_error {
@@ -1034,7 +1098,7 @@ impl FlowFlight {
         (now_secs - self.spawned_at).max(0.0) as f32
     }
 
-    /// Phase 1 (`Agent -> Hub`) packet progress `Some(0.0..=1.0)` while in transit.
+    /// Phase 1 (`Agent -> Hub` outbound charge) progress `Some(0.0..=1.0)` while in transit.
     pub(crate) fn phase1_t(&self, now_secs: f64) -> Option<f32> {
         if self.is_error {
             return None;
@@ -1043,65 +1107,115 @@ impl FlowFlight {
         (age <= PHASE1_SECS).then(|| ease_in_out_cubic(age / PHASE1_SECS))
     }
 
-    /// Subtle coral-red error pulse progress `Some(0.0..=1.0)` traveling along the dashed trajectory.
-    pub(crate) fn error_pulse_t(&self, now_secs: f64) -> Option<f32> {
-        if !self.is_error {
-            return None;
-        }
-        let age = self.age(now_secs);
-        let span = 0.85_f32;
-        (age <= span).then(|| ease_in_out_cubic(age / span))
-    }
-
-    /// Phase 2 (`Hub -> Provider`) packet progress `Some(0.0..=1.0)` while in transit.
+    /// Phase 2 (`Hub -> Provider` outbound charge) progress `Some(0.0..=1.0)` while in transit.
     pub(crate) fn phase2_t(&self, now_secs: f64) -> Option<f32> {
         if self.is_error {
             return None;
         }
         let age = self.age(now_secs);
         let start = PHASE1_SECS;
-        let end = PHASE1_SECS + PHASE2_SECS;
+        let end = start + PHASE2_SECS;
         (age >= start && age <= end).then(|| ease_in_out_cubic((age - start) / PHASE2_SECS))
     }
 
-    /// Route highlight intensity (`0.0..=1.0`) for ingress (`Agent -> Hub`).
-    pub(crate) fn ingress_intensity(&self, now_secs: f64) -> f32 {
+    /// Brief dwell progress `Some(0.0..=1.0)` at the Provider/Model node as response ignition flips.
+    pub(crate) fn provider_dwell_t(&self, now_secs: f64) -> Option<f32> {
+        if self.is_error {
+            return None;
+        }
         let age = self.age(now_secs);
-        let life = self.lifetime_secs();
-        if age >= life {
+        let start = PHASE1_SECS + PHASE2_SECS;
+        let end = start + PROVIDER_DWELL_SECS;
+        (age >= start && age <= end).then(|| ((age - start) / PROVIDER_DWELL_SECS).clamp(0.0, 1.0))
+    }
+
+    /// Phase 3 (`Provider -> Hub` return neon stream) curve parameter sweeping `1.0 -> 0.0`.
+    pub(crate) fn phase3_return_t(&self, now_secs: f64) -> Option<f32> {
+        if self.is_error {
+            return None;
+        }
+        let age = self.age(now_secs);
+        let start = PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS;
+        let end = start + PHASE3_SECS;
+        (age >= start && age <= end).then(|| 1.0 - ease_in_out_cubic((age - start) / PHASE3_SECS))
+    }
+
+    /// Phase 4 (`Hub -> Agent` return neon delivery) curve parameter sweeping `1.0 -> 0.0`.
+    pub(crate) fn phase4_return_t(&self, now_secs: f64) -> Option<f32> {
+        if self.is_error {
+            return None;
+        }
+        let age = self.age(now_secs);
+        let start = PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS;
+        let end = start + PHASE4_SECS;
+        (age >= start && age <= end).then(|| 1.0 - ease_in_out_cubic((age - start) / PHASE4_SECS))
+    }
+
+    /// Coral-red error surge progress `Some(0.0..=1.0)` traveling `Agent -> Hub`.
+    pub(crate) fn error_pulse_t(&self, now_secs: f64) -> Option<f32> {
+        if !self.is_error {
+            return None;
+        }
+        let age = self.age(now_secs);
+        let span = 0.75_f32;
+        (age <= span).then(|| ease_in_out_cubic(age / span))
+    }
+
+    /// Coral-red error rejection bounce sweeping `1.0 -> 0.0` back along `Hub -> Agent`.
+    pub(crate) fn error_return_t(&self, now_secs: f64) -> Option<f32> {
+        if !self.is_error {
+            return None;
+        }
+        let age = self.age(now_secs);
+        let start = 0.85_f32;
+        let span = 0.70_f32;
+        (age >= start && age <= start + span).then(|| 1.0 - ease_in_out_cubic((age - start) / span))
+    }
+
+    /// Whether the outbound neon charge (`Agent -> Hub -> Provider`) is currently in transit.
+    #[inline]
+    pub(crate) fn is_outbound(&self, now_secs: f64) -> bool {
+        self.phase1_t(now_secs).is_some() || self.phase2_t(now_secs).is_some()
+    }
+
+    /// Whether the return neon response (`Provider -> Hub -> Agent`) is currently in transit.
+    #[inline]
+    pub(crate) fn is_returning(&self, now_secs: f64) -> bool {
+        self.phase3_return_t(now_secs).is_some() || self.phase4_return_t(now_secs).is_some()
+    }
+
+    /// Outbound cyan conduit intensity (`0.0..=1.0`) for `Agent -> Hub`.
+    pub(crate) fn outbound_ingress_intensity(&self, now_secs: f64) -> f32 {
+        if self.is_error {
             return 0.0;
         }
-        if self.is_error {
-            // Quick rise, steady coral-red presence, graceful exponential fade.
-            let rise = (age / 0.25).clamp(0.0, 1.0);
-            let fade = if age < 2.2 {
-                1.0
-            } else {
-                1.0 - ((age - 2.2) / (life - 2.2)).clamp(0.0, 1.0)
-            };
-            return rise * fade * fade;
+        let age = self.age(now_secs);
+        let return_start = PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS;
+        if age >= return_start + PHASE4_SECS * 0.95 {
+            return 0.0;
         }
-        let peak_end = PHASE1_SECS + PHASE2_SECS + 0.5;
-        if age <= peak_end {
-            (age / 0.18).clamp(0.25, 1.0)
+        let rise = (age / 0.16).clamp(0.25, 1.0);
+        if age <= return_start {
+            rise
         } else {
-            let tail = 1.0 - ((age - peak_end) / (life - peak_end)).clamp(0.0, 1.0);
-            tail * tail
+            let fade = 1.0 - ((age - return_start) / (PHASE4_SECS * 0.95)).clamp(0.0, 1.0);
+            rise * fade * fade
         }
     }
 
-    /// Route highlight intensity (`0.0..=1.0`) for egress (`Hub -> Provider`).
-    pub(crate) fn egress_intensity(&self, now_secs: f64) -> f32 {
+    /// Return emerald conduit intensity (`0.0..=1.0`) for `Hub -> Agent`.
+    pub(crate) fn return_ingress_intensity(&self, now_secs: f64) -> f32 {
         if self.is_error {
             return 0.0;
         }
         let age = self.age(now_secs);
         let life = self.lifetime_secs();
-        if age < PHASE1_SECS * 0.85 || age >= life {
+        let start = PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS * 0.92;
+        if age < start || age >= life {
             return 0.0;
         }
-        let rise = ((age - PHASE1_SECS * 0.85) / 0.28).clamp(0.0, 1.0);
-        let peak_end = PHASE1_SECS + PHASE2_SECS + 0.6;
+        let rise = ((age - start) / 0.20).clamp(0.0, 1.0);
+        let peak_end = ROUND_TRIP_SECS + 0.35;
         if age <= peak_end {
             rise
         } else {
@@ -1110,10 +1224,90 @@ impl FlowFlight {
         }
     }
 
-    /// Expanding radial pulse ring progress (`0.0..=1.0`) on the source Agent node.
+    /// Combined route highlight intensity (`0.0..=1.0`) for ingress (`Agent <-> Hub`).
+    pub(crate) fn ingress_intensity(&self, now_secs: f64) -> f32 {
+        let age = self.age(now_secs);
+        let life = self.lifetime_secs();
+        if age >= life {
+            return 0.0;
+        }
+        if self.is_error {
+            let rise = (age / 0.20).clamp(0.0, 1.0);
+            let fade = if age < 2.1 {
+                1.0
+            } else {
+                1.0 - ((age - 2.1) / (life - 2.1)).clamp(0.0, 1.0)
+            };
+            return rise * fade * fade;
+        }
+        self.outbound_ingress_intensity(now_secs)
+            .max(self.return_ingress_intensity(now_secs))
+    }
+
+    /// Outbound cyan conduit intensity (`0.0..=1.0`) for `Hub -> Provider`.
+    pub(crate) fn outbound_egress_intensity(&self, now_secs: f64) -> f32 {
+        if self.is_error {
+            return 0.0;
+        }
+        let age = self.age(now_secs);
+        let start = PHASE1_SECS * 0.88;
+        let return_start = PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS;
+        if age < start || age >= return_start + PHASE3_SECS * 0.95 {
+            return 0.0;
+        }
+        let rise = ((age - start) / 0.20).clamp(0.0, 1.0);
+        if age <= return_start {
+            rise
+        } else {
+            let fade = 1.0 - ((age - return_start) / (PHASE3_SECS * 0.95)).clamp(0.0, 1.0);
+            rise * fade * fade
+        }
+    }
+
+    /// Return emerald conduit intensity (`0.0..=1.0`) for `Provider -> Hub`.
+    pub(crate) fn return_egress_intensity(&self, now_secs: f64) -> f32 {
+        if self.is_error {
+            return 0.0;
+        }
+        let age = self.age(now_secs);
+        let life = self.lifetime_secs();
+        let start = PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS * 0.55;
+        if age < start || age >= life {
+            return 0.0;
+        }
+        let rise = ((age - start) / 0.22).clamp(0.0, 1.0);
+        let peak_end = ROUND_TRIP_SECS + 0.15;
+        if age <= peak_end {
+            rise
+        } else {
+            let tail = 1.0 - ((age - peak_end) / (life - peak_end)).clamp(0.0, 1.0);
+            rise * tail * tail
+        }
+    }
+
+    /// Combined route highlight intensity (`0.0..=1.0`) for egress (`Hub <-> Provider`).
+    pub(crate) fn egress_intensity(&self, now_secs: f64) -> f32 {
+        if self.is_error {
+            return 0.0;
+        }
+        self.outbound_egress_intensity(now_secs)
+            .max(self.return_egress_intensity(now_secs))
+    }
+
+    /// Expanding radial pulse ring progress (`0.0..=1.0`) on the source Agent node upon send.
     pub(crate) fn agent_pulse_t(&self, now_secs: f64) -> Option<f32> {
         let age = self.age(now_secs);
-        (age <= 1.25).then(|| ease_out_cubic(age / 1.25))
+        (age <= 1.10).then(|| ease_out_cubic(age / 1.10))
+    }
+
+    /// Expanding neon-emerald delivery ring progress (`0.0..=1.0`) on the Agent when Phase 4 returns.
+    pub(crate) fn agent_return_pulse_t(&self, now_secs: f64) -> Option<f32> {
+        if self.is_error {
+            return None;
+        }
+        let arrival = ROUND_TRIP_SECS - 0.06;
+        let age = self.age(now_secs);
+        (age >= arrival && age <= arrival + 1.25).then(|| ease_out_cubic((age - arrival) / 1.25))
     }
 
     /// Expanding radial pulse ring progress (`0.0..=1.0`) on the target Provider node upon arrival.
@@ -1127,11 +1321,11 @@ impl FlowFlight {
     }
 }
 
-/// Concentric radial ripple wave emitted from the ZenPie Gateway Hub on packet arrival.
+/// Concentric radial ripple wave emitted from the ZenPie Gateway Hub on outbound or return transit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct HubRipple {
     pub(crate) spawned_at: f64,
-    pub(crate) is_error: bool,
+    pub(crate) kind: RippleKind,
 }
 
 impl HubRipple {
@@ -1146,11 +1340,36 @@ impl HubRipple {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct NodeVisualState {
     pub(crate) active_intensity: f32,
+    pub(crate) return_intensity: f32,
     pub(crate) error_intensity: f32,
     pub(crate) pulse_progress: Option<f32>,
+    pub(crate) return_pulse_progress: Option<f32>,
 }
 
-/// Pure deterministic animation state machine driving real-time packets, ripples, and bezel motion.
+/// Aggregated directional flash intensities (`0.0..=1.0`) for Hub ingress & egress sockets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct SocketFlashState {
+    pub(crate) ingress_outbound: f32,
+    pub(crate) ingress_return: f32,
+    pub(crate) egress_outbound: f32,
+    pub(crate) egress_return: f32,
+}
+
+#[cfg(test)]
+impl SocketFlashState {
+    #[inline]
+    pub(crate) fn ingress(&self) -> f32 {
+        self.ingress_outbound.max(self.ingress_return)
+    }
+
+    #[inline]
+    pub(crate) fn egress(&self) -> f32 {
+        self.egress_outbound.max(self.egress_return)
+    }
+}
+
+/// Pure deterministic animation state machine driving real-time round-trip neon packets, ripples,
+/// and bezel rotation strictly while real requests are in motion.
 #[derive(Debug, Default)]
 pub(crate) struct FlowEngine {
     initialized: bool,
@@ -1171,7 +1390,7 @@ impl FlowEngine {
     ///
     /// On first call, seeds historical request IDs without replaying old history — only traces that
     /// occurred within `INITIAL_RECENT_TRACE_WINDOW_MS` of `now_unix_ms` trigger an immediate smooth
-    /// route pulse so switching to the page right after a request shows it live.
+    /// round-trip neon pulse so switching to the page right after a request shows it live.
     /// On subsequent calls, every previously unseen `request_id` spawns a full real-time flight.
     pub(crate) fn ingest_traces(&mut self, traces: &[TraceRow], now_secs: f64, now_unix_ms: u64) {
         if !self.initialized {
@@ -1183,8 +1402,8 @@ impl FlowEngine {
                 if tr.started_at_ms >= recent_cutoff && tr.started_at_ms > 0 && spawned < 3 {
                     let elapsed_secs =
                         (now_unix_ms.saturating_sub(tr.started_at_ms) as f64) / 1000.0;
-                    // Clamp offset so very fresh traces still animate across the hub cleanly.
-                    let offset = elapsed_secs.min(1.4);
+                    // Clamp offset so very fresh traces still showcase the full outbound -> return arc.
+                    let offset = elapsed_secs.min(0.45);
                     self.push_flight(tr, now_secs - offset);
                     spawned += 1;
                 }
@@ -1193,7 +1412,7 @@ impl FlowEngine {
         }
 
         // Collect brand-new traces (newest first in slice, spawn oldest-first with slight stagger
-        // so simultaneous burst requests read cleanly as distinct packets).
+        // so simultaneous burst requests read cleanly as distinct neon energy waves).
         let mut fresh: Vec<&TraceRow> = Vec::new();
         for tr in traces.iter().take(32) {
             if !self.seen_set.contains(&tr.request_id) {
@@ -1202,7 +1421,7 @@ impl FlowEngine {
         }
         for (idx, tr) in fresh.into_iter().rev().enumerate() {
             self.remember_id(&tr.request_id);
-            let stagger = (idx as f64) * 0.12;
+            let stagger = (idx as f64) * 0.14;
             self.push_flight(tr, now_secs + stagger);
         }
     }
@@ -1226,14 +1445,25 @@ impl FlowEngine {
         } else {
             canonical_provider_key(&tr.provider)
         };
+        let raw_model = if tr.kind == "mcp" {
+            tr.target.as_str()
+        } else {
+            tr.actual_model
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(tr.target.as_str())
+        };
+        let model_label = short_model_label(raw_model).unwrap_or_default();
         let is_error = tr.status >= 400 || tr.error_summary.is_some();
         self.flights.push(FlowFlight {
             request_id: tr.request_id.clone(),
             agent_key,
             provider_key,
+            model_label,
             is_error,
             spawned_at,
-            hub_rippled: false,
+            outbound_hub_rippled: false,
+            return_hub_rippled: false,
         });
         if self.flights.len() > MAX_CONCURRENT_FLIGHTS {
             let excess = self.flights.len() - MAX_CONCURRENT_FLIGHTS;
@@ -1241,7 +1471,8 @@ impl FlowEngine {
         }
     }
 
-    /// Advance internal timers, trigger hub ripples at Phase 1 -> Phase 2 impact, and prune expired items.
+    /// Advance internal timers, trigger outbound & return hub ripples at arrival instants, and prune
+    /// expired items.
     pub(crate) fn advance(&mut self, now_secs: f64) {
         let dt = self
             .last_tick_secs
@@ -1249,18 +1480,34 @@ impl FlowEngine {
             .unwrap_or(0.0);
         self.last_tick_secs = Some(now_secs);
 
-        // Trigger hub impact ripples at the physical arrival instant (never spawning ghost
-        // ripples for flights that already expired while the window was inactive/minimized).
+        // Trigger hub impact ripples at physical outbound AND return arrival instants (never
+        // spawning ghost ripples for flights that already expired while the window was hidden).
+        let return_trigger_at =
+            PHASE1_SECS + PHASE2_SECS + PROVIDER_DWELL_SECS + PHASE3_SECS * 0.96;
         for f in &mut self.flights {
             let age = f.age(now_secs);
-            let trigger_at = if f.is_error { 0.45 } else { PHASE1_SECS * 0.96 };
-            if !f.hub_rippled && age >= trigger_at {
-                f.hub_rippled = true;
-                let impact_at = f.spawned_at + f64::from(trigger_at);
+            let outbound_trigger = if f.is_error { 0.70 } else { PHASE1_SECS * 0.96 };
+            if !f.outbound_hub_rippled && age >= outbound_trigger {
+                f.outbound_hub_rippled = true;
+                let impact_at = f.spawned_at + f64::from(outbound_trigger);
                 if (now_secs - impact_at).max(0.0) < f64::from(HUB_RIPPLE_SECS) {
                     self.ripples.push(HubRipple {
                         spawned_at: impact_at,
-                        is_error: f.is_error,
+                        kind: if f.is_error {
+                            RippleKind::Error
+                        } else {
+                            RippleKind::Outbound
+                        },
+                    });
+                }
+            }
+            if !f.is_error && !f.return_hub_rippled && age >= return_trigger_at {
+                f.return_hub_rippled = true;
+                let impact_at = f.spawned_at + f64::from(return_trigger_at);
+                if (now_secs - impact_at).max(0.0) < f64::from(HUB_RIPPLE_SECS) {
+                    self.ripples.push(HubRipple {
+                        spawned_at: impact_at,
+                        kind: RippleKind::Return,
                     });
                 }
             }
@@ -1271,22 +1518,29 @@ impl FlowEngine {
         self.ripples
             .retain(|r| (now_secs - r.spawned_at).max(0.0) < HUB_RIPPLE_SECS as f64);
 
-        // Rotate outer compass bezel smoothly: brisk during active packets, whisper-slow while calm.
-        let in_transit = self
-            .flights
-            .iter()
-            .any(|f| f.phase1_t(now_secs).is_some() || f.phase2_t(now_secs).is_some());
+        // Rotate outer compass bezel smoothly strictly during real flights (0 deg/s when idle so
+        // the view drops to 0% CPU with zero background repaint timer).
+        let in_transit = self.flights.iter().any(|f| {
+            f.is_outbound(now_secs)
+                || f.is_returning(now_secs)
+                || f.provider_dwell_t(now_secs).is_some()
+                || f.error_pulse_t(now_secs).is_some()
+                || f.error_return_t(now_secs).is_some()
+        });
         let deg_per_sec = if in_transit {
-            16.0
+            22.0
         } else if !self.flights.is_empty() {
-            6.5
+            7.5
         } else {
-            1.8
+            0.0
         };
-        self.bezel_angle_deg = (self.bezel_angle_deg + deg_per_sec * dt) % 360.0;
+        if deg_per_sec > 0.0 {
+            self.bezel_angle_deg = (self.bezel_angle_deg + deg_per_sec * dt) % 360.0;
+        }
     }
 
-    /// Whether high-framerate (`60fps`) animation is currently required.
+    /// Whether animation frames (`60fps`) are currently required. Returns `false` when idle so the
+    /// canvas consumes `0%` CPU / `0%` GPU.
     pub(crate) fn has_active_motion(&self, now_secs: f64) -> bool {
         self.flights
             .iter()
@@ -1321,7 +1575,8 @@ impl FlowEngine {
 
     #[cfg(test)]
     pub(crate) fn socket_flashes(&self, now_secs: f64) -> (f32, f32) {
-        socket_flashes_from_flights(&self.flights, now_secs)
+        let s = socket_flashes_from_flights(&self.flights, now_secs);
+        (s.ingress(), s.egress())
     }
 }
 
@@ -1341,15 +1596,21 @@ pub(crate) fn agent_state_from_flights(
             st.error_intensity = st.error_intensity.max(intensity);
         } else {
             st.active_intensity = st.active_intensity.max(intensity);
+            st.return_intensity = st
+                .return_intensity
+                .max(f.return_ingress_intensity(now_secs));
         }
         if let Some(p) = f.agent_pulse_t(now_secs) {
             st.pulse_progress = Some(st.pulse_progress.map_or(p, |cur| cur.min(p)));
+        }
+        if let Some(rp) = f.agent_return_pulse_t(now_secs) {
+            st.return_pulse_progress = Some(st.return_pulse_progress.map_or(rp, |cur| cur.min(rp)));
         }
     }
     st
 }
 
-/// Shared pure aggregator for right-arc Provider node visual intensity & pulse progress.
+/// Shared pure aggregator for right-arc Provider/Model node visual intensity & pulse progress.
 pub(crate) fn provider_state_from_flights(
     flights: &[FlowFlight],
     provider_key: &str,
@@ -1363,6 +1624,7 @@ pub(crate) fn provider_state_from_flights(
         let intensity = f.egress_intensity(now_secs);
         if !f.is_error {
             st.active_intensity = st.active_intensity.max(intensity);
+            st.return_intensity = st.return_intensity.max(f.return_egress_intensity(now_secs));
         }
         if let Some(p) = f.provider_pulse_t(now_secs) {
             st.pulse_progress = Some(st.pulse_progress.map_or(p, |cur| cur.min(p)));
@@ -1371,30 +1633,376 @@ pub(crate) fn provider_state_from_flights(
     st
 }
 
-/// Shared pure aggregator for Hub ingress/egress port socket flash intensity (`0.0..=1.0`).
-pub(crate) fn socket_flashes_from_flights(flights: &[FlowFlight], now_secs: f64) -> (f32, f32) {
-    let mut ingress: f32 = 0.0;
-    let mut egress: f32 = 0.0;
+/// Shared pure aggregator for Hub ingress/egress port socket directional flashes (`0.0..=1.0`).
+pub(crate) fn socket_flashes_from_flights(
+    flights: &[FlowFlight],
+    now_secs: f64,
+) -> SocketFlashState {
+    let mut s = SocketFlashState::default();
     for f in flights {
         if let Some(t) = f.phase1_t(now_secs) {
-            let near_hit = ((t - 0.72) / 0.28).clamp(0.0, 1.0);
-            ingress = ingress.max(near_hit);
+            let near_hit = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
+            s.ingress_outbound = s.ingress_outbound.max(near_hit);
         }
         if let Some(t) = f.error_pulse_t(now_secs) {
-            let near_hit = ((t - 0.72) / 0.28).clamp(0.0, 1.0);
-            ingress = ingress.max(near_hit * 0.75);
+            let near_hit = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
+            s.ingress_outbound = s.ingress_outbound.max(near_hit * 0.8);
         }
         if let Some(t) = f.phase2_t(now_secs) {
-            let near_launch = (1.0 - t / 0.35).clamp(0.0, 1.0);
-            egress = egress.max(near_launch);
+            let near_launch = (1.0 - t / 0.38).clamp(0.0, 1.0);
+            s.egress_outbound = s.egress_outbound.max(near_launch);
         }
-        ingress = ingress.max(f.ingress_intensity(now_secs) * 0.45);
-        egress = egress.max(f.egress_intensity(now_secs) * 0.45);
+        if let Some(t) = f.phase3_return_t(now_secs) {
+            // Sweeps `1.0 -> 0.0` back into Hub egress socket at `t = 0.0`.
+            let near_hit = ((0.34 - t) / 0.34).clamp(0.0, 1.0);
+            s.egress_return = s.egress_return.max(near_hit);
+        }
+        if let Some(t) = f.phase4_return_t(now_secs) {
+            // Launches from Hub ingress socket (`t = 1.0`) back toward Agent (`t = 0.0`).
+            let near_launch = ((t - 0.62) / 0.38).clamp(0.0, 1.0);
+            s.ingress_return = s.ingress_return.max(near_launch);
+        }
+        s.ingress_outbound = s
+            .ingress_outbound
+            .max(f.outbound_ingress_intensity(now_secs) * 0.42);
+        s.ingress_return = s
+            .ingress_return
+            .max(f.return_ingress_intensity(now_secs) * 0.50);
+        s.egress_outbound = s
+            .egress_outbound
+            .max(f.outbound_egress_intensity(now_secs) * 0.42);
+        s.egress_return = s
+            .egress_return
+            .max(f.return_egress_intensity(now_secs) * 0.50);
     }
-    (ingress.clamp(0.0, 1.0), egress.clamp(0.0, 1.0))
+    SocketFlashState {
+        ingress_outbound: s.ingress_outbound.clamp(0.0, 1.0),
+        ingress_return: s.ingress_return.clamp(0.0, 1.0),
+        egress_outbound: s.egress_outbound.clamp(0.0, 1.0),
+        egress_return: s.egress_return.clamp(0.0, 1.0),
+    }
+}
+
+/// Compute `(outbound_charge, return_charge)` energy levels (`0.0..=1.0`) on the Center Hub medallion.
+pub(crate) fn hub_charge_from_flights(flights: &[FlowFlight], now_secs: f64) -> (f32, f32) {
+    let mut outbound: f32 = 0.0;
+    let mut returning: f32 = 0.0;
+    for f in flights {
+        if f.is_error {
+            continue;
+        }
+        if let Some(t) = f.phase1_t(now_secs) {
+            outbound = outbound.max(((t - 0.60) / 0.40).clamp(0.0, 1.0));
+        }
+        if let Some(t) = f.phase2_t(now_secs) {
+            outbound = outbound.max((1.0 - t * 0.65).clamp(0.25, 1.0));
+        }
+        if let Some(t) = f.phase3_return_t(now_secs) {
+            returning = returning.max(((0.45 - t) / 0.45).clamp(0.0, 1.0));
+        }
+        if let Some(t) = f.phase4_return_t(now_secs) {
+            returning = returning.max((0.25 + t * 0.75).clamp(0.25, 1.0));
+        }
+    }
+    (outbound.clamp(0.0, 1.0), returning.clamp(0.0, 1.0))
 }
 
 // ------------------------------------------------------------------ GPUI Vector Paint Primitives
+
+/// Curated theme-aware neon-charging optical palette for both dark obsidian and light porcelain
+/// drafting canvases.
+#[derive(Clone, Copy)]
+struct NeonPalette {
+    outbound_bloom: Hsla,
+    outbound_tube: Hsla,
+    outbound_core: Hsla,
+    return_bloom: Hsla,
+    return_tube: Hsla,
+    return_core: Hsla,
+    error_bloom: Hsla,
+    error_tube: Hsla,
+    error_core: Hsla,
+}
+
+impl NeonPalette {
+    fn for_theme(p: Palette) -> Self {
+        if p.is_dark() {
+            Self {
+                outbound_bloom: c(0x00D4FF),
+                outbound_tube: c(0x38E8FF),
+                outbound_core: c(0xF0FCFF),
+                return_bloom: c(0x00E599),
+                return_tube: c(0x34F5B5),
+                return_core: c(0xEEFFF8),
+                error_bloom: c(0xFF4D6D),
+                error_tube: c(p.error),
+                error_core: c(0xFFE5EA),
+            }
+        } else {
+            Self {
+                outbound_bloom: c(0x00B4FF),
+                outbound_tube: c(0x0284C7),
+                outbound_core: c(0xE8FAFF),
+                return_bloom: c(0x10E5A0),
+                return_tube: c(0x059669),
+                return_core: c(0xEBFFF6),
+                error_bloom: c(0xFB7185),
+                error_tube: c(p.error),
+                error_core: c(0xFFF1F2),
+            }
+        }
+    }
+}
+
+/// Stroke a single smooth round-capped polyline onto `window` (one draw call per pass).
+fn paint_polyline_stroke(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    pts: &[Vec2],
+    width: f32,
+    color: Hsla,
+) {
+    if pts.len() < 2 || width <= 0.1 || color.a <= 0.003 {
+        return;
+    }
+    let mut pb = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
+        line_width: width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }));
+    pb.move_to(pts[0].to_gpui(origin));
+    for pt in &pts[1..] {
+        pb.line_to(pt.to_gpui(origin));
+    }
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Paint a 3-layer neon-charging glass conduit along `[t_start, t_end]` of `curve`.
+#[allow(clippy::too_many_arguments)]
+fn paint_neon_charged_rail(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    curve: CubicBezier,
+    t_start: f32,
+    t_end: f32,
+    intensity: f32,
+    bloom_col: Hsla,
+    tube_col: Hsla,
+    core_col: Hsla,
+    dark: bool,
+) {
+    let a = t_start.clamp(0.0, 1.0);
+    let b = t_end.clamp(0.0, 1.0);
+    if (b - a).abs() < 0.008 || intensity <= 0.01 {
+        return;
+    }
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    let steps = (((hi - lo) * 28.0).ceil() as usize).clamp(8, 28);
+    let pts = curve.sample_range(lo, hi, steps);
+
+    // Layer 1: Wide soft neon outer aura
+    paint_polyline_stroke(
+        window,
+        origin,
+        &pts,
+        if dark { 11.5 } else { 9.5 },
+        bloom_col.alpha((if dark { 0.20 } else { 0.14 }) * intensity),
+    );
+    // Layer 2: Mid saturated neon conduit tube
+    paint_polyline_stroke(
+        window,
+        origin,
+        &pts,
+        if dark { 4.4 } else { 3.8 },
+        tube_col.alpha((if dark { 0.56 } else { 0.44 }) * intensity),
+    );
+    // Layer 3: Razor-crisp bright charging inner filament
+    paint_polyline_stroke(
+        window,
+        origin,
+        &pts,
+        1.65,
+        if dark {
+            core_col.alpha(0.90 * intensity)
+        } else {
+            tube_col.alpha(0.95 * intensity)
+        },
+    );
+}
+
+/// Paint a directional neon-charging plasma surge with a wide luminous outer bloom trail,
+/// bright tapered inner filament, rhythmic charging energy beads, and incandescent plasma head.
+#[allow(clippy::too_many_arguments)]
+fn paint_neon_charging_beam(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    curve: CubicBezier,
+    head_t: f32,
+    direction: FlowDirection,
+    bloom_col: Hsla,
+    tube_col: Hsla,
+    core_col: Hsla,
+    dark: bool,
+) {
+    let head_t = head_t.clamp(0.0, 1.0);
+    let tail_span = 0.42_f32;
+    let tail_t = match direction {
+        FlowDirection::Forward => (head_t - tail_span).max(0.0),
+        FlowDirection::Reverse => (head_t + tail_span).min(1.0),
+    };
+
+    // Sample ordered strictly from tail -> head so `frac = 0..1` always thickens toward the head!
+    let steps = 14usize;
+    let mut samples = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let frac = i as f32 / steps as f32;
+        let t = tail_t + (head_t - tail_t) * frac;
+        samples.push(curve.point_at(t));
+    }
+
+    let total_segs = samples.len().saturating_sub(1).max(1);
+    for i in 0..total_segs {
+        let frac = (i + 1) as f32 / total_segs as f32;
+        let eased = frac * frac;
+        let p0 = samples[i].to_gpui(origin);
+        let p1 = samples[i + 1].to_gpui(origin);
+
+        // Pass 1: Wide soft neon outer bloom trail
+        let bloom_w = (3.4 + 9.2 * eased) * if dark { 1.0 } else { 0.88 };
+        let bloom_a = (if dark { 0.34 } else { 0.24 }) * (0.06 + 0.94 * eased);
+        let mut pb =
+            PathBuilder::stroke(px(bloom_w)).with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: bloom_w,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            }));
+        pb.move_to(p0);
+        pb.line_to(p1);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, bloom_col.alpha(bloom_a));
+        }
+
+        // Pass 2: Saturated mid neon plasma tube
+        let tube_w = 1.4 + 3.2 * eased;
+        let tube_a = (if dark { 0.90 } else { 0.86 }) * (0.10 + 0.90 * eased);
+        let mut pb2 =
+            PathBuilder::stroke(px(tube_w)).with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: tube_w,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            }));
+        pb2.move_to(p0);
+        pb2.line_to(p1);
+        if let Ok(path) = pb2.build() {
+            window.paint_path(path, tube_col.alpha(tube_a));
+        }
+
+        // Pass 3: White-hot inner specular plasma filament on leading 70% of the surge
+        if frac > 0.30 {
+            let lead = ((frac - 0.30) / 0.70).clamp(0.0, 1.0);
+            let core_w = 0.85 + 1.55 * lead;
+            let core_a = (if dark { 0.96 } else { 0.82 }) * lead;
+            let mut pb3 =
+                PathBuilder::stroke(px(core_w)).with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: core_w,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                }));
+            pb3.move_to(p0);
+            pb3.line_to(p1);
+            if let Ok(path) = pb3.build() {
+                window.paint_path(path, core_col.alpha(core_a));
+            }
+        }
+    }
+
+    // Rhythmic charging energy beads riding along the neon cable behind the head.
+    let sign = match direction {
+        FlowDirection::Forward => -1.0_f32,
+        FlowDirection::Reverse => 1.0_f32,
+    };
+    for (idx, lag) in [0.11_f32, 0.22, 0.33].into_iter().enumerate() {
+        let bt = head_t + sign * lag;
+        if bt > 0.015 && bt < 0.985 {
+            let fade = 1.0 - (idx as f32) * 0.26;
+            let bpt = curve.point_at(bt);
+            paint_disc(
+                window,
+                origin,
+                bpt,
+                4.8 * fade,
+                bloom_col.alpha((if dark { 0.34 } else { 0.24 }) * fade),
+                0.0,
+                transparent_black(),
+            );
+            paint_disc(
+                window,
+                origin,
+                bpt,
+                1.85 * fade,
+                core_col.alpha(0.92 * fade),
+                0.0,
+                transparent_black(),
+            );
+        }
+    }
+
+    // Multi-layered incandescent neon charging head right at `head_t`.
+    let head = curve.point_at(head_t);
+    paint_disc(
+        window,
+        origin,
+        head,
+        if dark { 14.0 } else { 12.0 },
+        bloom_col.alpha(if dark { 0.22 } else { 0.18 }),
+        0.0,
+        transparent_black(),
+    );
+    paint_disc(
+        window,
+        origin,
+        head,
+        7.2,
+        tube_col.alpha(if dark { 0.56 } else { 0.44 }),
+        0.0,
+        transparent_black(),
+    );
+    paint_circle_stroke(
+        window,
+        origin,
+        head,
+        5.0,
+        1.0,
+        core_col.alpha(if dark { 0.60 } else { 0.50 }),
+        None,
+    );
+    paint_disc(
+        window,
+        origin,
+        head,
+        3.1,
+        if dark { core_col } else { tube_col },
+        0.0,
+        transparent_black(),
+    );
+    if !dark {
+        paint_disc(
+            window,
+            origin,
+            head,
+            1.65,
+            core_col,
+            0.0,
+            transparent_black(),
+        );
+    }
+}
 
 /// Stroke a single cubic Bezier curve onto `window`.
 fn paint_bezier_stroke(
@@ -1489,73 +2097,6 @@ fn paint_disc(
         border_color,
         BorderStyle::Solid,
     ));
-}
-
-/// Paint a luminous traveling data packet with a multi-step tapered comet trail along `curve`.
-fn paint_traveling_packet(
-    window: &mut Window,
-    origin: Point<Pixels>,
-    curve: CubicBezier,
-    head_t: f32,
-    trail_color: Hsla,
-    core_color: Hsla,
-    halo_color: Hsla,
-) {
-    let tail_span = 0.26;
-    let t_start = (head_t - tail_span).max(0.0);
-    let samples = curve.sample_range(t_start, head_t, 12);
-    let total_segs = samples.len().saturating_sub(1).max(1);
-
-    for i in 0..total_segs {
-        let frac = (i + 1) as f32 / total_segs as f32;
-        let eased = frac * frac;
-        let seg_width = 0.9 + 2.8 * eased;
-        let seg_alpha = trail_color.a * (0.04 + 0.86 * eased);
-        let mut pb =
-            PathBuilder::stroke(px(seg_width)).with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: seg_width,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            }));
-        pb.move_to(samples[i].to_gpui(origin));
-        pb.line_to(samples[i + 1].to_gpui(origin));
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, trail_color.alpha(seg_alpha));
-        }
-    }
-
-    let head = curve.point_at(head_t);
-    // Soft outer luminous bloom
-    paint_disc(
-        window,
-        origin,
-        head,
-        8.5,
-        halo_color.alpha(halo_color.a * 0.24),
-        0.0,
-        transparent_black(),
-    );
-    // Mid glow halo
-    paint_disc(
-        window,
-        origin,
-        head,
-        4.8,
-        halo_color.alpha(halo_color.a * 0.52),
-        0.0,
-        transparent_black(),
-    );
-    // Crisp high-energy core
-    paint_disc(
-        window,
-        origin,
-        head,
-        2.6,
-        core_color,
-        0.0,
-        transparent_black(),
-    );
 }
 
 /// Paint the official 4-piece ZenPie geometric emblem (ADR-0008, `assets/brand/svg/symbol/`)
@@ -1725,7 +2266,6 @@ pub(super) struct FlowCanvasView {
     epoch: Instant,
     hovered: Option<HoverTarget>,
     last_bounds: Rc<Cell<Bounds<Pixels>>>,
-    idle_tick_task: Option<Task<()>>,
 }
 
 impl FlowCanvasView {
@@ -1734,11 +2274,10 @@ impl FlowCanvasView {
         palette: Palette,
         reduce_motion: bool,
         live: &LiveMatrix,
-        gateway_port: String,
         gateway_online: bool,
     ) -> Self {
         let now_unix_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
-        let snapshot = build_snapshot(live, gateway_port, gateway_online, now_unix_ms);
+        let snapshot = build_snapshot(live, gateway_online, now_unix_ms);
         let mut engine = FlowEngine::new();
         engine.ingest_traces(&live.traces, 0.0, now_unix_ms);
         engine.advance(0.0);
@@ -1751,7 +2290,6 @@ impl FlowCanvasView {
             epoch: Instant::now(),
             hovered: None,
             last_bounds: Rc::new(Cell::new(Bounds::default())),
-            idle_tick_task: None,
         }
     }
 
@@ -1760,14 +2298,13 @@ impl FlowCanvasView {
         palette: Palette,
         reduce_motion: bool,
         live: &LiveMatrix,
-        gateway_port: String,
         gateway_online: bool,
     ) {
         self.palette = palette;
         self.reduce_motion = reduce_motion;
         let now_secs = self.epoch.elapsed().as_secs_f64();
         let now_unix_ms = zenpie_x::now_unix_secs().saturating_mul(1_000);
-        self.snapshot = build_snapshot(live, gateway_port, gateway_online, now_unix_ms);
+        self.snapshot = build_snapshot(live, gateway_online, now_unix_ms);
         self.engine
             .ingest_traces(&live.traces, now_secs, now_unix_ms);
     }
@@ -1778,33 +2315,17 @@ impl FlowCanvasView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        // Respect reduced motion AND pause completely when window is inactive & not hovered
-        // so background / tray idle cost stays at 0% CPU / 0% GPU.
+        // Respect reduced motion, pause when window is unfocused/unhovered, and stop ticking
+        // completely (0% CPU / 0% GPU) whenever no real request flights or ripples are active.
         let window_engaged = window.is_window_active() || window.is_window_hovered();
-        if self.reduce_motion || !window_engaged {
-            self.idle_tick_task = None;
+        if self.reduce_motion || !window_engaged || !active_motion {
             return;
         }
 
-        if active_motion {
-            // Cancel slow idle timer; drive crisp 60fps directly off the display vsync.
-            self.idle_tick_task = None;
-            let entity = cx.entity().downgrade();
-            window.on_next_frame(move |_, cx| {
-                let _ = entity.update(cx, |_, cx| cx.notify());
-            });
-        } else if self.idle_tick_task.is_none() {
-            // Calm resting instrument breath (~15fps) strictly while focused/hovered on this page.
-            self.idle_tick_task = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(66))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.idle_tick_task = None;
-                    cx.notify();
-                });
-            }));
-        }
+        let entity = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = entity.update(cx, |_, cx| cx.notify());
+        });
     }
 
     /// Paint the full multi-layered Swiss-instrument orbital canvas.
@@ -1838,12 +2359,9 @@ impl FlowCanvasView {
         let accent = c(p.accent);
         let ok_col = c(p.ok);
         let err_col = c(p.error);
+        let neon = NeonPalette::for_theme(p);
 
         // Curated drafting-plate surface & crisp instrument ink tokens.
-        let active_route_col = if dark { c(0xE6EEFF) } else { c(0x181C24) };
-        let packet_trail_col = if dark { c(p.accent_text) } else { c(0x1F2430) };
-        let packet_halo_col = if dark { accent } else { c(p.accent_text) };
-        let packet_core_col = if dark { c(0xFFFFFF) } else { c(0x11141B) };
         let medallion_fill = if dark { c(0x1C222E) } else { c(0xFFFFFF) };
         let medallion_rim = if dark {
             c(0xFFFFFF).alpha(0.14)
@@ -2069,13 +2587,14 @@ impl FlowCanvasView {
             .map(|n| (n.key.as_str(), n.center))
             .collect();
 
-        // 3a. Idle hairlines (all Agents -> Hub ingress, Hub egress -> all Providers)
-        let base_idle_alpha = if dark { 0.13 } else { 0.11 };
+        // 3a. Calm glass track rails (all Agents -> Hub ingress, Hub egress -> all Providers)
+        let base_track_alpha = if dark { 0.065 } else { 0.05 };
+        let base_idle_alpha = if dark { 0.16 } else { 0.13 };
         let dimmed_idle_alpha = base_idle_alpha * 0.45;
         let hover_route_col = if dark {
-            c(p.accent_text).alpha(0.58)
+            neon.outbound_tube.alpha(0.68)
         } else {
-            ink.alpha(0.46)
+            neon.outbound_tube.alpha(0.55)
         };
 
         for node in &layout.agents {
@@ -2088,15 +2607,36 @@ impl FlowCanvasView {
                         .iter()
                         .any(|(ak, p)| ak == &node.key && p == pk)
                 });
+            // Recessed subtle glass track channel
+            paint_bezier_stroke(
+                window,
+                origin,
+                curve,
+                3.4,
+                ink.alpha(if hover_active && !is_direct_hover {
+                    base_track_alpha * 0.45
+                } else {
+                    base_track_alpha
+                }),
+                None,
+            );
             if is_direct_hover {
-                paint_bezier_stroke(window, origin, curve, 1.55, hover_route_col, None);
+                paint_bezier_stroke(
+                    window,
+                    origin,
+                    curve,
+                    5.5,
+                    neon.outbound_bloom.alpha(if dark { 0.14 } else { 0.10 }),
+                    None,
+                );
+                paint_bezier_stroke(window, origin, curve, 1.65, hover_route_col, None);
             } else {
                 let alpha = if hover_active {
                     dimmed_idle_alpha
                 } else {
                     base_idle_alpha
                 };
-                paint_bezier_stroke(window, origin, curve, 1.0, ink.alpha(alpha), None);
+                paint_bezier_stroke(window, origin, curve, 1.05, ink.alpha(alpha), None);
             }
         }
 
@@ -2110,74 +2650,151 @@ impl FlowCanvasView {
                         .iter()
                         .any(|(a, pk)| a == ak && pk == &node.key)
                 });
+            paint_bezier_stroke(
+                window,
+                origin,
+                curve,
+                3.4,
+                ink.alpha(if hover_active && !is_direct_hover {
+                    base_track_alpha * 0.45
+                } else {
+                    base_track_alpha
+                }),
+                None,
+            );
             if is_direct_hover {
-                paint_bezier_stroke(window, origin, curve, 1.55, hover_route_col, None);
+                paint_bezier_stroke(
+                    window,
+                    origin,
+                    curve,
+                    5.5,
+                    neon.return_bloom.alpha(if dark { 0.14 } else { 0.10 }),
+                    None,
+                );
+                paint_bezier_stroke(window, origin, curve, 1.65, hover_route_col, None);
             } else {
                 let alpha = if hover_active {
                     dimmed_idle_alpha
                 } else {
                     base_idle_alpha
                 };
-                paint_bezier_stroke(window, origin, curve, 1.0, ink.alpha(alpha), None);
+                paint_bezier_stroke(window, origin, curve, 1.05, ink.alpha(alpha), None);
             }
         }
 
-        // 3b. Active & Error dynamic routes + traveling luminous packets
+        // 3b. Active bidirectional neon-charging conduits + traveling plasma surges
         let dash_error = [px(5.0), px(4.5)];
         for flight in flights {
             if let Some(&agent_pt) = agent_pos_map.get(flight.agent_key.as_str()) {
                 let in_curve = CubicBezier::agent_to_hub(agent_pt, layout.ingress);
-                let intensity = flight.ingress_intensity(now_secs);
-                if intensity > 0.01 {
-                    if flight.is_error {
+                if flight.is_error {
+                    let err_int = flight.ingress_intensity(now_secs);
+                    if err_int > 0.01 {
                         paint_bezier_stroke(
                             window,
                             origin,
                             in_curve,
-                            1.5,
-                            err_col.alpha(0.68 * intensity),
+                            6.5,
+                            neon.error_bloom.alpha(0.16 * err_int),
+                            None,
+                        );
+                        paint_bezier_stroke(
+                            window,
+                            origin,
+                            in_curve,
+                            1.7,
+                            neon.error_tube.alpha(0.78 * err_int),
                             Some(&dash_error),
                         );
-                    } else {
-                        // Subtle wide ambient sheen underneath crisp primary ink line
-                        paint_bezier_stroke(
+                    }
+                    if let Some(t) = flight.error_pulse_t(now_secs) {
+                        paint_neon_charging_beam(
                             window,
                             origin,
                             in_curve,
-                            5.2,
-                            packet_halo_col.alpha(if dark { 0.16 } else { 0.08 } * intensity),
-                            None,
+                            t,
+                            FlowDirection::Forward,
+                            neon.error_bloom,
+                            neon.error_tube,
+                            neon.error_core,
+                            dark,
                         );
-                        paint_bezier_stroke(
+                    } else if let Some(t) = flight.error_return_t(now_secs) {
+                        paint_neon_charging_beam(
                             window,
                             origin,
                             in_curve,
-                            2.0,
-                            active_route_col.alpha(0.92 * intensity),
-                            None,
+                            t,
+                            FlowDirection::Reverse,
+                            neon.error_bloom,
+                            neon.error_tube,
+                            neon.error_core,
+                            dark,
                         );
                     }
-                }
-                if let Some(t) = flight.phase1_t(now_secs) {
-                    paint_traveling_packet(
-                        window,
-                        origin,
-                        in_curve,
-                        t,
-                        packet_trail_col.alpha(0.82),
-                        packet_core_col,
-                        packet_halo_col.alpha(0.85),
-                    );
-                } else if let Some(t) = flight.error_pulse_t(now_secs) {
-                    paint_traveling_packet(
-                        window,
-                        origin,
-                        in_curve,
-                        t,
-                        err_col.alpha(0.62),
-                        err_col,
-                        err_col.alpha(0.65),
-                    );
+                } else {
+                    let out_int = flight.outbound_ingress_intensity(now_secs);
+                    let ret_int = flight.return_ingress_intensity(now_secs);
+                    let p1_t = flight.phase1_t(now_secs);
+                    let p4_t = flight.phase4_return_t(now_secs);
+
+                    // Outbound electric-cyan rail charges progressively `0.0 -> t` in Phase 1.
+                    if out_int > 0.01 {
+                        let end_t = p1_t.unwrap_or(1.0);
+                        paint_neon_charged_rail(
+                            window,
+                            origin,
+                            in_curve,
+                            0.0,
+                            end_t,
+                            out_int,
+                            neon.outbound_bloom,
+                            neon.outbound_tube,
+                            neon.outbound_core,
+                            dark,
+                        );
+                    }
+                    // Return emerald-neon rail progressively sweeps `1.0 -> t` back into Agent.
+                    if ret_int > 0.01 {
+                        let start_t = p4_t.unwrap_or(0.0);
+                        paint_neon_charged_rail(
+                            window,
+                            origin,
+                            in_curve,
+                            start_t,
+                            1.0,
+                            ret_int,
+                            neon.return_bloom,
+                            neon.return_tube,
+                            neon.return_core,
+                            dark,
+                        );
+                    }
+                    if let Some(t) = p1_t {
+                        paint_neon_charging_beam(
+                            window,
+                            origin,
+                            in_curve,
+                            t,
+                            FlowDirection::Forward,
+                            neon.outbound_bloom,
+                            neon.outbound_tube,
+                            neon.outbound_core,
+                            dark,
+                        );
+                    } else if let Some(t) = p4_t {
+                        paint_neon_charging_beam(
+                            window,
+                            origin,
+                            in_curve,
+                            t,
+                            FlowDirection::Reverse,
+                            neon.return_bloom,
+                            neon.return_tube,
+                            neon.return_core,
+                            dark,
+                        );
+                    }
                 }
             }
 
@@ -2185,34 +2802,66 @@ impl FlowCanvasView {
                 && let Some(&provider_pt) = provider_pos_map.get(flight.provider_key.as_str())
             {
                 let out_curve = CubicBezier::hub_to_provider(layout.egress, provider_pt);
-                let intensity = flight.egress_intensity(now_secs);
-                if intensity > 0.01 {
-                    paint_bezier_stroke(
+                let out_int = flight.outbound_egress_intensity(now_secs);
+                let ret_int = flight.return_egress_intensity(now_secs);
+                let p2_t = flight.phase2_t(now_secs);
+                let p3_t = flight.phase3_return_t(now_secs);
+
+                // Outbound electric-cyan rail charges progressively `0.0 -> t` in Phase 2.
+                if out_int > 0.01 {
+                    let end_t = p2_t.unwrap_or(1.0);
+                    paint_neon_charged_rail(
                         window,
                         origin,
                         out_curve,
-                        5.2,
-                        packet_halo_col.alpha(if dark { 0.16 } else { 0.08 } * intensity),
-                        None,
-                    );
-                    paint_bezier_stroke(
-                        window,
-                        origin,
-                        out_curve,
-                        2.0,
-                        active_route_col.alpha(0.92 * intensity),
-                        None,
+                        0.0,
+                        end_t,
+                        out_int,
+                        neon.outbound_bloom,
+                        neon.outbound_tube,
+                        neon.outbound_core,
+                        dark,
                     );
                 }
-                if let Some(t) = flight.phase2_t(now_secs) {
-                    paint_traveling_packet(
+                // Return emerald-neon rail progressively sweeps `1.0 -> t` from Model back to Hub.
+                if ret_int > 0.01 {
+                    let start_t = p3_t.unwrap_or(0.0);
+                    paint_neon_charged_rail(
+                        window,
+                        origin,
+                        out_curve,
+                        start_t,
+                        1.0,
+                        ret_int,
+                        neon.return_bloom,
+                        neon.return_tube,
+                        neon.return_core,
+                        dark,
+                    );
+                }
+                if let Some(t) = p2_t {
+                    paint_neon_charging_beam(
                         window,
                         origin,
                         out_curve,
                         t,
-                        packet_trail_col.alpha(0.82),
-                        packet_core_col,
-                        packet_halo_col.alpha(0.85),
+                        FlowDirection::Forward,
+                        neon.outbound_bloom,
+                        neon.outbound_tube,
+                        neon.outbound_core,
+                        dark,
+                    );
+                } else if let Some(t) = p3_t {
+                    paint_neon_charging_beam(
+                        window,
+                        origin,
+                        out_curve,
+                        t,
+                        FlowDirection::Reverse,
+                        neon.return_bloom,
+                        neon.return_tube,
+                        neon.return_core,
+                        dark,
                     );
                 }
             }
@@ -2220,20 +2869,36 @@ impl FlowCanvasView {
 
         // -------------------------------------------------- Layer 4: Center Hub Medallion
         let hub_hovered = matches!(hovered, Some(HoverTarget::Hub));
+        let (hub_out_charge, hub_ret_charge) = hub_charge_from_flights(flights, now_secs);
 
-        // 4a. Expanding radial hub impact ripples
+        // 4a. Expanding radial hub neon ripples (cyan on outbound transit, emerald on return)
         for ripple in ripples {
             if let Some(prog) = ripple.progress(now_secs) {
-                let r = layout.hub_radius + (layout.bezel_radius * 0.85) * prog;
+                let r = layout.hub_radius + (layout.bezel_radius * 0.90) * prog;
                 let fade = (1.0 - prog) * (1.0 - prog);
-                let col = if ripple.is_error {
-                    err_col.alpha(0.55 * fade)
-                } else if dark {
-                    c(p.accent_text).alpha(0.55 * fade)
-                } else {
-                    ink.alpha(0.35 * fade)
+                let (bloom_c, ring_c) = match ripple.kind {
+                    RippleKind::Outbound => (neon.outbound_bloom, neon.outbound_tube),
+                    RippleKind::Return => (neon.return_bloom, neon.return_tube),
+                    RippleKind::Error => (neon.error_bloom, neon.error_tube),
                 };
-                paint_circle_stroke(window, origin, layout.hub_center, r, 1.5, col, None);
+                paint_circle_stroke(
+                    window,
+                    origin,
+                    layout.hub_center,
+                    r,
+                    4.5,
+                    bloom_c.alpha((if dark { 0.24 } else { 0.16 }) * fade),
+                    None,
+                );
+                paint_circle_stroke(
+                    window,
+                    origin,
+                    layout.hub_center,
+                    r,
+                    1.55,
+                    ring_c.alpha((if dark { 0.72 } else { 0.56 }) * fade),
+                    None,
+                );
             }
         }
 
@@ -2310,6 +2975,12 @@ impl FlowCanvasView {
             ),
             gpui_kit::size(px(med_d), px(med_d)),
         );
+        let hub_glow_strength = hub_out_charge.max(hub_ret_charge);
+        let (hub_glow_bloom, hub_glow_tube) = if hub_ret_charge >= hub_out_charge {
+            (neon.return_bloom, neon.return_tube)
+        } else {
+            (neon.outbound_bloom, neon.outbound_tube)
+        };
         let med_shadows = if dark {
             [
                 BoxShadow {
@@ -2320,9 +2991,13 @@ impl FlowCanvasView {
                     inset: false,
                 },
                 BoxShadow {
-                    color: accent.alpha(if hub_hovered { 0.22 } else { 0.10 }),
+                    color: if hub_glow_strength > 0.05 {
+                        hub_glow_bloom.alpha(0.14 + 0.28 * hub_glow_strength)
+                    } else {
+                        accent.alpha(if hub_hovered { 0.22 } else { 0.08 })
+                    },
                     offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(14.0),
+                    blur_radius: px(16.0 + 10.0 * hub_glow_strength),
                     spread_radius: px(0.0),
                     inset: false,
                 },
@@ -2337,9 +3012,13 @@ impl FlowCanvasView {
                     inset: false,
                 },
                 BoxShadow {
-                    color: c(0x0F172A).alpha(0.05),
+                    color: if hub_glow_strength > 0.05 {
+                        hub_glow_bloom.alpha(0.12 + 0.20 * hub_glow_strength)
+                    } else {
+                        c(0x0F172A).alpha(0.05)
+                    },
                     offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(5.0),
+                    blur_radius: px(8.0 + 12.0 * hub_glow_strength),
                     spread_radius: px(0.0),
                     inset: false,
                 },
@@ -2351,6 +3030,28 @@ impl FlowCanvasView {
             &med_shadows,
         );
 
+        // Active neon charging ring wrapping the ZenPie medallion during transit
+        if hub_glow_strength > 0.04 {
+            paint_circle_stroke(
+                window,
+                origin,
+                layout.hub_center,
+                layout.hub_radius + 2.4,
+                5.0,
+                hub_glow_bloom.alpha((if dark { 0.26 } else { 0.18 }) * hub_glow_strength),
+                None,
+            );
+            paint_circle_stroke(
+                window,
+                origin,
+                layout.hub_center,
+                layout.hub_radius + 1.4,
+                1.6,
+                hub_glow_tube.alpha((if dark { 0.85 } else { 0.72 }) * hub_glow_strength),
+                None,
+            );
+        }
+
         // Medallion body & subtle inner hairline ring
         paint_disc(
             window,
@@ -2359,7 +3060,11 @@ impl FlowCanvasView {
             layout.hub_radius,
             medallion_fill,
             1.1,
-            medallion_rim,
+            if hub_glow_strength > 0.08 {
+                hub_glow_tube.alpha(0.45 * hub_glow_strength)
+            } else {
+                medallion_rim
+            },
         );
         paint_circle_stroke(
             window,
@@ -2372,53 +3077,78 @@ impl FlowCanvasView {
         );
 
         // Official ZenPie geometric vector emblem centered cleanly in upper dial
-        let symbol_h = (layout.hub_radius * 0.62).clamp(22.0, 29.0);
+        let symbol_h = (layout.hub_radius * 0.64).clamp(23.0, 30.0);
         paint_zenpie_symbol(
             window,
             origin,
             Vec2::new(
                 layout.hub_center.x,
-                layout.hub_center.y - layout.hub_radius * 0.17,
+                layout.hub_center.y - layout.hub_radius * 0.16,
             ),
             symbol_h,
             dark,
         );
 
-        // Live gateway port (`:3625`) in crisp tabular monospace beneath emblem
+        // Clean minimal brand/status wordmark beneath emblem (zero raw `:3625` port clutter)
+        let hub_caption = if !snapshot.gateway_online {
+            "离线"
+        } else {
+            "ZENPIE"
+        };
         paint_canvas_label(
             window,
             cx,
             origin,
             Vec2::new(
                 layout.hub_center.x,
-                layout.hub_center.y + layout.hub_radius * 0.44,
+                layout.hub_center.y + layout.hub_radius * 0.45,
             ),
-            snapshot.gateway_port.clone(),
+            hub_caption,
             mono_font.clone(),
-            10.5,
-            weight(500),
-            if snapshot.gateway_online {
-                sub_ink
-            } else {
+            9.5,
+            weight(600),
+            if !snapshot.gateway_online {
                 err_col
+            } else if hub_glow_strength > 0.12 {
+                hub_glow_tube
+            } else {
+                muted_ink.alpha(if dark { 0.86 } else { 0.82 })
             },
             TextAlign::Center,
-            true,
+            false,
         );
 
         // 4d. Ingress & Egress port sockets perched on left & right of the medallion
         // (shown only once real topology nodes are present so standby stays spotless).
         if !is_standby {
-            let (in_flash, out_flash) = socket_flashes_from_flights(flights, now_secs);
+            let flashes = socket_flashes_from_flights(flights, now_secs);
+            let sockets = [
+                (
+                    layout.ingress,
+                    flashes.ingress_outbound,
+                    flashes.ingress_return,
+                ),
+                (
+                    layout.egress,
+                    flashes.egress_outbound,
+                    flashes.egress_return,
+                ),
+            ];
 
-            for (socket_pt, flash) in [(layout.ingress, in_flash), (layout.egress, out_flash)] {
+            for (socket_pt, out_f, ret_f) in sockets {
+                let flash = out_f.max(ret_f);
+                let (s_bloom, s_tube) = if ret_f > out_f {
+                    (neon.return_bloom, neon.return_tube)
+                } else {
+                    (neon.outbound_bloom, neon.outbound_tube)
+                };
                 if flash > 0.05 {
                     paint_disc(
                         window,
                         origin,
                         socket_pt,
-                        7.5 + 3.0 * flash,
-                        packet_halo_col.alpha(0.24 * flash),
+                        8.5 + 4.0 * flash,
+                        s_bloom.alpha((if dark { 0.34 } else { 0.24 }) * flash),
                         0.0,
                         transparent_black(),
                     );
@@ -2427,20 +3157,24 @@ impl FlowCanvasView {
                     window,
                     origin,
                     socket_pt,
-                    5.0,
+                    5.2,
                     medallion_fill,
-                    1.0,
-                    ink.alpha(if dark { 0.26 } else { 0.18 }),
+                    if flash > 0.15 { 1.4 } else { 1.0 },
+                    if flash > 0.15 {
+                        s_tube.alpha(0.75 * flash)
+                    } else {
+                        ink.alpha(if dark { 0.26 } else { 0.18 })
+                    },
                 );
                 paint_disc(
                     window,
                     origin,
                     socket_pt,
-                    2.2,
-                    if flash > 0.4 {
-                        active_route_col
+                    2.4,
+                    if flash > 0.20 {
+                        s_tube
                     } else {
-                        ink.alpha(0.82)
+                        ink.alpha(0.78)
                     },
                     0.0,
                     transparent_black(),
@@ -2459,39 +3193,75 @@ impl FlowCanvasView {
             let is_hov = hovered_agent == Some(pos.key.as_str());
             let state = agent_state_from_flights(flights, &pos.key, now_secs);
             let active_int = state.active_intensity;
+            let ret_int = state.return_intensity;
             let error_int = state.error_intensity;
-            let pulse = state.pulse_progress;
+            let is_ret_dom = ret_int >= active_int * 0.65 && ret_int > 0.12;
+            let (node_bloom, node_tube) = if is_ret_dom {
+                (neon.return_bloom, neon.return_tube)
+            } else {
+                (neon.outbound_bloom, neon.outbound_tube)
+            };
 
-            // Expanding radar pulse ring when newly ignited
-            if let Some(prog) = pulse {
-                let pr = 8.5 + 14.0 * prog;
+            // Expanding outbound launch pulse ring
+            if let Some(prog) = state.pulse_progress {
+                let pr = 8.5 + 15.0 * prog;
                 let pcol = if error_int > active_int {
-                    err_col
-                } else if dark {
-                    c(p.accent_text)
+                    neon.error_tube
                 } else {
-                    ink
+                    neon.outbound_tube
                 };
                 paint_circle_stroke(
                     window,
                     origin,
                     pos.center,
                     pr,
-                    1.25,
-                    pcol.alpha(0.45 * (1.0 - prog)),
+                    1.4,
+                    pcol.alpha(0.55 * (1.0 - prog)),
+                    None,
+                );
+            }
+
+            // Expanding neon-emerald return delivery completion pulse ring
+            if let Some(rprog) = state.return_pulse_progress {
+                let pr = 9.0 + 18.0 * rprog;
+                paint_circle_stroke(
+                    window,
+                    origin,
+                    pos.center,
+                    pr,
+                    3.2,
+                    neon.return_bloom.alpha(0.24 * (1.0 - rprog)),
+                    None,
+                );
+                paint_circle_stroke(
+                    window,
+                    origin,
+                    pos.center,
+                    pr,
+                    1.5,
+                    neon.return_tube.alpha(0.75 * (1.0 - rprog)),
                     None,
                 );
             }
 
             if active_int > 0.12 {
-                // Active state: outer precision halo ring + bold solid core dot
+                // Neon-charged active state: soft bloom + outer precision ring + solid glowing core
+                paint_disc(
+                    window,
+                    origin,
+                    pos.center,
+                    10.5,
+                    node_bloom.alpha((if dark { 0.26 } else { 0.18 }) * active_int),
+                    0.0,
+                    transparent_black(),
+                );
                 paint_circle_stroke(
                     window,
                     origin,
                     pos.center,
-                    8.5,
-                    1.2,
-                    active_route_col.alpha(0.32 + 0.42 * active_int),
+                    8.4,
+                    1.35,
+                    node_tube.alpha(0.40 + 0.50 * active_int),
                     None,
                 );
                 paint_disc(
@@ -2499,22 +3269,30 @@ impl FlowCanvasView {
                     origin,
                     pos.center,
                     4.4,
-                    active_route_col,
+                    node_tube,
                     0.0,
                     transparent_black(),
                 );
             } else if error_int > 0.12 {
-                // Error state: coral-red precision hollow ring + subtle halo
+                // Error state: coral-red precision hollow ring + soft halo
                 paint_disc(
                     window,
                     origin,
                     pos.center,
-                    7.5,
-                    err_col.alpha(0.14 * error_int),
+                    8.5,
+                    neon.error_bloom.alpha(0.20 * error_int),
                     0.0,
                     transparent_black(),
                 );
-                paint_disc(window, origin, pos.center, 4.0, node_surface, 1.7, err_col);
+                paint_disc(
+                    window,
+                    origin,
+                    pos.center,
+                    4.0,
+                    node_surface,
+                    1.7,
+                    neon.error_tube,
+                );
             } else if is_hov {
                 // Hovered state: crisp emphasized ring
                 paint_circle_stroke(
@@ -2523,7 +3301,7 @@ impl FlowCanvasView {
                     pos.center,
                     8.0,
                     1.0,
-                    accent.alpha(0.42),
+                    neon.outbound_tube.alpha(0.50),
                     None,
                 );
                 paint_disc(window, origin, pos.center, 4.2, node_surface, 1.7, ink);
@@ -2571,7 +3349,8 @@ impl FlowCanvasView {
             );
         }
 
-        // Right Arc: Providers + tabular `healthy/total` key ratios
+        // Right Arc: Providers / Models + optional latest model sub-label + tabular key ratios
+        let show_model_sub = layout.providers.len() <= 4;
         for (idx, pos) in layout.providers.iter().enumerate() {
             let Some(prov) = snapshot.providers.get(idx) else {
                 continue;
@@ -2579,30 +3358,53 @@ impl FlowCanvasView {
             let is_hov = hovered_provider == Some(pos.key.as_str());
             let state = provider_state_from_flights(flights, &pos.key, now_secs);
             let active_int = state.active_intensity;
-            let pulse = state.pulse_progress;
+            let ret_int = state.return_intensity;
+            let is_ret_dom = ret_int >= active_int * 0.60 && ret_int > 0.12;
+            let (node_bloom, node_tube) = if is_ret_dom {
+                (neon.return_bloom, neon.return_tube)
+            } else {
+                (neon.outbound_bloom, neon.outbound_tube)
+            };
 
-            if let Some(prog) = pulse {
-                let pr = 8.5 + 14.0 * prog;
-                let pcol = if dark { c(p.accent_text) } else { ink };
+            if let Some(prog) = state.pulse_progress {
+                let pr = 9.0 + 16.0 * prog;
                 paint_circle_stroke(
                     window,
                     origin,
                     pos.center,
                     pr,
-                    1.25,
-                    pcol.alpha(0.45 * (1.0 - prog)),
+                    3.0,
+                    node_bloom.alpha(0.22 * (1.0 - prog)),
+                    None,
+                );
+                paint_circle_stroke(
+                    window,
+                    origin,
+                    pos.center,
+                    pr,
+                    1.4,
+                    node_tube.alpha(0.68 * (1.0 - prog)),
                     None,
                 );
             }
 
             if active_int > 0.12 {
+                paint_disc(
+                    window,
+                    origin,
+                    pos.center,
+                    10.5,
+                    node_bloom.alpha((if dark { 0.26 } else { 0.18 }) * active_int),
+                    0.0,
+                    transparent_black(),
+                );
                 paint_circle_stroke(
                     window,
                     origin,
                     pos.center,
-                    8.5,
-                    1.2,
-                    active_route_col.alpha(0.32 + 0.42 * active_int),
+                    8.4,
+                    1.35,
+                    node_tube.alpha(0.40 + 0.50 * active_int),
                     None,
                 );
                 paint_disc(
@@ -2610,7 +3412,7 @@ impl FlowCanvasView {
                     origin,
                     pos.center,
                     4.4,
-                    active_route_col,
+                    node_tube,
                     0.0,
                     transparent_black(),
                 );
@@ -2621,7 +3423,7 @@ impl FlowCanvasView {
                     pos.center,
                     8.0,
                     1.0,
-                    accent.alpha(0.42),
+                    neon.return_tube.alpha(0.50),
                     None,
                 );
                 paint_disc(window, origin, pos.center, 4.2, node_surface, 1.7, ink);
@@ -2651,7 +3453,13 @@ impl FlowCanvasView {
                 weight(400)
             };
 
-            let label_anchor = Vec2::new(pos.center.x + 14.0, pos.center.y);
+            let has_model_sub = show_model_sub && prov.latest_model.is_some();
+            let title_y = if has_model_sub {
+                pos.center.y - 5.5
+            } else {
+                pos.center.y
+            };
+            let label_anchor = Vec2::new(pos.center.x + 14.0, title_y);
             let label_w = paint_canvas_label(
                 window,
                 cx,
@@ -2682,7 +3490,7 @@ impl FlowCanvasView {
                     window,
                     cx,
                     origin,
-                    Vec2::new(pos.center.x + 14.0 + f32::from(label_w) + 9.0, pos.center.y),
+                    Vec2::new(pos.center.x + 14.0 + f32::from(label_w) + 9.0, title_y),
                     ratio_str,
                     mono_font.clone(),
                     11.0,
@@ -2690,6 +3498,29 @@ impl FlowCanvasView {
                     ratio_col,
                     TextAlign::Left,
                     true,
+                );
+            }
+
+            if has_model_sub && let Some(model_name) = prov.latest_model.as_deref() {
+                let model_col = if active_int > 0.25 {
+                    node_tube.alpha(0.92)
+                } else if is_hov {
+                    sub_ink
+                } else {
+                    muted_ink.alpha(0.78)
+                };
+                paint_canvas_label(
+                    window,
+                    cx,
+                    origin,
+                    Vec2::new(pos.center.x + 14.0, pos.center.y + 8.5),
+                    model_name.to_string(),
+                    mono_font.clone(),
+                    10.0,
+                    weight(400),
+                    model_col,
+                    TextAlign::Left,
+                    false,
                 );
             }
         }
@@ -2831,8 +3662,9 @@ impl FlowCanvasView {
     }
 
     /// Top-right quiet status / hover telemetry badge.
-    fn render_top_right_badge(&self, active_motion: bool, cx: &App) -> Div {
+    fn render_top_right_badge(&self, active_motion: bool, now_secs: f64, cx: &App) -> Div {
         let p = &self.palette;
+        let neon = NeonPalette::for_theme(*p);
         let mono_family = cx.theme().mono_font_family.clone();
 
         let (dot_color, label) = match &self.hovered {
@@ -2844,7 +3676,7 @@ impl FlowCanvasView {
                     .find(|a| &a.key == key)
                     .map(|a| format!("{} · 近 {} 次请求", a.label, a.recent_requests))
                     .unwrap_or_else(|| key.clone());
-                (c(p.accent), info)
+                (neon.outbound_tube, info)
             }
             Some(HoverTarget::Provider(key)) => {
                 let info = self
@@ -2852,32 +3684,50 @@ impl FlowCanvasView {
                     .providers
                     .iter()
                     .find(|pr| &pr.key == key)
-                    .map(|pr| {
-                        if pr.total_keys > 0 {
-                            format!(
-                                "{} · {}/{} 可用密钥",
-                                pr.label, pr.healthy_keys, pr.total_keys
-                            )
-                        } else {
-                            format!("{} · 路由节点", pr.label)
+                    .map(|pr| match (&pr.latest_model, pr.total_keys) {
+                        (Some(m), total) if total > 0 => {
+                            format!("{} · {} · {}/{} 密钥", pr.label, m, pr.healthy_keys, total)
                         }
+                        (Some(m), _) => format!("{} · {}", pr.label, m),
+                        (None, total) if total > 0 => {
+                            format!("{} · {}/{} 可用密钥", pr.label, pr.healthy_keys, total)
+                        }
+                        (None, _) => format!("{} · 路由节点", pr.label),
                     })
                     .unwrap_or_else(|| key.clone());
-                (c(p.ok), info)
+                (neon.return_tube, info)
             }
             Some(HoverTarget::Hub) => (
                 if self.snapshot.gateway_online {
-                    c(p.ok)
+                    neon.return_tube
                 } else {
                     c(p.error)
                 },
-                format!("ZenPie 网关 {}", self.snapshot.gateway_port),
+                if self.snapshot.gateway_online {
+                    "ZenPie 路由中枢 · 在线".into()
+                } else {
+                    "ZenPie 路由中枢 · 离线".into()
+                },
             ),
             None => {
                 if !self.snapshot.gateway_online {
                     (c(p.error), "网关离线".into())
                 } else if active_motion {
-                    (c(p.ok), "实时流转中".into())
+                    let flights = self.engine.flights();
+                    let out_flight = flights.iter().rev().find(|f| f.is_outbound(now_secs));
+                    let ret_flight = flights.iter().rev().find(|f| f.is_returning(now_secs));
+                    match (out_flight, ret_flight) {
+                        (Some(_), Some(_)) => (neon.return_tube, "双向实时流转中".into()),
+                        (None, Some(rf)) if !rf.model_label.is_empty() => {
+                            (neon.return_tube, format!("响应回传 ← {}", rf.model_label))
+                        }
+                        (None, Some(_)) => (neon.return_tube, "响应回传中".into()),
+                        (Some(of), None) if !of.model_label.is_empty() => {
+                            (neon.outbound_tube, format!("请求发出 → {}", of.model_label))
+                        }
+                        (Some(_), None) => (neon.outbound_tube, "请求发出中".into()),
+                        (None, None) => (neon.return_tube, "实时流转中".into()),
+                    }
                 } else if self.snapshot.telemetry.requests_last_min > 0 {
                     (
                         c(p.ok),
@@ -3121,7 +3971,7 @@ impl Render for FlowCanvasView {
             }))
             .child(vector_canvas)
             .child(self.render_top_left_hud(cx))
-            .child(self.render_top_right_badge(active_motion, cx))
+            .child(self.render_top_right_badge(active_motion, now_secs, cx))
             .when(!hide_ticker_narrow, |d| {
                 d.child(self.render_bottom_left_ticker(cx))
             })
@@ -3131,13 +3981,13 @@ impl Render for FlowCanvasView {
 // ------------------------------------------------------------------ ShellView Integration Hook
 
 impl ShellView {
-    /// Mount and synchronize the real-time `Agent -> ZenPie -> Provider` flow visualization
-    /// for `PageId::Requests`.
+    /// Mount and synchronize the real-time `Agent <-> ZenPie <-> Model` neon-charging flow
+    /// visualization for `PageId::Requests`.
     #[inline(never)]
     pub(super) fn live_flow_canvas(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = *self.palette();
         let reduce_motion = self.reduce_motion();
-        let (_, port, gw_status) = self.gateway_endpoint_and_port();
+        let (_, gw_status) = self.gateway_endpoint_and_status();
         let gw_online = !matches!(gw_status, crate::pages::Status::Error);
         let shell_weak = cx.entity().downgrade();
 
@@ -3147,15 +3997,14 @@ impl ShellView {
             {
                 return entity;
             }
-            let created = cx.new(|_| {
-                FlowCanvasView::new(shell_weak, p, reduce_motion, live, port.clone(), gw_online)
-            });
+            let created =
+                cx.new(|_| FlowCanvasView::new(shell_weak, p, reduce_motion, live, gw_online));
             *slot.borrow_mut() = Some(created.downgrade());
             created
         });
 
         view.update(cx, |v, _| {
-            v.sync(p, reduce_motion, live, port, gw_online);
+            v.sync(p, reduce_motion, live, gw_online);
         });
 
         view.into_any_element()
@@ -3540,7 +4389,6 @@ mod tests {
             providers: &[],
             keypools: &[],
             overview: None,
-            gateway_port: ":3625".into(),
             gateway_online: true,
             now_ms,
         });
@@ -3556,7 +4404,6 @@ mod tests {
             providers: &provider_descs,
             keypools: &pools,
             overview: None,
-            gateway_port: ":3625".into(),
             gateway_online: true,
             now_ms,
         });
@@ -3607,7 +4454,6 @@ mod tests {
             providers: &provider_descs,
             keypools: &pools,
             overview: None,
-            gateway_port: ":3625".into(),
             gateway_online: true,
             now_ms,
         });
@@ -3638,6 +4484,12 @@ mod tests {
         assert_eq!(zenmux.healthy_keys, 2);
         assert_eq!(zenmux.total_keys, 3);
         assert_eq!(zenmux.recent_requests, 1);
+        assert_eq!(zenmux.latest_model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(
+            short_model_label("anthropic/claude-sonnet-4").as_deref(),
+            Some("claude-sonnet-4")
+        );
+        assert_eq!(short_model_label("   "), None);
 
         assert_eq!(snap.ticker.len(), 2);
         assert_eq!(snap.ticker[0].agent_label, "OpenCode");
@@ -3648,11 +4500,12 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn flow_engine_lifecycle_covers_transit_ripple_error_and_full_decay() {
+    fn flow_engine_lifecycle_covers_bidirectional_neon_round_trip_and_zero_idle_motion() {
         let now_ms = 1_760_000_100_000u64;
         let mut engine = FlowEngine::new();
 
-        // First sync with an OLD trace (10 minutes ago): seeds seen set, spawns ZERO fake flights.
+        // First sync with an OLD trace (10 minutes ago): seeds seen set, spawns ZERO fake flights,
+        // and keeps idle bezel completely still (0% idle CPU).
         let old = sample_trace(
             "old_req",
             now_ms - 600_000,
@@ -3665,8 +4518,10 @@ mod tests {
         );
         engine.ingest_traces(std::slice::from_ref(&old), 0.0, now_ms);
         engine.advance(0.0);
-        assert!(!engine.has_active_motion(0.0));
+        engine.advance(0.5);
+        assert!(!engine.has_active_motion(0.5));
         assert!(engine.flights().is_empty());
+        assert_eq!(engine.bezel_angle_deg(), 0.0);
 
         // Brand-new successful request arrives at t = 1.0s!
         let live_ok = sample_trace(
@@ -3684,28 +4539,85 @@ mod tests {
         assert!(engine.has_active_motion(1.0));
         assert_eq!(engine.flights().len(), 1);
 
-        // Mid Phase 1 (t = 1.5s): Agent -> Hub packet in flight, egress not yet started.
-        engine.advance(1.5);
+        // Phase 1 (t = 1.40s, age = 0.40s): Outbound Agent -> Hub charge sweeps forward `0 -> 1`.
+        engine.advance(1.40);
         let f = &engine.flights()[0];
-        assert!(f.phase1_t(1.5).is_some());
-        assert!(f.phase2_t(1.5).is_none());
-        assert!(engine.agent_state("opencode", 1.5).active_intensity > 0.5);
+        let p1_early = f.phase1_t(1.25).expect("early phase1");
+        let p1_mid = f.phase1_t(1.40).expect("mid phase1");
+        assert!(p1_mid > p1_early);
+        assert!(f.phase2_t(1.40).is_none());
+        assert!(f.phase3_return_t(1.40).is_none());
+        assert!(f.phase4_return_t(1.40).is_none());
+        assert!(f.is_outbound(1.40) && !f.is_returning(1.40));
+        assert!(engine.agent_state("opencode", 1.40).active_intensity > 0.5);
         assert!(engine.ripples().is_empty());
+        assert!(engine.bezel_angle_deg() > 0.0);
 
-        // Hub impact + Phase 2 (t = 2.3s): ripple emitted, Hub -> Provider packet in flight!
-        engine.advance(2.3);
+        // Phase 2 (t = 2.15s, age = 1.15s): Outbound Hub ripple emitted, Hub -> Provider charging!
+        engine.advance(2.15);
         assert_eq!(engine.ripples().len(), 1);
+        assert_eq!(engine.ripples()[0].kind, RippleKind::Outbound);
         let f = &engine.flights()[0];
-        assert!(f.phase1_t(2.3).is_none());
-        assert!(f.phase2_t(2.3).is_some());
-        assert!(engine.provider_state("zenmux", 2.3).active_intensity > 0.5);
-        let (in_flash, out_flash) = engine.socket_flashes(2.3);
+        assert!(f.phase1_t(2.15).is_none());
+        assert!(f.phase2_t(2.15).is_some());
+        assert!(engine.provider_state("zenmux", 2.15).active_intensity > 0.5);
+        let (in_flash, out_flash) = engine.socket_flashes(2.15);
         assert!(in_flash > 0.0 && out_flash > 0.0);
+        let (hub_out, _) = hub_charge_from_flights(engine.flights(), 2.15);
+        assert!(hub_out > 0.0);
 
-        // Error request arrives at t = 3.0s: sets error intensity on agent and dashed trajectory.
+        // Provider dwell (t = 2.80s, age = 1.80s): Model processing peak before return launches.
+        engine.advance(2.80);
+        assert!(engine.flights()[0].provider_dwell_t(2.80).is_some());
+
+        // Phase 3 Return (t = 3.35s, age = 2.35s): Provider -> Hub response sweeps BACKWARD `1 -> 0`!
+        engine.advance(3.35);
+        let f = &engine.flights()[0];
+        let p3_early = f.phase3_return_t(3.15).expect("early phase3 return");
+        let p3_late = f.phase3_return_t(3.55).expect("late phase3 return");
+        assert!(
+            p3_early > p3_late,
+            "Phase 3 return must sweep backward from Provider (1.0) to Hub (0.0)"
+        );
+        assert!(f.is_returning(3.35) && !f.is_outbound(3.35));
+        assert!(engine.provider_state("zenmux", 3.35).return_intensity > 0.7);
+
+        // Phase 4 Return (t = 4.15s, age = 3.15s): Return Hub ripple emitted, Hub -> Agent sweeps BACKWARD!
+        engine.advance(4.15);
+        assert!(
+            engine
+                .ripples()
+                .iter()
+                .any(|r| r.kind == RippleKind::Return),
+            "Return transit through Hub must emit a distinct Return ripple"
+        );
+        let f = &engine.flights()[0];
+        let p4_early = f.phase4_return_t(3.95).expect("early phase4 return");
+        let p4_late = f.phase4_return_t(4.35).expect("late phase4 return");
+        assert!(
+            p4_early > p4_late,
+            "Phase 4 return must sweep backward from Hub (1.0) to Agent (0.0)"
+        );
+        let (_, hub_ret) = hub_charge_from_flights(engine.flights(), 4.15);
+        assert!(hub_ret > 0.0);
+        let flashes = socket_flashes_from_flights(engine.flights(), 4.15);
+        assert!(flashes.ingress_return > 0.0);
+        assert!(engine.agent_state("opencode", 4.15).return_intensity > 0.5);
+
+        // Agent Return Delivery Pulse (t = 4.70s, age = 3.70s): completion ring ignites at Agent!
+        engine.advance(4.70);
+        assert!(
+            engine
+                .agent_state("opencode", 4.70)
+                .return_pulse_progress
+                .is_some(),
+            "Return arrival at Agent must ignite completion delivery ring"
+        );
+
+        // Error request arrives at t = 5.0s: sends outbound error surge AND bounces back to Agent.
         let live_err = sample_trace(
             "live_err",
-            now_ms + 3_000,
+            now_ms + 5_000,
             "codex",
             "openai",
             429,
@@ -3713,22 +4625,40 @@ mod tests {
             None,
             None,
         );
-        engine.ingest_traces(&[live_err, live_ok, old], 3.0, now_ms + 3_000);
-        engine.advance(3.4);
+        engine.ingest_traces(&[live_err, live_ok, old], 5.0, now_ms + 5_000);
+        engine.advance(5.35);
         let err_flight = engine
             .flights()
             .iter()
             .find(|f| f.request_id == "live_err")
             .expect("error flight");
-        assert!(err_flight.error_pulse_t(3.4).is_some());
-        let err_st = engine.agent_state("codex", 3.6);
+        assert!(err_flight.error_pulse_t(5.35).is_some());
+        engine.advance(6.15);
+        assert!(
+            engine.ripples().iter().any(|r| r.kind == RippleKind::Error),
+            "Error arrival at Hub must emit an Error ripple"
+        );
+        let err_flight = engine
+            .flights()
+            .iter()
+            .find(|f| f.request_id == "live_err")
+            .expect("error flight during bounce");
+        assert!(err_flight.error_return_t(6.15).is_some());
+        let err_st = engine.agent_state("codex", 6.15);
         assert!(err_st.error_intensity > 0.7);
         assert_eq!(err_st.active_intensity, 0.0);
 
-        // After full lifetime expires (t = 12.0s): everything prunes cleanly and motion stops!
-        engine.advance(12.0);
-        assert!(!engine.has_active_motion(12.0));
+        // After full lifetime expires (t = 14.0s): everything prunes cleanly and motion stops at 0%!
+        engine.advance(14.0);
+        assert!(!engine.has_active_motion(14.0));
         assert!(engine.flights().is_empty());
         assert!(engine.ripples().is_empty());
+        let rested_angle = engine.bezel_angle_deg();
+        engine.advance(15.0);
+        assert_eq!(
+            engine.bezel_angle_deg(),
+            rested_angle,
+            "Bezel must stop rotating once idle so zero background frames are scheduled"
+        );
     }
 }

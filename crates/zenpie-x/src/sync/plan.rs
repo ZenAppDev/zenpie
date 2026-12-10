@@ -442,7 +442,7 @@ mod tests {
         res.insert("e".into(), ConflictResolution::KeepLocal);
         let plan2 = compute_three_way(&base, &local, &remote, &res);
         assert!(plan2.conflicts.is_empty());
-        assert!(plan2.local_ahead.contains(&"e".to_string()));
+        assert!(plan2.local_ahead.iter().any(|i| i == "e"));
     }
 
     #[test]

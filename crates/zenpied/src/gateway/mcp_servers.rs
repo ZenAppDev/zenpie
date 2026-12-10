@@ -347,9 +347,6 @@ fn resolve_mcp_plugin_id(s: &Shared, requested: Option<&str>) -> Result<String, 
         if active {
             return Ok(id.to_string());
         }
-        if id == super::mcp_hub::BUILTIN_MCP_HUB_ID && s.uses_builtin_mcp() {
-            return Ok(id.to_string());
-        }
         return Err(invalid(format!("MCP 总控插件 `{id}` 未处于激活状态")));
     }
     if let Some(p) = plugins.into_iter().find(|p| {
@@ -358,11 +355,8 @@ fn resolve_mcp_plugin_id(s: &Shared, requested: Option<&str>) -> Result<String, 
     }) {
         return Ok(p.id);
     }
-    if s.uses_builtin_mcp() {
-        return Ok(super::mcp_hub::BUILTIN_MCP_HUB_ID.to_string());
-    }
     Err(invalid(
-        "当前没有激活的 MCP 总控（内置 MCP 已停用且无外部 mcp 插件）",
+        "当前没有激活的 MCP 总控插件，请先在插件市场安装并启用 mcp-hub",
     ))
 }
 
@@ -375,12 +369,9 @@ fn find_mcp_plugin_id_readonly(s: &Shared, cfg: &GatewayConfig) -> Option<String
         })
         .map(|p| p.id)
         .or_else(|| {
-            (s.uses_builtin_mcp()
-                || cfg
-                    .plugin_settings
-                    .contains_key(super::mcp_hub::BUILTIN_MCP_HUB_ID)
-                || !cfg.mcp.servers.is_empty())
-            .then(|| super::mcp_hub::BUILTIN_MCP_HUB_ID.to_string())
+            cfg.plugin_settings
+                .contains_key("mcp-hub")
+                .then(|| "mcp-hub".to_string())
         })
 }
 
@@ -824,9 +815,6 @@ fn add_server_to_config(
         }));
     }
     grant_host(cfg, plugin_id, host);
-    if plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-        cfg.apply_mcp_hub_settings(&settings);
-    }
     cfg.plugin_settings
         .entry(plugin_id.to_string())
         .or_default()
@@ -1002,9 +990,6 @@ fn update_server_in_config(
         grant_host(cfg, plugin_id, host);
     }
 
-    if plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-        cfg.apply_mcp_hub_settings(&settings);
-    }
     cfg.plugin_settings
         .entry(plugin_id.to_string())
         .or_default()
@@ -1047,9 +1032,6 @@ fn delete_server_from_config(
         }
     }
 
-    if plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-        cfg.apply_mcp_hub_settings(&settings);
-    }
     cfg.plugin_settings
         .entry(plugin_id.to_string())
         .or_default()
@@ -1057,18 +1039,11 @@ fn delete_server_from_config(
     Ok(())
 }
 
-pub(super) fn list_servers_for(
-    s: &Shared,
-    cfg: &GatewayConfig,
-) -> Result<Vec<McpServerInfo>, GatewayError> {
+fn list_servers_for(s: &Shared, cfg: &GatewayConfig) -> Result<Vec<McpServerInfo>, GatewayError> {
     let Some(plugin_id) = find_mcp_plugin_id_readonly(s, cfg) else {
         return Ok(Vec::new());
     };
-    let settings = if plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-        cfg.mcp_hub_settings_view()
-    } else {
-        cfg.settings(&plugin_id, MODULE)
-    };
+    let settings = cfg.settings(&plugin_id, MODULE);
     let mut out = Vec::new();
     for record in settings
         .get("servers")
@@ -1212,11 +1187,7 @@ async fn test_server(
 ) -> AdminResult<McpServerTestResult> {
     let plugin_id = resolve_mcp_plugin_id(&s, None)?;
     let cfg = s.config();
-    let settings = if plugin_id == super::mcp_hub::BUILTIN_MCP_HUB_ID {
-        cfg.mcp_hub_settings_view()
-    } else {
-        cfg.settings(&plugin_id, MODULE)
-    };
+    let settings = cfg.settings(&plugin_id, MODULE);
     let exists = settings
         .get("servers")
         .and_then(Value::as_array)
@@ -1226,27 +1197,6 @@ async fn test_server(
         });
     if !exists {
         return Err(GatewayError::NotFound(format!("MCP 服务 `{id}`")).into());
-    }
-    // Use built-in native Rust MCP client when no external Slot::Mcp plugin is active.
-    if s.bus.active(zenpie_host::Slot::Mcp).is_none() {
-        let t0 = Instant::now();
-        let result = match super::mcp_hub::test_server(&s, &id).await {
-            Ok(tool_count) => McpServerTestResult {
-                id,
-                ok: true,
-                tool_count: Some(tool_count),
-                latency_ms: t0.elapsed().as_millis() as u64,
-                message: None,
-            },
-            Err(e) => McpServerTestResult {
-                id,
-                ok: false,
-                tool_count: None,
-                latency_ms: t0.elapsed().as_millis() as u64,
-                message: Some(redact_quota_message(&s, &e.message)),
-            },
-        };
-        return Ok(Json(result));
     }
     let plugin = s.loader.plugin(&plugin_id).await.map_err(|e| {
         AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())
@@ -1344,7 +1294,11 @@ mod tests {
         let id =
             add_server_to_config(&mut cfg, &key, "mcp-hub", &add_req, &url, &host).expect("add");
         assert_eq!(id, "context7");
-        assert!(cfg.granted_hosts["mcp-hub"].contains(&"mcp.context7.com".to_string()));
+        assert!(
+            cfg.granted_hosts["mcp-hub"]
+                .iter()
+                .any(|h| h == "mcp.context7.com")
+        );
         let settings = cfg.settings("mcp-hub", MODULE);
         assert!(
             !settings.to_string().contains("ctx7sk-initial-1111"),

@@ -996,6 +996,8 @@ mod tests {
             error_summary: None,
             hops,
             decision: None,
+            web_search_requests: None,
+            web_search_mode: None,
         }
     }
 

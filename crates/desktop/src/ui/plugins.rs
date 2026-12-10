@@ -882,154 +882,6 @@ impl ShellView {
     }
 
     #[inline(never)]
-    fn builtin_core_plugins_section(
-        &self,
-        live: &LiveMatrix,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette();
-        let hover_bg = state_layer_hover(p, false);
-        let mcp_enabled = live.mcp_enabled;
-        let skills_enabled = live.skills_enabled;
-
-        let make_row = |id_key: &'static str,
-                        title: &'static str,
-                        desc: &'static str,
-                        enabled: bool,
-                        target_page: PageId,
-                        is_second: bool,
-                        make_cmd: fn(bool) -> Command| {
-            let st = if enabled { Status::Ok } else { Status::Idle };
-            let status_text = if enabled { "已启用" } else { "已停用" };
-
-            div()
-                .flex_shrink_0()
-                .px(px(16.))
-                .py(px(12.))
-                .when(is_second, |d| {
-                    d.border_t_1().border_color(c(p.outline_variant()))
-                })
-                .hover(move |d| d.bg(hover_bg))
-                .flex()
-                .justify_between()
-                .items_center()
-                .gap(px(16.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(dot(p, st))
-                                .child(
-                                    text(type_scale::BODY, p.text_primary, title)
-                                        .font_weight(weight(600))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis(),
-                                )
-                                .child(status_pill(p, st, status_text)),
-                        )
-                        .child(
-                            div().pl(px(15.)).child(
-                                text(type_scale::SUB, p.text_secondary, desc)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis(),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .when(enabled, |d| {
-                            let page = target_page.clone();
-                            d.child(
-                                Button::new(SharedString::from(format!("builtin-open-{id_key}")))
-                                    .label("打开")
-                                    .ghost()
-                                    .compact()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.goto(page.clone());
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new(SharedString::from(format!("builtin-act-{id_key}")))
-                                .label(if enabled {
-                                    "停用/移除"
-                                } else {
-                                    "重新启用"
-                                })
-                                .compact()
-                                .when(enabled, |b| b.outline())
-                                .when(!enabled, |b| b.primary())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        let _ = live.tx.send(make_cmd(!enabled));
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Switch::new(SharedString::from(format!("builtin-sw-{id_key}")))
-                                .checked(enabled)
-                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                    if let Some(live) = &mut this.live {
-                                        let _ = live.tx.send(make_cmd(*checked));
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
-        };
-
-        let mcp_row = make_row(
-            "mcp",
-            "MCP 工具（内置预装）",
-            "集中管理外部工具连接与联网搜索来源，支持一键分发给各 AI 工具",
-            mcp_enabled,
-            PageId::Mcp,
-            false,
-            Command::SetMcpEnabled,
-        );
-
-        let skills_row = make_row(
-            "skills",
-            "技能库 Skills（内置预装）",
-            "统一维护常用工作流技能包，按需分配并同步到已接入的 AI 工具",
-            skills_enabled,
-            PageId::Skills,
-            true,
-            Command::SetSkillsEnabled,
-        );
-
-        div()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(section_heading(p, IconName::Frame, "预装核心功能", None))
-            .child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                "默认预装、开箱即用；停用或移除后，侧边栏和托盘中对应界面会立即隐藏，随时可在此重新启用。",
-            ))
-            .child(plugin_list_section(p).child(mcp_row).child(skills_row))
-            .into_any_element()
-    }
-
-    #[inline(never)]
     fn installed_plugins_list(
         &self,
         live: &LiveMatrix,
@@ -1038,15 +890,13 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
-        let builtin_block =
-            (tab == PluginTab::All).then(|| self.builtin_core_plugins_section(live, cx));
 
         let Some(local) = &live.local_plugins else {
             let loading = empty_state_card(
                 p,
                 IconName::GalleryVerticalEnd,
                 "正在读取已安装插件…",
-                "正在从本地服务收集扩展插件列表。",
+                "正在从后台服务收集已安装插件列表。",
                 None,
             );
             return div()
@@ -1054,7 +904,6 @@ impl ShellView {
                 .flex()
                 .flex_col()
                 .gap(px(18.))
-                .when_some(builtin_block, |d, b| d.child(b))
                 .child(loading)
                 .into_any_element();
         };
@@ -1068,8 +917,8 @@ impl ShellView {
         let ext_block: AnyElement = if rows.is_empty() {
             let (title, desc) = if local.installed.is_empty() {
                 (
-                    "尚未安装额外扩展插件",
-                    "切换到「插件市场」，按需挑选并安装模型源、AI 工具或数据统计插件。",
+                    "尚未安装任何插件",
+                    "切换到「插件市场」，按需一键安装 MCP 工具中心、技能库、模型源或 AI 工具插件。",
                 )
             } else {
                 (
@@ -1115,7 +964,7 @@ impl ShellView {
                     .child(section_heading(
                         p,
                         IconName::GalleryVerticalEnd,
-                        format!("已安装扩展插件（{}）", rows.len()),
+                        format!("已安装插件（{}）", rows.len()),
                         None,
                     ))
                     .child(list)
@@ -1130,7 +979,6 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .when_some(builtin_block, |d, b| d.child(b))
             .child(ext_block)
             .into_any_element()
     }

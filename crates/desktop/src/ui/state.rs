@@ -5,12 +5,11 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto, McpServerInfo,
-    McpServerTestResult, MiddlewareBinding, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto,
-    ObserverBinding, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
-    ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse,
-    ProviderQuotaResponse, RouterConfigDto, SearchConfigDto, StatusView, StorageStats, SyncStatus,
-    ZoneProfile,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult,
+    MiddlewareBinding, ModelPolicyDto, NetworkConfigDto, NetworkTestResultDto, ObserverBinding,
+    PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolStatus,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse,
+    RouterConfigDto, StatusView, StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
@@ -223,6 +222,8 @@ pub(super) struct LiveMatrix {
     /// Global & per-agent context window cap and reasoning effort policy.
     #[allow(dead_code)]
     pub(super) model_policy: ModelPolicyDto,
+    /// Global & per-provider gateway WebSearch handling policy (`GET/PUT /api/v1/web-search/policy`).
+    pub(super) web_search_policy: WebSearchPolicyDto,
     /// Enriched `/v1/models` entries with provider origins, capped limits, and reasoning efforts.
     #[allow(dead_code)]
     pub(super) detailed_models: Vec<InferenceModelItem>,
@@ -234,14 +235,6 @@ pub(super) struct LiveMatrix {
     pub(super) mcp_servers: Vec<McpServerInfo>,
     /// 当前激活 MCP 总控插件的 `default` 模块设置（用于读写联网搜索源等配置）。
     pub(super) mcp_settings: serde_json::Value,
-    /// Built-in MCP Hub typed overview (`GET /api/v1/mcp/config`).
-    #[allow(dead_code)]
-    pub(super) mcp_config: McpConfigDto,
-    /// Built-in WebSearch/Fetch typed source configuration (`GET /api/v1/mcp/search`).
-    #[allow(dead_code)]
-    pub(super) mcp_search: SearchConfigDto,
-    /// Whether `mcp_search` has been authoritatively hydrated (distinguishes "not loaded yet" from "user deleted all sources").
-    pub(super) mcp_search_loaded: bool,
     /// 各 MCP 服务的最近一次连通性测试结果。
     pub(super) mcp_test_results: BTreeMap<String, McpServerTestResult>,
     /// 待二次确认删除的 MCP 服务 id。
@@ -321,9 +314,9 @@ pub(super) struct LiveMatrix {
     pub(super) pending_focus_agent: Option<String>,
     /// One-shot flag to open the global `AGENTS.md` editor sheet upon entering `PageId::Agents`.
     pub(super) pending_open_agents_md: bool,
-    /// Authoritative `mcp_enabled` flag from `Status`.
+    /// Authoritative active `Slot::Mcp` plugin flag (`Status.mcp_enabled`).
     pub(super) mcp_enabled: bool,
-    /// Authoritative `skills_enabled` flag from `Status` + `LocalHost::skills_enabled()`.
+    /// Authoritative active `Slot::Skills` plugin flag (`LocalHost::active_skills_plugin().is_some()`).
     pub(super) skills_enabled: bool,
     /// Cached `zenpie-decl 1.1` describe metadata per plugin ID.
     pub(super) plugin_ui_cache: BTreeMap<String, PluginUiDescribe>,
@@ -582,14 +575,12 @@ impl ShellView {
             provider_capabilities: vec![],
             provider_models: ProviderModelsResponse::default(),
             model_policy: ModelPolicyDto::default(),
+            web_search_policy: WebSearchPolicyDto::default(),
             detailed_models: vec![],
             provider_models_refreshing: false,
             models_tab: usize::from(self.page == PageId::Routing),
             mcp_servers: vec![],
             mcp_settings: serde_json::Value::Null,
-            mcp_config: McpConfigDto::default(),
-            mcp_search: SearchConfigDto::default(),
-            mcp_search_loaded: false,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
             router_settings: serde_json::Value::Null,
@@ -670,6 +661,7 @@ impl ShellView {
                             Update::Overview(ov) => {
                                 live.mcp_enabled = ov.status.mcp_enabled;
                                 live.skills_enabled = ov.status.skills_enabled;
+                                live.web_search_policy.mode = ov.status.web_search_mode;
                                 live.overview = Some(ov);
                                 this.rebuild_nav();
                             }
@@ -695,17 +687,6 @@ impl ShellView {
                             Update::McpSettings(settings) => {
                                 live.mcp_settings = settings;
                             }
-                            Update::McpConfig(cfg) => {
-                                if !live.mcp_search_loaded {
-                                    live.mcp_search = cfg.search.clone();
-                                }
-                                live.mcp_config = cfg;
-                            }
-                            Update::McpSearch(search) => {
-                                live.mcp_search_loaded = true;
-                                live.mcp_search = search.clone();
-                                live.mcp_config.search = search;
-                            }
                             Update::McpServerTested(res) => {
                                 live.mcp_test_results.insert(res.id.clone(), res);
                             }
@@ -720,6 +701,9 @@ impl ShellView {
                             }
                             Update::ModelPolicy(policy) => {
                                 live.model_policy = policy;
+                            }
+                            Update::WebSearchPolicy(policy) => {
+                                live.web_search_policy = policy;
                             }
                             Update::DetailedModels(models) => {
                                 live.detailed_models = models;

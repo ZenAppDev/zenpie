@@ -38,9 +38,9 @@ use crate::tray::{
     QUICK_MENU_MIN_HEIGHT, TRAY_CONTEXT_PRESETS, TrayAgentItem, TrayAnchor, TrayEvent,
     TrayQuotaItem, TraySnapshot, TrayStore, TrayUpdatePhase, compute_popover_placement,
     compute_quick_menu_placement, configure_popup_hwnd_with_bounds, format_compact_tokens,
-    format_endpoint_url, format_port_label, format_tray_context_cap, format_uptime_cn,
-    hide_popup_window, logical_rect_to_physical, open_button_placement, sample_popup_focus,
-    tray_gateway_menu_label, tray_update_action_hint, tray_update_phase_label,
+    format_endpoint_url, format_tray_context_cap, format_uptime_cn, hide_popup_window,
+    logical_rect_to_physical, open_button_placement, sample_popup_focus, tray_gateway_menu_label,
+    tray_update_action_hint, tray_update_phase_label,
 };
 use crate::ui::motion::state_layer_hover;
 use crate::ui::{apply_theme_spec, window_background_appearance};
@@ -122,7 +122,7 @@ pub enum PopoverTab {
     Agents,
     /// Today's requests / tokens / latency + provider quota progress bars.
     Usage,
-    /// Local gateway live status, `:3625` one-click copy, pause/resume, and update check.
+    /// Local gateway live status, one-click endpoint copy, pause/resume, and update check.
     Gateway,
     /// MCP & Skills summary — strictly omitted when both `mcp_enabled` and `skills_enabled` are false.
     Tools,
@@ -892,7 +892,6 @@ impl TrayPopoverView {
         } else {
             self.brand_light.clone()
         };
-        let port = format_port_label(&snap.summary.gateway_addr);
         let url = format_endpoint_url(&snap.summary.gateway_addr);
         let place_open_in_header = open_button_placement(self.edge) == OpenButtonPlacement::Header;
         let status_color = self.status_color(snap);
@@ -937,41 +936,37 @@ impl TrayPopoverView {
                     div()
                         .id("tray-header-copy-port")
                         .h(px(28.))
-                        .px(px(10.))
+                        .when(copied, |d| d.px(px(10.)).bg(pill_bg).gap(px(5.)))
+                        .when(!copied, |d| d.w(px(28.)).justify_center())
                         .rounded_full()
-                        .bg(pill_bg)
                         .hover(move |d| d.bg(hover_bg))
                         .cursor_pointer()
                         .flex()
                         .items_center()
-                        .gap(px(5.))
                         .child(
                             Icon::new(if copied {
                                 IconName::Check
                             } else {
                                 IconName::Copy
                             })
-                            .size(px(12.))
+                            .size(px(13.))
                             .text_color(c(if copied {
                                 p.ok
                             } else {
                                 p.text_secondary
                             })),
                         )
-                        .child(
-                            div()
-                                .text_size(scaled_rem(12.))
-                                .font_weight(weight(500))
-                                .line_height(scaled_rem(16.))
-                                .font_features(TABULAR_NUMS.clone())
-                                .text_color(c(if copied { p.ok } else { p.text_secondary }))
-                                .whitespace_nowrap()
-                                .child(if copied {
-                                    "已复制".to_string()
-                                } else {
-                                    port
-                                }),
-                        )
+                        .when(copied, |d| {
+                            d.child(
+                                div()
+                                    .text_size(scaled_rem(11.5))
+                                    .font_weight(weight(500))
+                                    .line_height(scaled_rem(15.))
+                                    .text_color(c(p.ok))
+                                    .whitespace_nowrap()
+                                    .child("已复制"),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.copy_endpoint(url.clone(), cx);
                         })),
@@ -1911,14 +1906,14 @@ impl TrayPopoverView {
 
         let status_label = if snap.gateway_busy {
             if snap.summary.gateway_running {
-                "正在暂停本地服务…"
+                "正在暂停服务…"
             } else {
-                "正在启动本地服务…"
+                "正在启动服务…"
             }
         } else if snap.summary.gateway_running {
-            "本地服务运行中"
+            "服务运行中"
         } else {
-            "本地服务已暂停"
+            "服务已暂停"
         };
 
         let meta_caption = if snap.summary.gateway_running {
@@ -2498,7 +2493,6 @@ impl TrayPopoverView {
         let hover_bg = state_layer_hover(&p, false);
         let danger_hover = c(p.error).opacity(if p.is_dark() { 0.16 } else { 0.10 });
         let place_open_in_footer = open_button_placement(self.edge) == OpenButtonPlacement::Footer;
-        let port = format_port_label(&snap.summary.gateway_addr);
 
         let left_status = match &snap.update_phase {
             TrayUpdatePhase::Downloading { version } => {
@@ -2514,9 +2508,9 @@ impl TrayPopoverView {
                 if let Some(ver) = snap.summary.update_version.as_deref() {
                     format!("有新版本 v{}", ver.trim().trim_start_matches('v'))
                 } else if snap.summary.gateway_running {
-                    format!("本地服务运行中 · {port}")
+                    "运行中".into()
                 } else {
-                    "本地服务已暂停".into()
+                    "已暂停".into()
                 }
             }
         };
@@ -3182,7 +3176,6 @@ impl Render for TrayMenuView {
         let primary_hover = state_layer_hover(&p, true);
         let danger_hover = c(p.error).opacity(if p.is_dark() { 0.16 } else { 0.10 });
         let url = format_endpoint_url(&snap.summary.gateway_addr);
-        let port = format_port_label(&snap.summary.gateway_addr);
         let gateway_label = tray_gateway_menu_label(&snap.summary, snap.gateway_busy);
         let update_label = tray_update_phase_label(&snap.summary, &snap.update_phase);
         let update_busy = snap.update_phase.is_busy();
@@ -3366,15 +3359,6 @@ impl Render for TrayMenuView {
                                             "复制服务地址"
                                         }),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(scaled_rem(11.5))
-                                .font_features(TABULAR_NUMS.clone())
-                                .text_color(c(p.text_tertiary))
-                                .whitespace_nowrap()
-                                .child(port),
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.copy_endpoint(url.clone(), cx);

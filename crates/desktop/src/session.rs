@@ -8,15 +8,15 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{LocalHost, LocalState, Preview};
 use zenpie_api::{
-    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpConfigDto,
-    McpServerInfo, McpServerTestResult, ModelPolicyDto, ModelProviderOrigin, NetworkConfigDto,
-    NetworkTestRequest, NetworkTestResultDto, NewKeyRequest, PeerInfo, PipelineConfig,
-    PipelineStatus, PluginState, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
-    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelLimit,
-    ProviderModelsResponse, ProviderQuotaResponse, RefreshProviderModelsRequest, RouterConfigDto,
-    SearchConfigDto, SkillsConfigDto, Status as GatewayStatus, StatusView, StorageStats,
-    SyncConfigDto, SyncGatewaySnapshot, SyncResolutionChoice, SyncStatus, UpdateMcpConfigRequest,
-    UpdatePeerRequest, UpdateProviderModelsSelectionRequest, ZoneProfile,
+    AddPeerRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
+    McpServerTestResult, ModelPolicyDto, ModelProviderOrigin, NetworkConfigDto, NetworkTestRequest,
+    NetworkTestResultDto, NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginState,
+    PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelLimit, ProviderModelsResponse,
+    ProviderQuotaResponse, RefreshProviderModelsRequest, RouterConfigDto, Status as GatewayStatus,
+    StatusView, StorageStats, SyncConfigDto, SyncGatewaySnapshot, SyncResolutionChoice, SyncStatus,
+    UpdatePeerRequest, UpdateProviderModelsSelectionRequest, WebSearchMode, WebSearchPolicyDto,
+    ZoneProfile,
 };
 use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
 use zenpie_decl::PageLayout;
@@ -28,7 +28,7 @@ use crate::agent_sync::{
 use crate::autostart::{self, EnableOutcome};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
-use crate::matrix::{Capability, Matrix, MatrixError, MatrixRow};
+use crate::matrix::{Capability, Matrix, MatrixRow};
 use crate::plugins::{
     ApprovalDialogModel, BatchUpdateOutcome, LocalPluginsSnapshot, PluginCenter,
     PluginDrawerRequest, PluginDrawerResponse, PluginHost, RemoteCatalogSnapshot,
@@ -292,15 +292,6 @@ pub(crate) enum Command {
         json: String,
         reply: tokio::sync::oneshot::Sender<Result<String, String>>,
     },
-    /// Enable or disable the built-in MCP Hub (`PUT /api/v1/mcp/config`).
-    #[allow(dead_code)]
-    SetMcpEnabled(bool),
-    /// Enable or disable the built-in Skills Hub (`PUT /api/v1/skills/config` + `LocalHost`).
-    #[allow(dead_code)]
-    SetSkillsEnabled(bool),
-    /// Save built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
-    #[allow(dead_code)]
-    SaveMcpSearch(SearchConfigDto),
     /// Save built-in Router configuration (`PUT /api/v1/router`).
     #[allow(dead_code)]
     SaveRouterConfig(RouterConfigDto),
@@ -310,6 +301,8 @@ pub(crate) enum Command {
     /// Save global and per-agent context cap & reasoning effort policy (`PUT /api/v1/models/policy`).
     #[allow(dead_code)]
     SaveModelPolicy(ModelPolicyDto),
+    /// Update global gateway WebSearch handling mode (`PUT /api/v1/web-search/policy`).
+    SetWebSearchMode(WebSearchMode),
     /// Reload live network/proxy configuration and effective proxy summary (`GET /api/v1/network`).
     LoadNetworkConfig,
     /// Save network/proxy configuration (`PUT /api/v1/network`) and refresh Desktop OTA HTTP client.
@@ -360,13 +353,12 @@ pub(crate) enum Update {
     ProviderModelsRefreshing(bool),
     McpServers(Vec<McpServerInfo>),
     McpSettings(serde_json::Value),
-    McpConfig(McpConfigDto),
-    McpSearch(SearchConfigDto),
     McpServerTested(McpServerTestResult),
     RouterSettings(serde_json::Value),
     RouterConfig(RouterConfigDto),
     ProviderStdSettings(serde_json::Value),
     ModelPolicy(ModelPolicyDto),
+    WebSearchPolicy(WebSearchPolicyDto),
     DetailedModels(Vec<InferenceModelItem>),
     NetworkConfig(NetworkConfigDto),
     NetworkTesting(bool),
@@ -448,7 +440,6 @@ pub(crate) fn connect() -> (UnboundedSender<Command>, UnboundedReceiver<Update>)
     (commands, updates)
 }
 
-const BUILTIN_MCP_HUB_ID: &str = "mcp-hub";
 const EFFORT_ORDER: &[&str] = &[
     "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
 ];
@@ -471,50 +462,6 @@ fn normalize_effort_list(efforts: &[String]) -> Vec<String> {
     normalized
 }
 
-fn peer_display_pairs(peers: &[PeerInfo]) -> Vec<(String, String)> {
-    peers
-        .iter()
-        .map(|p| {
-            let name = if p.name.is_empty() {
-                p.id.clone()
-            } else {
-                p.name.clone()
-            };
-            (p.id.clone(), name)
-        })
-        .collect()
-}
-
-async fn save_builtin_mcp_assignments(
-    admin: &AdminClient,
-    assignments: &[zenpie_decl::Assignment],
-) -> Result<(), String> {
-    let current = admin
-        .settings(BUILTIN_MCP_HUB_ID, crate::matrix::MODULE)
-        .await
-        .map_err(|e| e.to_string())?;
-    let peers = peer_display_pairs(&admin.peers().await.unwrap_or_default());
-    let known =
-        crate::matrix::rows_with_peers(Capability::Mcp, BUILTIN_MCP_HUB_ID, &current, &peers);
-    let mut next = current;
-    for assignment in assignments {
-        if !known.iter().any(|r| r.assignment.id == assignment.id) {
-            return Err(format!("条目 {} 不存在", assignment.id));
-        }
-        next = crate::matrix::upsert(&next, assignment);
-    }
-    let updated = zenpie_decl::assignments_of(&next);
-    admin
-        .put_mcp_config(&UpdateMcpConfigRequest {
-            enabled: None,
-            assignments: Some(updated),
-            search: None,
-        })
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
 fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
     plugins
         .iter()
@@ -524,21 +471,14 @@ fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
         .map(|p| p.id.clone())
 }
 
-fn effective_skills_enabled(gateway_skills_enabled: bool, host: &LocalHost) -> bool {
-    host.skills_enabled() || (!host.has_installed_skills_plugin() && gateway_skills_enabled)
-}
-
 async fn snapshot(
     admin: &AdminClient,
     host: &LocalHost,
     matrix: &Matrix,
 ) -> Result<Update, String> {
-    let status = admin.status().await.ok();
-    let mcp_enabled = status.as_ref().is_some_and(|s| s.mcp_enabled);
-    let skills_enabled =
-        effective_skills_enabled(status.as_ref().is_some_and(|s| s.skills_enabled), host);
     let gw_plugins = admin.plugins().await.map_err(|e| e.to_string())?;
     let active_mcp_id = active_mcp_plugin_id(&gw_plugins);
+    let active_skills_id = host.active_skills_plugin();
     let mut caps = Vec::new();
     for plugin in &gw_plugins {
         if !matches!(plugin.state, PluginState::Active { .. }) {
@@ -556,21 +496,17 @@ async fn snapshot(
             });
         }
     }
-    if mcp_enabled && !caps.iter().any(|c| c.slot == "mcp") {
+    if let Some(mcp_id) = active_mcp_id
+        && !caps.iter().any(|c| c.slot == "mcp")
+    {
         caps.push(CapabilityPlugin {
             label: "MCP 工具".into(),
-            plugin_id: active_mcp_id
-                .clone()
-                .unwrap_or_else(|| BUILTIN_MCP_HUB_ID.into()),
+            plugin_id: mcp_id,
             slot: "mcp".into(),
             layout: PageLayout::MasterDetail,
         });
     }
-    if skills_enabled {
-        let id = host
-            .active_skills_plugin()
-            .or_else(|| host.skills_hub())
-            .unwrap_or_else(|| zenpie_agent::BUILTIN_SKILLS_HUB_ID.to_string());
+    if let Some(id) = active_skills_id.clone() {
         caps.push(CapabilityPlugin {
             label: "技能库".into(),
             plugin_id: id,
@@ -580,21 +516,7 @@ async fn snapshot(
     }
     let agents = host.detected_agent_ids();
     let mut rows = matrix.rows().await.map_err(|e| e.to_string())?;
-    if mcp_enabled && !rows.iter().any(|r| r.capability == Capability::Mcp) {
-        let mcp_id = active_mcp_id.as_deref().unwrap_or(BUILTIN_MCP_HUB_ID);
-        let settings = admin
-            .settings(mcp_id, crate::matrix::MODULE)
-            .await
-            .unwrap_or_else(|_| serde_json::json!({}));
-        let peers = peer_display_pairs(&admin.peers().await.unwrap_or_default());
-        rows.extend(crate::matrix::rows_with_peers(
-            Capability::Mcp,
-            mcp_id,
-            &settings,
-            &peers,
-        ));
-    }
-    if !skills_enabled {
+    if active_skills_id.is_none() {
         rows.retain(|r| r.capability != Capability::Skills);
     }
     Ok(Update::Snapshot(caps, rows, agents))
@@ -1274,7 +1196,7 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
     let local_plugins = host.plugins();
     let mut inference_url: Option<String> = None;
     if let Ok(mut status) = admin.status().await {
-        status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
+        status.skills_enabled = host.active_skills_plugin().is_some();
         inference_url = Some(
             if status.inference_addr.starts_with("http://")
                 || status.inference_addr.starts_with("https://")
@@ -1327,24 +1249,18 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
         }
         Err(_) => ProviderModelsResponse::default(),
     };
+    if let Ok(policy) = admin.web_search_policy().await {
+        let _ = tx.send(Update::WebSearchPolicy(policy));
+    }
     if let Ok(servers) = admin.mcp_servers().await {
         let _ = tx.send(Update::McpServers(servers));
     }
-    if let Ok(mcp_cfg) = admin.mcp_config().await {
-        let _ = tx.send(Update::McpConfig(mcp_cfg));
-    }
-    if let Ok(mcp_search) = admin.mcp_search().await {
-        let _ = tx.send(Update::McpSearch(mcp_search));
-    }
-    let active_mcp = plugins
-        .iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
-        })
-        .map(|p| p.id.as_str())
-        .unwrap_or(BUILTIN_MCP_HUB_ID);
-    if let Ok(mcp_settings) = admin.settings(active_mcp, "default").await {
-        let _ = tx.send(Update::McpSettings(mcp_settings));
+    if let Some(active_mcp) = active_mcp_plugin_id(&plugins) {
+        if let Ok(mcp_settings) = admin.settings(&active_mcp, "default").await {
+            let _ = tx.send(Update::McpSettings(mcp_settings));
+        }
+    } else {
+        let _ = tx.send(Update::McpSettings(serde_json::Value::Null));
     }
     let router_cfg_opt = admin.router_config().await.ok();
     if let Some(router_cfg) = &router_cfg_opt {
@@ -1660,7 +1576,7 @@ async fn push_monitor_views(
     );
     if let Ok(pools) = pools {
         if let Ok(mut status) = status {
-            status.skills_enabled = effective_skills_enabled(status.skills_enabled, host);
+            status.skills_enabled = host.active_skills_plugin().is_some();
             let plugins = plugins.unwrap_or_default();
             let local_plugins = host.plugins();
             let active_gw = plugins
@@ -1886,7 +1802,7 @@ async fn run(
         load_merged_log_files(&admin, &dirs.logs).await,
     ));
     if recovered_after_retry {
-        let _ = tx.send(Update::Notice("本机网关已连接就绪".into()));
+        let _ = tx.send(Update::Notice("服务已就绪".into()));
     }
 
     let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
@@ -2177,22 +2093,6 @@ async fn run(
                             Ok(_) => {
                                 let _ = tx.send(Update::Saved(row));
                             }
-                            Err(MatrixError::NoHub("mcp")) if row.capability == Capability::Mcp => {
-                                match save_builtin_mcp_assignments(
-                                    &admin,
-                                    std::slice::from_ref(&row.assignment),
-                                )
-                                .await
-                                {
-                                    Ok(()) => {
-                                        let _ = tx.send(Update::Saved(row));
-                                        push_runtime_views(&admin, &host, tx).await;
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(Update::Error(e));
-                                    }
-                                }
-                            }
                             Err(e) => {
                                 let _ = tx.send(Update::Error(e.to_string()));
                             }
@@ -2206,17 +2106,6 @@ async fn run(
                             match matrix.set_batch(cap, &assignments).await {
                                 Ok(_) => {
                                     let _ = tx.send(Update::SavedBatch(rows));
-                                }
-                                Err(MatrixError::NoHub("mcp")) if cap == Capability::Mcp => {
-                                    match save_builtin_mcp_assignments(&admin, &assignments).await {
-                                        Ok(()) => {
-                                            let _ = tx.send(Update::SavedBatch(rows));
-                                            push_runtime_views(&admin, &host, tx).await;
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send(Update::Error(e));
-                                        }
-                                    }
                                 }
                                 Err(e) => {
                                     let _ = tx.send(Update::Error(e.to_string()));
@@ -2798,33 +2687,14 @@ async fn run(
                             .await
                         {
                             Ok(()) => {
-                                let has_active_external_mcp = admin
-                                    .plugins()
+                                let current = admin
+                                    .settings(&plugin_id, "default")
                                     .await
-                                    .ok()
-                                    .is_some_and(|ps| {
-                                        ps.iter().any(|p| {
-                                            p.id == plugin_id
-                                                && matches!(p.state, PluginState::Active { .. })
-                                                && p.slots.iter().any(|s| s.slot == "mcp")
-                                        })
-                                    });
-                                let save_res = if !has_active_external_mcp
-                                    && plugin_id == BUILTIN_MCP_HUB_ID
-                                {
-                                    let dto = crate::hub::search_sources_to_dto(&sources);
-                                    admin.put_mcp_search(&dto).await
-                                } else {
-                                    let current = admin
-                                        .settings(&plugin_id, "default")
-                                        .await
-                                        .unwrap_or_else(|_| serde_json::json!({}));
-                                    let next = crate::hub::apply_search_sources_to_settings(
-                                        &current, &sources,
-                                    );
-                                    admin.put_settings(&plugin_id, "default", &next).await
-                                };
-                                match save_res {
+                                    .unwrap_or_else(|_| serde_json::json!({}));
+                                let next = crate::hub::apply_search_sources_to_settings(
+                                    &current, &sources,
+                                );
+                                match admin.put_settings(&plugin_id, "default", &next).await {
                                     Ok(_) => {
                                         push_runtime_views(&admin, &host, tx).await;
                                         let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
@@ -3380,125 +3250,6 @@ async fn run(
                         };
                         let _ = reply.send(out);
                     }
-                    Command::SetMcpEnabled(enabled) => {
-                        let mut first_err: Option<String> = None;
-                        if let Err(e) = admin
-                            .put_mcp_config(&UpdateMcpConfigRequest {
-                                enabled: Some(enabled),
-                                assignments: None,
-                                search: None,
-                            })
-                            .await
-                        {
-                            first_err = Some(e.to_string());
-                        }
-                        if !enabled
-                            && first_err.is_none()
-                            && let Ok(gw_plugins) = admin.plugins().await
-                        {
-                            // Ensure any active external `Slot::Mcp` plugin is also disabled so
-                            // `Status.mcp_enabled` (`bus.active(Slot::Mcp).is_some() || cfg.mcp.enabled`)
-                            // genuinely turns off even on upgrades from external `mcp-hub.wasm`.
-                            for p in gw_plugins {
-                                let is_mcp_slot = p.slots.iter().any(|s| s.slot == "mcp");
-                                let is_active = p.enabled
-                                    || matches!(p.state, PluginState::Active { .. });
-                                if is_mcp_slot
-                                    && is_active
-                                    && let Err(e) = admin.disable(&p.id).await
-                                {
-                                    first_err = Some(e.to_string());
-                                    break;
-                                }
-                            }
-                        }
-                        match first_err {
-                            None => {
-                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
-                                    let _ = tx.send(s);
-                                }
-                                push_runtime_views(&admin, &host, tx).await;
-                                let _ = tx.send(Update::Notice(if enabled {
-                                    "已启用 MCP 工具中心".into()
-                                } else {
-                                    "已停用并隐藏 MCP 工具中心".into()
-                                }));
-                            }
-                            Some(e) => {
-                                let _ = tx.send(Update::Error(format!(
-                                    "更新 MCP 工具开关失败：{e}"
-                                )));
-                            }
-                        }
-                    }
-                    Command::SetSkillsEnabled(enabled) => {
-                        let mut ext_err: Option<String> = None;
-                        if !enabled && let Some(ext_id) = host.active_skills_plugin() {
-                            // Disable any active external `Slot::Skills` plugin so turning off
-                            // Skills genuinely hides the hub instead of staying pinned ON.
-                            if let Err(e) = host.set_enabled(&ext_id, false).await {
-                                ext_err = Some(e.to_string());
-                            }
-                        }
-                        let gw_res = admin
-                            .put_skills_config(&SkillsConfigDto { enabled })
-                            .await
-                            .map_err(|e| e.to_string());
-                        let local_res = host
-                            .set_builtin_skills_enabled(enabled)
-                            .map_err(|e| e.to_string());
-                        match (ext_err, gw_res, local_res) {
-                            (None, Ok(_), Ok(())) => {
-                                let _ = host.refresh().await;
-                                if let Ok(s) = snapshot(&admin, &host, &matrix).await {
-                                    let _ = tx.send(s);
-                                }
-                                push_runtime_views(&admin, &host, tx).await;
-                                let _ = tx.send(Update::Notice(if enabled {
-                                    "已启用技能库".into()
-                                } else {
-                                    "已停用并隐藏技能库".into()
-                                }));
-                            }
-                            (Some(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                                let _ = tx.send(Update::Error(format!(
-                                    "更新技能库开关失败：{e}"
-                                )));
-                            }
-                        }
-                    }
-                    Command::SaveMcpSearch(cfg) => {
-                        let custom_hosts = crate::hub::custom_search_dto_hosts(&cfg);
-                        let mcp_plugin_id = admin
-                            .plugins()
-                            .await
-                            .ok()
-                            .and_then(|ps| active_mcp_plugin_id(&ps))
-                            .unwrap_or_else(|| BUILTIN_MCP_HUB_ID.to_string());
-                        match crate::hub::ensure_hosts_granted(
-                            &admin,
-                            &mcp_plugin_id,
-                            &custom_hosts,
-                        )
-                        .await
-                        {
-                            Ok(()) => match admin.put_mcp_search(&cfg).await {
-                                Ok(_) => {
-                                    let _ = tx.send(Update::McpSearch(cfg));
-                                    push_runtime_views(&admin, &host, tx).await;
-                                    let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(Update::Error(format!(
-                                        "保存联网搜索源失败：{e}"
-                                    )));
-                                }
-                            },
-                            Err(e) => {
-                                let _ = tx.send(Update::Error(e));
-                            }
-                        }
-                    }
                     Command::SaveRouterConfig(cfg) => match admin.put_router_config(&cfg).await {
                         Ok(_) => {
                             push_runtime_views(&admin, &host, tx).await;
@@ -3534,6 +3285,31 @@ async fn run(
                             Err(e) => {
                                 let _ = tx.send(Update::Error(format!(
                                     "保存模型与上下文策略失败：{e}"
+                                )));
+                            }
+                        }
+                    }
+                    Command::SetWebSearchMode(mode) => {
+                        let mut policy = admin.web_search_policy().await.unwrap_or_default();
+                        policy.mode = mode;
+                        match admin.put_web_search_policy(&policy).await {
+                            Ok(saved) => {
+                                let label = match saved.mode {
+                                    WebSearchMode::Auto => "自动",
+                                    WebSearchMode::NativeOnly => "仅原生",
+                                    WebSearchMode::Emulate => "插件模拟",
+                                    WebSearchMode::Off => "关闭",
+                                    _ => "自动",
+                                };
+                                let _ = tx.send(Update::WebSearchPolicy(saved));
+                                push_runtime_views(&admin, &host, tx).await;
+                                let _ = tx.send(Update::Notice(format!(
+                                    "已将联网搜索模式设为「{label}」"
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "更新联网搜索模式失败：{e}"
                                 )));
                             }
                         }
@@ -4246,21 +4022,14 @@ mod tests {
     }
 
     #[test]
-    fn effective_skills_enabled_tracks_builtin_and_disabled_external_plugin() {
+    fn skills_visibility_is_purely_slot_based_without_builtin_fallback() {
         let dir = tempfile::tempdir().expect("tempdir");
         let dirs = zenpie_x::dirs::Dirs::under(dir.path());
         dirs.ensure().expect("ensure dirs");
         let host = zenpie_agent::LocalHost::open_for_current_user_dirs(dirs).expect("open host");
 
-        // Fresh install: disabled unless explicitly opted in.
-        assert!(!super::effective_skills_enabled(false, &host));
-        assert!(super::effective_skills_enabled(true, &host));
-
-        // Explicit local enable flips effective state ON; explicit disable flips it OFF.
-        host.set_builtin_skills_enabled(true).expect("enable");
-        assert!(super::effective_skills_enabled(false, &host));
-        host.set_builtin_skills_enabled(false).expect("disable");
-        assert!(!super::effective_skills_enabled(false, &host));
+        // Fresh install with zero installed Slot::Skills plugin has no active skills hub.
+        assert!(host.active_skills_plugin().is_none());
     }
 
     #[test]

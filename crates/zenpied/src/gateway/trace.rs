@@ -48,6 +48,8 @@ pub(crate) struct TraceTelemetry {
     pub(crate) reasoning_tokens: Option<u64>,
     pub(crate) reasoning_observed: bool,
     pub(crate) stop_reason: Option<String>,
+    pub(crate) web_search_requests: Option<u32>,
+    pub(crate) web_search_mode: Option<String>,
 }
 
 /// 跨请求聚合的 Token、Cache 命中与首字速度（TTFT）汇总指标。
@@ -126,6 +128,15 @@ impl TraceStore {
                 }
                 if let Some(sr) = telemetry.stop_reason {
                     entry.stop_reason = Some(sr);
+                }
+                if let Some(ws) = telemetry.web_search_requests
+                    && ws > 0
+                {
+                    entry.web_search_requests =
+                        Some(entry.web_search_requests.map_or(ws, |prev| prev.max(ws)));
+                }
+                if let Some(mode) = telemetry.web_search_mode {
+                    entry.web_search_mode = Some(mode);
                 }
                 true
             } else {
@@ -354,6 +365,8 @@ mod tests {
                 reasoning_tokens: Some(80),
                 reasoning_observed: true,
                 stop_reason: Some("end_turn".into()),
+                web_search_requests: Some(2),
+                web_search_mode: Some("emulated".into()),
             },
         ));
         assert_eq!(hits.load(Ordering::Relaxed), 2);
@@ -373,6 +386,8 @@ mod tests {
         assert_eq!(latest[0].reasoning_tokens, Some(80));
         assert!(latest[0].reasoning_observed);
         assert_eq!(latest[0].stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(latest[0].web_search_requests, Some(2));
+        assert_eq!(latest[0].web_search_mode.as_deref(), Some("emulated"));
 
         let summary = store.summarize_usage();
         assert_eq!(summary.inference_requests, 1);

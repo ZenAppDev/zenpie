@@ -308,9 +308,18 @@ fn decode_request(
             }
             if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
                 for t in tools {
+                    let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+                    if ty != "function" && t.get("function").is_none() {
+                        ir.warnings.push(format!("dropped:hosted_tool:{ty}"));
+                        continue;
+                    }
                     let f = t.get("function").unwrap_or(t);
+                    let name = str_of(f, "name");
+                    if name.is_empty() {
+                        continue;
+                    }
                     ir.tools.push(IrToolDef {
-                        name: str_of(f, "name").to_string(),
+                        name: name.to_string(),
                         description: str_of(f, "description").to_string(),
                         parameters: f
                             .get("parameters")
@@ -385,9 +394,18 @@ fn decode_request(
             }
             if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
                 for t in tools {
+                    let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+                    if !matches!(ty, "function" | "custom") && t.get("function").is_none() {
+                        ir.warnings.push(format!("dropped:hosted_tool:{ty}"));
+                        continue;
+                    }
                     let f = t.get("function").unwrap_or(t);
+                    let name = str_of(f, "name");
+                    if name.is_empty() {
+                        continue;
+                    }
                     ir.tools.push(IrToolDef {
-                        name: str_of(f, "name").to_string(),
+                        name: name.to_string(),
                         description: str_of(f, "description").to_string(),
                         parameters: f
                             .get("parameters")
@@ -503,8 +521,20 @@ fn decode_request(
                     if t.get("cache_control").is_some() {
                         ir.warnings.push("dropped:cache_control".into());
                     }
+                    if let Some(ty) = t.get("type").and_then(Value::as_str)
+                        && !ty.is_empty()
+                        && ty != "custom"
+                        && t.get("input_schema").is_none()
+                    {
+                        ir.warnings.push(format!("dropped:hosted_tool:{ty}"));
+                        continue;
+                    }
+                    let name = str_of(t, "name");
+                    if name.is_empty() {
+                        continue;
+                    }
                     ir.tools.push(IrToolDef {
-                        name: str_of(t, "name").to_string(),
+                        name: name.to_string(),
                         description: str_of(t, "description").to_string(),
                         parameters: t
                             .get("input_schema")
@@ -607,10 +637,25 @@ fn decode_request(
             }
             if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
                 for t in tools {
-                    if let Some(decls) = t.get("functionDeclarations").and_then(Value::as_array) {
+                    if let Some(g_obj) = t.as_object() {
+                        for key in g_obj.keys() {
+                            if key != "functionDeclarations" && key != "function_declarations" {
+                                ir.warnings.push(format!("dropped:hosted_tool:{key}"));
+                            }
+                        }
+                    }
+                    if let Some(decls) = t
+                        .get("functionDeclarations")
+                        .or_else(|| t.get("function_declarations"))
+                        .and_then(Value::as_array)
+                    {
                         for d in decls {
+                            let name = str_of(d, "name");
+                            if name.is_empty() {
+                                continue;
+                            }
                             ir.tools.push(IrToolDef {
-                                name: str_of(d, "name").to_string(),
+                                name: name.to_string(),
                                 description: str_of(d, "description").to_string(),
                                 parameters: d
                                     .get("parameters")
@@ -2457,8 +2502,8 @@ mod tests {
             "lossy_mode": "best_effort",
         });
         let ok = translate_request(&best_effort_ctx, &[], &req_bytes).expect("best_effort ok");
-        assert!(ok.warnings.contains(&"dropped:logprobs".to_string()));
-        assert!(ok.warnings.contains(&"dropped:seed".to_string()));
+        assert!(ok.warnings.iter().any(|w| w == "dropped:logprobs"));
+        assert!(ok.warnings.iter().any(|w| w == "dropped:seed"));
 
         let strict_ctx = json!({
             "from_protocol": "openai_chat",
@@ -2496,5 +2541,95 @@ mod tests {
         assert_eq!(parsed["error"]["code"], 400);
         assert_eq!(parsed["error"]["status"], "INVALID_ARGUMENT");
         assert_eq!(parsed["error"]["message"], "bad arg");
+    }
+
+    #[test]
+    fn hosted_search_tools_drop_cleanly_without_emitting_fake_function_tools() {
+        // Anthropic web_search_20250305 -> OpenAI Chat must NOT emit a fake function tool
+        let anth_bytes = Bytes::from(
+            serde_json::to_vec(&json!({
+                "model": "claude-sonnet-4-6",
+                "max_tokens": 128,
+                "messages": [{"role": "user", "content": "news"}],
+                "tools": [
+                    {"type": "web_search_20250305", "name": "web_search"},
+                    {"name": "calc", "input_schema": {"type": "object", "properties": {}}}
+                ]
+            }))
+            .expect("json"),
+        );
+        let out_anth = translate_request(
+            &json!({
+                "from_protocol": "anthropic",
+                "to_protocol": "openai_chat",
+                "upstream_model": "gpt-4o",
+                "stream": false,
+                "lossy_mode": "best_effort"
+            }),
+            &[],
+            &anth_bytes,
+        )
+        .expect("anth translate");
+        assert!(
+            out_anth
+                .warnings
+                .iter()
+                .any(|w| w == "dropped:hosted_tool:web_search_20250305")
+        );
+
+        // OpenAI Responses web_search -> Anthropic must NOT emit an empty-name function tool
+        let resp_bytes = Bytes::from(
+            serde_json::to_vec(&json!({
+                "model": "gpt-5",
+                "input": "news",
+                "tools": [{"type": "web_search"}]
+            }))
+            .expect("json"),
+        );
+        let out_resp = translate_request(
+            &json!({
+                "from_protocol": "openai_responses",
+                "to_protocol": "anthropic",
+                "upstream_model": "claude-sonnet-4-6",
+                "stream": false,
+                "lossy_mode": "best_effort"
+            }),
+            &[],
+            &resp_bytes,
+        )
+        .expect("resp translate");
+        assert!(
+            out_resp
+                .warnings
+                .iter()
+                .any(|w| w == "dropped:hosted_tool:web_search")
+        );
+
+        // Gemini googleSearch -> OpenAI Chat records dropped warning
+        let gm_bytes = Bytes::from(
+            serde_json::to_vec(&json!({
+                "contents": [{"role": "user", "parts": [{"text": "news"}]}],
+                "tools": [{"googleSearch": {}}]
+            }))
+            .expect("json"),
+        );
+        let out_gm = translate_request(
+            &json!({
+                "from_protocol": "gemini",
+                "to_protocol": "openai_chat",
+                "upstream_model": "gpt-4o",
+                "stream": false,
+                "lossy_mode": "best_effort"
+            }),
+            &[],
+            &gm_bytes,
+        )
+        .expect("gm translate");
+        assert!(
+            out_gm
+                .warnings
+                .iter()
+                .any(|w| w == "dropped:hosted_tool:googleSearch")
+        );
     }
 }

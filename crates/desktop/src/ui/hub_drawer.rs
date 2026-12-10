@@ -45,11 +45,103 @@ enum McpTab {
     PasteJson,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum McpRegistrySource {
+    #[default]
+    All,
+    Curated,
+    Official,
+    Glama,
+    Smithery,
+}
+
+impl McpRegistrySource {
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::Curated,
+        Self::Official,
+        Self::Glama,
+        Self::Smithery,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Curated => "精选",
+            Self::Official => "Official",
+            Self::Glama => "Glama",
+            Self::Smithery => "Smithery",
+        }
+    }
+
+    fn api_value(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Curated => "curated",
+            Self::Official => "official",
+            Self::Glama => "glama",
+            Self::Smithery => "smithery",
+        }
+    }
+
+    fn preview_hint(self) -> Option<String> {
+        (!matches!(self, Self::All)).then(|| self.api_value().to_string())
+    }
+
+    fn source_line_label(self) -> &'static str {
+        match self {
+            Self::All => "来源：精选 / Official / Glama / Smithery",
+            Self::Curated => "来源：ZenPie 官方精选目录",
+            Self::Official => "来源：Official MCP Registry",
+            Self::Glama => "来源：Glama MCP 目录（glama.ai）",
+            Self::Smithery => "来源：Smithery MCP 目录",
+        }
+    }
+}
+
+fn mcp_source_badge(source: Option<&str>) -> Option<&'static str> {
+    match source.map(str::trim)?.to_ascii_lowercase().as_str() {
+        "curated" => Some("精选"),
+        "official" => Some("Official"),
+        "glama" => Some("Glama"),
+        "smithery" => Some("Smithery"),
+        _ => None,
+    }
+}
+
+/// Normalize a listing/preview `attribution` string into `(display_label, optional_safe_http_url)`.
+fn attribution_display_and_url(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let has_unsafe_chars = trimmed.chars().any(|c| c.is_control() || c.is_whitespace());
+    if !has_unsafe_chars && (trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        let host = trimmed
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split(['/', '?', '#'])
+            .next()
+            .filter(|h| !h.is_empty())
+            .unwrap_or(trimmed);
+        return Some((host.to_string(), Some(trimmed.to_string())));
+    }
+    let looks_like_domain = !has_unsafe_chars
+        && trimmed.contains('.')
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '/' | '_'));
+    if looks_like_domain {
+        return Some((trimmed.to_string(), Some(format!("https://{trimmed}"))));
+    }
+    Some((trimmed.to_string(), None))
+}
+
 #[derive(Default)]
 enum Step {
     #[default]
     Catalog,
-    McpReview(mcp::Preview),
+    McpReview(Box<mcp::Preview>),
     SkillsCandidates(Arc<skills::RepositorySkills>),
     SkillReview(Arc<skills::Review>),
     Added(String),
@@ -75,6 +167,7 @@ struct DrawerView {
     repository: Entity<InputState>,
     github: bool,
     mcp_tab: McpTab,
+    mcp_source: McpRegistrySource,
     manual_label: Entity<InputState>,
     manual_url: Entity<InputState>,
     manual_headers: Vec<ManualHeaderRow>,
@@ -159,6 +252,7 @@ pub(super) fn open(window: &mut Window, cx: &mut App, config: DrawerConfig) {
             repository,
             github: false,
             mcp_tab: McpTab::Registry,
+            mcp_source: McpRegistrySource::All,
             manual_label,
             manual_url,
             manual_headers: Vec::new(),
@@ -268,6 +362,7 @@ impl DrawerView {
         let request = match self.capability {
             Capability::Mcp => Request::McpSearch(mcp::Search {
                 query,
+                source: Some(self.mcp_source.api_value().to_string()),
                 cursor,
                 cache_only: false,
                 force,
@@ -293,7 +388,7 @@ impl DrawerView {
             }
             Response::SkillsPage(page) => self.skills_page = page,
             Response::McpPreview(preview) => {
-                self.step = Step::McpReview(preview);
+                self.step = Step::McpReview(Box::new(preview));
                 self.set_endpoint(0, window, cx);
             }
             Response::McpServerSaved(info) => {
@@ -987,6 +1082,9 @@ impl DrawerView {
                         })),
                 ),
         );
+        if self.capability == Capability::Mcp {
+            body = body.child(self.mcp_source_chips(cx));
+        }
         if sync.is_some() || self.capability == Capability::Mcp {
             let sync_desc = if sync.is_some() {
                 let label = super::live::format_synced_ago(sync);
@@ -999,10 +1097,11 @@ impl DrawerView {
                 String::new()
             };
             let source_line = if self.capability == Capability::Mcp {
+                let prefix = self.mcp_source.source_line_label();
                 if sync_desc.is_empty() {
-                    "来源：官方精选与 MCP 公开目录".to_string()
+                    prefix.to_string()
                 } else {
-                    format!("来源：官方精选与 MCP 公开目录 · {sync_desc}")
+                    format!("{prefix} · {sync_desc}")
                 }
             } else {
                 sync_desc
@@ -1060,6 +1159,10 @@ impl DrawerView {
                     let req = mcp::PreviewRequest {
                         name: hit.name.clone(),
                         version: hit.version.clone(),
+                        source: hit
+                            .source
+                            .clone()
+                            .or_else(|| self.mcp_source.preview_hint()),
                     };
                     Button::new(SharedString::from(format!("hub-mcp-{i}")))
                         .label("查看详情")
@@ -1071,8 +1174,15 @@ impl DrawerView {
                         }))
                         .into_any_element()
                 };
-                body = body.child(result_row(
+                let source_badge = mcp_source_badge(hit.source.as_deref());
+                let attribution = hit
+                    .attribution
+                    .as_deref()
+                    .and_then(attribution_display_and_url);
+                body = body.child(mcp_result_row(
+                    i,
                     &hit.title,
+                    source_badge,
                     format!(
                         "{} · {} · {}",
                         hit.name,
@@ -1084,6 +1194,7 @@ impl DrawerView {
                         }
                     ),
                     &hit.description,
+                    attribution,
                     action_el,
                     cx,
                 ));
@@ -1149,12 +1260,76 @@ impl DrawerView {
         body
     }
 
+    fn mcp_source_chips(&self, cx: &mut Context<Self>) -> Div {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let active_bg = cx.theme().sidebar_accent;
+        let active_fg = cx.theme().sidebar_accent_foreground;
+        let subtle_bg = cx.theme().muted;
+        let hover_bg = cx.theme().list_hover;
+
+        let mut row = div().flex().flex_wrap().items_center().gap(px(6.));
+        for source in McpRegistrySource::ALL {
+            let active = self.mcp_source == source;
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "hub-mcp-source-{}",
+                        source.api_value()
+                    )))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active { active_bg } else { subtle_bg })
+                    .hover(move |d| d.bg(if active { active_bg } else { hover_bg }))
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .text_color(if active {
+                                active_fg
+                            } else {
+                                muted.blend(fg.opacity(0.25))
+                            })
+                            .child(source.label()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if this.mcp_source == source {
+                            return;
+                        }
+                        this.mcp_source = source;
+                        this.mcp_page = mcp::SearchPage::default();
+                        this.search(false, None, Duration::ZERO, window, cx);
+                    })),
+            );
+        }
+        row
+    }
+
     fn mcp_review(&self, preview: &mcp::Preview, cx: &mut Context<Self>) -> Div {
+        let source_badge = mcp_source_badge(preview.listing.source.as_deref());
+        let attribution = preview
+            .attribution
+            .as_deref()
+            .or(preview.listing.attribution.as_deref())
+            .and_then(attribution_display_and_url);
+        let mut title_row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(div().font_semibold().child(preview.listing.title.clone()));
+        if let Some(badge) = source_badge {
+            title_row = title_row.child(source_badge_pill(badge, cx));
+        }
         let mut body = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().font_semibold().child(preview.listing.title.clone()))
+            .child(title_row)
             .child(
                 div()
                     .text_sm()
@@ -1164,6 +1339,9 @@ impl DrawerView {
                         preview.listing.name, preview.listing.version
                     )),
             )
+            .when_some(attribution, |d, (label, url)| {
+                d.child(attribution_tag("hub-mcp-review-attr", label, url, cx))
+            })
             .child(div().text_sm().child(preview.listing.description.clone()));
         for (i, endpoint) in preview.endpoints.iter().enumerate() {
             body = body.child(
@@ -1260,6 +1438,11 @@ impl DrawerView {
         let record = mcp::PreviewRequest {
             name: preview.listing.name.clone(),
             version: preview.listing.version.clone(),
+            source: preview
+                .listing
+                .source
+                .clone()
+                .or_else(|| self.mcp_source.preview_hint()),
         };
         let (hash, url) = (preview.sha256.clone(), endpoint.url.clone());
         let confirm = Button::new("hub-mcp-confirm")
@@ -1524,6 +1707,113 @@ impl Render for DrawerView {
     }
 }
 
+fn source_badge_pill(label: &'static str, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(1.))
+        .rounded_full()
+        .bg(cx.theme().muted)
+        .text_xs()
+        .font_weight(weight(500))
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+}
+
+fn attribution_tag(
+    id: impl Into<SharedString>,
+    label: String,
+    url: Option<String>,
+    cx: &App,
+) -> AnyElement {
+    let text_color = cx.theme().muted_foreground;
+    let hover_bg = cx.theme().list_hover;
+    let display = format!("数据来源：{label}");
+    if let Some(href) = url {
+        div()
+            .flex()
+            .child(
+                div()
+                    .id(id.into())
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover_bg))
+                    .text_xs()
+                    .text_color(text_color)
+                    .child(format!("{display} ↗"))
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        cx.open_url(&href);
+                    }),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .text_xs()
+            .text_color(text_color)
+            .child(display)
+            .into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mcp_result_row(
+    idx: usize,
+    title: &str,
+    source_badge: Option<&'static str>,
+    subtitle: String,
+    description: &str,
+    attribution: Option<(String, Option<String>)>,
+    action: AnyElement,
+    cx: &App,
+) -> Div {
+    let mut header = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(div().font_semibold().child(title.to_owned()));
+    if let Some(badge) = source_badge {
+        header = header.child(source_badge_pill(badge, cx));
+    }
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .pb_3()
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .flex_col()
+                .gap_1()
+                .child(header)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(subtitle),
+                )
+                .when(!description.is_empty(), |d| {
+                    d.child(div().text_sm().child(description.to_owned()))
+                })
+                .when_some(attribution, |d, (label, url)| {
+                    d.child(attribution_tag(
+                        format!("hub-mcp-attr-{idx}"),
+                        label,
+                        url,
+                        cx,
+                    ))
+                }),
+        )
+        .child(action)
+}
+
 fn result_row(
     title: &str,
     subtitle: String,
@@ -1558,4 +1848,55 @@ fn result_row(
                 }),
         )
         .child(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn mcp_registry_source_maps_labels_and_api_values() {
+        assert_eq!(McpRegistrySource::ALL.len(), 5);
+        assert_eq!(McpRegistrySource::All.label(), "全部");
+        assert_eq!(McpRegistrySource::All.api_value(), "all");
+        assert_eq!(McpRegistrySource::All.preview_hint(), None);
+        assert_eq!(McpRegistrySource::Curated.label(), "精选");
+        assert_eq!(McpRegistrySource::Official.label(), "Official");
+        assert_eq!(McpRegistrySource::Glama.label(), "Glama");
+        assert_eq!(McpRegistrySource::Smithery.label(), "Smithery");
+        assert_eq!(
+            McpRegistrySource::Glama.preview_hint().as_deref(),
+            Some("glama")
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn mcp_source_badge_formats_known_sources_case_insensitively() {
+        assert_eq!(mcp_source_badge(Some("curated")), Some("精选"));
+        assert_eq!(mcp_source_badge(Some("Official")), Some("Official"));
+        assert_eq!(mcp_source_badge(Some(" GLAMA ")), Some("Glama"));
+        assert_eq!(mcp_source_badge(Some("smithery")), Some("Smithery"));
+        assert_eq!(mcp_source_badge(Some("")), None);
+        assert_eq!(mcp_source_badge(None), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn attribution_display_and_url_normalizes_domains_and_safe_urls() {
+        assert_eq!(
+            attribution_display_and_url("glama.ai"),
+            Some(("glama.ai".into(), Some("https://glama.ai".into())))
+        );
+        assert_eq!(
+            attribution_display_and_url("https://glama.ai/mcp/servers/demo"),
+            Some((
+                "glama.ai".into(),
+                Some("https://glama.ai/mcp/servers/demo".into())
+            ))
+        );
+        assert_eq!(
+            attribution_display_and_url("Glama Directory"),
+            Some(("Glama Directory".into(), None))
+        );
+        assert_eq!(attribution_display_and_url("   "), None);
+    }
 }

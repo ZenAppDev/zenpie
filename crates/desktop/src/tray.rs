@@ -1208,17 +1208,16 @@ pub fn format_endpoint_url(addr: &str) -> String {
 
 /// Format the native tray menu label for the local gateway status / toggle item.
 pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) -> String {
-    let port = format_port_label(&summary.gateway_addr);
     if gateway_busy {
         if summary.gateway_running {
-            format!("正在暂停本地服务 ({port})…")
+            "正在暂停服务…".into()
         } else {
-            "正在启动本地服务…".into()
+            "正在启动服务…".into()
         }
     } else if summary.gateway_running {
-        format!("本地服务运行中 ({port})")
+        "服务运行中".into()
     } else {
-        "本地服务已暂停（点击启动）".into()
+        "服务已暂停（点击启动）".into()
     }
 }
 
@@ -1301,11 +1300,10 @@ pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String 
 
 /// Format concise multi-line tray icon hover tooltip text.
 pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
-    let port = format_port_label(&summary.gateway_addr);
     let head = if summary.gateway_running {
-        format!("ZenPie · 本地服务运行中 ({port})")
+        "ZenPie · 运行中".to_string()
     } else {
-        "ZenPie · 本地服务已暂停".into()
+        "ZenPie · 已暂停".into()
     };
     let mut parts = Vec::new();
     if summary.today_requests > 0 {
@@ -3047,7 +3045,7 @@ mod tests {
             menu.items[1],
             TrayMenuItem::Action {
                 id: MENU_ID_GATEWAY,
-                label: "本地服务运行中 (:3625)".into(),
+                label: "服务运行中".into(),
                 enabled: true,
             }
         );
@@ -3107,10 +3105,20 @@ mod tests {
             stopped_menu.items[1],
             TrayMenuItem::Action {
                 id: MENU_ID_GATEWAY,
-                label: "本地服务已暂停（点击启动）".into(),
+                label: "服务已暂停（点击启动）".into(),
                 enabled: true,
             }
         );
+        // Hover tooltip & menu labels never display raw `:3625` port clutter.
+        let running_tip = tray_tooltip(&TrayStatusSummary {
+            gateway_running: true,
+            gateway_addr: "127.0.0.1:3625".into(),
+            ..TrayStatusSummary::default()
+        });
+        assert_eq!(running_tip, "ZenPie · 运行中");
+        assert!(!running_tip.contains("3625"));
+        let stopped_tip = tray_tooltip(&summary);
+        assert_eq!(stopped_tip, "ZenPie · 已暂停");
         assert_eq!(
             stopped_menu.items[3],
             TrayMenuItem::Action {

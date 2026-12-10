@@ -34,20 +34,24 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default();
     let result: Result<Value, String> = async {
         match cmd {
-            "status" => Ok(serde_json::to_value(Status {
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                instance_id: s.instance_id().to_string(),
-                zone: zenpie_api::NetworkZone::parse_lossy(&s.config().zone),
-                federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
-                inference_addr: lock(&s.inference_addr).clone(),
-                admin_addr: lock(&s.admin_addr).clone(),
-                uptime_secs: s.started.elapsed().as_secs(),
-                safe_mode: s.safe_mode,
-                revision: s.revision(),
-                mcp_enabled: s.mcp_enabled(),
-                skills_enabled: s.skills_enabled(),
-            })
-            .unwrap_or(Value::Null)),
+            "status" => {
+                let cfg = s.config();
+                Ok(serde_json::to_value(Status {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    instance_id: s.instance_id().to_string(),
+                    zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
+                    federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
+                    inference_addr: lock(&s.inference_addr).clone(),
+                    admin_addr: lock(&s.admin_addr).clone(),
+                    uptime_secs: s.started.elapsed().as_secs(),
+                    safe_mode: s.safe_mode,
+                    revision: s.revision(),
+                    mcp_enabled: s.mcp_enabled(),
+                    skills_enabled: false,
+                    web_search_mode: super::admin::api_web_search_mode(cfg.web_search_mode),
+                })
+                .unwrap_or(Value::Null))
+            }
             "stop" => {
                 s.request_shutdown();
                 Ok(json!("stopping"))

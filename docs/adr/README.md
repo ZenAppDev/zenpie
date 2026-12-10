@@ -17,6 +17,6 @@
 - [ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 别名 ADR-0001、ADR-0004 · `crates/**` +5 · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 - [ADR-0013](0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2 · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0017](0017-Redact-then-restore-with-host-local-detection.md) Redact then restore with host local detection · 别名 ADR-0015 · `docs/architecture/12-middleware-and-observer.md` +2 · 重查：the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference
-- [ADR-0018](0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md) Decouple MCP and Skills hubs into standalone plugins · 别名 ADR-0014 · `PRODUCT.md` +12 · 重查：local stdio MCP subprocess pool requires new host RPC primitives, or Windows adopts MSI/MSIX signing
+- [ADR-0019](0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md) Remove built-in hubs and yellow-pages fetchers with hybrid WebSearch · 别名 ADR-0014、ADR-0018 · `PRODUCT.md` +17 · 重查：local stdio MCP subprocess pool requires new host RPC primitives, protocol_codec.rs is retired once core/protocol-bridge ships by default, or Windows adopts MSI/MSIX signing
 
 <!-- docstrata:end -->

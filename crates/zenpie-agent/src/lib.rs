@@ -8,7 +8,6 @@ mod skills_library;
 mod sync;
 
 pub use host::{AgentSyncRecord, HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};
-pub use skills_library::BUILTIN_SKILLS_HUB_ID;
 
 pub use sync::{
     FileChange, KeychainChange, Preview, SKILL_MANIFEST, SyncError, SyncExecutor, keychain_ops,

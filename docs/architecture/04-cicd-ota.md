@@ -339,7 +339,7 @@ Windows 运行中的 `.exe` 处于文件锁状态，且批处理脚本存在路�
 #### 5. 开发环境、包管理器豁免与 Windows `~/.zenpie/bin/` 自安装
 
 - **自动豁免（Opt-Out）**：`cfg!(debug_assertions)`（本地 `cargo run`）、`--demo`、`--exit-after-ms`、环境变量 `ZENPIE_NO_UPDATE=1` / `ZENPIE_NO_INSTALL=1`、容器环境镜像以及未来 Homebrew / Scoop / Nix / AUR 打包编译开关一律跳过自更新或自搬移，避免覆写开发产物或与系统包管理器冲突。
-- **Windows 免 UAC 自安装（[ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）**：发布版 `zenpie-desktop.exe`（由 [`crates/desktop/build.rs`](../../crates/desktop/build.rs) 嵌入 `1 ICON` 品牌 PE 图标）首次从 `~/.zenpie/bin/` 之外启动时，自动以临时文件 + 原子重命名将自身与同目录 `zenpied.exe` 安装至 **`~/.zenpie/bin/`**（`%USERPROFILE%\.zenpie\bin\`，遵循 `ZENPIE_HOME`），通过纯 Rust Win32 COM（`IShellLinkW` + `IPersistFile` + `SHGetKnownFolderPath`，零 `cc`、零 PowerShell）创建桌面与开始菜单 `ZenPie.lnk` 快捷方式；若已开启登录自启则同步目标路径并默认携带 `--minimized`（桌面与开始菜单快捷方式不带 `--minimized`），随后以 `ZENPIE_RELAUNCHED=1` 脱离重拉起。设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
+- **Windows 免 UAC 自安装（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）**：发布版 `zenpie-desktop.exe`（由 [`crates/desktop/build.rs`](../../crates/desktop/build.rs) 嵌入 `1 ICON` 品牌 PE 图标）首次从 `~/.zenpie/bin/` 之外启动时，自动以临时文件 + 原子重命名将自身与同目录 `zenpied.exe` 安装至 **`~/.zenpie/bin/`**（`%USERPROFILE%\.zenpie\bin\`，遵循 `ZENPIE_HOME`），通过纯 Rust Win32 COM（`IShellLinkW` + `IPersistFile` + `SHGetKnownFolderPath`，零 `cc`、零 PowerShell）创建桌面与开始菜单 `ZenPie.lnk` 快捷方式；若已开启登录自启则同步目标路径并默认携带 `--minimized`（桌面与开始菜单快捷方式不带 `--minimized`），随后以 `ZENPIE_RELAUNCHED=1` 脱离重拉起。设置 `ZENPIE_NO_INSTALL=1` 可完全以纯便携模式原地运行；macOS 通过 `.dmg` 拖入 `/Applications`，Linux 保持用户所在目录，不做强制搬移。
 
 ### 5.6 桌面端交互与无头 `zenpied` 更新入口
 

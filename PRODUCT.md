@@ -8,8 +8,8 @@ ZenPie 是一个面向多 Agent 工作流的原生本地能力中枢与配置工
 
 ZenPie 采用统一内核加标准插件的结构，两者权责分明：
 
-- **Core 负责开箱体验、底层安全原语与默认兜底。** Core 提供开箱可用的默认桌面工作台、统一的视觉与交互框架、凭据加密存储（`KeyPool`）、配置文件落盘执行器（`SyncExecutor`）、权限校验与 `<data>/skills/` 受管库，以及默认内置的模型路由与四协议兜底转换（见 [ADR-0018](docs/adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）。插件不能自由绘制界面，也不能绕过 Core 直接修改用户的本地文件。
-- **Plugin 负责外部接入、独立中枢与可选替换。** 模型供应商（`provider`）、Agent 适配器（`agent`）、中间件（`middleware`）和观测器（`observer`）以标准多例插件运行；MCP（`mcp-hub`，含联网搜索工具）与 Skills（`skills-hub`）作为独立独占插件在官方插件仓独立演进，用户也可在 `router`、`mcp`、`protocol`、`skills` 独占槽位安装外部插件整块覆写。未启用的插件不产生运行开销，关闭即停止，卸载不留残留。官方插件与社区插件共用同一公开接口和权限门禁，官方没有内核特权。
+- **Core 负责开箱体验、底层安全原语与默认兜底。** Core 提供开箱可用的默认桌面工作台、统一的视觉与交互框架、凭据加密存储（`KeyPool`）、配置文件落盘执行器（`SyncExecutor`）、权限校验、`<data>/skills/` 受管库与安全审阅原语，以及默认内置的模型路由与四协议兜底转换；宿主不再保留内置 MCP/Skills 运行时回退或黄页抓取器（见 [ADR-0019](docs/adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。插件不能自由绘制界面，也不能绕过 Core 直接修改用户的本地文件。
+- **Plugin 负责外部接入、独立中枢与可选替换。** 模型供应商（`provider`）、Agent 适配器（`agent`）、中间件（`middleware`）和观测器（`observer`）以标准多例插件运行；MCP（`mcp-hub`，含联网搜索工具与多源黄页）与 Skills（`skills-hub`，含 `skills.sh`/GitHub 发现）作为独立独占插件在官方插件仓演进，用户也可在 `router`、`mcp`、`protocol`、`skills` 独占槽位安装外部插件整块覆写。未启用的插件不产生运行开销，关闭即停止，卸载不留残留。官方插件与社区插件共用同一公开接口和权限门禁，官方没有内核特权。
 
 ## 目标用户与演进顺序
 
