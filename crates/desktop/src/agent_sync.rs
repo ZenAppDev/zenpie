@@ -35,16 +35,16 @@ fn default_true() -> bool {
     true
 }
 
-/// 单个 Agent 的接管模式（保留私有 / 合并共管 / 全权交给 ZenPie 接管）。
+/// 单个 Agent 的接管模式（不接管 / 合并接管 / 完全接管）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentOwnershipMode {
-    /// 私有保留：不主动修改该 Agent 的任何配置；如之前同步过，可点击「预览解绑 Diff」干净移除 ZenPie 条目。
+    /// 不接管：不主动修改该 Agent 的任何配置；如之前同步过，可点击「预览解绑 Diff」干净移除 ZenPie 条目。
     Private,
-    /// 合并共管（默认）：保留该 Agent 既有的私有 `AGENTS.md` / `MCP` / `Skills`，仅合并写入 ZenPie 受管条目与区块。
+    /// 合并接管（默认）：保留该 Agent 既有的私有 `AGENTS.md` / `MCP` / `Skills`，仅合并写入 ZenPie 受管条目与区块。
     #[default]
     Merge,
-    /// 全权接管：由 ZenPie 接管已勾选维度的全部配置（替换私有规则正文、用 ZenPie 聚合入口覆盖私有 MCP 列表、清理非 ZenPie 技能；落盘前强制展示完整 Diff 并自动创建还原快照）。
+    /// 完全接管：由 ZenPie 接管已勾选维度的全部配置（替换私有规则正文、用 ZenPie 聚合入口覆盖私有 MCP 列表、清理非 ZenPie 技能；落盘前强制展示完整 Diff 并自动创建还原快照）。
     FullTakeover,
 }
 
@@ -61,9 +61,9 @@ impl AgentOwnershipMode {
     /// 界面可读中文短标签。
     pub fn label(self) -> &'static str {
         match self {
-            Self::Private => "私有保留",
-            Self::Merge => "合并共管",
-            Self::FullTakeover => "全权接管",
+            Self::Private => "不接管",
+            Self::Merge => "合并接管",
+            Self::FullTakeover => "完全接管",
         }
     }
 }
@@ -1859,11 +1859,13 @@ fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
     match err {
         zenpie_agent::HostError::NotReady { id, state } => {
             if state == "Inactive" {
-                format!("插件 {id} 尚未启用，请在卡片右上角点击「启用插件」后再预览 Diff")
+                format!("插件 {id} 未启用，请先在「系统与诊断 → 插件」中启用后再预览变更")
             } else if state.starts_with("PendingConfirmation") {
-                format!("插件 {id} 待确认信任，请前往「插件中心」点击「确认信任」后再预览 Diff")
+                format!("插件 {id} 待确认信任，请先在「系统与诊断 → 插件」中确认信任后再预览变更")
             } else {
-                format!("插件 {id} 未就绪（{state}），请前往「插件中心」检查状态或重新安装")
+                format!(
+                    "插件 {id} 未就绪（{state}），请在「系统与诊断 → 插件」中检查状态或重新安装"
+                )
             }
         }
         other => other.to_string(),
@@ -1934,7 +1936,7 @@ pub async fn plan_agent_sync_with_store_policy(
 ) -> Result<Preview, String> {
     if policy.mode == AgentOwnershipMode::Private {
         return Err(format!(
-            "{plugin_id} 当前设为「私有保留」模式：ZenPie 不会写入其配置（可切为「合并共管 / 全权接管」，或点击「预览解绑」撤回旧条目）"
+            "{plugin_id} 当前为「不接管」模式，不会写入其配置（可切换为「合并接管 / 完全接管」，或点击「预览解绑」撤回旧条目）"
         ));
     }
 

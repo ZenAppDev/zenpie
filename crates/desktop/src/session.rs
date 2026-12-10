@@ -1147,11 +1147,14 @@ fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Opt
         UpdateState::Available(offer) => Some(Update::Notice(if auto_downloading {
             format!("发现新版本 v{}，正在后台自动下载…", offer.version)
         } else {
-            format!("发现新版本 v{}，可前往设置页下载更新", offer.version)
+            format!(
+                "发现新版本 v{}，可在系统抽屉的「更新」中下载",
+                offer.version
+            )
         })),
         UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
         UpdateState::Ready(prep) => Some(Update::Notice(format!(
-            "更新包 v{} 已校验就绪，点击「立即重启更新」应用",
+            "更新包 v{} 已校验就绪，点击「重启并应用更新」",
             prep.version
         ))),
         UpdateState::Downloading { version } => {
@@ -1766,7 +1769,7 @@ async fn run(
                                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                                     if is_manual {
                                         let _ = tx.send(Update::Notice(format!(
-                                            "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                                            "更新包 v{ready_ver} 已校验就绪，点击「重启并应用更新」"
                                         )));
                                     }
                                 }
@@ -2022,7 +2025,7 @@ async fn run(
                     },
                     Command::SwitchExclusive { id, slot, host: h } => match plugins.switch_exclusive(&id, &slot, h).await {
                         Ok(()) => {
-                            let _ = tx.send(Update::Notice(format!("已将 {id} 切换为 {slot} 槽位激活插件")));
+                            let _ = tx.send(Update::Notice(format!("已将 {id} 设为 {slot} 的当前插件")));
                             let _ = tx.send(Update::Agents(live_agent_rows(&host, &config_dir, &data_dir)));
                             push_plugins_local(&plugins, false, tx).await;
                             if let Ok(s) = snapshot(&admin, &host, &matrix).await {
@@ -2134,9 +2137,15 @@ async fn run(
                     }
                     Command::ProbePeer { id } => match admin.probe_peer(&id).await {
                         Ok(info) => {
+                            let health_label = match info.health {
+                                zenpie_api::PeerHealth::Online => "连接正常",
+                                zenpie_api::PeerHealth::Degraded => "连接降级",
+                                zenpie_api::PeerHealth::Unreachable => "连接失败",
+                                _ => "状态未知",
+                            };
                             let _ = tx.send(Update::Notice(format!(
-                                "节点 {} 探活完成（{:?}）",
-                                info.name, info.health
+                                "节点 {} {health_label}",
+                                info.name
                             )));
                             push_runtime_views(&admin, &host, tx).await;
                         }
@@ -2174,12 +2183,12 @@ async fn run(
                         match admin.add_api_key(&req).await {
                             Ok(resp) => {
                                 let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
-                                    kind: "推理面 API Key".into(),
+                                    kind: "密钥".into(),
                                     id: resp.id,
                                     label,
                                     secret: resp.secret,
                                 }));
-                                let _ = tx.send(Update::Notice("已签发新推理面 API Key（请及时保存明文）".into()));
+                                let _ = tx.send(Update::Notice("已创建新密钥，请及时保存明文".into()));
                                 push_runtime_views(&admin, &host, tx).await;
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -2187,7 +2196,7 @@ async fn run(
                     }
                     Command::RemoveApiKey { id } => match admin.remove_api_key(&id).await {
                         Ok(_) => {
-                            let _ = tx.send(Update::Notice(format!("已吊销推理面 API Key {id}")));
+                            let _ = tx.send(Update::Notice(format!("已吊销密钥 {id}")));
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -2195,19 +2204,19 @@ async fn run(
                     Command::CreateAdminKey { label } => match admin.add_admin_key(&label).await {
                         Ok(resp) => {
                             let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
-                                kind: "管理面 Admin Key".into(),
+                                kind: "管理密钥".into(),
                                 id: resp.id,
                                 label,
                                 secret: resp.secret,
                             }));
-                            let _ = tx.send(Update::Notice("已签发新管理 Key（请及时保存明文）".into()));
+                            let _ = tx.send(Update::Notice("已创建新管理密钥，请及时保存明文".into()));
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
                     Command::RemoveAdminKey { id } => match admin.remove_admin_key(&id).await {
                         Ok(_) => {
-                            let _ = tx.send(Update::Notice(format!("已吊销管理 Key {id}")));
+                            let _ = tx.send(Update::Notice(format!("已吊销管理密钥 {id}")));
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
@@ -2228,13 +2237,13 @@ async fn run(
                     },
                     Command::RemoveZoneProfile { id } => match admin.remove_zone_profile(&id).await {
                         Ok(_) => {
-                            let _ = tx.send(Update::Notice(format!("已删除安全域策略 {id}")));
+                            let _ = tx.send(Update::Notice(format!("已移除安全域策略 {id}")));
                             push_runtime_views(&admin, &host, tx).await;
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
                     Command::RestartDaemon => {
-                        let _ = tx.send(Update::Notice("正在排空并重启本机网关…".into()));
+                        let _ = tx.send(Update::Notice("正在等待当前请求结束并重启网关…".into()));
                         if let Some(c) = ctl.take() {
                             let _ = c.stop().await;
                         } else {
@@ -2260,7 +2269,7 @@ async fn run(
                                 }
                                 push_plugins_local(&plugins, false, tx).await;
                                 push_runtime_views(&admin, &host, tx).await;
-                                let _ = tx.send(Update::Notice("本机网关已完成排空重启".into()));
+                                let _ = tx.send(Update::Notice("本机网关已重启".into()));
                             }
                             Err(e) => {
                                 stream = None;
@@ -2279,7 +2288,7 @@ async fn run(
                             Ok(()) => {
                                 stream = None;
                                 let _ = tx.send(Update::SseConnected(false));
-                                let _ = tx.send(Update::Notice("本机网关已排空停止".into()));
+                                let _ = tx.send(Update::Notice("本机网关已停止".into()));
                             }
                             Err(e) => {
                                 let _ = tx.send(Update::Error(format!("停止本机网关失败：{e}")));
@@ -2298,7 +2307,7 @@ async fn run(
                     Command::RemovePoolKey { plugin, pool, key_id } => {
                         match admin.remove_pool_key(&plugin, &pool, key_id).await {
                             Ok(_) => {
-                                let _ = tx.send(Update::Notice(format!("已从 {plugin}/{pool} 移除 Key #{key_id}")));
+                                let _ = tx.send(Update::Notice(format!("已从 {plugin}/{pool} 移除密钥 {key_id}")));
                                 push_runtime_views(&admin, &host, tx).await;
                                 if let Ok(quotas) = admin.provider_quotas_configured().await {
                                     let _ = tx.send(Update::ProviderQuotas(quotas));
@@ -2329,7 +2338,7 @@ async fn run(
                                     let added_routes = resp.routes_added.len();
                                     let msg = if added_routes > 0 {
                                         format!(
-                                            "模型目录已刷新（共 {total} 个模型，已增量追加 {added_routes} 条路由）"
+                                            "模型目录已刷新（共 {total} 个模型，新增 {added_routes} 条路由）"
                                         )
                                     } else {
                                         format!("模型目录已刷新（共 {total} 个模型）")
@@ -2355,17 +2364,17 @@ async fn run(
                                     let msg = if res.ok {
                                         match res.tool_count {
                                             Some(n) => format!(
-                                                "MCP 服务「{id}」连通正常（{n} 个工具 · {}ms）",
+                                                "MCP 服务「{id}」连接正常（{n} 个工具，{}ms）",
                                                 res.latency_ms
                                             ),
                                             None => format!(
-                                                "MCP 服务「{id}」连通正常（{}ms）",
+                                                "MCP 服务「{id}」连接正常（{}ms）",
                                                 res.latency_ms
                                             ),
                                         }
                                     } else {
                                         format!(
-                                            "MCP 服务「{id}」连通测试失败：{}",
+                                            "MCP 服务「{id}」连接失败：{}",
                                             res.message.as_deref().unwrap_or("未知错误")
                                         )
                                     };
@@ -2387,7 +2396,7 @@ async fn run(
                             }
                             push_runtime_views(&admin, &host, tx).await;
                             let _ = tx.send(Update::Notice(format!(
-                                "已删除 MCP 服务「{id}」并清理关联凭据池"
+                                "已移除 MCP 服务「{id}」并清理关联密钥"
                             )));
                         }
                         Err(e) => {
@@ -2462,9 +2471,9 @@ async fn run(
                         match admin.flush_observer(&id).await {
                             Ok(res) => {
                                 let msg = if res.flushed {
-                                    format!("观察者 {id} 刷盘完成（累计送达 {} 条）", res.delivered_events)
+                                    format!("日志导出 {id} 已同步（累计送达 {} 条）", res.delivered_events)
                                 } else {
-                                    format!("观察者 {id} 刷盘失败：{}", res.error.unwrap_or_default())
+                                    format!("日志导出 {id} 同步失败：{}", res.error.unwrap_or_default())
                                 };
                                 let _ = tx.send(Update::Notice(msg));
                                 if let Ok(p) = admin.pipeline().await {
@@ -2486,7 +2495,7 @@ async fn run(
                                 if let Ok(st) = admin.sync_status().await {
                                     let _ = tx.send(Update::Sync(st));
                                 }
-                                let _ = tx.send(Update::Notice("全局指令规则（AGENTS.md）已保存".into()));
+                                let _ = tx.send(Update::Notice("已保存全局规则（AGENTS.md）".into()));
                             }
                             Err(e) => {
                                 let _ = tx.send(Update::Error(e));
@@ -2555,7 +2564,7 @@ async fn run(
                         let digest = preview.digest.clone();
                         match host.apply(&preview, &digest) {
                             Ok(snap_id) => {
-                                let mut notice = format!("{plugin_id} 配置已原子落盘");
+                                let mut notice = format!("已写入 {plugin_id} 配置");
                                 if let Some(action) =
                                     crate::agent_sync::zed_credential_sync_for_preview(
                                         &plugin_id,
@@ -2582,12 +2591,12 @@ async fn run(
                                                         },
                                                     ));
                                                     notice = format!(
-                                                        "{plugin_id} 配置已原子落盘，并已同步 Zed 系统钥匙串凭据（重启 Zed 即可看到全部 ZenPie 模型）"
+                                                        "已写入 {plugin_id} 配置，并已同步 Zed 系统钥匙串密钥（重启 Zed 即可看到全部 ZenPie 模型）"
                                                     );
                                                 }
                                                 Err(err) => {
                                                     notice = format!(
-                                                        "{plugin_id} 配置已落盘，但同步 Zed 钥匙串凭据失败：{err}"
+                                                        "已写入 {plugin_id} 配置，但同步 Zed 钥匙串密钥失败：{err}"
                                                     );
                                                 }
                                             }
@@ -2602,7 +2611,7 @@ async fn run(
                                                 },
                                             ));
                                             notice = format!(
-                                                "{plugin_id} 已解绑并清理 Zed 系统钥匙串凭据"
+                                                "{plugin_id} 已解除接管并清理 Zed 系统钥匙串密钥"
                                             );
                                         }
                                     }
@@ -2629,7 +2638,7 @@ async fn run(
                                     &config_dir,
                                     &data_dir,
                                 )));
-                                let _ = tx.send(Update::Notice(format!("{plugin_id} 已一键回滚至快照 {snap_id}")));
+                                let _ = tx.send(Update::Notice(format!("已将 {plugin_id} 还原至快照 {snap_id}")));
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
@@ -2709,7 +2718,7 @@ async fn run(
                                 let ready_ver = prep.version.clone();
                                 let _ = tx.send(Update::Ota(ota_snapshot(u)));
                                 let _ = tx.send(Update::Notice(format!(
-                                    "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                                    "更新包 v{ready_ver} 已校验就绪，点击「重启并应用更新」"
                                 )));
                             } else {
                                 let version = offer.version.clone();
@@ -2783,7 +2792,7 @@ async fn run(
                         Ok(res) => {
                             let msg = if !res.conflicts.is_empty() {
                                 format!(
-                                    "拉取已暂停：发现 {} 项并发冲突，请逐项裁决",
+                                    "拉取已暂停：发现 {} 项同步冲突，请逐项选择保留版本",
                                     res.conflicts.len()
                                 )
                             } else if res.applied {
@@ -2811,7 +2820,7 @@ async fn run(
                             Ok(res) => {
                                 let msg = if !res.conflicts.is_empty() {
                                     format!(
-                                        "推送已暂停：发现 {} 项并发冲突，请逐项裁决",
+                                        "推送已暂停：发现 {} 项同步冲突，请逐项选择保留版本",
                                         res.conflicts.len()
                                     )
                                 } else if res.pushed {
@@ -2831,7 +2840,7 @@ async fn run(
                         match admin.sync_resolve(&path, choice).await {
                             Ok(st) => {
                                 let _ = tx.send(Update::Sync(st));
-                                let _ = tx.send(Update::Notice(format!("已裁决冲突：{path}")));
+                                let _ = tx.send(Update::Notice(format!("已解决冲突：{path}")));
                             }
                             Err(e) => {
                                 let _ = tx.send(Update::Error(e.to_string()));
@@ -2872,7 +2881,7 @@ async fn run(
                             Ok(snap) => match admin.sync_import(&snap).await {
                                 Ok(res) => {
                                     let msg = format!(
-                                        "已导入 {} 个配置项（重封装凭据 {} 条）",
+                                        "已导入 {} 个配置项（重新加密 {} 条凭据）",
                                         res.applied_files.len(),
                                         res.imported_secrets
                                     );
@@ -2929,14 +2938,14 @@ async fn run(
                                 }
                                 push_runtime_views(&admin, &host, tx).await;
                                 let _ = tx.send(Update::Notice(if enabled {
-                                    "已启用 MCP 工具中心".into()
+                                    "已启用内置 MCP".into()
                                 } else {
-                                    "已停用并隐藏 MCP 工具中心".into()
+                                    "已停用内置 MCP".into()
                                 }));
                             }
                             Some(e) => {
                                 let _ = tx.send(Update::Error(format!(
-                                    "更新 MCP 工具开关失败：{e}"
+                                    "更新内置 MCP 开关失败：{e}"
                                 )));
                             }
                         }
@@ -2965,14 +2974,14 @@ async fn run(
                                 }
                                 push_runtime_views(&admin, &host, tx).await;
                                 let _ = tx.send(Update::Notice(if enabled {
-                                    "已启用技能库".into()
+                                    "已启用内置 Skills".into()
                                 } else {
-                                    "已停用并隐藏技能库".into()
+                                    "已停用内置 Skills".into()
                                 }));
                             }
                             (Some(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                                 let _ = tx.send(Update::Error(format!(
-                                    "更新技能库开关失败：{e}"
+                                    "更新内置 Skills 开关失败：{e}"
                                 )));
                             }
                         }
@@ -3081,7 +3090,7 @@ async fn run(
                             match t_admin.test_network_proxy(&req).await {
                                 Ok(res) => {
                                     let msg = format!(
-                                        "代理连通测试成功：HTTP {}（{}ms · {}）",
+                                        "代理连接正常（HTTP {}，{}ms，{}）",
                                         res.status, res.latency_ms, res.source
                                     );
                                     let _ = t_tx.send(Update::NetworkTestResult(Ok(res)));
@@ -3091,7 +3100,7 @@ async fn run(
                                     let msg = e.to_string();
                                     let _ = t_tx.send(Update::NetworkTestResult(Err(msg.clone())));
                                     let _ = t_tx.send(Update::Error(format!(
-                                        "代理连通测试失败：{msg}"
+                                        "代理连接失败：{msg}"
                                     )));
                                 }
                             }
@@ -3636,10 +3645,30 @@ mod tests {
             is_zip: true,
         };
         let available = manual_ota_check_feedback(&UpdateState::Available(offer.clone()), false);
-        assert!(matches!(available, Some(Update::Notice(msg)) if msg.contains("v0.4.1")));
+        assert!(
+            matches!(available, Some(Update::Notice(msg)) if msg.contains("v0.4.1") && msg.contains("系统抽屉的「更新」"))
+        );
 
         let auto_dl = manual_ota_check_feedback(&UpdateState::Available(offer), true);
         assert!(matches!(auto_dl, Some(Update::Notice(msg)) if msg.contains("自动下载")));
+
+        let ready = manual_ota_check_feedback(
+            &UpdateState::Ready(zenpie_x::ota::PreparedUpdate {
+                version: "0.4.2".into(),
+                manifest_path: PathBuf::from("/tmp/zenpie-ota/manifest.json"),
+                manifest: zenpie_x::ota::PendingManifest {
+                    version: "0.4.2".into(),
+                    family: zenpie_x::ota::AssetFamily::Desktop,
+                    entries: Vec::new(),
+                    relaunch_target: None,
+                    relaunch_args: Vec::new(),
+                },
+            }),
+            false,
+        );
+        assert!(
+            matches!(ready, Some(Update::Notice(msg)) if msg.contains("v0.4.2") && msg.contains("重启并应用更新"))
+        );
 
         let failed = manual_ota_check_feedback(&UpdateState::Failed("timeout".into()), false);
         assert!(matches!(failed, Some(Update::Error(msg)) if msg.contains("timeout")));

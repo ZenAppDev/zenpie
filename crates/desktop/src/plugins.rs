@@ -64,7 +64,7 @@ pub enum PluginCenterError {
     #[error("未启用本机 zenpie-agent 宿主")]
     LocalUnavailable,
     /// 用户确认的联合 SHA-256 与当前弹窗不一致（防 TOCTOU）。
-    #[error("确认的联合 SHA-256 与待应用版本不一致")]
+    #[error("安装包校验值不匹配，已中止安装")]
     ConfirmMismatch,
     /// 序列化/反序列化失败。
     #[error("数据解析失败：{0}")]
@@ -273,7 +273,7 @@ pub struct PluginCenterSnapshot {
 /// 权限确认框内的一条逐项权限 Diff。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
-    /// 权限类别（`HTTP(S) 域名` / `内网访问` / `总线槽位` / `持久化存储` / `本地只读路径` / `探测二进制`）。
+    /// 权限类别（`HTTP(S) 域名` / `内网访问` / `接入能力` / `持久化存储` / `本地只读路径` / `探测二进制`）。
     pub category: &'static str,
     /// 新增的权限值。
     pub value: String,
@@ -325,13 +325,12 @@ impl ApprovalDialogModel {
         if diff.added.allow_private_network {
             permission_diffs.push(PermissionDiffLine {
                 category: "内网访问",
-                value: "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝"
-                    .into(),
+                value: "允许访问局域网地址（仍禁止访问本机回环地址）".into(),
             });
         }
         for s in &diff.added.use_slots {
             permission_diffs.push(PermissionDiffLine {
-                category: "总线槽位",
+                category: "接入能力",
                 value: s.clone(),
             });
         }
@@ -383,9 +382,9 @@ impl ApprovalDialogModel {
     /// 素净摘要文案（无新增权限时的固定提示，05 规范 §6.3）。
     pub fn permission_summary(&self) -> &'static str {
         if self.kind_escalated {
-            "高危：本次更新将执行形态升格为原生 Rust 动态库（rust-dylib），请逐项核对"
+            "高风险：此版本将改用原生动态库运行（脱离沙箱），请逐项核对权限"
         } else if self.high_risk_amber {
-            "本次更新请求新增权限，需逐个独立确认"
+            "本次更新请求新增权限，需逐项独立确认"
         } else {
             "本次更新未请求新增权限"
         }

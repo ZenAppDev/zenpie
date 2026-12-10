@@ -1303,8 +1303,11 @@ pub(crate) async fn run(
             .await
             .map(|added| {
                 let message = match added.tool_count {
-                    Some(count) => format!("{} 已添加，连通测试读取到 {count} 个工具", added.id),
-                    None => format!("{} 已添加，连通测试未通过或当前插件未提供探活", added.id),
+                    Some(count) => format!("{} 已添加，连接正常（{count} 个工具）", added.id),
+                    None => format!(
+                        "{} 已添加，连接测试未通过或当前插件不支持测试连通",
+                        added.id
+                    ),
                 };
                 Response::Added(message)
             })
@@ -1355,12 +1358,12 @@ pub(crate) async fn run(
         Request::McpDeleteServer { id } => admin
             .delete_mcp_server(&id)
             .await
-            .map(|_| Response::Added(format!("已移除 MCP 服务「{id}」并清理关联凭据池")))
+            .map(|_| Response::Added(format!("已移除 MCP 服务「{id}」并清理关联密钥")))
             .map_err(|e| e.to_string()),
         Request::AddPoolKey { plugin, pool, req } => admin
             .add_pool_key(&plugin, &pool, &req)
             .await
-            .map(|_| Response::Added(format!("已向 {plugin}/{pool} 添加凭据")))
+            .map(|_| Response::Added(format!("已向 {plugin}/{pool} 添加密钥")))
             .map_err(|e| e.to_string()),
         Request::UpdatePoolKey {
             plugin,
@@ -1374,9 +1377,9 @@ pub(crate) async fn run(
                 .await
                 .map(|_| {
                     Response::Added(if rotated {
-                        format!("已轮换 {plugin}/{pool} 凭据 #{key_id} 并重置健康状态")
+                        format!("已更新 {plugin}/{pool} 密钥 {key_id} 并重置健康状态")
                     } else {
-                        format!("已更新 {plugin}/{pool} 凭据 #{key_id} 配置")
+                        format!("已更新 {plugin}/{pool} 密钥 {key_id} 配置")
                     })
                 })
                 .map_err(|e| e.to_string())
@@ -1397,7 +1400,7 @@ pub(crate) async fn run(
         } => admin
             .provider_finish(&plugin, &provider, &req)
             .await
-            .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并加密保存凭据")))
+            .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并加密保存密钥")))
             .map_err(|e| e.to_string()),
         Request::SaveSearchSources {
             plugin_id,
@@ -1435,11 +1438,9 @@ pub(crate) async fn run(
                                     priority: 0,
                                 };
                                 match admin.add_pool_key(&plugin_id, pool.trim(), &req).await {
-                                    Ok(_) => {
-                                        Ok(Response::Added("联网搜索源与 API 密钥已保存".into()))
-                                    }
+                                    Ok(_) => Ok(Response::Added("联网搜索源与密钥已保存".into())),
                                     Err(e) => Err(format!(
-                                        "搜索源已保存，但写入 API 密钥失败（可在卡片内重试）：{e}"
+                                        "搜索源已保存，但写入密钥失败（可稍后重试）：{e}"
                                     )),
                                 }
                             } else {
@@ -1490,7 +1491,7 @@ pub(crate) async fn run(
             admin
                 .put_settings("provider-std", "default", &next)
                 .await
-                .map(|_| Response::Added(format!("已删除自定义供应商实例「{id}」")))
+                .map(|_| Response::Added(format!("已移除自定义供应商实例「{id}」")))
                 .map_err(|e| e.to_string())
         }
         Request::SaveRouterSettings(next) => admin

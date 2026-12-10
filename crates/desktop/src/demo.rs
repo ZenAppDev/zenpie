@@ -200,7 +200,7 @@ impl CapabilityEligibility {
 
     /// 结合 Agent 当前同步策略（[`AgentSyncPolicy`]）进行判定。
     ///
-    /// 先检查原生机制支持，再检查是否处于私有保留或关闭了对应维度的同步。
+    /// 先检查原生机制支持，再检查是否处于不接管模式或关闭了对应维度的同步。
     pub fn check_with_policy(
         &self,
         agent_id: &str,
@@ -214,7 +214,7 @@ impl CapabilityEligibility {
         }
         if policy.mode == AgentOwnershipMode::Private {
             return EligibilityResult::Unsupported {
-                reason: "该 Agent 当前设为私有保留，不参与分配".to_string(),
+                reason: "该 Agent 当前为不接管模式，不参与分配".to_string(),
             };
         }
         match capability {
@@ -349,12 +349,32 @@ pub fn compute_agent_rolling_tps(
     compute_rolling_tps(&filtered, now_ms, window_ms)
 }
 
+/// 提取指定 Agent 最近一条真实推理请求的首字延迟（TTFT，毫秒）；无追踪记录时返回 `None`。
+pub fn compute_agent_ttft_ms(traces: &[RequestTrace], agent_id: &str) -> Option<u32> {
+    let target = normalize_agent_id(agent_id);
+    if target.is_empty() {
+        return None;
+    }
+    traces
+        .iter()
+        .filter(|t| {
+            t.kind == "inference"
+                && t.ttft_ms.is_some()
+                && t.agent
+                    .as_deref()
+                    .is_some_and(|a| normalize_agent_id(a) == target)
+        })
+        .max_by_key(|t| t.started_at_ms)
+        .and_then(|t| t.ttft_ms)
+        .map(|ms| u32::try_from(ms).unwrap_or(u32::MAX))
+}
+
 // ------------------------------------------------------------------ 离线演示数据集模型
 
 /// 演示与压力测试模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DemoMode {
-    /// 真实高频开发工作区基线数据（6 个官方 Agent 中 5 接管 1 未接管、4 个模型池、混合状态）。
+    /// 平静健康的日常工作区基线数据（5 个接管 Agent 均已同步、1 个不接管、全部活跃密钥池健康）。
     #[default]
     Normal,
     /// `break-ui` 极限压力数据（120+ 字符模型 ID、不可断行 URL、CJK/emoji、200+ 条目、极值数字与空字段）。
@@ -454,7 +474,7 @@ pub struct DemoKeyMeta {
     pub disabled: bool,
     /// 累计请求数。
     pub requests: u64,
-    /// 最近测活延迟（毫秒）。
+    /// 最近连通测试延迟（毫秒）。
     pub latency_ms: Option<u64>,
     /// 最近一次脱敏报错事实（如 429 限流）。
     pub last_error: Option<String>,
@@ -890,6 +910,11 @@ impl DemoDataset {
         compute_agent_rolling_tps(&self.traces, agent_id, self.now_ms, window_ms)
     }
 
+    /// 提取单个 Agent 最近一次推理请求的首字延迟（TTFT，毫秒）。
+    pub fn agent_ttft_ms(&self, agent_id: &str) -> Option<u32> {
+        compute_agent_ttft_ms(&self.traces, agent_id)
+    }
+
     /// 获取指定 Agent 插件的结构化行级 Diff 预览。
     pub fn preview_diff(&self, plugin_id: &str) -> Option<PreviewDiff> {
         self.previews.get(plugin_id).map(diff_preview)
@@ -973,7 +998,7 @@ fn build_normal_dataset() -> DemoDataset {
                 ..AgentSyncPolicy::default()
             },
             config_path: Some("~/.config/opencode/opencode.json".into()),
-            pending_sync: true,
+            pending_sync: false,
         },
         DemoAgent {
             agent_id: "claude".into(),
@@ -1002,7 +1027,7 @@ fn build_normal_dataset() -> DemoDataset {
                 ..AgentSyncPolicy::default()
             },
             config_path: Some("~/.claude.json".into()),
-            pending_sync: true,
+            pending_sync: false,
         },
         DemoAgent {
             agent_id: "codex".into(),
@@ -1090,7 +1115,7 @@ fn build_normal_dataset() -> DemoDataset {
                 ..AgentSyncPolicy::default()
             },
             config_path: Some("$CONFIG_DIR/zed/settings.json".into()),
-            pending_sync: true,
+            pending_sync: false,
         },
         DemoAgent {
             agent_id: "dsh".into(),
@@ -1140,7 +1165,7 @@ fn build_normal_dataset() -> DemoDataset {
             default_base_url: Some("https://zenmux.ai/api/v1".into()),
             extra_pools: vec![KeyPoolSpec {
                 pool: "zenmux-management".into(),
-                label: "Management Key".into(),
+                label: "管理密钥".into(),
                 description: Some("用于按需查询订阅配额与滚动窗口".into()),
                 purpose: Some("quota".into()),
                 optional: true,
@@ -1182,7 +1207,7 @@ fn build_normal_dataset() -> DemoDataset {
             keys: vec![
                 PoolKeyStatus {
                     id: 1,
-                    label: "主账户 · 生产".into(),
+                    label: "主账户（生产）".into(),
                     masked: "sk-a••••9f2a".into(),
                     health: "healthy".into(),
                     cooldown_secs: None,
@@ -1218,14 +1243,14 @@ fn build_normal_dataset() -> DemoDataset {
                     id: 1,
                     label: "Builder 主密钥".into(),
                     masked: "zm-b••••4a8c".into(),
-                    health: "cooldown".into(),
-                    cooldown_secs: Some(42),
+                    health: "healthy".into(),
+                    cooldown_secs: None,
                     weight: 1,
                     priority: 0,
                 },
                 PoolKeyStatus {
                     id: 2,
-                    label: "Builder 备援 #1".into(),
+                    label: "Builder 备援 1".into(),
                     masked: "zm-b••••8d2f".into(),
                     health: "healthy".into(),
                     cooldown_secs: None,
@@ -1234,7 +1259,7 @@ fn build_normal_dataset() -> DemoDataset {
                 },
                 PoolKeyStatus {
                     id: 3,
-                    label: "Builder 备援 #2".into(),
+                    label: "Builder 备援 2".into(),
                     masked: "zm-b••••1b6e".into(),
                     health: "healthy".into(),
                     cooldown_secs: None,
@@ -1320,9 +1345,9 @@ fn build_normal_dataset() -> DemoDataset {
         DemoKeyMeta {
             disabled: false,
             requests: 612,
-            latency_ms: Some(192),
-            last_error: Some("ZenMux 返回 429，Claude Code 将改用备援".into()),
-            is_primary_active: false,
+            latency_ms: Some(186),
+            last_error: None,
+            is_primary_active: true,
         },
     );
     key_meta.insert(
@@ -1332,7 +1357,7 @@ fn build_normal_dataset() -> DemoDataset {
             requests: 178,
             latency_ms: Some(205),
             last_error: None,
-            is_primary_active: true,
+            is_primary_active: false,
         },
     );
     key_meta.insert(
@@ -1531,7 +1556,7 @@ fn build_normal_dataset() -> DemoDataset {
                 provider_id: "anthropic".into(),
                 label: "Anthropic".into(),
                 status: ProviderQuotaStatus::Unsupported,
-                message: Some("Anthropic API Key 模式不提供额度查询接口".into()),
+                message: Some("Anthropic 密钥模式不提供额度查询接口".into()),
                 latency_ms: 0,
                 ..ProviderQuotaEntry::default()
             },
@@ -1548,14 +1573,14 @@ fn build_normal_dataset() -> DemoDataset {
                     unit: Some("Flows".into()),
                     account_status: Some("healthy".into()),
                     healthy: Some(true),
-                    warning: Some("5 小时窗口剩余配额低于 45%".into()),
+                    warning: None,
                     windows: vec![
-                        // 已用 68% -> 剩余 32%（< 45%，触发 Vernier Scale warn 尖端）
+                        // 已用 34% -> 剩余 66%（健康充裕，不触发顶部告警色点）
                         ProviderQuotaWindow {
                             name: "5 小时".into(),
-                            used: Some(68.0),
+                            used: Some(34.0),
                             limit: Some(100.0),
-                            usage_percent: Some(68.0),
+                            usage_percent: Some(34.0),
                             resets_at: Some("2026-12-09T19:00:00Z".into()),
                             remaining_resets: Some(2),
                             ..ProviderQuotaWindow::default()
@@ -1833,26 +1858,8 @@ fn build_normal_dataset() -> DemoDataset {
         });
     }
 
-    let pending_assignments = vec![
-        PendingAssignmentChange {
-            agent_id: "claude".into(),
-            capability: Capability::Mcp,
-            tool_id: "postgres-ro".into(),
-            kind: PendingChangeKind::Write,
-        },
-        PendingAssignmentChange {
-            agent_id: "opencode".into(),
-            capability: Capability::Skills,
-            tool_id: "verify-test".into(),
-            kind: PendingChangeKind::Remove,
-        },
-        PendingAssignmentChange {
-            agent_id: "zed".into(),
-            capability: Capability::Mcp,
-            tool_id: "fetch".into(),
-            kind: PendingChangeKind::Write,
-        },
-    ];
+    // 默认基线全部 5 个接管 Agent 处于已同步的平静健康状态（0 待写入）
+    let pending_assignments = Vec::new();
 
     let mcp_config = McpConfigDto {
         enabled: true,
@@ -2109,103 +2116,23 @@ fn build_normal_dataset() -> DemoDataset {
         default_route: Some("claude-sonnet-4-6".into()),
     };
 
-    // 真实事件追踪（在 60s 窗口内完成，分别驱动各 Agent 不同的真实 TPS 读数）
+    // 真实事件追踪（在 60s 窗口内完成，全部健康且为各 Agent 提供区分明显的 TPS 与 TTFT）
     let traces = vec![
-        // Claude: 429 限流后自动故障转移到 Anthropic 备援（输出 426 tokens / 3000ms = 142.0 TPS）
+        // OpenCode: Anthropic 直连（输出 176 tokens / 4000ms = 44.0 TPS，TTFT 38ms）
         RequestTrace {
             request_id: "req_demo_01".into(),
             instance_id: "inst_local".into(),
-            started_at_ms: now_ms - 6_500,
-            kind: "inference".into(),
-            agent: Some("claude".into()),
-            key_id: Some("key_claude".into()),
-            model: Some("claude-opus-4-6".into()),
-            protocol: Some("anthropic".into()),
-            status: 200,
-            total_ms: 3_420,
-            ttft_ms: Some(420),
-            input_tokens: Some(18_400),
-            output_tokens: Some(426),
-            cache_read_tokens: Some(14_200),
-            cache_write_tokens: Some(1_100),
-            actual_model: Some("claude-opus-4-6".into()),
-            served_model: Some("claude-opus-4-6-20260901".into()),
-            reasoning_effort: Some("high".into()),
-            reasoning_tokens: Some(180),
-            reasoning_observed: true,
-            stop_reason: Some("end_turn".into()),
-            hops: vec![
-                TraceHop {
-                    target: "provider".into(),
-                    plugin: Some("provider-zenmux".into()),
-                    provider: Some("zenmux-builder".into()),
-                    model: Some("claude-opus-4-6".into()),
-                    status: Some(429),
-                    latency_ms: 165,
-                    outcome: "failed".into(),
-                    detail: Some("ZenMux 返回 429，Claude Code 将改用备援".into()),
-                    ..TraceHop::default()
-                },
-                TraceHop {
-                    target: "provider".into(),
-                    plugin: Some("provider-std".into()),
-                    provider: Some("anthropic".into()),
-                    model: Some("claude-opus-4-6".into()),
-                    status: Some(200),
-                    latency_ms: 255,
-                    outcome: "ok".into(),
-                    ..TraceHop::default()
-                },
-            ],
-            decision: Some(RouteDecisionTrace {
-                status: "fallback".into(),
-                affinity: Some("broken".into()),
-                affinity_break_reason: Some("target_unhealthy".into()),
-                chosen_candidate: Some("anthropic-opus".into()),
-                confidence: Some(0.92),
-                effective_timeout_ms: Some(400),
-                latency_ms: 3,
-                fallback_reason: Some("rate_limited_429".into()),
-            }),
-            ..RequestTrace::default()
-        },
-        // Claude MCP 工具调用（Context7）
-        RequestTrace {
-            request_id: "req_demo_02".into(),
-            instance_id: "inst_local".into(),
-            started_at_ms: now_ms - 9_200,
-            kind: "mcp".into(),
-            agent: Some("claude".into()),
-            key_id: Some("key_claude".into()),
-            model: Some("context7".into()),
-            status: 200,
-            total_ms: 312,
-            hops: vec![TraceHop {
-                target: "mcp".into(),
-                plugin: Some("mcp-hub".into()),
-                model: Some("context7/query-docs".into()),
-                status: Some(200),
-                latency_ms: 312,
-                outcome: "ok".into(),
-                ..TraceHop::default()
-            }],
-            ..RequestTrace::default()
-        },
-        // OpenCode: Anthropic 直连（输出 504 tokens / 4000ms = 126.0 TPS）
-        RequestTrace {
-            request_id: "req_demo_03".into(),
-            instance_id: "inst_local".into(),
-            started_at_ms: now_ms - 14_000,
+            started_at_ms: now_ms - 7_500,
             kind: "inference".into(),
             agent: Some("opencode".into()),
             key_id: Some("key_opencode".into()),
             model: Some("claude-sonnet-4-6".into()),
             protocol: Some("openai".into()),
             status: 200,
-            total_ms: 4_310,
-            ttft_ms: Some(310),
+            total_ms: 4_038,
+            ttft_ms: Some(38),
             input_tokens: Some(12_800),
-            output_tokens: Some(504),
+            output_tokens: Some(176),
             cache_read_tokens: Some(9_600),
             actual_model: Some("claude-sonnet-4-6".into()),
             served_model: Some("claude-sonnet-4-6-20260901".into()),
@@ -2217,7 +2144,7 @@ fn build_normal_dataset() -> DemoDataset {
                 provider: Some("anthropic".into()),
                 model: Some("claude-sonnet-4-6".into()),
                 status: Some(200),
-                latency_ms: 310,
+                latency_ms: 38,
                 outcome: "ok".into(),
                 upstream_protocol: Some("anthropic".into()),
                 translated: true,
@@ -2232,6 +2159,72 @@ fn build_normal_dataset() -> DemoDataset {
             }),
             ..RequestTrace::default()
         },
+        // Claude Code MCP 工具调用（Context7）
+        RequestTrace {
+            request_id: "req_demo_02".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 9_800,
+            kind: "mcp".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_claude".into()),
+            model: Some("context7".into()),
+            status: 200,
+            total_ms: 142,
+            hops: vec![TraceHop {
+                target: "mcp".into(),
+                plugin: Some("mcp-hub".into()),
+                model: Some("context7/query-docs".into()),
+                status: Some(200),
+                latency_ms: 142,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            ..RequestTrace::default()
+        },
+        // Claude Code: ZenMux Builder 健康路由（输出 124 tokens / 4000ms = 31.0 TPS，TTFT 52ms）
+        RequestTrace {
+            request_id: "req_demo_03".into(),
+            instance_id: "inst_local".into(),
+            started_at_ms: now_ms - 13_000,
+            kind: "inference".into(),
+            agent: Some("claude".into()),
+            key_id: Some("key_claude".into()),
+            model: Some("claude-opus-4-6".into()),
+            protocol: Some("anthropic".into()),
+            status: 200,
+            total_ms: 4_052,
+            ttft_ms: Some(52),
+            input_tokens: Some(18_400),
+            output_tokens: Some(124),
+            cache_read_tokens: Some(14_200),
+            cache_write_tokens: Some(1_100),
+            actual_model: Some("claude-opus-4-6".into()),
+            served_model: Some("claude-opus-4-6-20260901".into()),
+            reasoning_effort: Some("high".into()),
+            reasoning_tokens: Some(180),
+            reasoning_observed: true,
+            stop_reason: Some("end_turn".into()),
+            hops: vec![TraceHop {
+                target: "provider".into(),
+                plugin: Some("provider-zenmux".into()),
+                provider: Some("zenmux-builder".into()),
+                model: Some("claude-opus-4-6".into()),
+                status: Some(200),
+                latency_ms: 52,
+                outcome: "ok".into(),
+                ..TraceHop::default()
+            }],
+            decision: Some(RouteDecisionTrace {
+                status: "affinity_hit".into(),
+                affinity: Some("hit".into()),
+                chosen_candidate: Some("zenmux-opus".into()),
+                confidence: Some(0.96),
+                effective_timeout_ms: Some(400),
+                latency_ms: 1,
+                ..RouteDecisionTrace::default()
+            }),
+            ..RequestTrace::default()
+        },
         // OpenCode MCP 联网搜索调用
         RequestTrace {
             request_id: "req_demo_04".into(),
@@ -2242,19 +2235,19 @@ fn build_normal_dataset() -> DemoDataset {
             key_id: Some("key_opencode".into()),
             model: Some("web_search".into()),
             status: 200,
-            total_ms: 540,
+            total_ms: 218,
             hops: vec![TraceHop {
                 target: "mcp".into(),
                 plugin: Some("mcp-hub".into()),
                 model: Some("web_search".into()),
                 status: Some(200),
-                latency_ms: 540,
+                latency_ms: 218,
                 outcome: "ok".into(),
                 ..TraceHop::default()
             }],
             ..RequestTrace::default()
         },
-        // Codex: OpenAI 均衡轮询（输出 294 tokens / 3000ms = 98.0 TPS）
+        // Codex: OpenAI 均衡轮询（输出 232 tokens / 4000ms = 58.0 TPS，TTFT 29ms）
         RequestTrace {
             request_id: "req_demo_05".into(),
             instance_id: "inst_local".into(),
@@ -2265,10 +2258,10 @@ fn build_normal_dataset() -> DemoDataset {
             model: Some("gpt-5.4".into()),
             protocol: Some("openai".into()),
             status: 200,
-            total_ms: 3_240,
-            ttft_ms: Some(240),
+            total_ms: 4_029,
+            ttft_ms: Some(29),
             input_tokens: Some(9_400),
-            output_tokens: Some(294),
+            output_tokens: Some(232),
             cache_read_tokens: Some(6_100),
             actual_model: Some("gpt-5.4".into()),
             served_model: Some("gpt-5.4-2026-10-01".into()),
@@ -2282,7 +2275,7 @@ fn build_normal_dataset() -> DemoDataset {
                 provider: Some("openai".into()),
                 model: Some("gpt-5.4".into()),
                 status: Some(200),
-                latency_ms: 240,
+                latency_ms: 29,
                 outcome: "ok".into(),
                 ..TraceHop::default()
             }],
@@ -2294,7 +2287,7 @@ fn build_normal_dataset() -> DemoDataset {
             }),
             ..RequestTrace::default()
         },
-        // Pi: OpenAI（输出 220 tokens / 2500ms = 88.0 TPS）
+        // Pi: OpenAI（输出 88 tokens / 4000ms = 22.0 TPS，TTFT 64ms）
         RequestTrace {
             request_id: "req_demo_06".into(),
             instance_id: "inst_local".into(),
@@ -2305,10 +2298,10 @@ fn build_normal_dataset() -> DemoDataset {
             model: Some("gpt-5.4".into()),
             protocol: Some("openai".into()),
             status: 200,
-            total_ms: 2_760,
-            ttft_ms: Some(260),
+            total_ms: 4_064,
+            ttft_ms: Some(64),
             input_tokens: Some(5_200),
-            output_tokens: Some(220),
+            output_tokens: Some(88),
             actual_model: Some("gpt-5.4".into()),
             served_model: Some("gpt-5.4-2026-10-01".into()),
             stop_reason: Some("stop".into()),
@@ -2318,13 +2311,13 @@ fn build_normal_dataset() -> DemoDataset {
                 provider: Some("openai".into()),
                 model: Some("gpt-5.4".into()),
                 status: Some(200),
-                latency_ms: 260,
+                latency_ms: 64,
                 outcome: "ok".into(),
                 ..TraceHop::default()
             }],
             ..RequestTrace::default()
         },
-        // Zed: Anthropic 经协议转换（输出 336 tokens / 3000ms = 112.0 TPS）
+        // Zed: Anthropic 经协议转换（输出 72 tokens / 4000ms = 18.0 TPS，TTFT 47ms）
         RequestTrace {
             request_id: "req_demo_07".into(),
             instance_id: "inst_local".into(),
@@ -2335,10 +2328,10 @@ fn build_normal_dataset() -> DemoDataset {
             model: Some("claude-sonnet-4-6".into()),
             protocol: Some("openai".into()),
             status: 200,
-            total_ms: 3_290,
-            ttft_ms: Some(290),
+            total_ms: 4_047,
+            ttft_ms: Some(47),
             input_tokens: Some(7_800),
-            output_tokens: Some(336),
+            output_tokens: Some(72),
             actual_model: Some("claude-sonnet-4-6".into()),
             served_model: Some("claude-sonnet-4-6-20260901".into()),
             stop_reason: Some("end_turn".into()),
@@ -2348,7 +2341,7 @@ fn build_normal_dataset() -> DemoDataset {
                 provider: Some("anthropic".into()),
                 model: Some("claude-sonnet-4-6".into()),
                 status: Some(200),
-                latency_ms: 290,
+                latency_ms: 47,
                 outcome: "ok".into(),
                 upstream_protocol: Some("anthropic".into()),
                 translated: true,
@@ -2559,7 +2552,12 @@ fn build_worst_case_dataset() -> DemoDataset {
                 true,
                 Some("凭据已吊销（401 Unauthorized）".into()),
             ),
-            8 => ("half_open", Some(12), false, Some("半开探测中".into())),
+            8 => (
+                "half_open",
+                Some(12),
+                false,
+                Some("正在尝试恢复连接".into()),
+            ),
             _ => ("healthy", None, false, None),
         };
         dense_keys.push(PoolKeyStatus {
@@ -3181,7 +3179,7 @@ mod tests {
             "context7",
         );
         assert!(!res.is_eligible());
-        assert!(res.reason().is_some_and(|r| r.contains("私有保留")));
+        assert!(res.reason().is_some_and(|r| r.contains("不接管")));
 
         // 对 Zed 批量检查全部矩阵条目：全部 Skills 应被跳过且原因统一为 "Zed 没有 Skills 机制"
         let batch = ds.eligibility.summarize_batch("zed", &ds.matrix_rows);
@@ -3226,15 +3224,22 @@ mod tests {
             assert!(agent_ids.contains(expected), "缺少官方 Agent: {expected}");
         }
 
-        // 4 个模型密钥池：含健康、故障转移备援、429 限流 warn、停用 Key 与未使用池
+        // 4 个模型密钥池：全部活跃密钥池健康无 429 限流，另含 1 把已停用密钥与 1 个未使用池
         assert_eq!(ds.keypools.len(), 4);
         assert!(ds.is_pool_used("anthropic"));
         assert!(ds.is_pool_used("zenmux-builder"));
         assert!(ds.is_pool_used("openai"));
         assert!(!ds.is_pool_used("minimax-cn"), "MiniMax 应为未使用池");
         assert_eq!(ds.active_pools().len(), 3);
+        assert!(
+            ds.keypools
+                .iter()
+                .flat_map(|kp| kp.keys.iter())
+                .all(|k| k.health != "cooldown" && k.cooldown_secs.is_none()),
+            "Normal 默认基线不应在启动时注入 429 限流密钥"
+        );
 
-        // 至少有一个配额窗口剩余 < 45%（usage_percent > 55%）
+        // 所有配额窗口保持充裕（剩余 >= 45%），默认启动保持平静无告警
         let has_low_quota = ds.provider_quotas.entries.iter().any(|e| {
             e.quota.as_ref().is_some_and(|q| {
                 q.windows
@@ -3242,9 +3247,16 @@ mod tests {
                     .any(|w| w.usage_percent.is_some_and(|u| (100.0 - u) < 45.0))
             })
         });
-        assert!(has_low_quota, "应包含至少一个剩余配额低于 45% 的 warn 池");
+        assert!(
+            !has_low_quota,
+            "Normal 默认基线所有配额应健康充裕（>= 45%）"
+        );
 
-        // 校验全部 5 种 AssignmentSyncState 均可在 Normal 模式中观察到
+        // 全部 5 个接管 Agent 均已干净同步（0 待写入）
+        assert_eq!(ds.pending_change_count(), 0);
+        assert!(ds.agents.iter().all(|a| !a.pending_sync));
+
+        // 校验默认基线中的稳定分配态（Synced / Unassigned / Unsupported）
         let mut seen_states = BTreeSet::new();
         for agent in &ds.agents {
             for row in &ds.matrix_rows {
@@ -3252,18 +3264,14 @@ mod tests {
                 seen_states.insert(format!("{state:?}"));
             }
         }
-        for expected in [
-            "Synced",
-            "Unassigned",
-            "PendingWrite",
-            "PendingRemove",
-            "Unsupported",
-        ] {
+        for expected in ["Synced", "Unassigned", "Unsupported"] {
             assert!(
                 seen_states.contains(expected),
                 "Normal 数据集缺少分配状态：{expected}"
             );
         }
+        assert!(!seen_states.contains("PendingWrite"));
+        assert!(!seen_states.contains("PendingRemove"));
 
         // 同步 Preview 可直接经 diff_util 生成结构化差异
         let claude_diff = ds
@@ -3272,12 +3280,12 @@ mod tests {
         assert!(claude_diff.summary.files_changed >= 2);
         assert!(claude_diff.summary.lines_added > 0);
 
-        // 可转换为无头会话结构
+        // 可转换为无头会话结构（9 把密钥中 8 把健康、1 把已停用）
         assert_eq!(ds.to_live_agents().len(), 6);
         let overview = ds.to_live_overview();
         assert_eq!(overview.agent_count, 6);
         assert_eq!(overview.pool_count, 4);
-        assert!(overview.key_count > overview.healthy_keys);
+        assert_eq!((overview.healthy_keys, overview.key_count), (8, 9));
         assert_eq!(ds.to_trace_rows().len(), ds.traces.len());
     }
 
@@ -3346,13 +3354,20 @@ mod tests {
         let ds = DemoDataset::normal();
         assert_eq!(compute_rolling_tps(&ds.traces, now, 0), 0.0);
 
-        // 各 Agent 真实事件 TPS 精确校验
-        assert!((ds.agent_rolling_tps("claude", DEFAULT_TPS_WINDOW_MS) - 142.0).abs() < 1e-6);
-        assert!((ds.agent_rolling_tps("opencode", DEFAULT_TPS_WINDOW_MS) - 126.0).abs() < 1e-6);
-        assert!((ds.agent_rolling_tps("codex", DEFAULT_TPS_WINDOW_MS) - 98.0).abs() < 1e-6);
-        assert!((ds.agent_rolling_tps("pi", DEFAULT_TPS_WINDOW_MS) - 88.0).abs() < 1e-6);
-        assert!((ds.agent_rolling_tps("zed", DEFAULT_TPS_WINDOW_MS) - 112.0).abs() < 1e-6);
+        // 各 Agent 真实事件 TPS 与首字延迟精确校验
+        assert!((ds.agent_rolling_tps("opencode", DEFAULT_TPS_WINDOW_MS) - 44.0).abs() < 1e-6);
+        assert!((ds.agent_rolling_tps("claude", DEFAULT_TPS_WINDOW_MS) - 31.0).abs() < 1e-6);
+        assert!((ds.agent_rolling_tps("codex", DEFAULT_TPS_WINDOW_MS) - 58.0).abs() < 1e-6);
+        assert!((ds.agent_rolling_tps("pi", DEFAULT_TPS_WINDOW_MS) - 22.0).abs() < 1e-6);
+        assert!((ds.agent_rolling_tps("zed", DEFAULT_TPS_WINDOW_MS) - 18.0).abs() < 1e-6);
         assert_eq!(ds.agent_rolling_tps("dsh", DEFAULT_TPS_WINDOW_MS), 0.0);
+
+        assert_eq!(ds.agent_ttft_ms("opencode"), Some(38));
+        assert_eq!(ds.agent_ttft_ms("claude"), Some(52));
+        assert_eq!(ds.agent_ttft_ms("codex"), Some(29));
+        assert_eq!(ds.agent_ttft_ms("pi"), Some(64));
+        assert_eq!(ds.agent_ttft_ms("zed"), Some(47));
+        assert_eq!(ds.agent_ttft_ms("dsh"), None);
 
         // 时间推进至窗口之后（全部追踪过期）时严格归零
         let future = now + DEFAULT_TPS_WINDOW_MS + 10_000;

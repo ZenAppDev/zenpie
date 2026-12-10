@@ -38,7 +38,7 @@ use crate::demo::{
     AssignmentSyncState, BatchAgentEligibility, CapabilityEligibility, DEFAULT_TPS_WINDOW_MS,
     DemoAgent, DemoDataset, DemoKeyMeta, DemoMode, DemoSkillMeta, EligibilityResult,
     PendingAssignmentChange, PendingChangeKind, SkippedAssignment, compute_agent_rolling_tps,
-    compute_rolling_tps, normalize_agent_id,
+    compute_agent_ttft_ms, compute_rolling_tps, normalize_agent_id,
 };
 use crate::diff_util::{PreviewDiff, diff_preview};
 use crate::federation::TraceRow;
@@ -140,9 +140,9 @@ impl SystemSection {
         match self {
             Self::Plugins => "插件管理",
             Self::Network => "网络代理",
-            Self::Logs => "诊断日志",
+            Self::Logs => "运行日志",
             Self::Sync => "跨设备同步",
-            Self::Federation => "联邦节点",
+            Self::Federation => "节点联邦",
             Self::Updates => "应用更新",
         }
     }
@@ -151,21 +151,21 @@ impl SystemSection {
 /// 需要两次点击确认的不可逆操作（`DESIGN.md` Buttons / Interaction Convention #4）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DangerAction {
-    /// 从密钥池永久移除一把 API Key。
+    /// 从密钥池永久移除一把密钥。
     RemovePoolKey {
         plugin: String,
         pool: String,
         key_id: u64,
     },
-    /// 删除远程 MCP 服务及其独占凭据池。
+    /// 移除远程 MCP 服务及其关联密钥。
     DeleteMcpServer { id: String },
     /// 卸载已安装插件。
     RemovePlugin { id: String, host: PluginHost },
     /// 移除已关联的联邦对等节点。
     RemovePeer { id: String },
-    /// 吊销推理 API Key。
+    /// 吊销密钥。
     RemoveApiKey { id: String },
-    /// 吊销管理面 Admin Key。
+    /// 吊销管理密钥。
     RemoveAdminKey { id: String },
     /// 移除安全域策略配置。
     RemoveZoneProfile { id: String },
@@ -178,7 +178,7 @@ impl DangerAction {
     pub fn confirm_label(&self) -> &'static str {
         match self {
             Self::RemovePoolKey { .. } => "再次点击移除密钥",
-            Self::DeleteMcpServer { .. } => "再次点击删除服务",
+            Self::DeleteMcpServer { .. } => "再次点击移除服务",
             Self::RemovePlugin { .. } => "再次点击卸载插件",
             Self::RemovePeer { .. } => "再次点击移除节点",
             Self::RemoveApiKey { .. } => "再次点击吊销密钥",
@@ -492,6 +492,7 @@ pub struct DesktopModel {
     demo_previews: BTreeMap<String, Preview>,
     demo_rollback_snapshots: BTreeMap<(String, String), DemoRollbackSnapshot>,
     demo_snapshot_seq: u64,
+    demo_quota_refresh_seq: u64,
 }
 
 impl DesktopModel {
@@ -580,6 +581,7 @@ impl DesktopModel {
             demo_previews: BTreeMap::new(),
             demo_rollback_snapshots: BTreeMap::new(),
             demo_snapshot_seq: 1,
+            demo_quota_refresh_seq: 0,
         }
     }
 
@@ -1433,14 +1435,31 @@ impl DesktopModel {
         compute_rolling_tps(&self.raw_traces, self.now_ms(), DEFAULT_TPS_WINDOW_MS)
     }
 
-    /// 单个 Agent 在 60 秒滑动窗口内的真实 TPS。
+    /// 单个 Agent 在 60 秒滑动窗口内的真实 TPS（未接管或无推理追踪时返回 `0.0`）。
     pub fn agent_tps(&self, agent_id: &str) -> f64 {
+        if self
+            .find_agent(agent_id)
+            .is_some_and(|agent| !agent.is_managed())
+        {
+            return 0.0;
+        }
         compute_agent_rolling_tps(
             &self.raw_traces,
             agent_id,
             self.now_ms(),
             DEFAULT_TPS_WINDOW_MS,
         )
+    }
+
+    /// 单个 Agent 最近一条推理请求的首字延迟（TTFT，毫秒；未接管或无追踪时返回 `None`）。
+    pub fn agent_ttft_ms(&self, agent_id: &str) -> Option<u32> {
+        if self
+            .find_agent(agent_id)
+            .is_some_and(|agent| !agent.is_managed())
+        {
+            return None;
+        }
+        compute_agent_ttft_ms(&self.raw_traces, agent_id)
     }
 
     /// 将当前追踪窗口内最近的真实请求映射为天体仪 [`RouteRequest`] 列表（按时间由旧到新）。
@@ -1905,7 +1924,7 @@ impl DesktopModel {
             format!("已为 {agent_name} {verb} {applied_count} 项能力")
         } else {
             format!(
-                "已为 {agent_name} {verb} {applied_count} 项能力，跳过 {} 项不支持组合",
+                "已为 {agent_name} {verb} {applied_count} 项能力，跳过 {} 项不支持",
                 skipped.len()
             )
         };
@@ -2009,13 +2028,13 @@ impl DesktopModel {
             "已启用密钥"
         };
         self.show_toast(
-            format!("{action}（{} #{key_id}）", self.pool_label(pool)),
+            format!("{action}（{}，编号 {key_id}）", self.pool_label(pool)),
             StatusTone::Neutral,
         );
         true
     }
 
-    /// 从密钥池移除单把 API Key（由二次点击确认后调用）。
+    /// 从密钥池移除单把密钥（由二次点击确认后调用）。
     pub fn remove_pool_key(&mut self, plugin: &str, pool: &str, key_id: u64) -> bool {
         let Some(kp) = self
             .keypools
@@ -2033,25 +2052,210 @@ impl DesktopModel {
             .remove(&(plugin.to_string(), pool.to_string(), key_id));
         self.mark_event_lit(format!("pool:{pool}"));
         self.show_toast(
-            format!("已移除密钥（{} #{key_id}）", self.pool_label(pool)),
+            format!("已移除密钥（{}，编号 {key_id}）", self.pool_label(pool)),
             StatusTone::Neutral,
         );
         true
     }
 
-    /// 演示模式立即刷新供应商配额并点亮 `live` 事件时间戳。
+    /// 判断离线演示模式当前是否开启了 429 限流故障转移模拟。
+    pub fn is_demo_429_simulated(&self) -> bool {
+        if !self.is_demo() {
+            return false;
+        }
+        let Some(pool) = self
+            .find_pool("anthropic")
+            .or_else(|| self.keypools.first())
+        else {
+            return false;
+        };
+        pool.keys.iter().any(|k| {
+            let disabled = self
+                .key_meta(&pool.plugin, &pool.pool, k.id)
+                .is_some_and(|m| m.disabled);
+            !disabled && key_health_status(k) == NodeStatus::Warn
+        })
+    }
+
+    /// 离线演示模式按需切换 Anthropic 主密钥在健康与 429 冷却之间的状态（不污染默认启动态）。
+    pub fn toggle_demo_429_simulation(&mut self) -> bool {
+        if !self.is_demo() {
+            return false;
+        }
+        let Some(pool_ix) = self
+            .keypools
+            .iter()
+            .position(|p| p.pool == "anthropic")
+            .or_else(|| {
+                self.keypools.iter().position(|p| {
+                    p.keys.iter().any(|k| {
+                        !self
+                            .key_meta
+                            .get(&(p.plugin.clone(), p.pool.clone(), k.id))
+                            .is_some_and(|m| m.disabled)
+                    })
+                })
+            })
+        else {
+            return false;
+        };
+
+        let plugin = self.keypools[pool_ix].plugin.clone();
+        let pool_name = self.keypools[pool_ix].pool.clone();
+        let strategy = self.keypools[pool_ix].strategy.clone();
+        let pool_label = self.pool_label(&pool_name);
+
+        let target_key_ix = self.keypools[pool_ix]
+            .keys
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| {
+                !self
+                    .key_meta
+                    .get(&(plugin.clone(), pool_name.clone(), k.id))
+                    .is_some_and(|m| m.disabled)
+            })
+            .min_by_key(|(_, k)| (k.priority, k.id))
+            .map(|(ix, _)| ix);
+
+        let Some(target_key_ix) = target_key_ix else {
+            return false;
+        };
+
+        let target_key_id = self.keypools[pool_ix].keys[target_key_ix].id;
+        let currently_limited =
+            key_health_status(&self.keypools[pool_ix].keys[target_key_ix]) == NodeStatus::Warn;
+
+        if currently_limited {
+            let key = &mut self.keypools[pool_ix].keys[target_key_ix];
+            key.health = "healthy".to_string();
+            key.cooldown_secs = None;
+            let meta = self
+                .key_meta
+                .entry((plugin.clone(), pool_name.clone(), target_key_id))
+                .or_default();
+            meta.last_error = None;
+        } else {
+            let key = &mut self.keypools[pool_ix].keys[target_key_ix];
+            key.health = "cooldown".to_string();
+            key.cooldown_secs = Some(42);
+            let meta = self
+                .key_meta
+                .entry((plugin.clone(), pool_name.clone(), target_key_id))
+                .or_default();
+            meta.last_error = Some(format!("{pool_label} 返回 429，请求已切换至备援密钥"));
+        }
+
+        // 重新同步该密钥池的主承接标记（failover 切至下一个健康备援，round_robin 保持健康密钥均活跃）
+        let is_failover = strategy.eq_ignore_ascii_case("failover");
+        let next_primary_id = if is_failover {
+            self.keypools[pool_ix]
+                .keys
+                .iter()
+                .filter(|k| {
+                    !self
+                        .key_meta
+                        .get(&(plugin.clone(), pool_name.clone(), k.id))
+                        .is_some_and(|m| m.disabled)
+                        && key_health_status(k) == NodeStatus::Neutral
+                })
+                .min_by_key(|k| (k.priority, k.id))
+                .map(|k| k.id)
+        } else {
+            None
+        };
+        for k in &self.keypools[pool_ix].keys {
+            let entry = self
+                .key_meta
+                .entry((plugin.clone(), pool_name.clone(), k.id))
+                .or_default();
+            entry.is_primary_active = if is_failover {
+                next_primary_id == Some(k.id)
+            } else {
+                !entry.disabled && key_health_status(k) == NodeStatus::Neutral
+            };
+        }
+
+        // 同步刷新 overview 里的健康密钥计数
+        let healthy_keys = self
+            .keypools
+            .iter()
+            .map(|kp| self.pool_available_key_counts(kp).0)
+            .sum();
+        if let Some(overview) = self.overview.as_mut() {
+            overview.healthy_keys = healthy_keys;
+        }
+
+        self.mark_event_lit(format!("pool:{pool_name}"));
+        if currently_limited {
+            self.show_toast(
+                format!("已关闭 429 限流模拟：{pool_label} 主密钥已恢复正常"),
+                StatusTone::Live,
+            );
+        } else {
+            self.show_toast(
+                format!("已开启 429 限流模拟：{pool_label} 主密钥冷却中，请求已切换至备援"),
+                StatusTone::Warn,
+            );
+        }
+        true
+    }
+
+    /// 演示模式立即刷新供应商配额，微调配额占用与延迟以驱动游标刻度尺弹簧并点亮 `live` 事件。
     pub fn refresh_quotas_demo(&mut self) {
+        const USAGE_DELTAS: [f64; 6] = [4.0, 5.0, -3.0, 4.0, -6.0, -4.0];
+        const LATENCY_DELTAS: [i64; 6] = [-8, 12, -6, 9, -11, 4];
+
         self.provider_quotas_loading = false;
         let now_secs = self.now_ms() / 1000;
         self.provider_quotas.fetched_at = now_secs;
+        let step = self.demo_quota_refresh_seq as usize;
+        self.demo_quota_refresh_seq = self.demo_quota_refresh_seq.wrapping_add(1);
+
         let ids: Vec<String> = self
             .provider_quotas
             .entries
             .iter_mut()
-            .map(|entry| {
+            .enumerate()
+            .map(|(ix, entry)| {
                 if entry.latency_ms > 0 {
-                    // 确定性微调探测延迟，体现真实刷新结果
-                    entry.latency_ms = entry.latency_ms.saturating_sub(6).max(48);
+                    let delta = LATENCY_DELTAS[(step + ix) % LATENCY_DELTAS.len()];
+                    let next = (entry.latency_ms as i64 + delta).clamp(48, 420) as u64;
+                    entry.latency_ms = next;
+                }
+                if entry.status == zenpie_api::ProviderQuotaStatus::Ok
+                    && let Some(snapshot) = entry.quota.as_mut()
+                {
+                    let delta = USAGE_DELTAS[(step + ix) % USAGE_DELTAS.len()];
+                    for window in &mut snapshot.windows {
+                        if let Some(used_pct) = window.usage_percent
+                            && (0.0..=100.0).contains(&used_pct)
+                        {
+                            let mut next_pct = (used_pct + delta).clamp(4.0, 96.0);
+                            if (next_pct - used_pct).abs() < 0.1 {
+                                next_pct = (used_pct - delta).clamp(4.0, 96.0);
+                            }
+                            let rounded_pct = (next_pct * 10.0).round() / 10.0;
+                            window.usage_percent = Some(rounded_pct);
+                            if let Some(limit) = window.limit
+                                && limit > 0.0
+                            {
+                                let next_used =
+                                    ((limit * rounded_pct / 100.0) * 100.0).round() / 100.0;
+                                window.used = Some(next_used);
+                            }
+                        }
+                    }
+                    if snapshot.currency.as_deref() == Some("usd")
+                        && snapshot.balance.is_some()
+                        && let Some(first) = snapshot.windows.first()
+                        && let (Some(used), Some(limit)) = (first.used, first.limit)
+                        && limit > 0.0
+                    {
+                        let next_bal = (limit - used).max(0.0);
+                        snapshot.balance = Some(next_bal);
+                        snapshot.display = Some(format!("${next_bal:.2}"));
+                    }
                 }
                 entry.provider_id.clone()
             })
@@ -2169,28 +2373,28 @@ impl DesktopModel {
         }
         self.mark_event_lit("hub:mcp");
         let label = if enabled {
-            "已启用内置 MCP Hub"
+            "已启用内置 MCP"
         } else {
-            "已停用内置 MCP Hub"
+            "已停用内置 MCP"
         };
         self.show_toast(label, StatusTone::Neutral);
     }
 
-    /// 启停内置 Skills Hub。
+    /// 启停内置 Skills 能力。
     pub fn set_skills_enabled(&mut self, enabled: bool) {
         if let Some(status) = self.gateway_status.as_mut() {
             status.skills_enabled = enabled;
         }
         self.mark_event_lit("hub:skills");
         let label = if enabled {
-            "已启用内置 Skills Hub"
+            "已启用内置 Skills"
         } else {
-            "已停用内置 Skills Hub"
+            "已停用内置 Skills"
         };
         self.show_toast(label, StatusTone::Neutral);
     }
 
-    /// 演示模式测活指定远程 MCP 服务，并点亮 1.4s `live` 延迟读数。
+    /// 演示模式测试指定远程 MCP 服务连通性，并点亮 1.4s `live` 延迟读数。
     pub fn test_mcp_server_demo(&mut self, server_id: &str) -> Option<McpServerTestResult> {
         let server = self.mcp_servers.iter().find(|s| s.id == server_id)?;
         let label = server.label.clone();
@@ -2200,19 +2404,19 @@ impl DesktopModel {
             ok: true,
             tool_count: Some(6 + (server_id.len() % 5)),
             latency_ms,
-            message: Some(format!("{label} 连通正常，耗时 {latency_ms}ms")),
+            message: Some(format!("{label} 连接正常（{latency_ms}ms）")),
         };
         self.mcp_test_results
             .insert(server_id.to_string(), result.clone());
         self.mark_event_lit(format!("mcp:{server_id}"));
         self.show_toast(
-            format!("{label} 测活成功（{latency_ms}ms）"),
+            format!("{label} 连接正常（{latency_ms}ms）"),
             StatusTone::Live,
         );
         Some(result)
     }
 
-    /// 删除指定远程 MCP 服务（由二次点击确认后调用）。
+    /// 移除指定远程 MCP 服务（由二次点击确认后调用）。
     pub fn delete_mcp_server(&mut self, server_id: &str) -> bool {
         let before = self.mcp_servers.len();
         self.mcp_servers.retain(|s| s.id != server_id);
@@ -2230,7 +2434,7 @@ impl DesktopModel {
         self.recompute_pending_assignments();
 
         if self.mcp_servers.len() < before {
-            self.show_toast(format!("已删除 MCP 服务 {server_id}"), StatusTone::Neutral);
+            self.show_toast(format!("已移除 MCP 服务 {server_id}"), StatusTone::Neutral);
             true
         } else {
             false
@@ -2245,13 +2449,13 @@ impl DesktopModel {
         self.show_toast("已保存联网搜索源配置", StatusTone::Neutral);
     }
 
-    /// 保存全局受管规则文本。
+    /// 保存全局规则文本。
     pub fn save_global_rules_local(&mut self, content: String) {
         self.global_rules.bytes = content.len();
         self.global_rules.exists = true;
         self.global_rules.content = content;
         self.mark_event_lit("rules");
-        self.show_toast("已保存全局受管规则", StatusTone::Neutral);
+        self.show_toast("已保存全局规则", StatusTone::Neutral);
     }
 
     /// 保存桌面端本地偏好配置。
@@ -2618,12 +2822,12 @@ impl DesktopModel {
             Update::McpServerTested(result) => {
                 let id = result.id.clone();
                 let toast_msg = if result.ok {
-                    format!("{} 测活成功（{}ms）", id, result.latency_ms)
+                    format!("{} 连接正常（{}ms）", id, result.latency_ms)
                 } else {
                     result
                         .message
                         .clone()
-                        .unwrap_or_else(|| format!("{id} 测活失败"))
+                        .unwrap_or_else(|| format!("{id} 连接失败"))
                 };
                 let tone = if result.ok {
                     StatusTone::Live
@@ -2660,10 +2864,10 @@ impl DesktopModel {
                 self.network_testing = false;
                 let (msg, tone) = match &result {
                     Ok(ok) => (
-                        format!("代理探测成功（HTTP {} · {}ms）", ok.status, ok.latency_ms),
+                        format!("代理连接正常（HTTP {}，{}ms）", ok.status, ok.latency_ms),
                         StatusTone::Live,
                     ),
-                    Err(err) => (format!("代理探测失败：{err}"), StatusTone::Err),
+                    Err(err) => (format!("代理连接失败：{err}"), StatusTone::Err),
                 };
                 self.network_test_result = Some(result);
                 self.mark_event_lit("network:proxy");
@@ -3776,6 +3980,16 @@ impl DesktopStore {
         }
     }
 
+    /// 演示模式按需切换 Anthropic 主密钥 429 限流模拟（不污染默认启动态）。
+    pub fn toggle_demo_429_simulation(&mut self, cx: &mut Context<Self>) {
+        if self.model.toggle_demo_429_simulation() {
+            if let Some(toast) = self.model.toast.clone() {
+                cx.emit(StoreEvent::ToastShown(toast));
+            }
+            cx.notify();
+        }
+    }
+
     /// 按需刷新所有支持配额查询的供应商余额与滚动窗口。
     pub fn refresh_provider_quotas(&mut self, cx: &mut Context<Self>) {
         if self.model.is_demo() {
@@ -3962,7 +4176,7 @@ impl DesktopStore {
                     self.send_command(Command::RemovePeer { id: id.clone() });
                 }
                 self.model
-                    .show_toast(format!("已移除联邦节点 {id}"), StatusTone::Neutral);
+                    .show_toast(format!("已移除节点 {id}"), StatusTone::Neutral);
             }
             DangerAction::RemoveApiKey { id } => {
                 self.model.api_keys.retain(|k| k.id != *id);
@@ -3970,7 +4184,7 @@ impl DesktopStore {
                     self.send_command(Command::RemoveApiKey { id: id.clone() });
                 }
                 self.model
-                    .show_toast(format!("已吊销推理密钥 {id}"), StatusTone::Neutral);
+                    .show_toast(format!("已吊销密钥 {id}"), StatusTone::Neutral);
             }
             DangerAction::RemoveAdminKey { id } => {
                 self.model.admin_keys.retain(|k| k.id != *id);
@@ -4171,7 +4385,7 @@ impl DesktopStore {
             self.model.network_test_result = Some(Ok(result));
             self.model.mark_event_lit("network:proxy");
             self.model
-                .show_toast("代理探测成功（HTTP 200 · 128ms）", StatusTone::Live);
+                .show_toast("代理连接正常（HTTP 200，128ms）", StatusTone::Live);
         } else {
             self.model.network_testing = true;
             self.send_command(Command::TestNetworkProxy { config, test_url });
@@ -4575,19 +4789,40 @@ mod tests {
 
     #[test]
     fn demo_normal_and_worst_case_boot_cleanly_with_valid_defaults() {
-        let normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let mut normal = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
         assert_eq!(normal.mode(), StoreMode::Demo(DemoMode::Normal));
         assert!(normal.is_demo());
         assert_eq!(normal.managed_agent_count(), (5, 6));
         assert_eq!(normal.selected_agent_id.as_deref(), Some("opencode"));
-        assert_eq!(normal.pending_write_count(), 3);
+        assert_eq!(normal.pending_write_count(), 0);
         assert!(normal.current_tps() > 0.0);
+        assert!(!normal.is_demo_429_simulated());
 
-        let badges = normal.nav_badges();
-        assert_eq!(badges.workbench, Some(StatusTone::Warn));
-        assert_eq!(badges.capabilities, Some(StatusTone::Warn));
-        // ZenMux 在 Normal 夹具中含 429 限流与低配额，模型页提示点应为 Warn
-        assert_eq!(badges.models, Some(StatusTone::Warn));
+        // 平静健康默认基线：顶部三个页签均无告警色点
+        assert_eq!(normal.nav_badges(), NavBadges::default());
+
+        // 每个已接管 Agent 均具备独立真实的 TPS 与 TTFT，未接管 Agent 严格为 0.0 / None
+        assert!((normal.agent_tps("opencode") - 44.0).abs() < 1e-6);
+        assert_eq!(normal.agent_ttft_ms("opencode"), Some(38));
+        assert!((normal.agent_tps("claude") - 31.0).abs() < 1e-6);
+        assert_eq!(normal.agent_ttft_ms("claude"), Some(52));
+        assert!((normal.agent_tps("codex") - 58.0).abs() < 1e-6);
+        assert_eq!(normal.agent_ttft_ms("codex"), Some(29));
+        assert!((normal.agent_tps("pi") - 22.0).abs() < 1e-6);
+        assert_eq!(normal.agent_ttft_ms("pi"), Some(64));
+        assert!((normal.agent_tps("zed") - 18.0).abs() < 1e-6);
+        assert_eq!(normal.agent_ttft_ms("zed"), Some(47));
+        assert_eq!(normal.agent_tps("dsh"), 0.0);
+        assert_eq!(normal.agent_ttft_ms("dsh"), None);
+
+        // 按需开启/关闭 429 限流模拟：仅在手动触发时将 Anthropic 切为 Warn 故障转移并可恢复
+        assert!(normal.toggle_demo_429_simulation());
+        assert!(normal.is_demo_429_simulated());
+        assert_eq!(normal.nav_badges().models, Some(StatusTone::Warn));
+        assert_eq!(normal.nav_badges().workbench, None);
+        assert!(normal.toggle_demo_429_simulation());
+        assert!(!normal.is_demo_429_simulated());
+        assert_eq!(normal.nav_badges(), NavBadges::default());
 
         let worst = DesktopModel::from_demo(DemoMode::WorstCase, NavTab::Capabilities);
         assert_eq!(worst.mode(), StoreMode::Demo(DemoMode::WorstCase));
@@ -4601,13 +4836,67 @@ mod tests {
         assert_eq!(empty.pending_write_count(), 0);
         assert_eq!(empty.current_tps(), 0.0);
         assert_eq!(empty.nav_badges(), NavBadges::default());
+
+        // 系统抽屉标签与不可逆动作文案统一校验
+        assert_eq!(SystemSection::Logs.label(), "运行日志");
+        assert_eq!(SystemSection::Federation.label(), "节点联邦");
+        assert_eq!(SystemSection::Updates.label(), "应用更新");
+        assert_eq!(
+            DangerAction::DeleteMcpServer { id: "demo".into() }.confirm_label(),
+            "再次点击移除服务"
+        );
+
+        // refresh_quotas_demo 确定性 6 步微调循环：每次刷新都驱动游标刻度尺且在 Normal 模式下保持充裕配额
+        let initial_zm = normal
+            .provider_quotas()
+            .entries
+            .iter()
+            .find(|e| e.provider_id == "zenmux-builder")
+            .and_then(|e| e.quota.as_ref())
+            .and_then(|q| q.windows.first())
+            .and_then(|w| w.usage_percent)
+            .expect("zenmux quota");
+        let mut prev_zm = initial_zm;
+        for _ in 0..6 {
+            normal.refresh_quotas_demo();
+            let cur = normal
+                .provider_quotas()
+                .entries
+                .iter()
+                .find(|e| e.provider_id == "zenmux-builder")
+                .and_then(|e| e.quota.as_ref())
+                .and_then(|q| q.windows.first())
+                .and_then(|w| w.usage_percent)
+                .expect("zenmux quota");
+            assert!(
+                (cur - prev_zm).abs() >= 1.0,
+                "每次刷新应产生可感知的配额变动"
+            );
+            assert!(!normal.is_provider_quota_low("zenmux-builder"));
+            prev_zm = cur;
+        }
+        assert!(
+            (prev_zm - initial_zm).abs() < 0.1,
+            "6 步循环后应回到基线配额"
+        );
+
+        // 将已接管 Agent 切为不接管后，agent_tps / agent_ttft_ms 必须严格归零 / 返回 None
+        let mut private_policy = normal
+            .find_agent("opencode")
+            .expect("opencode")
+            .policy
+            .clone();
+        private_policy.mode = AgentOwnershipMode::Private;
+        assert!(normal.save_agent_sync_policy("opencode", private_policy));
+        assert_eq!(normal.agent_tps("opencode"), 0.0);
+        assert_eq!(normal.agent_ttft_ms("opencode"), None);
     }
 
     #[test]
     fn bidirectional_workbench_and_capabilities_toggle_stays_synchronized() {
         let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
         let initial_pending = model.pending_write_count();
-        assert_eq!(initial_pending, 3);
+        assert_eq!(initial_pending, 0);
 
         // 1. 工作台为 pi 开启未分配的 github（MCP）-> 立即变为 PendingWrite，待写入数 +1
         let outcome = model.toggle_tool_assignment("pi", Capability::Mcp, "github");
@@ -4736,6 +5025,10 @@ mod tests {
     #[test]
     fn sync_diff_plan_preview_apply_and_rollback_cycle_works_end_to_end() {
         let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Capabilities);
+
+        // 先为 claude 产生一条待写入能力分配，再从能力页点击「预览 Diff」
+        let toggled = model.toggle_tool_assignment("claude", Capability::Skills, "docstrata");
+        assert!(matches!(toggled, AssignmentToggleOutcome::Toggled { .. }));
 
         // 从能力页点击「预览 Diff」：跳转工作台、选中 claude 并打开 SyncDiffSession
         let planned = model.open_agent_diff("claude");
@@ -4928,7 +5221,7 @@ mod tests {
 
     #[test]
     fn orrery_scene_projection_filters_unmanaged_agents_and_unused_resources() {
-        let model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
+        let mut model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Workbench);
         let input = model.orrery_scene_input();
         let active = project_active_scene(&input);
 
@@ -4939,7 +5232,7 @@ mod tests {
         // MiniMax CN 未被任何已接管 Agent 路由使用，不应出现在天体仪上
         assert!(!active.pools.iter().any(|p| p.id == "minimax-cn"));
 
-        // 天体仪可用密钥口径与工作台路由条、模型页严格一致（排除 429 限流与停用 Key）
+        // 天体仪可用密钥口径与工作台路由条、模型页严格一致（排除停用与限流密钥）
         for projected in &active.pools {
             let kp = model
                 .find_pool(&projected.id)
@@ -4956,23 +5249,41 @@ mod tests {
             .iter()
             .find(|p| p.id == "zenmux-builder")
             .expect("zenmux-builder 池应出现在天体仪上");
-        assert_eq!((zenmux.available_keys, zenmux.total_keys), (2, 3));
-        assert!(active.pools.iter().any(|p| p.id == "anthropic"));
-        assert!(active.pools.iter().any(|p| p.id == "zenmux-builder"));
-
-        // ZenMux 存在 429 限流 Key，对象级状态色应为 Warn；OpenAI 保持 Neutral
-        let zenmux = active
+        assert_eq!((zenmux.available_keys, zenmux.total_keys), (3, 3));
+        assert_eq!(zenmux.status, NodeStatus::Neutral);
+        let anthropic = active
             .pools
             .iter()
-            .find(|p| p.id == "zenmux-builder")
-            .expect("zenmux-builder 应在激活池中");
-        assert_eq!(zenmux.status, NodeStatus::Warn);
+            .find(|p| p.id == "anthropic")
+            .expect("anthropic 池应出现在天体仪上");
+        assert_eq!((anthropic.available_keys, anthropic.total_keys), (2, 3));
+        assert_eq!(anthropic.status, NodeStatus::Neutral);
         let openai = active
             .pools
             .iter()
             .find(|p| p.id == "openai")
             .expect("openai 应在激活池中");
         assert_eq!(openai.status, NodeStatus::Neutral);
+
+        // 手动触发 429 模拟后，仅 Anthropic 变为 Warn（可用密钥降至 1/3），其余池保持 Neutral
+        assert!(model.toggle_demo_429_simulation());
+        let failover_scene = project_active_scene(&model.orrery_scene_input());
+        let anthropic_warn = failover_scene
+            .pools
+            .iter()
+            .find(|p| p.id == "anthropic")
+            .expect("anthropic 应在激活池中");
+        assert_eq!(anthropic_warn.status, NodeStatus::Warn);
+        assert_eq!(
+            (anthropic_warn.available_keys, anthropic_warn.total_keys),
+            (1, 3)
+        );
+        let openai_still_calm = failover_scene
+            .pools
+            .iter()
+            .find(|p| p.id == "openai")
+            .expect("openai 仍在激活池中");
+        assert_eq!(openai_still_calm.status, NodeStatus::Neutral);
 
         // 未分配的 linear-docs / sql-tuning 不应出现在天体仪工具星点中
         assert!(!active.tools.iter().any(|t| t.id == "linear-docs"));
@@ -5089,8 +5400,39 @@ mod tests {
 
         store.update(cx, |s, cx| {
             assert!(s.model().is_demo());
+            let before_usage = s
+                .model()
+                .provider_quotas()
+                .entries
+                .iter()
+                .find(|e| e.provider_id == "zenmux-builder")
+                .and_then(|e| e.quota.as_ref())
+                .and_then(|q| q.windows.first())
+                .and_then(|w| w.usage_percent)
+                .expect("zenmux 初始配额应存在");
             s.refresh_provider_quotas(cx);
             assert!(s.model().is_event_lit("quotas", s.model().now_ms()));
+            let after_usage = s
+                .model()
+                .provider_quotas()
+                .entries
+                .iter()
+                .find(|e| e.provider_id == "zenmux-builder")
+                .and_then(|e| e.quota.as_ref())
+                .and_then(|q| q.windows.first())
+                .and_then(|w| w.usage_percent)
+                .expect("刷新后 zenmux 配额应存在");
+            assert!(
+                (after_usage - before_usage).abs() >= 1.0,
+                "刷新演示配额应微调用量占比以驱动游标弹簧（before={before_usage}, after={after_usage}）"
+            );
+
+            // 验证 DesktopStore 按需切换 429 限流模拟
+            assert!(!s.model().is_demo_429_simulated());
+            s.toggle_demo_429_simulation(cx);
+            assert!(s.model().is_demo_429_simulated());
+            s.toggle_demo_429_simulation(cx);
+            assert!(!s.model().is_demo_429_simulated());
 
             s.set_provider_model_enabled("provider-std", "openai", "gpt-5.4", false, cx);
             let openai_entry = s
