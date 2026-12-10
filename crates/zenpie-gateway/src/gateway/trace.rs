@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use zenpie_api::{RequestTrace, TraceHop};
 
@@ -50,22 +50,6 @@ pub(crate) struct TraceTelemetry {
     pub(crate) stop_reason: Option<String>,
     pub(crate) web_search_requests: Option<u32>,
     pub(crate) web_search_mode: Option<String>,
-}
-
-/// 跨请求聚合的 Token、Cache 命中与首字速度（TTFT）汇总指标。
-#[allow(dead_code)]
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct TraceUsageSummary {
-    pub(crate) inference_requests: usize,
-    pub(crate) input_tokens: u64,
-    pub(crate) output_tokens: u64,
-    pub(crate) cache_read_tokens: u64,
-    pub(crate) cache_write_tokens: u64,
-    pub(crate) cache_hit_rate_pct: Option<f64>,
-    pub(crate) avg_ttft_ms: Option<u64>,
-    pub(crate) p50_ttft_ms: Option<u64>,
-    pub(crate) avg_latency_ms: Option<u64>,
-    pub(crate) output_tokens_per_sec: Option<f64>,
 }
 
 impl TraceStore {
@@ -156,13 +140,6 @@ impl TraceStore {
         }
     }
 
-    /// 聚合当前环形缓冲中推理请求的 Token、Cache 命中率、TTFT 与输出速率。
-    #[allow(dead_code)]
-    pub(crate) fn summarize_usage(&self) -> TraceUsageSummary {
-        let items = lock(&self.items);
-        summarize_traces(items.iter())
-    }
-
     /// 最新在前；`request_id` 给定时只返回该 ID 的记录。
     pub(crate) fn query(&self, request_id: Option<&str>, limit: usize) -> Vec<RequestTrace> {
         let limit = limit.clamp(1, MAX_LIMIT);
@@ -176,79 +153,6 @@ impl TraceStore {
     }
 }
 
-fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
-
-/// 计算一批追踪记录的 Token / Cache 命中率 / TTFT / 输出速率聚合摘要。
-#[allow(dead_code)]
-pub(crate) fn summarize_traces<'a>(
-    traces: impl IntoIterator<Item = &'a RequestTrace>,
-) -> TraceUsageSummary {
-    let mut sum = TraceUsageSummary::default();
-    let mut ttfts: Vec<u64> = Vec::new();
-    let mut latency_sum: u64 = 0;
-    let mut tps_tokens: u64 = 0;
-    let mut tps_gen_ms: u64 = 0;
-
-    for t in traces {
-        if t.kind != "inference" {
-            continue;
-        }
-        sum.inference_requests += 1;
-        latency_sum = latency_sum.saturating_add(t.total_ms);
-        if let Some(ttft) = t.ttft_ms {
-            ttfts.push(ttft);
-        }
-        if let Some(inp) = t.input_tokens {
-            sum.input_tokens = sum.input_tokens.saturating_add(inp);
-        }
-        if let Some(out) = t.output_tokens {
-            sum.output_tokens = sum.output_tokens.saturating_add(out);
-            let gen_ms = match t.ttft_ms {
-                Some(ttft) if t.total_ms > ttft => t.total_ms - ttft,
-                _ => t.total_ms,
-            };
-            if out > 0 && gen_ms > 0 {
-                tps_tokens = tps_tokens.saturating_add(out);
-                tps_gen_ms = tps_gen_ms.saturating_add(gen_ms);
-            }
-        }
-        if let Some(cr) = t.cache_read_tokens {
-            sum.cache_read_tokens = sum.cache_read_tokens.saturating_add(cr);
-        }
-        if let Some(cw) = t.cache_write_tokens {
-            sum.cache_write_tokens = sum.cache_write_tokens.saturating_add(cw);
-        }
-    }
-
-    if sum.input_tokens > 0 {
-        sum.cache_hit_rate_pct = Some(
-            ((sum.cache_read_tokens as f64 / sum.input_tokens as f64) * 100.0).clamp(0.0, 100.0),
-        );
-    }
-    if !ttfts.is_empty() {
-        ttfts.sort_unstable();
-        let total_ttft: u64 = ttfts.iter().copied().sum();
-        sum.avg_ttft_ms = Some(total_ttft / ttfts.len() as u64);
-        let mid = ttfts.len() / 2;
-        sum.p50_ttft_ms = Some(if ttfts.len() % 2 == 1 {
-            ttfts[mid]
-        } else {
-            (ttfts[mid - 1] + ttfts[mid]) / 2
-        });
-    }
-    if sum.inference_requests > 0 {
-        sum.avg_latency_ms = Some(latency_sum / sum.inference_requests as u64);
-    }
-    if tps_tokens > 0 && tps_gen_ms > 0 {
-        sum.output_tokens_per_sec = Some(tps_tokens as f64 / (tps_gen_ms as f64 / 1000.0));
-    }
-    sum
-}
-
 /// 构造中的一条追踪（请求处理过程中逐步填充）。
 #[derive(Debug)]
 pub(crate) struct TraceBuilder {
@@ -258,7 +162,7 @@ pub(crate) struct TraceBuilder {
 
 impl TraceBuilder {
     pub(crate) fn new(instance_id: &str, kind: &str) -> Self {
-        Self::new_at(instance_id, kind, unix_ms())
+        Self::new_at(instance_id, kind, zenpie_x::now_unix_ms())
     }
 
     pub(crate) fn new_at(instance_id: &str, kind: &str, started_at_ms: u64) -> Self {
@@ -388,17 +292,5 @@ mod tests {
         assert_eq!(latest[0].stop_reason.as_deref(), Some("end_turn"));
         assert_eq!(latest[0].web_search_requests, Some(2));
         assert_eq!(latest[0].web_search_mode.as_deref(), Some("emulated"));
-
-        let summary = store.summarize_usage();
-        assert_eq!(summary.inference_requests, 1);
-        assert_eq!(summary.input_tokens, 1_000);
-        assert_eq!(summary.output_tokens, 200);
-        assert_eq!(summary.cache_read_tokens, 750);
-        assert_eq!(summary.cache_write_tokens, 100);
-        assert_eq!(summary.cache_hit_rate_pct, Some(75.0));
-        assert_eq!(summary.avg_ttft_ms, Some(400));
-        assert_eq!(summary.p50_ttft_ms, Some(400));
-        // 200 tokens / (2400 - 400)ms = 100 tok/s
-        assert!((summary.output_tokens_per_sec.expect("tps") - 100.0).abs() < 1e-6);
     }
 }

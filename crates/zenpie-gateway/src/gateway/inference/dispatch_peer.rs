@@ -1,0 +1,818 @@
+//! 联邦对等节点（`target = "peer"`）单跳候选转发、安全域门禁与跨协议兜底转换。
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use zenpie_api::{NetworkZone, PeerHealth, TraceHop, federation_headers};
+use zenpie_host::bus::PluginError;
+use zenpie_host::wasm::Body;
+
+use super::auth::pipeline_error_for;
+use super::catalog::{is_pure_passthrough_slice, normalize_protocol_list};
+use super::dispatch::{
+    CandidateStep, DispatchMeta, DispatchState, headers_map_to_wire,
+    peer_catalog_supports_passthrough, resolve_peer_target_protocol,
+};
+use super::route_resolve::{
+    OutcomeArgs, RouteCandidate, ms_since, peer_hop, report_outcome, resolve_peer_forward_headers,
+};
+use super::validate_gemini_model;
+use crate::gateway::federation::build_peer_http;
+use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
+use crate::gateway::protocol::{
+    TranslationError, attach_warning_header, normalize_protocol, same_protocol,
+};
+use crate::gateway::routing::should_break_affinity;
+use crate::gateway::trace::hop;
+
+pub(super) async fn dispatch_peer_candidate(
+    state: &mut DispatchState<'_>,
+    candidate: &RouteCandidate,
+    has_next: bool,
+) -> CandidateStep {
+    let DispatchState {
+        ref s,
+        ref cfg_snapshot,
+        ref local_zone,
+        ref proto_cfg,
+        is_passthrough,
+        caller,
+        fed,
+        effective_agent,
+        headers,
+        ref body,
+        ref request,
+        ref raw_body_model,
+        is_recursive_search,
+        protocol,
+        protocol_str,
+        ref translatable_protocols,
+        path,
+        gemini,
+        ref model,
+        stream,
+        ref forward,
+        ref ctx,
+        ref outcome_session,
+        ref mut last,
+        ref mut attempted_private_zone,
+        ref mut exhausted_peers,
+        ref mut had_target_failure,
+        ref mut had_affinity_breaking_failure,
+        ref mut cleared_affinity,
+        ref mut attempted_any_candidate,
+        ref mut tb,
+        ..
+    } = *state;
+    let raw_body_model = raw_body_model.as_deref();
+    let default_meta = DispatchMeta {
+        target_type: "provider",
+        target_id: None,
+        zone: local_zone.as_str().to_string(),
+        cross_zone_fallback: false,
+        upstream_protocol: None,
+        translated: false,
+        stream: false,
+    };
+    // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
+    if fed.no_peer_forward {
+        return CandidateStep::done(
+            pipeline_error_for(
+                protocol,
+                StatusCode::LOOP_DETECTED,
+                "federation_hop_limit",
+                "联邦单跳非传递限制：禁止二次转发至其他对等节点",
+            ),
+            DispatchMeta {
+                target_type: "peer",
+                ..default_meta
+            },
+        );
+    }
+    let Some(peer_id) = candidate.resolved_peer_id() else {
+        tb.hop(TraceHop {
+            detail: Some("路由候选缺少 peer_id".into()),
+            ..hop("peer", "failed")
+        });
+        *last = Some(pipeline_error_for(
+            protocol,
+            StatusCode::BAD_GATEWAY,
+            "invalid_peer_candidate",
+            "路由候选缺少 peer_id",
+        ));
+        return CandidateStep::Next;
+    };
+    let cand_model = candidate.model.as_deref();
+    if exhausted_peers.contains(peer_id) {
+        tb.hop(peer_hop(
+            peer_id,
+            cand_model,
+            "skipped",
+            Some("对端已回报 X-Zenpie-Exhausted，不重复重试".into()),
+        ));
+        return CandidateStep::Next;
+    }
+    let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
+        *had_target_failure = true;
+        *had_affinity_breaking_failure = true;
+        tb.hop(peer_hop(
+            peer_id,
+            cand_model,
+            "failed",
+            Some("对等节点不存在".into()),
+        ));
+        *last = Some(pipeline_error_for(
+            protocol,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "peer_unreachable",
+            format!("对等节点 {peer_id} 不存在"),
+        ));
+        return CandidateStep::Next;
+    };
+    let peer_zone = NetworkZone::parse_lossy(&rec.zone);
+    if !caller.allows_zone_env(peer_zone, rec.env.as_deref()) {
+        tb.hop(peer_hop(
+            peer_id,
+            cand_model,
+            "blocked",
+            Some(format!("API Key 不允许安全域 {}", peer_zone.as_str())),
+        ));
+        *last = Some(pipeline_error_for(
+            protocol,
+            StatusCode::FORBIDDEN,
+            "zone_not_allowed",
+            format!("当前 API Key 不允许访问安全域 {}", peer_zone.as_str()),
+        ));
+        return CandidateStep::Next;
+    }
+    // 安全域防外泄硬门禁（08 规范 §4.3）：本机/内网失败后默认严禁静默回退至公网 external 节点
+    if *attempted_private_zone
+        && peer_zone == NetworkZone::External
+        && !candidate.allows_cross_zone_fallback()
+    {
+        tb.hop(peer_hop(
+            peer_id,
+            cand_model,
+            "blocked",
+            Some("未开启跨安全域回退，拦截从本机/内网回退到远端".into()),
+        ));
+        return CandidateStep::done(
+            pipeline_error_for(
+                protocol,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "peer_unreachable",
+                format!(
+                    "本地/内网节点不可达，且未开启跨安全域回退，已拦截发往远端节点 `{peer_id}` 的回退请求"
+                ),
+            ),
+            DispatchMeta {
+                target_type: "peer",
+                target_id: Some(peer_id.to_string()),
+                zone: peer_zone.as_str().to_string(),
+                cross_zone_fallback: false,
+                upstream_protocol: None,
+                translated: false,
+                stream,
+            },
+        );
+    }
+    let crossing_zone = *attempted_private_zone && peer_zone == NetworkZone::External;
+    let is_private_peer = matches!(peer_zone, NetworkZone::Local | NetworkZone::Intranet);
+    let rt = s.peers.runtime(peer_id);
+    // 0 ms 快速失败（08 规范 §4.5）：已判定 Unreachable 或已停用的 Peer 绝不白等 TCP 超时
+    if !rec.enabled || rt.health == PeerHealth::Unreachable {
+        *had_target_failure = true;
+        *had_affinity_breaking_failure = true;
+        if is_private_peer {
+            *attempted_private_zone = true;
+        }
+        tb.hop(peer_hop(
+            peer_id,
+            cand_model,
+            "skipped",
+            Some(if rec.enabled {
+                "节点不可达（0 ms 快速失败）".into()
+            } else {
+                "节点已停用".into()
+            }),
+        ));
+        *last = Some(pipeline_error_for(
+            protocol,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "peer_unreachable",
+            format!(
+                "节点 `{peer_id}`（{}）当前不可达",
+                rec.env.as_deref().unwrap_or(peer_zone.label())
+            ),
+        ));
+        return CandidateStep::Next;
+    }
+    let eff_model = candidate
+        .model
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .unwrap_or(model);
+    if is_passthrough {
+        if let Some(p) = candidate
+            .protocol
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            && !same_protocol(p, protocol_str)
+        {
+            tb.hop(peer_hop(
+                peer_id,
+                cand_model,
+                "skipped",
+                Some(format!(
+                    "透传协议 `{protocol_str}` 仅允许同协议直通，跳过 `{}` 候选",
+                    normalize_protocol(p)
+                )),
+            ));
+            return CandidateStep::Next;
+        }
+        if !peer_catalog_supports_passthrough(s, peer_id, eff_model, protocol_str) {
+            tb.hop(peer_hop(
+                peer_id,
+                cand_model,
+                "skipped",
+                Some(format!(
+                    "对端目录模型 `{eff_model}` 不支持透传协议 `{protocol_str}`"
+                )),
+            ));
+            return CandidateStep::Next;
+        }
+    } else {
+        if let Some(p) = candidate
+            .protocol
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            && zenpie_core::router::is_passthrough_only_protocol(p)
+        {
+            tb.hop(peer_hop(
+                peer_id,
+                cand_model,
+                "skipped",
+                Some(format!(
+                    "对话协议 `{protocol_str}` 不能转换至透传协议 `{}`",
+                    normalize_protocol(p)
+                )),
+            ));
+            return CandidateStep::Next;
+        }
+        if let Some((_, cat)) = s.peers.catalogs().get(peer_id)
+            && let Some(entry) = cat.models.iter().find(|m| m.id == eff_model)
+            && is_pure_passthrough_slice(&normalize_protocol_list(
+                entry.protocols.iter().map(String::as_str),
+            ))
+        {
+            tb.hop(peer_hop(
+                peer_id,
+                cand_model,
+                "skipped",
+                Some(format!(
+                    "对端模型 `{eff_model}` 为纯透传模型，不支持对话协议 `{protocol_str}`"
+                )),
+            ));
+            return CandidateStep::Next;
+        }
+    }
+    *attempted_any_candidate = true;
+    let peer_target_protocol = if is_passthrough {
+        protocol_str.to_string()
+    } else {
+        resolve_peer_target_protocol(
+            s,
+            peer_id,
+            eff_model,
+            candidate.protocol.as_deref(),
+            protocol_str,
+            translatable_protocols,
+        )
+    };
+    let needs_peer_translation = !same_protocol(protocol_str, &peer_target_protocol);
+    if needs_peer_translation && !candidate.allow_protocol_translation {
+        if is_private_peer {
+            *attempted_private_zone = true;
+        }
+        tb.hop(peer_hop(
+            peer_id,
+            cand_model,
+            "blocked",
+            Some("该路由候选已禁用跨协议转换".into()),
+        ));
+        *last = Some(pipeline_error_for(
+            protocol,
+            StatusCode::BAD_REQUEST,
+            "protocol_translation_disabled",
+            "该路由候选已禁用跨协议转换",
+        ));
+        return CandidateStep::Next;
+    }
+    let (target_url, peer_body, peer_translated_headers, peer_translated) =
+        if needs_peer_translation {
+            let req_ctx = json!({
+                "schema_version": 1,
+                "request_id": fed.request_id,
+                "from_protocol": protocol_str,
+                "to_protocol": peer_target_protocol,
+                "inbound_model": model,
+                "upstream_model": eff_model,
+                "stream": stream,
+                "lossy_mode": proto_cfg.lossy_mode,
+                "agent_id": effective_agent,
+            });
+            let translated = match s
+                .protocol
+                .translate_request(
+                    s,
+                    ctx,
+                    req_ctx,
+                    "POST",
+                    path,
+                    forward.clone(),
+                    body.clone(),
+                    fed.budget.as_millis() as u64,
+                )
+                .await
+            {
+                Ok(t) => t,
+                Err(TranslationError::Rejected(msg)) => {
+                    if is_private_peer {
+                        *attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(peer_target_protocol.clone()),
+                        translated: true,
+                        ..peer_hop(peer_id, cand_model, "failed", Some(msg.clone()))
+                    });
+                    *last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_REQUEST,
+                        "unsupported_feature",
+                        msg,
+                    ));
+                    return CandidateStep::Next;
+                }
+                Err(TranslationError::Failed(msg)) => {
+                    if is_private_peer {
+                        *attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(peer_target_protocol.clone()),
+                        translated: true,
+                        ..peer_hop(
+                            peer_id,
+                            cand_model,
+                            "failed",
+                            Some(format!("protocol_translation_failed: {msg}")),
+                        )
+                    });
+                    *last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "translation_failed",
+                        msg,
+                    ));
+                    return CandidateStep::Next;
+                }
+            };
+            let crate::gateway::protocol::TranslatedRequest {
+                lease,
+                url: translated_path,
+                headers: translated_headers,
+                body: translated_body,
+                meta: req_meta,
+                warnings: req_warnings,
+                _hold: req_hold,
+            } = translated;
+            let body_bytes = match translated_body.collect().await {
+                Ok(b) => b,
+                Err(e) => {
+                    if is_private_peer {
+                        *attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(peer_target_protocol.clone()),
+                        translated: true,
+                        ..peer_hop(peer_id, cand_model, "failed", Some(e.message.clone()))
+                    });
+                    *last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "translation_failed",
+                        e.message,
+                    ));
+                    return CandidateStep::Next;
+                }
+            };
+            drop(req_hold);
+            (
+                format!(
+                    "{}{translated_path}",
+                    rec.inference_url.trim_end_matches('/')
+                ),
+                Bytes::from(body_bytes),
+                Some(translated_headers),
+                Some((lease, req_meta, req_warnings)),
+            )
+        } else {
+            let (u, b) = match gemini {
+                Some(g) => {
+                    if let Err(reason) = validate_gemini_model(eff_model) {
+                        if is_private_peer {
+                            *attempted_private_zone = true;
+                        }
+                        tb.hop(peer_hop(
+                            peer_id,
+                            cand_model,
+                            "failed",
+                            Some(reason.to_string()),
+                        ));
+                        *last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "invalid_candidate_model",
+                            format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
+                        ));
+                        return CandidateStep::Next;
+                    }
+                    let peer_path = g.canonical_path(eff_model);
+                    (
+                        format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
+                        body.clone(),
+                    )
+                }
+                None => {
+                    let payload = if raw_body_model == Some(eff_model) {
+                        body.clone()
+                    } else {
+                        let mut peer_req = request.clone();
+                        peer_req["model"] = Value::String(eff_model.to_string());
+                        Bytes::from(serde_json::to_vec(&peer_req).unwrap_or_default())
+                    };
+                    (
+                        format!("{}{path}", rec.inference_url.trim_end_matches('/')),
+                        payload,
+                    )
+                }
+            };
+            (u, b, None, None)
+        };
+    let client = match build_peer_http(&s.dirs, &cfg_snapshot.net, &rec) {
+        Ok(c) => c,
+        Err(e) => {
+            *had_target_failure = true;
+            *had_affinity_breaking_failure = true;
+            if is_private_peer {
+                *attempted_private_zone = true;
+            }
+            tb.hop(peer_hop(peer_id, cand_model, "failed", Some(e.to_string())));
+            *last = Some(pipeline_error_for(
+                protocol,
+                StatusCode::BAD_GATEWAY,
+                "peer_client_error",
+                e.to_string(),
+            ));
+            return CandidateStep::Next;
+        }
+    };
+    let via_val = if fed.via.is_empty() {
+        s.instance_id().to_string()
+    } else {
+        format!("{},{}", fed.via.join(","), s.instance_id())
+    };
+    let mut builder = client
+        .post(&target_url)
+        .header("authorization", format!("Bearer {secret}"))
+        .header("content-type", "application/json")
+        .header(federation_headers::VIA, via_val)
+        .header(federation_headers::HOPS_REMAINING, "0")
+        .header(federation_headers::REQUEST_ID, &fed.request_id)
+        .header(
+            federation_headers::DEADLINE_MS,
+            fed.budget.as_millis().to_string(),
+        )
+        .timeout(fed.budget);
+    if let Some(ag) = effective_agent {
+        builder = builder.header(federation_headers::AGENT, ag);
+    }
+    if is_recursive_search {
+        builder = builder.header(federation_headers::SEARCHING, "1");
+    }
+    for (hn, hv) in resolve_peer_forward_headers(headers, peer_translated_headers.as_deref()) {
+        builder = builder.header(hn, hv);
+    }
+    if crossing_zone {
+        // 用户显式放行的跨安全域回退：日志与追踪里都要明确标注（08 规范 §4.3）
+        tb.trace.cross_zone_fallback = true;
+        tracing::warn!(peer = %peer_id, req_id = %fed.request_id, "触发跨安全域回退：本机/内网候选失败后转发到远端节点");
+    }
+    let t0 = Instant::now();
+    match builder.body(peer_body).send().await {
+        Ok(resp) => {
+            let latency = t0.elapsed().as_millis() as u64;
+            let status = resp.status();
+            let exhausted = resp
+                .headers()
+                .get(federation_headers::EXHAUSTED)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            if exhausted {
+                exhausted_peers.insert(peer_id.to_string());
+            }
+            if (status == StatusCode::TOO_MANY_REQUESTS
+                || status == StatusCode::UNAUTHORIZED
+                || status == StatusCode::FORBIDDEN
+                || status.is_server_error())
+                && has_next
+            {
+                *had_target_failure = true;
+                *had_affinity_breaking_failure = true;
+                if is_private_peer {
+                    *attempted_private_zone = true;
+                }
+                s.peers.record_outcome(
+                    peer_id,
+                    PeerHealth::Degraded,
+                    Some(latency),
+                    Some(format!("HTTP {}", status.as_u16())),
+                );
+                tb.hop(TraceHop {
+                    status: Some(status.as_u16()),
+                    latency_ms: latency,
+                    upstream_protocol: needs_peer_translation.then(|| peer_target_protocol.clone()),
+                    translated: needs_peer_translation,
+                    ..peer_hop(peer_id, cand_model, "failed", None)
+                });
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: false,
+                        detail: &format!("peer status {}", status.as_u16()),
+                        status: Some(status.as_u16()),
+                        error_code: None,
+                        affinity_break: true,
+                        failover_rebind: false,
+                        clear_affinity: false,
+                    },
+                )
+                .await;
+                return CandidateStep::Next;
+            }
+            if status.is_success() {
+                s.peers
+                    .record_outcome(peer_id, PeerHealth::Online, Some(latency), None);
+            } else if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                s.peers.record_outcome(
+                    peer_id,
+                    PeerHealth::Degraded,
+                    Some(latency),
+                    Some(format!("HTTP {}", status.as_u16())),
+                );
+            }
+            let is_ok = status.is_success();
+            let aff_break = !is_ok && should_break_affinity(Some(status.as_u16()), None);
+            let clear = aff_break;
+            let rebind = is_ok && *had_target_failure;
+            report_outcome(
+                s,
+                candidate,
+                outcome_session,
+                OutcomeArgs {
+                    ok: is_ok,
+                    detail: &format!("peer {}", status.as_u16()),
+                    status: Some(status.as_u16()),
+                    error_code: None,
+                    affinity_break: aff_break,
+                    failover_rebind: rebind,
+                    clear_affinity: clear,
+                },
+            )
+            .await;
+            let mut out_headers = HeaderMap::new();
+            for (k, v) in resp.headers() {
+                if DROP_RESPONSE_HEADERS
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(k.as_str()))
+                {
+                    continue;
+                }
+                out_headers.append(k.clone(), v.clone());
+            }
+            let (tx, body_stream) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+            let mut byte_stream = resp.bytes_stream();
+            let shared_stream = Arc::clone(s);
+            let cand_stream = candidate.clone();
+            let sess_stream = outcome_session.clone();
+            tokio::spawn(async move {
+                while let Some(item) = byte_stream.next().await {
+                    match item {
+                        Ok(chunk) => {
+                            if tx.send(Ok(chunk)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(PluginError::internal(e.to_string()))).await;
+                            if is_ok {
+                                report_outcome(
+                                    &shared_stream,
+                                    &cand_stream,
+                                    &sess_stream,
+                                    OutcomeArgs {
+                                        ok: false,
+                                        detail: "stream_interrupted",
+                                        status: None,
+                                        error_code: Some("device-unavailable"),
+                                        affinity_break: true,
+                                        failover_rebind: false,
+                                        clear_affinity: true,
+                                    },
+                                )
+                                .await;
+                            }
+                            return;
+                        }
+                    }
+                }
+            });
+            if let Some((lease, req_meta, mut warnings)) = peer_translated {
+                let resp_ctx = json!({
+                    "schema_version": 1,
+                    "request_id": fed.request_id,
+                    "from_protocol": peer_target_protocol,
+                    "to_protocol": protocol_str,
+                    "inbound_model": model,
+                    "upstream_model": eff_model,
+                    "stream": stream && status.is_success(),
+                    "lossy_mode": proto_cfg.lossy_mode,
+                    "is_error": !status.is_success(),
+                    "request_meta": req_meta,
+                });
+                match s
+                    .protocol
+                    .translate_response(
+                        lease,
+                        ctx,
+                        resp_ctx,
+                        status.as_u16(),
+                        headers_map_to_wire(&out_headers),
+                        body_stream,
+                        DROP_RESPONSE_HEADERS,
+                    )
+                    .await
+                {
+                    Ok(mut tr) => {
+                        for w in tr.warnings {
+                            if !warnings.contains(&w) {
+                                warnings.push(w);
+                            }
+                        }
+                        attach_warning_header(
+                            &mut tr.headers,
+                            &warnings,
+                            proto_cfg.expose_warning_header,
+                        );
+                        tb.trace.actual_model = Some(eff_model.to_string());
+                        tb.hop(TraceHop {
+                            status: Some(tr.status),
+                            latency_ms: latency,
+                            upstream_protocol: Some(peer_target_protocol.clone()),
+                            translated: true,
+                            translation_warnings: warnings,
+                            ..peer_hop(
+                                peer_id,
+                                cand_model,
+                                if tr.status < 400 { "ok" } else { "failed" },
+                                exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                            )
+                        });
+                        return CandidateStep::done(
+                            PipelineResponse {
+                                status: StatusCode::from_u16(tr.status)
+                                    .unwrap_or(StatusCode::BAD_GATEWAY),
+                                headers: tr.headers,
+                                body: tr.body,
+                                hold: tr.hold_output.into_iter().collect(),
+                                leases: tr.hold_lease.into_iter().collect(),
+                            },
+                            DispatchMeta {
+                                target_type: "peer",
+                                target_id: Some(peer_id.to_string()),
+                                zone: peer_zone.as_str().to_string(),
+                                cross_zone_fallback: crossing_zone,
+                                upstream_protocol: Some(peer_target_protocol),
+                                translated: true,
+                                stream,
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        tb.hop(TraceHop {
+                            status: Some(status.as_u16()),
+                            latency_ms: latency,
+                            upstream_protocol: Some(peer_target_protocol.clone()),
+                            translated: true,
+                            ..peer_hop(
+                                peer_id,
+                                cand_model,
+                                "failed",
+                                Some(format!("protocol_translation_failed: {}", e.message())),
+                            )
+                        });
+                        *last = Some(pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_GATEWAY,
+                            "translation_failed",
+                            e.message(),
+                        ));
+                        return CandidateStep::Next;
+                    }
+                }
+            }
+            tb.trace.actual_model = Some(eff_model.to_string());
+            tb.hop(TraceHop {
+                status: Some(status.as_u16()),
+                latency_ms: latency,
+                ..peer_hop(
+                    peer_id,
+                    cand_model,
+                    if status.is_success() { "ok" } else { "failed" },
+                    exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                )
+            });
+            CandidateStep::done(
+                PipelineResponse {
+                    status,
+                    headers: out_headers,
+                    body: body_stream,
+                    hold: Vec::new(),
+                    leases: Vec::new(),
+                },
+                DispatchMeta {
+                    target_type: "peer",
+                    target_id: Some(peer_id.to_string()),
+                    zone: peer_zone.as_str().to_string(),
+                    cross_zone_fallback: crossing_zone,
+                    upstream_protocol: Some(protocol_str.to_string()),
+                    translated: false,
+                    stream,
+                },
+            )
+        }
+        Err(e) => {
+            *had_target_failure = true;
+            *had_affinity_breaking_failure = true;
+            if is_private_peer {
+                *attempted_private_zone = true;
+            }
+            tb.hop(TraceHop {
+                latency_ms: ms_since(t0),
+                ..peer_hop(
+                    peer_id,
+                    cand_model,
+                    "failed",
+                    Some(format!("转发失败：{e}")),
+                )
+            });
+            s.peers.record_outcome(
+                peer_id,
+                PeerHealth::Unreachable,
+                None,
+                Some(format!("转发失败：{e}")),
+            );
+            let clear = !has_next;
+            if clear {
+                *cleared_affinity = true;
+            }
+            report_outcome(
+                s,
+                candidate,
+                outcome_session,
+                OutcomeArgs {
+                    ok: false,
+                    detail: "peer_unreachable",
+                    status: None,
+                    error_code: Some("device-unavailable"),
+                    affinity_break: true,
+                    failover_rebind: false,
+                    clear_affinity: clear,
+                },
+            )
+            .await;
+            *last = Some(pipeline_error_for(
+                protocol,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "peer_unreachable",
+                format!("对等节点 `{peer_id}` 不可达：{e}"),
+            ));
+            CandidateStep::Next
+        }
+    }
+}
