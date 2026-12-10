@@ -760,11 +760,14 @@ pub(super) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
 }
 
 pub(super) fn format_protocol_name(proto: &str) -> &'static str {
-    match proto.trim().to_ascii_lowercase().as_str() {
-        "openai" | "openai_chat" => "OpenAI",
+    match crate::agent_sync::normalize_protocol(proto).as_str() {
+        "openai_chat" => "OpenAI",
         "openai_responses" => "OpenAI Responses",
         "anthropic" => "Anthropic",
         "gemini" => "Gemini",
+        "embeddings" => "Embeddings",
+        "rerank" => "Rerank",
+        "systemone" => "SystemOne",
         _ => "兼容接口",
     }
 }
@@ -4529,6 +4532,19 @@ impl RouteCatalog {
     }
 }
 
+pub(super) const ROUTE_CANDIDATE_PROTOCOLS: [&str; 7] = [
+    "openai",
+    "openai_responses",
+    "anthropic",
+    "gemini",
+    "embeddings",
+    "rerank",
+    "systemone",
+];
+
+pub(super) const ROUTE_PROTOCOL_PLACEHOLDER: &str =
+    "openai,openai_responses,anthropic,gemini,embeddings,rerank,systemone";
+
 fn parse_protocol_csv(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(|s| s.trim().to_ascii_lowercase())
@@ -4538,7 +4554,11 @@ fn parse_protocol_csv(raw: &str) -> Vec<String> {
 
 fn toggle_protocol_csv(raw: &str, proto: &str) -> String {
     let mut list = parse_protocol_csv(raw);
-    if let Some(pos) = list.iter().position(|p| p == proto) {
+    let target_norm = crate::agent_sync::normalize_protocol(proto);
+    if let Some(pos) = list
+        .iter()
+        .position(|p| crate::agent_sync::normalize_protocol(p) == target_norm)
+    {
         if list.len() > 1 {
             list.remove(pos);
         }
@@ -4829,7 +4849,7 @@ pub(super) fn open_router_route_sheet(
                     _model_sub,
                     protocols: cx.new(|cx| {
                         InputState::new(window, cx)
-                            .placeholder("openai,anthropic,gemini")
+                            .placeholder(ROUTE_PROTOCOL_PLACEHOLDER)
                             .default_value(protos_csv)
                     }),
                 }
@@ -4929,7 +4949,7 @@ impl RouterRouteSheetView {
             _model_sub,
             protocols: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("openai,anthropic")
+                    .placeholder(ROUTE_PROTOCOL_PLACEHOLDER)
                     .default_value(protos_csv)
             }),
         });
@@ -5476,8 +5496,11 @@ impl Render for RouterRouteSheetView {
 
                 if cand.manual_override {
                     let mut proto_chips = div().flex().flex_wrap().gap(px(6.));
-                    for (pt_idx, proto) in STD_PROTOCOLS.iter().enumerate() {
-                        let active = cur_protos.iter().any(|pr| pr == proto);
+                    for (pt_idx, proto) in ROUTE_CANDIDATE_PROTOCOLS.iter().enumerate() {
+                        let proto_norm = crate::agent_sync::normalize_protocol(proto);
+                        let active = cur_protos
+                            .iter()
+                            .any(|pr| crate::agent_sync::normalize_protocol(pr) == proto_norm);
                         let p_str = (*proto).to_string();
                         proto_chips = proto_chips.child(
                             Button::new(SharedString::from(format!("rt-proto-{idx}-{pt_idx}")))
@@ -5526,7 +5549,8 @@ impl Render for RouterRouteSheetView {
                         .child(field_label("指定密钥分组（选填）", None, cx))
                         .child(Input::new(&cand.pool))
                         .child(field_label("支持接口格式", None, cx))
-                        .child(proto_chips);
+                        .child(proto_chips)
+                        .child(Input::new(&cand.protocols));
                 } else {
                     let eff_protos = format_protocols_line(&cur_protos);
                     let prov_label = matched_opt
@@ -5866,6 +5890,57 @@ mod tests {
             "openai"
         );
         assert_eq!(toggle_protocol_csv("openai", "openai"), "openai");
+        assert_eq!(
+            toggle_protocol_csv("openai_chat,embeddings", "openai"),
+            "embeddings"
+        );
+        assert_eq!(
+            toggle_protocol_csv("embeddings", "rerank"),
+            "embeddings,rerank"
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn format_protocol_name_and_route_placeholder_cover_passthrough_protocols() {
+        assert_eq!(format_protocol_name("openai"), "OpenAI");
+        assert_eq!(format_protocol_name("openai-chat"), "OpenAI");
+        assert_eq!(format_protocol_name("responses"), "OpenAI Responses");
+        assert_eq!(format_protocol_name("claude"), "Anthropic");
+        assert_eq!(format_protocol_name("google"), "Gemini");
+        assert_eq!(format_protocol_name("embeddings"), "Embeddings");
+        assert_eq!(format_protocol_name("openai-embeddings"), "Embeddings");
+        assert_eq!(format_protocol_name("rerank"), "Rerank");
+        assert_eq!(format_protocol_name("cohere_rerank"), "Rerank");
+        assert_eq!(format_protocol_name("systemone"), "SystemOne");
+        assert_eq!(format_protocol_name("decisions"), "SystemOne");
+        assert_eq!(format_protocol_name("jev"), "SystemOne");
+        assert_eq!(format_protocol_name("unknown_custom"), "兼容接口");
+
+        assert_eq!(
+            format_protocols_line(&[
+                "openai".into(),
+                "openai_embeddings".into(),
+                "embeddings".into(),
+                "rerank".into(),
+                "systemone".into(),
+            ]),
+            "OpenAI · Embeddings · Rerank · SystemOne"
+        );
+        assert!(ROUTE_PROTOCOL_PLACEHOLDER.contains("embeddings"));
+        assert!(ROUTE_PROTOCOL_PLACEHOLDER.contains("rerank"));
+        assert!(ROUTE_PROTOCOL_PLACEHOLDER.contains("systemone"));
+        assert_eq!(
+            ROUTE_CANDIDATE_PROTOCOLS,
+            [
+                "openai",
+                "openai_responses",
+                "anthropic",
+                "gemini",
+                "embeddings",
+                "rerank",
+                "systemone",
+            ]
+        );
     }
 
     #[core::prelude::v1::test]

@@ -229,11 +229,14 @@ fn format_effort_label(effort: &str) -> String {
 }
 
 fn format_protocol_name(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "openai" | "openai_chat" | "openai-chat" => "OpenAI".into(),
-        "openai_responses" | "openai-responses" => "OpenAI Responses".into(),
-        "anthropic" | "claude" => "Anthropic".into(),
-        "gemini" | "google" => "Gemini".into(),
+    match crate::agent_sync::normalize_protocol(raw).as_str() {
+        "openai_chat" => "OpenAI".into(),
+        "openai_responses" => "OpenAI Responses".into(),
+        "anthropic" => "Anthropic".into(),
+        "gemini" => "Gemini".into(),
+        "embeddings" => "Embeddings".into(),
+        "rerank" => "Rerank".into(),
+        "systemone" => "SystemOne".into(),
         other => other.to_string(),
     }
 }

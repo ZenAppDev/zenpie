@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **非对话推理协议同协议透传（`embeddings` / `rerank` / `systemone`）**：`zenpied` 推理面新增 `POST /v1/embeddings`、`POST /v1/rerank` 与 `POST /v1/systemone` 端点，支持以同一把网关 API Key 复用多密钥池轮换、跨候选故障切换、安全域门禁、中间件/观察者管线、单跳对等联邦与 JSON 用量追踪；强制同协议直通（零跨协议转换、零 `reasoning_effort` 注入、同名模型原始字节透传与 `BodyHandle` 流式回传），供应商模型目录从 `supported_apis` 自动识别透传协议并原地自愈 `auto_discovered` 路由，桌面端在向编程 Agent 同步配置时自动剔除纯透传模型以避免污染对话模型列表。
+
 ## [0.4.6] - 2026-12-10
 
 - **12 套主题、10 种强调色、7 套字体方案与按需开源字体下载**：主题预设从 6 套扩展至 12 套（新增暖纸书卷、暮咖暖黑、北欧冰蓝、午夜深蓝、晚霞渐变与樱雾渐变，渐变主题保留当前明暗极性），强调色扩展至 10 种（160 组配色全量通过 WCAG AA 校验）；新增 7 套精选字体方案（5 套系统预装组合 + `Inter`/`JetBrains Mono`/`LXGW WenKai` 等按需下载的 SIL OFL 开源字体，实时检测本机已装字体并热加载至 `~/.zenpie/data/fonts/`，无需重启）；顶栏 `已更新到 vX.Y.Z` 提示在 8 秒后或点击后自动收起，不覆盖新版本下载/重启提示。

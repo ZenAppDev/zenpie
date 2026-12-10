@@ -1594,6 +1594,9 @@ pub struct InferenceModelItem {
     /// 所属环境标签。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
+    /// 该模型支持的规范协议列表（如 `["openai_chat", "anthropic"]` 或 `["embeddings"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
     /// 是否经跨协议转换可达。
     #[serde(default)]
     pub translated: bool,
@@ -3730,5 +3733,46 @@ mod tests {
             .expect("de log"),
             log_file
         );
+    }
+
+    #[test]
+    fn inference_model_item_protocols_default_omission_and_roundtrip() {
+        // Default item omits empty `protocols` on the wire.
+        let bare = InferenceModelItem {
+            id: "gpt-4o".into(),
+            owned_by: "openai".into(),
+            ..Default::default()
+        };
+        let bare_wire = serde_json::to_value(&bare).expect("ser bare model");
+        assert!(bare_wire.get("protocols").is_none());
+
+        // Legacy `/v1/models` payload without `protocols` deserializes with an empty Vec.
+        let legacy: InferenceModelItem = serde_json::from_value(serde_json::json!({
+            "id": "claude-sonnet-4-6",
+            "owned_by": "anthropic"
+        }))
+        .expect("de legacy model");
+        assert_eq!(legacy.id, "claude-sonnet-4-6");
+        assert!(legacy.protocols.is_empty());
+        assert!(!legacy.translated);
+
+        // Model with passthrough or multi-protocol metadata round-trips losslessly.
+        let embed = InferenceModelItem {
+            id: "text-embedding-3-large".into(),
+            owned_by: "openai".into(),
+            protocols: vec!["embeddings".into()],
+            translated: false,
+            providers: vec![ModelProviderOrigin {
+                plugin: "provider-std".into(),
+                provider: "openai".into(),
+                label: "OpenAI".into(),
+            }],
+            ..Default::default()
+        };
+        let embed_wire = serde_json::to_value(&embed).expect("ser embed model");
+        assert_eq!(embed_wire["protocols"], serde_json::json!(["embeddings"]));
+        let embed_back: InferenceModelItem =
+            serde_json::from_value(embed_wire).expect("de embed model");
+        assert_eq!(embed_back, embed);
     }
 }

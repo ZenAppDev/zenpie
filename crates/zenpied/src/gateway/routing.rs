@@ -425,6 +425,34 @@ pub(crate) fn extract_route_features(
     }
 }
 
+/// 透传协议（`embeddings` / `rerank` / `systemone`）的常数开销路由特征：
+/// 跳过一切聊天消息扫描（不访问 `messages` / `system`），`first_user_hash` 置空，`has_images` 与 `is_compact` 固定为 `false`。
+pub(crate) fn passthrough_route_features(
+    headers: &HeaderMap,
+    caller_key_id: &str,
+    requested_model: &str,
+) -> RouteFeatures {
+    let raw_session_id = SESSION_HEADERS
+        .iter()
+        .find_map(|name| {
+            headers
+                .get(*name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "passthrough".to_string());
+    let session_key = build_session_key(caller_key_id, requested_model, &raw_session_id);
+    RouteFeatures {
+        raw_session_id,
+        session_key,
+        first_user_hash: String::new(),
+        has_images: false,
+        is_compact: false,
+    }
+}
+
 fn is_bearer_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b':' | b'-')
 }
@@ -902,5 +930,24 @@ mod tests {
             Some(ErrorCode::DeviceUnavailable)
         ));
         assert!(!should_break_affinity(None, Some(ErrorCode::InvalidInput)));
+    }
+
+    #[test]
+    fn passthrough_route_features_skips_chat_message_scanning() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-session-id", HeaderValue::from_static("rag-sess-42"));
+        let f = passthrough_route_features(&headers, "k1", "text-embedding-3-large");
+        assert_eq!(f.raw_session_id, "rag-sess-42");
+        assert!(f.session_key.starts_with("sk_"));
+        assert!(f.first_user_hash.is_empty());
+        assert!(!f.has_images);
+        assert!(!f.is_compact);
+
+        let f_default =
+            passthrough_route_features(&HeaderMap::new(), "k1", "text-embedding-3-large");
+        assert_eq!(f_default.raw_session_id, "passthrough");
+        assert!(f_default.first_user_hash.is_empty());
+        assert!(!f_default.has_images);
+        assert!(!f_default.is_compact);
     }
 }
