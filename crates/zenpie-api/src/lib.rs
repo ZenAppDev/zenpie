@@ -40,6 +40,8 @@ pub mod federation_headers {
     pub const AGENT: &str = "x-zenpie-agent";
     /// 上游节点内部 KeyPool 与同源回退均已耗尽标记（`true`），防止重试风暴。
     pub const EXHAUSTED: &str = "x-zenpie-exhausted";
+    /// 网关内部联网搜索模拟防重入标记（`1`），防止联邦转发或二次模拟触发递归死循环。
+    pub const SEARCHING: &str = "x-zenpie-searching";
 }
 
 /// 默认推理面端口。
@@ -81,12 +83,19 @@ pub mod paths {
     pub const NETWORK_TEST: &str = "/api/v1/network/test";
     /// 已接入的远程 MCP 服务列表与手动新增入口。
     pub const MCP_SERVERS: &str = "/api/v1/mcp/servers";
-    /// Built-in MCP Hub configuration (servers, 3D assignments, search sources).
+    /// Built-in MCP Hub configuration (retired; use standalone `Slot::Mcp` plugin settings).
+    #[deprecated(note = "Built-in MCP Hub was retired; use standalone Slot::Mcp plugin settings.")]
     pub const MCP_CONFIG: &str = "/api/v1/mcp/config";
-    /// Built-in WebSearch/Fetch source configuration.
+    /// Built-in WebSearch/Fetch source configuration (retired; use standalone `Slot::Mcp` plugin settings).
+    #[deprecated(
+        note = "Built-in MCP search config was retired; use standalone Slot::Mcp plugin settings."
+    )]
     pub const MCP_SEARCH: &str = "/api/v1/mcp/search";
-    /// Built-in Skills Hub configuration (`enabled`).
+    /// Built-in Skills Hub configuration (retired; use standalone `Slot::Skills` plugin).
+    #[deprecated(note = "Built-in Skills Hub was retired; use standalone Slot::Skills plugin.")]
     pub const SKILLS_CONFIG: &str = "/api/v1/skills/config";
+    /// 全局及按供应商的推理期联网搜索策略（`auto` | `native_only` | `emulate` | `off`）。
+    pub const WEB_SEARCH_POLICY: &str = "/api/v1/web-search/policy";
     /// Built-in Router configuration (`routes`, `aliases`, `default_route`).
     pub const ROUTER: &str = "/api/v1/router";
     /// 订阅源。
@@ -97,7 +106,9 @@ pub mod paths {
     pub const PLUGIN_UPDATES: &str = "/api/v1/plugins/updates";
     /// 显式异步索引同步（Fresh TTL + Single-Flight + ETag，11 规范 §4.3）。
     pub const PLUGIN_SYNC: &str = "/api/v1/plugins/sync";
-    /// Official MCP Registry 搜索（含纯本地模式）。
+    /// 多源 MCP 黄页来源列表（委托给活跃 `Slot::Mcp` 插件）。
+    pub const MCP_REGISTRY_SOURCES: &str = "/api/v1/mcp/registries/sources";
+    /// 多源 MCP 黄页搜索（含纯本地缓存模式，委托给活跃 `Slot::Mcp` 插件）。
     pub const MCP_REGISTRY_SEARCH: &str = "/api/v1/mcp/registries/search";
     /// 固定版本的原生审阅数据。
     pub const MCP_REGISTRY_PREVIEW: &str = "/api/v1/mcp/registries/preview";
@@ -336,6 +347,85 @@ impl NetworkZone {
     }
 }
 
+/// 网关推理期联网搜索处理模式（原生透传/跨协议转换 vs 经 `Slot::Mcp` 插件模拟）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WebSearchMode {
+    /// 优先走上游原厂/模型原生搜索，不支持时自动由活跃 `Slot::Mcp` 插件模拟（默认）。
+    #[default]
+    Auto,
+    /// 仅在目标原生支持时透传或转换搜索工具，绝不触发插件模拟。
+    NativeOnly,
+    /// 强制拦截原生搜索工具并统一由活跃 `Slot::Mcp` 插件模拟执行。
+    Emulate,
+    /// 关闭网关联网搜索处理（跳过原生搜索注入与插件模拟）。
+    Off,
+}
+
+impl WebSearchMode {
+    /// 稳定线上传输名（`auto` | `native_only` | `emulate` | `off`）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::NativeOnly => "native_only",
+            Self::Emulate => "emulate",
+            Self::Off => "off",
+        }
+    }
+
+    /// 宽容解析线上传输名。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "native_only" | "native" => Some(Self::NativeOnly),
+            "emulate" => Some(Self::Emulate),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// 是否为默认值（`Auto`）。
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
+/// 网关联网搜索策略 DTO（`GET/PUT /api/v1/web-search/policy`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WebSearchPolicyDto {
+    /// 全局默认模式。
+    #[serde(default)]
+    pub mode: WebSearchMode,
+    /// 按供应商覆盖（键为 `"{plugin_id}/{provider_id}"` 或 `"{provider_id}"`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_provider: BTreeMap<String, WebSearchMode>,
+}
+
+/// 单个模型声明的原生联网搜索能力与厂商协议差异。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelWebSearchCapability {
+    /// 支持原生搜索的规范协议列表（如 `["anthropic", "openai_responses", "openai_chat", "gemini"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
+    /// 原生搜索能否与普通函数工具（`functionDeclarations` / `tools`）共存（Gemini 为 `false`）。
+    #[serde(default = "default_true")]
+    pub with_function_tools: bool,
+    /// 厂商特异标记（如 `"omit_include_sources"`、`"ark_minimal_tool"`、`"openrouter_web_plugin"`、`"deepseek_native_web_tools"`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quirks: Vec<String>,
+}
+
+impl Default for ModelWebSearchCapability {
+    fn default() -> Self {
+        Self {
+            protocols: Vec::new(),
+            with_function_tools: true,
+            quirks: Vec::new(),
+        }
+    }
+}
+
 /// `GET /api/v1/status`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Status {
@@ -360,12 +450,15 @@ pub struct Status {
     pub safe_mode: bool,
     /// 配置修订号：任何管理写操作都会递增，桌面端据此无感刷新。
     pub revision: u64,
-    /// Whether MCP Hub capability is currently enabled (built-in or external `Slot::Mcp` plugin).
+    /// Whether an external `Slot::Mcp` plugin is currently active on the gateway.
     #[serde(default = "default_true")]
     pub mcp_enabled: bool,
-    /// Whether Skills Hub capability is currently enabled (built-in or external `Slot::Skills` plugin).
-    #[serde(default = "default_true")]
+    /// Deprecated: `skills` runs strictly in `zenpie-agent` via external `Slot::Skills` plugin.
+    #[serde(default)]
     pub skills_enabled: bool,
+    /// 当前全局推理期联网搜索模式。
+    #[serde(default)]
+    pub web_search_mode: WebSearchMode,
 }
 
 /// 插件在网关里的状态。
@@ -738,6 +831,12 @@ pub struct RequestTrace {
     /// 动态路由决策与亲和详情（未开启决策的静态路由组或 MCP 请求为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<RouteDecisionTrace>,
+    /// 本次请求执行的联网搜索次数（原生上游汇报或插件模拟轮次）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search_requests: Option<u32>,
+    /// 本次请求实际生效的联网搜索方式（`"native"` | `"emulated"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search_mode: Option<String>,
 }
 
 /// 向 KeyPool 添加一把 Key。
@@ -978,7 +1077,10 @@ pub struct RouterConfigDto {
     pub default_route: Option<String>,
 }
 
-/// Built-in WebSearch/Fetch source DTO (`GET/PUT /api/v1/mcp/search`).
+/// Built-in WebSearch/Fetch source DTO (retired; use standalone `Slot::Mcp` plugin settings).
+#[deprecated(
+    note = "Built-in MCP search config was retired; use standalone Slot::Mcp plugin settings."
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchSourceDto {
     /// Source ID (e.g., `"anysearch"`, `"tavily"`, `"exa"`, `"brave"`, `"searxng"`).
@@ -997,6 +1099,7 @@ pub struct SearchSourceDto {
     pub enabled: bool,
 }
 
+#[allow(deprecated)]
 impl Default for SearchSourceDto {
     fn default() -> Self {
         Self {
@@ -1009,7 +1112,11 @@ impl Default for SearchSourceDto {
     }
 }
 
-/// Built-in WebSearch/Fetch configuration DTO (`GET/PUT /api/v1/mcp/search`).
+/// Built-in WebSearch/Fetch configuration DTO (retired; use standalone `Slot::Mcp` plugin settings).
+#[deprecated(
+    note = "Built-in MCP search config was retired; use standalone Slot::Mcp plugin settings."
+)]
+#[allow(deprecated)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SearchConfigDto {
     /// Ordered search sources with automatic failover.
@@ -1017,7 +1124,9 @@ pub struct SearchConfigDto {
     pub sources: Vec<SearchSourceDto>,
 }
 
-/// Built-in MCP Hub overview DTO (`GET /api/v1/mcp/config`).
+/// Built-in MCP Hub overview DTO (retired; use standalone `Slot::Mcp` plugin settings).
+#[deprecated(note = "Built-in MCP Hub was retired; use standalone Slot::Mcp plugin settings.")]
+#[allow(deprecated)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConfigDto {
     /// Whether the built-in MCP Hub is enabled (default `true`).
@@ -1034,6 +1143,7 @@ pub struct McpConfigDto {
     pub search: SearchConfigDto,
 }
 
+#[allow(deprecated)]
 impl Default for McpConfigDto {
     fn default() -> Self {
         Self {
@@ -1045,7 +1155,9 @@ impl Default for McpConfigDto {
     }
 }
 
-/// Partial update request for built-in MCP Hub config (`PUT /api/v1/mcp/config`).
+/// Partial update request for built-in MCP Hub config (retired).
+#[deprecated(note = "Built-in MCP Hub was retired; use standalone Slot::Mcp plugin settings.")]
+#[allow(deprecated)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UpdateMcpConfigRequest {
     /// Enable or disable the built-in MCP Hub when `Some`.
@@ -1059,7 +1171,8 @@ pub struct UpdateMcpConfigRequest {
     pub search: Option<SearchConfigDto>,
 }
 
-/// Built-in Skills Hub configuration DTO (`GET/PUT /api/v1/skills/config`).
+/// Built-in Skills Hub configuration DTO (retired).
+#[deprecated(note = "Built-in Skills Hub was retired; use standalone Slot::Skills plugin.")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillsConfigDto {
     /// Whether the built-in Skills Hub is enabled (default `true`).
@@ -1067,6 +1180,7 @@ pub struct SkillsConfigDto {
     pub enabled: bool,
 }
 
+#[allow(deprecated)]
 impl Default for SkillsConfigDto {
     fn default() -> Self {
         Self { enabled: true }
@@ -1448,6 +1562,9 @@ pub struct ProviderModelItem {
     /// 插件或模型声明的默认思考强度（可选）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
+    /// 模型原生联网搜索能力及厂商差异（由供应商插件或目录补全提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<ModelWebSearchCapability>,
 }
 
 impl Default for ProviderModelItem {
@@ -1464,6 +1581,7 @@ impl Default for ProviderModelItem {
             enabled: true,
             reasoning_efforts: Vec::new(),
             default_reasoning_effort: None,
+            web_search: None,
         }
     }
 }
@@ -3479,6 +3597,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn route_b_hub_and_provider_capability_dtos_roundtrip() {
         assert_eq!(paths::ROUTER, "/api/v1/router");
         assert_eq!(paths::MCP_CONFIG, "/api/v1/mcp/config");
@@ -3610,7 +3729,7 @@ mod tests {
             .expect("de skills"),
             skills
         );
-        // Legacy Status JSON without mcp_enabled/skills_enabled defaults both to true.
+        // Legacy Status JSON without mcp_enabled/skills_enabled/web_search_mode.
         let legacy_status: Status = serde_json::from_value(serde_json::json!({
             "version": "0.4.0",
             "inference_addr": "127.0.0.1:3625",
@@ -3621,7 +3740,8 @@ mod tests {
         }))
         .expect("de legacy status");
         assert!(legacy_status.mcp_enabled);
-        assert!(legacy_status.skills_enabled);
+        assert!(!legacy_status.skills_enabled);
+        assert_eq!(legacy_status.web_search_mode, WebSearchMode::Auto);
     }
 
     #[test]
@@ -3774,5 +3894,109 @@ mod tests {
         let embed_back: InferenceModelItem =
             serde_json::from_value(embed_wire).expect("de embed model");
         assert_eq!(embed_back, embed);
+    }
+
+    #[test]
+    fn web_search_and_mcp_registry_source_dtos_roundtrip() {
+        assert_eq!(paths::WEB_SEARCH_POLICY, "/api/v1/web-search/policy");
+        assert_eq!(
+            paths::MCP_REGISTRY_SOURCES,
+            "/api/v1/mcp/registries/sources"
+        );
+        assert_eq!(federation_headers::SEARCHING, "x-zenpie-searching");
+
+        assert_eq!(WebSearchMode::default(), WebSearchMode::Auto);
+        assert!(WebSearchMode::Auto.is_default());
+        assert_eq!(
+            WebSearchMode::parse("native_only"),
+            Some(WebSearchMode::NativeOnly)
+        );
+        assert_eq!(
+            WebSearchMode::parse("emulate"),
+            Some(WebSearchMode::Emulate)
+        );
+        assert_eq!(WebSearchMode::parse("off"), Some(WebSearchMode::Off));
+        assert_eq!(WebSearchMode::NativeOnly.as_str(), "native_only");
+
+        let policy = WebSearchPolicyDto {
+            mode: WebSearchMode::NativeOnly,
+            per_provider: BTreeMap::from([
+                ("provider-std/openai".into(), WebSearchMode::Auto),
+                ("provider-std/deepseek".into(), WebSearchMode::Emulate),
+            ]),
+        };
+        let policy_wire = serde_json::to_string(&policy).expect("ser policy");
+        assert_eq!(
+            serde_json::from_str::<WebSearchPolicyDto>(&policy_wire).expect("de policy"),
+            policy
+        );
+
+        let item = ProviderModelItem {
+            id: "gpt-4o".into(),
+            web_search: Some(ModelWebSearchCapability {
+                protocols: vec!["openai_responses".into()],
+                with_function_tools: true,
+                quirks: vec!["responses_only".into()],
+            }),
+            ..Default::default()
+        };
+        let item_wire = serde_json::to_string(&item).expect("ser item");
+        assert_eq!(
+            serde_json::from_str::<ProviderModelItem>(&item_wire).expect("de item"),
+            item
+        );
+
+        let trace = RequestTrace {
+            web_search_requests: Some(2),
+            web_search_mode: Some("emulated".into()),
+            ..Default::default()
+        };
+        let trace_wire = serde_json::to_value(&trace).expect("ser trace");
+        assert_eq!(trace_wire["web_search_requests"], 2);
+        assert_eq!(trace_wire["web_search_mode"], "emulated");
+        assert_eq!(
+            serde_json::from_value::<RequestTrace>(trace_wire).expect("de trace"),
+            trace
+        );
+
+        let source = mcp_registry::SourceDescriptor {
+            id: "smithery".into(),
+            label: "Smithery".into(),
+            enabled: true,
+            auth_configured: false,
+            attribution: Some("Powered by Smithery".into()),
+        };
+        let source_wire = serde_json::to_string(&source).expect("ser source");
+        assert_eq!(
+            serde_json::from_str::<mcp_registry::SourceDescriptor>(&source_wire)
+                .expect("de source"),
+            source
+        );
+
+        let search = mcp_registry::Search {
+            query: "github".into(),
+            source: Some("official".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<mcp_registry::Search>(
+                &serde_json::to_string(&search).expect("ser search")
+            )
+            .expect("de search"),
+            search
+        );
+
+        let preview_req = mcp_registry::PreviewRequest {
+            name: "io.github.org/srv".into(),
+            source: Some("glama".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<mcp_registry::PreviewRequest>(
+                &serde_json::to_string(&preview_req).expect("ser preview req")
+            )
+            .expect("de preview req"),
+            preview_req
+        );
     }
 }

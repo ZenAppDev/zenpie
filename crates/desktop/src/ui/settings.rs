@@ -4,8 +4,8 @@
 //!   curl / OpenAI Responses / Gemini), protocol translation quick sheet, and network access rules.
 //! - `SettingsSection::Network` (`网络与代理`): connected mode selector (`system` / `custom` / `direct`),
 //!   custom proxy fields, save & apply immediately, and live proxy connectivity testing.
-//! - `SettingsSection::General` (`常规与托盘`): autostart, minimize-to-tray, built-in MCP & Skills
-//!   toggles, Windows install & shortcut status + recreation, and local service lifecycle control.
+//! - `SettingsSection::General` (`常规与托盘`): autostart, minimize-to-tray, global gateway
+//!   WebSearch mode, Windows install & shortcut status + recreation, and local service control.
 //! - `SettingsSection::Sync` (`多设备同步`): cross-device Git sync + multi-node collaboration.
 //! - `SettingsSection::Storage` (`存储与更新`): disk breakdown, open logs directory, and software updates.
 
@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AddPeerRequest, KeySummary, NetworkConfigDto, NetworkTestResultDto, NetworkZone, NewKeyRequest,
     PeerHealth, PeerInfo, SyncConfigDto, SyncConflictItem, SyncResolutionChoice, SyncStatus,
-    UpdatePeerRequest, ZoneProfile,
+    UpdatePeerRequest, WebSearchMode, ZoneProfile,
 };
 use zenpie_x::ota::UpdateState;
 
@@ -99,6 +99,41 @@ fn network_index_to_mode(idx: usize) -> &'static str {
         1 => "custom",
         2 => "direct",
         _ => "system",
+    }
+}
+
+fn web_search_mode_to_index(mode: WebSearchMode) -> usize {
+    match mode {
+        WebSearchMode::Auto => 0,
+        WebSearchMode::NativeOnly => 1,
+        WebSearchMode::Emulate => 2,
+        WebSearchMode::Off => 3,
+        _ => 0,
+    }
+}
+
+fn web_search_index_to_mode(idx: usize) -> WebSearchMode {
+    match idx {
+        1 => WebSearchMode::NativeOnly,
+        2 => WebSearchMode::Emulate,
+        3 => WebSearchMode::Off,
+        _ => WebSearchMode::Auto,
+    }
+}
+
+fn web_search_mode_description(mode: WebSearchMode) -> &'static str {
+    match mode {
+        WebSearchMode::Auto => {
+            "优先使用模型原生搜索；遇到不支持原生搜索的模型或协议时，自动交由活跃 MCP 插件模拟（默认）"
+        }
+        WebSearchMode::NativeOnly => {
+            "仅在目标模型和协议原生支持时透传或转换搜索工具，绝不触发插件模拟"
+        }
+        WebSearchMode::Emulate => {
+            "强制拦截原生联网搜索请求，统一交由活跃 MCP 插件配置的搜索引擎执行"
+        }
+        WebSearchMode::Off => "关闭网关联网搜索处理，忽略客户端发起的原生联网搜索请求",
+        _ => "优先使用模型原生搜索；不支持时自动交由活跃 MCP 插件模拟",
     }
 }
 
@@ -186,10 +221,10 @@ impl ShellView {
             ),
         };
         let status_label = match live.status {
-            Status::Ok => "本地服务运行中",
-            Status::Warn => "服务运行受限",
-            Status::Error => "本地服务未连接",
-            Status::Idle => "正在连接服务",
+            Status::Ok => "运行中",
+            Status::Warn => "运行受限",
+            Status::Error => "未连接",
+            Status::Idle => "连接中",
         };
         let inf_copy = inf_addr.clone();
         let admin_copy = admin_addr.clone();
@@ -200,7 +235,7 @@ impl ShellView {
             .child(section_heading(
                 p,
                 IconName::Globe,
-                "本地服务状态",
+                "网关状态",
                 Some(status_pill(p, live.status, status_label).into_any_element()),
             ));
 
@@ -455,7 +490,7 @@ impl ShellView {
         let (title, subtitle) = match section {
             SettingsSection::General => (
                 "常规与托盘",
-                "设置开机启动、窗口关闭行为、内置工作台开关与本机快捷方式",
+                "设置开机启动、窗口关闭行为、联网搜索策略与本机快捷方式",
             ),
             SettingsSection::Sync => (
                 "多设备同步",
@@ -481,7 +516,7 @@ impl ShellView {
             SettingsSection::General => {
                 centered = centered
                     .child(self.settings_startup_tray_card(live, cx))
-                    .child(self.settings_builtin_tools_card(cx))
+                    .child(self.settings_websearch_mode_card(live, cx))
                     .child(self.settings_windows_install_card(live, cx))
                     .child(self.settings_local_service_card(live, cx));
             }
@@ -624,30 +659,50 @@ impl ShellView {
     }
 
     #[inline(never)]
-    fn settings_builtin_tools_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_websearch_mode_card(
+        &self,
+        live: &LiveMatrix,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = self.palette();
-        tonal_section(p)
+        let mode = live.web_search_policy.mode;
+        let active_idx = web_search_mode_to_index(mode);
+        let needs_mcp_hint =
+            !live.mcp_enabled && matches!(mode, WebSearchMode::Auto | WebSearchMode::Emulate);
+
+        let segmented = self.segmented(
+            "settings-websearch-mode",
+            &[
+                "自动".to_string(),
+                "仅原生".to_string(),
+                "插件模拟".to_string(),
+                "关闭".to_string(),
+            ],
+            active_idx,
+            |this, idx, _, _| {
+                let next_mode = web_search_index_to_mode(idx);
+                if let Some(live) = &mut this.live
+                    && live.web_search_policy.mode != next_mode
+                {
+                    live.web_search_policy.mode = next_mode;
+                    let _ = live.tx.send(Command::SetWebSearchMode(next_mode));
+                }
+            },
+            cx,
+        );
+
+        let mut card = tonal_section(p)
             .p(px(20.))
-            .gap(px(14.))
-            .child(section_heading(
-                p,
-                IconName::Frame,
-                "自动启动内置工具",
-                None,
-            ))
-            .child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                "关闭某个模块后会同步从左侧导航栏隐藏，随时可在这里重新开启。",
-            ))
+            .gap(px(12.))
+            .child(section_heading(p, IconName::Globe, "联网搜索策略", None))
             .child(
                 div()
                     .pt(px(12.))
                     .border_t_1()
                     .border_color(c(p.outline_variant()))
                     .flex()
-                    .justify_between()
                     .items_center()
+                    .justify_between()
                     .gap(px(16.))
                     .child(
                         div()
@@ -656,59 +711,53 @@ impl ShellView {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(text(type_scale::BODY, p.text_primary, "MCP 工具"))
+                            .child(text(type_scale::BODY, p.text_primary, "网关默认模式"))
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "集中管理外部工具服务与联网搜索来源，并一键同步给各 AI 工具",
+                                web_search_mode_description(mode),
                             )),
                     )
-                    .child(
-                        Switch::new("settings-builtin-mcp")
-                            .checked(self.is_mcp_enabled())
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::SetMcpEnabled(*checked));
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
+                    .child(div().flex_none().child(segmented)),
+            );
+
+        if needs_mcp_hint {
+            card = card.child(
                 div()
-                    .pt(px(12.))
+                    .pt(px(10.))
                     .border_t_1()
                     .border_color(c(p.outline_variant()))
                     .flex()
-                    .justify_between()
                     .items_center()
-                    .gap(px(16.))
+                    .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(text(type_scale::BODY, p.text_primary, "技能库 Skills"))
+                            .items_center()
+                            .gap(px(8.))
+                            .child(dot(p, Status::Idle))
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "统一维护常用工作流技能包，按需分配到不同 AI 工具",
+                                "未检测到活跃的 MCP 插件；如需在不支持原生搜索的模型上启用插件模拟，请先安装 MCP Hub。",
                             )),
                     )
                     .child(
-                        Switch::new("settings-builtin-skills")
-                            .checked(self.is_skills_enabled())
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                if let Some(live) = &mut this.live {
-                                    let _ = live.tx.send(Command::SetSkillsEnabled(*checked));
-                                }
-                                cx.notify();
+                        Button::new("settings-websearch-install-mcp")
+                            .label("前往插件市场")
+                            .ghost()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_plugins_tab(PluginTab::Catalog, cx);
                             })),
                     ),
-            )
-            .into_any_element()
+            );
+        }
+
+        card.into_any_element()
     }
 
     #[inline(never)]
@@ -851,16 +900,22 @@ impl ShellView {
     #[inline(never)]
     fn settings_local_service_card(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
-        let gateway_addrs = match &live.overview {
-            Some(o) => format!("{} · {}", o.status.inference_addr, o.status.admin_addr),
-            None if live.status == Status::Error => "未连接（本地服务未就绪）".to_string(),
-            None => "正在连接…".to_string(),
+        let (status_kind, status_label) = match live.status {
+            Status::Ok => (Status::Ok, "运行中"),
+            Status::Warn => (Status::Warn, "运行受限"),
+            Status::Error => (Status::Error, "未就绪"),
+            Status::Idle => (Status::Idle, "启动中…"),
         };
 
         tonal_section(p)
             .p(px(20.))
             .gap(px(12.))
-            .child(section_heading(p, IconName::Settings, "本地服务控制", None))
+            .child(section_heading(
+                p,
+                IconName::Settings,
+                "后台服务控制",
+                Some(status_pill(p, status_kind, status_label).into_any_element()),
+            ))
             .child(
                 div()
                     .pt(px(10.))
@@ -877,8 +932,12 @@ impl ShellView {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(text(type_scale::BODY, p.text_primary, "当前监听地址"))
-                            .child(mono(p.text_secondary, gateway_addrs, cx)),
+                            .child(text(type_scale::BODY, p.text_primary, "守护进程管理"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "需要查看接入地址或签发访问密钥时，请前往「本地网关与密钥」页",
+                            )),
                     )
                     .child(
                         div()
@@ -4893,5 +4952,20 @@ mod tests {
             gateway_snippet_code(4, &url)
                 .contains("http://127.0.0.1:3625/v1beta/models/claude-sonnet-4-5:generateContent")
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn web_search_mode_selector_roundtrip() {
+        for (idx, mode) in [
+            (0, WebSearchMode::Auto),
+            (1, WebSearchMode::NativeOnly),
+            (2, WebSearchMode::Emulate),
+            (3, WebSearchMode::Off),
+        ] {
+            assert_eq!(web_search_mode_to_index(mode), idx);
+            assert_eq!(web_search_index_to_mode(idx), mode);
+            assert!(!web_search_mode_description(mode).is_empty());
+        }
+        assert_eq!(web_search_index_to_mode(99), WebSearchMode::Auto);
     }
 }

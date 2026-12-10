@@ -10,8 +10,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, skills_discovery as skills};
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, McpAuthHeaderInput, McpServerInfo,
-    ProviderAuthorizeRequest, ProviderFinishRequest, SearchConfigDto, SearchSourceDto,
-    UpdateMcpServerRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
+    ProviderAuthorizeRequest, ProviderFinishRequest, UpdateMcpServerRequest, UpdatePoolKeyRequest,
+    mcp_registry as mcp,
 };
 use zenpie_client::AdminClient;
 
@@ -886,29 +886,6 @@ pub(crate) fn apply_search_sources_to_settings(
     next
 }
 
-/// Convert [`SearchSourceDraft`] entries to the built-in MCP Hub [`SearchConfigDto`].
-pub(crate) fn search_sources_to_dto(sources: &[SearchSourceDraft]) -> SearchConfigDto {
-    SearchConfigDto {
-        sources: sources
-            .iter()
-            .filter(|src| !src.id.trim().is_empty())
-            .map(|src| {
-                let kind = src.kind.trim().to_ascii_lowercase();
-                let base = src.base_url.trim();
-                let base_url = (!base.is_empty() && base != default_search_base_url(&kind))
-                    .then(|| base.to_string());
-                SearchSourceDto {
-                    id: src.id.trim().to_string(),
-                    kind,
-                    base_url,
-                    pool: src.effective_pool().map(ToString::to_string),
-                    enabled: src.enabled,
-                }
-            })
-            .collect(),
-    }
-}
-
 /// Extract custom (non-default) search source hostnames requiring runtime `granted_hosts` approval.
 pub(crate) fn custom_search_hosts(sources: &[SearchSourceDraft]) -> Vec<String> {
     let mut hosts = Vec::new();
@@ -916,29 +893,6 @@ pub(crate) fn custom_search_hosts(sources: &[SearchSourceDraft]) -> Vec<String> 
         let base = src.base_url.trim();
         if !base.is_empty()
             && base != default_search_base_url(&src.kind)
-            && let Some(host) = host_from_url(base)
-            && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&host))
-        {
-            hosts.push(host);
-        }
-    }
-    hosts
-}
-
-/// Extract custom (non-default) hostnames from a [`SearchConfigDto`] for `granted_hosts` approval.
-pub(crate) fn custom_search_dto_hosts(cfg: &SearchConfigDto) -> Vec<String> {
-    let mut hosts = Vec::new();
-    for src in &cfg.sources {
-        let Some(base) = src.base_url.as_deref().map(str::trim) else {
-            continue;
-        };
-        let kind = if src.kind.trim().is_empty() {
-            src.id.trim().to_ascii_lowercase()
-        } else {
-            src.kind.trim().to_ascii_lowercase()
-        };
-        if !base.is_empty()
-            && base != default_search_base_url(&kind)
             && let Some(host) = host_from_url(base)
             && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&host))
         {
@@ -1519,24 +1473,12 @@ pub(crate) async fn run(
             let custom_hosts = custom_search_hosts(&sources);
             match ensure_hosts_granted(admin, &plugin_id, &custom_hosts).await {
                 Ok(()) => {
-                    let has_external_mcp = admin.plugins().await.ok().is_some_and(|plugins| {
-                        plugins.iter().any(|p| {
-                            p.id == plugin_id
-                                && matches!(p.state, zenpie_api::PluginState::Active { .. })
-                                && p.slots.iter().any(|s| s.slot == "mcp")
-                        })
-                    });
-                    let save_res = if !has_external_mcp && plugin_id == "mcp-hub" {
-                        let dto = search_sources_to_dto(&sources);
-                        admin.put_mcp_search(&dto).await
-                    } else {
-                        let current = admin
-                            .settings(&plugin_id, "default")
-                            .await
-                            .unwrap_or_else(|_| json!({}));
-                        let next = apply_search_sources_to_settings(&current, &sources);
-                        admin.put_settings(&plugin_id, "default", &next).await
-                    };
+                    let current = admin
+                        .settings(&plugin_id, "default")
+                        .await
+                        .unwrap_or_else(|_| json!({}));
+                    let next = apply_search_sources_to_settings(&current, &sources);
+                    let save_res = admin.put_settings(&plugin_id, "default", &next).await;
                     match save_res {
                         Ok(_) => {
                             if let Some((pool, label, secret)) = initial_api_key
@@ -1618,7 +1560,7 @@ pub(crate) async fn run(
             .map(|_| Response::Added("模型路由与默认模型配置已保存".into()))
             .map_err(|e| e.to_string()),
         Request::SkillsSearch { query, force } => {
-            if let Ok(page) = host.cached_skill_search(&query)
+            if let Ok(page) = host.cached_skill_search(&query).await
                 && reply.send((false, Ok(Response::SkillsPage(page)))).is_err()
             {
                 return None;
@@ -2016,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn search_sources_to_dto_and_custom_hosts_extraction() {
+    fn custom_search_hosts_extracts_non_default_hosts() {
         let sources = vec![
             SearchSourceDraft {
                 id: "anysearch".into(),
@@ -2033,19 +1975,8 @@ mod tests {
                 enabled: true,
             },
         ];
-        let dto = search_sources_to_dto(&sources);
-        assert_eq!(dto.sources.len(), 2);
-        assert_eq!(dto.sources[0].base_url, None);
-        assert_eq!(
-            dto.sources[1].base_url.as_deref(),
-            Some("https://search.corp.example:8443/search")
-        );
         assert_eq!(
             custom_search_hosts(&sources),
-            vec!["search.corp.example".to_string()]
-        );
-        assert_eq!(
-            custom_search_dto_hosts(&dto),
             vec!["search.corp.example".to_string()]
         );
     }

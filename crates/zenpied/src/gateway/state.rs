@@ -1,6 +1,6 @@
 //! 网关共享状态：配置、插件生命周期、KeyPool、事件。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -14,7 +14,6 @@ use zenpie_core::config::GatewayConfig;
 use zenpie_core::crypto::MasterKey;
 use zenpie_core::{KeyId, KeySlot, PoolConfig};
 use zenpie_host::bus::{PluginError, SlotBus};
-use zenpie_host::catalog_cache::CatalogCache;
 use zenpie_host::discovery::IndexSyncCoordinator;
 use zenpie_host::loader::Loader;
 use zenpie_host::probe::CrashGuard;
@@ -155,8 +154,6 @@ pub struct Shared {
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
     /// 索引与插件包下载用的出站客户端（与插件出站共用代理与根证书配置，支持热替换）。
     pub(crate) http: ArcSwap<reqwest::Client>,
-    /// Built-in MCP + WebSearch/Fetch outbound HTTP client (shares exact proxy/TLS/SSRF policy, hot-swappable).
-    pub(crate) mcp_http: ArcSwap<reqwest::Client>,
     /// Plugin Wasm `http-send` transport handle for live proxy hot-reloading.
     pub(crate) plugin_transport: Arc<ReqwestTransport>,
     /// Plugin Wasm `http-send` private-network transport handle (RFC1918/ULA) for live proxy hot-reloading.
@@ -167,7 +164,8 @@ pub struct Shared {
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
     /// 同源 Single-Flight + Fresh TTL + ETag 索引同步协调器（11 规范 §4.1 / §4.3）。
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
-    pub(crate) mcp_catalog: CatalogCache,
+    /// Bounded host-verified MCP Registry preview cache for TOCTOU-free confirm (max 64 entries).
+    pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
     /// 供应商模型目录 SWR 缓存与刷新去重器（30m TTL + 手动强刷）。
     pub(crate) provider_models: Arc<super::provider_models::ProviderModelsStore>,
     /// KeyPool 健康态变更通知（驱动 1s 防抖落盘至 `state/keypool-health.json`）。
@@ -220,7 +218,6 @@ struct OutboundClients {
     discovery_http: reqwest::Client,
     plugin_http: reqwest::Client,
     plugin_private_http: reqwest::Client,
-    mcp_http: reqwest::Client,
 }
 
 fn build_outbound_clients_from_net(
@@ -243,13 +240,10 @@ fn build_outbound_clients_from_net(
         zenpie_core::net::plugin_private_network_http_client(net)
             .map_err(|e| GatewayError::Config(e.to_string()))?
     };
-    let mcp_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
-        .map_err(|e| GatewayError::Config(e.to_string()))?;
     Ok(OutboundClients {
         discovery_http,
         plugin_http,
         plugin_private_http,
-        mcp_http,
     })
 }
 
@@ -290,7 +284,6 @@ impl Shared {
         let plugin_transport = Arc::new(ReqwestTransport::new(clients.plugin_http));
         let plugin_private_transport = Arc::new(ReqwestTransport::new(clients.plugin_private_http));
         let discovery_http = clients.discovery_http;
-        let mcp_http = clients.mcp_http;
         let services = HostServices {
             http: Some(Arc::clone(&plugin_transport) as Arc<dyn zenpie_host::wasm::HttpTransport>),
             http_private: Some(
@@ -327,7 +320,7 @@ impl Shared {
         let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
         let (events, _) = broadcast::channel(256);
         let shared = Arc::new(Self {
-            mcp_catalog: CatalogCache::new(dirs.cache.join("mcp-registries")),
+            mcp_preview_cache: Mutex::new(VecDeque::new()),
             provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
                 &dirs.cache,
             )),
@@ -359,7 +352,6 @@ impl Shared {
             admin_addr: Mutex::new(String::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             http: ArcSwap::from_pointee(discovery_http),
-            mcp_http: ArcSwap::from_pointee(mcp_http),
             plugin_transport,
             plugin_private_transport,
             dev_network: http_policy.allow_plain_http,
@@ -518,12 +510,7 @@ impl Shared {
         self.http.load_full()
     }
 
-    /// Snapshot of the built-in MCP/Search outbound HTTP client (hot-swappable via `PUT /api/v1/network`).
-    pub(crate) fn mcp_http_client(&self) -> Arc<reqwest::Client> {
-        self.mcp_http.load_full()
-    }
-
-    /// Persist `network.toml` atomically and hot-swap `http`, `mcp_http`, and plugin `ReqwestTransport`
+    /// Persist `network.toml` atomically and hot-swap `http` and plugin `ReqwestTransport`
     /// without restarting the daemon.
     pub(crate) fn apply_network_config(
         &self,
@@ -540,7 +527,6 @@ impl Shared {
         zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
             .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
         self.http.store(Arc::new(clients.discovery_http));
-        self.mcp_http.store(Arc::new(clients.mcp_http));
         self.plugin_transport.swap_client(clients.plugin_http);
         self.plugin_private_transport
             .swap_client(clients.plugin_private_http);
@@ -561,21 +547,16 @@ impl Shared {
         })
     }
 
-    /// Whether the built-in MCP Hub is serving requests (no external `Slot::Mcp` plugin active
-    /// and `GatewayConfig::mcp.enabled` is true).
-    pub(crate) fn uses_builtin_mcp(&self) -> bool {
-        self.bus.active(Slot::Mcp).is_none() && self.config().mcp.enabled
-    }
-
-    /// Whether MCP Hub capability is effectively enabled (`cfg.mcp.enabled` or an active external
-    /// `Slot::Mcp` plugin).
+    /// Whether an external `Slot::Mcp` plugin is currently active on the gateway.
     pub(crate) fn mcp_enabled(&self) -> bool {
-        self.bus.active(Slot::Mcp).is_some() || self.config().mcp.enabled
-    }
-
-    /// Whether the built-in Skills Hub toggle in gateway config is enabled.
-    pub(crate) fn skills_enabled(&self) -> bool {
-        self.config().skills.enabled
+        self.bus.active(Slot::Mcp).is_some()
+            || lock(&self.plugins).values().any(|rec| {
+                matches!(rec.state, PluginState::Active { .. })
+                    && rec
+                        .candidate
+                        .as_ref()
+                        .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Mcp))
+            })
     }
 
     /// 启动期按配置初始化全部 KeyPool，并从 `state/keypool-health.json` 恢复未到期冷却与失效状态（11 规范 §3.2）。

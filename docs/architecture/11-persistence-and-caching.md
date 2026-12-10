@@ -38,7 +38,7 @@
 
 ```text
 ~/.zenpie/
-├── bin/                                 # [仅 Windows 自安装] zenpie-desktop.exe + zenpied.exe（04 规范 / ADR-0018）
+├── bin/                                 # [仅 Windows 自安装] zenpie-desktop.exe + zenpied.exe（04 规范 / ADR-0019）
 ├── config/                              # [真源] 用户偏好与外部源清单（纯明文配置，可备份迁移）
 │   ├── desktop.json                     # 桌面端 UI 持久化（主题、窗口尺寸/位置、上次页面/页签、筛选态）
 │   ├── network.toml                     # 本机网络代理配置（System/Custom/Direct，0600，硬排除出 Git 同步）
@@ -50,14 +50,14 @@
 │   ├── peers.toml                       # 多实例对等联邦节点列表与安全域标签（08 规范）
 │   └── sync.toml                        # 跨设备私有 Git 同步配置（默认禁用，13 规范）
 ├── data/                                # [真源] 核心业务配置、加密凭据、信任账本与已装资产
-│   ├── gateway.json                     # zenpied 网关配置（Key 哈希、内置 Router/MCP 配置、active_plugins、plugin_settings、enc:v1: KeyPool、granted_hosts、net）
+│   ├── gateway.json                     # zenpied 网关配置（Key 哈希、内置 Router 与 WebSearchMode 配置、active_plugins、plugin_settings、enc:v1: KeyPool、granted_hosts、net）
 │   ├── trust-ledger.toml                # zenpied 网关插件信任账本（联合 SHA-256 + 授权快照）
 │   ├── agent-trust-ledger.toml          # zenpie-agent 本机插件信任账本（与网关账本物理分离）
 │   ├── agent-active.json                # zenpie-agent 本机启用插件集合
 │   ├── agent-settings.json              # zenpie-agent 本机设置（Skills 三维分配与 POSIX 相对路径；严禁内联存 files 正文）
 │   ├── desktop-agent-keys.json          # 桌面端按 Agent 复用的推理 API Key 索引（明文优先存系统安全存储，不可用时 0600 回退）
 │   ├── plugin-state/<id>.json           # 已装插件来源绑定（source_id / repository / version / tag / pinned）
-│   ├── plugins/<id>/                    # 已安装插件平铺目录（<id>/data/ 为插件隔离存储，升级原样保留）
+│   ├── plugins/<id>/                    # 已安装插件平铺目录（<id>/data/ 为插件隔离存储，含 mcp-hub/skills-hub 黄页 SWR 缓存，升级原样保留）
 │   ├── plugins/.rollback/<id>/<ver>/    # 插件上一稳定版本回退快照（单插件仅保留最近 1 份）
 │   ├── skills/<skill-id>/               # 远端锁入受管技能真源（origin = "remote"，对应 skills-lock.json）
 │   ├── skills/local/<skill-id>/         # 用户自建/本机私有技能真源（origin = "local"，防远端安装覆写）
@@ -78,8 +78,6 @@
 │   ├── discovery/<source-id>.json       # 共享插件 registry.json 正文、revision、ETag、fetched_at、rate_limit_until
 │   ├── discovery/update-summary.json    # 双宿主最近一次更新比对汇总快照（秒显更新徽标）
 │   ├── packages/<sha256>.zenpie-plugin  # 内容寻址插件归档缓存（LRU + 256 MiB 上限，免重复下载）
-│   ├── mcp-registries/<key>.json        # Official MCP Registry / 社区黄页搜索与 server.json 缓存
-│   ├── skills-registries/<key>.json     # skills.sh / 自定义技能目录缓存
 │   ├── ota-latest.json                  # GitHub Releases 最新版本 ETag/TTL 缓存（schema_version = 2，含预发布列表标记）
 │   ├── federation/<peer-id>.json        # 对等节点只读能力目录缓存（断线置灰可读，08 规范）
 │   └── dylib/<id>-<sha256>-<gen>.*      # rust-dylib 独立 inode 运行副本缓存（03 规范）
@@ -109,7 +107,7 @@
 | `state/discovery-seen.json`、`state/agent-sync-state.json` | `desktop` / `zenpie-agent` | `desktop`、`zenpie-agent` | 否 / 常规 | 丢失已读提示或上次同步记录展示，不损实际配置 |
 | `state/loading-probe.json`、`state/keypool-health.json` | `zenpied` | `zenpied` | 否 / 常规 | 恢复初始探针与健康态 |
 | `cache/discovery/<source-id>.json` | **`zenpied` 统一主写**（无头网关未启动时由 `zenpie-agent` 兜底原子写） | `zenpied`、`zenpie-agent`、`desktop` | 否 / 常规 | 下次联网自动重建，本地已装插件管理完全不受影响 |
-| `cache/scan-index.json`、`cache/packages/*`、`cache/*-registries/*` | 各自对应宿主原子写 | 各自宿主 | 否 / 常规 | 随时可一键清空，仅短暂丧失加速效果 |
+| `cache/scan-index.json`、`cache/packages/*` | 各自对应宿主原子写 | 各自宿主 | 否 / 常规 | 随时可一键清空，仅短暂丧失加速效果 |
 | `config/sync.toml`、`data/sync-repo/`、`state/sync-state.json` | 持有 `run/sync.lock` 的同步协调器（桌面端或无头 `zenpied sync`） | `desktop`、`zenpied` | `secrets.enc.json` 为 `enc:sync:v1:` 密文 / `0600` | 重置同步工作副本，不影响本机已落地配置 |
 | `data/models/<model-id>/<revision>/` | `zenpied`（先写同目录临时目录，逐个文件核对 SHA-256 后原子改名） | `zenpied`（加载前复算 SHA-256） | 否 / 常规 | 本机识别模型不可用，脱敏退回只用规则，直到用户再次确认下载；不计入 `cache/` 的容量上限，「清理缓存」不删除它（[local-detect-scope.md §6](../specs/local-detect-scope.md)） |
 | `logs/*.log`、`logs/*.jsonl` | 各自进程追加写（`zenpied-runtime.*` / `zenpie-desktop.*` / `zenpied-*.jsonl`） | `zenpied`、`desktop`（经 `list_log_files` / `read_log_tail` 路径收束只读） | 强制脱敏、无 ANSI / `0600` | 仅清理历史诊断记录 |
@@ -192,7 +190,7 @@
 | **L1 本地插件扫描快检缓存** | `cache/scan-index.json` | 持久有效（文件未变） | 100% 本地可用 | 记录每个插件目录下受哈希文件清单的 `(rel_path, size, mtime_ns)` 与上次 `combined_sha256`；任一文件元信息变化立即全量重算；**Stage 2 首次确认、权限审批与激活前强制做真字节哈希复核，绝不因快检削弱安全门禁** | 自动移除已卸载插件条目 |
 | **L2 插件仓库索引缓存** | `cache/discovery/<source-id>.json` | **30 分钟**（手动刷新可绕过） | **永久离线可读**，显示上次同步时间 | `ETag` + `revision` + `repository` 绑定核验；JSON 解析失败静默删除重建 | 每订阅源 1 份，删源即删 |
 | **L2 双宿主更新比对快照** | `cache/discovery/update-summary.json` | 输入指纹一致即直接复用 | 纯本地 `< 1 ms` 随时重算 | 输入指纹 = `hash(本地双宿主已装插件版本集 + 各源 revision)` | 仅 1 份 |
-| **L2 MCP 黄页 & Skills 索引缓存** | `cache/mcp-registries/`、`cache/skills-registries/` | 搜索结果 **15 分钟**；详情元数据 **60 分钟** | 离线直接展示缓存列表并标注同步时间 | `ETag` + 归一化查询键（`source + transport + query`） | 每目录上限 `32 MiB`，LRU 淘汰 |
+| **L2 MCP 黄页 & Skills 索引缓存** | 插件隔离存储 `data/plugins/<id>/data/`（`DirStorage`） | 搜索结果 **15 分钟**；详情元数据 **60 分钟** | 离线直接展示缓存列表并标注同步时间 | 宿主注入 `now_unix_secs` + `ETag` + 归一化查询键（`source + query`），见 [ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md) | 每插件上限 **64 条** LRU 索引淘汰 |
 | **L2 OTA Release 检查缓存** | `cache/ota-latest.json` | **6 小时**（手动「检查更新」绕过） | 离线保留上次检查结果 | `schema_version = 2`（含 `is_list` 预发布标记）+ `ETag` / `If-None-Match`，自动失效旧版 `not_found` 缓存 | 仅 1 份 |
 | **L2 对等联邦节点能力缓存** | `cache/federation/<peer-id>.json` | 按远端 `revision` + SSE 驱动 | 断线置灰只读（[08-multi-instance-federation.md](08-multi-instance-federation.md)） | 远端 `revision` 与 `instance_id` 校验 | 每已配置节点 1 份 |
 | **L3 内容寻址插件归档缓存** | `cache/packages/<sha256>.zenpie-plugin` | **永久有效**（内容不可变） | 离线重装/切换已下载过的版本秒装 | **命中前强制复算本地文件 SHA-256 == `<sha256>`**；不匹配立即删除并回退重新下载 | 默认上限 **`256 MiB`**，LRU 自动清理（优先清理 14 天未访问归档） |
@@ -229,7 +227,7 @@
      - 已有本地缓存 → 立即渲染完整目录卡片，右上角素净显示 `上次同步：3 分钟前` 与手动按钮 `刷新`；若正在后台 SWR 校验，仅把按钮文案轻切换为 `刷新中…`，原有列表保持完全可浏览、可筛选、可点击安装；
      - 全新安装尚无任何本地缓存 → 仅在「官方与社区仓库」列表区域内显示单行轻提示与非阻塞拉取态（同时保留顶栏粘贴 GitHub URL / 本地目录路径直接安装的入口），此时切回「全部已安装」或「独占能力槽位」依然 100% 即时响应。
 2. **「MCP 黄页」与「Skills 目录」同步遵循缓存优先**：
-   - 打开 `MCP` 新增抽屉或 `Skills` 新增抽屉时，优先立即可搜本地已缓存的热门目录与上次查询结果，关键词输入经 `250 ms` 去抖后按需请求外网，返回后增量合并并写回对应 `cache/*-registries/`（与 [09-mcp-hub.md §3.1](09-mcp-hub.md)、[10-skills-hub.md §3.1](10-skills-hub.md) 对齐）。
+   - 打开 `MCP` 新增抽屉或 `Skills` 新增抽屉时，优先立即可搜插件隔离存储 `data/plugins/<id>/data/` 中已缓存的热门目录与上次查询结果，关键词输入经 `250 ms` 去抖后按需请求外网，返回后增量合并并写回插件缓存（与 [09-mcp-hub.md](09-mcp-hub.md)、[10-skills-hub.md](10-skills-hub.md) 对齐）。
 3. **设置页提供可视化「存储与缓存管理」**：
    - 在「设置 → 存储与缓存」清晰列出 `~/.zenpie/` 目录路径（支持一键在系统文件管理器中打开）、真源体积与缓存体积（`cache/` + `logs/`），提供素净按钮 **`清理缓存`**——点击后仅清空 `cache/` 下可重建文件，**严格保留 `config/`、`data/` 与 `state/discovery-seen.json`**，并立即展示释放空间。本机识别模型（`data/models/`）单独列出占用空间和删除按钮。
 
@@ -252,7 +250,7 @@
 | --- | --- | --- |
 | **`data/` 安全真源**（`gateway.json`、`*trust-ledger.toml`、`skills-lock.json`） | **严格 Fail-Closed**：拒绝静默重置，报错并指出具体文件路径与原因，引导从备份恢复或显式修复 | 防止凭据密文损坏或信任账本被篡改时静默降级绕过安全审批 |
 | **`config/` 与 `state/` 偏好与运行态**（`desktop.json`、`discovery-seen.json`、`agent-sync-state.json`、`keypool-health.json`） | **安全回退 + 留证备份**：将坏文件原子重命名为 `<name>.corrupt.<unix_ts>`，以安全默认值继续启动，并在界面/日志温和提示 | 界面偏好或状态缓存损坏绝不应把整个应用卡死无法打开 |
-| **`cache/` 可丢弃缓存**（`discovery/*.json`、`scan-index.json`、`packages/*.zenpie-plugin`、`*-registries/*`） | **静默丢弃并按需重建**：直接删除损坏缓存条目并走正常回源/重算路径，零弹窗打扰 | 缓存本就非真源，删除重建是零风险自愈 |
+| **`cache/` 可丢弃缓存**（`discovery/*.json`、`scan-index.json`、`packages/*.zenpie-plugin`） | **静默丢弃并按需重建**：直接删除损坏缓存条目并走正常回源/重算路径，零弹窗打扰 | 缓存本就非真源，删除重建是零风险自愈 |
 
 ### 6.3 历史平台分散目录向 `~/.zenpie/` 的平滑迁移
 

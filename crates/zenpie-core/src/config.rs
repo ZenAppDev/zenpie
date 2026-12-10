@@ -472,163 +472,89 @@ impl ProtocolConfigRecord {
     }
 }
 
-/// Built-in MCP server auth header reference (secret lives encrypted in KeyPool, never plaintext).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct McpAuthHeaderRecord {
-    /// Lowercase HTTP header name (e.g. `"authorization"`, `"x-api-key"`).
-    pub name: String,
-    /// KeyPool name under the MCP hub namespace (`"mcp-hub"`).
-    pub pool: String,
-    /// Whether to prepend `"Bearer "` to the secret value.
-    #[serde(default)]
-    pub bearer: bool,
+/// 网关推理期联网搜索策略模式（`GatewayConfig::web_search_mode`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchMode {
+    /// 优先使用原厂/模型原生搜索，不支持时自动由活跃 `Slot::Mcp` 插件模拟（默认）。
+    #[default]
+    Auto,
+    /// 仅在原生支持时透传或转换搜索工具，绝不触发插件模拟。
+    NativeOnly,
+    /// 强制拦截原生搜索工具并统一由活跃 `Slot::Mcp` 插件模拟执行。
+    Emulate,
+    /// 关闭网关联网搜索处理。
+    Off,
 }
 
-/// Built-in remote MCP server definition (`GatewayConfig::mcp.servers`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct McpServerRecord {
-    /// Server slug ID (e.g. `"context7"`).
-    pub id: String,
-    /// Display name.
-    #[serde(default)]
-    pub label: String,
-    /// Streamable HTTP endpoint URL.
-    pub url: String,
-    /// Legacy single Bearer KeyPool name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_pool: Option<String>,
-    /// Multi-header auth definitions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub auth_headers: Vec<McpAuthHeaderRecord>,
-    /// Provenance metadata (`registry` / `manual`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<Value>,
-}
-
-fn default_targets_global() -> Value {
-    serde_json::json!({"mode": "global"})
-}
-
-fn default_load_mode_static() -> String {
-    "static".to_string()
-}
-
-/// Built-in 3D assignment record for an MCP server, built-in search tool, or federated peer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpAssignmentRecord {
-    /// Entry ID (`<server_id>`, `"web_search"`, `"fetch"`, or `"peer:<peer_id>"`).
-    pub id: String,
-    /// Display label.
-    #[serde(default)]
-    pub label: String,
-    /// Whether enabled.
-    #[serde(default = "yes")]
-    pub enabled: bool,
-    /// Target agent filter (`{"mode": "global"}` or `{"mode": "specific", "agents": [...]}`).
-    #[serde(default = "default_targets_global")]
-    pub targets: Value,
-    /// Loading mode (`"static"` or `"dynamic"`).
-    #[serde(default = "default_load_mode_static")]
-    pub load_mode: String,
-}
-
-impl Default for McpAssignmentRecord {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            label: String::new(),
-            enabled: true,
-            targets: default_targets_global(),
-            load_mode: default_load_mode_static(),
+impl WebSearchMode {
+    /// 稳定线上传输名（`auto` | `native_only` | `emulate` | `off`）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::NativeOnly => "native_only",
+            Self::Emulate => "emulate",
+            Self::Off => "off",
         }
+    }
+
+    /// 解析线上传输名。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "native_only" | "native" => Some(Self::NativeOnly),
+            "emulate" => Some(Self::Emulate),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// 是否为默认值（`Auto`）。
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Auto)
     }
 }
 
-/// Built-in MCP Hub configuration (`GatewayConfig::mcp`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct McpHubConfig {
-    /// Whether the built-in MCP Hub is enabled (opt-in: defaults to `false` on fresh installs).
-    /// When `false` and no external `Slot::Mcp` plugin is active, Desktop hides the MCP page & tray tab.
+/// One-way read-only migration shim for legacy `gateway.json` top-level `mcp` block.
+///
+/// Only deserialized on [`GatewayConfig::load`] and migrated once into
+/// `plugin_settings["mcp-hub"]["default"]`; never serialized back out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+struct LegacyMcpConfig {
     #[serde(default)]
-    pub enabled: bool,
-    /// Registered remote Streamable HTTP MCP servers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub servers: Vec<McpServerRecord>,
-    /// Per-entry 3D assignments (`enabled` x `targets` x `load_mode`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub assignments: Vec<McpAssignmentRecord>,
+    servers: Vec<Value>,
+    #[serde(default)]
+    assignments: Vec<Value>,
 }
 
-impl McpHubConfig {
-    /// Whether no MCP servers or assignments are configured (legacy helper).
-    pub fn is_empty(&self) -> bool {
+impl LegacyMcpConfig {
+    fn is_empty(&self) -> bool {
         self.servers.is_empty() && self.assignments.is_empty()
     }
-
-    /// Whether this config matches the default (`enabled = false` and no servers/assignments).
-    pub fn is_default(&self) -> bool {
-        !self.enabled && self.servers.is_empty() && self.assignments.is_empty()
-    }
 }
 
-/// Built-in Skills Hub configuration (`GatewayConfig::skills`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SkillsHubConfig {
-    /// Whether the built-in Skills Hub is enabled (opt-in: defaults to `false` on fresh installs).
-    /// When `false` and no external `Slot::Skills` plugin is active, Desktop hides the Skills page & tray tab.
+/// One-way read-only migration shim for legacy `gateway.json` top-level `search` block.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+struct LegacySearchSource {
+    id: String,
     #[serde(default)]
-    pub enabled: bool,
-}
-
-impl SkillsHubConfig {
-    /// Whether this config matches the default (`enabled = false`).
-    pub fn is_default(&self) -> bool {
-        !self.enabled
-    }
-}
-
-/// Built-in WebSearch/Fetch source definition (`GatewayConfig::search.sources`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchSourceRecord {
-    /// Source ID (e.g. `"anysearch"`, `"tavily"`, `"exa"`, `"brave"`, `"searxng"`).
-    pub id: String,
-    /// Provider kind (`"anysearch"` | `"tavily"` | `"exa"` | `"brave"` | `"searxng"`).
+    kind: String,
     #[serde(default)]
-    pub kind: String,
-    /// Optional custom base URL (required for `"searxng"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    /// Optional KeyPool name under `"mcp-hub"` (explicit `None` allows anonymous AnySearch/SearXNG).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<String>,
-    /// Whether this source is enabled.
+    base_url: Option<String>,
+    #[serde(default)]
+    pool: Option<String>,
     #[serde(default = "yes")]
-    pub enabled: bool,
+    enabled: bool,
 }
 
-impl Default for SearchSourceRecord {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            kind: String::new(),
-            base_url: None,
-            pool: None,
-            enabled: true,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+struct LegacySearchConfig {
+    #[serde(default)]
+    sources: Vec<LegacySearchSource>,
 }
 
-/// Built-in WebSearch/Fetch Hub configuration (`GatewayConfig::search`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct SearchHubConfig {
-    /// Ordered search sources (attempted in sequence with failover).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<SearchSourceRecord>,
-}
-
-impl SearchHubConfig {
-    /// Whether no search sources are configured.
-    pub fn is_empty(&self) -> bool {
+impl LegacySearchConfig {
+    fn is_empty(&self) -> bool {
         self.sources.is_empty()
     }
 }
@@ -852,15 +778,18 @@ pub struct GatewayConfig {
     /// Built-in model router configuration (auto-migrated from legacy `router-core`).
     #[serde(default, skip_serializing_if = "RouterConfig::is_empty")]
     pub router: RouterConfig,
-    /// Built-in MCP Hub configuration (auto-migrated from legacy `mcp-hub`).
-    #[serde(default, skip_serializing_if = "McpHubConfig::is_default")]
-    pub mcp: McpHubConfig,
-    /// Built-in WebSearch/Fetch configuration (auto-migrated from legacy `mcp-hub`).
-    #[serde(default, skip_serializing_if = "SearchHubConfig::is_empty")]
-    pub search: SearchHubConfig,
-    /// Built-in Skills Hub configuration.
-    #[serde(default, skip_serializing_if = "SkillsHubConfig::is_default")]
-    pub skills: SkillsHubConfig,
+    /// Global inference WebSearch mode (`auto` | `native_only` | `emulate` | `off`).
+    #[serde(default, skip_serializing_if = "WebSearchMode::is_default")]
+    pub web_search_mode: WebSearchMode,
+    /// Optional per-provider WebSearch mode overrides (`"{plugin_id}/{provider_id}"` or `"{provider_id}"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_web_search_modes: BTreeMap<String, WebSearchMode>,
+    /// One-way read-only migration shim for legacy top-level `mcp` config (never serialized).
+    #[serde(default, skip_serializing, rename = "mcp")]
+    legacy_mcp: LegacyMcpConfig,
+    /// One-way read-only migration shim for legacy top-level `search` config (never serialized).
+    #[serde(default, skip_serializing, rename = "search")]
+    legacy_search: LegacySearchConfig,
     /// Per-provider model visibility (`"{plugin_id}/{provider_id}" -> selection`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_visibility: BTreeMap<String, ProviderModelSelection>,
@@ -890,9 +819,10 @@ impl Default for GatewayConfig {
             pipeline: PipelineConfigRecord::default(),
             protocol: ProtocolConfigRecord::default(),
             router: RouterConfig::default(),
-            mcp: McpHubConfig::default(),
-            search: SearchHubConfig::default(),
-            skills: SkillsHubConfig::default(),
+            web_search_mode: WebSearchMode::default(),
+            provider_web_search_modes: BTreeMap::new(),
+            legacy_mcp: LegacyMcpConfig::default(),
+            legacy_search: LegacySearchConfig::default(),
             model_visibility: BTreeMap::new(),
             model_policy: ModelPolicyConfig::default(),
             net: NetSettings::default(),
@@ -1239,10 +1169,46 @@ impl GatewayConfig {
         }
     }
 
-    /// One-time lossless migration from legacy `plugin_settings["router-core"]["default"]` and
-    /// `plugin_settings["mcp-hub"]["default"]` into first-class `router` / `mcp` / `search` fields.
+    /// Resolve effective inference [`WebSearchMode`] for `(plugin_id, provider_id)`:
+    /// checks `"{plugin_id}/{provider_id}"`, then `"{provider_id}"`, then global `web_search_mode`.
+    pub fn effective_web_search_mode(&self, plugin_id: &str, provider_id: &str) -> WebSearchMode {
+        let qualified = model_visibility_key(plugin_id, provider_id);
+        if let Some(&mode) = self.provider_web_search_modes.get(&qualified) {
+            return mode;
+        }
+        let pid = provider_id.trim();
+        if !pid.is_empty()
+            && let Some(&mode) = self.provider_web_search_modes.get(pid)
+        {
+            return mode;
+        }
+        self.web_search_mode
+    }
+
+    /// Set or clear a per-provider [`WebSearchMode`] override (`"{plugin_id}/{provider_id}"`).
+    pub fn set_provider_web_search_mode(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        mode: Option<WebSearchMode>,
+    ) {
+        let key = model_visibility_key(plugin_id, provider_id);
+        match mode {
+            Some(m) => {
+                self.provider_web_search_modes.insert(key, m);
+            }
+            None => {
+                self.provider_web_search_modes.remove(&key);
+            }
+        }
+    }
+
+    /// One-time lossless migration on load:
+    /// - Legacy `plugin_settings["router-core"]["default"]` -> first-class `router`.
+    /// - Legacy ADR-0014 top-level `mcp` / `search` blocks -> `plugin_settings["mcp-hub"]["default"]`
+    ///   (one-way read-only migration; legacy blocks are cleared and never written back).
     ///
-    /// Returns `true` if any field was populated from legacy plugin settings.
+    /// Returns `true` if any field was migrated.
     pub fn migrate_legacy_hubs(&mut self) -> bool {
         let mut migrated = false;
         if self.router.is_empty() {
@@ -1253,132 +1219,66 @@ impl GatewayConfig {
                 migrated = true;
             }
         }
-        let mcp_legacy = self.settings("mcp-hub", "default");
-        if self.mcp.is_empty()
-            && let Some(obj) = mcp_legacy.as_object()
-        {
-            let servers: Vec<McpServerRecord> = obj
-                .get("servers")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|s| serde_json::from_value::<McpServerRecord>(s.clone()).ok())
-                        .filter(|s| !s.id.trim().is_empty() && !s.url.trim().is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let assignments: Vec<McpAssignmentRecord> = obj
-                .get("assignments")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|a| {
-                            serde_json::from_value::<McpAssignmentRecord>(a.clone()).ok()
-                        })
-                        .filter(|a| !a.id.trim().is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !servers.is_empty() || !assignments.is_empty() {
-                self.mcp = McpHubConfig {
-                    enabled: true,
-                    servers,
-                    assignments,
-                };
-                migrated = true;
+        if !self.legacy_mcp.is_empty() || !self.legacy_search.is_empty() {
+            let mut base = match self.settings("mcp-hub", "default") {
+                Value::Object(m) => m,
+                _ => serde_json::Map::new(),
+            };
+            let mut changed = false;
+            if !self.legacy_mcp.servers.is_empty()
+                && base
+                    .get("servers")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            {
+                base.insert(
+                    "servers".into(),
+                    Value::Array(std::mem::take(&mut self.legacy_mcp.servers)),
+                );
+                changed = true;
             }
-        }
-        if self.search.is_empty()
-            && let Some(sources_arr) = mcp_legacy
-                .pointer("/search/sources")
-                .and_then(Value::as_array)
-        {
-            let sources: Vec<SearchSourceRecord> = sources_arr
-                .iter()
-                .filter_map(parse_search_source_value)
-                .collect();
-            if !sources.is_empty() {
-                self.search = SearchHubConfig { sources };
-                migrated = true;
+            if !self.legacy_mcp.assignments.is_empty()
+                && base
+                    .get("assignments")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            {
+                base.insert(
+                    "assignments".into(),
+                    Value::Array(std::mem::take(&mut self.legacy_mcp.assignments)),
+                );
+                changed = true;
             }
-        }
-        // 将已有的内置 `mcp` / `search` 配置反向镜像进 `plugin_settings["mcp-hub"]["default"]`，
-        // 确保用户切换或升级到独立 `mcp-hub` 插件时已有服务器、分配与搜索源零丢失。
-        if !self.mcp.is_empty() || !self.search.is_empty() {
-            let needs_mirror = self
-                .plugin_settings
-                .get("mcp-hub")
-                .and_then(|m| m.get("default"))
-                .and_then(Value::as_object)
-                .is_none_or(|obj| {
-                    (!self.mcp.servers.is_empty()
-                        && obj
-                            .get("servers")
-                            .and_then(Value::as_array)
-                            .is_none_or(Vec::is_empty))
-                        || (!self.mcp.assignments.is_empty()
-                            && obj
-                                .get("assignments")
-                                .and_then(Value::as_array)
-                                .is_none_or(Vec::is_empty))
-                        || (!self.search.sources.is_empty()
-                            && obj
-                                .get("search")
-                                .and_then(|s| s.get("sources"))
-                                .and_then(Value::as_array)
-                                .is_none_or(Vec::is_empty))
-                });
-            if needs_mirror {
-                self.sync_mcp_legacy_mirror();
+            if !self.legacy_search.sources.is_empty()
+                && base
+                    .get("search")
+                    .and_then(|s| s.get("sources"))
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            {
+                let mut search_obj = base
+                    .get("search")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                search_obj.insert(
+                    "sources".into(),
+                    Value::Array(legacy_search_sources_to_json(&self.legacy_search.sources)),
+                );
+                base.insert("search".into(), Value::Object(search_obj));
+                changed = true;
+            }
+            self.legacy_mcp = LegacyMcpConfig::default();
+            self.legacy_search = LegacySearchConfig::default();
+            if changed {
+                self.plugin_settings
+                    .entry("mcp-hub".to_string())
+                    .or_default()
+                    .insert("default".to_string(), Value::Object(base));
                 migrated = true;
             }
         }
         migrated
-    }
-
-    /// Synthesize the legacy `mcp-hub` `default` settings JSON view from built-in `mcp` + `search`
-    /// config (preserving any unrecognized custom fields in `plugin_settings["mcp-hub"]["default"]`).
-    pub fn mcp_hub_settings_view(&self) -> Value {
-        let mut out = match self.settings("mcp-hub", "default") {
-            Value::Object(m) => Value::Object(m),
-            _ => serde_json::json!({}),
-        };
-        if !self.mcp.is_empty() {
-            out["servers"] =
-                serde_json::to_value(&self.mcp.servers).unwrap_or(Value::Array(vec![]));
-            out["assignments"] =
-                serde_json::to_value(&self.mcp.assignments).unwrap_or(Value::Array(vec![]));
-        }
-        if !self.search.is_empty() {
-            out["search"] = serde_json::json!({
-                "sources": search_sources_to_legacy_json(&self.search.sources),
-            });
-        }
-        out
-    }
-
-    /// Sync first-class `mcp` + `search` fields from a legacy `mcp-hub` `default` settings object.
-    pub fn apply_mcp_hub_settings(&mut self, value: &Value) {
-        if let Some(servers_arr) = value.get("servers").and_then(Value::as_array) {
-            self.mcp.servers = servers_arr
-                .iter()
-                .filter_map(|s| serde_json::from_value::<McpServerRecord>(s.clone()).ok())
-                .filter(|s| !s.id.trim().is_empty() && !s.url.trim().is_empty())
-                .collect();
-        }
-        if let Some(assigns_arr) = value.get("assignments").and_then(Value::as_array) {
-            self.mcp.assignments = assigns_arr
-                .iter()
-                .filter_map(|a| serde_json::from_value::<McpAssignmentRecord>(a.clone()).ok())
-                .filter(|a| !a.id.trim().is_empty())
-                .collect();
-        }
-        if let Some(sources_arr) = value.pointer("/search/sources").and_then(Value::as_array) {
-            self.search.sources = sources_arr
-                .iter()
-                .filter_map(parse_search_source_value)
-                .collect();
-        }
     }
 
     /// Mirror first-class `router` config back into legacy `plugin_settings["router-core"]["default"]`
@@ -1401,54 +1301,23 @@ impl GatewayConfig {
             .or_default()
             .insert("default".to_string(), Value::Object(base));
     }
-
-    /// Mirror first-class `mcp` + `search` config back into legacy `plugin_settings["mcp-hub"]["default"]`.
-    pub fn sync_mcp_legacy_mirror(&mut self) {
-        let mut base = match self.settings("mcp-hub", "default") {
-            Value::Object(m) => m,
-            _ => serde_json::Map::new(),
-        };
-        base.insert(
-            "servers".into(),
-            serde_json::to_value(&self.mcp.servers).unwrap_or_else(|_| serde_json::json!([])),
-        );
-        base.insert(
-            "assignments".into(),
-            serde_json::to_value(&self.mcp.assignments).unwrap_or_else(|_| serde_json::json!([])),
-        );
-        if self.search.sources.is_empty() {
-            if let Some(search_obj) = base.get_mut("search").and_then(Value::as_object_mut) {
-                search_obj.insert("sources".into(), serde_json::json!([]));
-            }
-        } else {
-            let mut search_obj = base
-                .get("search")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            search_obj.insert(
-                "sources".into(),
-                Value::Array(search_sources_to_legacy_json(&self.search.sources)),
-            );
-            base.insert("search".into(), Value::Object(search_obj));
-        }
-        self.plugin_settings
-            .entry("mcp-hub".to_string())
-            .or_default()
-            .insert("default".to_string(), Value::Object(base));
-    }
 }
 
-/// Serialize `SearchSourceRecord` entries with explicit `"pool": null` when `pool` is `None`,
-/// so `mcp_hub` respects explicit anonymous mode (e.g. AnySearch without a key pool) instead of
-/// falling back to `Some(id)` on missing keys.
-fn search_sources_to_legacy_json(sources: &[SearchSourceRecord]) -> Vec<Value> {
+/// Serialize migrated legacy search sources with explicit `"pool": null` when `pool` is `None`,
+/// so `core/mcp-hub` respects explicit anonymous mode (e.g. AnySearch/SearXNG without a key pool).
+fn legacy_search_sources_to_json(sources: &[LegacySearchSource]) -> Vec<Value> {
     sources
         .iter()
+        .filter(|src| !src.id.trim().is_empty())
         .map(|src| {
             let mut obj = serde_json::Map::new();
-            obj.insert("id".into(), Value::String(src.id.clone()));
-            obj.insert("kind".into(), Value::String(src.kind.clone()));
+            obj.insert("id".into(), Value::String(src.id.trim().to_string()));
+            let kind = if src.kind.trim().is_empty() {
+                src.id.trim().to_ascii_lowercase()
+            } else {
+                src.kind.trim().to_ascii_lowercase()
+            };
+            obj.insert("kind".into(), Value::String(kind));
             if let Some(base_url) = &src.base_url {
                 obj.insert("base_url".into(), Value::String(base_url.clone()));
             }
@@ -1463,58 +1332,6 @@ fn search_sources_to_legacy_json(sources: &[SearchSourceRecord]) -> Vec<Value> {
             Value::Object(obj)
         })
         .collect()
-}
-
-fn parse_search_source_value(v: &Value) -> Option<SearchSourceRecord> {
-    match v {
-        Value::String(id) => {
-            let id = id.trim();
-            (!id.is_empty()).then(|| SearchSourceRecord {
-                id: id.to_string(),
-                kind: id.to_string(),
-                base_url: None,
-                pool: (id != "searxng").then(|| id.to_string()),
-                enabled: true,
-            })
-        }
-        Value::Object(obj) => {
-            let id = obj.get("id")?.as_str()?.trim();
-            if id.is_empty() {
-                return None;
-            }
-            let kind = obj
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(id)
-                .to_string();
-            let base_url = obj
-                .get("base_url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let pool = match obj.get("pool") {
-                Some(Value::Null) => None,
-                Some(Value::String(s)) => {
-                    let s = s.trim();
-                    (!s.is_empty()).then(|| s.to_string())
-                }
-                _ if kind == "searxng" => None,
-                _ => Some(id.to_string()),
-            };
-            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            Some(SearchSourceRecord {
-                id: id.to_string(),
-                kind,
-                base_url,
-                pool,
-                enabled,
-            })
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -1737,12 +1554,31 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_router_core_and_mcp_hub_settings_on_load() {
+    fn migrates_legacy_router_core_and_one_way_mcp_search_blocks_on_load() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("gateway.json");
         let key = MasterKey::generate().expect("key");
         let legacy = serde_json::json!({
             "schema_version": CONFIG_SCHEMA_VERSION,
+            "mcp": {
+                "enabled": true,
+                "servers": [{
+                    "id": "context7",
+                    "label": "Context7",
+                    "url": "https://mcp.context7.com/mcp",
+                    "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
+                }],
+                "assignments": [
+                    {"id": "context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
+                ]
+            },
+            "search": {
+                "sources": [
+                    {"id": "anysearch", "kind": "anysearch", "pool": null, "enabled": true},
+                    {"id": "tavily", "kind": "tavily", "pool": "tavily", "enabled": true}
+                ]
+            },
+            "skills": {"enabled": true},
             "plugin_settings": {
                 "router-core": {
                     "default": {
@@ -1753,25 +1589,6 @@ mod tests {
                         }],
                         "aliases": {"fast": "gpt-4o"},
                         "default_route": "gpt-4o"
-                    }
-                },
-                "mcp-hub": {
-                    "default": {
-                        "servers": [{
-                            "id": "context7",
-                            "label": "Context7",
-                            "url": "https://mcp.context7.com/mcp",
-                            "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
-                        }],
-                        "search": {
-                            "sources": [
-                                "anysearch",
-                                {"id": "tavily", "kind": "tavily", "pool": "tavily", "enabled": true}
-                            ]
-                        },
-                        "assignments": [
-                            {"id": "context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
-                        ]
                     }
                 }
             }
@@ -1787,18 +1604,26 @@ mod tests {
             Some("gpt-4o")
         );
 
-        assert_eq!(loaded.mcp.servers.len(), 1);
-        assert_eq!(loaded.mcp.servers[0].id, "context7");
-        assert_eq!(loaded.mcp.assignments.len(), 1);
-        assert_eq!(loaded.mcp.assignments[0].load_mode, "dynamic");
-
-        assert_eq!(loaded.search.sources.len(), 2);
-        assert_eq!(loaded.search.sources[0].id, "anysearch");
-        assert_eq!(loaded.search.sources[1].pool.as_deref(), Some("tavily"));
-
-        assert!(loaded.mcp.enabled);
-        assert!(!loaded.skills.enabled);
+        let migrated = loaded.settings("mcp-hub", "default");
+        assert_eq!(migrated["servers"][0]["id"], "context7");
+        assert_eq!(migrated["assignments"][0]["load_mode"], "dynamic");
+        assert_eq!(migrated["search"]["sources"][0]["id"], "anysearch");
+        assert!(
+            migrated["search"]["sources"][0]
+                .get("pool")
+                .is_some_and(Value::is_null),
+            "anonymous pool: null must be preserved explicitly"
+        );
+        assert_eq!(migrated["search"]["sources"][1]["pool"], "tavily");
         assert_eq!(loaded.protocol.lossy_mode, "best_effort");
+
+        // Saving back must omit retired top-level mcp/search/skills blocks.
+        loaded.save(&path).expect("save");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        assert!(saved.get("mcp").is_none());
+        assert!(saved.get("search").is_none());
+        assert!(saved.get("skills").is_none());
     }
 
     #[test]
@@ -1880,61 +1705,45 @@ mod tests {
     }
 
     #[test]
-    fn fresh_install_hubs_default_opt_in_and_explicit_toggle_persists() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("gateway.json");
-        let key = MasterKey::generate().expect("key");
+    fn web_search_mode_global_and_per_provider_roundtrip() {
+        let mut cfg = GatewayConfig::default();
+        assert_eq!(cfg.web_search_mode, WebSearchMode::Auto);
+        assert_eq!(
+            cfg.effective_web_search_mode("provider-std", "openai"),
+            WebSearchMode::Auto
+        );
 
-        let fresh = GatewayConfig::default();
-        assert!(!fresh.mcp.enabled);
-        assert!(fresh.mcp.is_default());
-        assert!(!fresh.skills.enabled);
-        assert!(fresh.skills.is_default());
+        cfg.web_search_mode = WebSearchMode::Emulate;
+        cfg.set_provider_web_search_mode("provider-std", "openai", Some(WebSearchMode::NativeOnly));
+        cfg.provider_web_search_modes
+            .insert("minimax".into(), WebSearchMode::Off);
 
-        fresh.save(&path).expect("save fresh");
-        let reloaded_fresh = GatewayConfig::load(&path, &key).expect("reload fresh");
-        assert!(!reloaded_fresh.mcp.enabled);
-        assert!(!reloaded_fresh.skills.enabled);
+        assert_eq!(
+            cfg.effective_web_search_mode("provider-std", "openai"),
+            WebSearchMode::NativeOnly
+        );
+        assert_eq!(
+            cfg.effective_web_search_mode("provider-minimax", "minimax"),
+            WebSearchMode::Off
+        );
+        assert_eq!(
+            cfg.effective_web_search_mode("provider-zenmux", "zenmux"),
+            WebSearchMode::Emulate
+        );
 
-        // Explicit opt-in persists across save/load even with zero servers.
-        let mut enabled_cfg = GatewayConfig::default();
-        enabled_cfg.mcp.enabled = true;
-        enabled_cfg.skills.enabled = true;
-        assert!(!enabled_cfg.mcp.is_default());
-        assert!(!enabled_cfg.skills.is_default());
-        enabled_cfg.save(&path).expect("save enabled");
-        let reloaded_enabled = GatewayConfig::load(&path, &key).expect("reload enabled");
-        assert!(reloaded_enabled.mcp.enabled);
-        assert!(reloaded_enabled.skills.enabled);
+        let wire = serde_json::to_string(&cfg).expect("ser");
+        let back: GatewayConfig = serde_json::from_str(&wire).expect("de");
+        assert_eq!(back.web_search_mode, WebSearchMode::Emulate);
+        assert_eq!(
+            back.effective_web_search_mode("provider-std", "openai"),
+            WebSearchMode::NativeOnly
+        );
 
-        // Explicitly disabled MCP with existing servers + legacy mirror must stay disabled on load.
-        let mut disabled_with_servers = reloaded_enabled;
-        disabled_with_servers.mcp.enabled = false;
-        disabled_with_servers.mcp.servers.push(McpServerRecord {
-            id: "context7".into(),
-            label: "Context7".into(),
-            url: "https://mcp.context7.com/mcp".into(),
-            ..Default::default()
-        });
-        disabled_with_servers.sync_mcp_legacy_mirror();
-        disabled_with_servers.save(&path).expect("save disabled");
-        let reloaded_disabled = GatewayConfig::load(&path, &key).expect("reload disabled");
-        assert!(!reloaded_disabled.mcp.enabled);
-        assert_eq!(reloaded_disabled.mcp.servers.len(), 1);
-
-        // Explicit anonymous `pool: None` serializes as JSON `null` in `mcp_hub_settings_view`
-        // so built-in `mcp_hub` never falls back to `Some(id)` on missing keys.
-        let mut anon_cfg = GatewayConfig::default();
-        anon_cfg.search.sources.push(SearchSourceRecord {
-            id: "anysearch".into(),
-            kind: "anysearch".into(),
-            base_url: None,
-            pool: None,
-            enabled: true,
-        });
-        let view = anon_cfg.mcp_hub_settings_view();
-        let src0 = &view["search"]["sources"][0];
-        assert!(src0.get("pool").is_some_and(Value::is_null));
+        cfg.set_provider_web_search_mode("provider-std", "openai", None);
+        assert_eq!(
+            cfg.effective_web_search_mode("provider-std", "openai"),
+            WebSearchMode::Emulate
+        );
     }
 
     #[test]
@@ -2035,34 +1844,31 @@ mod tests {
     }
 
     #[test]
-    fn load_auto_migrates_builtin_mcp_and_search_into_plugin_settings() {
+    fn load_migration_preserves_existing_plugin_settings_without_overwriting() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("gateway.json");
         let key = MasterKey::generate().expect("key");
-        let mut cfg = GatewayConfig::default();
-        cfg.mcp.enabled = true;
-        cfg.mcp.servers.push(McpServerRecord {
-            id: "ctx7".into(),
-            label: "Context7".into(),
-            url: "https://mcp.context7.com/mcp".into(),
-            auth_pool: None,
-            auth_headers: vec![],
-            source: None,
+        let raw = serde_json::json!({
+            "schema_version": CONFIG_SCHEMA_VERSION,
+            "mcp": {
+                "servers": [{"id": "old-srv", "label": "Old", "url": "https://old.example.com/mcp"}]
+            },
+            "search": {
+                "sources": [{"id": "anysearch", "kind": "anysearch", "pool": null, "enabled": true}]
+            },
+            "plugin_settings": {
+                "mcp-hub": {
+                    "default": {
+                        "servers": [{"id": "new-srv", "label": "New", "url": "https://new.example.com/mcp"}]
+                    }
+                }
+            }
         });
-        cfg.search.sources.push(SearchSourceRecord {
-            id: "anysearch".into(),
-            kind: "anysearch".into(),
-            base_url: None,
-            pool: None,
-            enabled: true,
-        });
-        // 模拟 ADR-0014 期间仅落盘了顶层 mcp/search 而无 plugin_settings["mcp-hub"] 的旧配置
-        cfg.plugin_settings.clear();
-        cfg.save(&path).expect("save");
+        std::fs::write(&path, serde_json::to_vec_pretty(&raw).expect("json")).expect("write");
 
         let loaded = GatewayConfig::load(&path, &key).expect("load");
-        let mirrored = loaded.settings("mcp-hub", "default");
-        assert_eq!(mirrored["servers"][0]["id"], "ctx7");
-        assert_eq!(mirrored["search"]["sources"][0]["id"], "anysearch");
+        let s = loaded.settings("mcp-hub", "default");
+        assert_eq!(s["servers"][0]["id"], "new-srv");
+        assert_eq!(s["search"]["sources"][0]["id"], "anysearch");
     }
 }

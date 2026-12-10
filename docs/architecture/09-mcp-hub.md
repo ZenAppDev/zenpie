@@ -1,22 +1,21 @@
 # zenpie MCP Hub 架构规范
 
-> 定位：记录 `mcp` 独立独占插件（`core/mcp-hub`）与 `zenpied` 薄宿主安全原语的职责边界、外置精选黄页目录（`catalogs/mcp-curated.json`）及**待落地设计契约**（见 [ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）。
+> 定位：记录 `mcp` 独立独占插件（`core/mcp-hub`）与 `zenpied` 薄宿主安全原语的职责边界、4 源黄页检索（Curated / Official / Glama / Smithery）及**待落地设计契约**（见 [ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。
 > 配套文档：[PRODUCT.md](../../PRODUCT.md)、[01-architecture.md](01-architecture.md)、[02-layout.md](02-layout.md)、[03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs)、[06-e2e-testing.md](06-e2e-testing.md)、[08-multi-instance-federation.md](08-multi-instance-federation.md)、[10-skills-hub.md](10-skills-hub.md)。
 
 ## 1. 职责边界与已落地实现
 
-- **独立 `mcp-hub` 独占插件 + `zenpied` 薄宿主原语（D2 / D5 / [ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）**：远程 Streamable HTTP MCP 代理、5 种联网搜索/抓取源（`anysearch`/`tavily`/`exa`/`brave`/`searxng` + SSRF 防护）与联邦对等节点工具矩阵以独立插件 `core/mcp-hub` 维护在 `ZenAppDev/zenpie-plugins` 中，随 `registry.json` 独立升级；`zenpied` 保留 `/mcp` 端点、按 Agent 隔离、`HostKeyPools`、`HostGrants`、`CatalogCache` 及兼容回退（[mcp_hub.rs](../../crates/zenpied/src/gateway/mcp_hub.rs)），加载旧配置时自动将已有 `mcp`/`search` 镜像至 `plugin_settings["mcp-hub"]["default"]`。精选官方 MCP 黄页由 `ZenAppDev/zenpie-plugins` 的 `catalogs/mcp-curated.json` 经 `CatalogCache` 同步，离线时回退编译期内置目录（[mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs)）。
+- **纯插件 `mcp-hub` + `zenpied` 薄宿主原语（D2 / D5 / [ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）**：远程 Streamable HTTP MCP 代理、联网搜索/抓取引擎（AnySearch/Tavily/Exa/Brave/DuckDuckGo、Mix 轮询去重、按状态码 Key 冷却与域名过滤）、联邦对等节点工具矩阵以及全部 4 个黄页源（Curated `catalogs/mcp-curated.json`、Official MCP Registry、Glama、Smithery）均由 `ZenAppDev/zenpie-plugins` 中的独立独占插件 `core/mcp-hub`（v1.2.0）承载，宿主不再保留内置 MCP 运行时回退或 `CatalogCache`。`zenpied` 仅保留 `/mcp` 端点、按 Agent 隔离、`HostKeyPools`、`HostGrants`、`mcp_registry.rs` 的安全二次校验（`HttpPolicy` + 安全头 + `sha256` 防 TOCTOU `confirm` 提交）与旧 `gateway.json` 一次性单向迁移垫片；未激活 `Slot::Mcp` 时 `/mcp` 显式拒绝并由桌面端引导一键安装。
 - **只读索引、零静默执行**：外部目录只拉取元数据，不自动安装或运行任何 MCP 服务，也不下载 Node.js、Python、`uv` 或 Docker。
-- **全 GUI 闭环与服务端强隔离**：日常增删改查与三维分配在桌面端原生完成（零手调 API 空状态，见 [02-layout.md §2.2](02-layout.md)）；新条目不自动放宽受限 Agent 白名单，权限裁剪由 `zenpied` 强制执行。
-- **目录收拢**：配置、凭据密文与黄页缓存默认位于 `~/.zenpie/config/mcp-registries.toml`、`~/.zenpie/data/` 与 `~/.zenpie/cache/mcp-registries/`（支持 `ZENPIE_HOME` 覆写）。
+- **全 GUI 闭环与服务端强隔离**：日常增删改查、多源筛选与三维分配在桌面端原生完成（零手调 API 空状态，见 [02-layout.md §2.2](02-layout.md)）；新条目不自动放宽受限 Agent 白名单，权限裁剪由 `zenpied` 强制执行。
+- **目录收拢**：凭据密文与插件设置位于 `~/.zenpie/data/gateway.json`，黄页 SWR/ETag 缓存保存在插件隔离存储 `~/.zenpie/data/plugins/<id>/data/`（支持 `ZENPIE_HOME` 覆写）。
 
 | 已落地能力 | 源码真源 |
 | --- | --- |
-| 内置纯 Rust MCP Hub、5 种内置搜索/抓取源与 `/api/v1/mcp/config` / `search` 端点 | [mcp_hub.rs](../../crates/zenpied/src/gateway/mcp_hub.rs)、[admin.rs](../../crates/zenpied/src/gateway/admin.rs) |
-| Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与探活 | [mcp_servers.rs](../../crates/zenpied/src/gateway/mcp_servers.rs) |
-| Official MCP Registry 检索、预览与确认（`stdio` 当前标为不可用） | [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
-| 桌面端 `MCP` 列表、3-Tab 抽屉与三维矩阵 | [hub_drawer.rs](../../crates/desktop/src/ui/hub_drawer.rs)、[hub.rs](../../crates/desktop/src/hub.rs)、[matrix.rs](../../crates/desktop/src/ui/matrix.rs) |
-| `/mcp`、`zenpie_find_tools` / `zenpie_call_tool`、`web_search`/`fetch` 与 Peer MCP | [inference.rs](../../crates/zenpied/src/gateway/inference.rs) |
+| `/mcp` 门面、`zenpie_find_tools` / `zenpie_call_tool`、Peer MCP 与推理模拟搜索循环 | [inference.rs](../../crates/zenpied/src/gateway/inference.rs) |
+| Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与 `test-server` 插件委派 | [mcp_servers.rs](../../crates/zenpied/src/gateway/mcp_servers.rs) |
+| 4 源黄页（Curated/Official/Glama/Smithery）插件委派、安全二次校验与 `confirm` 提交 | [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
+| 桌面端 `MCP` 列表、多源黄页抽屉、空态一键安装引导与三维矩阵 | [hub_drawer.rs](../../crates/desktop/src/ui/hub_drawer.rs)、[hub.rs](../../crates/desktop/src/hub.rs)、[matrix.rs](../../crates/desktop/src/ui/matrix.rs) |
 | 社区 Wasm MCP 插件发现与安装审核 | [03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs) |
 
 ---
@@ -50,7 +49,7 @@
 
 ## 4. 待落地契约三：多黄页源、JSON 导入与无头 CLI
 
-- **多黄页源（`~/.zenpie/config/mcp-registries.toml`）**：除默认开启的 Official MCP Registry 外，支持可选开启 Glama、Smithery、PulseMCP 或团队私有源（兼容 `v0.1` API 或静态 HTTPS `mcp-registry.json`）。所有外部元数据视为不可信数据，走纯 Rust `reqwest` + `rustls` 并带 `ETag`/TTL 缓存。管理面端点：`GET/PUT /api/v1/mcp/registries` 及 `GET /api/v1/mcp/registries/search` 的 `source` / `transport` 过滤。
+- **多黄页源插件化与私有源扩展**：Curated、Official MCP Registry、Glama 与 Smithery 已由 `core/mcp-hub` 通过 `ui-decl::invoke-action`（`registry-sources`/`registry-search`/`registry-preview`）统一承载，对应管理面端点 `GET /api/v1/mcp/registries/sources` 与 `GET /api/v1/mcp/registries/search`（含 `source` 过滤），并在插件隔离存储 `data/plugins/<id>/data/` 中维护 SWR/`ETag` 缓存。后续如需企业私有静态 `mcp-registry.json` 源，经用户授权的 `granted_hosts` 直接扩展即可，无需改动宿主。
 - **JSON 导入预览**：`POST /api/v1/mcp/import-json` 用纯 Rust 解析标准 `mcpServers` JSON，将 `${VAR}` 或疑似密钥拆为加密凭据输入项，只返回预览与待确认权限清单，确认前不落盘。
 - **`zenpied mcp-hub` CLI**：
   - `zenpied mcp-hub list [--json]`

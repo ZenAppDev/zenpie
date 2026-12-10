@@ -7,8 +7,8 @@ use gpui_kit::component::{Icon, IconName};
 use zenpie_api::PeerHealth;
 
 use super::components::{
-    c, dot, hairline_h, mask_account, metric_text, mono, page_header_bar, scroll_column,
-    section_divider, status_color, text, tonal_section, weight,
+    c, dot, hairline_h, mask_account, metric_text, page_header_bar, scroll_column, section_divider,
+    status_color, text, tonal_section, weight,
 };
 use super::motion::state_layer_hover;
 use super::state::LiveMatrix;
@@ -179,7 +179,7 @@ impl ShellView {
         let today = summarize_today_traces(&live.traces, now_ms);
         let hide_accounts = self.hide_accounts();
 
-        let (endpoint_url, endpoint_port, gw_status) = self.gateway_endpoint_and_port();
+        let (_endpoint_url, gw_status) = self.gateway_endpoint_and_status();
         let (service_status_label, service_detail) = match &live.overview {
             Some(ov) if ov.status.safe_mode => (
                 "运行受限",
@@ -192,7 +192,7 @@ impl ShellView {
                 ),
             ),
             Some(ov) => (
-                "本地服务运行中",
+                "运行中",
                 format!(
                     "v{} · 已运行 {} · {}/{} 扩展活跃",
                     ov.status.version,
@@ -202,12 +202,12 @@ impl ShellView {
                 ),
             ),
             None if live.status == Status::Error => (
-                "服务未连接",
+                "未连接",
                 live.message
                     .clone()
-                    .unwrap_or_else(|| "正在尝试重新连接本地服务".into()),
+                    .unwrap_or_else(|| "正在尝试重新连接网关".into()),
             ),
-            None => ("正在连接", "正在等待本地服务响应".into()),
+            None => ("连接中", "正在等待网关响应".into()),
         };
 
         let header_status = div()
@@ -405,7 +405,7 @@ impl ShellView {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(text(type_scale::GROUP, p.text_primary, "本地服务状态"))
+                            .child(text(type_scale::GROUP, p.text_primary, "网关状态"))
                             .child(dot(p, gw_status))
                             .child(text(type_scale::SUB, p.text_secondary, service_detail)),
                     )
@@ -421,15 +421,19 @@ impl ShellView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(mono(
-                                copy_fg,
-                                if self.gateway_copied {
-                                    format!("已复制 {endpoint_url}")
-                                } else {
-                                    format!("{endpoint_url} ({endpoint_port})")
-                                },
-                                cx,
-                            ))
+                            .child(
+                                text(
+                                    type_scale::SUB,
+                                    copy_fg,
+                                    if self.gateway_copied {
+                                        "已复制接入地址"
+                                    } else {
+                                        "复制接入地址"
+                                    },
+                                )
+                                .font_weight(weight(500))
+                                .whitespace_nowrap(),
+                            )
                             .child(
                                 Icon::new(if self.gateway_copied {
                                     IconName::Check

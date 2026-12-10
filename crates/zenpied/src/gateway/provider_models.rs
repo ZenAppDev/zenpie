@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use zenpie_api::{
-    PluginState, ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit,
-    ProviderModelsEntry, ProviderModelsResponse, RefreshProviderModelsRequest,
+    ModelWebSearchCapability, PluginState, ProviderModelFetchStatus, ProviderModelItem,
+    ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse, RefreshProviderModelsRequest,
     UpdateProviderModelsSelectionRequest, paths,
 };
 use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelection};
@@ -2271,6 +2271,11 @@ pub(crate) fn normalize_provider_models(
                 };
                 (reasoning_efforts, default_reasoning_effort)
             };
+        let web_search = if is_pure_passthrough_protocols(&protocols) {
+            None
+        } else {
+            parse_model_web_search_capability(obj.get("web_search"))
+        };
         out.push(ProviderModelItem {
             id: id.to_string(),
             name,
@@ -2283,9 +2288,60 @@ pub(crate) fn normalize_provider_models(
             enabled: true,
             reasoning_efforts,
             default_reasoning_effort,
+            web_search,
         });
     }
     out
+}
+
+fn normalize_web_search_protocol(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "anthropic" | "messages" | "claude" => "anthropic".to_string(),
+        "openai_responses" | "openai-responses" | "responses" => "openai_responses".to_string(),
+        "openai_chat" | "openai-chat" | "chat.completions" | "chat_completions" | "openai" => {
+            "openai_chat".to_string()
+        }
+        "gemini" | "google" | "vertex" => "gemini".to_string(),
+        _ => zenpie_core::router::normalize_protocol(&trimmed),
+    }
+}
+
+fn parse_model_web_search_capability(raw: Option<&Value>) -> Option<ModelWebSearchCapability> {
+    let obj = raw?.as_object()?;
+    let mut protocols = Vec::new();
+    if let Some(arr) = obj.get("protocols").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let norm = normalize_web_search_protocol(s);
+                if !norm.is_empty() && !protocols.contains(&norm) {
+                    protocols.push(norm);
+                }
+            }
+        }
+    }
+    protocols.sort();
+    let with_function_tools = obj
+        .get("with_function_tools")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| protocols.iter().any(|p| p != "gemini"));
+    let mut quirks = Vec::new();
+    if let Some(arr) = obj.get("quirks").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let q = s.to_ascii_lowercase();
+                if !quirks.contains(&q) {
+                    quirks.push(q);
+                }
+            }
+        }
+    }
+    quirks.sort();
+    Some(ModelWebSearchCapability {
+        protocols,
+        with_function_tools,
+        quirks,
+    })
 }
 
 fn unwrap_plugin_result(raw: Value) -> Result<Value, (Option<String>, String)> {
@@ -4501,5 +4557,27 @@ mod tests {
         let (_, _, healed_again) =
             sync_routes_with_config_detailed(&mut cfg, &entries, &BTreeSet::new());
         assert_eq!(healed_again, 0);
+    }
+
+    #[test]
+    fn parse_model_web_search_capability_normalizes_protocols_and_quirks() {
+        let cap = parse_model_web_search_capability(Some(&json!({
+            "protocols": ["Messages", "openai-responses", "anthropic"],
+            "with_function_tools": true,
+            "quirks": ["Omit_Include_Sources", "omit_include_sources"]
+        })))
+        .expect("web_search cap");
+        assert_eq!(cap.protocols, vec!["anthropic", "openai_responses"]);
+        assert!(cap.with_function_tools);
+        assert_eq!(cap.quirks, vec!["omit_include_sources"]);
+
+        let empty = parse_model_web_search_capability(Some(&json!({
+            "protocols": [],
+            "with_function_tools": false,
+            "quirks": []
+        })))
+        .expect("explicit empty cap");
+        assert!(empty.protocols.is_empty());
+        assert!(!empty.with_function_tools);
     }
 }

@@ -804,7 +804,8 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     assert!(
         merged_push
             .auto_merged_remote_files
-            .contains(&"gateway/router.json".to_string())
+            .iter()
+            .any(|i: &String| i == "gateway/router.json")
     );
     assert_eq!(
         admin_b
@@ -921,8 +922,13 @@ async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
     assert_eq!(fs::read(&fake_claude).expect("read claude"), orig_claude);
     assert_eq!(fs::read(&fake_codex).expect("read codex"), orig_codex);
     assert!(
-        pull.pending_sync_agents.contains(&"claude".to_string())
-            && pull.pending_sync_agents.contains(&"codex".to_string()),
+        pull.pending_sync_agents
+            .iter()
+            .any(|i: &String| i == "claude")
+            && pull
+                .pending_sync_agents
+                .iter()
+                .any(|i: &String| i == "codex"),
         "导入 Profile 后应将受影响 Agent 标记为 PendingSync，实际 {:?}",
         pull.pending_sync_agents
     );
@@ -1045,7 +1051,8 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     assert!(
         st_on
             .remote_ahead
-            .contains(&"local/agents-md/AGENTS.md".to_string()),
+            .iter()
+            .any(|i: &String| i == "local/agents-md/AGENTS.md"),
         "开启 sync_agents_md 后应在 remote_ahead 见到 local/agents-md/AGENTS.md，实际 {:?}",
         st_on.remote_ahead
     );
@@ -1054,12 +1061,14 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     assert!(
         pull_b
             .applied_files
-            .contains(&"local/agents-md/AGENTS.md".to_string())
+            .iter()
+            .any(|i: &String| i == "local/agents-md/AGENTS.md")
     );
     assert!(
         pull_b
             .applied_files
-            .contains(&"local/agents-md/rust.md".to_string())
+            .iter()
+            .any(|i: &String| i == "local/agents-md/rust.md")
     );
     assert_eq!(
         fs::read_to_string(home_b.join("config/AGENTS.md")).expect("b AGENTS.md"),

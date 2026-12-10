@@ -19,7 +19,6 @@
 #![forbid(unsafe_code)]
 
 pub mod bus;
-pub mod catalog_cache;
 pub mod discovery;
 mod error;
 mod gate;

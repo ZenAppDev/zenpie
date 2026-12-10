@@ -15,7 +15,6 @@ pub mod federation;
 pub(crate) mod inference;
 pub(crate) mod ipc;
 pub(crate) mod logs;
-pub(crate) mod mcp_hub;
 mod mcp_registry;
 mod mcp_servers;
 pub(crate) mod pipeline;
@@ -627,38 +626,14 @@ mod tests {
 
     #[tokio::test]
     async fn builtin_hubs_work_out_of_the_box_with_zero_plugins() {
-        use axum::{Json, Router, routing::post};
-        use serde_json::{Value, json};
-        use zenpie_api::{
-            ADMIN_HEADER, AddMcpServerRequest, McpConfigDto, McpServerTestResult, NewKeyRequest,
-            NewKeyResponse, ProtocolStatus, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
-            SkillsConfigDto, Status, UpdateMcpConfigRequest, paths,
-        };
+        use std::collections::BTreeMap;
 
-        // Start a tiny mock Streamable HTTP MCP server on loopback.
-        let mcp_app = Router::new().route(
-            "/mcp",
-            post(|Json(req): Json<Value>| async move {
-                let id = req.get("id").cloned().unwrap_or(json!(1));
-                let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
-                let body = match method {
-                    "initialize" => json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-03-26", "capabilities": {}}}),
-                    "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [
-                        {"name": "echo", "description": "Echo back", "inputSchema": {"type": "object"}}
-                    ]}}),
-                    "tools/call" => json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "pong"}], "isError": false}}),
-                    _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-                };
-                Json(body)
-            }),
-        );
-        let mcp_listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .await
-            .expect("bind mock mcp");
-        let mcp_addr = mcp_listener.local_addr().expect("mcp local addr");
-        let mcp_task = tokio::spawn(async move {
-            let _ = axum::serve(mcp_listener, mcp_app).await;
-        });
+        use serde_json::Value;
+        use zenpie_api::{
+            ADMIN_HEADER, AddMcpServerRequest, NewKeyRequest, NewKeyResponse, ProtocolStatus,
+            RouterCandidateDto, RouterConfigDto, RouterRouteDto, Status, WebSearchMode,
+            WebSearchPolicyDto, mcp_registry as reg_api, paths,
+        };
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut opts = GatewayOptions::local(Dirs::under(dir.path()));
@@ -690,7 +665,7 @@ mod tests {
                 .body(serde_json::to_vec(body).expect("ser json"))
         }
 
-        // 1. Fresh install defaults MCP and Skills to opt-in (disabled) until explicitly enabled.
+        // 1. Fresh zero-plugin install reports MCP and Skills inactive and WebSearchMode::Auto.
         let status: Status = read_json(
             client
                 .get(format!("{admin_base}{}", paths::STATUS))
@@ -702,43 +677,7 @@ mod tests {
         .await;
         assert!(!status.mcp_enabled);
         assert!(!status.skills_enabled);
-
-        // Opting in via PUT /api/v1/mcp/config and /api/v1/skills/config flips Status immediately.
-        let enable_mcp = with_json(
-            client
-                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
-                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
-            &UpdateMcpConfigRequest {
-                enabled: Some(true),
-                ..Default::default()
-            },
-        )
-        .send()
-        .await
-        .expect("enable mcp");
-        assert_eq!(enable_mcp.status(), 200);
-        let enable_skills = with_json(
-            client
-                .put(format!("{admin_base}{}", paths::SKILLS_CONFIG))
-                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
-            &SkillsConfigDto { enabled: true },
-        )
-        .send()
-        .await
-        .expect("enable skills");
-        assert_eq!(enable_skills.status(), 200);
-
-        let status_enabled: Status = read_json(
-            client
-                .get(format!("{admin_base}{}", paths::STATUS))
-                .header(ADMIN_HEADER, "zpa_test_builtin_admin")
-                .send()
-                .await
-                .expect("status enabled"),
-        )
-        .await;
-        assert!(status_enabled.mcp_enabled);
-        assert!(status_enabled.skills_enabled);
+        assert_eq!(status.web_search_mode, WebSearchMode::Auto);
 
         // 2. Built-in 4-protocol codec is active automatically with all 12 directed pairs.
         let proto: ProtocolStatus = read_json(
@@ -753,7 +692,7 @@ mod tests {
         assert_eq!(proto.active_plugin.as_deref(), Some("builtin"));
         assert_eq!(proto.capabilities.as_ref().expect("caps").pairs.len(), 12);
 
-        // 3. Built-in Router config roundtrips and serves /v1/models + /v1beta/models with zero router-core.wasm.
+        // 3. Built-in Router config roundtrips and serves /v1/models with zero router-core.wasm.
         let router_cfg = RouterConfigDto {
             routes: vec![RouterRouteDto {
                 name: "claude-sonnet".into(),
@@ -813,112 +752,30 @@ mod tests {
             .expect("claude-sonnet visible via built-in router");
         assert_eq!(claude["translated"], true);
 
-        // 4. Built-in MCP Hub: add remote MCP server, test connectivity natively (no ui-decl backdoor), and call tool via /mcp.
-        let added_resp = with_json(
-            client
-                .post(format!("{admin_base}{}", paths::MCP_SERVERS))
-                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
-            &AddMcpServerRequest {
-                id: Some("mock-mcp".into()),
-                label: "Mock MCP".into(),
-                url: format!("http://{mcp_addr}/mcp"),
-                ..Default::default()
-            },
-        )
-        .send()
-        .await
-        .expect("add mcp server");
-        assert_eq!(added_resp.status(), 200);
-
-        let test_res: McpServerTestResult = read_json(
+        // 4. Web search policy API roundtrips global and per-provider overrides and updates Status.
+        let ws_put: WebSearchPolicyDto = read_json(
             with_json(
                 client
-                    .post(format!(
-                        "{admin_base}{}",
-                        paths::mcp_server_test("mock-mcp")
-                    ))
+                    .put(format!("{admin_base}{}", paths::WEB_SEARCH_POLICY))
                     .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
-                &json!({}),
+                &WebSearchPolicyDto {
+                    mode: WebSearchMode::NativeOnly,
+                    per_provider: BTreeMap::from([(
+                        "provider-std/deepseek".into(),
+                        WebSearchMode::Emulate,
+                    )]),
+                },
             )
             .send()
             .await
-            .expect("test mcp server"),
+            .expect("put web search policy"),
         )
         .await;
-        assert!(
-            test_res.ok,
-            "built-in MCP test failed: {:?}",
-            test_res.message
+        assert_eq!(ws_put.mode, WebSearchMode::NativeOnly);
+        assert_eq!(
+            ws_put.per_provider.get("provider-std/deepseek"),
+            Some(&WebSearchMode::Emulate)
         );
-        assert_eq!(test_res.tool_count, Some(1));
-
-        // Ensure /mcp finds & executes the dynamic tool via zenpie_find_tools + zenpie_call_tool.
-        let find_res: Value = read_json(
-            with_json(
-                client
-                    .post(format!("{inf_base}/mcp"))
-                    .header("authorization", format!("Bearer {}", api_key.secret)),
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {"name": "zenpie_find_tools", "arguments": {"query": "echo"}}
-                }),
-            )
-            .send()
-            .await
-            .expect("mcp find"),
-        )
-        .await;
-        assert!(
-            find_res.to_string().contains("mock-mcp__echo"),
-            "{find_res}"
-        );
-
-        let call_res: Value = read_json(
-            with_json(
-                client
-                    .post(format!("{inf_base}/mcp"))
-                    .header("authorization", format!("Bearer {}", api_key.secret)),
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {"name": "zenpie_call_tool", "arguments": {"name": "mock-mcp__echo", "arguments": {}}}
-                }),
-            )
-            .send()
-            .await
-            .expect("mcp call"),
-        )
-        .await;
-        assert!(call_res.to_string().contains("pong"), "{call_res}");
-
-        // 5. Disabling built-in MCP & Skills flips Status flags immediately so Desktop hides those pages.
-        let disable_mcp = with_json(
-            client
-                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
-                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
-            &UpdateMcpConfigRequest {
-                enabled: Some(false),
-                ..Default::default()
-            },
-        )
-        .send()
-        .await
-        .expect("disable mcp");
-        assert_eq!(disable_mcp.status(), 200);
-        let disable_skills = with_json(
-            client
-                .put(format!("{admin_base}{}", paths::SKILLS_CONFIG))
-                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
-            &SkillsConfigDto { enabled: false },
-        )
-        .send()
-        .await
-        .expect("disable skills");
-        assert_eq!(disable_skills.status(), 200);
-
         let status_after: Status = read_json(
             client
                 .get(format!("{admin_base}{}", paths::STATUS))
@@ -928,24 +785,52 @@ mod tests {
                 .expect("status after"),
         )
         .await;
-        assert!(!status_after.mcp_enabled);
-        assert!(!status_after.skills_enabled);
+        assert_eq!(status_after.web_search_mode, WebSearchMode::NativeOnly);
 
-        let mcp_cfg: McpConfigDto = read_json(
+        // 5. Without an active Slot::Mcp plugin, registry sources return empty and MCP mutations fail cleanly.
+        let sources: Vec<reg_api::SourceDescriptor> = read_json(
             client
-                .get(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .get(format!("{admin_base}{}", paths::MCP_REGISTRY_SOURCES))
                 .header(ADMIN_HEADER, "zpa_test_builtin_admin")
                 .send()
                 .await
-                .expect("get mcp config"),
+                .expect("sources"),
         )
         .await;
-        assert!(!mcp_cfg.enabled);
-        assert_eq!(mcp_cfg.servers.len(), 1);
+        assert!(sources.is_empty());
+
+        let search_resp = with_json(
+            client
+                .post(format!("{admin_base}{}", paths::MCP_REGISTRY_SEARCH))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &reg_api::Search {
+                query: "github".into(),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("registry search without plugin");
+        assert_eq!(search_resp.status(), 503);
+
+        let add_resp = with_json(
+            client
+                .post(format!("{admin_base}{}", paths::MCP_SERVERS))
+                .header(ADMIN_HEADER, "zpa_test_builtin_admin"),
+            &AddMcpServerRequest {
+                id: Some("mock-mcp".into()),
+                label: "Mock MCP".into(),
+                url: "https://example.com/mcp".into(),
+                ..Default::default()
+            },
+        )
+        .send()
+        .await
+        .expect("add mcp server without plugin");
+        assert_eq!(add_resp.status(), 400);
 
         gw.shutdown();
         gw.wait().await;
-        mcp_task.abort();
     }
 
     #[tokio::test]
@@ -1278,9 +1163,8 @@ mod tests {
             "disabled model must be filtered from /v1/federation/catalog"
         );
 
-        // 5. /api/v1/network hot-reloads shared.http, shared.mcp_http, and plugin_transport without restart!
+        // 5. /api/v1/network hot-reloads shared.http and plugin_transport without restart!
         let http_before = shared.http_client();
-        let mcp_before = shared.mcp_http_client();
         let plugin_before = shared.plugin_transport.client();
 
         let put_net: NetworkConfigDto = read_json(
@@ -1303,7 +1187,6 @@ mod tests {
         assert_eq!(put_net.effective_source.as_deref(), Some("direct"));
         assert!(dirs.network_config_path().is_file());
         assert!(!Arc::ptr_eq(&http_before, &shared.http_client()));
-        assert!(!Arc::ptr_eq(&mcp_before, &shared.mcp_http_client()));
         assert!(!Arc::ptr_eq(
             &plugin_before,
             &shared.plugin_transport.client()
@@ -1834,10 +1717,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn put_mcp_config_disable_deactivates_external_mcp_plugin_and_dedups_search_sources() {
-        use zenpie_api::{
-            ADMIN_HEADER, SearchConfigDto, SearchSourceDto, Status, UpdateMcpConfigRequest, paths,
-        };
+    async fn external_mcp_plugin_enable_and_disable_flips_status_mcp_enabled() {
+        use zenpie_api::{ADMIN_HEADER, Status, paths};
 
         async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
             let bytes = resp.bytes().await.expect("resp bytes");
@@ -1856,8 +1737,8 @@ mod tests {
         let dirs = Dirs::under(dir.path());
         dirs.ensure().expect("ensure dirs");
 
-        // Install a declarative external `Slot::Mcp` plugin so we can verify turning MCP off
-        // via `PUT /api/v1/mcp/config { enabled: false }` genuinely deactivates it.
+        // Install a declarative external `Slot::Mcp` plugin to verify `Status.mcp_enabled`
+        // tracks solely whether a `Slot::Mcp` plugin is active.
         let ext_dir = dirs.plugins().join("mcp-ext-test");
         std::fs::create_dir_all(&ext_dir).expect("mkdir ext mcp");
         std::fs::write(
@@ -1896,7 +1777,6 @@ cardinality = "exclusive"
         })
         .expect("http client");
 
-        // Confirm and activate external `Slot::Mcp` plugin, plus opt into built-in MCP.
         let plugins: Vec<zenpie_api::PluginInfo> = read_json(
             client
                 .get(format!("{admin_base}{}", paths::PLUGINS))
@@ -1939,20 +1819,6 @@ cardinality = "exclusive"
         .await
         .expect("enable ext");
         assert_eq!(enable_resp.status(), 200);
-        let enable_builtin = with_json(
-            client
-                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
-                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
-            &UpdateMcpConfigRequest {
-                enabled: Some(true),
-                assignments: None,
-                search: None,
-            },
-        )
-        .send()
-        .await
-        .expect("enable builtin mcp");
-        assert_eq!(enable_builtin.status(), 200);
 
         let status_on: Status = read_json(
             client
@@ -1965,21 +1831,18 @@ cardinality = "exclusive"
         .await;
         assert!(status_on.mcp_enabled);
 
-        // Disabling via `PUT /api/v1/mcp/config { enabled: false }` must flip `Status.mcp_enabled`
-        // to `false` AND remove any active external `Slot::Mcp` plugin from `active_plugins`.
         let disable_resp = with_json(
             client
-                .put(format!("{admin_base}{}", paths::MCP_CONFIG))
+                .post(format!(
+                    "{admin_base}{}",
+                    paths::plugin("mcp-ext-test", "disable")
+                ))
                 .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
-            &UpdateMcpConfigRequest {
-                enabled: Some(false),
-                assignments: None,
-                search: None,
-            },
+            &serde_json::json!({}),
         )
         .send()
         .await
-        .expect("disable mcp");
+        .expect("disable ext");
         assert_eq!(disable_resp.status(), 200);
 
         let status_off: Status = read_json(
@@ -1991,10 +1854,7 @@ cardinality = "exclusive"
                 .expect("status off"),
         )
         .await;
-        assert!(
-            !status_off.mcp_enabled,
-            "disabling MCP config must also deactivate active external Slot::Mcp plugin"
-        );
+        assert!(!status_off.mcp_enabled);
 
         let plugins_after: Vec<zenpie_api::PluginInfo> = read_json(
             client
@@ -2010,56 +1870,6 @@ cardinality = "exclusive"
             .find(|p| p.id == "mcp-ext-test")
             .expect("ext present");
         assert!(!ext_after.enabled);
-
-        // `PUT /api/v1/mcp/search` deduplicates case-insensitively and preserves explicit `pool: None`.
-        let put_search = with_json(
-            client
-                .put(format!("{admin_base}{}", paths::MCP_SEARCH))
-                .header(ADMIN_HEADER, "zpa_test_mcp_toggle"),
-            &SearchConfigDto {
-                sources: vec![
-                    SearchSourceDto {
-                        id: "anysearch".into(),
-                        kind: "anysearch".into(),
-                        base_url: None,
-                        pool: None,
-                        enabled: true,
-                    },
-                    SearchSourceDto {
-                        id: "AnySearch".into(),
-                        kind: "anysearch".into(),
-                        base_url: None,
-                        pool: Some("dup".into()),
-                        enabled: true,
-                    },
-                    SearchSourceDto {
-                        id: "tavily".into(),
-                        kind: "tavily".into(),
-                        base_url: None,
-                        pool: Some("tavily".into()),
-                        enabled: true,
-                    },
-                ],
-            },
-        )
-        .send()
-        .await
-        .expect("put search");
-        assert_eq!(put_search.status(), 200);
-
-        let got_search: SearchConfigDto = read_json(
-            client
-                .get(format!("{admin_base}{}", paths::MCP_SEARCH))
-                .header(ADMIN_HEADER, "zpa_test_mcp_toggle")
-                .send()
-                .await
-                .expect("get search"),
-        )
-        .await;
-        assert_eq!(got_search.sources.len(), 2);
-        assert_eq!(got_search.sources[0].id, "anysearch");
-        assert_eq!(got_search.sources[0].pool, None);
-        assert_eq!(got_search.sources[1].id, "tavily");
 
         gw.shutdown();
         gw.wait().await;

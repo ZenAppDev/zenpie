@@ -21,19 +21,19 @@ use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPeerRequest, AddPoolKeyRequest, ApiError,
     ApplyUpdateResult, CacheMode, ClearCacheResult, ConfirmRequest, DiscoverResponse, Event,
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpConfigDto,
-    McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
+    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse, McpServerInfo,
+    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkTestRequest,
     NetworkTestResultDto, NewKeyRequest, NewKeyResponse, ObserverFlushResult, PeerInfo,
     PipelineConfig, PipelineStatus, PluginCatalogResponse, PluginInfo, PluginSyncRequest,
     PluginSyncResponse, PluginUiDescribe, PluginUpdateDiff, PluginUpdateStatus, PoolStatus,
     ProtocolConfig, ProtocolStatus, ProviderAuthorizeRequest, ProviderCapabilityInfo,
     ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaResponse,
-    RefreshProviderModelsRequest, RequestTrace, RollbackResult, RouterConfigDto, SearchConfigDto,
-    SkillsConfigDto, SourceInfo, SourcesList, Status, StorageStats, SyncConfigDto,
-    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
-    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
-    SyncStatus, UpdateMcpConfigRequest, UpdateMcpServerRequest, UpdatePeerRequest,
-    UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest, ZoneProfile, paths,
+    RefreshProviderModelsRequest, RequestTrace, RollbackResult, RouterConfigDto, SourceInfo,
+    SourcesList, Status, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
+    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
+    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, UpdateMcpServerRequest,
+    UpdatePeerRequest, UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest,
+    WebSearchPolicyDto, ZoneProfile, paths,
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
@@ -202,7 +202,14 @@ impl AdminClient {
         Ok(resp.status().is_success())
     }
 
-    /// 搜索 Official MCP Registry 或只读取网关缓存。
+    /// 列出活跃 `Slot::Mcp` 插件支持的多源 MCP 黄页来源状态。
+    pub async fn mcp_registry_sources(
+        &self,
+    ) -> Result<Vec<zenpie_api::mcp_registry::SourceDescriptor>, ClientError> {
+        self.get(paths::MCP_REGISTRY_SOURCES).await
+    }
+
+    /// 搜索多源 MCP 黄页（委托给活跃 `Slot::Mcp` 插件）。
     pub async fn mcp_registry_search(
         &self,
         request: &zenpie_api::mcp_registry::Search,
@@ -473,34 +480,17 @@ impl AdminClient {
         self.put(paths::ROUTER, cfg).await
     }
 
-    /// Read the built-in MCP Hub overview (`GET /api/v1/mcp/config`).
-    pub async fn mcp_config(&self) -> Result<McpConfigDto, ClientError> {
-        self.get(paths::MCP_CONFIG).await
+    /// 读取全局及按供应商的推理期联网搜索策略（`GET /api/v1/web-search/policy`）。
+    pub async fn web_search_policy(&self) -> Result<WebSearchPolicyDto, ClientError> {
+        self.get(paths::WEB_SEARCH_POLICY).await
     }
 
-    /// Update built-in MCP assignments and/or search sources (`PUT /api/v1/mcp/config`).
-    pub async fn put_mcp_config(&self, req: &UpdateMcpConfigRequest) -> Result<Value, ClientError> {
-        self.put(paths::MCP_CONFIG, req).await
-    }
-
-    /// Read the built-in WebSearch/Fetch source configuration (`GET /api/v1/mcp/search`).
-    pub async fn mcp_search(&self) -> Result<SearchConfigDto, ClientError> {
-        self.get(paths::MCP_SEARCH).await
-    }
-
-    /// Update the built-in WebSearch/Fetch source configuration (`PUT /api/v1/mcp/search`).
-    pub async fn put_mcp_search(&self, cfg: &SearchConfigDto) -> Result<Value, ClientError> {
-        self.put(paths::MCP_SEARCH, cfg).await
-    }
-
-    /// Read the built-in Skills Hub configuration (`GET /api/v1/skills/config`).
-    pub async fn skills_config(&self) -> Result<SkillsConfigDto, ClientError> {
-        self.get(paths::SKILLS_CONFIG).await
-    }
-
-    /// Update the built-in Skills Hub configuration (`PUT /api/v1/skills/config`).
-    pub async fn put_skills_config(&self, cfg: &SkillsConfigDto) -> Result<Value, ClientError> {
-        self.put(paths::SKILLS_CONFIG, cfg).await
+    /// 更新全局及按供应商的推理期联网搜索策略（`PUT /api/v1/web-search/policy`）。
+    pub async fn put_web_search_policy(
+        &self,
+        policy: &WebSearchPolicyDto,
+    ) -> Result<WebSearchPolicyDto, ClientError> {
+        self.put(paths::WEB_SEARCH_POLICY, policy).await
     }
 
     /// 全部活跃供应商的配额与余额聚合快照（`GET /api/v1/providers/quota`，按需触发）。

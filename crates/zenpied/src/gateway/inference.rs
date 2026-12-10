@@ -2107,6 +2107,9 @@ struct StreamTelemetryTracker {
     reasoning_tokens: Option<u64>,
     reasoning_observed: bool,
     stop_reason: Option<String>,
+    web_search_requests: Option<u32>,
+    counted_ws_ids: BTreeSet<String>,
+    gemini_ws_counted: bool,
 }
 
 impl StreamTelemetryTracker {
@@ -2136,6 +2139,9 @@ impl StreamTelemetryTracker {
             reasoning_tokens: None,
             reasoning_observed: false,
             stop_reason: None,
+            web_search_requests: None,
+            counted_ws_ids: BTreeSet::new(),
+            gemini_ws_counted: false,
         }
     }
 
@@ -2327,6 +2333,22 @@ impl StreamTelemetryTracker {
             {
                 self.reasoning_observed = true;
             }
+            if kind == "response.output_item.done"
+                && let Some(item) = val.get("item")
+                && item.get("type").and_then(Value::as_str) == Some("web_search_call")
+            {
+                let key = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("ws_{}", self.counted_ws_ids.len()));
+                if self.counted_ws_ids.insert(key) {
+                    let next = self.counted_ws_ids.len() as u32;
+                    self.web_search_requests =
+                        Some(self.web_search_requests.map_or(next, |p| p.max(next)));
+                }
+            }
             if matches!(
                 kind,
                 "response.completed" | "response.incomplete" | "response.failed"
@@ -2344,11 +2366,28 @@ impl StreamTelemetryTracker {
             .get("output")
             .or_else(|| val.pointer("/response/output"))
             .and_then(Value::as_array)
-            && outputs
+        {
+            if outputs
                 .iter()
                 .any(|o| o.get("type").and_then(Value::as_str) == Some("reasoning"))
-        {
-            self.reasoning_observed = true;
+            {
+                self.reasoning_observed = true;
+            }
+            for (idx, item) in outputs.iter().enumerate() {
+                if item.get("type").and_then(Value::as_str) == Some("web_search_call") {
+                    let key = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("ws_out_{idx}"));
+                    if self.counted_ws_ids.insert(key) {
+                        let next = self.counted_ws_ids.len() as u32;
+                        self.web_search_requests =
+                            Some(self.web_search_requests.map_or(next, |p| p.max(next)));
+                    }
+                }
+            }
         }
         if self.stop_reason.is_none()
             && val.get("object").and_then(Value::as_str) == Some("response")
@@ -2429,24 +2468,60 @@ impl StreamTelemetryTracker {
                 }
             }
             Some("content_block_start") => {
-                if matches!(
-                    val.pointer("/content_block/type").and_then(Value::as_str),
-                    Some("thinking" | "redacted_thinking")
-                ) {
+                let bty = val.pointer("/content_block/type").and_then(Value::as_str);
+                if matches!(bty, Some("thinking" | "redacted_thinking")) {
                     self.reasoning_observed = true;
+                }
+                if bty == Some("server_tool_use")
+                    && matches!(
+                        val.pointer("/content_block/name").and_then(Value::as_str),
+                        Some("web_search" | "deepseek_web_search")
+                    )
+                {
+                    let key = val
+                        .pointer("/content_block/id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("anth_ws_{}", self.counted_ws_ids.len()));
+                    if self.counted_ws_ids.insert(key) {
+                        let next = self.counted_ws_ids.len() as u32;
+                        self.web_search_requests =
+                            Some(self.web_search_requests.map_or(next, |p| p.max(next)));
+                    }
                 }
             }
             _ => {}
         }
-        if let Some(blocks) = val.get("content").and_then(Value::as_array)
-            && blocks.iter().any(|b| {
+        if let Some(blocks) = val.get("content").and_then(Value::as_array) {
+            if blocks.iter().any(|b| {
                 matches!(
                     b.get("type").and_then(Value::as_str),
                     Some("thinking" | "redacted_thinking")
                 )
-            })
-        {
-            self.reasoning_observed = true;
+            }) {
+                self.reasoning_observed = true;
+            }
+            for (idx, b) in blocks.iter().enumerate() {
+                if b.get("type").and_then(Value::as_str) == Some("server_tool_use")
+                    && matches!(
+                        b.get("name").and_then(Value::as_str),
+                        Some("web_search" | "deepseek_web_search")
+                    )
+                {
+                    let key = b
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("anth_ws_body_{idx}"));
+                    if self.counted_ws_ids.insert(key) {
+                        let next = self.counted_ws_ids.len() as u32;
+                        self.web_search_requests =
+                            Some(self.web_search_requests.map_or(next, |p| p.max(next)));
+                    }
+                }
+            }
         }
         if let Some(reason) = val
             .pointer("/delta/stop_reason")
@@ -2479,6 +2554,17 @@ impl StreamTelemetryTracker {
             if let Some(v) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
                 self.cache_write_tokens = Some(v);
             }
+            if let Some(ws) = u
+                .pointer("/server_tool_use/web_search_requests")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                let count = ws.min(u64::from(u32::MAX)) as u32;
+                self.web_search_requests = Some(
+                    self.web_search_requests
+                        .map_or(count, |prev| prev.max(count)),
+                );
+            }
         }
     }
 
@@ -2510,6 +2596,30 @@ impl StreamTelemetryTracker {
                         .any(|p| p.get("thought").and_then(Value::as_bool) == Some(true))
                 {
                     self.reasoning_observed = true;
+                }
+                if !self.gemini_ws_counted
+                    && let Some(gm) = c
+                        .get("groundingMetadata")
+                        .or_else(|| c.get("grounding_metadata"))
+                {
+                    let q_count = gm
+                        .get("webSearchQueries")
+                        .or_else(|| gm.get("web_search_queries"))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let has_chunks = gm
+                        .get("groundingChunks")
+                        .or_else(|| gm.get("grounding_chunks"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
+                    let count = q_count.max(usize::from(has_chunks)) as u32;
+                    if count > 0 {
+                        self.gemini_ws_counted = true;
+                        self.web_search_requests = Some(
+                            self.web_search_requests
+                                .map_or(count, |prev| prev.max(count)),
+                        );
+                    }
                 }
             }
         }
@@ -2572,6 +2682,8 @@ impl StreamTelemetryTracker {
             reasoning_tokens: self.reasoning_tokens,
             reasoning_observed: self.reasoning_observed,
             stop_reason: self.stop_reason.clone(),
+            web_search_requests: self.web_search_requests,
+            web_search_mode: None,
         }
     }
 
@@ -2616,6 +2728,8 @@ impl StreamTelemetryTracker {
             reasoning_tokens: self.reasoning_tokens,
             reasoning_observed: self.reasoning_observed,
             stop_reason: self.stop_reason,
+            web_search_requests: self.web_search_requests,
+            web_search_mode: None,
         }
     }
 }
@@ -2670,7 +2784,10 @@ fn anthropic_has_first_token(val: &Value) -> bool {
                 || non_empty_str(delta.get("partial_json"))
         }
         Some("content_block_start") => {
-            val.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use")
+            matches!(
+                val.pointer("/content_block/type").and_then(Value::as_str),
+                Some("tool_use" | "server_tool_use")
+            )
         }
         _ => false,
     }
@@ -3837,7 +3954,7 @@ async fn proxy_dispatch(
         stream: false,
     };
 
-    let request: Value = match serde_json::from_slice(body) {
+    let mut request: Value = match serde_json::from_slice(body) {
         Ok(v @ Value::Object(_)) => v,
         _ => {
             return (
@@ -3850,6 +3967,21 @@ async fn proxy_dispatch(
                 default_meta,
             );
         }
+    };
+    let is_recursive_search = headers.get(federation_headers::SEARCHING).is_some();
+    let sanitized_body_owned: Option<Bytes> = if !is_passthrough
+        && web_search::body_mentions_synthetic_search(body)
+        && web_search::sanitize_synthetic_search_history(protocol, &mut request)
+    {
+        serde_json::to_vec(&request).ok().map(Bytes::from)
+    } else {
+        None
+    };
+    let body: &Bytes = sanitized_body_owned.as_ref().unwrap_or(body);
+    let inbound_web_search = if !is_passthrough && web_search::body_mentions_web_search(body) {
+        web_search::extract_inbound_web_search(protocol, &request)
+    } else {
+        None
     };
     let raw_body_model = request.get("model").and_then(Value::as_str);
     if is_passthrough && raw_body_model.is_none_or(|m| m.trim().is_empty()) {
@@ -4482,6 +4614,9 @@ async fn proxy_dispatch(
             if let Some(ag) = effective_agent {
                 builder = builder.header(federation_headers::AGENT, ag);
             }
+            if is_recursive_search {
+                builder = builder.header(federation_headers::SEARCHING, "1");
+            }
             for (hn, hv) in
                 resolve_peer_forward_headers(headers, peer_translated_headers.as_deref())
             {
@@ -4889,10 +5024,11 @@ async fn proxy_dispatch(
             ));
             continue;
         }
-        // Determine effective reasoning effort to inject (per-agent policy + Tier 4 clamp cache).
-        // Non-chat passthrough protocols strictly skip reasoning effort lookup, injection, and Tier 4 retries.
-        let (model_max_output, inject_effort, mut sent_effort) = if is_passthrough {
-            (None, None, None)
+        // Determine effective reasoning effort + model WebSearch capability metadata.
+        // Non-chat passthrough protocols strictly skip reasoning effort & WebSearch interception.
+        let (model_max_output, model_web_search, inject_effort, mut sent_effort) = if is_passthrough
+        {
+            (None, None, None, None)
         } else {
             let model_meta = s
                 .provider_models
@@ -4906,6 +5042,7 @@ async fn proxy_dispatch(
                 .as_ref()
                 .and_then(|m| m.limit.as_ref())
                 .and_then(|l| l.output);
+            let model_ws = model_meta.as_ref().and_then(|m| m.web_search.clone());
             let cached_clamp = effort_clamp_get(&s, &candidate.provider, eff_model);
             let (inject, sent) = match inbound_effort.as_deref() {
                 None => {
@@ -4933,168 +5070,259 @@ async fn proxy_dispatch(
                     }
                 }
             };
-            (max_output, inject, sent)
+            (max_output, model_ws, inject, sent)
         };
         if let Some(ref eff) = sent_effort {
             tb.trace.reasoning_effort = Some(eff.clone());
         }
-        let (upstream_path, req_headers, req_body, wire_body_for_retry, translated_ctx) =
-            if needs_translation {
-                let req_ctx = json!({
-                    "schema_version": 1,
-                    "request_id": fed.request_id,
-                    "from_protocol": protocol_str,
-                    "to_protocol": target_protocol,
-                    "inbound_model": model,
-                    "upstream_model": eff_model,
-                    "stream": stream,
-                    "lossy_mode": proto_cfg.lossy_mode,
-                    "agent_id": effective_agent,
-                });
-                match s
-                    .protocol
-                    .translate_request(
-                        &s,
-                        &ctx,
-                        req_ctx,
-                        "POST",
-                        path,
-                        forward.clone(),
-                        body.clone(),
-                        600_000,
-                    )
-                    .await
-                {
-                    Ok(t) => {
-                        let effective_inject = inject_effort
-                            .as_deref()
-                            .filter(|eff| !should_skip_post_translation_effort(&t.warnings, eff));
-                        if let Some(ref sent) = sent_effort
-                            && should_skip_post_translation_effort(&t.warnings, sent)
-                        {
-                            sent_effort = None;
-                            tb.trace.reasoning_effort = None;
-                        }
-                        if effective_inject.is_some() || sent_effort.is_some() {
-                            match t.body.collect().await {
-                                Ok(mut bytes) => {
-                                    if let Some(eff) = effective_inject
-                                        && let Ok(mut parsed) =
-                                            serde_json::from_slice::<Value>(&bytes)
-                                    {
-                                        inject_reasoning_effort(
-                                            &mut parsed,
-                                            &target_protocol,
-                                            eff_model,
-                                            model_max_output,
-                                            eff,
-                                        );
-                                        if let Ok(rewritten) = serde_json::to_vec(&parsed) {
-                                            bytes = rewritten;
-                                        }
+        let ws_action = inbound_web_search.as_ref().map(|inb_ws| {
+            let policy_mode =
+                cfg_snapshot.effective_web_search_mode(&eff_plugin, &candidate.provider);
+            let can_emulate = !is_recursive_search && s.bus.active(Slot::Mcp).is_some();
+            let action = web_search::resolve_web_search_action(
+                policy_mode,
+                &target_protocol,
+                eff_model,
+                model_web_search.as_ref(),
+                inb_ws,
+                can_emulate,
+            );
+            tb.trace.web_search_mode = Some(action.trace_label().to_string());
+            action
+        });
+        let (
+            upstream_path,
+            req_headers,
+            req_body,
+            wire_body_for_retry,
+            translated_ctx,
+            emulated_round0,
+        ) = if needs_translation {
+            let mut req_ctx = json!({
+                "schema_version": 1,
+                "request_id": fed.request_id,
+                "from_protocol": protocol_str,
+                "to_protocol": target_protocol,
+                "inbound_model": model,
+                "upstream_model": eff_model,
+                "stream": stream,
+                "lossy_mode": proto_cfg.lossy_mode,
+                "agent_id": effective_agent,
+            });
+            match ws_action.as_ref() {
+                Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
+                    req_ctx["web_search_mode"] = json!("native");
+                    if !quirks.is_empty() {
+                        req_ctx["web_search_quirks"] = json!(quirks);
+                    }
+                }
+                Some(web_search::ResolvedWebSearchAction::Emulate) => {
+                    req_ctx["web_search_mode"] = json!("emulate");
+                }
+                Some(web_search::ResolvedWebSearchAction::Strip) => {
+                    req_ctx["web_search_mode"] = json!("drop");
+                }
+                None => {}
+            }
+            match s
+                .protocol
+                .translate_request(
+                    &s,
+                    &ctx,
+                    req_ctx,
+                    "POST",
+                    path,
+                    forward.clone(),
+                    body.clone(),
+                    600_000,
+                )
+                .await
+            {
+                Ok(t) => {
+                    let effective_inject = inject_effort
+                        .as_deref()
+                        .filter(|eff| !should_skip_post_translation_effort(&t.warnings, eff));
+                    if let Some(ref sent) = sent_effort
+                        && should_skip_post_translation_effort(&t.warnings, sent)
+                    {
+                        sent_effort = None;
+                        tb.trace.reasoning_effort = None;
+                    }
+                    let want_emulate = matches!(
+                        ws_action,
+                        Some(web_search::ResolvedWebSearchAction::Emulate)
+                    );
+                    if want_emulate || effective_inject.is_some() || sent_effort.is_some() {
+                        match t.body.collect().await {
+                            Ok(mut bytes) => {
+                                let mut parsed_opt = serde_json::from_slice::<Value>(&bytes).ok();
+                                if let Some(eff) = effective_inject
+                                    && let Some(parsed) = parsed_opt.as_mut()
+                                {
+                                    inject_reasoning_effort(
+                                        parsed,
+                                        &target_protocol,
+                                        eff_model,
+                                        model_max_output,
+                                        eff,
+                                    );
+                                    if let Ok(rewritten) = serde_json::to_vec(parsed) {
+                                        bytes = rewritten;
                                     }
-                                    let bytes = Bytes::from(bytes);
-                                    let retry_buf = sent_effort.as_ref().map(|_| bytes.clone());
-                                    (
-                                        t.url,
-                                        t.headers,
-                                        Body::from_bytes(bytes),
-                                        retry_buf,
-                                        Some((t.lease, t.meta, t.warnings, t._hold)),
-                                    )
                                 }
-                                Err(e) => {
-                                    if is_private_local {
-                                        attempted_private_zone = true;
-                                    }
-                                    tb.hop(TraceHop {
-                                        upstream_protocol: Some(target_protocol.clone()),
-                                        translated: true,
-                                        ..provider_hop(
-                                            candidate,
-                                            "failed",
-                                            Some(format!(
-                                                "protocol_translation_failed: {}",
-                                                e.message
-                                            )),
-                                        )
-                                    });
-                                    last = Some(pipeline_error_for(
-                                        protocol,
-                                        StatusCode::BAD_GATEWAY,
-                                        "translation_failed",
-                                        e.message,
-                                    ));
-                                    continue;
-                                }
+                                let emulated_info = if want_emulate
+                                    && let Some(mut parsed) = parsed_opt
+                                {
+                                    let standin = t
+                                        .meta
+                                        .as_ref()
+                                        .and_then(|m| {
+                                            m.get("emulated_search_tool").and_then(Value::as_str)
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| {
+                                            // Built-in fallback codec drops native search; inject stand-in directly.
+                                            let inb_ws = inbound_web_search
+                                                .as_ref()
+                                                .expect("emulate implies inbound_web_search");
+                                            web_search::inject_target_standin_tool(
+                                                &target_protocol,
+                                                &mut parsed,
+                                                inb_ws,
+                                            )
+                                        });
+                                    Some((parsed, standin))
+                                } else {
+                                    None
+                                };
+                                let bytes = Bytes::from(bytes);
+                                let retry_buf = sent_effort.as_ref().map(|_| bytes.clone());
+                                (
+                                    t.url,
+                                    t.headers,
+                                    Body::from_bytes(bytes),
+                                    retry_buf,
+                                    Some((t.lease, t.meta, t.warnings, t._hold)),
+                                    emulated_info,
+                                )
                             }
-                        } else {
-                            (
-                                t.url,
-                                t.headers,
-                                t.body,
-                                None,
-                                Some((t.lease, t.meta, t.warnings, t._hold)),
-                            )
+                            Err(e) => {
+                                if is_private_local {
+                                    attempted_private_zone = true;
+                                }
+                                tb.hop(TraceHop {
+                                    upstream_protocol: Some(target_protocol.clone()),
+                                    translated: true,
+                                    ..provider_hop(
+                                        candidate,
+                                        "failed",
+                                        Some(format!("protocol_translation_failed: {}", e.message)),
+                                    )
+                                });
+                                last = Some(pipeline_error_for(
+                                    protocol,
+                                    StatusCode::BAD_GATEWAY,
+                                    "translation_failed",
+                                    e.message,
+                                ));
+                                continue;
+                            }
                         }
+                    } else {
+                        (
+                            t.url,
+                            t.headers,
+                            t.body,
+                            None,
+                            Some((t.lease, t.meta, t.warnings, t._hold)),
+                            None,
+                        )
                     }
-                    Err(TranslationError::Rejected(msg)) => {
+                }
+                Err(TranslationError::Rejected(msg)) => {
+                    if is_private_local {
+                        attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(target_protocol.clone()),
+                        translated: true,
+                        ..provider_hop(candidate, "failed", Some(msg.clone()))
+                    });
+                    last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_REQUEST,
+                        "unsupported_feature",
+                        msg,
+                    ));
+                    continue;
+                }
+                Err(TranslationError::Failed(msg)) => {
+                    if is_private_local {
+                        attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        upstream_protocol: Some(target_protocol.clone()),
+                        translated: true,
+                        ..provider_hop(
+                            candidate,
+                            "failed",
+                            Some(format!("protocol_translation_failed: {msg}")),
+                        )
+                    });
+                    last = Some(pipeline_error_for(
+                        protocol,
+                        StatusCode::BAD_GATEWAY,
+                        "translation_failed",
+                        msg,
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            if matches!(ws_action, Some(web_search::ResolvedWebSearchAction::Strip))
+                && proto_cfg.lossy_mode.eq_ignore_ascii_case("strict")
+            {
+                if is_private_local {
+                    attempted_private_zone = true;
+                }
+                let msg = "unsupported_feature (dropped:hosted_tool:web_search): target provider does not support native web_search".to_string();
+                tb.hop(provider_hop(candidate, "failed", Some(msg.clone())));
+                last = Some(pipeline_error_for(
+                    protocol,
+                    StatusCode::BAD_REQUEST,
+                    "unsupported_feature",
+                    msg,
+                ));
+                continue;
+            }
+            let mut emulated_info: Option<(Value, String)> = None;
+            let ws_needs_rewrite = matches!(
+                ws_action.as_ref(),
+                Some(web_search::ResolvedWebSearchAction::Strip)
+                    | Some(web_search::ResolvedWebSearchAction::Emulate)
+            ) || matches!(
+                ws_action.as_ref(),
+                Some(web_search::ResolvedWebSearchAction::Native(q)) if !q.is_empty()
+            );
+            let (p, bytes) = match gemini {
+                Some(g) => {
+                    if let Err(reason) = validate_gemini_model(eff_model) {
                         if is_private_local {
                             attempted_private_zone = true;
                         }
-                        tb.hop(TraceHop {
-                            upstream_protocol: Some(target_protocol.clone()),
-                            translated: true,
-                            ..provider_hop(candidate, "failed", Some(msg.clone()))
-                        });
-                        last = Some(pipeline_error_for(
-                            protocol,
-                            StatusCode::BAD_REQUEST,
-                            "unsupported_feature",
-                            msg,
-                        ));
-                        continue;
-                    }
-                    Err(TranslationError::Failed(msg)) => {
-                        if is_private_local {
-                            attempted_private_zone = true;
-                        }
-                        tb.hop(TraceHop {
-                            upstream_protocol: Some(target_protocol.clone()),
-                            translated: true,
-                            ..provider_hop(
-                                candidate,
-                                "failed",
-                                Some(format!("protocol_translation_failed: {msg}")),
-                            )
-                        });
+                        tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
                         last = Some(pipeline_error_for(
                             protocol,
                             StatusCode::BAD_GATEWAY,
-                            "translation_failed",
-                            msg,
+                            "invalid_candidate_model",
+                            format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
                         ));
                         continue;
                     }
-                }
-            } else {
-                let (p, bytes) = match gemini {
-                    Some(g) => {
-                        if let Err(reason) = validate_gemini_model(eff_model) {
-                            if is_private_local {
-                                attempted_private_zone = true;
-                            }
-                            tb.hop(provider_hop(candidate, "failed", Some(reason.to_string())));
-                            last = Some(pipeline_error_for(
-                                protocol,
-                                StatusCode::BAD_GATEWAY,
-                                "invalid_candidate_model",
-                                format!("路由候选模型 `{eff_model}` 不合法：{reason}"),
-                            ));
-                            continue;
-                        }
-                        let raw_bytes = if let Some(ref eff) = inject_effort {
-                            let mut candidate_req = request.clone();
+                    let raw_bytes = if inject_effort.is_some() || ws_needs_rewrite {
+                        let mut candidate_req = request.clone();
+                        if let Some(ref eff) = inject_effort {
                             inject_reasoning_effort(
                                 &mut candidate_req,
                                 &target_protocol,
@@ -5102,45 +5330,110 @@ async fn proxy_dispatch(
                                 model_max_output,
                                 eff,
                             );
-                            Bytes::from(
-                                serde_json::to_vec(&candidate_req)
-                                    .unwrap_or_else(|_| body.to_vec()),
-                            )
-                        } else {
-                            body.clone()
-                        };
-                        (g.canonical_path(eff_model), raw_bytes)
-                    }
-                    None => {
-                        let raw_bytes =
-                            if inject_effort.is_none() && raw_body_model == Some(eff_model) {
-                                body.clone()
-                            } else {
-                                let mut candidate_req = request.clone();
-                                if raw_body_model != Some(eff_model) {
-                                    candidate_req["model"] = Value::String(eff_model.to_string());
-                                }
-                                if let Some(ref eff) = inject_effort {
-                                    inject_reasoning_effort(
-                                        &mut candidate_req,
-                                        &target_protocol,
-                                        eff_model,
-                                        model_max_output,
-                                        eff,
-                                    );
-                                }
-                                Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_default())
-                            };
-                        (path.to_string(), raw_bytes)
-                    }
-                };
-                let retry_buf = if is_passthrough {
-                    None
-                } else {
-                    sent_effort.as_ref().map(|_| bytes.clone())
-                };
-                (p, forward.clone(), Body::from_bytes(bytes), retry_buf, None)
+                        }
+                        match ws_action.as_ref() {
+                            Some(web_search::ResolvedWebSearchAction::Strip) => {
+                                web_search::strip_native_web_search_in_place(
+                                    protocol,
+                                    &mut candidate_req,
+                                );
+                            }
+                            Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
+                                web_search::apply_same_protocol_native_quirks(
+                                    &target_protocol,
+                                    eff_model,
+                                    quirks,
+                                    &mut candidate_req,
+                                );
+                            }
+                            Some(web_search::ResolvedWebSearchAction::Emulate) => {
+                                let inb_ws = inbound_web_search
+                                    .as_ref()
+                                    .expect("emulate implies inbound_web_search");
+                                let standin = web_search::inject_target_standin_tool(
+                                    &target_protocol,
+                                    &mut candidate_req,
+                                    inb_ws,
+                                );
+                                emulated_info = Some((candidate_req.clone(), standin));
+                            }
+                            None => {}
+                        }
+                        Bytes::from(
+                            serde_json::to_vec(&candidate_req).unwrap_or_else(|_| body.to_vec()),
+                        )
+                    } else {
+                        body.clone()
+                    };
+                    (g.canonical_path(eff_model), raw_bytes)
+                }
+                None => {
+                    let raw_bytes = if inject_effort.is_none()
+                        && !ws_needs_rewrite
+                        && raw_body_model == Some(eff_model)
+                    {
+                        body.clone()
+                    } else {
+                        let mut candidate_req = request.clone();
+                        if raw_body_model != Some(eff_model) {
+                            candidate_req["model"] = Value::String(eff_model.to_string());
+                        }
+                        if let Some(ref eff) = inject_effort {
+                            inject_reasoning_effort(
+                                &mut candidate_req,
+                                &target_protocol,
+                                eff_model,
+                                model_max_output,
+                                eff,
+                            );
+                        }
+                        match ws_action.as_ref() {
+                            Some(web_search::ResolvedWebSearchAction::Strip) => {
+                                web_search::strip_native_web_search_in_place(
+                                    protocol,
+                                    &mut candidate_req,
+                                );
+                            }
+                            Some(web_search::ResolvedWebSearchAction::Native(quirks)) => {
+                                web_search::apply_same_protocol_native_quirks(
+                                    &target_protocol,
+                                    eff_model,
+                                    quirks,
+                                    &mut candidate_req,
+                                );
+                            }
+                            Some(web_search::ResolvedWebSearchAction::Emulate) => {
+                                let inb_ws = inbound_web_search
+                                    .as_ref()
+                                    .expect("emulate implies inbound_web_search");
+                                let standin = web_search::inject_target_standin_tool(
+                                    &target_protocol,
+                                    &mut candidate_req,
+                                    inb_ws,
+                                );
+                                emulated_info = Some((candidate_req.clone(), standin));
+                            }
+                            None => {}
+                        }
+                        Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_default())
+                    };
+                    (path.to_string(), raw_bytes)
+                }
             };
+            let retry_buf = if is_passthrough {
+                None
+            } else {
+                sent_effort.as_ref().map(|_| bytes.clone())
+            };
+            (
+                p,
+                forward.clone(),
+                Body::from_bytes(bytes),
+                retry_buf,
+                None,
+                emulated_info,
+            )
+        };
         let plugin = match s.loader.plugin(&candidate.plugin).await {
             Ok(p) => p,
             Err(e) => {
@@ -5163,6 +5456,142 @@ async fn proxy_dispatch(
             .pool
             .clone()
             .unwrap_or_else(|| candidate.provider.clone());
+        if let Some((round0_req_json, standin_tool_name)) = emulated_round0
+            && let Some(inb_ws) = inbound_web_search.as_ref()
+        {
+            let t0 = Instant::now();
+            match web_search::execute_emulated_web_search(web_search::EmulateParams {
+                shared: Arc::clone(&s),
+                plugin: Arc::clone(&plugin),
+                ctx: ctx.clone(),
+                provider: candidate.provider.clone(),
+                pool: pool.clone(),
+                upstream_path: upstream_path.clone(),
+                headers_json: req_headers.clone(),
+                inbound_protocol: protocol,
+                target_protocol: target_protocol.clone(),
+                inbound_model: model.clone(),
+                request_id: fed.request_id.clone(),
+                effective_agent: effective_agent.map(str::to_string),
+                stream,
+                has_next,
+                standin_tool_name,
+                inbound_ws: inb_ws.clone(),
+                round0_req_json,
+            })
+            .await
+            {
+                Ok(emulated_resp) => {
+                    let is_ok = emulated_resp.status.is_success();
+                    let status_code = emulated_resp.status.as_u16();
+                    let aff_break = !is_ok && should_break_affinity(Some(status_code), None);
+                    tb.trace.actual_model = Some(eff_model.to_string());
+                    tb.hop(TraceHop {
+                        status: Some(status_code),
+                        latency_ms: ms_since(t0),
+                        upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                        translated: needs_translation,
+                        ..provider_hop(candidate, if is_ok { "ok" } else { "failed" }, None)
+                    });
+                    report_outcome(
+                        &s,
+                        candidate,
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: is_ok,
+                            detail: &format!("status {status_code}"),
+                            status: Some(status_code),
+                            error_code: None,
+                            affinity_break: aff_break,
+                            failover_rebind: is_ok && had_target_failure,
+                            clear_affinity: aff_break,
+                        },
+                    )
+                    .await;
+                    return (
+                        emulated_resp,
+                        DispatchMeta {
+                            target_type: "provider",
+                            target_id: Some(format!("{}:{}", candidate.plugin, candidate.provider)),
+                            zone: local_zone.as_str().to_string(),
+                            cross_zone_fallback: false,
+                            upstream_protocol: Some(target_protocol),
+                            translated: needs_translation,
+                            stream,
+                        },
+                    );
+                }
+                Err(web_search::EmulateDispatchError::RetryStatus(status_code)) => {
+                    had_target_failure = true;
+                    had_affinity_breaking_failure = true;
+                    if is_private_local {
+                        attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        status: Some(status_code),
+                        latency_ms: ms_since(t0),
+                        upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                        translated: needs_translation,
+                        ..provider_hop(candidate, "failed", None)
+                    });
+                    report_outcome(
+                        &s,
+                        candidate,
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: false,
+                            detail: &format!("status {status_code}"),
+                            status: Some(status_code),
+                            error_code: None,
+                            affinity_break: true,
+                            failover_rebind: false,
+                            clear_affinity: false,
+                        },
+                    )
+                    .await;
+                    continue;
+                }
+                Err(web_search::EmulateDispatchError::Plugin(pe, detail)) => {
+                    let aff_break = should_break_affinity(None, Some(pe.code));
+                    let retry = retryable(pe.code);
+                    had_target_failure = true;
+                    had_affinity_breaking_failure |= aff_break;
+                    let clear = (!retry || !has_next) && aff_break;
+                    if clear {
+                        cleared_affinity = true;
+                    }
+                    if is_private_local {
+                        attempted_private_zone = true;
+                    }
+                    tb.hop(TraceHop {
+                        latency_ms: ms_since(t0),
+                        upstream_protocol: needs_translation.then(|| target_protocol.clone()),
+                        translated: needs_translation,
+                        ..provider_hop(candidate, "failed", Some(detail.clone()))
+                    });
+                    report_outcome(
+                        &s,
+                        candidate,
+                        &outcome_session,
+                        OutcomeArgs {
+                            ok: false,
+                            detail: &detail,
+                            status: None,
+                            error_code: Some(pe.code.as_wit()),
+                            affinity_break: aff_break,
+                            failover_rebind: false,
+                            clear_affinity: clear,
+                        },
+                    )
+                    .await;
+                    last = Some(plugin_error_pipeline(protocol, &pe));
+                    if retry {
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
         let headers_json = req_headers;
         let provider = candidate.provider.clone();
         let t0 = Instant::now();
@@ -5746,8 +6175,6 @@ async fn local_mcp_catalog(
             .map_err(|e| e.into_plugin_error())?;
         let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
         items.as_array().cloned().unwrap_or_default()
-    } else if s.uses_builtin_mcp() {
-        super::mcp_hub::discover_catalog(s, agent, include_dynamic, &peers).await
     } else {
         Vec::new()
     };
@@ -5894,11 +6321,6 @@ async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> V
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_else(|| json!({"type": "object"}));
-    }
-    if s.uses_builtin_mcp() {
-        return super::mcp_hub::load_tool_schema(s, agent, &entry.id)
-            .await
-            .unwrap_or_else(|_| json!({"type": "object"}));
     }
     json!({"type": "object"})
 }
@@ -6050,20 +6472,7 @@ async fn call_tool(
         };
     }
 
-    if !s.uses_builtin_mcp() {
-        return text_result(&json!("[capability_denied] MCP 功能未启用"), true);
-    }
-
-    match super::mcp_hub::call_tool(s, agent, &entry.id, args).await {
-        Ok(v) => {
-            if v.get("content").is_some_and(Value::is_array) {
-                v
-            } else {
-                text_result(&v, false)
-            }
-        }
-        Err(e) => text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true),
-    }
+    text_result(&json!("[capability_denied] MCP 插件未激活"), true)
 }
 
 /// 一次 MCP 工具调用的追踪记录（本机 MCP 总控或单跳 Peer）。
@@ -6416,6 +6825,3467 @@ async fn mcp(State(s): State<Arc<Shared>>, headers: HeaderMap, mut body: Bytes) 
         );
     }
     final_resp
+}
+
+mod web_search {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+    use futures_util::future::join_all;
+    use serde_json::{Map, Value, json};
+    use zenpie_api::ModelWebSearchCapability;
+    use zenpie_core::config::WebSearchMode;
+    use zenpie_host::Slot;
+    use zenpie_host::bus::{CallContext, PluginError};
+    use zenpie_host::wasm::{Body, CallOutput, WasmPlugin, unwrap_result};
+
+    use super::{
+        CONTROL_BUDGET, DROP_RESPONSE_HEADERS, InferenceProtocol, PipelineResponse, Shared,
+        normalize_protocol, same_protocol,
+    };
+
+    const MAX_EMULATED_ROUNDS: usize = 6;
+    const MAX_HIT_SNIPPET_BYTES: usize = 1500;
+    const MAX_CITED_TEXT_CHARS: usize = 150;
+    const SYNTHETIC_ID_PREFIX: &str = "srvtoolu_zp_";
+
+    static SYNTH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+        if needle.is_empty() || haystack.len() < needle.len() {
+            return false;
+        }
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// Zero-allocation fast pre-scan on raw inbound bytes to avoid JSON inspection when absent.
+    pub(super) fn body_mentions_web_search(raw: &[u8]) -> bool {
+        contains_subslice(raw, b"web_search")
+            || contains_subslice(raw, b"googleSearch")
+            || contains_subslice(raw, b"google_search")
+    }
+
+    /// Zero-allocation fast pre-scan for ZenPie synthetic server-tool IDs in conversation history.
+    pub(super) fn body_mentions_synthetic_search(raw: &[u8]) -> bool {
+        contains_subslice(raw, b"srvtoolu_zp_") || contains_subslice(raw, b"ws_zp_")
+    }
+
+    fn is_synthetic_id(id: &str) -> bool {
+        id.starts_with(SYNTHETIC_ID_PREFIX) || id.starts_with("ws_zp_")
+    }
+
+    fn mint_synthetic_search_id() -> String {
+        let seq = SYNTH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0u128, |d| d.as_nanos());
+        let hi = (now as u64) ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let lo = ((now >> 64) as u32) ^ (seq as u32);
+        format!("{SYNTHETIC_ID_PREFIX}{hi:016x}{lo:08x}")
+    }
+
+    fn is_image_generation_model(model_id: &str) -> bool {
+        let lower = model_id.trim().to_ascii_lowercase();
+        let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+        bare.contains("-image")
+            || bare.contains("imagen")
+            || bare.contains("dall-e")
+            || bare.contains("gpt-image")
+            || bare.contains("-tts")
+    }
+
+    fn is_deepseek_flash_model(model_id: &str) -> bool {
+        let lower = model_id.trim().to_ascii_lowercase();
+        let bare = lower.rsplit_once('/').map_or(lower.as_str(), |(_, b)| b);
+        bare == "deepseek-flash"
+            || bare.starts_with("deepseek-flash-")
+            || bare.starts_with("deepseek-v4.1-flash")
+            || bare.starts_with("deepseek-v4-flash")
+    }
+
+    fn parse_str_list(v: Option<&Value>) -> Vec<String> {
+        let Some(arr) = v.and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                && !out.iter().any(|existing: &String| existing == s)
+            {
+                out.push(s.to_string());
+            }
+        }
+        out
+    }
+
+    fn is_anthropic_ws_type(ty: &str) -> bool {
+        matches!(
+            ty,
+            "web_search_20250305"
+                | "web_search_20260209"
+                | "web_search_20260318"
+                | "deepseek_web_search"
+        ) || ty.starts_with("web_search_")
+    }
+
+    fn is_responses_ws_type(ty: &str) -> bool {
+        matches!(
+            ty,
+            "web_search"
+                | "web_search_2025_08_26"
+                | "web_search_preview"
+                | "web_search_preview_2025_03_11"
+        ) || ty.starts_with("web_search_")
+    }
+
+    /// Strip ZenPie's synthetic `srvtoolu_zp_*` / `ws_zp_*` cards (and client-rewritten `tool_use` /
+    /// `tool_result` pairs + empty-`encrypted_index` citations) before forwarding to native upstreams.
+    pub(super) fn sanitize_synthetic_search_history(
+        protocol: InferenceProtocol,
+        req: &mut Value,
+    ) -> bool {
+        let Some(obj) = req.as_object_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        match protocol {
+            InferenceProtocol::Anthropic => {
+                let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
+                    return false;
+                };
+                let mut ids = BTreeSet::new();
+                for msg in messages.iter() {
+                    if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                        for b in blocks {
+                            let ty = b.get("type").and_then(Value::as_str).unwrap_or("");
+                            if matches!(ty, "server_tool_use" | "tool_use")
+                                && let Some(id) = b.get("id").and_then(Value::as_str)
+                                && is_synthetic_id(id)
+                            {
+                                ids.insert(id.to_string());
+                            }
+                            if matches!(
+                                ty,
+                                "web_search_tool_result" | "web_fetch_tool_result" | "tool_result"
+                            ) && let Some(tid) = b.get("tool_use_id").and_then(Value::as_str)
+                                && is_synthetic_id(tid)
+                            {
+                                ids.insert(tid.to_string());
+                            }
+                        }
+                    }
+                }
+                messages.retain_mut(|msg| {
+                    let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
+                        return true;
+                    };
+                    for b in blocks.iter_mut() {
+                        let Some(bobj) = b.as_object_mut() else {
+                            continue;
+                        };
+                        if bobj.get("type").and_then(Value::as_str) == Some("text")
+                            && let Some(cits) =
+                                bobj.get_mut("citations").and_then(Value::as_array_mut)
+                        {
+                            let before = cits.len();
+                            cits.retain(|c| {
+                                !(c.get("type").and_then(Value::as_str)
+                                    == Some("web_search_result_location")
+                                    && c.get("encrypted_index")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(str::is_empty))
+                            });
+                            if cits.len() != before {
+                                changed = true;
+                            }
+                            if cits.is_empty() {
+                                bobj.remove("citations");
+                            }
+                        }
+                    }
+                    if ids.is_empty() {
+                        return true;
+                    }
+                    let orig = blocks.len();
+                    blocks.retain(|b| {
+                        let ty = b.get("type").and_then(Value::as_str).unwrap_or("");
+                        match ty {
+                            "server_tool_use" | "tool_use" => !b
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| ids.contains(id)),
+                            "web_search_tool_result" | "web_fetch_tool_result" | "tool_result" => {
+                                !b.get("tool_use_id")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|id| ids.contains(id))
+                            }
+                            _ => true,
+                        }
+                    });
+                    if blocks.len() != orig {
+                        changed = true;
+                    }
+                    !(orig > 0 && blocks.is_empty())
+                });
+            }
+            InferenceProtocol::OpenAiResponses => {
+                if let Some(items) = obj.get_mut("input").and_then(Value::as_array_mut) {
+                    let orig = items.len();
+                    items.retain(|item| {
+                        let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+                        match ty {
+                            "web_search_call" => !item
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_synthetic_id),
+                            "function_call" | "function_call_output" => !item
+                                .get("call_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_synthetic_id),
+                            _ => true,
+                        }
+                    });
+                    if items.len() != orig {
+                        changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(super) struct InboundWebSearchInfo {
+        pub(super) max_uses: Option<u64>,
+        pub(super) allowed_domains: Vec<String>,
+        pub(super) blocked_domains: Vec<String>,
+        pub(super) has_function_tools: bool,
+    }
+
+    /// Inspect parsed inbound JSON body for native WebSearch declarations across all 4 protocols.
+    pub(super) fn extract_inbound_web_search(
+        protocol: InferenceProtocol,
+        req: &Value,
+    ) -> Option<InboundWebSearchInfo> {
+        let obj = req.as_object()?;
+        match protocol {
+            InferenceProtocol::Anthropic => {
+                let tools = obj.get("tools").and_then(Value::as_array)?;
+                let mut found: Option<InboundWebSearchInfo> = None;
+                let mut has_fn = false;
+                for t in tools {
+                    let ty = t.get("type").and_then(Value::as_str).unwrap_or("");
+                    if is_anthropic_ws_type(ty) {
+                        found = Some(InboundWebSearchInfo {
+                            max_uses: t.get("max_uses").and_then(Value::as_u64),
+                            allowed_domains: parse_str_list(t.get("allowed_domains")),
+                            blocked_domains: parse_str_list(t.get("blocked_domains")),
+                            has_function_tools: false,
+                        });
+                    } else if t.get("input_schema").is_some() || ty.is_empty() || ty == "custom" {
+                        has_fn = true;
+                    }
+                }
+                let tc_none =
+                    req.pointer("/tool_choice/type").and_then(Value::as_str) == Some("none");
+                found.map(|mut info| {
+                    info.has_function_tools = has_fn && !tc_none;
+                    info
+                })
+            }
+            InferenceProtocol::OpenAiResponses => {
+                let tools = obj.get("tools").and_then(Value::as_array)?;
+                let mut found: Option<InboundWebSearchInfo> = None;
+                let mut has_fn = false;
+                for t in tools {
+                    let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+                    if is_responses_ws_type(ty) {
+                        found = Some(InboundWebSearchInfo {
+                            max_uses: None,
+                            allowed_domains: parse_str_list(t.pointer("/filters/allowed_domains")),
+                            blocked_domains: Vec::new(),
+                            has_function_tools: false,
+                        });
+                    } else if matches!(ty, "function" | "custom" | "namespace") {
+                        has_fn = true;
+                    }
+                }
+                let tc_none = obj.get("tool_choice").and_then(Value::as_str) == Some("none");
+                found.map(|mut info| {
+                    info.has_function_tools = has_fn && !tc_none;
+                    info
+                })
+            }
+            InferenceProtocol::OpenAiChat => {
+                let mut found = false;
+                if obj.get("web_search_options").is_some_and(Value::is_object) {
+                    found = true;
+                }
+                if !found
+                    && let Some(plugins) = obj.get("plugins").and_then(Value::as_array)
+                    && plugins
+                        .iter()
+                        .any(|p| p.get("id").and_then(Value::as_str) == Some("web"))
+                {
+                    found = true;
+                }
+                let mut has_fn = false;
+                if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
+                    for t in tools {
+                        let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+                        if (ty == "web_search" || ty.starts_with("web_search_"))
+                            && t.get("function").is_none()
+                        {
+                            found = true;
+                        } else {
+                            has_fn = true;
+                        }
+                    }
+                }
+                if !found {
+                    return None;
+                }
+                let tc_none = obj.get("tool_choice").and_then(Value::as_str) == Some("none");
+                Some(InboundWebSearchInfo {
+                    max_uses: None,
+                    allowed_domains: Vec::new(),
+                    blocked_domains: Vec::new(),
+                    has_function_tools: has_fn && !tc_none,
+                })
+            }
+            InferenceProtocol::Gemini => {
+                let tools = obj.get("tools").and_then(Value::as_array)?;
+                let mut found = false;
+                let mut has_fn = false;
+                for group in tools {
+                    if let Some(g) = group.as_object() {
+                        if g.contains_key("googleSearch") || g.contains_key("google_search") {
+                            found = true;
+                        }
+                        if g.get("functionDeclarations")
+                            .or_else(|| g.get("function_declarations"))
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| !a.is_empty())
+                        {
+                            has_fn = true;
+                        }
+                    }
+                }
+                if !found {
+                    return None;
+                }
+                let tc_none = req
+                    .pointer("/toolConfig/functionCallingConfig/mode")
+                    .or_else(|| req.pointer("/tool_config/function_calling_config/mode"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.eq_ignore_ascii_case("none"));
+                Some(InboundWebSearchInfo {
+                    max_uses: None,
+                    allowed_domains: Vec::new(),
+                    blocked_domains: Vec::new(),
+                    has_function_tools: has_fn && !tc_none,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) enum ResolvedWebSearchAction {
+        Native(Vec<String>),
+        Emulate,
+        Strip,
+    }
+
+    impl ResolvedWebSearchAction {
+        pub(super) fn trace_label(&self) -> &'static str {
+            match self {
+                Self::Native(_) => "native",
+                Self::Emulate => "emulated",
+                Self::Strip => "stripped",
+            }
+        }
+    }
+
+    /// Resolve whether this candidate should execute WebSearch natively, emulate via `Slot::Mcp`,
+    /// or strip the unsupported search tool cleanly.
+    pub(super) fn resolve_web_search_action(
+        policy: WebSearchMode,
+        target_protocol: &str,
+        model_id: &str,
+        model_ws: Option<&ModelWebSearchCapability>,
+        inbound: &InboundWebSearchInfo,
+        can_emulate: bool,
+    ) -> ResolvedWebSearchAction {
+        let target_norm = normalize_protocol(target_protocol);
+        let native_supported = model_ws.is_some_and(|cap| {
+            let proto_ok = cap.protocols.iter().any(|p| same_protocol(p, &target_norm));
+            if !proto_ok {
+                return false;
+            }
+            if target_norm == "gemini"
+                && (inbound.has_function_tools || is_image_generation_model(model_id))
+            {
+                return false;
+            }
+            if inbound.has_function_tools && !cap.with_function_tools {
+                return false;
+            }
+            true
+        });
+        let quirks = model_ws.map(|c| c.quirks.clone()).unwrap_or_default();
+
+        match policy {
+            WebSearchMode::Off => ResolvedWebSearchAction::Strip,
+            WebSearchMode::NativeOnly => {
+                if native_supported {
+                    ResolvedWebSearchAction::Native(quirks)
+                } else {
+                    ResolvedWebSearchAction::Strip
+                }
+            }
+            WebSearchMode::Emulate => {
+                if can_emulate {
+                    ResolvedWebSearchAction::Emulate
+                } else if native_supported {
+                    ResolvedWebSearchAction::Native(quirks)
+                } else {
+                    ResolvedWebSearchAction::Strip
+                }
+            }
+            WebSearchMode::Auto => {
+                if native_supported {
+                    ResolvedWebSearchAction::Native(quirks)
+                } else if can_emulate {
+                    ResolvedWebSearchAction::Emulate
+                } else {
+                    ResolvedWebSearchAction::Strip
+                }
+            }
+        }
+    }
+
+    /// Apply provider-specific native search quirks on same-protocol requests.
+    pub(super) fn apply_same_protocol_native_quirks(
+        target_protocol: &str,
+        model_id: &str,
+        quirks: &[String],
+        req: &mut Value,
+    ) {
+        let Some(obj) = req.as_object_mut() else {
+            return;
+        };
+        let norm = normalize_protocol(target_protocol);
+        let has_quirk = |tag: &str| quirks.iter().any(|q| q.eq_ignore_ascii_case(tag));
+        match norm.as_str() {
+            "openai_responses" => {
+                let ark = has_quirk("ark_minimal_tool");
+                let omit_sources = ark || has_quirk("omit_include_sources");
+                if omit_sources
+                    && let Some(inc) = obj.get_mut("include").and_then(Value::as_array_mut)
+                {
+                    inc.retain(|v| v.as_str() != Some("web_search_call.action.sources"));
+                    if inc.is_empty() {
+                        obj.remove("include");
+                    }
+                }
+                if ark && let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    for t in tools.iter_mut() {
+                        let Some(tobj) = t.as_object_mut() else {
+                            continue;
+                        };
+                        let ty = tobj.get("type").and_then(Value::as_str).unwrap_or("");
+                        if is_responses_ws_type(ty) {
+                            tobj.insert("type".into(), json!("web_search"));
+                            tobj.remove("filters");
+                            tobj.remove("search_context_size");
+                            tobj.remove("external_web_access");
+                            if let Some(loc) =
+                                tobj.get_mut("user_location").and_then(Value::as_object_mut)
+                            {
+                                loc.remove("timezone");
+                            }
+                        }
+                    }
+                }
+            }
+            "openai_chat" => {
+                if has_quirk("openrouter_web_plugin") {
+                    obj.remove("web_search_options");
+                    let plugins = obj
+                        .entry("plugins".to_string())
+                        .or_insert_with(|| json!([]));
+                    if let Some(arr) = plugins.as_array_mut()
+                        && !arr
+                            .iter()
+                            .any(|p| p.get("id").and_then(Value::as_str) == Some("web"))
+                    {
+                        arr.push(json!({"id": "web"}));
+                    }
+                }
+            }
+            "anthropic"
+                if has_quirk("deepseek_native_web_tools") && is_deepseek_flash_model(model_id) =>
+            {
+                let tc_auto = obj
+                    .get("tool_choice")
+                    .and_then(|tc| tc.get("type"))
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| t == "auto");
+                let has_domains = obj
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter().any(|t| {
+                            t.get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_anthropic_ws_type)
+                                && (t
+                                    .get("allowed_domains")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|a| !a.is_empty())
+                                    || t.get("blocked_domains")
+                                        .and_then(Value::as_array)
+                                        .is_some_and(|a| !a.is_empty()))
+                        })
+                    });
+                if tc_auto
+                    && !has_domains
+                    && let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut)
+                {
+                    let had_ws = tools.iter().any(|t| {
+                        t.get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_anthropic_ws_type)
+                    });
+                    if had_ws {
+                        tools.retain(|t| {
+                            !t.get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_anthropic_ws_type)
+                        });
+                        tools.push(json!({"type": "deepseek_web_search", "name": "web_search"}));
+                        tools.push(json!({"type": "deepseek_read_url", "name": "read_url"}));
+                        if let Some(oc) =
+                            obj.get_mut("output_config").and_then(Value::as_object_mut)
+                        {
+                            oc.remove("effort");
+                            if oc.is_empty() {
+                                obj.remove("output_config");
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Remove native web-search declarations in place when `Strip` is chosen on same-protocol requests.
+    pub(super) fn strip_native_web_search_in_place(protocol: InferenceProtocol, req: &mut Value) {
+        let Some(obj) = req.as_object_mut() else {
+            return;
+        };
+        match protocol {
+            InferenceProtocol::Anthropic => {
+                if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    tools.retain(|t| {
+                        !t.get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_anthropic_ws_type)
+                    });
+                    if tools.is_empty() {
+                        obj.remove("tools");
+                        obj.remove("tool_choice");
+                    }
+                }
+            }
+            InferenceProtocol::OpenAiResponses => {
+                if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    tools.retain(|t| {
+                        !t.get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_responses_ws_type)
+                    });
+                    if tools.is_empty() {
+                        obj.remove("tools");
+                    }
+                }
+                if let Some(inc) = obj.get_mut("include").and_then(Value::as_array_mut) {
+                    inc.retain(|v| v.as_str() != Some("web_search_call.action.sources"));
+                    if inc.is_empty() {
+                        obj.remove("include");
+                    }
+                }
+            }
+            InferenceProtocol::OpenAiChat => {
+                obj.remove("web_search_options");
+                if let Some(plugins) = obj.get_mut("plugins").and_then(Value::as_array_mut) {
+                    plugins.retain(|p| p.get("id").and_then(Value::as_str) != Some("web"));
+                    if plugins.is_empty() {
+                        obj.remove("plugins");
+                    }
+                }
+                if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    tools.retain(|t| {
+                        let ty = t.get("type").and_then(Value::as_str).unwrap_or("function");
+                        !((ty == "web_search" || ty.starts_with("web_search_"))
+                            && t.get("function").is_none())
+                    });
+                    if tools.is_empty() {
+                        obj.remove("tools");
+                    }
+                }
+            }
+            InferenceProtocol::Gemini => {
+                if let Some(tools) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    for g in tools.iter_mut() {
+                        if let Some(gobj) = g.as_object_mut() {
+                            gobj.remove("googleSearch");
+                            gobj.remove("google_search");
+                        }
+                    }
+                    tools.retain(|g| g.as_object().is_some_and(|m| !m.is_empty()));
+                    if tools.is_empty() {
+                        obj.remove("tools");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn standin_schema_and_desc(inb: &InboundWebSearchInfo) -> (String, Value) {
+        let mut desc = String::from(
+            "Search the web. Returns what the pages found say, with their URLs. Cite the URLs you use.",
+        );
+        if !inb.allowed_domains.is_empty() {
+            desc.push_str(" Allowed domains: ");
+            desc.push_str(&inb.allowed_domains.join(", "));
+            desc.push('.');
+        } else if !inb.blocked_domains.is_empty() {
+            desc.push_str(" Excluded domains: ");
+            desc.push_str(&inb.blocked_domains.join(", "));
+            desc.push('.');
+        }
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query to look up on the web."},
+                "count": {"type": "integer", "description": "Number of search results to return (1-20)."},
+                "allowed_domains": {"type": "array", "items": {"type": "string"}},
+                "blocked_domains": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["query"]
+        });
+        (desc, schema)
+    }
+
+    fn pick_standin_name(existing: &BTreeSet<String>) -> String {
+        if !existing.contains("web_search") {
+            return "web_search".into();
+        }
+        if !existing.contains("zenpie_web_search") {
+            return "zenpie_web_search".into();
+        }
+        for n in 2..=64 {
+            let cand = format!("zenpie_web_search_{n}");
+            if !existing.contains(&cand) {
+                return cand;
+            }
+        }
+        "zenpie_web_search".into()
+    }
+
+    /// Strip native web-search tools and inject a collision-safe stand-in function tool in `target_protocol`.
+    pub(super) fn inject_target_standin_tool(
+        target_protocol: &str,
+        req: &mut Value,
+        inb: &InboundWebSearchInfo,
+    ) -> String {
+        let norm = normalize_protocol(target_protocol);
+        match norm.as_str() {
+            "anthropic" => strip_native_web_search_in_place(InferenceProtocol::Anthropic, req),
+            "openai_responses" => {
+                strip_native_web_search_in_place(InferenceProtocol::OpenAiResponses, req)
+            }
+            "openai_chat" => strip_native_web_search_in_place(InferenceProtocol::OpenAiChat, req),
+            "gemini" => strip_native_web_search_in_place(InferenceProtocol::Gemini, req),
+            _ => {}
+        }
+        let Some(obj) = req.as_object_mut() else {
+            return "web_search".into();
+        };
+        let mut existing = BTreeSet::new();
+        if let Some(tools) = obj.get("tools").and_then(Value::as_array) {
+            for t in tools {
+                if let Some(n) = t
+                    .get("name")
+                    .or_else(|| t.pointer("/function/name"))
+                    .and_then(Value::as_str)
+                {
+                    existing.insert(n.to_string());
+                }
+                if let Some(decls) = t
+                    .get("functionDeclarations")
+                    .or_else(|| t.get("function_declarations"))
+                    .and_then(Value::as_array)
+                {
+                    for d in decls {
+                        if let Some(n) = d.get("name").and_then(Value::as_str) {
+                            existing.insert(n.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let standin = pick_standin_name(&existing);
+        let (desc, schema) = standin_schema_and_desc(inb);
+        match norm.as_str() {
+            "anthropic" => {
+                let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
+                if let Some(arr) = tools.as_array_mut() {
+                    arr.push(json!({
+                        "name": standin,
+                        "description": desc,
+                        "input_schema": schema,
+                    }));
+                }
+            }
+            "openai_responses" => {
+                let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
+                if let Some(arr) = tools.as_array_mut() {
+                    arr.push(json!({
+                        "type": "function",
+                        "name": standin,
+                        "description": desc,
+                        "parameters": schema,
+                        "strict": false,
+                    }));
+                }
+            }
+            "openai_chat" => {
+                let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
+                if let Some(arr) = tools.as_array_mut() {
+                    arr.push(json!({
+                        "type": "function",
+                        "function": {
+                            "name": standin,
+                            "description": desc,
+                            "parameters": schema,
+                        }
+                    }));
+                }
+            }
+            "gemini" => {
+                let decl = json!({
+                    "name": standin,
+                    "description": desc,
+                    "parameters": schema,
+                });
+                let tools = obj.entry("tools".to_string()).or_insert_with(|| json!([]));
+                if let Some(arr) = tools.as_array_mut() {
+                    if let Some(first_decls) = arr.iter_mut().find_map(|g| {
+                        g.get_mut("functionDeclarations")
+                            .and_then(Value::as_array_mut)
+                    }) {
+                        first_decls.push(decl);
+                    } else {
+                        arr.push(json!({"functionDeclarations": [decl]}));
+                    }
+                }
+            }
+            _ => {}
+        }
+        standin
+    }
+
+    fn remove_standin_tool_from_target(target_protocol: &str, req: &mut Value, standin: &str) {
+        let Some(obj) = req.as_object_mut() else {
+            return;
+        };
+        let norm = normalize_protocol(target_protocol);
+        match norm.as_str() {
+            "anthropic" | "openai_responses" => {
+                if let Some(arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    arr.retain(|t| t.get("name").and_then(Value::as_str) != Some(standin));
+                    if arr.is_empty() {
+                        obj.remove("tools");
+                        obj.remove("tool_choice");
+                    }
+                }
+            }
+            "openai_chat" => {
+                if let Some(arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    arr.retain(|t| {
+                        t.pointer("/function/name").and_then(Value::as_str) != Some(standin)
+                    });
+                    if arr.is_empty() {
+                        obj.remove("tools");
+                        obj.remove("tool_choice");
+                    }
+                }
+            }
+            "gemini" => {
+                if let Some(arr) = obj.get_mut("tools").and_then(Value::as_array_mut) {
+                    for g in arr.iter_mut() {
+                        if let Some(decls) = g
+                            .get_mut("functionDeclarations")
+                            .and_then(Value::as_array_mut)
+                        {
+                            decls
+                                .retain(|d| d.get("name").and_then(Value::as_str) != Some(standin));
+                        }
+                    }
+                    arr.retain(|g| {
+                        g.get("functionDeclarations")
+                            .and_then(Value::as_array)
+                            .is_none_or(|d| !d.is_empty())
+                    });
+                    if arr.is_empty() {
+                        obj.remove("tools");
+                        obj.remove("toolConfig");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct EmulateParams {
+        pub(super) shared: Arc<Shared>,
+        pub(super) plugin: Arc<WasmPlugin>,
+        pub(super) ctx: CallContext,
+        pub(super) provider: String,
+        pub(super) pool: String,
+        pub(super) upstream_path: String,
+        pub(super) headers_json: Vec<Value>,
+        pub(super) inbound_protocol: InferenceProtocol,
+        pub(super) target_protocol: String,
+        pub(super) inbound_model: String,
+        pub(super) request_id: String,
+        pub(super) effective_agent: Option<String>,
+        pub(super) stream: bool,
+        pub(super) has_next: bool,
+        pub(super) standin_tool_name: String,
+        pub(super) inbound_ws: InboundWebSearchInfo,
+        pub(super) round0_req_json: Value,
+    }
+
+    #[derive(Debug)]
+    pub(super) enum EmulateDispatchError {
+        RetryStatus(u16),
+        Plugin(PluginError, String),
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct SearchHit {
+        pub(super) title: String,
+        pub(super) url: String,
+        pub(super) snippet: String,
+        pub(super) page_age: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct RoundToolCall {
+        id: String,
+        name: String,
+        args_raw: String,
+        thought_signature: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct RoundUsage {
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        reasoning_tokens: u64,
+        web_search_requests: u32,
+    }
+
+    impl RoundUsage {
+        fn accumulate(&mut self, other: &Self) {
+            self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+            self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+            self.cache_read_tokens = self
+                .cache_read_tokens
+                .saturating_add(other.cache_read_tokens);
+            self.cache_write_tokens = self
+                .cache_write_tokens
+                .saturating_add(other.cache_write_tokens);
+            self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+            self.web_search_requests = self
+                .web_search_requests
+                .saturating_add(other.web_search_requests);
+        }
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct RoundParsed {
+        thinking: String,
+        thinking_signature: Option<String>,
+        text: String,
+        standin_calls: Vec<RoundToolCall>,
+        client_calls: Vec<RoundToolCall>,
+        finish_reason: String,
+        usage: RoundUsage,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct MatchedCitation {
+        url: String,
+        title: Option<String>,
+        cited_text: String,
+        start_index: usize,
+        end_index: usize,
+    }
+
+    fn clip_chars(s: &str, max_chars: usize) -> String {
+        if s.chars().count() <= max_chars {
+            return s.to_string();
+        }
+        s.chars().take(max_chars).collect()
+    }
+
+    fn clip_bytes(s: &str, max_bytes: usize) -> String {
+        if s.len() <= max_bytes {
+            return s.to_string();
+        }
+        let mut end = max_bytes;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
+    }
+
+    fn canonical_url_key(url: &str) -> String {
+        let trimmed = url.trim();
+        let no_scheme = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .unwrap_or(trimmed);
+        let no_frag = no_scheme.split_once('#').map_or(no_scheme, |(h, _)| h);
+        let no_slash = no_frag.trim_end_matches('/');
+        if let Some((host, rest)) = no_slash.split_once('/') {
+            format!("{}/{}", host.to_ascii_lowercase(), rest)
+        } else {
+            no_slash.to_ascii_lowercase()
+        }
+    }
+
+    /// Line-buffered URL citation matcher for emulated WebSearch output.
+    #[derive(Debug, Default)]
+    pub(super) struct EmulatedLineCiter {
+        hits: Vec<SearchHit>,
+        pending: String,
+        offset: usize,
+    }
+
+    impl EmulatedLineCiter {
+        pub(super) fn arm(&mut self, hits: &[SearchHit]) {
+            for h in hits {
+                if h.url.trim().is_empty() {
+                    continue;
+                }
+                let key = canonical_url_key(&h.url);
+                if !self.hits.iter().any(|e| canonical_url_key(&e.url) == key) {
+                    self.hits.push(h.clone());
+                }
+            }
+        }
+
+        pub(super) fn feed(&mut self, delta: &str) -> Vec<(String, Vec<MatchedCitation>)> {
+            if delta.is_empty() {
+                return Vec::new();
+            }
+            if self.hits.is_empty() {
+                self.offset += delta.len();
+                return vec![(delta.to_string(), Vec::new())];
+            }
+            self.pending.push_str(delta);
+            let mut out = Vec::new();
+            while let Some(nl) = self.pending.find('\n') {
+                let line: String = self.pending.drain(..=nl).collect();
+                let cits = self.match_line(&line, self.offset);
+                self.offset += line.len();
+                out.push((line, cits));
+            }
+            out
+        }
+
+        pub(super) fn flush(&mut self) -> Option<(String, Vec<MatchedCitation>)> {
+            if self.pending.is_empty() {
+                return None;
+            }
+            let line = std::mem::take(&mut self.pending);
+            let cits = self.match_line(&line, self.offset);
+            self.offset += line.len();
+            Some((line, cits))
+        }
+
+        fn match_line(&self, line: &str, base_offset: usize) -> Vec<MatchedCitation> {
+            if line.trim().is_empty() || self.hits.is_empty() {
+                return Vec::new();
+            }
+            let lower = line.to_ascii_lowercase();
+            let mut out = Vec::new();
+            let mut seen = BTreeSet::new();
+            for h in &self.hits {
+                let url = h.url.trim();
+                if url.is_empty() {
+                    continue;
+                }
+                let key = canonical_url_key(url);
+                let exact = url.trim_end_matches('/').to_ascii_lowercase();
+                if let Some(pos) = lower.find(&exact).or_else(|| lower.find(&key))
+                    && seen.insert(key)
+                {
+                    let len = if lower[pos..].starts_with(&exact) {
+                        exact.len()
+                    } else {
+                        url.len().min(line.len().saturating_sub(pos))
+                    };
+                    out.push(MatchedCitation {
+                        url: url.to_string(),
+                        title: (!h.title.trim().is_empty()).then(|| h.title.trim().to_string()),
+                        cited_text: clip_chars(line.trim(), MAX_CITED_TEXT_CHARS),
+                        start_index: base_offset + pos,
+                        end_index: base_offset + pos + len,
+                    });
+                }
+            }
+            out
+        }
+    }
+
+    fn format_sse(event: Option<&str>, data: &str) -> Vec<u8> {
+        let mut s = String::with_capacity(data.len() + 32);
+        if let Some(ev) = event {
+            s.push_str("event: ");
+            s.push_str(ev);
+            s.push('\n');
+        }
+        for line in data.split('\n') {
+            s.push_str("data: ");
+            s.push_str(line);
+            s.push('\n');
+        }
+        s.push('\n');
+        s.into_bytes()
+    }
+
+    /// Unified single-envelope SSE & JSON emitter for the client's inbound protocol across rounds.
+    pub(super) struct EmulatedClientEmitter {
+        protocol: InferenceProtocol,
+        model: String,
+        response_id: String,
+        started: bool,
+        seq: u64,
+        next_block_idx: usize,
+        active_anth_kind: Option<(&'static str, usize)>,
+        responses_msg_open: Option<(usize, String, String, Vec<Value>)>,
+        responses_completed_output: Vec<Value>,
+        all_text: String,
+        all_thinking: String,
+        chat_annotations: Vec<Value>,
+        gemini_queries: Vec<String>,
+        gemini_hits: Vec<SearchHit>,
+        emitted_searches: Vec<(String, String, Vec<SearchHit>, Option<String>)>,
+        emitted_client_calls: Vec<RoundToolCall>,
+        citer: EmulatedLineCiter,
+        need_paragraph_sep: bool,
+        has_emitted_text: bool,
+    }
+
+    impl EmulatedClientEmitter {
+        pub(super) fn new(protocol: InferenceProtocol, model: String, request_id: &str) -> Self {
+            let prefix = match protocol {
+                InferenceProtocol::Anthropic => "msg_",
+                InferenceProtocol::OpenAiResponses => "resp_",
+                InferenceProtocol::OpenAiChat => "chatcmpl-",
+                _ => "resp_",
+            };
+            let clean_id: String = request_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(32)
+                .collect();
+            let response_id = if clean_id.is_empty() {
+                format!("{prefix}zenpie")
+            } else {
+                format!("{prefix}{clean_id}")
+            };
+            Self {
+                protocol,
+                model,
+                response_id,
+                started: false,
+                seq: 0,
+                next_block_idx: 0,
+                active_anth_kind: None,
+                responses_msg_open: None,
+                responses_completed_output: Vec::new(),
+                all_text: String::new(),
+                all_thinking: String::new(),
+                chat_annotations: Vec::new(),
+                gemini_queries: Vec::new(),
+                gemini_hits: Vec::new(),
+                emitted_searches: Vec::new(),
+                emitted_client_calls: Vec::new(),
+                citer: EmulatedLineCiter::default(),
+                need_paragraph_sep: false,
+                has_emitted_text: false,
+            }
+        }
+
+        fn emit_responses_ev(&mut self, out: &mut Vec<Vec<u8>>, name: &str, mut payload: Value) {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("type".into(), json!(name));
+                obj.insert("sequence_number".into(), json!(self.seq));
+            }
+            self.seq += 1;
+            out.push(format_sse(Some(name), &payload.to_string()));
+        }
+
+        fn ensure_started(&mut self, out: &mut Vec<Vec<u8>>) {
+            if self.started {
+                return;
+            }
+            self.started = true;
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    let payload = json!({
+                        "type": "message_start",
+                        "message": {
+                            "id": self.response_id,
+                            "type": "message",
+                            "role": "assistant",
+                            "model": self.model,
+                            "content": [],
+                            "stop_reason": Value::Null,
+                            "stop_sequence": Value::Null,
+                            "usage": {"input_tokens": 0, "output_tokens": 0}
+                        }
+                    });
+                    out.push(format_sse(Some("message_start"), &payload.to_string()));
+                }
+                InferenceProtocol::OpenAiResponses => {
+                    let env = json!({
+                        "id": self.response_id,
+                        "object": "response",
+                        "created_at": 0,
+                        "status": "in_progress",
+                        "model": self.model,
+                        "output": [],
+                        "output_text": "",
+                        "incomplete_details": Value::Null,
+                        "parallel_tool_calls": true,
+                        "tool_choice": "auto",
+                        "tools": [],
+                        "error": Value::Null,
+                    });
+                    self.emit_responses_ev(out, "response.created", json!({"response": env}));
+                    self.emit_responses_ev(out, "response.in_progress", json!({"response": env}));
+                }
+                InferenceProtocol::OpenAiChat => {
+                    let chunk = json!({
+                        "id": self.response_id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": Value::Null}]
+                    });
+                    out.push(format_sse(None, &chunk.to_string()));
+                }
+                _ => {}
+            }
+        }
+
+        fn close_anth_block(&mut self, out: &mut Vec<Vec<u8>>) {
+            if let Some((_, idx)) = self.active_anth_kind.take() {
+                let stop = json!({"type": "content_block_stop", "index": idx});
+                out.push(format_sse(Some("content_block_stop"), &stop.to_string()));
+            }
+        }
+
+        fn close_responses_msg(&mut self, out: &mut Vec<Vec<u8>>) {
+            let Some((oi, item_id, text, anns)) = self.responses_msg_open.take() else {
+                return;
+            };
+            self.emit_responses_ev(
+                out,
+                "response.output_text.done",
+                json!({
+                    "item_id": item_id,
+                    "output_index": oi,
+                    "content_index": 0,
+                    "text": text,
+                    "logprobs": []
+                }),
+            );
+            let part = json!({
+                "type": "output_text",
+                "text": text,
+                "annotations": anns,
+                "logprobs": []
+            });
+            self.emit_responses_ev(
+                out,
+                "response.content_part.done",
+                json!({
+                    "item_id": item_id,
+                    "output_index": oi,
+                    "content_index": 0,
+                    "part": part
+                }),
+            );
+            let item = json!({
+                "id": item_id,
+                "type": "message",
+                "status": "completed",
+                "role": "assistant",
+                "content": [part]
+            });
+            self.emit_responses_ev(
+                out,
+                "response.output_item.done",
+                json!({"output_index": oi, "item": item}),
+            );
+            self.responses_completed_output.push(item);
+        }
+
+        pub(super) fn push_thinking(&mut self, delta: &str, out: &mut Vec<Vec<u8>>) {
+            if delta.is_empty() {
+                return;
+            }
+            self.all_thinking.push_str(delta);
+            self.ensure_started(out);
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    let idx = match self.active_anth_kind {
+                        Some(("thinking", i)) => i,
+                        _ => {
+                            self.close_anth_block(out);
+                            let i = self.next_block_idx;
+                            self.next_block_idx += 1;
+                            self.active_anth_kind = Some(("thinking", i));
+                            let start = json!({
+                                "type": "content_block_start",
+                                "index": i,
+                                "content_block": {"type": "thinking", "thinking": "", "signature": ""}
+                            });
+                            out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                            i
+                        }
+                    };
+                    let d = json!({
+                        "type": "content_block_delta",
+                        "index": idx,
+                        "delta": {"type": "thinking_delta", "thinking": delta}
+                    });
+                    out.push(format_sse(Some("content_block_delta"), &d.to_string()));
+                }
+                InferenceProtocol::OpenAiChat => {
+                    let chunk = json!({
+                        "id": self.response_id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [{"index": 0, "delta": {"reasoning_content": delta}, "finish_reason": Value::Null}]
+                    });
+                    out.push(format_sse(None, &chunk.to_string()));
+                }
+                InferenceProtocol::Gemini => {
+                    let chunk = json!({
+                        "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": delta, "thought": true}]}}],
+                        "modelVersion": self.model,
+                        "responseId": self.response_id
+                    });
+                    out.push(format_sse(None, &chunk.to_string()));
+                }
+                _ => {}
+            }
+        }
+
+        pub(super) fn push_text(&mut self, delta: &str, out: &mut Vec<Vec<u8>>) {
+            if delta.is_empty() {
+                return;
+            }
+            if self.need_paragraph_sep {
+                self.need_paragraph_sep = false;
+                if self.has_emitted_text && !delta.starts_with("\n\n") {
+                    self.emit_text_chunk("\n\n", &[], out);
+                }
+            }
+            self.has_emitted_text = true;
+            for (chunk, cits) in self.citer.feed(delta) {
+                self.emit_text_chunk(&chunk, &cits, out);
+            }
+        }
+
+        fn flush_citer(&mut self, out: &mut Vec<Vec<u8>>) {
+            if let Some((chunk, cits)) = self.citer.flush() {
+                self.emit_text_chunk(&chunk, &cits, out);
+            }
+        }
+
+        fn emit_text_chunk(
+            &mut self,
+            chunk: &str,
+            cits: &[MatchedCitation],
+            out: &mut Vec<Vec<u8>>,
+        ) {
+            if chunk.is_empty() {
+                return;
+            }
+            self.all_text.push_str(chunk);
+            self.ensure_started(out);
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    if !cits.is_empty() && !chunk.trim().is_empty() {
+                        self.close_anth_block(out);
+                        let i = self.next_block_idx;
+                        self.next_block_idx += 1;
+                        let start = json!({
+                            "type": "content_block_start",
+                            "index": i,
+                            "content_block": {"type": "text", "text": ""}
+                        });
+                        out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                        for c in cits {
+                            let cd = json!({
+                                "type": "content_block_delta",
+                                "index": i,
+                                "delta": {
+                                    "type": "citations_delta",
+                                    "citation": {
+                                        "type": "web_search_result_location",
+                                        "url": c.url,
+                                        "title": c.title.as_deref(),
+                                        "encrypted_index": "",
+                                        "cited_text": c.cited_text,
+                                    }
+                                }
+                            });
+                            out.push(format_sse(Some("content_block_delta"), &cd.to_string()));
+                        }
+                        let td = json!({
+                            "type": "content_block_delta",
+                            "index": i,
+                            "delta": {"type": "text_delta", "text": chunk}
+                        });
+                        out.push(format_sse(Some("content_block_delta"), &td.to_string()));
+                        let stop = json!({"type": "content_block_stop", "index": i});
+                        out.push(format_sse(Some("content_block_stop"), &stop.to_string()));
+                        return;
+                    }
+                    let idx = match self.active_anth_kind {
+                        Some(("text", i)) => i,
+                        _ => {
+                            self.close_anth_block(out);
+                            let i = self.next_block_idx;
+                            self.next_block_idx += 1;
+                            self.active_anth_kind = Some(("text", i));
+                            let start = json!({
+                                "type": "content_block_start",
+                                "index": i,
+                                "content_block": {"type": "text", "text": ""}
+                            });
+                            out.push(format_sse(Some("content_block_start"), &start.to_string()));
+                            i
+                        }
+                    };
+                    let td = json!({
+                        "type": "content_block_delta",
+                        "index": idx,
+                        "delta": {"type": "text_delta", "text": chunk}
+                    });
+                    out.push(format_sse(Some("content_block_delta"), &td.to_string()));
+                }
+                InferenceProtocol::OpenAiResponses => {
+                    if self.responses_msg_open.is_none() {
+                        let oi = self.next_block_idx;
+                        self.next_block_idx += 1;
+                        let item_id = format!("msg_{oi}");
+                        self.emit_responses_ev(
+                            out,
+                            "response.output_item.added",
+                            json!({
+                                "output_index": oi,
+                                "item": {"id": item_id, "type": "message", "status": "in_progress", "role": "assistant", "content": []}
+                            }),
+                        );
+                        self.emit_responses_ev(
+                            out,
+                            "response.content_part.added",
+                            json!({
+                                "item_id": item_id,
+                                "output_index": oi,
+                                "content_index": 0,
+                                "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []}
+                            }),
+                        );
+                        self.responses_msg_open = Some((oi, item_id, String::new(), Vec::new()));
+                    }
+                    let (oi, iid, added) =
+                        if let Some((oi, iid, text, anns)) = self.responses_msg_open.as_mut() {
+                            text.push_str(chunk);
+                            let mut added = Vec::new();
+                            for c in cits {
+                                let idx = anns.len();
+                                let ann = json!({
+                                    "type": "url_citation",
+                                    "url": c.url,
+                                    "title": c.title.as_deref().unwrap_or(""),
+                                    "start_index": c.start_index,
+                                    "end_index": c.end_index,
+                                });
+                                anns.push(ann.clone());
+                                added.push((idx, ann));
+                            }
+                            (*oi, iid.clone(), added)
+                        } else {
+                            return;
+                        };
+                    self.emit_responses_ev(
+                        out,
+                        "response.output_text.delta",
+                        json!({
+                            "item_id": iid,
+                            "output_index": oi,
+                            "content_index": 0,
+                            "delta": chunk,
+                            "logprobs": []
+                        }),
+                    );
+                    for (idx, ann) in added {
+                        self.emit_responses_ev(
+                            out,
+                            "response.output_text.annotation.added",
+                            json!({
+                                "item_id": iid,
+                                "output_index": oi,
+                                "content_index": 0,
+                                "annotation_index": idx,
+                                "annotation": ann,
+                            }),
+                        );
+                    }
+                }
+                InferenceProtocol::OpenAiChat => {
+                    let chunk_ev = json!({
+                        "id": self.response_id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [{"index": 0, "delta": {"content": chunk}, "finish_reason": Value::Null}]
+                    });
+                    out.push(format_sse(None, &chunk_ev.to_string()));
+                    for c in cits {
+                        self.chat_annotations.push(json!({
+                            "type": "url_citation",
+                            "url_citation": {
+                                "url": c.url,
+                                "title": c.title.as_deref().unwrap_or(""),
+                                "start_index": c.start_index,
+                                "end_index": c.end_index,
+                            }
+                        }));
+                    }
+                }
+                InferenceProtocol::Gemini => {
+                    let chunk_ev = json!({
+                        "candidates": [{"index": 0, "content": {"role": "model", "parts": [{"text": chunk}]}}],
+                        "modelVersion": self.model,
+                        "responseId": self.response_id
+                    });
+                    out.push(format_sse(None, &chunk_ev.to_string()));
+                }
+                _ => {}
+            }
+        }
+
+        pub(super) fn push_web_search(
+            &mut self,
+            id: String,
+            query: String,
+            hits: Vec<SearchHit>,
+            error_code: Option<String>,
+            out: &mut Vec<Vec<u8>>,
+        ) {
+            self.flush_citer(out);
+            self.ensure_started(out);
+            self.citer.arm(&hits);
+            self.need_paragraph_sep = true;
+            if !query.is_empty() && !self.gemini_queries.contains(&query) {
+                self.gemini_queries.push(query.clone());
+            }
+            for h in &hits {
+                if !h.url.is_empty() && !self.gemini_hits.iter().any(|e| e.url == h.url) {
+                    self.gemini_hits.push(h.clone());
+                }
+            }
+            self.emitted_searches.push((
+                id.clone(),
+                query.clone(),
+                hits.clone(),
+                error_code.clone(),
+            ));
+
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    self.close_anth_block(out);
+                    let use_idx = self.next_block_idx;
+                    self.next_block_idx += 1;
+                    out.push(format_sse(
+                        Some("content_block_start"),
+                        &json!({
+                            "type": "content_block_start",
+                            "index": use_idx,
+                            "content_block": {"type": "server_tool_use", "id": id, "name": "web_search", "input": {}}
+                        })
+                        .to_string(),
+                    ));
+                    out.push(format_sse(
+                        Some("content_block_delta"),
+                        &json!({
+                            "type": "content_block_delta",
+                            "index": use_idx,
+                            "delta": {"type": "input_json_delta", "partial_json": json!({"query": query}).to_string()}
+                        })
+                        .to_string(),
+                    ));
+                    out.push(format_sse(
+                        Some("content_block_stop"),
+                        &json!({"type": "content_block_stop", "index": use_idx}).to_string(),
+                    ));
+                    let res_idx = self.next_block_idx;
+                    self.next_block_idx += 1;
+                    let content = encode_anth_ws_content(&hits, error_code.as_deref());
+                    out.push(format_sse(
+                        Some("content_block_start"),
+                        &json!({
+                            "type": "content_block_start",
+                            "index": res_idx,
+                            "content_block": {"type": "web_search_tool_result", "tool_use_id": id, "content": content}
+                        })
+                        .to_string(),
+                    ));
+                    out.push(format_sse(
+                        Some("content_block_stop"),
+                        &json!({"type": "content_block_stop", "index": res_idx}).to_string(),
+                    ));
+                }
+                InferenceProtocol::OpenAiResponses => {
+                    self.close_responses_msg(out);
+                    let oi = self.next_block_idx;
+                    self.next_block_idx += 1;
+                    let ws_id = format!("ws_zp_{oi}");
+                    self.emit_responses_ev(
+                        out,
+                        "response.output_item.added",
+                        json!({"output_index": oi, "item": {"id": ws_id, "type": "web_search_call", "status": "in_progress"}}),
+                    );
+                    self.emit_responses_ev(
+                        out,
+                        "response.web_search_call.in_progress",
+                        json!({"output_index": oi, "item_id": ws_id}),
+                    );
+                    self.emit_responses_ev(
+                        out,
+                        "response.web_search_call.searching",
+                        json!({"output_index": oi, "item_id": ws_id}),
+                    );
+                    self.emit_responses_ev(
+                        out,
+                        "response.web_search_call.completed",
+                        json!({"output_index": oi, "item_id": ws_id}),
+                    );
+                    let sources: Vec<Value> = hits
+                        .iter()
+                        .filter(|h| !h.url.is_empty())
+                        .map(|h| json!({"type": "url", "url": h.url}))
+                        .collect();
+                    let mut action = json!({
+                        "type": "search",
+                        "query": query,
+                        "queries": if query.is_empty() { json!([]) } else { json!([query]) }
+                    });
+                    if !sources.is_empty() {
+                        action["sources"] = Value::Array(sources);
+                    }
+                    let done_item = json!({
+                        "id": ws_id,
+                        "type": "web_search_call",
+                        "status": if error_code.is_some() { "failed" } else { "completed" },
+                        "action": action
+                    });
+                    self.emit_responses_ev(
+                        out,
+                        "response.output_item.done",
+                        json!({"output_index": oi, "item": done_item}),
+                    );
+                    self.responses_completed_output.push(done_item);
+                }
+                _ => {}
+            }
+        }
+
+        fn push_client_tool_calls(&mut self, calls: &[RoundToolCall], out: &mut Vec<Vec<u8>>) {
+            if calls.is_empty() {
+                return;
+            }
+            self.flush_citer(out);
+            self.ensure_started(out);
+            self.emitted_client_calls.extend(calls.iter().cloned());
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    self.close_anth_block(out);
+                    for tc in calls {
+                        let idx = self.next_block_idx;
+                        self.next_block_idx += 1;
+                        out.push(format_sse(
+                            Some("content_block_start"),
+                            &json!({
+                                "type": "content_block_start",
+                                "index": idx,
+                                "content_block": {"type": "tool_use", "id": tc.id, "name": tc.name, "input": {}}
+                            })
+                            .to_string(),
+                        ));
+                        let args = if tc.args_raw.trim().is_empty() {
+                            "{}"
+                        } else {
+                            tc.args_raw.as_str()
+                        };
+                        out.push(format_sse(
+                            Some("content_block_delta"),
+                            &json!({
+                                "type": "content_block_delta",
+                                "index": idx,
+                                "delta": {"type": "input_json_delta", "partial_json": args}
+                            })
+                            .to_string(),
+                        ));
+                        out.push(format_sse(
+                            Some("content_block_stop"),
+                            &json!({"type": "content_block_stop", "index": idx}).to_string(),
+                        ));
+                    }
+                }
+                InferenceProtocol::OpenAiResponses => {
+                    self.close_responses_msg(out);
+                    for tc in calls {
+                        let oi = self.next_block_idx;
+                        self.next_block_idx += 1;
+                        let item_id = format!("fc_{oi}");
+                        let args = if tc.args_raw.trim().is_empty() {
+                            "{}"
+                        } else {
+                            tc.args_raw.as_str()
+                        };
+                        let item = json!({
+                            "id": item_id,
+                            "type": "function_call",
+                            "status": "completed",
+                            "call_id": tc.id,
+                            "name": tc.name,
+                            "arguments": args
+                        });
+                        self.emit_responses_ev(
+                            out,
+                            "response.output_item.added",
+                            json!({"output_index": oi, "item": {"id": item_id, "type": "function_call", "status": "in_progress", "call_id": tc.id, "name": tc.name, "arguments": ""}}),
+                        );
+                        self.emit_responses_ev(
+                            out,
+                            "response.function_call_arguments.delta",
+                            json!({"item_id": item_id, "output_index": oi, "delta": args}),
+                        );
+                        self.emit_responses_ev(
+                            out,
+                            "response.function_call_arguments.done",
+                            json!({"item_id": item_id, "output_index": oi, "arguments": args}),
+                        );
+                        self.emit_responses_ev(
+                            out,
+                            "response.output_item.done",
+                            json!({"output_index": oi, "item": item}),
+                        );
+                        self.responses_completed_output.push(item);
+                    }
+                }
+                InferenceProtocol::OpenAiChat => {
+                    for (idx, tc) in calls.iter().enumerate() {
+                        let args = if tc.args_raw.trim().is_empty() {
+                            "{}"
+                        } else {
+                            tc.args_raw.as_str()
+                        };
+                        let chunk = json!({
+                            "id": self.response_id,
+                            "object": "chat.completion.chunk",
+                            "created": 0,
+                            "model": self.model,
+                            "choices": [{"index": 0, "delta": {"tool_calls": [{"index": idx, "id": tc.id, "type": "function", "function": {"name": tc.name, "arguments": args}}]}, "finish_reason": Value::Null}]
+                        });
+                        out.push(format_sse(None, &chunk.to_string()));
+                    }
+                }
+                InferenceProtocol::Gemini => {
+                    for tc in calls {
+                        let args_val: Value = serde_json::from_str(&tc.args_raw)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({}));
+                        let mut fc = json!({"name": tc.name, "args": args_val});
+                        if !tc.id.is_empty() {
+                            fc["id"] = json!(tc.id);
+                        }
+                        let mut part = json!({"functionCall": fc});
+                        if let Some(sig) = tc.thought_signature.as_deref().filter(|s| !s.is_empty())
+                        {
+                            part["thoughtSignature"] = json!(sig);
+                        }
+                        let chunk = json!({
+                            "candidates": [{"index": 0, "content": {"role": "model", "parts": [part]}}],
+                            "modelVersion": self.model,
+                            "responseId": self.response_id
+                        });
+                        out.push(format_sse(None, &chunk.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        pub(super) fn finish_sse(
+            &mut self,
+            has_client_tools: bool,
+            finish_reason: &str,
+            usage: &RoundUsage,
+            out: &mut Vec<Vec<u8>>,
+        ) {
+            self.flush_citer(out);
+            self.ensure_started(out);
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    self.close_anth_block(out);
+                    let sr = if has_client_tools {
+                        "tool_use"
+                    } else if finish_reason == "max_tokens" || finish_reason == "length" {
+                        "max_tokens"
+                    } else {
+                        "end_turn"
+                    };
+                    let mut u = json!({
+                        "input_tokens": usage.input_tokens,
+                        "output_tokens": usage.output_tokens,
+                    });
+                    if usage.cache_read_tokens > 0 {
+                        u["cache_read_input_tokens"] = json!(usage.cache_read_tokens);
+                    }
+                    if usage.cache_write_tokens > 0 {
+                        u["cache_creation_input_tokens"] = json!(usage.cache_write_tokens);
+                    }
+                    if usage.web_search_requests > 0 {
+                        u["server_tool_use"] =
+                            json!({"web_search_requests": usage.web_search_requests});
+                    }
+                    out.push(format_sse(
+                        Some("message_delta"),
+                        &json!({
+                            "type": "message_delta",
+                            "delta": {"stop_reason": sr, "stop_sequence": Value::Null},
+                            "usage": u
+                        })
+                        .to_string(),
+                    ));
+                    out.push(format_sse(
+                        Some("message_stop"),
+                        &json!({"type": "message_stop"}).to_string(),
+                    ));
+                }
+                InferenceProtocol::OpenAiResponses => {
+                    self.close_responses_msg(out);
+                    let resp = json!({
+                        "id": self.response_id,
+                        "object": "response",
+                        "created_at": 0,
+                        "status": "completed",
+                        "model": self.model,
+                        "output": self.responses_completed_output,
+                        "output_text": self.all_text,
+                        "incomplete_details": Value::Null,
+                        "parallel_tool_calls": true,
+                        "tool_choice": "auto",
+                        "tools": [],
+                        "error": Value::Null,
+                        "usage": {
+                            "input_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+                            "input_tokens_details": {"cached_tokens": usage.cache_read_tokens},
+                            "output_tokens": usage.output_tokens,
+                            "output_tokens_details": {"reasoning_tokens": usage.reasoning_tokens},
+                            "total_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
+                        }
+                    });
+                    self.emit_responses_ev(out, "response.completed", json!({"response": resp}));
+                }
+                InferenceProtocol::OpenAiChat => {
+                    let fr = if has_client_tools {
+                        "tool_calls"
+                    } else if finish_reason == "max_tokens" || finish_reason == "length" {
+                        "length"
+                    } else {
+                        "stop"
+                    };
+                    let delta = if self.chat_annotations.is_empty() {
+                        json!({})
+                    } else {
+                        json!({"annotations": std::mem::take(&mut self.chat_annotations)})
+                    };
+                    let end_chunk = json!({
+                        "id": self.response_id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [{"index": 0, "delta": delta, "finish_reason": fr}]
+                    });
+                    out.push(format_sse(None, &end_chunk.to_string()));
+                    let u_chunk = json!({
+                        "id": self.response_id,
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+                            "completion_tokens": usage.output_tokens,
+                            "total_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
+                        }
+                    });
+                    out.push(format_sse(None, &u_chunk.to_string()));
+                    out.push(format_sse(None, "[DONE]"));
+                }
+                InferenceProtocol::Gemini => {
+                    let mut cand = json!({
+                        "index": 0,
+                        "content": {"role": "model", "parts": []},
+                        "finishReason": if finish_reason == "max_tokens" || finish_reason == "length" { "MAX_TOKENS" } else { "STOP" }
+                    });
+                    if let Some(gm) =
+                        build_gemini_grounding(&self.gemini_queries, &self.gemini_hits)
+                    {
+                        cand["groundingMetadata"] = gm;
+                    }
+                    let chunk = json!({
+                        "candidates": [cand],
+                        "modelVersion": self.model,
+                        "responseId": self.response_id,
+                        "usageMetadata": {
+                            "promptTokenCount": usage.input_tokens + usage.cache_read_tokens,
+                            "candidatesTokenCount": usage.output_tokens.saturating_sub(usage.reasoning_tokens),
+                            "thoughtsTokenCount": usage.reasoning_tokens,
+                            "totalTokenCount": usage.input_tokens + usage.cache_read_tokens + usage.output_tokens,
+                        }
+                    });
+                    out.push(format_sse(None, &chunk.to_string()));
+                }
+                _ => {}
+            }
+        }
+
+        pub(super) fn build_json_response(
+            &mut self,
+            has_client_tools: bool,
+            finish_reason: &str,
+            usage: &RoundUsage,
+        ) -> Value {
+            let mut scratch = Vec::new();
+            self.flush_citer(&mut scratch);
+            let mut all_hits: Vec<SearchHit> = Vec::new();
+            for (_, _, hits, _) in &self.emitted_searches {
+                all_hits.extend(hits.iter().cloned());
+            }
+            let cits = {
+                let mut c = EmulatedLineCiter::default();
+                c.arm(&all_hits);
+                let mut found = Vec::new();
+                for (_, cs) in c.feed(&self.all_text) {
+                    found.extend(cs);
+                }
+                if let Some((_, cs)) = c.flush() {
+                    found.extend(cs);
+                }
+                found
+            };
+            match self.protocol {
+                InferenceProtocol::Anthropic => {
+                    let mut content = Vec::new();
+                    if !self.all_thinking.is_empty() {
+                        content.push(json!({"type": "thinking", "thinking": self.all_thinking, "signature": ""}));
+                    }
+                    for (id, query, hits, err) in &self.emitted_searches {
+                        content.push(json!({"type": "server_tool_use", "id": id, "name": "web_search", "input": {"query": query}}));
+                        content.push(json!({"type": "web_search_tool_result", "tool_use_id": id, "content": encode_anth_ws_content(hits, err.as_deref())}));
+                    }
+                    if !self.all_text.is_empty() {
+                        let mut blk = json!({"type": "text", "text": self.all_text});
+                        if !cits.is_empty() {
+                            blk["citations"] = Value::Array(
+                                cits.iter()
+                                    .map(|c| {
+                                        json!({
+                                            "type": "web_search_result_location",
+                                            "url": c.url,
+                                            "title": c.title.as_deref(),
+                                            "encrypted_index": "",
+                                            "cited_text": c.cited_text,
+                                        })
+                                    })
+                                    .collect(),
+                            );
+                        }
+                        content.push(blk);
+                    }
+                    for tc in &self.emitted_client_calls {
+                        let inp: Value = serde_json::from_str(&tc.args_raw)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({}));
+                        content.push(
+                            json!({"type": "tool_use", "id": tc.id, "name": tc.name, "input": inp}),
+                        );
+                    }
+                    let mut u = json!({"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens});
+                    if usage.web_search_requests > 0 {
+                        u["server_tool_use"] =
+                            json!({"web_search_requests": usage.web_search_requests});
+                    }
+                    json!({
+                        "id": self.response_id,
+                        "type": "message",
+                        "role": "assistant",
+                        "model": self.model,
+                        "content": content,
+                        "stop_reason": if has_client_tools { "tool_use" } else { "end_turn" },
+                        "stop_sequence": Value::Null,
+                        "usage": u
+                    })
+                }
+                InferenceProtocol::OpenAiResponses => {
+                    let mut output = Vec::new();
+                    for (idx, (_, query, hits, err)) in self.emitted_searches.iter().enumerate() {
+                        let sources: Vec<Value> = hits
+                            .iter()
+                            .filter(|h| !h.url.is_empty())
+                            .map(|h| json!({"type": "url", "url": h.url}))
+                            .collect();
+                        let mut action =
+                            json!({"type": "search", "query": query, "queries": [query]});
+                        if !sources.is_empty() {
+                            action["sources"] = Value::Array(sources);
+                        }
+                        output.push(json!({
+                            "id": format!("ws_zp_{idx}"),
+                            "type": "web_search_call",
+                            "status": if err.is_some() { "failed" } else { "completed" },
+                            "action": action
+                        }));
+                    }
+                    if !self.all_text.is_empty() {
+                        let anns: Vec<Value> = cits
+                            .iter()
+                            .map(|c| {
+                                json!({
+                                    "type": "url_citation",
+                                    "url": c.url,
+                                    "title": c.title.as_deref().unwrap_or(""),
+                                    "start_index": c.start_index,
+                                    "end_index": c.end_index,
+                                })
+                            })
+                            .collect();
+                        output.push(json!({
+                            "id": "msg_0",
+                            "type": "message",
+                            "status": "completed",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": self.all_text, "annotations": anns}]
+                        }));
+                    }
+                    for (idx, tc) in self.emitted_client_calls.iter().enumerate() {
+                        output.push(json!({
+                            "id": format!("fc_{idx}"),
+                            "type": "function_call",
+                            "status": "completed",
+                            "call_id": tc.id,
+                            "name": tc.name,
+                            "arguments": if tc.args_raw.trim().is_empty() { "{}" } else { tc.args_raw.as_str() }
+                        }));
+                    }
+                    json!({
+                        "id": self.response_id,
+                        "object": "response",
+                        "created_at": 0,
+                        "status": "completed",
+                        "model": self.model,
+                        "output": output,
+                        "output_text": self.all_text,
+                        "incomplete_details": Value::Null,
+                        "parallel_tool_calls": true,
+                        "tool_choice": "auto",
+                        "tools": [],
+                        "error": Value::Null,
+                        "usage": {
+                            "input_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+                            "output_tokens": usage.output_tokens,
+                            "total_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
+                        }
+                    })
+                }
+                InferenceProtocol::OpenAiChat => {
+                    let mut msg = Map::new();
+                    msg.insert("role".into(), json!("assistant"));
+                    msg.insert("content".into(), json!(self.all_text));
+                    if !self.all_thinking.is_empty() {
+                        msg.insert("reasoning_content".into(), json!(self.all_thinking));
+                    }
+                    if !cits.is_empty() {
+                        msg.insert(
+                            "annotations".into(),
+                            Value::Array(
+                                cits.iter()
+                                    .map(|c| {
+                                        json!({
+                                            "type": "url_citation",
+                                            "url_citation": {
+                                                "url": c.url,
+                                                "title": c.title.as_deref().unwrap_or(""),
+                                                "start_index": c.start_index,
+                                                "end_index": c.end_index,
+                                            }
+                                        })
+                                    })
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    if !self.emitted_client_calls.is_empty() {
+                        msg.insert(
+                            "tool_calls".into(),
+                            Value::Array(
+                                self.emitted_client_calls
+                                    .iter()
+                                    .map(|tc| {
+                                        json!({
+                                            "id": tc.id,
+                                            "type": "function",
+                                            "function": {
+                                                "name": tc.name,
+                                                "arguments": if tc.args_raw.trim().is_empty() { "{}" } else { tc.args_raw.as_str() }
+                                            }
+                                        })
+                                    })
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    json!({
+                        "id": self.response_id,
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": self.model,
+                        "choices": [{
+                            "index": 0,
+                            "message": Value::Object(msg),
+                            "finish_reason": if has_client_tools { "tool_calls" } else if finish_reason == "length" { "length" } else { "stop" }
+                        }],
+                        "usage": {
+                            "prompt_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens,
+                            "completion_tokens": usage.output_tokens,
+                            "total_tokens": usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens,
+                        }
+                    })
+                }
+                InferenceProtocol::Gemini => {
+                    let mut parts = Vec::new();
+                    if !self.all_thinking.is_empty() {
+                        parts.push(json!({"text": self.all_thinking, "thought": true}));
+                    }
+                    if !self.all_text.is_empty() {
+                        parts.push(json!({"text": self.all_text}));
+                    }
+                    for tc in &self.emitted_client_calls {
+                        let args_val: Value = serde_json::from_str(&tc.args_raw)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({}));
+                        parts.push(json!({"functionCall": {"id": tc.id, "name": tc.name, "args": args_val}}));
+                    }
+                    let mut cand = json!({
+                        "index": 0,
+                        "content": {"role": "model", "parts": parts},
+                        "finishReason": "STOP"
+                    });
+                    if let Some(gm) =
+                        build_gemini_grounding(&self.gemini_queries, &self.gemini_hits)
+                    {
+                        cand["groundingMetadata"] = gm;
+                    }
+                    json!({
+                        "candidates": [cand],
+                        "modelVersion": self.model,
+                        "responseId": self.response_id,
+                        "usageMetadata": {
+                            "promptTokenCount": usage.input_tokens + usage.cache_read_tokens,
+                            "candidatesTokenCount": usage.output_tokens,
+                            "totalTokenCount": usage.input_tokens + usage.cache_read_tokens + usage.output_tokens,
+                        }
+                    })
+                }
+                _ => json!({}),
+            }
+        }
+    }
+
+    fn encode_anth_ws_content(hits: &[SearchHit], error_code: Option<&str>) -> Value {
+        if let Some(code) = error_code {
+            return json!({"type": "web_search_tool_result_error", "error_code": code});
+        }
+        Value::Array(
+            hits.iter()
+                .map(|h| {
+                    json!({
+                        "type": "web_search_result",
+                        "url": h.url,
+                        "title": h.title,
+                        "encrypted_content": "",
+                        "page_age": h.page_age.as_deref(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn build_gemini_grounding(queries: &[String], hits: &[SearchHit]) -> Option<Value> {
+        if queries.is_empty() && hits.is_empty() {
+            return None;
+        }
+        let mut gm = Map::new();
+        if !queries.is_empty() {
+            gm.insert("webSearchQueries".into(), json!(queries));
+        }
+        if !hits.is_empty() {
+            let chunks: Vec<Value> = hits
+                .iter()
+                .filter(|h| !h.url.is_empty())
+                .map(|h| json!({"web": {"uri": h.url, "title": h.title}}))
+                .collect();
+            if !chunks.is_empty() {
+                gm.insert("groundingChunks".into(), Value::Array(chunks));
+            }
+        }
+        (!gm.is_empty()).then_some(Value::Object(gm))
+    }
+
+    /// Invoke `Slot::Mcp::call-tool("web_search", ...)` via the host SlotBus (zero search engine code in host!).
+    async fn run_mcp_web_search(
+        shared: &Shared,
+        agent: Option<&str>,
+        query: &str,
+        count: Option<u64>,
+        allowed_domains: &[String],
+        blocked_domains: &[String],
+    ) -> Result<Vec<SearchHit>, String> {
+        let mut args = Map::new();
+        args.insert("query".into(), json!(query));
+        if let Some(c) = count {
+            args.insert("max_results".into(), json!(c.clamp(1, 20)));
+        }
+        if !allowed_domains.is_empty() {
+            args.insert("allowed_domains".into(), json!(allowed_domains));
+        } else if !blocked_domains.is_empty() {
+            args.insert("blocked_domains".into(), json!(blocked_domains));
+        }
+        let payload = json!({
+            "ctx": {"agent": agent},
+            "tool-id": "web_search",
+            "args": Value::Object(args),
+        });
+        let raw = shared
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Mcp,
+                "call-tool",
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+            .await
+            .map_err(|e| e.into_plugin_error().message)?;
+        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        parse_mcp_search_hits(&val)
+    }
+
+    pub(super) fn parse_mcp_search_hits(val: &Value) -> Result<Vec<SearchHit>, String> {
+        if val.get("isError").and_then(Value::as_bool) == Some(true) {
+            let msg = val
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or("web_search tool returned error");
+            return Err(msg.to_string());
+        }
+        let extract_array = |v: &Value| -> Option<Vec<SearchHit>> {
+            let arr = v
+                .get("results")
+                .or_else(|| v.get("items"))
+                .and_then(Value::as_array)
+                .or_else(|| v.as_array())?;
+            let mut hits = Vec::new();
+            for item in arr {
+                let Some(url) = item
+                    .get("url")
+                    .or_else(|| item.get("uri"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let snippet = item
+                    .get("snippet")
+                    .or_else(|| item.get("text"))
+                    .or_else(|| item.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let page_age = item
+                    .get("page_age")
+                    .or_else(|| item.get("age"))
+                    .or_else(|| item.get("published_date"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                hits.push(SearchHit {
+                    title,
+                    url: url.to_string(),
+                    snippet,
+                    page_age,
+                });
+            }
+            Some(hits)
+        };
+        if let Some(hits) = extract_array(val) {
+            return Ok(hits);
+        }
+        if let Some(text) = val.pointer("/content/0/text").and_then(Value::as_str)
+            && let Ok(inner) = serde_json::from_str::<Value>(text)
+            && let Some(hits) = extract_array(&inner)
+        {
+            return Ok(hits);
+        }
+        Ok(Vec::new())
+    }
+
+    fn format_hits_for_model(hits: &[SearchHit], error: Option<&str>) -> String {
+        if let Some(err) = error {
+            return format!("Search failed: {err}");
+        }
+        if hits.is_empty() {
+            return "No results found.".into();
+        }
+        let mut out = String::new();
+        for (i, h) in hits.iter().enumerate() {
+            if i > 0 {
+                out.push_str("\n\n");
+            }
+            let title = if h.title.is_empty() {
+                h.url.as_str()
+            } else {
+                h.title.as_str()
+            };
+            out.push_str(&format!("[{}] {}\nURL: {}", i + 1, title, h.url));
+            if !h.snippet.is_empty() {
+                out.push('\n');
+                out.push_str(&clip_bytes(&h.snippet, MAX_HIT_SNIPPET_BYTES));
+            }
+        }
+        out
+    }
+
+    /// Append one emulated assistant tool-call + user tool-result exchange into `req` in `target_protocol`.
+    fn append_target_round_exchange(
+        target_protocol: &str,
+        req: &mut Value,
+        parsed: &RoundParsed,
+        results: &[(String, String, bool)],
+    ) {
+        let Some(obj) = req.as_object_mut() else {
+            return;
+        };
+        let norm = normalize_protocol(target_protocol);
+        match norm.as_str() {
+            "anthropic" => {
+                let Some(msgs) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
+                    return;
+                };
+                let mut asst_blocks = Vec::new();
+                if !parsed.thinking.is_empty() || parsed.thinking_signature.is_some() {
+                    asst_blocks.push(json!({
+                        "type": "thinking",
+                        "thinking": parsed.thinking,
+                        "signature": parsed.thinking_signature.as_deref().unwrap_or("")
+                    }));
+                }
+                if !parsed.text.is_empty() {
+                    asst_blocks.push(json!({"type": "text", "text": parsed.text}));
+                }
+                for tc in &parsed.standin_calls {
+                    let inp: Value = serde_json::from_str(&tc.args_raw)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({}));
+                    asst_blocks.push(
+                        json!({"type": "tool_use", "id": tc.id, "name": tc.name, "input": inp}),
+                    );
+                }
+                msgs.push(json!({"role": "assistant", "content": asst_blocks}));
+                let res_blocks: Vec<Value> = results
+                    .iter()
+                    .map(|(cid, content, is_err)| {
+                        let mut b =
+                            json!({"type": "tool_result", "tool_use_id": cid, "content": content});
+                        if *is_err {
+                            b["is_error"] = json!(true);
+                        }
+                        b
+                    })
+                    .collect();
+                msgs.push(json!({"role": "user", "content": res_blocks}));
+            }
+            "openai_responses" => {
+                if let Some(Value::String(s)) = obj.get("input").cloned() {
+                    obj.insert(
+                        "input".into(),
+                        json!([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": s}]}]),
+                    );
+                }
+                let Some(items) = obj.get_mut("input").and_then(Value::as_array_mut) else {
+                    return;
+                };
+                if !parsed.text.is_empty() {
+                    items.push(json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": parsed.text}]
+                    }));
+                }
+                for tc in &parsed.standin_calls {
+                    items.push(json!({
+                        "type": "function_call",
+                        "call_id": tc.id,
+                        "name": tc.name,
+                        "arguments": if tc.args_raw.trim().is_empty() { "{}" } else { tc.args_raw.as_str() }
+                    }));
+                }
+                for (cid, content, _) in results {
+                    items.push(json!({
+                        "type": "function_call_output",
+                        "call_id": cid,
+                        "output": content
+                    }));
+                }
+            }
+            "openai_chat" => {
+                let Some(msgs) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
+                    return;
+                };
+                let tcs: Vec<Value> = parsed
+                    .standin_calls
+                    .iter()
+                    .map(|tc| {
+                        json!({
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": if tc.args_raw.trim().is_empty() { "{}" } else { tc.args_raw.as_str() }
+                            }
+                        })
+                    })
+                    .collect();
+                let mut asst = json!({
+                    "role": "assistant",
+                    "content": if parsed.text.is_empty() { Value::Null } else { json!(parsed.text) },
+                    "tool_calls": tcs,
+                });
+                if !parsed.thinking.is_empty() {
+                    asst["reasoning_content"] = json!(parsed.thinking);
+                }
+                msgs.push(asst);
+                for (cid, content, _) in results {
+                    msgs.push(json!({"role": "tool", "tool_call_id": cid, "content": content}));
+                }
+            }
+            "gemini" => {
+                let Some(contents) = obj.get_mut("contents").and_then(Value::as_array_mut) else {
+                    return;
+                };
+                let mut mparts = Vec::new();
+                if !parsed.text.is_empty() {
+                    mparts.push(json!({"text": parsed.text}));
+                }
+                for tc in &parsed.standin_calls {
+                    let args_val: Value = serde_json::from_str(&tc.args_raw)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({}));
+                    let mut fc = json!({"name": tc.name, "args": args_val});
+                    if !tc.id.is_empty() {
+                        fc["id"] = json!(tc.id);
+                    }
+                    let mut p = json!({"functionCall": fc});
+                    if let Some(sig) = tc.thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                        p["thoughtSignature"] = json!(sig);
+                    }
+                    mparts.push(p);
+                }
+                contents.push(json!({"role": "model", "parts": mparts}));
+                let mut uparts = Vec::new();
+                for ((cid, content, is_err), tc) in results.iter().zip(parsed.standin_calls.iter())
+                {
+                    let mut fr = json!({
+                        "name": tc.name,
+                        "response": if *is_err { json!({"error": content}) } else { json!({"output": content}) }
+                    });
+                    if !cid.is_empty() {
+                        fr["id"] = json!(cid);
+                    }
+                    uparts.push(json!({"functionResponse": fr}));
+                }
+                contents.push(json!({"role": "user", "parts": uparts}));
+            }
+            _ => {}
+        }
+    }
+
+    async fn call_provider_round(
+        params: &EmulateParams,
+        req_json: &Value,
+    ) -> Result<(u16, Vec<Value>, Body, CallOutput), EmulateDispatchError> {
+        let req_bytes = serde_json::to_vec(req_json).unwrap_or_default();
+        let call_provider = params.provider.clone();
+        let call_pool = params.pool.clone();
+        let call_path = params.upstream_path.clone();
+        let call_headers = params.headers_json.clone();
+        let out = params
+            .plugin
+            .call_with_bodies(
+                &params.ctx,
+                "provider",
+                "call",
+                vec![Body::from_bytes(req_bytes)],
+                move |h| {
+                    serde_json::to_vec(&json!({
+                        "provider-id": call_provider,
+                        "cred": {"pool": call_pool},
+                        "req": {
+                            "method": "POST",
+                            "url": call_path,
+                            "headers": call_headers,
+                            "body": h[0],
+                            "timeout-ms": 600_000,
+                        }
+                    }))
+                    .unwrap_or_default()
+                },
+            )
+            .await
+            .map_err(|e| {
+                let detail = e.to_string();
+                EmulateDispatchError::Plugin(e.into_plugin_error(), detail)
+            })?;
+        let resp = unwrap_result(out.value.clone().unwrap_or(Value::Null)).map_err(|e| {
+            let detail = e.code.as_wit().to_string();
+            EmulateDispatchError::Plugin(e, detail)
+        })?;
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
+        let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let body = out.take_body(handle).unwrap_or_else(Body::empty);
+        let headers = resp
+            .get("headers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok((status, headers, body, out))
+    }
+
+    fn parse_round_payload(
+        target_protocol: &str,
+        raw: &[u8],
+        standin_name: &str,
+        emitter: &mut EmulatedClientEmitter,
+        out_frames: &mut Vec<Vec<u8>>,
+    ) -> RoundParsed {
+        let trimmed = raw
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .map_or(&[][..], |p| &raw[p..]);
+        let is_sse = trimmed.starts_with(b"data:") || trimmed.starts_with(b"event:");
+        let norm = normalize_protocol(target_protocol);
+        let mut parsed = RoundParsed::default();
+        let mut tools: BTreeMap<usize, RoundToolCall> = BTreeMap::new();
+        let mut item_to_idx: BTreeMap<String, usize> = BTreeMap::new();
+        let mut next_idx = 0usize;
+
+        let mut feed_value = |v: &Value| match norm.as_str() {
+            "anthropic" => {
+                if let Some(ev_ty) = v.get("type").and_then(Value::as_str) {
+                    match ev_ty {
+                        "message_start" => {
+                            if let Some(u) = v.pointer("/message/usage") {
+                                parsed.usage.input_tokens = parsed.usage.input_tokens.max(
+                                    u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+                                );
+                                parsed.usage.cache_read_tokens =
+                                    parsed.usage.cache_read_tokens.max(
+                                        u.get("cache_read_input_tokens")
+                                            .and_then(Value::as_u64)
+                                            .unwrap_or(0),
+                                    );
+                                parsed.usage.cache_write_tokens =
+                                    parsed.usage.cache_write_tokens.max(
+                                        u.get("cache_creation_input_tokens")
+                                            .and_then(Value::as_u64)
+                                            .unwrap_or(0),
+                                    );
+                            }
+                        }
+                        "content_block_start" => {
+                            let idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            if let Some(cb) = v.get("content_block")
+                                && cb.get("type").and_then(Value::as_str) == Some("tool_use")
+                            {
+                                let id = cb
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("toolu_0")
+                                    .to_string();
+                                let name = cb
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let init_args = cb
+                                    .get("input")
+                                    .filter(|i| i.as_object().is_some_and(|m| !m.is_empty()))
+                                    .map(Value::to_string)
+                                    .unwrap_or_default();
+                                tools.insert(
+                                    idx,
+                                    RoundToolCall {
+                                        id,
+                                        name,
+                                        args_raw: init_args,
+                                        thought_signature: None,
+                                    },
+                                );
+                            }
+                        }
+                        "content_block_delta" => {
+                            let idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let d = v.get("delta").unwrap_or(&Value::Null);
+                            match d.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "text_delta" => {
+                                    if let Some(t) = d.get("text").and_then(Value::as_str) {
+                                        parsed.text.push_str(t);
+                                        emitter.push_text(t, out_frames);
+                                    }
+                                }
+                                "thinking_delta" => {
+                                    if let Some(t) = d.get("thinking").and_then(Value::as_str) {
+                                        parsed.thinking.push_str(t);
+                                        emitter.push_thinking(t, out_frames);
+                                    }
+                                }
+                                "signature_delta" => {
+                                    if let Some(sig) = d.get("signature").and_then(Value::as_str) {
+                                        parsed
+                                            .thinking_signature
+                                            .get_or_insert_with(String::new)
+                                            .push_str(sig);
+                                    }
+                                }
+                                "input_json_delta" => {
+                                    if let Some(pj) = d.get("partial_json").and_then(Value::as_str)
+                                        && let Some(tc) = tools.get_mut(&idx)
+                                    {
+                                        tc.args_raw.push_str(pj);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        "message_delta" => {
+                            if let Some(sr) =
+                                v.pointer("/delta/stop_reason").and_then(Value::as_str)
+                            {
+                                parsed.finish_reason = sr.to_string();
+                            }
+                            if let Some(u) = v.get("usage") {
+                                parsed.usage.output_tokens = parsed.usage.output_tokens.max(
+                                    u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+                                );
+                            }
+                        }
+                        "message" => {
+                            if let Some(blocks) = v.get("content").and_then(Value::as_array) {
+                                for (i, b) in blocks.iter().enumerate() {
+                                    match b.get("type").and_then(Value::as_str).unwrap_or("") {
+                                        "text" => {
+                                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                                parsed.text.push_str(t);
+                                                emitter.push_text(t, out_frames);
+                                            }
+                                        }
+                                        "thinking" => {
+                                            if let Some(t) =
+                                                b.get("thinking").and_then(Value::as_str)
+                                            {
+                                                parsed.thinking.push_str(t);
+                                                emitter.push_thinking(t, out_frames);
+                                            }
+                                            if let Some(sig) =
+                                                b.get("signature").and_then(Value::as_str)
+                                                && !sig.is_empty()
+                                            {
+                                                parsed.thinking_signature = Some(sig.to_string());
+                                            }
+                                        }
+                                        "tool_use" => {
+                                            tools.insert(
+                                                i,
+                                                RoundToolCall {
+                                                    id: b
+                                                        .get("id")
+                                                        .and_then(Value::as_str)
+                                                        .unwrap_or("toolu_0")
+                                                        .to_string(),
+                                                    name: b
+                                                        .get("name")
+                                                        .and_then(Value::as_str)
+                                                        .unwrap_or_default()
+                                                        .to_string(),
+                                                    args_raw: b
+                                                        .get("input")
+                                                        .map(Value::to_string)
+                                                        .unwrap_or_else(|| "{}".into()),
+                                                    thought_signature: None,
+                                                },
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if let Some(sr) = v.get("stop_reason").and_then(Value::as_str) {
+                                parsed.finish_reason = sr.to_string();
+                            }
+                            if let Some(u) = v.get("usage") {
+                                parsed.usage.input_tokens =
+                                    u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                parsed.usage.output_tokens =
+                                    u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                parsed.usage.cache_read_tokens = u
+                                    .get("cache_read_input_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                parsed.usage.cache_write_tokens = u
+                                    .get("cache_creation_input_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "openai_responses" => {
+                if let Some(ev_ty) = v.get("type").and_then(Value::as_str) {
+                    match ev_ty {
+                        "response.output_text.delta" => {
+                            if let Some(t) = v.get("delta").and_then(Value::as_str) {
+                                parsed.text.push_str(t);
+                                emitter.push_text(t, out_frames);
+                            }
+                        }
+                        "response.reasoning_summary_text.delta"
+                        | "response.reasoning_text.delta" => {
+                            if let Some(t) = v.get("delta").and_then(Value::as_str) {
+                                parsed.thinking.push_str(t);
+                                emitter.push_thinking(t, out_frames);
+                            }
+                        }
+                        "response.output_item.added" => {
+                            if let Some(item) = v.get("item")
+                                && item.get("type").and_then(Value::as_str) == Some("function_call")
+                            {
+                                let idx = next_idx;
+                                next_idx += 1;
+                                if let Some(iid) = item.get("id").and_then(Value::as_str) {
+                                    item_to_idx.insert(iid.to_string(), idx);
+                                }
+                                tools.insert(
+                                    idx,
+                                    RoundToolCall {
+                                        id: item
+                                            .get("call_id")
+                                            .or_else(|| item.get("id"))
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("call_0")
+                                            .to_string(),
+                                        name: item
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                        args_raw: String::new(),
+                                        thought_signature: None,
+                                    },
+                                );
+                            }
+                        }
+                        "response.function_call_arguments.delta" => {
+                            if let Some(d) = v.get("delta").and_then(Value::as_str)
+                                && let Some(iid) = v.get("item_id").and_then(Value::as_str)
+                                && let Some(&idx) = item_to_idx.get(iid)
+                                && let Some(tc) = tools.get_mut(&idx)
+                            {
+                                tc.args_raw.push_str(d);
+                            }
+                        }
+                        "response.output_item.done" => {
+                            if let Some(item) = v.get("item")
+                                && item.get("type").and_then(Value::as_str) == Some("function_call")
+                            {
+                                let idx = item
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .and_then(|iid| item_to_idx.get(iid).copied())
+                                    .unwrap_or_else(|| {
+                                        let i = next_idx;
+                                        next_idx += 1;
+                                        tools.insert(
+                                            i,
+                                            RoundToolCall {
+                                                id: item
+                                                    .get("call_id")
+                                                    .or_else(|| item.get("id"))
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("call_0")
+                                                    .to_string(),
+                                                name: item
+                                                    .get("name")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or_default()
+                                                    .to_string(),
+                                                args_raw: String::new(),
+                                                thought_signature: None,
+                                            },
+                                        );
+                                        i
+                                    });
+                                if let Some(tc) = tools.get_mut(&idx)
+                                    && tc.args_raw.is_empty()
+                                    && let Some(a) = item.get("arguments").and_then(Value::as_str)
+                                {
+                                    tc.args_raw = a.to_string();
+                                }
+                            }
+                        }
+                        "response.completed" | "response.incomplete" => {
+                            if let Some(u) = v.pointer("/response/usage") {
+                                parsed.usage.input_tokens =
+                                    u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                parsed.usage.output_tokens =
+                                    u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                parsed.usage.cache_read_tokens = u
+                                    .pointer("/input_tokens_details/cached_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                parsed.usage.reasoning_tokens = u
+                                    .pointer("/output_tokens_details/reasoning_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if v.get("object").and_then(Value::as_str) == Some("response") {
+                    if let Some(items) = v.get("output").and_then(Value::as_array) {
+                        for item in items {
+                            match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "message" => {
+                                    if let Some(cs) = item.get("content").and_then(Value::as_array)
+                                    {
+                                        for c in cs {
+                                            if let Some(t) = c.get("text").and_then(Value::as_str) {
+                                                parsed.text.push_str(t);
+                                                emitter.push_text(t, out_frames);
+                                            }
+                                        }
+                                    }
+                                }
+                                "function_call" => {
+                                    let idx = next_idx;
+                                    next_idx += 1;
+                                    tools.insert(
+                                        idx,
+                                        RoundToolCall {
+                                            id: item
+                                                .get("call_id")
+                                                .or_else(|| item.get("id"))
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("call_0")
+                                                .to_string(),
+                                            name: item
+                                                .get("name")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or_default()
+                                                .to_string(),
+                                            args_raw: item
+                                                .get("arguments")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("{}")
+                                                .to_string(),
+                                            thought_signature: None,
+                                        },
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(u) = v.get("usage") {
+                        parsed.usage.input_tokens =
+                            u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        parsed.usage.output_tokens =
+                            u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    }
+                }
+            }
+            "openai_chat" => {
+                if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                    parsed.usage.input_tokens = parsed
+                        .usage
+                        .input_tokens
+                        .max(u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0));
+                    parsed.usage.output_tokens = parsed.usage.output_tokens.max(
+                        u.get("completion_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    );
+                }
+                if let Some(ch) = v
+                    .get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                {
+                    if let Some(fr) = ch.get("finish_reason").and_then(Value::as_str) {
+                        parsed.finish_reason = fr.to_string();
+                    }
+                    let container = ch.get("delta").or_else(|| ch.get("message"));
+                    if let Some(c) = container {
+                        if let Some(r) = c
+                            .get("reasoning_content")
+                            .or_else(|| c.get("reasoning"))
+                            .and_then(Value::as_str)
+                            && !r.is_empty()
+                        {
+                            parsed.thinking.push_str(r);
+                            emitter.push_thinking(r, out_frames);
+                        }
+                        if let Some(t) = c.get("content").and_then(Value::as_str)
+                            && !t.is_empty()
+                        {
+                            parsed.text.push_str(t);
+                            emitter.push_text(t, out_frames);
+                        }
+                        if let Some(tcs) = c.get("tool_calls").and_then(Value::as_array) {
+                            for (pos, tc) in tcs.iter().enumerate() {
+                                let idx = tc
+                                    .get("index")
+                                    .and_then(Value::as_u64)
+                                    .map(|n| n as usize)
+                                    .unwrap_or(pos);
+                                let entry = tools.entry(idx).or_insert_with(|| RoundToolCall {
+                                    id: format!("call_{idx}"),
+                                    ..RoundToolCall::default()
+                                });
+                                if let Some(id) = tc
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    entry.id = id.to_string();
+                                }
+                                if let Some(name) = tc
+                                    .pointer("/function/name")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    entry.name = name.to_string();
+                                }
+                                if let Some(a) =
+                                    tc.pointer("/function/arguments").and_then(Value::as_str)
+                                {
+                                    entry.args_raw.push_str(a);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "gemini" => {
+                let root = v.get("response").filter(|x| x.is_object()).unwrap_or(v);
+                if let Some(um) = root.get("usageMetadata") {
+                    parsed.usage.input_tokens = parsed.usage.input_tokens.max(
+                        um.get("promptTokenCount")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    );
+                    let cand_tok = um
+                        .get("candidatesTokenCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let th_tok = um
+                        .get("thoughtsTokenCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    parsed.usage.reasoning_tokens = parsed.usage.reasoning_tokens.max(th_tok);
+                    parsed.usage.output_tokens = parsed
+                        .usage
+                        .output_tokens
+                        .max(cand_tok.saturating_add(th_tok));
+                }
+                if let Some(cand) = root
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                {
+                    if let Some(fr) = cand.get("finishReason").and_then(Value::as_str) {
+                        parsed.finish_reason = fr.to_string();
+                    }
+                    if let Some(parts) = cand.pointer("/content/parts").and_then(Value::as_array) {
+                        for p in parts {
+                            let is_th = p.get("thought").and_then(Value::as_bool).unwrap_or(false);
+                            if let Some(t) = p.get("text").and_then(Value::as_str) {
+                                if is_th {
+                                    parsed.thinking.push_str(t);
+                                    emitter.push_thinking(t, out_frames);
+                                } else {
+                                    parsed.text.push_str(t);
+                                    emitter.push_text(t, out_frames);
+                                }
+                            } else if let Some(fc) = p.get("functionCall") {
+                                let idx = next_idx;
+                                next_idx += 1;
+                                tools.insert(
+                                    idx,
+                                    RoundToolCall {
+                                        id: fc
+                                            .get("id")
+                                            .and_then(Value::as_str)
+                                            .filter(|s| !s.is_empty())
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| format!("call_gm_{idx}")),
+                                        name: fc
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_string(),
+                                        args_raw: fc
+                                            .get("args")
+                                            .map(Value::to_string)
+                                            .unwrap_or_else(|| "{}".into()),
+                                        thought_signature: p
+                                            .get("thoughtSignature")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        };
+
+        if is_sse {
+            for line in String::from_utf8_lossy(raw).lines() {
+                let Some(rest) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let payload = rest.trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(payload) {
+                    feed_value(&v);
+                }
+            }
+        } else if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+            match v {
+                Value::Array(items) => {
+                    for item in &items {
+                        feed_value(item);
+                    }
+                }
+                other => feed_value(&other),
+            }
+        }
+
+        for (_, tc) in tools {
+            if tc.name == standin_name {
+                parsed.standin_calls.push(tc);
+            } else {
+                parsed.client_calls.push(tc);
+            }
+        }
+        parsed
+    }
+
+    fn decode_wire_headers_filtered(headers: &[Value]) -> HeaderMap {
+        use base64::Engine as _;
+        let mut out = HeaderMap::new();
+        for h in headers {
+            let (Some(name), Some(val)) = (
+                h.get("name").and_then(Value::as_str),
+                h.get("value").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if DROP_RESPONSE_HEADERS
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val) else {
+                continue;
+            };
+            if let (Ok(n), Ok(v)) = (
+                HeaderName::from_bytes(name.as_bytes()),
+                HeaderValue::from_bytes(&bytes),
+            ) {
+                out.append(n, v);
+            }
+        }
+        out
+    }
+
+    /// Execute bounded multi-turn WebSearch emulation backed by `Slot::Mcp::call-tool("web_search")`.
+    pub(super) async fn execute_emulated_web_search(
+        params: EmulateParams,
+    ) -> Result<PipelineResponse, EmulateDispatchError> {
+        let (status0, headers0, body0, hold0) =
+            call_provider_round(&params, &params.round0_req_json).await?;
+        if (status0 == 429 || status0 == 401 || status0 == 403 || status0 >= 500) && params.has_next
+        {
+            return Err(EmulateDispatchError::RetryStatus(status0));
+        }
+        if status0 >= 400 {
+            return Ok(PipelineResponse {
+                status: StatusCode::from_u16(status0).unwrap_or(StatusCode::BAD_GATEWAY),
+                headers: decode_wire_headers_filtered(&headers0),
+                body: body0,
+                hold: vec![hold0],
+                leases: Vec::new(),
+            });
+        }
+
+        let max_rounds = params
+            .inbound_ws
+            .max_uses
+            .unwrap_or(MAX_EMULATED_ROUNDS as u64)
+            .clamp(1, MAX_EMULATED_ROUNDS as u64) as usize;
+
+        if params.stream {
+            let (tx, body_stream) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(
+                HeaderName::from_static("content-type"),
+                HeaderValue::from_static("text/event-stream; charset=utf-8"),
+            );
+            resp_headers.insert(
+                HeaderName::from_static("cache-control"),
+                HeaderValue::from_static("no-cache"),
+            );
+            tokio::spawn(async move {
+                let mut emitter = EmulatedClientEmitter::new(
+                    params.inbound_protocol,
+                    params.inbound_model.clone(),
+                    &params.request_id,
+                );
+                let mut total_usage = RoundUsage::default();
+                let mut req_json = params.round0_req_json.clone();
+                let mut cur_body = body0;
+                let mut _cur_hold = hold0;
+                let mut searches_done = 0usize;
+                let mut last_finish = String::from("stop");
+                let mut has_client_tools = false;
+
+                for round in 0..=max_rounds {
+                    let raw = cur_body.collect().await.unwrap_or_default();
+                    let mut frames = Vec::new();
+                    let parsed = parse_round_payload(
+                        &params.target_protocol,
+                        &raw,
+                        &params.standin_tool_name,
+                        &mut emitter,
+                        &mut frames,
+                    );
+                    total_usage.accumulate(&parsed.usage);
+                    if !parsed.finish_reason.is_empty() {
+                        last_finish = parsed.finish_reason.clone();
+                    }
+                    for f in frames {
+                        if tx.send(Ok(f.into())).await.is_err() {
+                            return;
+                        }
+                    }
+
+                    // Mixed-call rule: if the model also emitted client tool calls alongside our
+                    // hidden search tool, forward client tool calls and stop looping immediately.
+                    if !parsed.client_calls.is_empty() {
+                        has_client_tools = true;
+                        let mut tool_frames = Vec::new();
+                        emitter.push_client_tool_calls(&parsed.client_calls, &mut tool_frames);
+                        for f in tool_frames {
+                            if tx.send(Ok(f.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                        break;
+                    }
+                    if parsed.standin_calls.is_empty() {
+                        break;
+                    }
+
+                    // Execute batched stand-in calls in parallel via Slot::Mcp::call-tool("web_search")
+                    let limit_hit = round >= max_rounds || searches_done >= max_rounds;
+                    let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+                    let mut search_frames = Vec::new();
+                    if limit_hit {
+                        for tc in &parsed.standin_calls {
+                            tool_results.push((
+                                tc.id.clone(),
+                                "No more searches: answer with what was found.".into(),
+                                true,
+                            ));
+                        }
+                        remove_standin_tool_from_target(
+                            &params.target_protocol,
+                            &mut req_json,
+                            &params.standin_tool_name,
+                        );
+                    } else {
+                        let futs: Vec<_> = parsed
+                            .standin_calls
+                            .iter()
+                            .map(|tc| {
+                                let args: Value = serde_json::from_str(&tc.args_raw)
+                                    .unwrap_or_else(|_| json!({}));
+                                let query = args
+                                    .get("query")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string();
+                                let count = args.get("count").and_then(Value::as_u64);
+                                let allowed = if !params.inbound_ws.allowed_domains.is_empty() {
+                                    params.inbound_ws.allowed_domains.clone()
+                                } else {
+                                    parse_str_list(args.get("allowed_domains"))
+                                };
+                                let blocked = if !params.inbound_ws.blocked_domains.is_empty() {
+                                    params.inbound_ws.blocked_domains.clone()
+                                } else {
+                                    parse_str_list(args.get("blocked_domains"))
+                                };
+                                let shared = Arc::clone(&params.shared);
+                                let agent = params.effective_agent.clone();
+                                async move {
+                                    let res = if query.is_empty() {
+                                        Err("empty search query".to_string())
+                                    } else {
+                                        run_mcp_web_search(
+                                            &shared,
+                                            agent.as_deref(),
+                                            &query,
+                                            count,
+                                            &allowed,
+                                            &blocked,
+                                        )
+                                        .await
+                                    };
+                                    (query, res)
+                                }
+                            })
+                            .collect();
+                        let outcomes = join_all(futs).await;
+                        for (tc, (query, outcome)) in parsed.standin_calls.iter().zip(outcomes) {
+                            searches_done += 1;
+                            total_usage.web_search_requests =
+                                total_usage.web_search_requests.saturating_add(1);
+                            let sid = mint_synthetic_search_id();
+                            match outcome {
+                                Ok(hits) => {
+                                    let formatted = format_hits_for_model(&hits, None);
+                                    emitter.push_web_search(
+                                        sid,
+                                        query,
+                                        hits,
+                                        None,
+                                        &mut search_frames,
+                                    );
+                                    tool_results.push((tc.id.clone(), formatted, false));
+                                }
+                                Err(err) => {
+                                    let formatted = format_hits_for_model(&[], Some(&err));
+                                    emitter.push_web_search(
+                                        sid,
+                                        query,
+                                        Vec::new(),
+                                        Some("unavailable".into()),
+                                        &mut search_frames,
+                                    );
+                                    tool_results.push((tc.id.clone(), formatted, true));
+                                }
+                            }
+                        }
+                        if searches_done >= max_rounds {
+                            remove_standin_tool_from_target(
+                                &params.target_protocol,
+                                &mut req_json,
+                                &params.standin_tool_name,
+                            );
+                        }
+                    }
+                    for f in search_frames {
+                        if tx.send(Ok(f.into())).await.is_err() {
+                            return;
+                        }
+                    }
+
+                    append_target_round_exchange(
+                        &params.target_protocol,
+                        &mut req_json,
+                        &parsed,
+                        &tool_results,
+                    );
+                    match call_provider_round(&params, &req_json).await {
+                        Ok((st, _, next_body, next_hold)) if st < 400 => {
+                            cur_body = next_body;
+                            _cur_hold = next_hold;
+                        }
+                        _ => break,
+                    }
+                }
+
+                let mut end_frames = Vec::new();
+                emitter.finish_sse(
+                    has_client_tools,
+                    &last_finish,
+                    &total_usage,
+                    &mut end_frames,
+                );
+                for f in end_frames {
+                    let _ = tx.send(Ok(f.into())).await;
+                }
+            });
+
+            return Ok(PipelineResponse {
+                status: StatusCode::OK,
+                headers: resp_headers,
+                body: body_stream,
+                hold: Vec::new(),
+                leases: Vec::new(),
+            });
+        }
+
+        // Non-streaming multi-turn emulation
+        let mut emitter = EmulatedClientEmitter::new(
+            params.inbound_protocol,
+            params.inbound_model.clone(),
+            &params.request_id,
+        );
+        let mut total_usage = RoundUsage::default();
+        let mut req_json = params.round0_req_json.clone();
+        let mut cur_body = body0;
+        let mut _cur_hold = hold0;
+        let mut searches_done = 0usize;
+        let mut last_finish = String::from("stop");
+        let mut has_client_tools = false;
+        let mut scratch = Vec::new();
+
+        for round in 0..=max_rounds {
+            let raw = cur_body.collect().await.unwrap_or_default();
+            let parsed = parse_round_payload(
+                &params.target_protocol,
+                &raw,
+                &params.standin_tool_name,
+                &mut emitter,
+                &mut scratch,
+            );
+            total_usage.accumulate(&parsed.usage);
+            if !parsed.finish_reason.is_empty() {
+                last_finish = parsed.finish_reason.clone();
+            }
+            if !parsed.client_calls.is_empty() {
+                has_client_tools = true;
+                emitter.push_client_tool_calls(&parsed.client_calls, &mut scratch);
+                break;
+            }
+            if parsed.standin_calls.is_empty() {
+                break;
+            }
+            let limit_hit = round >= max_rounds || searches_done >= max_rounds;
+            let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+            if limit_hit {
+                for tc in &parsed.standin_calls {
+                    tool_results.push((
+                        tc.id.clone(),
+                        "No more searches: answer with what was found.".into(),
+                        true,
+                    ));
+                }
+                remove_standin_tool_from_target(
+                    &params.target_protocol,
+                    &mut req_json,
+                    &params.standin_tool_name,
+                );
+            } else {
+                let futs: Vec<_> = parsed
+                    .standin_calls
+                    .iter()
+                    .map(|tc| {
+                        let args: Value =
+                            serde_json::from_str(&tc.args_raw).unwrap_or_else(|_| json!({}));
+                        let query = args
+                            .get("query")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        let count = args.get("count").and_then(Value::as_u64);
+                        let allowed = if !params.inbound_ws.allowed_domains.is_empty() {
+                            params.inbound_ws.allowed_domains.clone()
+                        } else {
+                            parse_str_list(args.get("allowed_domains"))
+                        };
+                        let blocked = if !params.inbound_ws.blocked_domains.is_empty() {
+                            params.inbound_ws.blocked_domains.clone()
+                        } else {
+                            parse_str_list(args.get("blocked_domains"))
+                        };
+                        let shared = Arc::clone(&params.shared);
+                        let agent = params.effective_agent.clone();
+                        async move {
+                            let res = if query.is_empty() {
+                                Err("empty search query".to_string())
+                            } else {
+                                run_mcp_web_search(
+                                    &shared,
+                                    agent.as_deref(),
+                                    &query,
+                                    count,
+                                    &allowed,
+                                    &blocked,
+                                )
+                                .await
+                            };
+                            (query, res)
+                        }
+                    })
+                    .collect();
+                let outcomes = join_all(futs).await;
+                for (tc, (query, outcome)) in parsed.standin_calls.iter().zip(outcomes) {
+                    searches_done += 1;
+                    total_usage.web_search_requests =
+                        total_usage.web_search_requests.saturating_add(1);
+                    let sid = mint_synthetic_search_id();
+                    match outcome {
+                        Ok(hits) => {
+                            let formatted = format_hits_for_model(&hits, None);
+                            emitter.push_web_search(sid, query, hits, None, &mut scratch);
+                            tool_results.push((tc.id.clone(), formatted, false));
+                        }
+                        Err(err) => {
+                            let formatted = format_hits_for_model(&[], Some(&err));
+                            emitter.push_web_search(
+                                sid,
+                                query,
+                                Vec::new(),
+                                Some("unavailable".into()),
+                                &mut scratch,
+                            );
+                            tool_results.push((tc.id.clone(), formatted, true));
+                        }
+                    }
+                }
+                if searches_done >= max_rounds {
+                    remove_standin_tool_from_target(
+                        &params.target_protocol,
+                        &mut req_json,
+                        &params.standin_tool_name,
+                    );
+                }
+            }
+            append_target_round_exchange(
+                &params.target_protocol,
+                &mut req_json,
+                &parsed,
+                &tool_results,
+            );
+            match call_provider_round(&params, &req_json).await {
+                Ok((st, _, next_body, next_hold)) if st < 400 => {
+                    cur_body = next_body;
+                    _cur_hold = next_hold;
+                }
+                _ => break,
+            }
+        }
+
+        let json_body = emitter.build_json_response(has_client_tools, &last_finish, &total_usage);
+        let bytes = serde_json::to_vec(&json_body).unwrap_or_default();
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/json"),
+        );
+        Ok(PipelineResponse {
+            status: StatusCode::OK,
+            headers: resp_headers,
+            body: Body::from_bytes(bytes),
+            hold: Vec::new(),
+            leases: Vec::new(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -8586,5 +12456,228 @@ mod decision_host_tests {
 
         inf_task.abort();
         peer_task.abort();
+    }
+
+    #[test]
+    fn web_search_policy_and_gemini_function_gates_match_spec() {
+        use zenpie_api::ModelWebSearchCapability;
+        use zenpie_core::config::WebSearchMode;
+
+        let cap_anth = ModelWebSearchCapability {
+            protocols: vec!["anthropic".into(), "openai_responses".into()],
+            with_function_tools: true,
+            quirks: vec!["deepseek_native_web_tools".into()],
+        };
+        let cap_gm = ModelWebSearchCapability {
+            protocols: vec!["gemini".into()],
+            with_function_tools: false,
+            quirks: Vec::new(),
+        };
+        let no_fn = web_search::InboundWebSearchInfo {
+            max_uses: Some(3),
+            allowed_domains: Vec::new(),
+            blocked_domains: Vec::new(),
+            has_function_tools: false,
+        };
+        let with_fn = web_search::InboundWebSearchInfo {
+            has_function_tools: true,
+            ..no_fn.clone()
+        };
+
+        // Native capable + Auto -> Native with quirks
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Auto,
+                "anthropic",
+                "deepseek-v4.1-flash",
+                Some(&cap_anth),
+                &with_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Native(vec!["deepseek_native_web_tools".into()])
+        );
+        // Gemini with function tools MUST emulate in Auto (never mix googleSearch + functionDeclarations!)
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Auto,
+                "gemini",
+                "gemini-2.5-pro",
+                Some(&cap_gm),
+                &with_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Emulate
+        );
+        // Gemini without function tools + non-image -> Native
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Auto,
+                "gemini",
+                "gemini-2.5-pro",
+                Some(&cap_gm),
+                &no_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Native(Vec::new())
+        );
+        // Gemini image model -> MUST NOT use native googleSearch -> Emulate
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Auto,
+                "gemini",
+                "gemini-2.5-flash-image",
+                Some(&cap_gm),
+                &no_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Emulate
+        );
+        // Unsupported model + Auto + Slot::Mcp inactive (can_emulate=false) -> graceful Strip
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Auto,
+                "anthropic",
+                "minimax-m2.7",
+                None,
+                &with_fn,
+                false,
+            ),
+            web_search::ResolvedWebSearchAction::Strip
+        );
+        // NativeOnly on unsupported model -> graceful Strip (never 400 upstream)
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::NativeOnly,
+                "anthropic",
+                "minimax-m2.7",
+                None,
+                &with_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Strip
+        );
+        // Off -> always Strip
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Off,
+                "anthropic",
+                "claude-sonnet-4-6",
+                Some(&cap_anth),
+                &no_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Strip
+        );
+        // Emulate overrides native when Slot::Mcp is active
+        assert_eq!(
+            web_search::resolve_web_search_action(
+                WebSearchMode::Emulate,
+                "anthropic",
+                "claude-sonnet-4-6",
+                Some(&cap_anth),
+                &no_fn,
+                true,
+            ),
+            web_search::ResolvedWebSearchAction::Emulate
+        );
+    }
+
+    #[test]
+    fn web_search_history_sanitization_standin_collision_and_telemetry() {
+        // 1. Pre-scan & same-protocol history sanitization
+        let mut anth = json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 128,
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [
+                    {"type": "server_tool_use", "id": "srvtoolu_zp_1234", "name": "web_search", "input": {"query": "q"}},
+                    {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_zp_1234", "content": []},
+                    {"type": "text", "text": "ans", "citations": [
+                        {"type": "web_search_result_location", "url": "https://x.test", "encrypted_index": "", "cited_text": "x"}
+                    ]}
+                ]}
+            ],
+            "tools": [
+                {"type": "web_search_20250305", "name": "web_search"},
+                {"name": "web_search", "input_schema": {"type": "object", "properties": {}}}
+            ]
+        });
+        let raw = serde_json::to_vec(&anth).expect("json");
+        assert!(web_search::body_mentions_web_search(&raw));
+        assert!(web_search::body_mentions_synthetic_search(&raw));
+        assert!(web_search::sanitize_synthetic_search_history(
+            InferenceProtocol::Anthropic,
+            &mut anth
+        ));
+        let blocks = anth["messages"][1]["content"].as_array().expect("blocks");
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].get("citations").is_none());
+
+        // 2. Stand-in collision fallback (`zenpie_web_search`)
+        let inb = web_search::extract_inbound_web_search(InferenceProtocol::Anthropic, &anth)
+            .expect("inbound ws");
+        let standin = web_search::inject_target_standin_tool("anthropic", &mut anth, &inb);
+        assert_eq!(standin, "zenpie_web_search");
+        assert!(
+            anth["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .any(|t| t["name"] == "zenpie_web_search")
+        );
+
+        // 3. Emulated SSE emitter emits Anthropic server_tool_use + web_search_tool_result + citations + "\n\n"
+        let mut emitter = web_search::EmulatedClientEmitter::new(
+            InferenceProtocol::Anthropic,
+            "claude-sonnet-4-6".into(),
+            "req_ws",
+        );
+        let mut frames = Vec::new();
+        emitter.push_text("Looking it up.", &mut frames);
+        emitter.push_web_search(
+            "srvtoolu_zp_0001".into(),
+            "zenpie".into(),
+            vec![web_search::SearchHit {
+                title: "ZenPie".into(),
+                url: "https://zenpie.dev/docs".into(),
+                snippet: "docs".into(),
+                page_age: None,
+            }],
+            None,
+            &mut frames,
+        );
+        emitter.push_text("See https://zenpie.dev/docs for details.\n", &mut frames);
+        let sse_text: String = frames
+            .iter()
+            .map(|f| String::from_utf8_lossy(f).into_owned())
+            .collect();
+        assert!(sse_text.contains("\"server_tool_use\""), "{sse_text}");
+        assert!(
+            sse_text.contains("\"web_search_tool_result\""),
+            "{sse_text}"
+        );
+        assert!(sse_text.contains("\"citations_delta\""), "{sse_text}");
+        assert!(sse_text.contains("\"text\":\"\\n\\n\""), "{sse_text}");
+        assert!(
+            sse_text.contains("See https://zenpie.dev/docs for details."),
+            "{sse_text}"
+        );
+
+        // 4. StreamTelemetryTracker counts web_search_requests + TTFT on server_tool_use
+        let mut tracker =
+            StreamTelemetryTracker::new(InferenceProtocol::Anthropic, true, Instant::now());
+        let first = tracker.feed_at(
+            b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{}}}\n",
+            12,
+        );
+        assert!(first, "server_tool_use should register TTFT");
+        tracker.feed_at(
+            b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":20,\"server_tool_use\":{\"web_search_requests\":2}}}\n",
+            50,
+        );
+        let tel = tracker.finish_at(60);
+        assert_eq!(tel.ttft_ms, Some(12));
+        assert_eq!(tel.web_search_requests, Some(2));
     }
 }

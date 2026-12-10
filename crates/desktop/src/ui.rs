@@ -1132,7 +1132,7 @@ impl ShellView {
         &self.palette
     }
 
-    fn gateway_endpoint_and_port(&self) -> (String, String, Status) {
+    pub(super) fn gateway_endpoint_and_status(&self) -> (String, Status) {
         let status = self.live.as_ref().map_or(Status::Ok, |live| live.status);
         let raw_addr = self
             .live
@@ -1140,20 +1140,16 @@ impl ShellView {
             .and_then(|l| l.overview.as_ref())
             .map(|ov| ov.status.inference_addr.clone())
             .unwrap_or_else(|| "127.0.0.1:3625".to_string());
-        let port = raw_addr
-            .rsplit_once(':')
-            .map(|(_, p)| format!(":{p}"))
-            .unwrap_or_else(|| ":3625".to_string());
         let url = if raw_addr.starts_with("http://") || raw_addr.starts_with("https://") {
             raw_addr
         } else {
             format!("http://{raw_addr}")
         };
-        (url, port, status)
+        (url, status)
     }
 
     fn copy_gateway_endpoint(&mut self, cx: &mut Context<Self>) {
-        let (url, _, _) = self.gateway_endpoint_and_port();
+        let (url, _) = self.gateway_endpoint_and_status();
         cx.write_to_clipboard(ClipboardItem::new_string(url));
         self.gateway_copied = true;
         cx.notify();
@@ -1832,89 +1828,57 @@ impl ShellView {
             });
         }
 
-        // Pinned footer: Settings collapsible group + compact Gateway status pill (:3625 click-to-copy)
-        let (_, port, gw_status) = self.gateway_endpoint_and_port();
-        let gw_status_text = if self.gateway_copied {
-            "已复制地址"
-        } else {
-            match gw_status {
-                Status::Ok => "本地服务运行中",
-                Status::Warn => "服务运行受限",
-                Status::Error => "本地服务未连接",
-                Status::Idle => "正在连接服务",
-            }
-        };
-        let gw_pill_bg = if p.is_translucent() {
-            c(p.canvas).opacity(if p.is_dark() { 0.45 } else { 0.68 })
-        } else {
-            c(p.surface_container_high)
-        };
+        // Pinned footer: Settings collapsible group (plus a quiet non-ok alert pill ONLY when
+        // gateway is disconnected / degraded; zero permanent `:3625` status clutter when healthy).
+        let (_, gw_status) = self.gateway_endpoint_and_status();
         let hover_bg = state_layer_hover(p, false);
-
-        let gateway_pill = div()
-            .id("footer-gateway-status-pill")
-            .mx(px(10.))
-            .h(px(34.))
-            .px(px(if effective_collapsed { 0. } else { 12. }))
-            .rounded_full()
-            .bg(gw_pill_bg)
-            .hover(move |d| d.bg(hover_bg))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .when(effective_collapsed, |d| d.justify_center())
-            .when(!effective_collapsed, |d| d.justify_between())
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(dot(p, gw_status))
-                    .when(!effective_collapsed, |d| {
-                        d.child(
-                            div()
-                                .text_size(scaled_rem(12.))
-                                .font_weight(weight(500))
-                                .text_color(c(if self.gateway_copied {
-                                    p.ok
-                                } else {
-                                    p.text_primary
-                                }))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(gw_status_text),
-                        )
-                    }),
-            )
-            .when(!effective_collapsed, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(mono(p.text_secondary, port, cx))
-                        .child(
-                            Icon::new(if self.gateway_copied {
-                                IconName::Check
+        let gw_alert_pill = (gw_status != Status::Ok).then(|| {
+            let alert_text = match gw_status {
+                Status::Warn => "运行受限",
+                Status::Error => "服务未连接",
+                Status::Idle => "正在连接…",
+                Status::Ok => "",
+            };
+            let pill_bg = if p.is_translucent() {
+                c(p.canvas).opacity(if p.is_dark() { 0.45 } else { 0.68 })
+            } else {
+                c(p.surface_container_high)
+            };
+            div()
+                .id("footer-gateway-alert-pill")
+                .mx(px(10.))
+                .h(px(32.))
+                .px(px(if effective_collapsed { 0. } else { 12. }))
+                .rounded_full()
+                .bg(pill_bg)
+                .hover(move |d| d.bg(hover_bg))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .when(effective_collapsed, |d| d.justify_center())
+                .gap(px(8.))
+                .child(dot(p, gw_status))
+                .when(!effective_collapsed, |d| {
+                    d.child(
+                        div()
+                            .text_size(scaled_rem(12.))
+                            .font_weight(weight(500))
+                            .text_color(c(if gw_status == Status::Error {
+                                p.error
                             } else {
-                                IconName::Copy
-                            })
-                            .size(px(12.))
-                            .text_color(c(if self.gateway_copied {
-                                p.ok
-                            } else {
-                                p.text_tertiary
-                            })),
-                        ),
-                )
-            })
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.copy_gateway_endpoint(cx);
-            }));
+                                p.text_secondary
+                            }))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(alert_text),
+                    )
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.goto(PageId::Gateway);
+                    cx.notify();
+                }))
+        });
 
         let mut footer = div()
             .flex_none()
@@ -1932,7 +1896,9 @@ impl ShellView {
                 NavNode::Group(group) => self.nav_group_block(group, effective_collapsed, cx),
             });
         }
-        footer = footer.child(gateway_pill);
+        if let Some(alert) = gw_alert_pill {
+            footer = footer.child(alert);
+        }
 
         let rail = div()
             .flex_none()
@@ -2531,7 +2497,7 @@ impl ShellView {
                     .text_ellipsis()
                     .child("Aa 简体中文 0123 · Ctrl/Cmd + / - / 0 随时缩放"),
             )
-            .child(mono(p.accent_text, "http://127.0.0.1:3625/v1", cx).flex_none());
+            .child(mono(p.accent_text, "claude-sonnet-4 · 128K", cx).flex_none());
 
         let centered = div()
             .debug_selector(|| "appearance-page-content".to_string())

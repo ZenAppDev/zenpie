@@ -1,6 +1,6 @@
 # zenpie WebSearch 架构设计：反射为 MCP 工具与配置
 
-> 状态：草案 v1（2026-12-08）。
+> 状态：v2（2026-12-10，混合原生透传/跨协议互转 + 插件模拟回退见 [ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。
 > 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，CI/CD 发版与 OTA 见 [04-cicd-ota.md](04-cicd-ota.md)，插件索引自发现与更新决策见 [ADR-0013](../adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，MCP Hub 规范见 [09-mcp-hub.md](09-mcp-hub.md)，Skills Hub 规范见 [10-skills-hub.md](10-skills-hub.md)，本地优先持久化与多层缓存规范见 [11-persistence-and-caching.md](11-persistence-and-caching.md)。
 
 ---
@@ -52,10 +52,19 @@ ZenPie 的定位是**路由与配置工作台**，不是 Agent 本身。它负�
 
 | 工具 ID | 输入 | 输出 |
 | --- | --- | --- |
-| `web_search` | `query: string`；可选 `max_results: integer` | 归一化结果列表，每项包含标题、URL、摘要与来源标识 |
+| `web_search` | `query: string`；可选 `max_results: integer`、`allowed_domains: string[]`、`blocked_domains: string[]` | 归一化结果列表，每项包含标题、校验过的安全 URL、摘要与来源标识 |
 | `fetch` | `url: string` | 最终 URL、标题、可读正文、截断标记与内容类型；严禁返回原始密钥或请求凭据 |
 
-工具 ID 与返回结构对 Agent 保持稳定，上游搜索源（Tavily、Exa、Brave、SearXNG 或自定义 HTTP 模板）的协议差异全部由 `mcp-hub` 内部适配器吸收，Agent 无需感知底层搜索源切换。
+工具 ID 与返回结构对 Agent 保持稳定，上游搜索源（AnySearch、Tavily、Exa、Brave、DuckDuckGo 或自定义 HTTP 模板）的协议差异、域名过滤（原生参数或 `site:`/`-site:` 算子）、多源 Mix 轮询去重与插件内冷却缓存全部由 `core/mcp-hub` 吸收，Agent 无需感知底层搜索源切换。
+
+### 2.4 推理面混合 WebSearch（原生透传、跨协议互转与插件模拟回退）
+
+除外部 Agent 经 `/mcp` 显式调用 `web_search` 外，部分客户端会在模型推理请求中直接附带原生搜索工具声明（如 Anthropic / Claude Code 的 `web_search_20250305`、`web_search_20260209`，OpenAI Responses 的 `web_search` / `web_search_preview`，OpenAI Chat 的 `web_search_options`，以及 Gemini 的 `googleSearch`）。宿主与插件按四层职责协同处理（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）：
+
+1. **能力声明（`provider.*` 插件）**：各供应商插件在模型目录中声明结构化 `web_search` 元数据（支持的协议列表 `protocols`、`with_function_tools` 约束与上游 quirk；如 `provider-zenmux` 实时读取 `endpoints[].adapters[].builtin_tools`，Gemini 在存在函数工具时强制 `with_function_tools = false`）。
+2. **策略裁决（`crates/zenpie-core/src/config.rs`、`crates/zenpied/src/gateway/inference.rs`）**：支持全局与单供应商 `WebSearchMode`（`auto` 默认 / `native_only` / `emulate` / `off`）。`inference.rs` 先做零开销字节预扫；当请求携带原生搜索工具时结合目标协议、模型 `web_search` 能力、是否存在函数工具与 `Slot::Mcp` 激活状态裁决：原生支持则直通或跨协议互转；原生不支持（或策略设为 `emulate`）且 `Slot::Mcp` 已激活则走插件模拟；均不可用或设为 `off` 时平滑剥离搜索工具声明，避免上游报 `400`。
+3. **跨协议互转与历史回放清洗（`core/protocol-bridge`）**：通过 `CanonicalWebSearch` 双向互转 Anthropic / OpenAI Responses / OpenAI Chat / Gemini 原生搜索工具、结果块与引用（`citations_delta` / `url_citation` / `groundingMetadata`）。模拟模式统一生成带 `srvtoolu_zp_` 前缀的合成调用 ID，并在后续多轮回放前剥离合成搜索工具块，避免上游拒绝未知服务器工具 ID。
+4. **薄宿主有界模拟循环（`crates/zenpied/src/gateway/inference.rs`）**：网关本身不含任何搜索引擎实现，仅在模拟模式下运行有界多轮循环（上限 `min(max_uses, 6)` 轮，并带 `X-Zenpie-Searching` 递归防环头）：拦截替身函数调用，透传 `allowed_domains`/`blocked_domains` 并发调用 `Slot::Mcp::call-tool("web_search", ...)`，将结果合成为原生搜索事件与引用流回客户端，并累加各轮 `usage` 与 `web_search_requests` 遥测。
 
 ### 2.2 插件侧调用
 

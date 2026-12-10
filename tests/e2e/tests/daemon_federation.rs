@@ -1149,19 +1149,19 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     )
     .await;
     let n = names(&list);
-    assert!(n.contains(&"up__jira_lookup".to_string()), "{n:?}");
+    assert!(n.iter().any(|i: &String| i == "up__jira_lookup"), "{n:?}");
     assert!(
-        !n.contains(&"up__gh_search".to_string()),
+        !n.iter().any(|i: &String| i == "up__gh_search"),
         "动态工具不直出：{n:?}"
     );
-    assert!(n.contains(&"zenpie_find_tools".to_string()));
+    assert!(n.iter().any(|i: &String| i == "zenpie_find_tools"));
     // 2. codex 看不到只分配给 claude 的 corp 工具；未授权调用与不存在不可区分
     let list = rpc(
         key_codex.clone(),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
     )
     .await;
-    assert!(!names(&list).contains(&"up__jira_lookup".to_string()));
+    assert!(!names(&list).iter().any(|i: &String| i == "up__jira_lookup"));
     let denied = rpc(
         key_codex.clone(),
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "up__jira_lookup", "arguments": {}}}),
@@ -1196,9 +1196,9 @@ async fn e2e_fed_006_federated_mcp_matrix_dynamic_and_offline_isolation() {
     )
     .await;
     let n = names(&list);
-    assert!(!n.contains(&"up__jira_lookup".to_string()), "{n:?}");
+    assert!(!n.iter().any(|i: &String| i == "up__jira_lookup"), "{n:?}");
     assert!(
-        n.contains(&"zenpie_find_tools".to_string()),
+        n.iter().any(|i: &String| i == "zenpie_find_tools"),
         "cloud 动态工具仍可用：{n:?}"
     );
     // 5. 非传递：cloud 的联邦目录只有自有工具，不含它从别处拿到的任何工具
