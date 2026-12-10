@@ -421,7 +421,8 @@ mod macos_login_item {
                 return MacOsLoginItemRegisterResult::Enabled;
             }
             let (code, desc) = read_ns_error(err);
-            if after == MacOsLoginItemStatus::RequiresApproval || code == SM_ERR_LAUNCH_DENIED_BY_USER
+            if after == MacOsLoginItemStatus::RequiresApproval
+                || code == SM_ERR_LAUNCH_DENIED_BY_USER
             {
                 return MacOsLoginItemRegisterResult::RequiresApproval;
             }
@@ -2787,24 +2788,23 @@ fn main() -> ExitCode {
     });
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
-        let (launched_minimized, start_tray_headless) = if !args.minimized
-            && macos_login_item::launched_as_login_item()
-        {
-            win_install::set_started_minimized(true);
-            win_window::mark_started_minimized();
-            let headless = should_start_tray_headless(true, tray_runtime_enabled, true);
-            if headless {
-                cx.request_windowing(WindowingRequest::Headless).detach();
-            }
-            tracing::info!(
-                launched_as_login_item = true,
-                start_tray_headless = headless,
-                "detected macOS Login Item launch; booting minimized to menu bar"
-            );
-            (true, headless)
-        } else {
-            (args.minimized, start_tray_headless)
-        };
+        let (launched_minimized, start_tray_headless) =
+            if !args.minimized && macos_login_item::launched_as_login_item() {
+                win_install::set_started_minimized(true);
+                win_window::mark_started_minimized();
+                let headless = should_start_tray_headless(true, tray_runtime_enabled, true);
+                if headless {
+                    cx.request_windowing(WindowingRequest::Headless).detach();
+                }
+                tracing::info!(
+                    launched_as_login_item = true,
+                    start_tray_headless = headless,
+                    "detected macOS Login Item launch; booting minimized to menu bar"
+                );
+                (true, headless)
+            } else {
+                (args.minimized, start_tray_headless)
+            };
         #[cfg(not(target_os = "macos"))]
         let launched_minimized = args.minimized;
 
