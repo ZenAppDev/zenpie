@@ -190,7 +190,7 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 按顺序执行，任一失败即拒绝上线并给出结构化诊断：
 
 1. `zenpie:abi` 段存在且唯一、JSON 合法、`abi` 兼容、`worlds` 覆盖 `plugin.toml` 的全部槽位（§2）。
-2. 导入模块只属于 §3 的三类；每个导入都在所声明 world 的导入集合内，Core 签名与 §5 完全一致。`zenpie:plugin/host-local-probe` 只对 `local-base` 系列 world 开放，网关插件导入它直接拒绝。
+2. 导入模块只属于 §3 的三类；每个导入都在所声明 world 的导入集合内，Core 签名与 §5 完全一致。`zenpie:plugin/host-local-probe` 只对 `local-base` 系列 world 开放，网关插件导入它直接拒绝。`zenpie:plugin/host-detect`（`1.2` 起）只对 `middleware-plugin` 开放，其他 world 导入它以 `abi_import_unknown` 拒绝；它的 `detect` 函数走 §5.2 的 JSON 约定，不进 §5.3。
 3. 导出包含 `memory`、`zenpie_alloc`、`zenpie_free`，以及所声明 world 的全部导出函数，签名一致。
    `ui-decl` 的三个导出只在清单声明了 `[ui]` 或 `decl_version` 时强制要求：多数无界面插件（`provider` / `observer`）不必为凑 world 导出空实现。
    模块额外实现了清单没声明的 world 不算违规（那些导出永远不会被调用）；反过来清单声明了模块没实现的槽位，以 `abi_world_missing` 拒绝。
@@ -226,11 +226,13 @@ WIT 中 `provider.call`、`middleware.on-response` 等函数返回 `http-respons
 
 > 决策与否决方案见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)。
 
-宿主按 `zenpie:abi` 段的 `abi` + `wit` **精确**选出插件所属的「代」（`zenpie_abi::core::GENERATIONS`），其后的导入白名单、导出名核对与运行期导出调用全部使用这一代的命名。当前仅登记 `1.0` 代（预发布 `0.1` 兼容代已退役）：
+宿主按 `zenpie:abi` 段的 `abi` + `wit` **精确**选出插件所属的「代」（`zenpie_abi::core::GENERATIONS`），其后的导入白名单、导出名核对与运行期导出调用全部使用这一代的命名。当前登记 `1.1`（`CURRENT`）与 `1.0` 两代，`1.2` 是提案（预发布 `0.1` 兼容代已退役）：
 
 | 代 | `abi` / `wit` | 导入模块 | 导出名 | 适用插件 |
 | --- | --- | --- | --- | --- |
-| 当前（`CURRENT`） | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | `zenpie-plugin` 1.x SDK 产出的插件 |
+| 提案 | `1.2` / `zenpie:plugin@1.2.0` | `1.1` 的三个模块换成 `@1.2.0` / `@1.2`，另加 `zenpie:plugin/host-detect@1.2.0`（仅 `middleware-plugin`） | `zenpie:plugin/<iface>@1.2.0#<fn>` | 使用本机识别模型的中间件（[local-detect-scope.md](local-detect-scope.md)） |
+| 当前（`CURRENT`） | `1.1` / `zenpie:plugin@1.1.0` | `zenpie:plugin/host@1.1.0`、`zenpie:plugin/host-local-probe@1.1.0`、`zenpie:abi@1.1` | `zenpie:plugin/<iface>@1.1.0#<fn>` | 新增 `protocol` 槽位后的插件（[ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)） |
+| `LEGACY_1_0` | `1.0` / `zenpie:plugin@1.0.0` | `zenpie:plugin/host@1.0.0`、`zenpie:plugin/host-local-probe@1.0.0`、`zenpie:abi@1.0` | `zenpie:plugin/<iface>@1.0.0#<fn>` | v0.3.x / v0.4.x 时期发布的插件 |
 
 - **禁止混用与旧代拒绝**：段声明哪一代，导入与导出就必须全部是那一代的命名；未登记的旧代（含预发布 `0.1`）、`abi` 与 `wit` 不属同一代、或段与 `plugin.toml` 的 `abi_version` 不一致，均以 `abi_incompatible` 拒绝。
 - **次版本演进**：将来的 `1.1` 只做加法（新增可选接口/方法、record 尾部可选字段）。由于 WIT 包版本拼在模块名里，`1.1` 宿主会把 `1.0` 也登记进 `GENERATIONS`，并用 `wasmi::Linker::alias_module` 把同一套导入实现挂到旧模块名下，`abi = "1.0"` 的插件照常加载；Stage 0/1 粗筛按 SemVer 放行 `1.x`（插件次版本不高于宿主）。

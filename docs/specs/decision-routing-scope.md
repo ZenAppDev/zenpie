@@ -270,6 +270,7 @@ flowchart TD
 2. 第二步（仅首轮新建亲和或亲和被打破、且决策后端未熔断且可用候选 `>= 2` 时才触发）：
    - 若请求属于普通静态组、可用候选 `<= 1`、命中会话亲和、或决策后端正处于 30 秒冷却期，`router-core` 在第一步直接返回最终候选列表，宿主全程不构造 `prompt_digest`。
    - 只有确定本次必须发起外部决策请求时，`router-core` 返回 `{"need_prompt_digest": true}`（一次本地 Wasm 空返回仅约 `1 微秒`）；宿主收到后才扫描消息提取一次 `prompt_digest`（`{ "first_user": Option<String>, "last_user": String, "input_chars": u32, "truncated": bool }`，剥离图片和工具大段输出，按 UTF-8 字符边界截断在 `1500` 字符内，并经 `HostKeyPools::redact` 与 `sk-` / `Bearer ` / `zpk_` / `enc:v1:` 规则打码为 `••••`），填入 `route-ctx` 再次调用 `select-candidates` 完成外部决策。
+   - 摘要和 `first_user_hash` 都从中间件请求链改写之后的请求体生成，决策后端只看到脱敏后的内容。这是硬性要求，由 [local-detect-scope.md §5.1](local-detect-scope.md) 的 `E2E-DETECT-001` 守住。
 
 ---
 

@@ -17,7 +17,7 @@
 - [ADR-0012](adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 - [ADR-0014](adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
-- [ADR-0015](adr/0015-Redact-then-restore-values-in-middleware-redact.md) Redact then restore values in middleware-redact · 重查：the host adds a random-number import or a middleware-private context field, or mem.* storage from #42 is merged
+- [ADR-0017](adr/0017-Redact-then-restore-with-host-local-detection.md) Redact then restore with host local detection · 重查：the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference
 
 ## 按代码位置
 
@@ -60,10 +60,12 @@
   - `03-plugin-abi.md`：ADR-0002、ADR-0006
   - `04-cicd-ota.md`：ADR-0014
   - `11-persistence-and-caching.md`：ADR-0007
-  - `12-middleware-and-observer.md`：ADR-0015
+  - `12-middleware-and-observer.md`：ADR-0017
   - `13-cross-device-sync.md`：ADR-0007
   - `14-protocol-translation.md`：ADR-0010
-- `docs/specs/core-wasm-abi.md`：ADR-0003、ADR-0011
+- `docs/specs/`
+  - `core-wasm-abi.md`：ADR-0003、ADR-0011
+  - `local-detect-scope.md`：ADR-0017
 - `scripts/release/`
   - `make_dmg.sh`：ADR-0008
   - `package.py`：ADR-0008
@@ -71,12 +73,13 @@
 - `tests/deps/**`：ADR-0012
 - `wit/`
   - `**`：ADR-0003、ADR-0010
-  - `zenpie-plugin.wit`：ADR-0015
+  - `zenpie-plugin.wit`：ADR-0017
 
 ## 其他文档
 
 - [specs/core-wasm-abi.md](specs/core-wasm-abi.md)
 - [specs/decision-routing-scope.md](specs/decision-routing-scope.md)
+- [specs/local-detect-scope.md](specs/local-detect-scope.md)
 - [guides/dev-environment.md](guides/dev-environment.md)
 - [architecture/01-architecture.md](architecture/01-architecture.md)
 - [architecture/02-layout.md](architecture/02-layout.md)

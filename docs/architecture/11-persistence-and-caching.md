@@ -64,6 +64,7 @@
 │   ├── skills-lock.json                 # 技能来源 commit SHA、目录 SHA-256 与各 Agent 映射锁
 │   ├── agent-snapshots/<snap-id>/       # Agent 原生配置落盘前备份快照与还原清单
 │   ├── sync-repo/                       # 跨设备同步私有 Git 本地工作副本（由 run/sync.lock 独占，13 规范）
+│   ├── models/<model-id>/<revision>/    # 本机识别模型文件（用户确认后下载，固定 SHA-256，见 local-detect-scope 规范）
 │   └── update/                          # OTA 已验证待替换双二进制暂存与启动对账状态（04 规范）
 ├── state/                               # [可恢复运行态] 重启连续性状态（删后可重建，不影响核心资产）
 │   ├── loading-probe.json               # Stage 7 单插件初始化崩溃探针与 3次/60s Safe Mode 记录
@@ -110,6 +111,7 @@
 | `cache/discovery/<source-id>.json` | **`zenpied` 统一主写**（无头网关未启动时由 `zenpie-agent` 兜底原子写） | `zenpied`、`zenpie-agent`、`desktop` | 否 / 常规 | 下次联网自动重建，本地已装插件管理完全不受影响 |
 | `cache/scan-index.json`、`cache/packages/*`、`cache/*-registries/*` | 各自对应宿主原子写 | 各自宿主 | 否 / 常规 | 随时可一键清空，仅短暂丧失加速效果 |
 | `config/sync.toml`、`data/sync-repo/`、`state/sync-state.json` | 持有 `run/sync.lock` 的同步协调器（桌面端或无头 `zenpied sync`） | `desktop`、`zenpied` | `secrets.enc.json` 为 `enc:sync:v1:` 密文 / `0600` | 重置同步工作副本，不影响本机已落地配置 |
+| `data/models/<model-id>/<revision>/` | `zenpied`（先写同目录临时目录，逐个文件核对 SHA-256 后原子改名） | `zenpied`（加载前复算 SHA-256） | 否 / 常规 | 本机识别模型不可用，脱敏退回只用规则，直到用户再次确认下载；不计入 `cache/` 的容量上限，「清理缓存」不删除它（[local-detect-scope.md §6](../specs/local-detect-scope.md)） |
 | `logs/*.log`、`logs/*.jsonl` | 各自进程追加写（`zenpied-runtime.*` / `zenpie-desktop.*` / `zenpied-*.jsonl`） | `zenpied`、`desktop`（经 `list_log_files` / `read_log_tail` 路径收束只读） | 强制脱敏、无 ANSI / `0600` | 仅清理历史诊断记录 |
 
 ---
@@ -229,7 +231,7 @@
 2. **「MCP 黄页」与「Skills 目录」同步遵循缓存优先**：
    - 打开 `MCP` 新增抽屉或 `Skills` 新增抽屉时，优先立即可搜本地已缓存的热门目录与上次查询结果，关键词输入经 `250 ms` 去抖后按需请求外网，返回后增量合并并写回对应 `cache/*-registries/`（与 [09-mcp-hub.md §3.1](09-mcp-hub.md)、[10-skills-hub.md §3.1](10-skills-hub.md) 对齐）。
 3. **设置页提供可视化「存储与缓存管理」**：
-   - 在「设置 → 存储与缓存」清晰列出 `~/.zenpie/` 目录路径（支持一键在系统文件管理器中打开）、真源体积与缓存体积（`cache/` + `logs/`），提供素净按钮 **`清理缓存`**——点击后仅清空 `cache/` 下可重建文件，**严格保留 `config/`、`data/` 与 `state/discovery-seen.json`**，并立即展示释放空间。
+   - 在「设置 → 存储与缓存」清晰列出 `~/.zenpie/` 目录路径（支持一键在系统文件管理器中打开）、真源体积与缓存体积（`cache/` + `logs/`），提供素净按钮 **`清理缓存`**——点击后仅清空 `cache/` 下可重建文件，**严格保留 `config/`、`data/` 与 `state/discovery-seen.json`**，并立即展示释放空间。本机识别模型（`data/models/`）单独列出占用空间和删除按钮。
 
 ---
 
