@@ -16,8 +16,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    McpServerInfo, ProviderQuotaResponse, ProviderQuotaStatus, RequestTrace, RouterConfigDto,
-    Status as GatewayStatus,
+    McpServerInfo, ModelPolicyDto, ProviderQuotaResponse, ProviderQuotaStatus, RequestTrace,
+    RouterConfigDto, Status as GatewayStatus,
 };
 use zenpie_client::AdminClient;
 use zenpie_x::dirs::Dirs;
@@ -26,19 +26,22 @@ use zenpie_x::ota::UpdateState;
 
 use crate::agent_sync::load_agent_sync_policies;
 use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl, DaemonOptions};
+use crate::plugins::{BatchUpdateOutcome, PluginCenter};
 use crate::shell::PageId;
 use crate::updater::DesktopUpdater;
 
 /// Fixed width of the Google Material 3 frosted mini popover window (logical pixels).
 pub const POPOVER_WIDTH: f32 = 440.0;
-/// Minimum adaptive height of the mini popover window (logical pixels).
-///
-/// Tight enough that compact tabs (1–2 AI tools or a single Tools section) sit cleanly above
-/// the footer without an empty bottom gap.
+/// Minimum height of the mini popover window (logical pixels).
 pub const POPOVER_MIN_HEIGHT: f32 = 240.0;
+/// Fixed balanced height of the mini popover window at `1.0x` text scale (logical pixels).
+///
+/// Locked across all tabs and snapshot updates so clicking tabs or receiving async quota data
+/// never resizes or shifts the popup window's screen position.
+pub const POPOVER_FIXED_HEIGHT: f32 = 392.0;
 /// Default balanced height of the mini popover window (logical pixels).
-pub const POPOVER_DEFAULT_HEIGHT: f32 = 340.0;
-/// Maximum adaptive height of the mini popover window (logical pixels).
+pub const POPOVER_DEFAULT_HEIGHT: f32 = POPOVER_FIXED_HEIGHT;
+/// Maximum height of the mini popover window (logical pixels).
 pub const POPOVER_MAX_HEIGHT: f32 = 500.0;
 /// Fixed width of the GPUI-rendered Google Material 3 frosted right-click quick menu (logical pixels).
 pub const QUICK_MENU_WIDTH: f32 = 248.0;
@@ -338,15 +341,13 @@ pub fn compute_anchored_popup_placement(
 
     let y = match anchor.edge {
         PopoverAnchorEdge::Bottom => {
+            // Dock consistently 6px above the monitor work-area bottom (taskbar edge), ignoring
+            // transient Windows 11 overflow-flyout icon Y heights that vanish after click and
+            // would otherwise float the popup mid-screen.
             let max_y = work.bottom() - POPOVER_EDGE_GAP - height;
             let min_y = work.y + POPOVER_SCREEN_MARGIN;
-            let preferred = if anchor.anchor_rect.y.is_finite() {
-                (anchor.anchor_rect.y - POPOVER_EDGE_GAP - height).min(max_y)
-            } else {
-                max_y
-            };
             if max_y >= min_y {
-                preferred.clamp(min_y, max_y)
+                max_y
             } else {
                 work.y.max(work.bottom() - height)
             }
@@ -354,16 +355,7 @@ pub fn compute_anchored_popup_placement(
         PopoverAnchorEdge::Top => {
             let min_y = work.y + POPOVER_EDGE_GAP;
             let max_y = work.bottom() - POPOVER_SCREEN_MARGIN - height;
-            let preferred = if anchor.anchor_rect.y.is_finite() {
-                (anchor.anchor_rect.bottom() + POPOVER_EDGE_GAP).max(min_y)
-            } else {
-                min_y
-            };
-            if max_y >= min_y {
-                preferred.clamp(min_y, max_y)
-            } else {
-                work.y
-            }
+            if max_y >= min_y { min_y } else { work.y }
         }
     };
 
@@ -616,12 +608,13 @@ pub type PopupWindowConfigurator = fn();
 /// foreground activation, synchronous hide on dismiss, and focus/outside-click sampling.
 #[derive(Debug, Clone, Copy)]
 pub struct PopupPlatformHooks {
-    /// Strip `WS_CAPTION` / `WS_EX_NOACTIVATE` on the visible GPUI popup HWND, optionally snap
-    /// it to exact physical bounds `(x, y, width, height)`, and optionally bring it to the
-    /// foreground. Returns the configured popup HWND (`0` if none found).
-    pub configure_and_place: fn(Option<PhysicalRect>, bool) -> isize,
-    /// Synchronously hide a closing popup HWND (`ShowWindow(hwnd, SW_HIDE)`) before GPUI's
-    /// async `DestroyWindow` runs so rapid popover-to-menu handoffs never overlap or mis-target.
+    /// Strip `WS_CAPTION` / `WS_EX_NOACTIVATE` (once) on `known_hwnd` (or the visible GPUI popup
+    /// HWND when `known_hwnd == 0`), optionally snap it to exact physical bounds `(x, y, w, h)`,
+    /// and optionally show/activate it into the OS foreground. Returns the configured HWND (`0` if
+    /// none found).
+    pub configure_and_place: fn(isize, Option<PhysicalRect>, bool) -> isize,
+    /// Synchronously hide a popup HWND (`ShowWindow(hwnd, SW_HIDE)`) without destroying it,
+    /// keeping D3D11 renderer, shaders, DirectComposition visual, and glyph atlas warm.
     pub hide_hwnd: fn(isize),
     /// Sample OS foreground window, popup screen rect, global cursor, and mouse button state.
     pub sample_focus: fn(isize) -> PopupFocusSample,
@@ -646,7 +639,28 @@ pub fn register_popup_platform_hooks(hooks: PopupPlatformHooks) {
 
 /// Apply the registered platform popup window style hook, if any (no-op on macOS/Linux/tests).
 pub fn configure_popup_window() {
-    let _ = configure_popup_window_with_bounds(None, false);
+    let _ = configure_popup_hwnd_with_bounds(0, None, false);
+}
+
+/// Configure and place `known_hwnd` (or discover the active visible popup HWND when `0`), snap it
+/// to `target_physical_rect` if provided, and optionally show/activate it into the OS foreground.
+/// Returns the popup HWND (`0` on non-Windows).
+pub fn configure_popup_hwnd_with_bounds(
+    known_hwnd: isize,
+    target_physical_rect: Option<(i32, i32, i32, i32)>,
+    activate: bool,
+) -> isize {
+    if let Ok(guard) = POPUP_PLATFORM_HOOKS.read()
+        && let Some(hooks) = *guard
+    {
+        return (hooks.configure_and_place)(known_hwnd, target_physical_rect, activate);
+    }
+    if let Ok(guard) = POPUP_WINDOW_CONFIGURATOR.read()
+        && let Some(configurator) = *guard
+    {
+        configurator();
+    }
+    0
 }
 
 /// Configure the active tray popup HWND, snap it to `target_physical_rect` if provided, and
@@ -655,17 +669,7 @@ pub fn configure_popup_window_with_bounds(
     target_physical_rect: Option<(i32, i32, i32, i32)>,
     activate: bool,
 ) -> isize {
-    if let Ok(guard) = POPUP_PLATFORM_HOOKS.read()
-        && let Some(hooks) = *guard
-    {
-        return (hooks.configure_and_place)(target_physical_rect, activate);
-    }
-    if let Ok(guard) = POPUP_WINDOW_CONFIGURATOR.read()
-        && let Some(configurator) = *guard
-    {
-        configurator();
-    }
-    0
+    configure_popup_hwnd_with_bounds(0, target_physical_rect, activate)
 }
 
 /// Synchronously hide a closing popup HWND via the registered platform hook (no-op on non-Windows).
@@ -779,10 +783,25 @@ pub enum TrayEvent {
     ToggleQuickMenu(Option<TrayAnchor>),
     /// Open and focus the main ZenPie window (optionally targeting a page).
     OpenMainWindow(Option<PageId>),
+    /// Open and focus the main ZenPie window on `PageId::Agents` and expand the specified tool.
+    OpenAgentInMainWindow(String),
+    /// Immediately update the per-agent context window cap (`None` = follow global policy).
+    SetAgentContextCap {
+        /// Canonical agent ID (e.g. `"claude"`, `"codex"`, `"opencode"`).
+        agent_id: String,
+        /// Token cap (`None` removes the per-agent override).
+        cap: Option<u64>,
+    },
     /// Pause or resume the local `zenpied` service.
     ToggleGateway,
     /// Trigger an immediate update check (respecting network proxy config).
     CheckUpdates,
+    /// Directly check, download, verify, and apply/relaunch an available desktop update (or apply
+    /// safe ADR-0013 plugin updates when the desktop binary is already up to date).
+    UpdateNow,
+    /// Emitted by the tray sync worker once an OTA `--relaunch` replacer is armed and local
+    /// `zenpied` has been drained, instructing the app coordinator to tear down cleanly and exit.
+    QuitForUpdate,
     /// Trigger an on-demand provider quota refresh from the mini popover `用量` tab.
     RefreshQuotas,
     /// Request an immediate lightweight snapshot refresh.
@@ -832,11 +851,41 @@ impl Default for TrayStatusSummary {
     }
 }
 
+/// Unified quick-switch context window presets shared by tray popover and desktop AI Tools page.
+pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = &[
+    ("128K", 131_072),
+    ("200K", 200_000),
+    ("256K", 262_144),
+    ("512K", 524_288),
+    ("1M", 1_048_576),
+];
+
+/// Format context window token caps compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
+pub fn format_tray_context_cap(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        if tokens.is_multiple_of(1_048_576) {
+            format!("{}M", tokens / 1_048_576)
+        } else if tokens.is_multiple_of(1_000_000) {
+            format!("{}M", tokens / 1_000_000)
+        } else {
+            format!("{:.1}M", tokens as f64 / 1_000_000.0)
+        }
+    } else if tokens >= 1_024 && tokens.is_multiple_of(1_024) && !tokens.is_multiple_of(1_000) {
+        format!("{}K", tokens / 1_024)
+    } else if tokens >= 1_000 {
+        format!("{}K", (tokens + 500) / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
 /// Compact AI tool row rendered in the mini popover `AI 工具` tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayAgentItem {
     /// Agent plugin ID (e.g. `"agent-claude"`).
     pub id: String,
+    /// Canonical agent key used by `ModelPolicyDto` (e.g. `"claude"`).
+    pub agent_id: String,
     /// Friendly display name (e.g. `"Claude Code"`).
     pub name: String,
     /// Effective active model name (agent-specific override or gateway default route).
@@ -847,6 +896,10 @@ pub struct TrayAgentItem {
     pub synced: bool,
     /// Ownership mode label (`合并共管` / `全权接管` / `私有保留`).
     pub mode_label: String,
+    /// Explicit per-agent context cap override (`None` = follow global policy).
+    pub context_cap: Option<u64>,
+    /// Global gateway context cap used when `context_cap` is `None`.
+    pub global_context_cap: Option<u64>,
 }
 
 /// Compact provider quota progress row rendered in the mini popover `用量` tab.
@@ -877,6 +930,44 @@ pub struct TrayMcpItem {
     pub url: String,
 }
 
+/// Lifecycle phase of an in-place tray update (`check -> download -> apply -> relaunch`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TrayUpdatePhase {
+    /// No active update operation.
+    #[default]
+    Idle,
+    /// Checking for application and/or safe plugin updates.
+    Checking,
+    /// Downloading and verifying a staged application OTA package.
+    Downloading {
+        /// Target desktop version without leading `v`.
+        version: String,
+    },
+    /// Draining local `zenpied` and arming the atomic `--relaunch` replacer.
+    Applying {
+        /// Target desktop version without leading `v`.
+        version: String,
+    },
+    /// Staged and verified update ready to apply & restart.
+    Ready {
+        /// Target desktop version without leading `v`.
+        version: String,
+    },
+    /// Last check/download/apply attempt failed with a user-facing reason.
+    Failed(String),
+}
+
+impl TrayUpdatePhase {
+    /// Returns `true` while a tray update check, download, or apply step is actively running
+    /// (used to guard against re-entrant clicks).
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Downloading { .. } | Self::Applying { .. }
+        )
+    }
+}
+
 /// Full lightweight snapshot shared between the background sync worker, tray menu, and mini popover.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraySnapshot {
@@ -890,8 +981,10 @@ pub struct TraySnapshot {
     pub demo_mode: bool,
     /// Whether a gateway pause/resume transition is currently in progress.
     pub gateway_busy: bool,
-    /// Whether an update check is currently running.
+    /// Whether an update check/download/apply is currently running.
     pub checking_updates: bool,
+    /// Fine-grained phase of the tray update lifecycle.
+    pub update_phase: TrayUpdatePhase,
     /// Short transient status message (e.g. update check result or error).
     pub status_notice: Option<String>,
     /// Detected AI tools with active model and provider badge.
@@ -917,6 +1010,7 @@ impl Default for TraySnapshot {
             demo_mode: false,
             gateway_busy: false,
             checking_updates: false,
+            update_phase: TrayUpdatePhase::Idle,
             status_notice: None,
             agents: Vec::new(),
             quotas: Vec::new(),
@@ -948,31 +1042,41 @@ impl TraySnapshot {
             demo_mode: true,
             gateway_busy: false,
             checking_updates: false,
+            update_phase: TrayUpdatePhase::Idle,
             status_notice: None,
             agents: vec![
                 TrayAgentItem {
                     id: "agent-claude".into(),
+                    agent_id: "claude".into(),
                     name: "Claude Code".into(),
                     active_model: "claude-sonnet-4".into(),
                     provider_badge: "Anthropic".into(),
                     synced: true,
                     mode_label: "合并共管".into(),
+                    context_cap: Some(524_288),
+                    global_context_cap: Some(524_288),
                 },
                 TrayAgentItem {
                     id: "agent-codex".into(),
+                    agent_id: "codex".into(),
                     name: "Codex".into(),
                     active_model: "gpt-5.2-codex".into(),
                     provider_badge: "OpenAI".into(),
                     synced: true,
                     mode_label: "合并共管".into(),
+                    context_cap: None,
+                    global_context_cap: Some(524_288),
                 },
                 TrayAgentItem {
                     id: "agent-opencode".into(),
+                    agent_id: "opencode".into(),
                     name: "OpenCode".into(),
                     active_model: "gemini-2.5-pro".into(),
                     provider_badge: "Google".into(),
                     synced: true,
                     mode_label: "合并共管".into(),
+                    context_cap: Some(200_000),
+                    global_context_cap: Some(524_288),
                 },
             ],
             quotas: vec![
@@ -1130,6 +1234,71 @@ pub fn tray_update_menu_label(summary: &TrayStatusSummary, checking: bool) -> St
     }
 }
 
+/// Format the live everyday-Chinese label for the direct-update button in the right-click tray
+/// quick menu and mini popover Gateway tab.
+pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePhase) -> String {
+    fn clean_ver(v: &str) -> &str {
+        v.trim().trim_start_matches('v')
+    }
+    match phase {
+        TrayUpdatePhase::Checking => "正在检查更新…".into(),
+        TrayUpdatePhase::Downloading { version } => {
+            format!("正在下载 v{}…", clean_ver(version))
+        }
+        TrayUpdatePhase::Applying { version } => {
+            format!("正在重启更新 v{}…", clean_ver(version))
+        }
+        TrayUpdatePhase::Ready { version } => {
+            format!("立即重启更新 v{}", clean_ver(version))
+        }
+        TrayUpdatePhase::Failed(_) => match summary.update_version.as_deref() {
+            Some(ver) => format!("重试更新 v{}", clean_ver(ver)),
+            None => "更新失败（点击重试）".into(),
+        },
+        TrayUpdatePhase::Idle => match summary.update_version.as_deref() {
+            Some(ver) => format!("立即更新 v{}", clean_ver(ver)),
+            None => "检查并更新".into(),
+        },
+    }
+}
+
+/// Format the concise right-side action hint shown on the mini popover Gateway update row.
+pub fn tray_update_action_hint(
+    summary: &TrayStatusSummary,
+    phase: &TrayUpdatePhase,
+) -> &'static str {
+    match phase {
+        TrayUpdatePhase::Checking
+        | TrayUpdatePhase::Downloading { .. }
+        | TrayUpdatePhase::Applying { .. } => "进行中…",
+        TrayUpdatePhase::Ready { .. } => "立即重启",
+        TrayUpdatePhase::Failed(_) => "重试",
+        TrayUpdatePhase::Idle => {
+            if summary.update_version.is_some() {
+                "直接更新"
+            } else {
+                "立即更新"
+            }
+        }
+    }
+}
+
+/// Format a concise tray notice summarizing safe ADR-0013 plugin updates executed when the
+/// desktop binary itself is already up to date.
+pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String {
+    let applied = outcome.applied.iter().filter(|r| r.applied).count();
+    let review = outcome.needs_individual_review.len();
+    let failed = outcome.failed.len();
+    match (applied, review, failed) {
+        (0, 0, 0) => "应用与插件均已是最新版本".into(),
+        (a, 0, 0) => format!("应用已是最新；已自动更新 {a} 个安全插件"),
+        (0, r, 0) => format!("应用已是最新；{r} 个插件更新需在主窗口确认权限"),
+        (a, r, 0) => format!("应用已是最新；已更新 {a} 个插件，另有 {r} 个需在主窗口确认权限"),
+        (0, 0, f) => format!("应用已是最新；{f} 个插件更新检查失败"),
+        (a, r, f) => format!("应用已是最新；已更新 {a} 个插件，{r} 个需确认，{f} 个失败"),
+    }
+}
+
 /// Format concise multi-line tray icon hover tooltip text.
 pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
     let port = format_port_label(&summary.gateway_addr);
@@ -1281,6 +1450,11 @@ enum SyncCommand {
     RefreshQuotas,
     ToggleGateway,
     CheckUpdates,
+    UpdateNow,
+    SetAgentContextCap {
+        agent_id: String,
+        cap: Option<u64>,
+    },
     SetIdle(bool),
     GracefulShutdown {
         scope: QuitScope,
@@ -1318,6 +1492,19 @@ impl TraySyncHandle {
     /// Trigger a manual OTA update check.
     pub fn check_updates(&self) {
         let _ = self.tx.send(SyncCommand::CheckUpdates);
+    }
+
+    /// Trigger a direct check -> download -> verify -> apply & relaunch update flow (or safe
+    /// ADR-0013 plugin updates when the app itself is already up to date).
+    pub fn update_now(&self) {
+        let _ = self.tx.send(SyncCommand::UpdateNow);
+    }
+
+    /// Persist a per-agent context window cap (`None` = follow global policy) via gateway admin API.
+    pub fn set_agent_context_cap(&self, agent_id: String, cap: Option<u64>) {
+        let _ = self
+            .tx
+            .send(SyncCommand::SetAgentContextCap { agent_id, cap });
     }
 
     /// Notify the sync worker whether the desktop app has entered or exited pure tray-idle mode
@@ -1437,20 +1624,27 @@ fn build_agent_items(
     host: Option<&LocalHost>,
     config_dir: &Path,
     router: Option<&RouterConfigDto>,
+    model_policy: Option<&ModelPolicyDto>,
 ) -> Vec<TrayAgentItem> {
     let policies = load_agent_sync_policies(config_dir);
     let default_route = router
         .and_then(|r| r.default_route.clone())
         .or_else(|| router.and_then(|r| r.routes.first().map(|rt| rt.name.clone())))
         .unwrap_or_else(|| "默认路由".into());
+    let global_context_cap = model_policy.and_then(|mp| mp.global_max_context_tokens);
 
     let Some(host) = host else {
         return Vec::new();
     };
     let states = host.agent_sync_states();
+    let detections = host.detect_agents();
     let mut rows = Vec::new();
     for p in host.plugins() {
         if !p.slots.iter().any(|s| s == "agent") {
+            continue;
+        }
+        let detected = detections.get(&p.id).is_some_and(|(found, _)| *found);
+        if p.state != LocalState::Active || !detected {
             continue;
         }
         let policy = policies.get(&p.id).cloned().unwrap_or_default();
@@ -1460,14 +1654,20 @@ fn build_agent_items(
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| default_route.clone());
         let provider_badge = provider_badge_for_model(&active_model, router);
-        let synced = states.contains_key(&p.id) || p.state == LocalState::Active;
+        let synced = states.contains_key(&p.id);
+        let agent_id = p.id.strip_prefix("agent-").unwrap_or(&p.id).to_string();
+        let context_cap =
+            model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
         rows.push(TrayAgentItem {
             id: p.id,
+            agent_id,
             name: p.name,
             active_model,
             provider_badge,
             synced,
             mode_label: policy.mode.label().into(),
+            context_cap,
+            global_context_cap,
         });
     }
     rows.sort_by(|a, b| b.synced.cmp(&a.synced).then_with(|| a.name.cmp(&b.name)));
@@ -1494,17 +1694,14 @@ fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaItem> {
                     entry.label.clone()
                 }
             });
-        let primary_win = q
-            .windows
-            .iter()
-            .find(|w| !w.aside)
-            .or_else(|| q.windows.first());
+        let primary_win = q.windows.iter().find(|w| !w.aside).or(q.windows.first());
         let used_pct = primary_win.and_then(|w| {
+            let ratio_pct = match (w.used, w.limit) {
+                (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
+                _ => None,
+            };
             w.usage_percent
-                .or_else(|| match (w.used, w.limit) {
-                    (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
-                    _ => None,
-                })
+                .or(ratio_pct)
                 .map(|pct| pct.clamp(0.0, 100.0) as f32)
         });
         let remaining_text = if let Some(pct) = used_pct {
@@ -1621,7 +1818,9 @@ async fn pull_live_snapshot(
         return true;
     }
 
-    let router = admin.router_config().await.ok();
+    let (router, model_policy) = tokio::join!(admin.router_config(), admin.model_policy());
+    let router = router.ok();
+    let model_policy = model_policy.ok();
     let mcp_servers = if status.mcp_enabled {
         admin
             .mcp_servers()
@@ -1641,7 +1840,7 @@ async fn pull_live_snapshot(
     } else {
         0
     };
-    let agents = build_agent_items(host, &dirs.config, router.as_ref());
+    let agents = build_agent_items(host, &dirs.config, router.as_ref(), model_policy.as_ref());
     let active_agents = agents.len();
 
     store.update(|snap| {
@@ -1711,6 +1910,28 @@ pub fn spawn_tray_sync_worker_with_options(
     ensure_daemon_on_start: bool,
     on_changed: Arc<dyn Fn() + Send + Sync>,
 ) -> TraySyncHandle {
+    spawn_tray_sync_worker_with_callbacks(
+        store,
+        dirs,
+        daemon_preexisting,
+        start_idle,
+        ensure_daemon_on_start,
+        on_changed,
+        None,
+    )
+}
+
+/// Spawn the background tray sync worker with an explicit `on_quit_for_update` callback fired once
+/// a direct tray update has drained local `zenpied` and armed a single `--relaunch` replacer.
+pub fn spawn_tray_sync_worker_with_callbacks(
+    store: TrayStore,
+    dirs: Dirs,
+    daemon_preexisting: bool,
+    start_idle: bool,
+    ensure_daemon_on_start: bool,
+    on_changed: Arc<dyn Fn() + Send + Sync>,
+    on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> TraySyncHandle {
     let (tx, rx) = unbounded_channel::<SyncCommand>();
     let _ = std::thread::Builder::new()
         .name("zenpie-tray-sync".into())
@@ -1728,6 +1949,7 @@ pub fn spawn_tray_sync_worker_with_options(
                 start_idle,
                 ensure_daemon_on_start,
                 on_changed,
+                on_quit_for_update,
                 rx,
             ));
             crate::tray_memory::collect_allocator_memory();
@@ -1735,12 +1957,13 @@ pub fn spawn_tray_sync_worker_with_options(
     TraySyncHandle { tx }
 }
 
-async fn open_local_host_refreshed(dirs: &Dirs) -> Option<LocalHost> {
+async fn open_local_host_refreshed(dirs: &Dirs) -> Option<Arc<LocalHost>> {
     let host = LocalHost::open_for_current_user_dirs(dirs.clone()).ok()?;
     let _ = host.refresh().await;
-    Some(host)
+    Some(Arc::new(host))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_sync_loop(
     store: TrayStore,
     dirs: Dirs,
@@ -1748,6 +1971,7 @@ async fn run_sync_loop(
     start_idle: bool,
     ensure_daemon_on_start: bool,
     on_changed: Arc<dyn Fn() + Send + Sync>,
+    on_quit_for_update: Option<Arc<dyn Fn() + Send + Sync>>,
     mut rx: UnboundedReceiver<SyncCommand>,
 ) {
     let mut owned_daemon = !daemon_preexisting;
@@ -1758,17 +1982,53 @@ async fn run_sync_loop(
     };
     let mut throttle = crate::tray_memory::TrayRefreshThrottle::new(initial_mode);
     let mut host = open_local_host_refreshed(&dirs).await;
+    let mut updater: Option<DesktopUpdater> = None;
 
-    // Initial lightweight cached update check; drop DesktopUpdater immediately afterward so
-    // an idle reqwest/rustls HTTP client is never pinned in tray RAM.
+    // Initial lightweight cached update check: preserve `DesktopUpdater` only when an update is
+    // actually available or staged so `UpdateNow` reuses the discovered `ReleaseOffer` directly
+    // without re-checking, while keeping zero idle HTTP client pinned when already up to date.
     if !DesktopUpdater::auto_disabled()
         && let Ok(mut u) = DesktopUpdater::for_current_process_dirs(dirs.clone())
-        && u.prefs().auto_check
-        && let UpdateState::Available(offer) = u.check_cached(false).await
     {
-        let ver = offer.version.clone();
-        store.update(|s| s.summary.update_version = Some(ver));
-        on_changed();
+        if u.hydrate_from_shared_or_staged() {
+            match u.state().clone() {
+                UpdateState::Ready(prep) => {
+                    let ver = prep.version.clone();
+                    store.update(|s| {
+                        s.summary.update_version = Some(ver.clone());
+                        s.update_phase = TrayUpdatePhase::Ready { version: ver };
+                    });
+                    updater = Some(u);
+                    on_changed();
+                }
+                UpdateState::Available(offer) => {
+                    let ver = offer.version.clone();
+                    store.update(|s| s.summary.update_version = Some(ver));
+                    updater = Some(u);
+                    on_changed();
+                }
+                _ => {}
+            }
+        } else if u.prefs().auto_check {
+            match u.check_cached(false).await.clone() {
+                UpdateState::Available(offer) => {
+                    let ver = offer.version.clone();
+                    store.update(|s| s.summary.update_version = Some(ver));
+                    updater = Some(u);
+                    on_changed();
+                }
+                UpdateState::Ready(prep) => {
+                    let ver = prep.version.clone();
+                    store.update(|s| {
+                        s.summary.update_version = Some(ver.clone());
+                        s.update_phase = TrayUpdatePhase::Ready { version: ver };
+                    });
+                    updater = Some(u);
+                    on_changed();
+                }
+                _ => {}
+            }
+        }
     }
 
     let mut admin: Option<(AdminClient, String)> = None;
@@ -1806,7 +2066,7 @@ async fn run_sync_loop(
             client,
             addr,
             &dirs,
-            host.as_ref(),
+            host.as_deref(),
             &store,
             on_changed.as_ref(),
             false,
@@ -1817,7 +2077,7 @@ async fn run_sync_loop(
             admin = None;
         }
     } else {
-        let agents = build_agent_items(host.as_ref(), &dirs.config, None);
+        let agents = build_agent_items(host.as_deref(), &dirs.config, None, None);
         store.update(|snap| {
             snap.summary.gateway_running = false;
             snap.summary.active_agents = agents.len();
@@ -1838,7 +2098,7 @@ async fn run_sync_loop(
                     &conn.0,
                     &conn.1,
                     &dirs,
-                    host.as_ref(),
+                    host.as_deref(),
                     &store,
                     on_changed.as_ref(),
                     lightweight,
@@ -1851,7 +2111,7 @@ async fn run_sync_loop(
                 }
             } else if host.is_some() {
                 // Still show locally installed agents even before gateway finishes booting.
-                let agents = build_agent_items(host.as_ref(), &dirs.config, None);
+                let agents = build_agent_items(host.as_deref(), &dirs.config, None, None);
                 store.update(|snap| {
                     snap.summary.gateway_running = false;
                     snap.summary.active_agents = agents.len();
@@ -1877,8 +2137,10 @@ async fn run_sync_loop(
                         cmd,
                         &dirs,
                         &mut host,
+                        &mut updater,
                         &store,
                         on_changed.as_ref(),
+                        on_quit_for_update.as_deref(),
                         &mut admin,
                         &mut stream,
                         &mut owned_daemon,
@@ -1899,7 +2161,7 @@ async fn run_sync_loop(
                             client,
                             addr,
                             &dirs,
-                            host.as_ref(),
+                            host.as_deref(),
                             &store,
                             on_changed.as_ref(),
                             lightweight,
@@ -1932,7 +2194,7 @@ async fn run_sync_loop(
                                     client,
                                     addr,
                                     &dirs,
-                                    host.as_ref(),
+                                    host.as_deref(),
                                     &store,
                                     on_changed.as_ref(),
                                     lightweight,
@@ -1954,7 +2216,7 @@ async fn run_sync_loop(
                                     client,
                                     addr,
                                     &dirs,
-                                    host.as_ref(),
+                                    host.as_deref(),
                                     &store,
                                     on_changed.as_ref(),
                                     lightweight,
@@ -1976,8 +2238,10 @@ async fn run_sync_loop(
                         cmd,
                         &dirs,
                         &mut host,
+                        &mut updater,
                         &store,
                         on_changed.as_ref(),
+                        on_quit_for_update.as_deref(),
                         &mut admin,
                         &mut stream,
                         &mut owned_daemon,
@@ -1995,13 +2259,48 @@ async fn run_sync_loop(
     }
 }
 
+async fn run_tray_safe_plugin_updates(
+    dirs: &Dirs,
+    admin: &mut Option<(AdminClient, String)>,
+    host: &mut Option<Arc<LocalHost>>,
+) -> String {
+    if admin.is_none() {
+        *admin = probe_local_admin(dirs).await;
+    }
+    let Some((client, _)) = admin.as_ref() else {
+        return "当前已是最新版本".into();
+    };
+    if host.is_none() {
+        *host = open_local_host_refreshed(dirs).await;
+    }
+    let center = PluginCenter::new(
+        client.clone(),
+        host.clone(),
+        dirs.data.clone(),
+        dirs.cache.clone(),
+    );
+    if let Err(err) = center.sync_catalog(None, true, false).await {
+        tracing::warn!("tray plugin catalog sync failed: {err}");
+        return "应用已是最新（插件仓库同步失败，请检查网络或代理）".into();
+    }
+    match center.batch_update_unchanged_local().await {
+        Ok(outcome) => format_tray_plugin_update_notice(&outcome),
+        Err(err) => {
+            tracing::warn!("tray safe plugin update failed: {err}");
+            "应用已是最新（安全插件更新检查失败）".into()
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_sync_command(
     cmd: SyncCommand,
     dirs: &Dirs,
-    host: &mut Option<LocalHost>,
+    host: &mut Option<Arc<LocalHost>>,
+    updater: &mut Option<DesktopUpdater>,
     store: &TrayStore,
     on_changed: &dyn Fn(),
+    on_quit_for_update: Option<&(dyn Fn() + Send + Sync)>,
     admin: &mut Option<(AdminClient, String)>,
     stream: &mut Option<zenpie_client::EventStream>,
     owned_daemon: &mut bool,
@@ -2012,9 +2311,9 @@ async fn handle_sync_command(
         SyncCommand::SetIdle(idle) => {
             if idle {
                 throttle.set_mode(crate::tray_memory::TraySyncMode::Idle);
-                // Release `LocalHost` (wasmi engine, reqwest HTTP client, scan/catalog caches)
-                // while hidden in tray; cached `TraySnapshot` keeps tooltip counts intact.
-                *host = None;
+                // Keep `LocalHost` warm across tray-idle so opening the tray popup never has to
+                // cold-rebuild the wasmi engine and re-scan local plugins from disk; only throttle
+                // background SSE pulls.
                 crate::tray_memory::collect_allocator_memory();
             } else {
                 throttle.set_mode(crate::tray_memory::TraySyncMode::Active);
@@ -2031,16 +2330,23 @@ async fn handle_sync_command(
                 *admin = probe_local_admin(dirs).await;
             }
             if let Some((client, addr)) = admin.as_ref() {
-                let ok =
-                    pull_live_snapshot(client, addr, dirs, host.as_ref(), store, on_changed, false)
-                        .await;
+                let ok = pull_live_snapshot(
+                    client,
+                    addr,
+                    dirs,
+                    host.as_deref(),
+                    store,
+                    on_changed,
+                    false,
+                )
+                .await;
                 throttle.mark_pulled(std::time::Instant::now());
                 if !ok {
                     *admin = None;
                     *stream = None;
                 }
             } else {
-                let agents = build_agent_items(host.as_ref(), &dirs.config, None);
+                let agents = build_agent_items(host.as_deref(), &dirs.config, None, None);
                 store.update(|s| {
                     s.summary.gateway_running = false;
                     s.summary.active_agents = agents.len();
@@ -2048,10 +2354,62 @@ async fn handle_sync_command(
                 });
                 on_changed();
             }
-            if throttle.mode() == crate::tray_memory::TraySyncMode::Idle {
-                *host = None;
-                crate::tray_memory::collect_allocator_memory();
+            false
+        }
+        SyncCommand::SetAgentContextCap { agent_id, cap } => {
+            store.update(|s| {
+                for agent in &mut s.agents {
+                    if agent.agent_id == agent_id {
+                        agent.context_cap = cap;
+                    }
+                }
+            });
+            on_changed();
+
+            if admin.is_none() {
+                *admin = probe_local_admin(dirs).await;
             }
+            let Some((client, _)) = admin.as_ref() else {
+                store.update(|s| {
+                    s.status_notice = Some("本地服务未运行，无法保存上下文上限".into());
+                });
+                on_changed();
+                return false;
+            };
+            let mut policy = client.model_policy().await.unwrap_or_default();
+            match cap {
+                Some(tokens) => {
+                    policy
+                        .per_agent_max_context_tokens
+                        .insert(agent_id.clone(), tokens);
+                }
+                None => {
+                    policy.per_agent_max_context_tokens.remove(&agent_id);
+                }
+            }
+            match client.put_model_policy(&policy).await {
+                Ok(saved) => {
+                    let cap_label = cap
+                        .map(format_tray_context_cap)
+                        .unwrap_or_else(|| "跟随全局".to_string());
+                    store.update(|s| {
+                        for agent in &mut s.agents {
+                            agent.global_context_cap = saved.global_max_context_tokens;
+                            agent.context_cap = saved
+                                .per_agent_max_context_tokens
+                                .get(&agent.agent_id)
+                                .copied();
+                        }
+                        s.status_notice = Some(format!("已切换上下文上限为 {cap_label}"));
+                    });
+                }
+                Err(err) => {
+                    store.update(|s| {
+                        s.status_notice = Some(format!("切换上下文上限失败：{err}"));
+                    });
+                }
+            }
+            on_changed();
             false
         }
         SyncCommand::RefreshQuotas => {
@@ -2128,7 +2486,7 @@ async fn handle_sync_command(
                                 &client,
                                 &addr,
                                 dirs,
-                                host.as_ref(),
+                                host.as_deref(),
                                 store,
                                 on_changed,
                                 lightweight,
@@ -2159,49 +2517,69 @@ async fn handle_sync_command(
             false
         }
         SyncCommand::CheckUpdates => {
+            if store.snapshot().update_phase.is_busy() {
+                return false;
+            }
             store.update(|s| {
                 s.checking_updates = true;
+                s.update_phase = TrayUpdatePhase::Checking;
                 s.status_notice = Some("正在检查更新…".into());
             });
             on_changed();
-            if let Ok(mut u) = DesktopUpdater::for_current_process_dirs(dirs.clone()) {
-                match u.check_cached(true).await {
+            if updater.is_none() {
+                *updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
+            }
+            if let Some(u) = updater.as_mut() {
+                let _ = u.refresh_http_client();
+                match u.check_cached(true).await.clone() {
                     UpdateState::Available(offer) => {
                         let ver = offer.version.clone();
                         store.update(|s| {
                             s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Idle;
                             s.summary.update_version = Some(ver.clone());
-                            s.status_notice = Some(format!("发现新版本 v{ver}，可在主窗口更新"));
+                            s.status_notice = Some(format!("发现新版本 v{ver}，点击即可直接更新"));
                         });
                     }
                     UpdateState::UpToDate => {
+                        let notice = run_tray_safe_plugin_updates(dirs, admin, host).await;
                         store.update(|s| {
                             s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Idle;
                             s.summary.update_version = None;
-                            s.status_notice = Some("当前已是最新版本".into());
+                            s.status_notice = Some(notice);
                         });
+                        *updater = None;
                     }
                     UpdateState::Ready(prep) => {
                         let ver = prep.version.clone();
                         store.update(|s| {
                             s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Ready {
+                                version: ver.clone(),
+                            };
                             s.summary.update_version = Some(ver.clone());
-                            s.status_notice = Some(format!("v{ver} 已就绪，重启即可更新"));
+                            s.status_notice = Some(format!("v{ver} 已就绪，点击立即重启更新"));
                         });
                     }
                     UpdateState::Failed(msg) => {
                         store.update(|s| {
                             s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Failed(msg.clone());
                             s.status_notice = Some(format!("检查更新失败：{msg}"));
                         });
                     }
                     _ => {
-                        store.update(|s| s.checking_updates = false);
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Idle;
+                        });
                     }
                 }
             } else {
                 store.update(|s| {
                     s.checking_updates = false;
+                    s.update_phase = TrayUpdatePhase::Failed("当前构建未启用自动更新".into());
                     s.status_notice = Some("当前构建未启用自动更新".into());
                 });
             }
@@ -2211,9 +2589,173 @@ async fn handle_sync_command(
             on_changed();
             false
         }
+        SyncCommand::UpdateNow => {
+            if store.snapshot().update_phase.is_busy() {
+                return false;
+            }
+            if updater.is_none() {
+                *updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
+            }
+            let Some(u) = updater.as_mut() else {
+                store.update(|s| {
+                    s.checking_updates = false;
+                    s.update_phase = TrayUpdatePhase::Failed("当前构建未启用自动更新".into());
+                    s.status_notice = Some("当前构建未启用自动更新".into());
+                });
+                on_changed();
+                return false;
+            };
+            let _ = u.refresh_http_client();
+            let _ = u.hydrate_from_shared_or_staged();
+
+            // 1. Resolve target offer or ready package (reusing cached discovery without re-checking).
+            let mut ready_version = match u.state() {
+                UpdateState::Ready(prep) => Some(prep.version.clone()),
+                _ => None,
+            };
+            let mut offer_to_download = match u.state() {
+                UpdateState::Available(offer) => Some(offer.clone()),
+                _ => None,
+            };
+
+            if ready_version.is_none() && offer_to_download.is_none() {
+                store.update(|s| {
+                    s.checking_updates = true;
+                    s.update_phase = TrayUpdatePhase::Checking;
+                    s.status_notice = Some("正在检查更新…".into());
+                });
+                on_changed();
+                match u.check_cached(true).await.clone() {
+                    UpdateState::Available(offer) => {
+                        offer_to_download = Some(offer);
+                    }
+                    UpdateState::Ready(prep) => {
+                        ready_version = Some(prep.version);
+                    }
+                    UpdateState::UpToDate => {
+                        let notice = run_tray_safe_plugin_updates(dirs, admin, host).await;
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Idle;
+                            s.summary.update_version = None;
+                            s.status_notice = Some(notice);
+                        });
+                        *updater = None;
+                        if throttle.mode() == crate::tray_memory::TraySyncMode::Idle {
+                            crate::tray_memory::collect_allocator_memory();
+                        }
+                        on_changed();
+                        return false;
+                    }
+                    UpdateState::Failed(msg) => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Failed(msg.clone());
+                            s.status_notice = Some(format!("检查更新失败：{msg}"));
+                        });
+                        on_changed();
+                        return false;
+                    }
+                    _ => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Idle;
+                        });
+                        on_changed();
+                        return false;
+                    }
+                }
+            }
+
+            // 2. Download, verify (4x SHA-256), and stage if not already ready on disk.
+            if ready_version.is_none()
+                && let Some(offer) = offer_to_download
+            {
+                let ver = offer.version.clone();
+                store.update(|s| {
+                    s.checking_updates = true;
+                    s.summary.update_version = Some(ver.clone());
+                    s.update_phase = TrayUpdatePhase::Downloading {
+                        version: ver.clone(),
+                    };
+                    s.status_notice = Some(format!("正在下载并校验 v{ver}…"));
+                });
+                on_changed();
+                match u.download_and_arm(offer).await {
+                    Ok(prep) => {
+                        ready_version = Some(prep.version.clone());
+                    }
+                    Err(err) => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Failed(err.to_string());
+                            s.status_notice = Some(format!("下载 v{ver} 失败：{err}"));
+                        });
+                        on_changed();
+                        return false;
+                    }
+                }
+            }
+
+            // 3. Drain local `zenpied`, cancel background helper, arm single `--relaunch` helper,
+            //    and signal `main.rs` to quit cleanly so the swap & relaunch runs immediately.
+            if let Some(ver) = ready_version {
+                store.update(|s| {
+                    s.checking_updates = true;
+                    s.summary.update_version = Some(ver.clone());
+                    s.update_phase = TrayUpdatePhase::Applying {
+                        version: ver.clone(),
+                    };
+                    s.status_notice = Some(format!("正在重启并更新 v{ver}…"));
+                });
+                on_changed();
+                *stream = None;
+                *admin = None;
+                match u.restart_to_apply(None).await {
+                    Ok(armed) => {
+                        armed.keep_until_exit();
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Ready {
+                                version: ver.clone(),
+                            };
+                            s.status_notice = Some(format!("正在重启以应用 v{ver}…"));
+                        });
+                        on_changed();
+                        if let Some(cb) = on_quit_for_update {
+                            cb();
+                        }
+                    }
+                    Err(err) => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Ready {
+                                version: ver.clone(),
+                            };
+                            s.status_notice = Some(format!(
+                                "v{ver} 已下载完成，自动重启失败（重启即可生效）：{err}"
+                            ));
+                        });
+                        on_changed();
+                    }
+                }
+            }
+            false
+        }
         SyncCommand::GracefulShutdown { scope, reply } => {
             *stream = None;
             *host = None;
+            if let Some(u) = updater.as_mut() {
+                if scope == QuitScope::UiOnly {
+                    // Never let an un-restarted background helper try to replace `zenpied.exe`
+                    // when the user chose UI-only exit (leaving `zenpied` running). Note that a
+                    // `QuitForUpdate` `--relaunch` helper was already detached via `keep_until_exit`.
+                    u.cancel_armed_background();
+                } else {
+                    u.keep_armed_until_exit();
+                }
+            }
+            *updater = None;
             let active_admin = admin.take();
             if scope.should_stop_daemon(*owned_daemon)
                 && stop_local_daemon_ipc(dirs).await.is_err()
@@ -2285,7 +2827,8 @@ mod tests {
         assert_eq!(qmenu.bounds.height, 252.0);
         assert_eq!(qmenu.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
 
-        // Icon inside Windows 11 overflow flyout above the taskbar: sits 6px above the icon top.
+        // Icon inside Windows 11 overflow flyout above the taskbar: docks stably 6px above the
+        // taskbar work-area bottom so the popup never floats mid-screen after the flyout closes.
         let overflow_icon = RectF::new(1360.0, 940.0, 32.0, 32.0);
         let overflow_anchor = TrayAnchor {
             anchor_rect: overflow_icon,
@@ -2298,7 +2841,7 @@ mod tests {
         assert_eq!(overflow_placed.bounds.x, overflow_icon.x);
         assert_eq!(
             overflow_placed.bounds.bottom(),
-            overflow_icon.y - POPOVER_EDGE_GAP
+            work.bottom() - POPOVER_EDGE_GAP
         );
     }
 
@@ -2856,5 +3399,270 @@ mod tests {
             ),
             PopupDismissDecision::DismissForegroundLost
         );
+    }
+
+    #[test]
+    fn tray_update_phase_labels_busy_guard_and_plugin_notices() {
+        let mut summary = TrayStatusSummary::default();
+        assert!(!TrayUpdatePhase::Idle.is_busy());
+        assert!(TrayUpdatePhase::Checking.is_busy());
+        assert!(
+            TrayUpdatePhase::Downloading {
+                version: "0.5.0".into()
+            }
+            .is_busy()
+        );
+        assert!(
+            TrayUpdatePhase::Applying {
+                version: "0.5.0".into()
+            }
+            .is_busy()
+        );
+        assert!(
+            !TrayUpdatePhase::Ready {
+                version: "0.5.0".into()
+            }
+            .is_busy()
+        );
+        assert!(!TrayUpdatePhase::Failed("timeout".into()).is_busy());
+
+        assert_eq!(
+            tray_update_phase_label(&summary, &TrayUpdatePhase::Idle),
+            "检查并更新"
+        );
+        assert_eq!(
+            tray_update_action_hint(&summary, &TrayUpdatePhase::Idle),
+            "立即更新"
+        );
+
+        summary.update_version = Some("v0.5.0".into());
+        assert_eq!(
+            tray_update_phase_label(&summary, &TrayUpdatePhase::Idle),
+            "立即更新 v0.5.0"
+        );
+        assert_eq!(
+            tray_update_action_hint(&summary, &TrayUpdatePhase::Idle),
+            "直接更新"
+        );
+        assert_eq!(
+            tray_update_phase_label(
+                &summary,
+                &TrayUpdatePhase::Downloading {
+                    version: "0.5.0".into()
+                }
+            ),
+            "正在下载 v0.5.0…"
+        );
+        assert_eq!(
+            tray_update_phase_label(
+                &summary,
+                &TrayUpdatePhase::Applying {
+                    version: "0.5.0".into()
+                }
+            ),
+            "正在重启更新 v0.5.0…"
+        );
+        assert_eq!(
+            tray_update_phase_label(
+                &summary,
+                &TrayUpdatePhase::Ready {
+                    version: "0.5.0".into()
+                }
+            ),
+            "立即重启更新 v0.5.0"
+        );
+        assert_eq!(
+            tray_update_phase_label(&summary, &TrayUpdatePhase::Failed("net".into())),
+            "重试更新 v0.5.0"
+        );
+
+        let all_fresh = BatchUpdateOutcome {
+            applied: Vec::new(),
+            needs_individual_review: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice(&all_fresh),
+            "应用与插件均已是最新版本"
+        );
+        let one_applied = BatchUpdateOutcome {
+            applied: vec![zenpie_api::ApplyUpdateResult {
+                applied: true,
+                id: Some("provider-zenmux".into()),
+                version: Some("1.0.3".into()),
+                rolled_back: None,
+                reason: None,
+            }],
+            needs_individual_review: Vec::new(),
+            failed: Vec::new(),
+        };
+        assert_eq!(
+            format_tray_plugin_update_notice(&one_applied),
+            "应用已是最新；已自动更新 1 个安全插件"
+        );
+    }
+
+    #[tokio::test]
+    async fn tray_update_now_ignores_reentrant_clicks_while_busy() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs");
+        let store = TrayStore::new(TraySnapshot {
+            checking_updates: true,
+            update_phase: TrayUpdatePhase::Downloading {
+                version: "0.5.0".into(),
+            },
+            ..TraySnapshot::default()
+        });
+        let changed = Arc::new(AtomicU64::new(0));
+        let changed_c = Arc::clone(&changed);
+        let mut host = None;
+        let mut updater = None;
+        let mut admin = None;
+        let mut stream = None;
+        let mut owned = false;
+        let mut paused = false;
+        let mut throttle =
+            crate::tray_memory::TrayRefreshThrottle::new(crate::tray_memory::TraySyncMode::Active);
+        let should_exit = handle_sync_command(
+            SyncCommand::UpdateNow,
+            &dirs,
+            &mut host,
+            &mut updater,
+            &store,
+            &move || {
+                changed_c.fetch_add(1, Ordering::SeqCst);
+            },
+            None,
+            &mut admin,
+            &mut stream,
+            &mut owned,
+            &mut paused,
+            &mut throttle,
+        )
+        .await;
+        assert!(!should_exit);
+        assert_eq!(
+            changed.load(Ordering::SeqCst),
+            0,
+            "re-entrant UpdateNow while Downloading must be a strict no-op"
+        );
+        assert_eq!(
+            store.snapshot().update_phase,
+            TrayUpdatePhase::Downloading {
+                version: "0.5.0".into()
+            }
+        );
+    }
+
+    #[test]
+    fn tray_context_cap_formatting_and_presets_match_desktop_ui() {
+        assert_eq!(format_tray_context_cap(131_072), "128K");
+        assert_eq!(format_tray_context_cap(200_000), "200K");
+        assert_eq!(format_tray_context_cap(262_144), "256K");
+        assert_eq!(format_tray_context_cap(524_288), "512K");
+        assert_eq!(format_tray_context_cap(1_048_576), "1M");
+        let labels: Vec<&str> = TRAY_CONTEXT_PRESETS.iter().map(|(l, _)| *l).collect();
+        assert_eq!(labels, vec!["128K", "200K", "256K", "512K", "1M"]);
+    }
+
+    #[tokio::test]
+    async fn build_agent_items_filters_to_active_detected_tools_and_real_sync_state() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs");
+
+        let present_bin = if cfg!(windows) { "cmd" } else { "sh" };
+        let manifest = |id: &str, name: &str, module: &str, binary: &str| {
+            format!(
+                r#"
+schema_version = 1
+id = "{id}"
+name = "{name}"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test agent"
+
+[[modules]]
+slot = "agent"
+name = "{module}"
+cardinality = "multi"
+
+[capabilities]
+probe_binaries = ["{binary}"]
+"#
+            )
+        };
+
+        for (id, name, module, binary) in [
+            ("agent-present", "Present Tool", "present", present_bin),
+            (
+                "agent-missing",
+                "Missing Tool",
+                "missing",
+                "zenpie-definitely-missing-cli-9999",
+            ),
+            ("agent-disabled", "Disabled Tool", "disabled", present_bin),
+        ] {
+            let pdir = dirs.plugins().join(id);
+            std::fs::create_dir_all(&pdir).expect("mkdir plugin");
+            std::fs::write(pdir.join("plugin.toml"), manifest(id, name, module, binary))
+                .expect("write manifest");
+        }
+
+        let host = LocalHost::open_for_current_user_dirs(dirs.clone()).expect("open host");
+        host.refresh().await.expect("refresh");
+        for id in ["agent-present", "agent-missing", "agent-disabled"] {
+            let sha = host
+                .plugins()
+                .into_iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.sha256)
+                .expect("sha");
+            host.confirm(id, &sha).await.expect("confirm");
+        }
+        host.set_enabled("agent-present", true)
+            .await
+            .expect("enable present");
+        host.set_enabled("agent-missing", true)
+            .await
+            .expect("enable missing");
+        // Keep `agent-disabled` inactive on purpose.
+
+        // Only `agent-present` (Active && detected) appears, and `synced` is false before any sync.
+        let items = build_agent_items(Some(&host), &dirs.config, None, None);
+        assert_eq!(items.len(), 1, "items = {items:?}");
+        assert_eq!(items[0].id, "agent-present");
+        assert!(
+            !items[0].synced,
+            "active plugin without sync state must not report synced=true"
+        );
+
+        // Persist a real sync record and re-open LocalHost to verify `synced` becomes true.
+        std::fs::write(
+            dirs.agent_sync_state_path(),
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-present": {
+                        "last_snapshot_id": "snap-001",
+                        "last_synced_at": 1700000000u64,
+                        "managed_files_sha256": {},
+                        "drift_detected": false
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write sync state");
+        let host_synced = LocalHost::open_for_current_user_dirs(dirs.clone()).expect("reopen");
+        host_synced.refresh().await.expect("refresh synced");
+        let synced_items = build_agent_items(Some(&host_synced), &dirs.config, None, None);
+        assert_eq!(synced_items.len(), 1);
+        assert_eq!(synced_items[0].id, "agent-present");
+        assert!(synced_items[0].synced);
     }
 }

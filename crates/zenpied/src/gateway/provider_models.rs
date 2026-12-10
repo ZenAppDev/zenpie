@@ -127,12 +127,35 @@ pub(crate) fn capabilities_disables_reasoning(capabilities: &Option<Value>) -> b
         == Some(false)
 }
 
+fn strip_relay_and_bedrock_prefix(model_id: &str) -> String {
+    let mut s = model_id.trim().to_ascii_lowercase();
+    if s.starts_with('[')
+        && let Some(end) = s.find(']')
+    {
+        let tail = s[end + 1..].trim();
+        if !tail.is_empty() {
+            s = tail.to_string();
+        }
+    }
+    let tail = s.rsplit_once('/').map_or(s.as_str(), |(_, t)| t).trim();
+    for bedrock_prefix in [
+        "us.anthropic.",
+        "eu.anthropic.",
+        "apac.anthropic.",
+        "global.anthropic.",
+        "anthropic.",
+    ] {
+        if let Some(rest) = tail.strip_prefix(bedrock_prefix)
+            && !rest.is_empty()
+        {
+            return rest.to_string();
+        }
+    }
+    tail.to_string()
+}
+
 fn bare_model_id(model_id: &str) -> String {
-    model_id
-        .trim()
-        .rsplit_once('/')
-        .map_or(model_id.trim(), |(_, tail)| tail)
-        .to_ascii_lowercase()
+    strip_relay_and_bedrock_prefix(model_id)
 }
 
 fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
@@ -169,6 +192,16 @@ fn parse_claude_version(bare: &str) -> Option<(u32, u32)> {
     None
 }
 
+fn parse_two_part_version(rest: &str) -> Option<(u32, u32)> {
+    let mut parts = rest.split(['.', '-', '_', '@', ':']);
+    let maj = parts.next()?.parse::<u32>().ok()?;
+    let min = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    Some((maj, min))
+}
+
 /// Whether `model_id` is in the Claude 4.6 family (`4-6` / `4.6`), which rejects
 /// `output_config.effort = "xhigh"` with HTTP 400.
 pub(crate) fn is_claude_4_6_model(model_id: &str) -> bool {
@@ -176,9 +209,23 @@ pub(crate) fn is_claude_4_6_model(model_id: &str) -> bool {
     parse_claude_version(&bare) == Some((4, 6))
 }
 
-/// Whether `model_id` is an adaptive OpenAI Chat model (`gpt-5.1*`, `gpt-5.2*`, `gpt-5.3*`,
-/// `gpt-6*`, excluding `-codex` / `-pro` / `-chat` variants) that accepts
-/// `"reasoning_effort": "none"` on `/v1/chat/completions`.
+/// Whether `model_id` is Claude Sonnet 5.5 (`between_tools` off semantics).
+pub(crate) fn is_claude_sonnet_5_5_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    bare.contains("sonnet") && parse_claude_version(&bare) == Some((5, 5))
+}
+
+/// Whether `model_id` is an Anthropic model that cannot disable thinking (`claude-opus-5.5`, `fable-5*`, `mythos-5*`).
+pub(crate) fn is_claude_always_thinking_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    (bare.contains("opus") && parse_claude_version(&bare) == Some((5, 5)))
+        || bare.starts_with("fable-5")
+        || bare.starts_with("mythos-5")
+}
+
+/// Whether `model_id` is an adaptive OpenAI model (`gpt-5.1*`, `gpt-5.2*`, `gpt-5.3*`,
+/// `gpt-6*`, plus `gpt-5.3/5.4/5.5-codex`, excluding earlier `-codex` / `-pro` / `-chat` / `astra`
+/// variants) that accepts `"reasoning_effort": "none"`.
 pub(crate) fn is_openai_adaptive_none_model(model_id: &str) -> bool {
     let bare = bare_model_id(model_id);
     let Some(rest) = bare.strip_prefix("gpt-") else {
@@ -186,19 +233,25 @@ pub(crate) fn is_openai_adaptive_none_model(model_id: &str) -> bool {
     };
     if bare
         .split(['-', '_'])
-        .any(|seg| matches!(seg, "codex" | "pro" | "chat"))
+        .any(|seg| matches!(seg, "pro" | "chat" | "astra"))
+        || bare.starts_with("gpt-6.1-sol")
+        || bare.starts_with("gpt-6.2-sol")
     {
         return false;
     }
+    let is_codex = bare.split(['-', '_']).any(|seg| seg == "codex");
     let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
     if let Some((maj_s, min_s)) = ver_token.split_once('.') {
         let min_head = min_s.split('.').next().unwrap_or(min_s);
         if let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_head.parse::<u32>()) {
+            if is_codex {
+                return maj == 5 && (3..=5).contains(&min);
+            }
             return maj >= 6 || (maj == 5 && min >= 1);
         }
         false
     } else {
-        ver_token.parse::<u32>().is_ok_and(|maj| maj >= 6)
+        !is_codex && ver_token.parse::<u32>().is_ok_and(|maj| maj >= 6)
     }
 }
 
@@ -233,40 +286,57 @@ pub(crate) fn is_gemini_3_or_newer(model_id: &str) -> bool {
     num_token.parse::<u32>().is_ok_and(|major| major >= 3)
 }
 
+/// Whether `model_id` is Gemini 4 Neon / Hydrogen, which natively supports `thinkingLevel = "xhigh"`.
+pub(crate) fn is_gemini_4_xhigh_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    bare.starts_with("gemini-4-neon") || bare.starts_with("gemini-4-hydrogen")
+}
+
+/// Whether `model_id` is GLM 5.2+ (5.2, 5.3, 5.4, 6.x), which accepts discrete effort levels
+/// alongside `thinking: {type: "enabled"}` (rather than adaptive thinking).
+pub(crate) fn is_glm_effort_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    let Some(rest) = bare.strip_prefix("glm-") else {
+        return false;
+    };
+    parse_two_part_version(rest).is_some_and(|(maj, min)| maj > 5 || (maj == 5 && min >= 2))
+}
+
+/// Whether `model_id` is GLM 5.3+ (5.3, 5.4, 6.x), which cannot disable thinking.
+pub(crate) fn is_glm_always_thinking_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    let Some(rest) = bare.strip_prefix("glm-") else {
+        return false;
+    };
+    parse_two_part_version(rest).is_some_and(|(maj, min)| maj > 5 || (maj == 5 && min >= 3))
+}
+
+/// Whether `model_id` is a MiniMax always-thinking model (`M2*`, `M3.1*`, `M4*`) that rejects
+/// `thinking.type = "disabled"` on Anthropic-compatible endpoints (base `MiniMax-M3` supports off).
+pub(crate) fn is_minimax_fixed_thinking_model(model_id: &str) -> bool {
+    let bare = bare_model_id(model_id);
+    bare.starts_with("minimax-m2")
+        || bare.starts_with("minimax-m3.1")
+        || bare.starts_with("minimax-m3-1")
+        || bare.starts_with("minimax-m4")
+}
+
 /// Whether `model_id` uses Anthropic adaptive thinking (`thinking: {type: "adaptive"}` + `output_config.effort`)
-/// rather than legacy fixed `budget_tokens`.
+/// rather than legacy fixed `budget_tokens` or GLM's `thinking: {type: "enabled"}` + `output_config.effort`.
 pub(crate) fn is_anthropic_adaptive_model(model_id: &str) -> bool {
     let bare = bare_model_id(model_id);
+    if bare.starts_with("fable-5") || bare.starts_with("mythos-5") {
+        return true;
+    }
     if let Some((maj, min)) = parse_claude_version(&bare) {
         return maj >= 5 || (maj == 4 && min >= 6);
     }
-    if let Some(rest) = bare.strip_prefix("glm-") {
-        let mut parts = rest.split(['.', '-']);
-        if let (Some(maj_s), Some(min_s)) = (parts.next(), parts.next())
-            && let (Ok(maj), Ok(min)) = (maj_s.parse::<u32>(), min_s.parse::<u32>())
-            && (maj > 5 || (maj == 5 && min >= 2))
-        {
-            return true;
-        }
+    if let Some(rest) = bare.strip_prefix("minimax-m")
+        && let Some((maj, min)) = parse_two_part_version(rest)
+    {
+        return maj >= 4 || (maj == 3 && min >= 1);
     }
-    if let Some(rest) = bare.strip_prefix("minimax-m") {
-        let mut parts = rest.split(['.', '-']);
-        if let Some(maj_s) = parts.next()
-            && let Ok(maj) = maj_s.parse::<u32>()
-        {
-            if maj >= 4 {
-                return true;
-            }
-            if maj == 3
-                && let Some(min_s) = parts.next()
-                && let Ok(min) = min_s.parse::<u32>()
-                && min >= 1
-            {
-                return true;
-            }
-        }
-    }
-    is_gemini_3_or_newer(&bare)
+    false
 }
 
 fn is_openai_o_series(bare: &str) -> bool {
@@ -277,60 +347,1025 @@ fn is_openai_o_series(bare: &str) -> bool {
     bytes.len() == 2 || matches!(bytes[2], b'-' | b'.' | b'_')
 }
 
-/// Tier 2 protocol-dialect fallback reasoning effort ladder.
-///
-/// Triggered **ONLY** when `capabilities.reasoning == true` AND the provider plugin returned an
-/// empty `reasoning_efforts` array. Non-reasoning models ALWAYS return `Vec::new()`.
-pub(crate) fn fallback_reasoning_efforts(
-    model_id: &str,
-    protocols: &[String],
-    preferred_api: Option<&str>,
-    supported_apis: &[String],
-    capabilities: &Option<Value>,
-) -> Vec<String> {
-    if !capabilities_has_reasoning(capabilities) {
-        return Vec::new();
-    }
-    let bare = bare_model_id(model_id);
-    if let Some((maj, min)) = parse_claude_version(&bare) {
-        if maj >= 5 || (maj == 4 && min >= 7) {
-            return ["low", "medium", "high", "xhigh", "max"]
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-        }
-        if maj == 4 && min == 6 {
-            return ["low", "medium", "high", "max"]
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-        }
-        if (maj == 3 && min >= 7) || (maj == 4 && min <= 5) {
-            return ["high", "max"].into_iter().map(str::to_string).collect();
-        }
-    }
-    let supports_responses = protocols
-        .iter()
-        .any(|p| super::protocol::normalize_protocol(p) == "openai_responses")
-        || supported_apis_has_responses(supported_apis)
-        || preferred_api.is_some_and(|api| {
-            let trimmed = api.trim();
-            trimmed.eq_ignore_ascii_case("responses")
-                || trimmed.eq_ignore_ascii_case("openai_responses")
-        });
-    if supports_responses && (bare.starts_with("gpt-5") || is_openai_o_series(&bare)) {
-        return ["low", "medium", "high", "xhigh"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-    }
-    ["low", "medium", "high"]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
+fn efforts_vec(levels: &[&str]) -> Vec<String> {
+    levels.iter().map(|s| (*s).to_string()).collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OfflineReasoningProfile {
+    /// Known reasoning model with its discrete effort ladder (empty = fixed/levelless reasoning).
+    Reasoning(Vec<String>),
+    /// Known non-reasoning model.
+    NonReasoning,
+}
+
+/// Offline maker-aligned reasoning profile derived from models.dev v2 + OpenCode + Magpie.
+/// Returns `None` for genuinely unknown/custom model IDs.
+fn offline_reasoning_profile(model_id: &str) -> Option<OfflineReasoningProfile> {
+    let bare = bare_model_id(model_id);
+    if bare.is_empty() {
+        return None;
+    }
+    if bare.contains("non-reasoning")
+        || bare.ends_with("-chat")
+        || bare.ends_with("-chat-latest")
+        || bare.contains("embedding")
+        || bare.contains("tts")
+        || bare.contains("whisper")
+        || bare.contains("dall-e")
+        || bare.contains("moderation")
+        || bare.contains("rerank")
+    {
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    // Anthropic / Claude / Fable / Mythos
+    if bare.starts_with("fable-5") || bare.starts_with("mythos-5") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "high", "xhigh", "max",
+        ])));
+    }
+    if let Some((maj, min)) = parse_claude_version(&bare) {
+        if maj >= 5 || (maj == 4 && min >= 7) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "xhigh", "max",
+            ])));
+        }
+        if maj == 4 && min == 6 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "max",
+            ])));
+        }
+        if maj == 4 && min == 5 && bare.contains("opus") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high",
+            ])));
+        }
+        if (maj == 3 && min >= 7) || (maj == 4 && min <= 5) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "max",
+            ])));
+        }
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    // OpenAI GPT & o-series
+    if bare.starts_with("gpt-4") || bare.starts_with("gpt-3.5") {
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+    if bare.starts_with("gpt-daybreak") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "none", "low", "medium", "high", "xhigh", "max",
+        ])));
+    }
+    if let Some(rest) = bare.strip_prefix("gpt-") {
+        let ver_token = rest.split(['-', '_']).next().unwrap_or_default();
+        let (maj, min) = if let Some((maj_s, min_s)) = ver_token.split_once('.') {
+            (
+                maj_s.parse::<u32>().ok().unwrap_or(0),
+                min_s
+                    .split('.')
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0),
+            )
+        } else {
+            (ver_token.parse::<u32>().ok().unwrap_or(0), 0)
+        };
+        if maj >= 6 || (maj == 5 && min >= 6) {
+            if bare.contains("astra")
+                || bare.starts_with("gpt-6.1-sol")
+                || bare.starts_with("gpt-6.2")
+            {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "medium", "high", "xhigh", "max",
+                ])));
+            }
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "low", "medium", "high", "xhigh", "max",
+            ])));
+        }
+        if maj == 5 {
+            let is_pro = bare.split(['-', '_']).any(|s| s == "pro");
+            let is_codex = bare.split(['-', '_']).any(|s| s == "codex");
+            if is_pro {
+                if min == 0 {
+                    return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&["high"])));
+                }
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "medium", "high", "xhigh",
+                ])));
+            }
+            if min >= 2 {
+                if min == 2 && is_codex {
+                    return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                        "low", "medium", "high", "xhigh",
+                    ])));
+                }
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "none", "low", "medium", "high", "xhigh",
+                ])));
+            }
+            if min == 1 {
+                if is_codex {
+                    if bare.contains("max") {
+                        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                            "low", "medium", "high", "xhigh",
+                        ])));
+                    }
+                    return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                        "low", "medium", "high",
+                    ])));
+                }
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "none", "low", "medium", "high",
+                ])));
+            }
+            if is_codex {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "medium", "high",
+                ])));
+            }
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "minimal", "low", "medium", "high",
+            ])));
+        }
+    }
+    if is_openai_o_series(&bare) {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "high",
+        ])));
+    }
+
+    // Google Gemini
+    if bare.starts_with("gemini-") {
+        if is_gemini_4_xhigh_model(&bare) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "xhigh",
+            ])));
+        }
+        if bare.starts_with("gemini-4") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high",
+            ])));
+        }
+        if bare.starts_with("gemini-3") {
+            let is_pro = bare.contains("pro");
+            let is_late_flash = bare.starts_with("gemini-3.7") || bare.starts_with("gemini-3.8");
+            if is_pro || is_late_flash {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "medium", "high",
+                ])));
+            }
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "minimal", "low", "medium", "high",
+            ])));
+        }
+        if bare.starts_with("gemini-2.5-pro") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "max",
+            ])));
+        }
+        if bare.starts_with("gemini-2.5-flash") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "low", "medium", "high", "max",
+            ])));
+        }
+        if bare.contains("thinking") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "max",
+            ])));
+        }
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    // DeepSeek
+    if bare.starts_with("deepseek-") {
+        if bare.starts_with("deepseek-v4") || bare.starts_with("deepseek-flash") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "low", "high", "max",
+            ])));
+        }
+        if bare.starts_with("deepseek-v3.2") || bare.starts_with("deepseek-v3-2") {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high",
+            ])));
+        }
+        if bare.starts_with("deepseek-r1") || bare.starts_with("deepseek-reasoner") {
+            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+        }
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    // Z.ai / GLM
+    if let Some(rest) = bare.strip_prefix("glm-")
+        && let Some((maj, min)) = parse_two_part_version(rest)
+    {
+        if maj > 5 || (maj == 5 && min >= 3) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "high", "max",
+            ])));
+        }
+        if maj == 5 && min == 2 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high", "max",
+            ])));
+        }
+        if (maj == 5 && min <= 1) || (maj == 4 && min >= 5) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high",
+            ])));
+        }
+        return Some(OfflineReasoningProfile::NonReasoning);
+    }
+
+    // MiniMax
+    if let Some(rest) = bare.strip_prefix("minimax-m")
+        && let Some((maj, min)) = parse_two_part_version(rest)
+    {
+        if maj >= 4 || (maj == 3 && min >= 1) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "xhigh", "max",
+            ])));
+        }
+        if maj == 3 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high",
+            ])));
+        }
+        if maj == 2 {
+            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+        }
+    }
+
+    // Moonshot / Kimi
+    if bare.starts_with("kimi-for-coding") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "none", "high",
+        ])));
+    }
+    if let Some(rest) = bare.strip_prefix("kimi-k")
+        && let Some((maj, min)) = parse_two_part_version(rest)
+    {
+        if maj > 3 || (maj == 3 && min >= 1) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "medium", "high", "max",
+            ])));
+        }
+        if maj == 3 {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "low", "high", "max",
+            ])));
+        }
+        if maj == 2 && (min == 5 || min == 6) {
+            return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                "none", "high",
+            ])));
+        }
+        if maj == 2 && (min >= 7 || bare.contains("thinking")) {
+            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+        }
+    }
+
+    // Alibaba / Qwen
+    if bare.starts_with("qwen4") || bare.starts_with("qwen-4") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "none", "low", "high", "xhigh",
+        ])));
+    }
+    if bare.starts_with("qwen3.8") || bare.starts_with("qwen3-8") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "xhigh",
+        ])));
+    }
+    if bare.starts_with("qwen3") || bare.starts_with("qwq") || bare.starts_with("qvq") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "none", "low", "medium", "high",
+        ])));
+    }
+
+    // xAI / Grok
+    if let Some(rest) = bare.strip_prefix("grok-") {
+        if rest.starts_with("4.20") || rest.starts_with("4-20") {
+            return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+        }
+        if let Some((maj, min)) = parse_two_part_version(rest) {
+            if maj >= 5 || (maj == 4 && min >= 5) {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "medium", "high", "xhigh",
+                ])));
+            }
+            if maj == 4 && min == 3 {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "none", "low", "medium", "high", "xhigh",
+                ])));
+            }
+            if maj == 3 && bare.contains("mini") {
+                return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+                    "low", "high",
+                ])));
+            }
+        }
+    }
+
+    // ByteDance / Doubao Seed
+    if bare.starts_with("doubao-seed-1.8")
+        || bare.starts_with("doubao-seed-1-8")
+        || bare.starts_with("doubao-seed-2")
+        || bare.starts_with("doubao-seed-code")
+    {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "minimal", "low", "medium", "high",
+        ])));
+    }
+
+    // StepFun
+    if bare.starts_with("step-3.7") || bare.starts_with("step-3-7") || bare.starts_with("step-5") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "medium", "high",
+        ])));
+    }
+    if bare.starts_with("step-3.5") || bare.starts_with("step-3-5") {
+        return Some(OfflineReasoningProfile::Reasoning(efforts_vec(&[
+            "low", "high",
+        ])));
+    }
+
+    // Xiaomi / MiMo (levelless reasoning — rejects discrete effort params)
+    if bare.starts_with("mimo-") {
+        return Some(OfflineReasoningProfile::Reasoning(Vec::new()));
+    }
+
+    None
+}
+
+/// Offline Tier 2 maker-aligned reasoning effort fallback.
+///
+/// Respects explicit `capabilities.reasoning == false`. For known reasoning models, returns the
+/// maker-verified effort ladder even when upstream omitted `capabilities` (`None`); for fixed /
+/// levelless reasoning models (e.g. `deepseek-r1`, `minimax-m2.7`, `mimo-v2.6-pro`), returns `[]`.
+pub(crate) fn fallback_reasoning_efforts(
+    model_id: &str,
+    _protocols: &[String],
+    _preferred_api: Option<&str>,
+    _supported_apis: &[String],
+    capabilities: &Option<Value>,
+) -> Vec<String> {
+    if capabilities_disables_reasoning(capabilities) {
+        return Vec::new();
+    }
+    match offline_reasoning_profile(model_id) {
+        Some(OfflineReasoningProfile::Reasoning(efforts)) => efforts,
+        Some(OfflineReasoningProfile::NonReasoning) => Vec::new(),
+        None => {
+            if capabilities_has_reasoning(capabilities) {
+                efforts_vec(&["low", "medium", "high"])
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// TTL for the host-side `models.dev` catalog cache (6 hours).
+const MODELS_DEV_TTL_SECS: u64 = 6 * 60 * 60;
+/// Minimum interval between forced refreshes of `models.dev` once populated (5 minutes).
+const MODELS_DEV_FORCE_MIN_INTERVAL_SECS: u64 = 5 * 60;
+const MODELS_DEV_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const MODELS_DEV_URL: &str = "https://models.dev/api.json";
+const MODELS_DEV_CACHE_SCHEMA_VERSION: u32 = 1;
+const MODELS_DEV_CACHE_FILENAME: &str = "models-dev-efforts.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ModelsDevReasoning {
+    Effort { values: Vec<String> },
+    ToggleOnly,
+    BudgetOnly { toggle: bool },
+    Levelless,
+    Disabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModelsDevMatch {
+    Reasoning { efforts: Vec<String> },
+    Disabled,
+}
+
+impl ModelsDevReasoning {
+    fn to_match(&self) -> ModelsDevMatch {
+        match self {
+            Self::Effort { values } => ModelsDevMatch::Reasoning {
+                efforts: normalize_effort_list(values),
+            },
+            Self::ToggleOnly => ModelsDevMatch::Reasoning {
+                efforts: efforts_vec(&["none", "high"]),
+            },
+            Self::BudgetOnly { toggle: true } => ModelsDevMatch::Reasoning {
+                efforts: efforts_vec(&["none", "low", "medium", "high", "max"]),
+            },
+            Self::BudgetOnly { toggle: false } => ModelsDevMatch::Reasoning {
+                efforts: efforts_vec(&["low", "medium", "high", "max"]),
+            },
+            Self::Levelless => ModelsDevMatch::Reasoning {
+                efforts: Vec::new(),
+            },
+            Self::Disabled => ModelsDevMatch::Disabled,
+        }
+    }
+
+    fn is_inheritable_kin(&self) -> bool {
+        matches!(
+            self,
+            Self::Effort { .. } | Self::ToggleOnly | Self::BudgetOnly { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ModelsDevCacheFile {
+    #[serde(default)]
+    schema_version: u32,
+    #[serde(default)]
+    fetched_at: u64,
+    #[serde(default)]
+    providers: BTreeMap<String, BTreeMap<String, ModelsDevReasoning>>,
+}
+
+/// Host-side compact cache of `https://models.dev/api.json` reasoning metadata.
+///
+/// Enriches every provider (`zenmux`, `provider-std`, `copilot`, `glm`, `minimax`, `opendesign`,
+/// custom relays) without inflating Wasm plugins or adding new sandbox network permissions.
+#[derive(Debug)]
+struct ModelsDevCache {
+    cache_path: PathBuf,
+    data: Mutex<ModelsDevCacheFile>,
+    flights: SingleFlight<()>,
+}
+
+fn parse_models_dev_catalog(raw: &Value) -> BTreeMap<String, BTreeMap<String, ModelsDevReasoning>> {
+    let mut out = BTreeMap::new();
+    let Some(root) = raw.as_object() else {
+        return out;
+    };
+    for (prov_key, prov_val) in root {
+        let Some(models_obj) = prov_val.get("models").and_then(Value::as_object) else {
+            continue;
+        };
+        let mut prov_models = BTreeMap::new();
+        for (model_key, model_val) in models_obj {
+            let Some(reasoning) = model_val.get("reasoning").and_then(Value::as_bool) else {
+                continue;
+            };
+            let entry = if !reasoning {
+                ModelsDevReasoning::Disabled
+            } else {
+                let mut effort_values: Vec<String> = Vec::new();
+                let mut has_toggle = false;
+                let mut has_budget = false;
+                if let Some(opts) = model_val.get("reasoning_options").and_then(Value::as_array) {
+                    for opt in opts {
+                        match opt.get("type").and_then(Value::as_str) {
+                            Some("effort") => {
+                                if let Some(vals) = opt.get("values").and_then(Value::as_array) {
+                                    let raw_vals: Vec<String> = vals
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect();
+                                    let norm = normalize_effort_list(&raw_vals);
+                                    if !norm.is_empty() {
+                                        effort_values = norm;
+                                    }
+                                }
+                            }
+                            Some("toggle") => has_toggle = true,
+                            Some("budget") => has_budget = true,
+                            _ => {}
+                        }
+                    }
+                }
+                if !effort_values.is_empty() {
+                    ModelsDevReasoning::Effort {
+                        values: effort_values,
+                    }
+                } else if has_budget {
+                    ModelsDevReasoning::BudgetOnly { toggle: has_toggle }
+                } else if has_toggle {
+                    ModelsDevReasoning::ToggleOnly
+                } else {
+                    ModelsDevReasoning::Levelless
+                }
+            };
+            let key_lower = model_key.trim().to_ascii_lowercase();
+            if !key_lower.is_empty() {
+                prov_models.insert(key_lower.clone(), entry.clone());
+            }
+            if let Some(id_str) = model_val.get("id").and_then(Value::as_str) {
+                let id_lower = id_str.trim().to_ascii_lowercase();
+                if !id_lower.is_empty() && id_lower != key_lower {
+                    prov_models.insert(id_lower, entry);
+                }
+            }
+        }
+        if !prov_models.is_empty() {
+            out.insert(prov_key.trim().to_ascii_lowercase(), prov_models);
+        }
+    }
+    out
+}
+
+fn normalize_maker_catalog(vendor: &str) -> Option<&'static str> {
+    let v = vendor.trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return None;
+    }
+    if matches!(v.as_str(), "anthropic" | "claude") || v.starts_with("anthropic") {
+        return Some("anthropic");
+    }
+    if v == "openai" || v.starts_with("openai-") {
+        return Some("openai");
+    }
+    if matches!(
+        v.as_str(),
+        "google" | "gemini" | "google-ai-studio" | "google-vertex" | "vertex"
+    ) || v.starts_with("google-")
+        || v.starts_with("gemini-")
+    {
+        return Some("google");
+    }
+    if v == "deepseek" || v.starts_with("deepseek-") {
+        return Some("deepseek");
+    }
+    if matches!(
+        v.as_str(),
+        "z-ai" | "zai" | "zhipu" | "zhipuai" | "glm" | "bigmodel"
+    ) || v.starts_with("glm-")
+        || v.starts_with("zhipu")
+    {
+        return Some("zhipuai");
+    }
+    if v == "minimax" || v.starts_with("minimax-") {
+        return Some("minimax");
+    }
+    if matches!(v.as_str(), "moonshot" | "moonshotai" | "kimi") || v.starts_with("moonshot") {
+        return Some("moonshotai");
+    }
+    if matches!(v.as_str(), "qwen" | "alibaba" | "alibaba-cn" | "dashscope")
+        || v.starts_with("alibaba")
+        || v.starts_with("qwen")
+    {
+        return Some("alibaba");
+    }
+    if matches!(v.as_str(), "x-ai" | "xai" | "grok") {
+        return Some("xai");
+    }
+    if matches!(v.as_str(), "xiaomi" | "mimo") {
+        return Some("xiaomi");
+    }
+    if matches!(v.as_str(), "bytedance" | "volcengine" | "ark" | "doubao")
+        || v.starts_with("volcengine")
+    {
+        return Some("volcengine");
+    }
+    if matches!(v.as_str(), "stepfun" | "step") {
+        return Some("stepfun");
+    }
+    None
+}
+
+fn infer_maker_from_bare(bare: &str) -> Option<&'static str> {
+    if bare.contains("claude") || bare.starts_with("fable-") || bare.starts_with("mythos-") {
+        return Some("anthropic");
+    }
+    if bare.starts_with("gpt-") || bare.starts_with("codex-") || is_openai_o_series(bare) {
+        return Some("openai");
+    }
+    if bare.starts_with("gemini-") {
+        return Some("google");
+    }
+    if bare.starts_with("deepseek-") {
+        return Some("deepseek");
+    }
+    if bare.starts_with("glm-") {
+        return Some("zhipuai");
+    }
+    if bare.starts_with("minimax-") {
+        return Some("minimax");
+    }
+    if bare.starts_with("kimi-") {
+        return Some("moonshotai");
+    }
+    if bare.starts_with("qwen") || bare.starts_with("qwq") || bare.starts_with("qvq") {
+        return Some("alibaba");
+    }
+    if bare.starts_with("grok-") {
+        return Some("xai");
+    }
+    if bare.starts_with("mimo-") {
+        return Some("xiaomi");
+    }
+    if bare.starts_with("doubao-") {
+        return Some("volcengine");
+    }
+    if bare.starts_with("step-") {
+        return Some("stepfun");
+    }
+    None
+}
+
+fn maker_catalog_keys(maker: &str) -> &'static [&'static str] {
+    match maker {
+        "anthropic" => &["anthropic"],
+        "openai" => &["openai"],
+        "google" => &["google", "google-vertex"],
+        "deepseek" => &["deepseek"],
+        "zhipuai" => &["zhipuai", "zai", "zhipuai-coding-plan"],
+        "minimax" => &["minimax", "minimax-cn"],
+        "moonshotai" => &["moonshotai", "moonshotai-cn"],
+        "alibaba" => &["alibaba", "alibaba-cn"],
+        "xai" => &["xai"],
+        "xiaomi" => &["xiaomi"],
+        "volcengine" => &["volcengine", "bytedance"],
+        "stepfun" => &["stepfun"],
+        _ => &[],
+    }
+}
+
+fn normalize_provider_catalog_key(provider_id: &str) -> Vec<String> {
+    let lower = provider_id.trim().to_ascii_lowercase();
+    let mut keys = Vec::new();
+    if lower.is_empty() {
+        return keys;
+    }
+    if lower == "copilot" || lower == "github-copilot" {
+        keys.push("github-copilot".to_string());
+    }
+    if let Some(maker) = normalize_maker_catalog(&lower) {
+        for &k in maker_catalog_keys(maker) {
+            if !keys.iter().any(|existing| existing == k) {
+                keys.push(k.to_string());
+            }
+        }
+    }
+    if !keys.iter().any(|existing| existing == &lower) {
+        keys.push(lower);
+    }
+    keys
+}
+
+/// Swap dot <-> hyphen between adjacent ASCII digits (e.g. `4.7` <-> `4-7`).
+fn swap_version_sep(s: &str, from: u8, to: u8) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut changed = false;
+    for i in 1..bytes.len().saturating_sub(1) {
+        if bytes[i] == from && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() {
+            out[i] = to;
+            changed = true;
+        }
+    }
+    if changed {
+        String::from_utf8(out).ok()
+    } else {
+        None
+    }
+}
+
+fn strip_trailing_model_tags(bare: &str) -> String {
+    let mut s = bare.to_string();
+    if let Some((head, _)) = s.split_once('@')
+        && !head.is_empty()
+    {
+        s = head.to_string();
+    }
+    for suffix in [":free", ":exacto", ":nitro", ":floor", ":thinking", "-v1:0"] {
+        if let Some(head) = s.strip_suffix(suffix)
+            && !head.is_empty()
+        {
+            s = head.to_string();
+        }
+    }
+    for suffix in ["-latest", "-preview", "-exp"] {
+        if let Some(head) = s.strip_suffix(suffix)
+            && !head.is_empty()
+        {
+            s = head.to_string();
+        }
+    }
+    // Strip trailing `-YYYYMMDD` or `-YYYY-MM-DD` date stamp
+    let bytes = s.as_bytes();
+    if bytes.len() > 9
+        && bytes[bytes.len() - 9] == b'-'
+        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
+    {
+        s.truncate(bytes.len() - 9);
+    } else if bytes.len() > 11
+        && bytes[bytes.len() - 11] == b'-'
+        && bytes[bytes.len() - 10..bytes.len() - 6]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 6] == b'-'
+        && bytes[bytes.len() - 5..bytes.len() - 3]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 3] == b'-'
+        && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
+    {
+        s.truncate(bytes.len() - 11);
+    }
+    s
+}
+
+fn bare_lookup_candidates(bare: &str) -> Vec<String> {
+    let mut cands = Vec::new();
+    let push_uniq = |list: &mut Vec<String>, val: String| {
+        if !val.is_empty() && !list.iter().any(|x| x == &val) {
+            list.push(val);
+        }
+    };
+    push_uniq(&mut cands, bare.to_string());
+    if let Some(v) = swap_version_sep(bare, b'.', b'-') {
+        push_uniq(&mut cands, v);
+    }
+    if let Some(v) = swap_version_sep(bare, b'-', b'.') {
+        push_uniq(&mut cands, v);
+    }
+    let stripped = strip_trailing_model_tags(bare);
+    if stripped != bare {
+        push_uniq(&mut cands, stripped.clone());
+        if let Some(v) = swap_version_sep(&stripped, b'.', b'-') {
+            push_uniq(&mut cands, v);
+        }
+        if let Some(v) = swap_version_sep(&stripped, b'-', b'.') {
+            push_uniq(&mut cands, v);
+        }
+    }
+    cands
+}
+
+/// Extract versionless family kin key + numeric version tuple for forward-compatible kin lookup.
+/// Example: `"gpt-6.2-sol"` -> `("gpt-sol", vec![6, 2])`, `"claude-opus-4-7"` -> `("claude-opus", vec![4, 7])`.
+fn versionless_kin_and_version(bare: &str) -> Option<(String, Vec<u32>)> {
+    let cleaned = strip_trailing_model_tags(bare);
+    let mut kin_parts: Vec<&str> = Vec::new();
+    let mut version: Vec<u32> = Vec::new();
+    for tok in cleaned.split(['-', '_', '.']).filter(|t| !t.is_empty()) {
+        if tok.bytes().all(|b| b.is_ascii_digit()) {
+            if tok.len() <= 3
+                && let Ok(n) = tok.parse::<u32>()
+            {
+                version.push(n);
+            }
+        } else {
+            kin_parts.push(tok);
+        }
+    }
+    if kin_parts.is_empty() || version.is_empty() {
+        return None;
+    }
+    Some((kin_parts.join("-"), version))
+}
+
+impl ModelsDevCache {
+    fn open(cache_dir: &Path) -> Self {
+        let cache_path = cache_dir.join(MODELS_DEV_CACHE_FILENAME);
+        let data = std::fs::read(&cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<ModelsDevCacheFile>(&raw).ok())
+            .filter(|parsed| parsed.schema_version == MODELS_DEV_CACHE_SCHEMA_VERSION)
+            .unwrap_or_default();
+        Self {
+            cache_path,
+            data: Mutex::new(data),
+            flights: SingleFlight::default(),
+        }
+    }
+
+    fn lock_data(&self) -> std::sync::MutexGuard<'_, ModelsDevCacheFile> {
+        self.data.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn should_refresh(&self, now: u64, force: bool) -> bool {
+        let guard = self.lock_data();
+        if guard.providers.is_empty() || guard.fetched_at == 0 {
+            return true;
+        }
+        let age = now.saturating_sub(guard.fetched_at);
+        if force {
+            age >= MODELS_DEV_FORCE_MIN_INTERVAL_SECS
+        } else {
+            age >= MODELS_DEV_TTL_SECS
+        }
+    }
+
+    fn store_catalog(
+        &self,
+        providers: BTreeMap<String, BTreeMap<String, ModelsDevReasoning>>,
+        now: u64,
+    ) {
+        if providers.is_empty() {
+            return;
+        }
+        let file = ModelsDevCacheFile {
+            schema_version: MODELS_DEV_CACHE_SCHEMA_VERSION,
+            fetched_at: now,
+            providers,
+        };
+        {
+            let mut guard = self.lock_data();
+            *guard = file.clone();
+        }
+        if let Ok(bytes) = serde_json::to_vec(&file) {
+            let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);
+        }
+    }
+
+    async fn refresh_if_stale(&self, client: &reqwest::Client, now: u64, force: bool) {
+        if !self.should_refresh(now, force) {
+            return;
+        }
+        let _ = self
+            .flights
+            .run("models_dev", async {
+                let resp = client
+                    .get(MODELS_DEV_URL)
+                    .timeout(MODELS_DEV_FETCH_TIMEOUT)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !resp.status().is_success() {
+                    return Err(format!("models.dev HTTP {}", resp.status()));
+                }
+                let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                let raw: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let parsed = parse_models_dev_catalog(&raw);
+                if parsed.is_empty() {
+                    return Err("models.dev catalog empty".to_string());
+                }
+                self.store_catalog(parsed, now_secs());
+                Ok(())
+            })
+            .await
+            .inspect_err(|err| {
+                tracing::debug!(error = %err, "models.dev reasoning catalog refresh skipped/failed");
+            });
+    }
+
+    fn lookup(&self, provider_id: &str, model_id: &str) -> Option<ModelsDevMatch> {
+        let guard = self.lock_data();
+        if guard.providers.is_empty() {
+            return None;
+        }
+        let full_lower = model_id.trim().to_ascii_lowercase();
+        let bare = bare_model_id(model_id);
+        if bare.is_empty() {
+            return None;
+        }
+        let cands = bare_lookup_candidates(&bare);
+
+        // Extract optional explicit vendor segment before the final `/` (e.g. `openrouter/anthropic/claude-opus-4.7` -> `anthropic`).
+        let mut raw_clean = full_lower.as_str();
+        if raw_clean.starts_with('[')
+            && let Some(end) = raw_clean.find(']')
+        {
+            let tail = raw_clean[end + 1..].trim();
+            if !tail.is_empty() {
+                raw_clean = tail;
+            }
+        }
+        let segments: Vec<&str> = raw_clean.split('/').filter(|s| !s.is_empty()).collect();
+        let explicit_vendor = if segments.len() >= 2 {
+            Some(segments[segments.len() - 2])
+        } else {
+            None
+        };
+
+        // Ordered canonical makers to inspect first (explicit vendor -> inferred from bare model ID -> provider_id maker).
+        let mut makers: Vec<&'static str> = Vec::new();
+        for m in [
+            explicit_vendor.and_then(normalize_maker_catalog),
+            infer_maker_from_bare(&bare),
+            normalize_maker_catalog(provider_id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !makers.contains(&m) {
+                makers.push(m);
+            }
+        }
+
+        // Priority 1: Maker catalog(s) — always wins over lagging aggregator catalogs like `zenmux`.
+        for maker in &makers {
+            for &cat_key in maker_catalog_keys(maker) {
+                let Some(models) = guard.providers.get(cat_key) else {
+                    continue;
+                };
+                for cand in &cands {
+                    if let Some(found) = models.get(cand) {
+                        return Some(found.to_match());
+                    }
+                    if let Some(ev) = explicit_vendor {
+                        let qualified = format!("{ev}/{cand}");
+                        if let Some(found) = models.get(&qualified) {
+                            return Some(found.to_match());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Priority 2: Provider-specific catalog (e.g. `zenmux`, `github-copilot`, `openrouter`).
+        for prov_key in normalize_provider_catalog_key(provider_id) {
+            let Some(models) = guard.providers.get(&prov_key) else {
+                continue;
+            };
+            if let Some(found) = models.get(&full_lower) {
+                return Some(found.to_match());
+            }
+            if let Some(ev) = explicit_vendor {
+                for cand in &cands {
+                    let qualified = format!("{ev}/{cand}");
+                    if let Some(found) = models.get(&qualified) {
+                        return Some(found.to_match());
+                    }
+                }
+            }
+            for cand in &cands {
+                if let Some(found) = models.get(cand) {
+                    return Some(found.to_match());
+                }
+            }
+        }
+
+        // Priority 3: Versionless kin inheritance inside maker catalog (only from version <= query version,
+        // never for known non-reasoning models).
+        if !matches!(
+            offline_reasoning_profile(&bare),
+            Some(OfflineReasoningProfile::NonReasoning)
+        ) && let Some((want_kin, want_ver)) = versionless_kin_and_version(&bare)
+        {
+            let mut best: Option<(Vec<u32>, &ModelsDevReasoning)> = None;
+            for maker in &makers {
+                for &cat_key in maker_catalog_keys(maker) {
+                    let Some(models) = guard.providers.get(cat_key) else {
+                        continue;
+                    };
+                    for (k, entry) in models {
+                        if !entry.is_inheritable_kin() {
+                            continue;
+                        }
+                        let k_bare = bare_model_id(k);
+                        let Some((cand_kin, cand_ver)) = versionless_kin_and_version(&k_bare)
+                        else {
+                            continue;
+                        };
+                        if cand_kin != want_kin || cand_ver > want_ver {
+                            continue;
+                        }
+                        if best
+                            .as_ref()
+                            .is_none_or(|(best_ver, _)| cand_ver > *best_ver)
+                        {
+                            best = Some((cand_ver, entry));
+                        }
+                    }
+                }
+            }
+            if let Some((_, entry)) = best {
+                return Some(entry.to_match());
+            }
+        }
+
+        None
+    }
+}
+
+fn ensure_capabilities_reasoning(capabilities: &mut Option<Value>, enabled: bool) {
+    match capabilities {
+        Some(Value::Object(map)) => {
+            map.insert("reasoning".to_string(), Value::Bool(enabled));
+        }
+        None if enabled => {
+            *capabilities = Some(json!({"reasoning": true}));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
 fn ensure_item_reasoning_efforts(item: &mut ProviderModelItem, fallback_protocols: &[String]) {
+    enrich_item_reasoning(item, "", "", fallback_protocols, None);
+}
+
+fn enrich_item_reasoning(
+    item: &mut ProviderModelItem,
+    plugin_id: &str,
+    provider_id: &str,
+    fallback_protocols: &[String],
+    models_dev: Option<&ModelsDevCache>,
+) {
     if supported_apis_has_responses(&item.supported_apis) {
         if item.protocols.is_empty() {
             item.protocols = if fallback_protocols.is_empty() {
@@ -341,24 +1376,88 @@ fn ensure_item_reasoning_efforts(item: &mut ProviderModelItem, fallback_protocol
         }
         ensure_responses_protocol(&mut item.protocols, &item.supported_apis);
     }
+
+    let is_zenmux = plugin_id == "provider-zenmux" || provider_id.eq_ignore_ascii_case("zenmux");
+    let allow_models_dev_override =
+        is_zenmux || matches!(plugin_id, "provider-std" | "provider-minimax");
+    let existing = normalize_effort_list(&item.reasoning_efforts);
+
+    // 1. Live `models.dev` enrichment (universal across all providers; overrides static fallbacks
+    //    on built-in catalog providers `provider-zenmux` / `provider-std` / `provider-minimax`).
+    if let Some(md_match) = models_dev.and_then(|cache| cache.lookup(provider_id, &item.id)) {
+        match md_match {
+            ModelsDevMatch::Reasoning { efforts } => {
+                ensure_capabilities_reasoning(&mut item.capabilities, true);
+                if existing.is_empty() || allow_models_dev_override {
+                    item.reasoning_efforts = efforts;
+                } else {
+                    item.reasoning_efforts = existing;
+                }
+            }
+            ModelsDevMatch::Disabled => {
+                if allow_models_dev_override
+                    || capabilities_disables_reasoning(&item.capabilities)
+                    || existing.is_empty()
+                {
+                    item.reasoning_efforts.clear();
+                    item.default_reasoning_effort = None;
+                } else {
+                    item.reasoning_efforts = existing;
+                }
+            }
+        }
+        if item.reasoning_efforts.is_empty() {
+            item.default_reasoning_effort = None;
+        }
+        return;
+    }
+
+    // 2. Offline maker-aligned matrix + explicit capabilities guard.
     if capabilities_disables_reasoning(&item.capabilities) {
+        if is_zenmux
+            && let Some(OfflineReasoningProfile::Reasoning(efforts)) =
+                offline_reasoning_profile(&item.id)
+        {
+            ensure_capabilities_reasoning(&mut item.capabilities, true);
+            item.reasoning_efforts = efforts;
+            if item.reasoning_efforts.is_empty() {
+                item.default_reasoning_effort = None;
+            }
+            return;
+        }
         item.reasoning_efforts.clear();
         item.default_reasoning_effort = None;
-    } else if item.reasoning_efforts.is_empty() {
-        let protos = if item.protocols.is_empty() {
-            fallback_protocols
-        } else {
-            &item.protocols
-        };
-        item.reasoning_efforts = fallback_reasoning_efforts(
-            &item.id,
-            protos,
-            item.preferred_api.as_deref(),
-            &item.supported_apis,
-            &item.capabilities,
-        );
+        return;
+    }
+
+    if existing.is_empty() || is_zenmux {
+        match offline_reasoning_profile(&item.id) {
+            Some(OfflineReasoningProfile::Reasoning(efforts)) => {
+                ensure_capabilities_reasoning(&mut item.capabilities, true);
+                item.reasoning_efforts = efforts;
+            }
+            Some(OfflineReasoningProfile::NonReasoning) => {
+                item.reasoning_efforts.clear();
+                item.default_reasoning_effort = None;
+            }
+            None => {
+                if existing.is_empty() {
+                    if capabilities_has_reasoning(&item.capabilities) {
+                        item.reasoning_efforts = efforts_vec(&["low", "medium", "high"]);
+                    } else {
+                        item.reasoning_efforts.clear();
+                    }
+                } else {
+                    item.reasoning_efforts = existing;
+                }
+            }
+        }
     } else {
-        item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
+        item.reasoning_efforts = existing;
+    }
+
+    if item.reasoning_efforts.is_empty() {
+        item.default_reasoning_effort = None;
     }
 }
 
@@ -483,6 +1582,7 @@ pub(crate) struct ProviderModelsStore {
     ttl_secs: u64,
     entries: Mutex<BTreeMap<(String, String), ProviderModelsEntry>>,
     flights: SingleFlight<ProviderModelsEntry>,
+    models_dev: Arc<ModelsDevCache>,
 }
 
 /// 记录单次模型目录拉取结果时的供应商元信息。
@@ -520,6 +1620,7 @@ impl ProviderModelsStore {
             ttl_secs,
             entries: Mutex::new(entries),
             flights: SingleFlight::default(),
+            models_dev: Arc::new(ModelsDevCache::open(cache_dir)),
         }
     }
 
@@ -541,9 +1642,17 @@ impl ProviderModelsStore {
                 e.stale = e.status == ProviderModelFetchStatus::Error
                     || e.fetched_at == 0
                     || now.saturating_sub(e.fetched_at) >= self.ttl_secs;
+                let entry_plugin_id = e.plugin_id.clone();
+                let entry_provider_id = e.provider_id.clone();
                 let entry_protocols = e.protocols.clone();
                 for m in &mut e.models {
-                    ensure_item_reasoning_efforts(m, &entry_protocols);
+                    enrich_item_reasoning(
+                        m,
+                        &entry_plugin_id,
+                        &entry_provider_id,
+                        &entry_protocols,
+                        Some(&self.models_dev),
+                    );
                 }
                 e.enabled_count = e.models.iter().filter(|m| m.enabled).count();
                 e
@@ -600,7 +1709,13 @@ impl ProviderModelsStore {
                 })
             })?;
         let mut item = entry.models.iter().find(|m| m.id == model_id)?.clone();
-        ensure_item_reasoning_efforts(&mut item, &entry.protocols);
+        enrich_item_reasoning(
+            &mut item,
+            &entry.plugin_id,
+            &entry.provider_id,
+            &entry.protocols,
+            Some(&self.models_dev),
+        );
         let label = if entry.label.trim().is_empty() {
             entry.provider_id.clone()
         } else {
@@ -647,7 +1762,13 @@ impl ProviderModelsStore {
                 && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
             {
                 let mut m = model.clone();
-                ensure_item_reasoning_efforts(&mut m, &entry.protocols);
+                enrich_item_reasoning(
+                    &mut m,
+                    &entry.plugin_id,
+                    &entry.provider_id,
+                    &entry.protocols,
+                    Some(&self.models_dev),
+                );
                 return Some((entry.clone(), m));
             }
         }
@@ -661,7 +1782,13 @@ impl ProviderModelsStore {
             && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
         {
             let mut m = model.clone();
-            ensure_item_reasoning_efforts(&mut m, &entry.protocols);
+            enrich_item_reasoning(
+                &mut m,
+                &entry.plugin_id,
+                &entry.provider_id,
+                &entry.protocols,
+                Some(&self.models_dev),
+            );
             return Some((entry.clone(), m));
         }
         None
@@ -992,7 +2119,7 @@ pub(crate) fn normalize_provider_models(
             (context.is_some() || output.is_some())
                 .then_some(ProviderModelLimit { context, output })
         });
-        let capabilities = obj.get("capabilities").cloned();
+        let mut capabilities = obj.get("capabilities").cloned();
         let preferred_api = obj
             .get("preferred_api")
             .and_then(Value::as_str)
@@ -1033,22 +2160,33 @@ pub(crate) fn normalize_provider_models(
                     })
                     .unwrap_or_default();
                 let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
-                // Tier 2: ONLY when capabilities.reasoning == true AND plugin returned empty reasoning_efforts
+                // Tier 2: maker-aligned offline matrix when plugin omitted reasoning_efforts
+                // (also enriches capabilities.reasoning for known reasoning models lacking capabilities)
                 if reasoning_efforts.is_empty() {
-                    reasoning_efforts = fallback_reasoning_efforts(
-                        id,
-                        &protocols,
-                        preferred_api.as_deref(),
-                        &supported_apis,
-                        &capabilities,
-                    );
+                    if let Some(OfflineReasoningProfile::Reasoning(efforts)) =
+                        offline_reasoning_profile(id)
+                    {
+                        ensure_capabilities_reasoning(&mut capabilities, true);
+                        reasoning_efforts = efforts;
+                    } else {
+                        reasoning_efforts = fallback_reasoning_efforts(
+                            id,
+                            &protocols,
+                            preferred_api.as_deref(),
+                            &supported_apis,
+                            &capabilities,
+                        );
+                    }
                 }
-                let default_reasoning_effort = obj
-                    .get("default_reasoning_effort")
-                    .or_else(|| obj.get("default_effort"))
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty() && s != "default" && is_canonical_effort(s));
+                let default_reasoning_effort = if reasoning_efforts.is_empty() {
+                    None
+                } else {
+                    obj.get("default_reasoning_effort")
+                        .or_else(|| obj.get("default_effort"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty() && s != "default" && is_canonical_effort(s))
+                };
                 (reasoning_efforts, default_reasoning_effort)
             };
         out.push(ProviderModelItem {
@@ -1502,12 +2640,13 @@ pub(crate) async fn refresh_models(
     });
 
     let now = now_secs();
+    let http = s.http_client();
+    let (listed, ()) = tokio::join!(
+        futures_util::future::join_all(list_futs),
+        store.models_dev.refresh_if_stale(&http, now, filter.force),
+    );
     let mut tasks = Vec::new();
-    for item in futures_util::future::join_all(list_futs)
-        .await
-        .into_iter()
-        .flatten()
-    {
+    for item in listed.into_iter().flatten() {
         let (plugin_id, plugin, descriptors) = item;
         for desc in descriptors {
             if filter
@@ -1987,15 +3126,15 @@ mod tests {
         );
         assert_eq!(
             by_id["claude-3-7-sonnet-20250219"].reasoning_efforts,
-            vec!["high", "max"]
+            vec!["low", "medium", "high", "max"]
         );
         assert_eq!(
             by_id["claude-sonnet-4-20250514"].reasoning_efforts,
-            vec!["high", "max"]
+            vec!["low", "medium", "high", "max"]
         );
         assert_eq!(
             by_id["claude-opus-4-5"].reasoning_efforts,
-            vec!["high", "max"]
+            vec!["low", "medium", "high"]
         );
         assert_eq!(
             by_id["anthropic/claude-sonnet-4-6"].reasoning_efforts,
@@ -2011,16 +3150,14 @@ mod tests {
         );
         assert_eq!(
             by_id["gpt-5"].reasoning_efforts,
-            vec!["low", "medium", "high", "xhigh"]
+            vec!["minimal", "low", "medium", "high"]
         );
         assert_eq!(
             by_id["o3-mini"].reasoning_efforts,
-            vec!["low", "medium", "high", "xhigh"]
-        );
-        assert_eq!(
-            by_id["deepseek-r1"].reasoning_efforts,
             vec!["low", "medium", "high"]
         );
+        // DeepSeek R1 is fixed always-on reasoning without discrete effort levels.
+        assert!(by_id["deepseek-r1"].reasoning_efforts.is_empty());
         assert!(by_id["gpt-4o"].reasoning_efforts.is_empty());
         assert!(by_id["gpt-4o-contradictory"].reasoning_efforts.is_empty());
         assert_eq!(by_id["gpt-4o-contradictory"].default_reasoning_effort, None);
@@ -2526,5 +3663,376 @@ mod tests {
                 "`{non_adaptive}` must NOT receive reasoning_effort=none"
             );
         }
+
+        // GLM 5.2+ uses enabled+effort (not adaptive); Claude 4.6+ and MiniMax M3.1+/M4 use adaptive.
+        assert!(is_anthropic_adaptive_model("claude-opus-4-7"));
+        assert!(is_anthropic_adaptive_model("MiniMax-M3.1-Flash"));
+        assert!(is_anthropic_adaptive_model("MiniMax-M4"));
+        assert!(!is_anthropic_adaptive_model("glm-5.4"));
+        assert!(!is_anthropic_adaptive_model("gemini-4-neon"));
+        assert!(is_glm_effort_model("z-ai/glm-5.2"));
+        assert!(is_glm_effort_model("glm-5.4"));
+        assert!(is_glm_always_thinking_model("glm-5.3"));
+        assert!(!is_glm_always_thinking_model("glm-5.2"));
+        assert!(is_gemini_4_xhigh_model("google/gemini-4-neon"));
+        assert!(is_gemini_4_xhigh_model("gemini-4-hydrogen"));
+        assert!(!is_gemini_4_xhigh_model("google/gemini-4-argon"));
+    }
+
+    #[test]
+    fn models_dev_cache_enriches_all_providers_prefers_maker_and_heals_zenmux() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
+
+        let catalog_json = json!({
+            "anthropic": {
+                "models": {
+                    "claude-opus-4-7": {
+                        "id": "claude-opus-4-7",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "toggle"},
+                            {"type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]}
+                        ]
+                    },
+                    "claude-3-5-sonnet": {
+                        "id": "claude-3-5-sonnet",
+                        "reasoning": false
+                    }
+                }
+            },
+            "openai": {
+                "models": {
+                    "gpt-5.4": {
+                        "id": "gpt-5.4",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["none", "low", "medium", "high", "xhigh"]}
+                        ]
+                    },
+                    "gpt-5.1-codex": {
+                        "id": "gpt-5.1-codex",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["low", "medium", "high"]}
+                        ]
+                    },
+                    "gpt-6.2-sol": {
+                        "id": "gpt-6.2-sol",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["low", "medium", "high", "xhigh", "max"]}
+                        ]
+                    },
+                    "gpt-4o": {
+                        "id": "gpt-4o",
+                        "reasoning": false
+                    }
+                }
+            },
+            "google": {
+                "models": {
+                    "gemini-4-neon": {
+                        "id": "gemini-4-neon",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["low", "medium", "high", "xhigh"]}
+                        ]
+                    },
+                    "gemini-2.5-flash": {
+                        "id": "gemini-2.5-flash",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "toggle"},
+                            {"type": "budget", "min": 0, "max": 24576}
+                        ]
+                    }
+                }
+            },
+            "deepseek": {
+                "models": {
+                    "deepseek-v3.2": {
+                        "id": "deepseek-v3.2",
+                        "reasoning": true,
+                        "reasoning_options": [{"type": "toggle"}]
+                    },
+                    "deepseek-r1": {
+                        "id": "deepseek-r1",
+                        "reasoning": true
+                    }
+                }
+            },
+            "zenmux": {
+                "models": {
+                    // Intentionally lagging ZenMux catalog entry: maker catalog MUST win.
+                    "anthropic/claude-opus-4.7": {
+                        "id": "anthropic/claude-opus-4.7",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["low", "medium", "high"]}
+                        ]
+                    },
+                    "openai/gpt-5.4": {
+                        "id": "openai/gpt-5.4",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["low", "medium", "high"]}
+                        ]
+                    },
+                    "custom-vendor/zenmux-only-think": {
+                        "id": "custom-vendor/zenmux-only-think",
+                        "reasoning": true,
+                        "reasoning_options": [
+                            {"type": "effort", "values": ["low", "high", "max"]}
+                        ]
+                    }
+                }
+            }
+        });
+        let parsed = parse_models_dev_catalog(&catalog_json);
+        store.models_dev.store_catalog(parsed, 1_000);
+
+        // 1. ZenMux with stale 1.0.2 hardcoded guesses & broken `reasoning: false` on gpt-5.1-codex is self-healed.
+        let zenmux_models = vec![
+            ProviderModelItem {
+                id: "anthropic/claude-opus-4.7".into(),
+                name: "Claude Opus 4.7".into(),
+                capabilities: Some(json!({"reasoning": true})),
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "openai/gpt-5.1-codex".into(),
+                name: "GPT-5.1 Codex".into(),
+                capabilities: Some(json!({"reasoning": false})),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "openai/gpt-6.3-sol".into(),
+                name: "GPT-6.3 Sol".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "deepseek/deepseek-r1".into(),
+                name: "DeepSeek R1".into(),
+                capabilities: Some(json!({"reasoning": true})),
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "custom-vendor/zenmux-only-think".into(),
+                name: "ZenMux Only".into(),
+                ..ProviderModelItem::default()
+            },
+        ];
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-zenmux",
+                provider_id: "zenmux",
+                label: "ZenMux",
+                pool: "zenmux",
+                protocols: &["openai".into()],
+            },
+            Ok(zenmux_models),
+            20,
+            1_000,
+        );
+
+        // 2. Non-ZenMux custom relay with missing capabilities, bare IDs, and relay prefixes.
+        let relay_models = vec![
+            ProviderModelItem {
+                id: "claude-opus-4-7".into(),
+                name: "Claude Opus 4.7".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "[vip]gpt-5.4".into(),
+                name: "VIP GPT-5.4".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "openrouter/google/gemini-4-neon".into(),
+                name: "Gemini 4 Neon".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "bedrock/us.anthropic.claude-opus-4-7-v1:0".into(),
+                name: "Bedrock Opus 4.7".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "gemini-2.5-flash".into(),
+                name: "Gemini 2.5 Flash".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "deepseek-v3.2".into(),
+                name: "DeepSeek V3.2".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "gpt-4o".into(),
+                name: "GPT-4o".into(),
+                ..ProviderModelItem::default()
+            },
+            ProviderModelItem {
+                id: "gpt-3-legacy".into(),
+                name: "GPT-3 Legacy".into(),
+                ..ProviderModelItem::default()
+            },
+        ];
+        store.record_result(
+            ProviderMeta {
+                plugin_id: "provider-std",
+                provider_id: "my-custom-relay",
+                label: "Custom Relay",
+                pool: "my-custom-relay",
+                protocols: &["openai".into()],
+            },
+            Ok(relay_models),
+            15,
+            1_000,
+        );
+
+        let snap = store.snapshot(1_010);
+        let zm_map: BTreeMap<&str, &ProviderModelItem> = snap
+            .providers
+            .iter()
+            .find(|p| p.provider_id == "zenmux")
+            .expect("zenmux provider")
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m))
+            .collect();
+        // Maker catalog beats lagging ZenMux catalog AND heals stale cached efforts.
+        assert_eq!(
+            zm_map["anthropic/claude-opus-4.7"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        // Broken `reasoning: false` on gpt-5.1-codex healed via models.dev.
+        assert!(capabilities_has_reasoning(
+            &zm_map["openai/gpt-5.1-codex"].capabilities
+        ));
+        assert_eq!(
+            zm_map["openai/gpt-5.1-codex"].reasoning_efforts,
+            vec!["low", "medium", "high"]
+        );
+        // Unseen future model gpt-6.3-sol inherits from gpt-6.2-sol via versionless kin.
+        assert_eq!(
+            zm_map["openai/gpt-6.3-sol"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        // Fixed-thinking DeepSeek R1 healed to [] (no fake effort dropdown).
+        assert!(zm_map["deepseek/deepseek-r1"].reasoning_efforts.is_empty());
+        // Provider-specific ZenMux catalog fallback works when maker catalog lacks model.
+        assert_eq!(
+            zm_map["custom-vendor/zenmux-only-think"].reasoning_efforts,
+            vec!["low", "high", "max"]
+        );
+
+        let relay_map: BTreeMap<&str, &ProviderModelItem> = snap
+            .providers
+            .iter()
+            .find(|p| p.provider_id == "my-custom-relay")
+            .expect("custom relay provider")
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m))
+            .collect();
+        assert!(capabilities_has_reasoning(
+            &relay_map["claude-opus-4-7"].capabilities
+        ));
+        assert_eq!(
+            relay_map["claude-opus-4-7"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert!(capabilities_has_reasoning(
+            &relay_map["[vip]gpt-5.4"].capabilities
+        ));
+        assert_eq!(
+            relay_map["[vip]gpt-5.4"].reasoning_efforts,
+            vec!["none", "low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            relay_map["openrouter/google/gemini-4-neon"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            relay_map["bedrock/us.anthropic.claude-opus-4-7-v1:0"].reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            relay_map["gemini-2.5-flash"].reasoning_efforts,
+            vec!["none", "low", "medium", "high", "max"]
+        );
+        assert_eq!(
+            relay_map["deepseek-v3.2"].reasoning_efforts,
+            vec!["none", "high"]
+        );
+        assert!(relay_map["gpt-4o"].reasoning_efforts.is_empty());
+        // Older generation model must NOT kin-inherit from newer GPT-5/6.
+        assert!(relay_map["gpt-3-legacy"].reasoning_efforts.is_empty());
+
+        // Persisted models-dev-efforts.json survives reopening store and overrides stale static fallbacks on provider-std.
+        let reopened = ProviderModelsStore::open_with_ttl(dir.path(), 1800);
+        let (_, found) = reopened
+            .find_model("provider-std", "my-custom-relay", "[vip]gpt-5.4")
+            .expect("found cached relay model");
+        assert_eq!(
+            found.reasoning_efforts,
+            vec!["none", "low", "medium", "high", "xhigh"]
+        );
+        // Provider-std with stale hardcoded efforts is upgraded by live models.dev while keeping custom models intact.
+        reopened.record_result(
+            ProviderMeta {
+                plugin_id: "provider-std",
+                provider_id: "openai",
+                label: "OpenAI",
+                pool: "openai",
+                protocols: &["openai".into()],
+            },
+            Ok(vec![
+                ProviderModelItem {
+                    id: "gpt-5.4".into(),
+                    name: "GPT-5.4".into(),
+                    capabilities: Some(json!({"reasoning": true})),
+                    reasoning_efforts: vec!["low".into(), "high".into()],
+                    ..ProviderModelItem::default()
+                },
+                ProviderModelItem {
+                    id: "my-private-think".into(),
+                    name: "Private Think".into(),
+                    capabilities: Some(json!({"reasoning": true})),
+                    reasoning_efforts: vec!["medium".into(), "xhigh".into()],
+                    ..ProviderModelItem::default()
+                },
+            ]),
+            10,
+            1_020,
+        );
+        let (_, upgraded) = reopened
+            .find_model("provider-std", "openai", "gpt-5.4")
+            .expect("upgraded gpt-5.4");
+        assert_eq!(
+            upgraded.reasoning_efforts,
+            vec!["none", "low", "medium", "high", "xhigh"]
+        );
+        let (_, private) = reopened
+            .find_model("provider-std", "openai", "my-private-think")
+            .expect("private model");
+        assert_eq!(private.reasoning_efforts, vec!["medium", "xhigh"]);
+        // Codex alignment checks: gpt-5.1-codex-max includes xhigh; gpt-5.3-codex accepts none; MiniMax M3 supports off.
+        assert_eq!(
+            fallback_reasoning_efforts("gpt-5.1-codex-max", &[], None, &[], &None),
+            vec!["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            fallback_reasoning_efforts("gpt-5-codex", &[], None, &[], &None),
+            vec!["low", "medium", "high"]
+        );
+        assert!(is_openai_adaptive_none_model("gpt-5.3-codex"));
+        assert!(!is_minimax_fixed_thinking_model("MiniMax-M3"));
+        assert!(is_minimax_fixed_thinking_model("MiniMax-M3.1-Flash"));
+        assert!(is_minimax_fixed_thinking_model("MiniMax-M4"));
     }
 }

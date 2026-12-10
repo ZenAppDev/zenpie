@@ -131,6 +131,34 @@ pub struct AgentModelDetail {
     /// 该模型真实支持的思考强度档位列表（非推理模型为空）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
+    /// 该模型是否支持图像/视觉输入（来自 `capabilities.input.image` / `capabilities.vision`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_images: Option<bool>,
+}
+
+fn capabilities_supports_images(capabilities: &Option<Value>) -> Option<bool> {
+    let caps = capabilities.as_ref()?.as_object()?;
+    if let Some(img) = caps
+        .get("input")
+        .and_then(|i| i.get("image"))
+        .and_then(Value::as_bool)
+    {
+        return Some(img);
+    }
+    if let Some(vision) = caps.get("vision").and_then(Value::as_bool) {
+        return Some(vision);
+    }
+    if let Some(arr) = caps
+        .get("modalities")
+        .and_then(|m| m.get("input"))
+        .and_then(Value::as_array)
+    {
+        return Some(arr.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("image"))
+        }));
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1387,6 +1415,32 @@ pub fn build_agent_model_details(
                 let max_output = live.limit.as_ref().and_then(|l| l.output);
                 let display_name =
                     format_model_display_name(id, provider.as_deref(), provider_label.as_deref());
+                let supports_images =
+                    live.providers
+                        .iter()
+                        .find_map(|p| {
+                            let up_id = id.strip_prefix(&format!("{}/", p.provider)).unwrap_or(id);
+                            pm_by_provider_model
+                                .get(&(p.provider.as_str(), up_id))
+                                .or_else(|| pm_by_provider_model.get(&(p.provider.as_str(), id)))
+                                .and_then(|(_, _, item)| {
+                                    capabilities_supports_images(&item.capabilities)
+                                })
+                        })
+                        .or_else(|| {
+                            id.split_once('/').and_then(|(prefix, rest)| {
+                                pm_by_provider_model.get(&(prefix, rest)).and_then(
+                                    |(_, _, item)| capabilities_supports_images(&item.capabilities),
+                                )
+                            })
+                        })
+                        .or_else(|| {
+                            pm_by_bare.get(id).and_then(|matches| {
+                                matches.iter().find_map(|(_, _, item)| {
+                                    capabilities_supports_images(&item.capabilities)
+                                })
+                            })
+                        });
                 return AgentModelDetail {
                     id: id.to_string(),
                     display_name,
@@ -1395,6 +1449,7 @@ pub fn build_agent_model_details(
                     max_tokens: apply_cap(native_ctx),
                     max_output_tokens: max_output,
                     reasoning_efforts: live.reasoning_efforts.clone(),
+                    supports_images,
                 };
             }
 
@@ -1416,6 +1471,7 @@ pub fn build_agent_model_details(
                     max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
                     max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
                     reasoning_efforts: item.reasoning_efforts.clone(),
+                    supports_images: capabilities_supports_images(&item.capabilities),
                 };
             }
 
@@ -1426,6 +1482,7 @@ pub fn build_agent_model_details(
                 let mut native_ctx = None;
                 let mut max_output = None;
                 let mut efforts = Vec::new();
+                let mut supports_images: Option<bool> = None;
                 for (prov, up_model) in cands {
                     let lbl = provider_labels
                         .get(prov.as_str())
@@ -1448,6 +1505,13 @@ pub fn build_agent_model_details(
                                 efforts.push(e.clone());
                             }
                         }
+                        match capabilities_supports_images(&item.capabilities) {
+                            Some(true) => supports_images = Some(true),
+                            Some(false) if supports_images.is_none() => {
+                                supports_images = Some(false);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 let combined_label = labels.join(" → ");
@@ -1461,6 +1525,7 @@ pub fn build_agent_model_details(
                     max_tokens: apply_cap(native_ctx),
                     max_output_tokens: max_output,
                     reasoning_efforts: efforts,
+                    supports_images,
                 };
             }
 
@@ -1482,6 +1547,7 @@ pub fn build_agent_model_details(
                     max_tokens: apply_cap(item.limit.as_ref().and_then(|l| l.context)),
                     max_output_tokens: item.limit.as_ref().and_then(|l| l.output),
                     reasoning_efforts: item.reasoning_efforts.clone(),
+                    supports_images: capabilities_supports_images(&item.capabilities),
                 };
             }
 
@@ -1515,11 +1581,75 @@ pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
     })
 }
 
+/// Canonical reasoning effort ladder ordered from lowest to highest intensity (matches `zenpied`).
+const CANONICAL_EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+fn effort_rank(level: &str) -> Option<usize> {
+    CANONICAL_EFFORT_ORDER.iter().position(|&e| e == level)
+}
+
+/// Clamp `desired` effort onto the nearest supported level in `efforts`.
+///
+/// Exact match wins first, then `"off"` <-> `"none"` equivalence, then minimum distance along
+/// [`CANONICAL_EFFORT_ORDER`] with ties preferring the lower (safer) effort level.
+fn clamp_effort_nearest(desired: &str, efforts: &[String]) -> Option<String> {
+    if efforts.is_empty() {
+        return None;
+    }
+    let norm = desired.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "default" {
+        return None;
+    }
+    if let Some(matched) = efforts
+        .iter()
+        .find(|e| e.trim().eq_ignore_ascii_case(&norm))
+    {
+        return Some(matched.trim().to_string());
+    }
+    if norm == "off"
+        && let Some(matched) = efforts
+            .iter()
+            .find(|e| e.trim().eq_ignore_ascii_case("none"))
+    {
+        return Some(matched.trim().to_string());
+    }
+    if norm == "none"
+        && let Some(matched) = efforts
+            .iter()
+            .find(|e| e.trim().eq_ignore_ascii_case("off"))
+    {
+        return Some(matched.trim().to_string());
+    }
+    let want_rank = effort_rank(&norm)?;
+    let mut best: Option<(usize, usize, &str)> = None;
+    for candidate in efforts {
+        let trimmed = candidate.trim();
+        let cand_lower = trimmed.to_ascii_lowercase();
+        let Some(rank) = effort_rank(&cand_lower) else {
+            continue;
+        };
+        let dist = want_rank.abs_diff(rank);
+        match best {
+            None => best = Some((dist, rank, trimmed)),
+            Some((best_dist, best_rank, _))
+                if dist < best_dist || (dist == best_dist && rank < best_rank) =>
+            {
+                best = Some((dist, rank, trimmed));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, _, s)| s.to_string())
+}
+
 /// Reconcile a saved thinking effort against a target model's supported `efforts`.
 ///
 /// - Non-reasoning model (`efforts.is_empty()`): returns `None`.
-/// - Supported existing choice (case-insensitive match in `efforts`): preserves the matched level.
-/// - Missing (`None`, blank, or `"default"`) or unsupported choice: adapts automatically to
+/// - Explicit choice: exact match -> `"off"`/`"none"` equivalence -> nearest supported effort
+///   (tie-breaks to the lower level) instead of silently jumping to the highest tier.
+/// - Missing (`None`, blank, or `"default"`) or unrecognized custom token: defaults to
 ///   [`highest_supported_effort(efforts)`].
 pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> Option<String> {
     if efforts.is_empty() {
@@ -1528,9 +1658,9 @@ pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> 
     if let Some(cur) = current
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-        && let Some(matched) = efforts.iter().find(|e| e.trim().eq_ignore_ascii_case(cur))
+        && let Some(clamped) = clamp_effort_nearest(cur, efforts)
     {
-        return Some(matched.trim().to_string());
+        return Some(clamped);
     }
     highest_supported_effort(efforts).map(ToString::to_string)
 }
@@ -1538,8 +1668,8 @@ pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> 
 /// Resolve the effective thinking effort for an agent against a model's real supported `efforts`.
 ///
 /// Precedence:
-/// 1. Explicit per-agent `policy_effort` (if supported by `efforts`)
-/// 2. Gateway `gateway_effort` (`model_policy.reasoning_effort_for_agent`, if supported)
+/// 1. Explicit per-agent `policy_effort` (clamped to the nearest level in `efforts`)
+/// 2. Gateway `gateway_effort` (`model_policy.reasoning_effort_for_agent`, clamped to nearest)
 /// 3. Highest supported effort for the model ([`highest_supported_effort`])
 ///
 /// Always returns `None` when `efforts` is empty (non-reasoning model).
@@ -1555,9 +1685,9 @@ pub fn resolve_effective_agent_effort(
         if let Some(cur) = candidate
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-            && let Some(matched) = efforts.iter().find(|e| e.trim().eq_ignore_ascii_case(cur))
+            && let Some(clamped) = clamp_effort_nearest(cur, efforts)
         {
-            return Some(matched.trim().to_string());
+            return Some(clamped);
         }
     }
     highest_supported_effort(efforts).map(ToString::to_string)
@@ -2659,6 +2789,69 @@ mod tests {
         // Smaller 128k model MUST NOT be inflated to 200k!
         assert_eq!(details[1].max_tokens, Some(128_000));
 
+        // `supports_images` extracted from `ProviderModelItem::capabilities` and serialized into `model_details`.
+        let pm_caps = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "anthropic".into(),
+                    label: "Anthropic".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    models: vec![zenpie_api::ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        enabled: true,
+                        capabilities: Some(json!({"input": {"text": true, "image": true}})),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-copilot".into(),
+                    provider_id: "copilot".into(),
+                    label: "GitHub Copilot".into(),
+                    status: ProviderModelFetchStatus::Ok,
+                    models: vec![zenpie_api::ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        enabled: true,
+                        capabilities: Some(json!({"input": {"text": true, "image": false}})),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let details_with_vision = build_agent_model_details(
+            &models,
+            &live_items,
+            Some(&pm_caps),
+            None,
+            Some(&policy),
+            Some("zed"),
+        );
+        assert_eq!(details_with_vision[0].supports_images, Some(true));
+        assert_eq!(details_with_vision[1].supports_images, Some(false));
+        let vision_input = build_agent_sync_input_with_details(
+            "http://127.0.0.1:3625",
+            Some("zpk_zed"),
+            &models,
+            &details_with_vision,
+            policy.reasoning_effort_for_agent(Some("zed")),
+            None,
+            &[],
+            &[],
+            &[],
+            &AgentSyncPolicy::default(),
+        );
+        assert_eq!(
+            vision_input["gateway"]["model_details"][0]["supports_images"],
+            json!(true)
+        );
+        assert_eq!(
+            vision_input["gateway"]["model_details"][1]["supports_images"],
+            json!(false)
+        );
+
         let sync_input = build_agent_sync_input_with_details(
             "http://127.0.0.1:3625",
             Some("zpk_zed"),
@@ -2815,14 +3008,14 @@ mod tests {
         let (gw_default, avail) = available_agent_models(&router, &pm);
         // Disabled default_route is cleared instead of resurrected.
         assert_eq!(gw_default, None);
-        assert!(avail.contains(&"glm-coding-5.4".to_string()));
-        assert!(avail.contains(&"glm-5.4".to_string()));
-        assert!(avail.contains(&"anthropic/claude-sonnet-4".to_string()));
-        assert!(avail.contains(&"remote-peer".to_string()));
-        assert!(!avail.contains(&"baidu/ernie-x1".to_string()));
-        assert!(!avail.contains(&"deepseek/deepseek-r1".to_string()));
-        assert!(!avail.contains(&"baidu-alias".to_string()));
-        assert!(!avail.contains(&"glm-4.5".to_string()));
+        assert!(avail.iter().any(|m| m == "glm-coding-5.4"));
+        assert!(avail.iter().any(|m| m == "glm-5.4"));
+        assert!(avail.iter().any(|m| m == "anthropic/claude-sonnet-4"));
+        assert!(avail.iter().any(|m| m == "remote-peer"));
+        assert!(!avail.iter().any(|m| m == "baidu/ernie-x1"));
+        assert!(!avail.iter().any(|m| m == "deepseek/deepseek-r1"));
+        assert!(!avail.iter().any(|m| m == "baidu-alias"));
+        assert!(!avail.iter().any(|m| m == "glm-4.5"));
 
         // `merge_gateway_models` must NOT resurrect disabled `default_route` when live /v1/models omitted it.
         let merged = merge_gateway_models(&["glm-5.4".into()], Some(&router));
@@ -2834,8 +3027,8 @@ mod tests {
 
         // Offline fallback (live = None) uses filtered `available_agent_models`.
         let fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
-        assert!(!fallback.contains(&"baidu/ernie-x1".to_string()));
-        assert!(!fallback.contains(&"deepseek/deepseek-r1".to_string()));
+        assert!(!fallback.iter().any(|m| m == "baidu/ernie-x1"));
+        assert!(!fallback.iter().any(|m| m == "deepseek/deepseek-r1"));
     }
 
     #[test]
@@ -2985,6 +3178,32 @@ mod tests {
             .as_deref(),
             Some("medium")
         );
+        // Nearest-effort clamping: unsupported explicit choices clamp to closest level (tie -> lower)
+        // instead of jumping to highest_supported_effort; off <-> none are treated as equivalent.
+        let glm = to_vec(&["low", "high", "max"]);
+        let with_none = to_vec(&["none", "high"]);
+        assert_eq!(
+            reconcile_effort_for_model(Some("medium"), &glm).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            reconcile_effort_for_model(Some("xhigh"), &glm).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            reconcile_effort_for_model(Some("off"), &with_none).as_deref(),
+            Some("none")
+        );
+        assert_eq!(
+            reconcile_effort_for_model(Some("none"), &with_off).as_deref(),
+            Some("off")
+        );
+        assert_eq!(
+            reconcile_effort_for_model(Some("low"), &to_vec(&["medium", "high", "xhigh"]))
+                .as_deref(),
+            Some("medium")
+        );
+
         let unsupported_both_policy = AgentSyncPolicy {
             reasoning_effort: Some("xhigh".into()),
             ..AgentSyncPolicy::default()
@@ -2993,6 +3212,7 @@ mod tests {
         unsupported_gw
             .per_agent_reasoning_effort
             .insert("opencode".into(), "minimal".into());
+        // `xhigh` on Claude 4.6 (`low, medium, high, max`) clamps to nearest lower tier `high`.
         assert_eq!(
             resolve_sync_reasoning_effort(
                 &reasoning_details,
@@ -3001,7 +3221,18 @@ mod tests {
                 "opencode"
             )
             .as_deref(),
-            Some("max")
+            Some("high")
+        );
+        // When policy is unset and gateway requests `minimal` on Claude 4.6, clamps to `low`.
+        assert_eq!(
+            resolve_sync_reasoning_effort(
+                &reasoning_details,
+                &unset_policy,
+                Some(&unsupported_gw),
+                "opencode"
+            )
+            .as_deref(),
+            Some("low")
         );
     }
 }

@@ -229,6 +229,27 @@ pub struct CatalogPluginRow {
     pub incompatible: Option<String>,
 }
 
+/// 单个已安装插件的更新诊断与迁移提示（用于向 UI 解释非 `UpdateAvailable` 状态并提供一键处理入口）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PluginUpdateDiagnostic {
+    /// 当插件处于 `LocalOnly`（如 `dev_dir` / `local_archive`）且其 `plugin.toml` 声明仓库
+    /// 严格匹配已启用订阅源且该源提供该插件时，记录可切换的订阅源 id（如 `"official"`）。
+    #[serde(default)]
+    pub switchable_source_id: Option<String>,
+    /// 当旧插件已更名或被取代（如 `protocol-hub` -> `protocol-bridge`）时，记录替代插件 id。
+    #[serde(default)]
+    pub replacement_id: Option<String>,
+    /// 替代插件展示名称。
+    #[serde(default)]
+    pub replacement_name: Option<String>,
+    /// 提供替代插件的订阅源 id（供 `Command::PreviewInstall` 直接使用）。
+    #[serde(default)]
+    pub replacement_source_id: Option<String>,
+    /// 替代插件是否属于本机宿主（`skills` / `agent`）；`false` 表示网关宿主（`zenpied`）。
+    #[serde(default)]
+    pub replacement_is_local: bool,
+}
+
 /// 本机已安装插件与独占槽位快照（纯本地确定性状态，严禁依赖外网，11-persistence-and-caching.md §4.3）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalPluginsSnapshot {
@@ -238,6 +259,15 @@ pub struct LocalPluginsSnapshot {
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
     /// 可升级插件数（基于本地共享缓存比对；为 0 时完全安静）。
     pub update_count: usize,
+    /// 按插件 id 索引的更新诊断与迁移提示（可切回官方源 / 更名替代插件）。
+    pub diagnostics: BTreeMap<String, PluginUpdateDiagnostic>,
+}
+
+impl LocalPluginsSnapshot {
+    /// 查询指定插件的可操作更新诊断（如可切回同仓库订阅源，或更名后的替代插件）。
+    pub fn diagnostic(&self, id: &str) -> Option<&PluginUpdateDiagnostic> {
+        self.diagnostics.get(id)
+    }
 }
 
 /// 远端仓库目录快照（基于本地共享索引缓存渲染，附同步时间与过期标记，11-persistence-and-caching.md §4.3）。
@@ -599,14 +629,38 @@ impl PluginCenter {
 
         let update_count = installed
             .iter()
-            .filter(|p| matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. })))
+            .filter(|p| {
+                !p.pinned && matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
+            })
             .count();
+
+        let diagnostics: BTreeMap<String, PluginUpdateDiagnostic> = if let Some(agent) = &self.agent
+        {
+            let ids: Vec<String> = installed.iter().map(|p| p.id.clone()).collect();
+            let raw = agent.plugin_update_diagnostics_json(&self.cache_dir, &ids);
+            serde_json::from_value(raw).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
 
         Ok(LocalPluginsSnapshot {
             installed,
             exclusive_slots,
             update_count,
+            diagnostics,
         })
+    }
+
+    /// 显式将本地安装插件（`dev_dir` / `local_archive` / 无状态旧版）切换回同仓库的已启用订阅源
+    /// （严格遵循 ADR-0013 同仓校验，绝不跨仓劫持），返回绑定后的订阅源 id。
+    pub fn switch_plugin_to_registry_source(&self, id: &str) -> Result<String, PluginCenterError> {
+        let agent = self
+            .agent
+            .as_ref()
+            .ok_or(PluginCenterError::LocalUnavailable)?;
+        agent
+            .rebind_plugin_to_registry_source(id)
+            .map_err(|e| PluginCenterError::Local(e.to_string()))
     }
 
     /// 纯本地秒读远端仓库目录缓存（**严禁发起任何外网请求**，11 规范 §4.1 / §4.3）。
@@ -1258,5 +1312,51 @@ mod tests {
             PluginHost::Gateway,
         );
         assert!(!dialog_allows_safe_auto_update(&fresh_install));
+    }
+
+    #[test]
+    fn local_plugins_snapshot_diagnostic_lookup_and_pinned_update_count_guard() {
+        let mut diagnostics = BTreeMap::new();
+        diagnostics.insert(
+            "protocol-hub".into(),
+            PluginUpdateDiagnostic {
+                switchable_source_id: None,
+                replacement_id: Some("protocol-bridge".into()),
+                replacement_name: Some("Protocol Bridge".into()),
+                replacement_source_id: Some("official".into()),
+                replacement_is_local: false,
+            },
+        );
+        let avail = PluginUpdateStatus::UpdateAvailable {
+            id: "provider-zenmux".into(),
+            installed: "0.1.0".into(),
+            latest: "1.0.2".into(),
+            summary: None,
+            changelog_url: None,
+        };
+        let rows = vec![
+            sample_row(false, Some(avail.clone())),
+            sample_row(true, Some(avail)),
+        ];
+        let count = rows
+            .iter()
+            .filter(|p| {
+                !p.pinned && matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
+            })
+            .count();
+        assert_eq!(count, 1, "pinned row must never inflate update_count");
+
+        let snap = LocalPluginsSnapshot {
+            installed: rows,
+            exclusive_slots: Vec::new(),
+            update_count: count,
+            diagnostics,
+        };
+        assert_eq!(
+            snap.diagnostic("protocol-hub")
+                .and_then(|d| d.replacement_id.as_deref()),
+            Some("protocol-bridge")
+        );
+        assert!(snap.diagnostic("missing").is_none());
     }
 }

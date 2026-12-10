@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{HostPolicy, Manifest, ScanError};
+use crate::{HostPolicy, Manifest, ManifestError, ScanError};
 
 /// 扫描到的一个插件目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,8 +29,35 @@ pub struct PluginDir {
 pub struct ScanReport {
     /// 成功解析的插件。
     pub plugins: Vec<PluginDir>,
+    /// 清单语法合法但 ABI / 声明式 UI 版本不兼容的已装插件（绝不进入 `gate`/`Loader`，仅用于以 `Rejected` 展示并触发升级）。
+    pub incompatible: Vec<(PluginDir, ScanError)>,
     /// 失败项与原因，不阻断其它插件的加载。
     pub failures: Vec<(PathBuf, ScanError)>,
+}
+
+fn is_upgradeable_incompatibility(err: &ManifestError) -> bool {
+    matches!(
+        err,
+        ManifestError::IncompatibleAbiVersion { .. }
+            | ManifestError::IncompatibleDeclVersion { .. }
+    )
+}
+
+fn parse_incompatible_plugin_dir(dir: &Path) -> Option<PluginDir> {
+    let text = std::fs::read_to_string(dir.join("plugin.toml")).ok()?;
+    let manifest = Manifest::parse(&text).ok()?;
+    if !crate::manifest::valid_id(&manifest.id) || manifest.modules.is_empty() {
+        return None;
+    }
+    let dir_name_matches_id = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == manifest.id);
+    Some(PluginDir {
+        path: dir.to_path_buf(),
+        manifest,
+        dir_name_matches_id,
+    })
 }
 
 /// 计算文件集合的联合 SHA-256。
@@ -230,7 +257,15 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
     for dir in dirs {
         match scan_dir(&dir, policy) {
             Ok((plugin, _)) => report.plugins.push(plugin),
-            Err(err) => report.failures.push((dir, err)),
+            Err(err) => {
+                if let ScanError::InvalidManifest { ref source, .. } = err
+                    && is_upgradeable_incompatibility(source)
+                    && let Some(plugin) = parse_incompatible_plugin_dir(&dir)
+                {
+                    report.incompatible.push((plugin, err.clone()));
+                }
+                report.failures.push((dir, err));
+            }
         }
     }
     report
@@ -495,5 +530,58 @@ mod tests {
             combine_sha256(&BTreeMap::new()),
             combine_sha256(&BTreeMap::new())
         );
+    }
+
+    #[test]
+    fn scan_root_preserves_abi_0_1_manifests_in_incompatible_for_upgrade() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let legacy_dir = root.path().join("provider-std");
+        std::fs::create_dir_all(&legacy_dir).expect("mkdir");
+        std::fs::write(
+            legacy_dir.join("plugin.toml"),
+            r#"
+schema_version = 1
+id = "provider-std"
+name = "Standard Model Providers"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "legacy 0.1 ABI plugin"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#,
+        )
+        .expect("write plugin.toml");
+        std::fs::write(legacy_dir.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write wasm");
+
+        // Broken TOML must stay only in failures, never in incompatible.
+        let broken_dir = root.path().join("broken");
+        std::fs::create_dir_all(&broken_dir).expect("mkdir broken");
+        std::fs::write(broken_dir.join("plugin.toml"), "not = [valid").expect("write broken");
+
+        let report = scan_root(root.path(), &HostPolicy::default());
+        assert!(
+            report.plugins.is_empty(),
+            "ABI 0.1 must never enter runnable plugins"
+        );
+        assert_eq!(report.failures.len(), 2);
+        assert_eq!(report.incompatible.len(), 1);
+        let (inc_dir, inc_err) = &report.incompatible[0];
+        assert_eq!(inc_dir.manifest.id, "provider-std");
+        assert_eq!(inc_dir.manifest.version, "0.1.0");
+        assert_eq!(inc_dir.path, legacy_dir);
+        assert!(matches!(
+            inc_err,
+            ScanError::InvalidManifest {
+                source: ManifestError::IncompatibleAbiVersion { .. },
+                ..
+            }
+        ));
     }
 }

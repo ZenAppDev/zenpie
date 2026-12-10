@@ -317,12 +317,8 @@ impl Shared {
     }
 
     fn installed_ids(&self) -> BTreeSet<String> {
-        std::fs::read_dir(self.dirs.plugins())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().join("plugin.toml").is_file())
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        discovery::find_installed_plugins(&self.dirs.plugins())
+            .into_keys()
             .collect()
     }
 
@@ -421,10 +417,7 @@ impl Shared {
         indexes: &BTreeMap<String, RegistryIndex>,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
         let mut installed = Vec::new();
-        for id in self.installed_ids() {
-            let Some(m) = read_manifest(&self.dirs.plugins().join(&id)) else {
-                continue;
-            };
+        for (_id, (_dir, m)) in discovery::find_installed_plugins(&self.dirs.plugins()) {
             let state = InstallState::load(&self.dirs.data, &m.id);
             installed.push((m, state));
         }
@@ -587,8 +580,10 @@ impl Shared {
         source: Option<&str>,
     ) -> Result<UpdateDiff, GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
-        let dir = self.dirs.plugins().join(id);
-        let current = read_manifest(&dir);
+        let (dir, current) = match discovery::find_installed_plugin_dir(&self.dirs.plugins(), id) {
+            Some((d, m)) => (d, Some(m)),
+            None => (self.dirs.plugins().join(id), None),
+        };
         let state = InstallState::load(&self.dirs.data, id);
         let sources = self.sources()?;
         let source_id = match &current {
@@ -918,7 +913,8 @@ impl Shared {
         discovery::remove_staged_meta(&self.dirs.state, id);
         let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
         let rollback_root = self.dirs.plugins().join(".rollback").join(id);
-        let was_installed = self.dirs.plugins().join(id).join("plugin.toml").is_file();
+        let was_installed =
+            discovery::find_installed_plugin_dir(&self.dirs.plugins(), id).is_some();
         discovery::apply(
             &self.dirs.plugins(),
             &self.dirs.data,
@@ -986,9 +982,9 @@ impl Shared {
         let mut st = match InstallState::load(&self.dirs.data, id) {
             Some(st) => st,
             None => {
-                let dir = self.dirs.plugins().join(id);
-                let manifest = read_manifest(&dir)
-                    .ok_or_else(|| GatewayError::NotFound(format!("插件 {id} 的安装记录")))?;
+                let (dir, manifest) =
+                    discovery::find_installed_plugin_dir(&self.dirs.plugins(), id)
+                        .ok_or_else(|| GatewayError::NotFound(format!("插件 {id} 的安装记录")))?;
                 let sources = self.sources()?;
                 let source_id = discovery::resolve_installed_source_id(&manifest, None, &sources)
                     .map_err(de)?;
@@ -1760,5 +1756,203 @@ cardinality = "multi"
         gw.shutdown();
         gw.wait().await;
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn abi_0_1_non_canonical_gateway_plugin_surfaces_detects_update_and_upgrades() {
+        use std::net::SocketAddr;
+        use zenpie_host::discovery::{
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, Source,
+            Sources, UpdateStatus,
+        };
+        use zenpie_host::package;
+
+        use crate::gateway::{GatewayOptions, start};
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs");
+
+        let pkg_v102 = tmp.path().join("pkg-v102");
+        std::fs::create_dir_all(&pkg_v102).expect("mkdir pkg");
+        std::fs::write(
+            pkg_v102.join("plugin.toml"),
+            format!(
+                r#"
+schema_version = 1
+id = "provider-legacy-demo"
+name = "Legacy Demo"
+version = "1.0.2"
+abi_version = "1.0"
+decl_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{OFFICIAL_REPOSITORY}"
+description = "upgraded 1.0.2"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+            ),
+        )
+        .expect("write v102");
+        let (archive_bytes, archive_sha) = package::pack(&pkg_v102).expect("pack v102");
+        zenpie_host::discovery::package_cache_put(
+            &dirs.cache,
+            &archive_sha,
+            &archive_bytes,
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES,
+        )
+        .expect("cache put");
+
+        let index_body = serde_json::json!({
+            "schema_version": 1,
+            "repository": OFFICIAL_REPOSITORY,
+            "revision": 20,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [{
+                "id": "provider-legacy-demo",
+                "name": "Legacy Demo",
+                "description": "upgraded",
+                "path": "providers/legacy-demo",
+                "version": "1.0.2",
+                "tag": "provider-legacy-demo-v1.0.2",
+                "abi_version": "1.0",
+                "decl_version": "1.0",
+                "kind": "declarative",
+                "targets": ["*"],
+                "slots": [{"slot": "provider", "cardinality": "multi"}],
+                "download_url": format!("{OFFICIAL_REPOSITORY}/releases/download/provider-legacy-demo-v1.0.2/provider-legacy-demo-1.0.2.zenpie-plugin"),
+                "sha256": archive_sha
+            }]
+        })
+        .to_string();
+
+        let sources = Sources {
+            schema_version: 1,
+            sources: vec![Source {
+                id: OFFICIAL_SOURCE_ID.into(),
+                name: "Official".into(),
+                repository: OFFICIAL_REPOSITORY.into(),
+                index_url: "https://example.invalid/official/registry.json".into(),
+                enabled: true,
+            }],
+        };
+        sources
+            .save(&dirs.plugin_sources_path())
+            .expect("save sources");
+        let now = zenpie_x::now_unix_secs();
+        let cache_json = serde_json::json!({
+            "etag": null,
+            "body": index_body,
+            "revision": 20,
+            "fetched_at": now,
+            "last_seen_ids": []
+        });
+        zenpie_x::atomic_write(
+            &dirs.cache.join("discovery/official.json"),
+            &serde_json::to_vec(&cache_json).expect("cache json"),
+        )
+        .expect("write discovery cache");
+
+        // Install legacy 0.1.0 with ABI 0.1 inside a NON-CANONICAL directory name (`legacy-demo`)
+        let non_canonical = dirs.plugins().join("legacy-demo");
+        std::fs::create_dir_all(non_canonical.join("data")).expect("mkdir legacy");
+        std::fs::write(
+            non_canonical.join("plugin.toml"),
+            format!(
+                r#"
+schema_version = 1
+id = "provider-legacy-demo"
+name = "Legacy Demo"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "declarative"
+activation = "lazy"
+repository = "{OFFICIAL_REPOSITORY}"
+description = "legacy 0.1.0"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+            ),
+        )
+        .expect("write legacy toml");
+        std::fs::write(non_canonical.join("data/keep.json"), r#"{"ok":1}"#).expect("keep data");
+
+        let mut opts = GatewayOptions::local(dirs.clone());
+        opts.inference_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.admin_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        opts.ipc = false;
+        let gw = start(opts).await.expect("start gateway");
+
+        // 1. ABI 0.1 plugin MUST appear in plugin_infos() as Rejected (never silently dropped)
+        let infos = gw.shared.plugin_infos();
+        let legacy_info = infos
+            .iter()
+            .find(|p| p.id == "provider-legacy-demo")
+            .expect("ABI 0.1 plugin must be visible in plugin_infos()");
+        assert_eq!(legacy_info.version, "0.1.0");
+        assert!(matches!(
+            legacy_info.state,
+            zenpie_api::PluginState::Rejected { .. }
+        ));
+
+        // 2. Catalog marks it installed by manifest.id, and updates_local detects 0.1.0 -> 1.0.2
+        let cat = gw.shared.catalog_local(None, false).expect("catalog_local");
+        assert!(
+            cat.plugins
+                .iter()
+                .any(|p| p.entry.id == "provider-legacy-demo" && p.installed),
+            "non-canonical folder plugin must be recognized as installed by manifest.id"
+        );
+        let updates = gw.shared.updates_local().expect("updates_local");
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UpdateStatus::UpdateAvailable { id, installed, latest, .. }
+            if id == "provider-legacy-demo" && installed == "0.1.0" && latest == "1.0.2"
+        )));
+
+        // 3. Preview + apply upgrades cleanly to canonical directory, keeps data/, cleans old folder
+        let diff = gw
+            .shared
+            .preview("provider-legacy-demo", None)
+            .await
+            .expect("preview upgrade");
+        assert_eq!(diff.from_version.as_deref(), Some("0.1.0"));
+        assert_eq!(diff.to_version, "1.0.2");
+        let applied = gw
+            .shared
+            .apply_staged("provider-legacy-demo", &diff.new_combined_sha256)
+            .await
+            .expect("apply upgrade");
+        assert_eq!(applied["applied"], true);
+        assert!(
+            !non_canonical.exists(),
+            "old non-canonical directory must be cleaned up after upgrade"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dirs.plugins().join("provider-legacy-demo/data/keep.json"))
+                .expect("data kept"),
+            r#"{"ok":1}"#
+        );
+        let after_infos = gw.shared.plugin_infos();
+        let upgraded = after_infos
+            .iter()
+            .find(|p| p.id == "provider-legacy-demo")
+            .expect("upgraded info");
+        assert_eq!(upgraded.version, "1.0.2");
+        assert!(!matches!(
+            upgraded.state,
+            zenpie_api::PluginState::Rejected { .. }
+        ));
+
+        gw.shutdown();
+        gw.wait().await;
     }
 }

@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
@@ -2296,8 +2296,9 @@ impl ShellView {
                             .label("去编辑")
                             .ghost()
                             .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.goto(PageId::Agents);
+                                this.open_global_rules_editor(window, cx);
                                 cx.notify();
                             })),
                     )
@@ -2589,12 +2590,11 @@ impl ShellView {
             ))
             .child(
                 Button::new("sync-goto-plugins")
-                    .label("前往插件管理")
+                    .label("前往插件市场")
                     .ghost()
                     .compact()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.goto(PageId::Plugins);
-                        cx.notify();
+                        this.open_plugins_tab(PluginTab::Catalog, cx);
                     })),
             )
             .into_any_element()
@@ -2880,6 +2880,7 @@ struct NetworkInputs {
     https_proxy: Entity<InputState>,
     all_proxy: Entity<InputState>,
     no_proxy: Entity<InputState>,
+    _subs: Vec<Subscription>,
 }
 
 struct NetworkSettingsView {
@@ -2949,11 +2950,23 @@ impl NetworkSettingsView {
                 .default_value(cfg.no_proxy.clone())
                 .placeholder("localhost,127.0.0.1,::1,.local")
         });
+        let subs = [&http_proxy, &https_proxy, &all_proxy, &no_proxy]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) && !this.dirty {
+                        this.dirty = true;
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
         self.inputs = Some(NetworkInputs {
             http_proxy,
             https_proxy,
             all_proxy,
             no_proxy,
+            _subs: subs,
         });
     }
 

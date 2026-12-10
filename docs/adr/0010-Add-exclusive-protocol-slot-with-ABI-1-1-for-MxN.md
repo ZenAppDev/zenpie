@@ -19,7 +19,7 @@ ZenPie 推理网关此前仅支持同协议零拷贝直通（`/v1/chat/completio
 
 **采用网关侧新增独占槽位 `protocol` 与 Core Wasm ABI `1.1` 次版本演进承载 M×N 协议转换。**详设见 [14-protocol-translation.md](../architecture/14-protocol-translation.md)：
 
-1. **独占槽位与同协议零损耗**：新增网关独占槽位 `Slot::Protocol`（world `protocol-plugin`，首批参考插件 `protocol-hub` 维护在独立插件仓，覆盖 `openai_chat`、`openai_responses`、`anthropic`、`gemini` 四协议互转，同步补齐 `zenpied` `/v1/responses` 入站）。同协议候选始终优先并走既有 `BodyHandle` 零拷贝直通，未激活插件时零开销。
+1. **独占槽位与同协议零损耗**：新增网关独占槽位 `Slot::Protocol`（world `protocol-plugin`，首批参考插件 `protocol-bridge` 维护在独立插件仓，覆盖 `openai_chat`、`openai_responses`、`anthropic`、`gemini` 四协议互转，同步补齐 `zenpied` `/v1/responses` 入站）。同协议候选始终优先并走既有 `BodyHandle` 零拷贝直通，未激活插件时零开销。
 2. **ABI `1.1` 黑盒契约与向后兼容**：WIT 包升至 `zenpie:plugin@1.1.0`（仅加法新增 `interface protocol`：`capabilities`、`translate-request`、`translate-response`），Canonical IR 封装在插件内部不锁死 WIT；宿主 `GENERATIONS` 保留 `1.0` 兼容代，存量 `1.0` 插件零重编。
 3. **候选级调度与独占数据面排空**：转换接入点放在 `zenpied` 的 `proxy_dispatch` 候选循环内，支持异构协议 Failover 与联邦 Peer 入口兜底转换；宿主为 `Slot::Protocol` 提供独占槽位数据面租约与 `Retired` 排空守卫，并配置独立高并发实例池配额（默认 `max_instances = 32`）。
 4. **有损策略与界面收敛**：支持 `best_effort`（默认，记录 `RequestTrace` 与可选 `X-Zenpie-Translation-Warnings`）与 `strict`（返回 `400 unsupported_feature`）两档；桌面端收敛在「模型与路由」工作区，不新增左侧一级导航。

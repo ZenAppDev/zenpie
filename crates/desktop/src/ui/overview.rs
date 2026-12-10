@@ -121,6 +121,21 @@ fn friendly_agent_name(raw: &str) -> String {
 }
 
 /// Build the ordered list of Overview quick links strictly honoring MCP & Skills visibility flags.
+fn count_detected_agents(agent_rows: &[crate::session::LiveAgentRow]) -> (usize, usize) {
+    let detected_active = agent_rows.iter().filter(|r| r.active && r.detected).count();
+    let synced_detected = agent_rows
+        .iter()
+        .filter(|r| {
+            r.active
+                && r.detected
+                && (r.last_snapshot.is_some()
+                    || r.private_state.has_managed_rules
+                    || !r.private_state.managed_skill_names.is_empty())
+        })
+        .count();
+    (detected_active, synced_detected)
+}
+
 fn overview_quick_links(
     mcp_enabled: bool,
     skills_enabled: bool,
@@ -226,22 +241,8 @@ impl ShellView {
             )
         };
 
-        let active_agents = live.agent_rows.iter().filter(|r| r.active).count();
-        let synced_agents = live
-            .agent_rows
-            .iter()
-            .filter(|r| {
-                r.active
-                    && (r.last_snapshot.is_some()
-                        || r.private_state.has_managed_rules
-                        || !r.private_state.managed_skill_names.is_empty())
-            })
-            .count();
-        let connected_agents = if active_agents > 0 {
-            active_agents
-        } else {
-            live.overview.as_ref().map_or(0, |ov| ov.agent_count)
-        };
+        let (active_agents, synced_agents) = count_detected_agents(&live.agent_rows);
+        let connected_agents = active_agents;
         let agent_sub = if connected_agents == 0 {
             "点击前往配置工具".to_string()
         } else if synced_agents > 0 {
@@ -804,5 +805,33 @@ mod tests {
         assert_eq!(sum.succeeded, 1);
         assert_eq!(sum.total_tokens(), 1500);
         assert_eq!(format_compact_tokens(sum.total_tokens()), "1.5K");
+    }
+
+    #[core::prelude::v1::test]
+    fn count_detected_agents_ignores_undetected_and_disabled_plugins() {
+        use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
+        use crate::session::LiveAgentRow;
+
+        let make = |id: &str, active: bool, detected: bool, synced: bool| LiveAgentRow {
+            plugin_id: id.into(),
+            name: id.into(),
+            version: "1.0.2".into(),
+            active,
+            detected,
+            binary_path: detected.then(|| format!("/bin/{id}")),
+            last_snapshot: synced.then(|| "snap-1".into()),
+            rules_support: AgentRulesSupport::default(),
+            private_state: AgentPrivateState::default(),
+            policy: AgentSyncPolicy::default(),
+        };
+
+        let rows = vec![
+            make("agent-pi", true, true, true),
+            make("agent-zed", true, true, false),
+            make("agent-claude", true, false, true),
+            make("agent-codex", true, false, false),
+            make("agent-opencode", false, true, true),
+        ];
+        assert_eq!(count_detected_agents(&rows), (2, 1));
     }
 }

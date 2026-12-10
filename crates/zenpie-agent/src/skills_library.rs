@@ -884,7 +884,9 @@ impl SettingsProvider for LocalSettings {
         if !is_skills {
             return self.memory.settings(plugin, module, scope);
         }
-        self.view(plugin, module, true)
+        // 仅向外部 `Slot::Skills` Wasm 插件传递轻量元数据（不含内联 `files`），
+        // 技能正文与附件由插件通过只读 `$ZENPIE_SKILLS/**` 虚拟根按需懒读，避免触发 16 MiB ABI 上限。
+        self.view(plugin, module, false)
             .map_err(|e| PluginError::internal(e.to_string()))
     }
 }

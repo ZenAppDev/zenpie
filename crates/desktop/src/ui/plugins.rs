@@ -2,7 +2,7 @@
 //! - Connected category sub-tabs (`全部` / `模型源` / `AI 工具` / `请求处理` / `数据统计` / `插件市场`)
 //!   with live counts, synced with `ShellView::plugin_filter_tab()` and `set_plugin_tab(...)`.
 //! - Clean stacked tonal plugin rows with enable switches, version/status metadata, per-tab
-//!   `overflow_y_scrollbar()` scroll containers (preventing Flexbox `overflow: hidden` collapse),
+//!   wheel-only scroll containers (preventing Flexbox `overflow: hidden` collapse),
 //!   and `配置与详情` opening a smooth `animate_sheet_enter` 520px Plugin Inspector Sheet.
 //! - Generic `zenpie-decl 1.1` native renderer (`StatusView`, `ConfigSchema`, `ActionSpec`,
 //!   and read-only `DeclNode`) with encrypted `Secret { pool }` integration, native `AllowHosts`,
@@ -16,7 +16,6 @@ use std::rc::Rc;
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 use gpui_kit::component::{Icon, IconName};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
@@ -32,13 +31,13 @@ use super::components::{
     status_pill, text, tonal_section, weight,
 };
 use super::key_sheet::{open_add_key_sheet, open_edit_key_sheet};
-use super::models::{RoutingSection, select_routing_section};
+use super::models::{RoutingSection, select_provider_group, select_routing_section};
 use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_synced_ago};
 use super::*;
 use crate::plugins::{
     ApprovalDialogModel, EXCLUSIVE_SLOTS, InstalledPluginRow, PluginDrawerRequest,
-    PluginDrawerResponse, PluginHost, RemoveConfirmModel,
+    PluginDrawerResponse, PluginHost, PluginUpdateDiagnostic, RemoveConfirmModel,
 };
 use crate::session::Command;
 
@@ -95,23 +94,18 @@ fn plugin_inspector_scroll_id(plugin_id: &str) -> SharedString {
     SharedString::from(format!("plugin-inspector-scroll-{plugin_id}"))
 }
 
-/// Vertical scroll area for Plugins Center views with a themed scrollbar and non-shrinking content.
-///
-/// `overflow_y_scrollbar()` wraps content in `.flex_none().h_auto().min_h_full()`, ensuring
-/// `overflow_hidden()` tonal list containers never collapse to a `0px` automatic minimum size
-/// under CSS Flexbox / Taffy shrink rules while keeping mouse wheel and scrollbar drag smooth.
-fn plugins_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
+/// Vertical wheel-only scroll area for Plugins Center views with non-shrinking content.
+fn plugins_scroll_column(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
+        .id(id)
         .flex_1()
         .min_h_0()
         .w_full()
         .min_w_0()
         .pb(px(32.))
-        .pr(px(10.))
         .flex()
         .flex_col()
-        .overflow_y_scrollbar()
-        .id(id)
+        .overflow_y_scroll()
 }
 
 /// Root container for `PluginInspectorView` ensuring height constraints propagate from the
@@ -179,6 +173,13 @@ fn native_settings_page(slots: &[String]) -> Option<NativeSettingsPage> {
                 "路由与限制",
                 "在路由与限制中管理",
             ),
+            "middleware" => (
+                PageId::Routing,
+                Some(RoutingSection::Pipeline),
+                "路由与限制",
+                "在路由与限制中管理",
+            ),
+            "observer" => (PageId::Usage, None, "用量与额度", "在用量与额度中管理"),
             "provider" => (PageId::Providers, None, "模型供应商", "在模型供应商中管理"),
             "agent" => (PageId::Agents, None, "AI 工具", "在 AI 工具中管理"),
             "mcp" => (PageId::Mcp, None, "MCP 工具", "在 MCP 工具中管理"),
@@ -586,6 +587,21 @@ fn merge_schema_values(
 }
 
 impl ShellView {
+    /// Navigate to `PageId::Plugins` on a specific category tab (triggering SWR catalog sync for `Catalog`).
+    pub(super) fn open_plugins_tab(&mut self, tab: PluginTab, cx: &mut Context<Self>) {
+        self.set_plugin_tab(tab, cx);
+        if tab == PluginTab::Catalog
+            && let Some(live) = &mut self.live
+        {
+            let _ = live.tx.send(Command::SyncPlugins {
+                force: false,
+                mark_seen: true,
+            });
+        }
+        self.goto(PageId::Plugins);
+        cx.notify();
+    }
+
     pub(super) fn open_plugin_inspector(&self, plugin_id: String) {
         *self.inspected_plugin_id.borrow_mut() = Some(plugin_id);
     }
@@ -1138,11 +1154,80 @@ impl ShellView {
         let is_pending = !row.pending_reasons.is_empty();
         let is_broken = row.state_label.contains("拒绝") || row.state_label.contains("隔离");
         let excl_slot = exclusive_slot_of(&row.slots).map(str::to_string);
+        let diagnostic = live
+            .local_plugins
+            .as_ref()
+            .and_then(|snap| snap.diagnostic(&row.id))
+            .cloned();
         let avail_ver = match &row.update {
             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !row.pinned => {
                 Some(latest.clone())
             }
             _ => None,
+        };
+        let (update_badge, update_hint) = match &row.update {
+            Some(PluginUpdateStatus::UpdateAvailable { latest, .. })
+                if !row.pinned && is_broken =>
+            {
+                (
+                    Some((Status::Warn, format!("可升级 v{latest}"))),
+                    Some((
+                        Status::Warn,
+                        format!("当前版本不兼容，请更新至 v{latest} 以恢复运行"),
+                    )),
+                )
+            }
+            Some(PluginUpdateStatus::UpdateIncompatible { latest, reason, .. }) => (
+                Some((Status::Warn, format!("v{latest} 需升级客户端"))),
+                Some((Status::Warn, format!("新版 v{latest} 不兼容：{reason}"))),
+            ),
+            Some(PluginUpdateStatus::LocalOnly { .. }) => {
+                if diagnostic
+                    .as_ref()
+                    .and_then(|d| d.switchable_source_id.as_deref())
+                    .is_some()
+                {
+                    (
+                        Some((Status::Warn, "本地来源".into())),
+                        Some((
+                            Status::Warn,
+                            "当前以单仓库/本地来源安装，可一键切换到已订阅的官方索引接收更新"
+                                .into(),
+                        )),
+                    )
+                } else {
+                    (Some((Status::Idle, "仅本地".into())), None)
+                }
+            }
+            Some(PluginUpdateStatus::SourceUnavailable { reason, .. }) => {
+                if let Some(rep_id) = diagnostic
+                    .as_ref()
+                    .and_then(|d| d.replacement_id.as_deref())
+                {
+                    let rep_name = diagnostic
+                        .as_ref()
+                        .and_then(|d| d.replacement_name.as_deref())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(rep_id);
+                    (
+                        Some((Status::Warn, format!("已更名为 {rep_id}"))),
+                        Some((
+                            Status::Warn,
+                            format!("该插件已由「{rep_name}」替代，可一键安装替代插件"),
+                        )),
+                    )
+                } else {
+                    (
+                        Some((Status::Warn, "索引不可用".into())),
+                        Some((Status::Warn, reason.clone())),
+                    )
+                }
+            }
+            Some(PluginUpdateStatus::Rejected { reason, .. }) => (
+                Some((Status::Error, "更新被拒".into())),
+                Some((Status::Error, reason.clone())),
+            ),
+            _ => (None, None),
         };
         let (st, status_text) = friendly_plugin_status(row);
         let display_name = if row.name.trim().is_empty() {
@@ -1199,7 +1284,10 @@ impl ShellView {
                         )
                         .flex_none(),
                     )
-                    .child(status_pill(p, st, status_text)),
+                    .child(status_pill(p, st, status_text))
+                    .when_some(update_badge, |d, (bst, btext)| {
+                        d.child(status_pill(p, bst, btext))
+                    }),
             )
             .child(
                 div().pl(px(15.)).child(
@@ -1225,6 +1313,23 @@ impl ShellView {
                         type_scale::SUB,
                         p.warn,
                         format!("需要确认：{}", row.pending_reasons.join("；")),
+                    )
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+                ),
+            );
+        } else if let Some((hst, htext)) = update_hint {
+            left = left.child(
+                div().pl(px(15.)).child(
+                    text(
+                        type_scale::SUB,
+                        if hst == Status::Error {
+                            p.error
+                        } else {
+                            p.warn
+                        },
+                        htext,
                     )
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -1273,6 +1378,77 @@ impl ShellView {
                             });
                             live.message = Some(format!("正在检查并更新 {id_upd}…"));
                         }
+                        cx.notify();
+                    })),
+            );
+        } else if matches!(&row.update, Some(PluginUpdateStatus::LocalOnly { .. }))
+            && diagnostic
+                .as_ref()
+                .and_then(|d| d.switchable_source_id.as_deref())
+                .is_some()
+        {
+            let id_sw = row.id.clone();
+            actions = actions.child(
+                Button::new(SharedString::from(format!("switch-src-{}", row.id)))
+                    .label("切换官方源")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::SwitchPluginToRegistrySource {
+                                id: id_sw.clone(),
+                                host,
+                            });
+                            live.message = Some(format!("正在将 {id_sw} 切换至已订阅插件源…"));
+                        }
+                        cx.notify();
+                    })),
+            );
+        } else if matches!(
+            &row.update,
+            Some(PluginUpdateStatus::SourceUnavailable { .. })
+        ) && let Some(diag) = &diagnostic
+            && let Some(rep_id) = diag.replacement_id.clone()
+        {
+            let rep_name = diag
+                .replacement_name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| rep_id.clone());
+            let rep_src = diag.replacement_source_id.clone();
+            let rep_host = if diag.replacement_is_local {
+                PluginHost::Local
+            } else {
+                PluginHost::Gateway
+            };
+            actions = actions.child(
+                Button::new(SharedString::from(format!("replace-{}", row.id)))
+                    .label(format!("安装 {rep_name}"))
+                    .primary()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::PreviewInstall {
+                                id: rep_id.clone(),
+                                source: rep_src.clone(),
+                                host: rep_host,
+                            });
+                            live.message = Some(format!("正在加载替代插件 {rep_id}…"));
+                        }
+                        cx.notify();
+                    })),
+            );
+        } else if matches!(
+            &row.update,
+            Some(PluginUpdateStatus::UpdateIncompatible { .. })
+        ) {
+            actions = actions.child(
+                Button::new(SharedString::from(format!("upd-app-{}", row.id)))
+                    .label("升级客户端")
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.goto(PageId::Settings(SettingsSection::Storage));
                         cx.notify();
                     })),
             );
@@ -1534,6 +1710,11 @@ impl ShellView {
         let ui_loading = live.plugin_ui_loading.contains(&plugin_id);
         let ui_error = live.plugin_ui_errors.get(&plugin_id).cloned();
         let keypools = live.keypools.clone();
+        let diagnostic = live
+            .local_plugins
+            .as_ref()
+            .and_then(|snap| snap.diagnostic(&plugin_id))
+            .cloned();
         let shell_entity = cx.entity().downgrade();
 
         let inspector = {
@@ -1568,6 +1749,7 @@ impl ShellView {
                 ui_error,
                 keypools,
             );
+            v.diagnostic = diagnostic;
         });
 
         let panel = div()
@@ -1602,14 +1784,13 @@ impl ShellView {
         };
 
         let mut body = div()
+            .id("remove-plugin-modal-scroll")
             .flex_1()
             .min_h_0()
-            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(px(10.))
-            .overflow_y_scrollbar()
-            .id("remove-plugin-modal-scroll")
+            .overflow_y_scroll()
             .child(
                 tonal_section(p)
                     .flex_shrink_0()
@@ -1749,15 +1930,14 @@ impl ShellView {
         let sha_clone = dialog.new_combined_sha256.clone();
 
         let mut body = div()
+            .id("approval-modal-scroll")
             .flex_1()
             .min_h_0()
             .max_h(px(420.))
-            .pr(px(10.))
             .flex()
             .flex_col()
             .gap(px(10.))
-            .overflow_y_scrollbar()
-            .id("approval-modal-scroll")
+            .overflow_y_scroll()
             .child(
                 tonal_section(p)
                     .flex_shrink_0()
@@ -1957,6 +2137,8 @@ pub(super) struct PluginInspectorView {
     module_input: Option<Entity<InputState>>,
     hosts_input: Option<Entity<TextareaState>>,
     settings_input: Option<Entity<TextareaState>>,
+    diagnostic: Option<PluginUpdateDiagnostic>,
+    loaded_module: Option<String>,
     needs_detail_load: bool,
     /// Whether the current settings were read back successfully; saving is blocked otherwise so
     /// an empty or stale editor never overwrites the stored settings.
@@ -2005,6 +2187,8 @@ impl PluginInspectorView {
             module_input: None,
             hosts_input: None,
             settings_input: None,
+            diagnostic: None,
+            loaded_module: None,
             needs_detail_load: true,
             detail_loaded: false,
             busy: false,
@@ -2061,6 +2245,8 @@ impl PluginInspectorView {
             self.module_input = None;
             self.hosts_input = None;
             self.settings_input = None;
+            self.diagnostic = None;
+            self.loaded_module = None;
             self.needs_detail_load = true;
             self.detail_loaded = false;
             self.busy = false;
@@ -2234,6 +2420,7 @@ impl PluginInspectorView {
     }
 
     fn load_module(&mut self, module: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.loaded_module = Some(module.clone());
         if let Some(mod_in) = &self.module_input {
             let cur = mod_in.read(cx).value().to_string();
             if cur != module {
@@ -3057,6 +3244,208 @@ impl PluginInspectorView {
         }
     }
 
+    /// Update & compatibility diagnostic banner inside the inspector (kept out of `render` to
+    /// bound its stack frame).
+    #[inline(never)]
+    fn render_update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        match &self.row.update {
+            Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !self.row.pinned => {
+                let id_upd = self.row.id.clone();
+                let host = self.row.host;
+                Some(
+                    tonal_section(&p)
+                        .flex_shrink_0()
+                        .p(px(12.))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_primary,
+                            format!("发现新版本 v{latest}（当前 v{}）", self.row.version),
+                        ))
+                        .child(
+                            Button::new("inspector-update-plugin")
+                                .label(format!("更新 v{latest}"))
+                                .primary()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.tx.send(Command::PreviewUpdate {
+                                        id: id_upd.clone(),
+                                        host,
+                                    });
+                                    this.notice = Some(format!("正在检查并更新 {id_upd}…"));
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Some(PluginUpdateStatus::UpdateIncompatible { latest, reason, .. }) => Some(
+                div()
+                    .flex_shrink_0()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(div().flex_1().min_w_0().child(text(
+                        type_scale::SUB,
+                        p.warn,
+                        format!("新版 v{latest} 需升级客户端：{reason}"),
+                    )))
+                    .child(
+                        Button::new("inspector-upgrade-app")
+                            .label("升级客户端")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(shell) = this.shell.upgrade() {
+                                    shell.update(cx, |shell, cx| {
+                                        shell.navigate_to(
+                                            PageId::Settings(SettingsSection::Storage),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            Some(PluginUpdateStatus::LocalOnly { .. }) => {
+                let switchable = self
+                    .diagnostic
+                    .as_ref()
+                    .and_then(|d| d.switchable_source_id.clone());
+                let id_sw = self.row.id.clone();
+                let host = self.row.host;
+                Some(
+                    tonal_section(&p)
+                        .flex_shrink_0()
+                        .p(px(12.))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(div().flex_1().min_w_0().child(text(
+                            type_scale::SUB,
+                            if switchable.is_some() {
+                                p.warn
+                            } else {
+                                p.text_secondary
+                            },
+                            if let Some(src) = &switchable {
+                                format!("当前为本地/单仓库来源，可切换至已订阅来源「{src}」自动检测更新。")
+                            } else {
+                                "当前为仅本地开发/手动安装来源，不会自动检查远端更新。".into()
+                            },
+                        )))
+                        .when(switchable.is_some(), |d| {
+                            d.child(
+                                Button::new("inspector-switch-registry")
+                                    .label("切换官方源")
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.tx.send(
+                                            Command::SwitchPluginToRegistrySource {
+                                                id: id_sw.clone(),
+                                                host,
+                                            },
+                                        );
+                                        this.notice = Some("正在切换至已订阅插件源…".into());
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+            Some(PluginUpdateStatus::SourceUnavailable { reason, .. }) => {
+                let rep = self.diagnostic.as_ref().and_then(|d| {
+                    d.replacement_id.clone().map(|id| {
+                        (
+                            id,
+                            d.replacement_name.clone(),
+                            d.replacement_source_id.clone(),
+                            d.replacement_is_local,
+                        )
+                    })
+                });
+                Some(
+                    div()
+                        .flex_shrink_0()
+                        .p(px(12.))
+                        .rounded(px(10.))
+                        .bg(c(p.warn).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(div().flex_1().min_w_0().child(text(
+                            type_scale::SUB,
+                            p.warn,
+                            if let Some((ref rep_id, ref rep_name, _, _)) = rep {
+                                let lbl = rep_name
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(rep_id.as_str());
+                                format!(
+                                    "原插件已更名或下架，建议迁移至替代插件「{lbl}」（{rep_id}）。"
+                                )
+                            } else {
+                                format!("无法检查更新：{reason}")
+                            },
+                        )))
+                        .when_some(rep, |d, (rep_id, rep_name, rep_src, rep_local)| {
+                            let lbl = rep_name
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| rep_id.clone());
+                            let rep_host = if rep_local {
+                                PluginHost::Local
+                            } else {
+                                PluginHost::Gateway
+                            };
+                            d.child(
+                                Button::new("inspector-install-replacement")
+                                    .label(format!("安装 {lbl}"))
+                                    .primary()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.tx.send(Command::PreviewInstall {
+                                            id: rep_id.clone(),
+                                            source: rep_src.clone(),
+                                            host: rep_host,
+                                        });
+                                        this.notice = Some(format!("正在加载替代插件 {rep_id}…"));
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+            Some(PluginUpdateStatus::Rejected { reason, .. }) => Some(
+                div()
+                    .flex_shrink_0()
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(c(p.error).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
+                    .child(text(
+                        type_scale::SUB,
+                        p.error,
+                        format!("插件更新被拒绝：{reason}"),
+                    ))
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
+    }
+
     /// Where this plugin's settings live: a jump to the native page, or a pointer to the
     /// developer section. Kept out of `render` to bound its stack frame.
     #[inline(never)]
@@ -3117,9 +3506,19 @@ impl PluginInspectorView {
                             if let Some(section) = nav.routing_section {
                                 select_routing_section(section, cx);
                             }
+                            if nav.page == PageId::Providers {
+                                select_provider_group(this.row.id.clone(), cx);
+                            }
                             if let Some(shell) = this.shell.upgrade() {
                                 let page = nav.page.clone();
-                                shell.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                                let focus_pid =
+                                    (page == PageId::Agents).then(|| this.row.id.clone());
+                                shell.update(cx, |shell, cx| {
+                                    if let (Some(pid), Some(live)) = (focus_pid, &mut shell.live) {
+                                        live.pending_focus_agent = Some(pid);
+                                    }
+                                    shell.navigate_to(page, cx);
+                                });
                             }
                         },
                     ))),
@@ -3484,10 +3883,11 @@ impl Render for PluginInspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_base_inputs(window, cx);
         self.ensure_schema_inputs(window, cx);
-        if self.needs_detail_load {
+        let target_mod = self.target_module();
+        let module_changed = self.loaded_module.as_deref() != Some(target_mod.as_str());
+        if self.needs_detail_load || (module_changed && !self.busy_saving) {
             self.needs_detail_load = false;
-            let module = self.target_module();
-            self.load_module(module, window, cx);
+            self.load_module(target_mod, window, cx);
         }
 
         let p = self.palette;
@@ -3645,6 +4045,10 @@ impl Render for PluginInspectorView {
                     .bg(c(p.ok).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
                     .child(text(type_scale::SUB, p.ok, msg.clone())),
             );
+        }
+
+        if let Some(banner) = self.render_update_banner(cx) {
+            body = body.child(banner);
         }
 
         // 1. Live StatusView at top when present.
@@ -3866,6 +4270,66 @@ impl Render for PluginInspectorView {
                                             cx.notify();
                                         })),
                                 ),
+                        );
+                    } else if let (FieldKind::Select { options }, Some(cur_val)) =
+                        (&field.kind, pending.select_inputs.get(&field.key))
+                    {
+                        let hover_bg = state_layer_hover(&p, false);
+                        let mut pills = div().flex().flex_wrap().gap(px(6.));
+                        for opt in options {
+                            let active = cur_val == &opt.value;
+                            let k = field.key.clone();
+                            let val = opt.value.clone();
+                            let opt_label = if opt.label.trim().is_empty() {
+                                opt.value.clone()
+                            } else {
+                                opt.label.clone()
+                            };
+                            pills = pills.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "act-sel-{}-{}",
+                                        field.key, opt.value
+                                    )))
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(if active {
+                                        c(p.primary_container())
+                                    } else {
+                                        c(p.surface_container_high())
+                                    })
+                                    .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        text(
+                                            type_scale::SUB,
+                                            if active {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.text_primary
+                                            },
+                                            opt_label,
+                                        )
+                                        .font_weight(weight(if active { 600 } else { 400 })),
+                                    )
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        if let Some(pa) = &mut this.pending_action {
+                                            pa.select_inputs.insert(k.clone(), val.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        confirm_panel = confirm_panel.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(text(type_scale::SUB, p.text_secondary, flabel))
+                                .child(pills),
                         );
                     }
                 }
@@ -4679,8 +5143,10 @@ mod tests {
         assert_eq!(page("agent"), Some(PageId::Agents));
         assert_eq!(page("mcp"), Some(PageId::Mcp));
         assert_eq!(page("skills"), Some(PageId::Skills));
-        assert_eq!(page("middleware"), None);
-        assert_eq!(page("observer"), None);
+        assert_eq!(page("middleware"), Some(PageId::Routing));
+        assert_eq!(section("middleware"), Some(RoutingSection::Pipeline));
+        assert_eq!(page("observer"), Some(PageId::Usage));
+        assert_eq!(page("custom"), None);
     }
 }
 
@@ -4804,17 +5270,17 @@ mod visual_tests {
                         _cx: &mut Context<Self>,
                     ) -> impl IntoElement {
                         let mut column = div()
+                            .id("probe-bare-scroll")
                             .flex_1()
                             .min_h_0()
                             .w_full()
                             .flex()
                             .flex_col()
-                            .overflow_y_scrollbar()
-                            .id("probe-bare-scroll");
+                            .overflow_y_scroll();
                         for ix in 0..30 {
                             column = column.child(sel_row(ix, 60.));
                         }
-                        div().size_full().child(column)
+                        div().size_full().flex().flex_col().child(column)
                     }
                 }
                 let (_, cx) = cx.add_window_view(|_, _| Bare);
@@ -5567,7 +6033,17 @@ mod visual_tests {
 
         let mut middleware = router_test_row("middleware-redact");
         middleware.slots = vec!["middleware".into()];
-        run_inspector_test(middleware, None, &|cx, _shell, _rx| {
+        run_inspector_test(middleware, None, &|cx, shell, _rx| {
+            assert!(cx.debug_bounds("inspector-guide").is_some());
+            assert!(cx.debug_bounds("inspector-open-native-page").is_some());
+            click_bounds(cx, "inspector-open-native-page");
+            let page = shell.update(cx, |s, _| s.page.clone());
+            assert_eq!(page, PageId::Routing);
+        });
+
+        let mut custom = router_test_row("custom-ext");
+        custom.slots = vec!["custom".into()];
+        run_inspector_test(custom, None, &|cx, _shell, _rx| {
             // No native page: the guide points at the developer section instead.
             assert!(cx.debug_bounds("inspector-guide").is_some());
             assert!(cx.debug_bounds("inspector-open-native-page").is_none());

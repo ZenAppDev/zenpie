@@ -9,14 +9,13 @@ use std::sync::{Arc, LazyLock, Mutex};
 use gpui_kit::base::Disableable;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelsResponse};
 
 use super::components::{
-    c, diff_line_row, dot, empty_state_card, hairline_h, mono, page_header_bar, scroll_column,
-    section_divider, text, tonal_section, weight,
+    bounded_scroll_box, c, diff_line_row, dot, empty_state_card, hairline_h, mono, page_header_bar,
+    scroll_column, section_divider, text, tonal_section, weight,
 };
 use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::state::{LiveMatrix, format_bytes, unified_diff_lines};
@@ -40,11 +39,22 @@ const AGENTS_MD_TEMPLATE: &str = "\
 - Preserve unrelated local changes in the workspace.
 ";
 
+/// Unified context window presets shared with `ui/models.rs` for 1-click inline switching.
+const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = &[
+    ("128K", 131_072),
+    ("200K", 200_000),
+    ("256K", 262_144),
+    ("512K", 524_288),
+    ("1M", 1_048_576),
+];
+
 #[derive(Default)]
 struct AgentsUiState {
     show_inactive: bool,
     expanded_agent: Option<String>,
     effort_picker_agent: Option<String>,
+    context_picker_agent: Option<String>,
+    context_resync_hint_agent: Option<String>,
 }
 
 static AGENTS_UI_STATE: LazyLock<Mutex<AgentsUiState>> =
@@ -101,14 +111,14 @@ fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String {
     }
 }
 
-/// Split installed agent plugins into `(active_rows, inactive_rows)` without ever synthesizing
-/// uninstalled tools.
+/// Split installed agent plugins into `(detected_active_rows, undetected_or_disabled_rows)`
+/// without ever treating an uninstalled CLI tool as present on this machine.
 fn partition_installed_agent_rows(
     rows: &[LiveAgentRow],
 ) -> (Vec<&LiveAgentRow>, Vec<&LiveAgentRow>) {
-    let active = rows.iter().filter(|r| r.active).collect();
-    let inactive = rows.iter().filter(|r| !r.active).collect();
-    (active, inactive)
+    let detected = rows.iter().filter(|r| r.active && r.detected).collect();
+    let other = rows.iter().filter(|r| !r.active || !r.detected).collect();
+    (detected, other)
 }
 
 /// Format token counts compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
@@ -130,45 +140,48 @@ fn format_context_tokens(tokens: u64) -> String {
     }
 }
 
-/// Map plugin-reported thinking effort token into everyday Chinese.
+/// Format plugin-reported thinking effort token using canonical English levels (`low`/`medium`/`high`/`xhigh`/`max`).
 fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
     match level.trim().to_ascii_lowercase().as_str() {
-        "off" => "关闭".into(),
+        "off" => "off".into(),
         "none" => {
             if has_both_off_and_none {
-                "无".into()
+                "none".into()
             } else {
-                "关闭".into()
+                "off".into()
             }
         }
-        "minimal" => "极低".into(),
-        "low" => "低".into(),
-        "medium" => "中".into(),
-        "high" => "高".into(),
-        "xhigh" => "极高".into(),
-        "max" => "最高".into(),
+        "minimal" => "minimal".into(),
+        "low" => "low".into(),
+        "medium" => "medium".into(),
+        "high" => "high".into(),
+        "xhigh" => "xhigh".into(),
+        "max" => "max".into(),
         other => other.to_string(),
     }
 }
 
 /// Fixed column geometry shared by every row in the detected AI Tools list so tool names,
-/// model selector pills, thinking-effort pills, and trailing actions align vertically.
+/// model selector pills, thinking-effort pills, context pills, and trailing actions align vertically.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct AgentRowColumns {
     name_w: f32,
     model_w: f32,
     effort_w: f32,
+    context_w: f32,
     show_effort_col: bool,
     row_gap: f32,
 }
 
 impl AgentRowColumns {
-    const NORMAL_NAME_W: f32 = 148.0;
-    const NORMAL_MODEL_W: f32 = 280.0;
-    const NORMAL_EFFORT_W: f32 = 132.0;
-    const COMPACT_NAME_W: f32 = 118.0;
-    const COMPACT_MODEL_W: f32 = 204.0;
-    const COMPACT_EFFORT_W: f32 = 120.0;
+    const NORMAL_NAME_W: f32 = 118.0;
+    const NORMAL_MODEL_W: f32 = 204.0;
+    const NORMAL_EFFORT_W: f32 = 154.0;
+    const NORMAL_CONTEXT_W: f32 = 114.0;
+    const COMPACT_NAME_W: f32 = 100.0;
+    const COMPACT_MODEL_W: f32 = 154.0;
+    const COMPACT_EFFORT_W: f32 = 140.0;
+    const COMPACT_CONTEXT_W: f32 = 104.0;
 
     fn compute(drawer_open: bool, any_row_has_effort: bool) -> Self {
         if drawer_open {
@@ -180,8 +193,9 @@ impl AgentRowColumns {
                 } else {
                     0.0
                 },
+                context_w: Self::COMPACT_CONTEXT_W,
                 show_effort_col: any_row_has_effort,
-                row_gap: 10.0,
+                row_gap: 8.0,
             }
         } else {
             Self {
@@ -192,8 +206,9 @@ impl AgentRowColumns {
                 } else {
                     0.0
                 },
+                context_w: Self::NORMAL_CONTEXT_W,
                 show_effort_col: any_row_has_effort,
-                row_gap: 12.0,
+                row_gap: 8.0,
             }
         }
     }
@@ -206,6 +221,15 @@ impl AgentRowColumns {
     #[cfg(test)]
     fn effort_col_x(self) -> f32 {
         self.name_w + self.row_gap + self.model_w + self.row_gap
+    }
+
+    #[cfg(test)]
+    fn context_col_x(self) -> f32 {
+        if self.show_effort_col {
+            self.effort_col_x() + self.effort_w + self.row_gap
+        } else {
+            self.model_col_x() + self.model_w + self.row_gap
+        }
     }
 }
 
@@ -686,7 +710,21 @@ impl ShellView {
             p,
             "AI 工具",
             Some("统一同步各编程工具的模型、思考强度、工具集与全局规则，每次改动都会先预览并自动备份".into()),
-            None,
+            Some(
+                Button::new("agents-redetect")
+                    .label("重新检测")
+                    .icon(IconName::RefreshCw)
+                    .outline()
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let _ = live.tx.send(Command::RedetectAgents);
+                            live.message = Some("正在重新检测本机 AI 工具…".into());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ),
         );
 
         let (gateway_default_model, _) = available_agent_models_with_keypools(
@@ -698,11 +736,82 @@ impl ShellView {
 
         let (detected_rows, inactive_rows) = partition_installed_agent_rows(&live.agent_rows);
 
-        let (show_inactive, expanded_agent, effort_picker_agent) = with_agents_ui(|s| {
+        if let Some(target_pid) = live.pending_focus_agent.clone() {
+            let in_inactive = inactive_rows.iter().any(|r| r.plugin_id == target_pid);
+            with_agents_ui(|s| {
+                s.expanded_agent = Some(target_pid.clone());
+                s.effort_picker_agent = None;
+                s.context_picker_agent = None;
+                if in_inactive {
+                    s.show_inactive = true;
+                }
+            });
+            let shell = cx.entity();
+            cx.defer(move |cx| {
+                shell.update(cx, |this, cx| {
+                    if let Some(live) = &mut this.live {
+                        live.pending_focus_agent = None;
+                    }
+                    cx.notify();
+                });
+            });
+        }
+        if live.pending_open_agents_md {
+            let shell = cx.entity();
+            cx.defer(move |cx| {
+                let should_open = shell.update(cx, |this, _| {
+                    this.live
+                        .as_mut()
+                        .map(|live| std::mem::take(&mut live.pending_open_agents_md))
+                        .unwrap_or(false)
+                });
+                if should_open && let Some(win) = cx.active_window() {
+                    let params = {
+                        let s = shell.read(cx);
+                        s.live.as_ref().map(|live| {
+                            let rules = &live.global_rules;
+                            let path_display = if rules.path.as_os_str().is_empty() {
+                                "~/.zenpie/config/AGENTS.md".to_string()
+                            } else {
+                                rules.path.display().to_string()
+                            };
+                            (
+                                live.tx.clone(),
+                                path_display,
+                                rules.content.clone(),
+                                s.reduce_motion(),
+                            )
+                        })
+                    };
+                    if let Some((tx, path_display, content, reduce_motion)) = params {
+                        let _ = win.update(cx, |_, window, cx| {
+                            open_agents_md_sheet(
+                                window,
+                                cx,
+                                tx,
+                                path_display,
+                                content,
+                                reduce_motion,
+                            );
+                        });
+                    }
+                }
+            });
+        }
+
+        let (
+            show_inactive,
+            expanded_agent,
+            effort_picker_agent,
+            context_picker_agent,
+            context_resync_hint_agent,
+        ) = with_agents_ui(|s| {
             (
                 s.show_inactive,
                 s.expanded_agent.clone(),
                 s.effort_picker_agent.clone(),
+                s.context_picker_agent.clone(),
+                s.context_resync_hint_agent.clone(),
             )
         });
 
@@ -733,19 +842,28 @@ impl ShellView {
 
         // ------------------------------------------------------------ Detected AI Tools (52px stacked list)
         if detected_rows.is_empty() {
+            let (empty_title, empty_desc) = if inactive_rows.is_empty() {
+                (
+                    "还没有已检测到的 AI 工具",
+                    "前往插件市场安装所需 AI 工具接入插件，即可一键同步配置。",
+                )
+            } else {
+                (
+                    "本机暂未检测到已启用的 AI 工具",
+                    "已安装的接入插件未在本机找到对应程序或处于停用状态；安装后可点击右上角「重新检测」。",
+                )
+            };
             list = list.child(empty_state_card(
                 p,
                 IconName::Bot,
-                "还没有已启用的 AI 工具",
-                "前往插件管理安装所需 AI 工具接入插件，即可一键同步配置。",
+                empty_title,
+                empty_desc,
                 Some(
                     Button::new("agents-go-plugins")
-                        .label("前往插件管理")
+                        .label("前往插件市场")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_plugin_tab(PluginTab::Agent, cx);
-                            this.goto(PageId::Plugins);
-                            cx.notify();
+                            this.open_plugins_tab(PluginTab::Catalog, cx);
                         }))
                         .into_any_element(),
                 ),
@@ -789,6 +907,10 @@ impl ShellView {
                 }
                 let is_expanded = expanded_agent.as_deref() == Some(row.plugin_id.as_str());
                 let is_effort_open = effort_picker_agent.as_deref() == Some(row.plugin_id.as_str());
+                let is_context_open =
+                    context_picker_agent.as_deref() == Some(row.plugin_id.as_str());
+                let is_resync_hint =
+                    context_resync_hint_agent.as_deref() == Some(row.plugin_id.as_str());
                 tools_section = tools_section.child(self.agent_stacked_row(
                     live,
                     row,
@@ -797,13 +919,15 @@ impl ShellView {
                     gateway_default_model.as_deref(),
                     is_expanded,
                     is_effort_open,
+                    is_context_open,
+                    is_resync_hint,
                     cx,
                 ));
             }
             list = list.child(tools_section);
         }
 
-        // ------------------------------------------------------------ Collapsible 已停用工具 (installed only)
+        // ------------------------------------------------------------ Collapsible 未检测到或已停用
         if !inactive_rows.is_empty() {
             let hover_bg = state_layer_hover(p, false);
             let mut folded = tonal_section(p).flex_shrink_0().overflow_hidden().child(
@@ -834,7 +958,7 @@ impl ShellView {
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                format!("已停用工具（{}）", inactive_rows.len()),
+                                format!("未检测到或已停用（{}）", inactive_rows.len()),
                             )),
                     )
                     .child(text(
@@ -852,6 +976,37 @@ impl ShellView {
                 for row in inactive_rows {
                     let pid = row.plugin_id.clone();
                     let display = friendly_tool_name(&row.plugin_id, &row.name);
+                    let status_badge = match (row.detected, row.active) {
+                        (false, true) => "本机未安装",
+                        (false, false) => "本机未安装 · 已停用",
+                        (true, false) => "已停用",
+                        (true, true) => "已启用",
+                    };
+                    let trailing: AnyElement = if !row.active {
+                        Button::new(SharedString::from(format!("agent-enable-{pid}")))
+                            .label("启用")
+                            .outline()
+                            .compact()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::SetPluginEnabled {
+                                        id: pid.clone(),
+                                        host: PluginHost::Local,
+                                        enabled: true,
+                                    });
+                                    live.message = Some("正在启用工具接入…".into());
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    } else {
+                        text(
+                            type_scale::SUB,
+                            p.text_tertiary(),
+                            "安装该工具后点击「重新检测」",
+                        )
+                        .into_any_element()
+                    };
                     folded = folded.child(hairline_h(p)).child(
                         div()
                             .h(px(52.))
@@ -867,29 +1022,20 @@ impl ShellView {
                                     .gap(px(10.))
                                     .child(dot(p, Status::Idle))
                                     .child(text(type_scale::BODY, p.text_primary, display))
-                                    .child(text(
-                                        type_scale::SUB,
-                                        p.text_tertiary(),
-                                        "已安装但未启用",
-                                    )),
+                                    .child(
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(2.))
+                                            .rounded_full()
+                                            .bg(c(p.surface_container_high()))
+                                            .child(text(
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                status_badge,
+                                            )),
+                                    ),
                             )
-                            .child(
-                                Button::new(SharedString::from(format!("agent-enable-{pid}")))
-                                    .label("启用")
-                                    .outline()
-                                    .compact()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(live) = &mut this.live {
-                                            let _ = live.tx.send(Command::SetPluginEnabled {
-                                                id: pid.clone(),
-                                                host: PluginHost::Local,
-                                                enabled: true,
-                                            });
-                                            live.message = Some("正在启用工具接入…".into());
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(trailing),
                     );
                 }
             }
@@ -935,6 +1081,8 @@ impl ShellView {
         gateway_default_model: Option<&str>,
         is_expanded: bool,
         is_effort_open: bool,
+        is_context_open: bool,
+        is_resync_hint: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
@@ -991,7 +1139,12 @@ impl ShellView {
             &reasoning_efforts,
         );
 
-        let context_cap = live.model_policy.effective_context_cap(Some(&agent_id));
+        let explicit_context_cap = live
+            .model_policy
+            .per_agent_max_context_tokens
+            .get(&agent_id)
+            .copied();
+        let global_context_cap = live.model_policy.global_max_context_tokens;
 
         let synced = row.last_snapshot.is_some()
             || row.private_state.has_managed_rules
@@ -1072,7 +1225,7 @@ impl ShellView {
                 .id(SharedString::from(format!("agent-effort-pill-{pid}")))
                 .w_full()
                 .h(px(30.))
-                .px(px(12.))
+                .px(px(10.))
                 .rounded_full()
                 .bg(if active_eff {
                     c(p.primary_container())
@@ -1084,7 +1237,7 @@ impl ShellView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.))
+                .gap(px(4.))
                 .child(
                     text(
                         type_scale::SUB,
@@ -1115,6 +1268,7 @@ impl ShellView {
                 )
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     with_agents_ui(|s| {
+                        s.context_picker_agent = None;
                         if s.effort_picker_agent.as_deref() == Some(pid_eff.as_str()) {
                             s.effort_picker_agent = None;
                         } else {
@@ -1133,34 +1287,76 @@ impl ShellView {
             slot
         });
 
-        // Optional Context Cap hint jumping directly to 路由与限制
-        let cap_hint = context_cap.map(|cap| {
-            div()
-                .id(SharedString::from(format!("agent-ctx-cap-{pid}")))
-                .max_w_full()
-                .h(px(28.))
-                .px(px(9.))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |d| d.bg(hover_bg))
-                .flex()
-                .items_center()
-                .child(
-                    text(
-                        type_scale::SUB,
-                        p.text_tertiary(),
-                        format!("上下文上限 {}", format_context_tokens(cap)),
+        // Always-visible 1-click Context Window Cap pill (mutually exclusive inline strip with Effort).
+        let pid_ctx = pid.clone();
+        let active_ctx = is_context_open || explicit_context_cap.is_some();
+        let ctx_label = match (explicit_context_cap, global_context_cap) {
+            (Some(cap), _) => format!("上下文: {}", format_context_tokens(cap)),
+            (None, Some(gcap)) => format!("上下文: {}", format_context_tokens(gcap)),
+            (None, None) => "上下文: 默认".to_string(),
+        };
+        let context_col = div()
+            .w(px(cols.context_w))
+            .flex_none()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id(SharedString::from(format!("agent-context-pill-{pid}")))
+                    .w_full()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(if active_ctx {
+                        c(p.primary_container())
+                    } else {
+                        c(p.surface_container_high())
+                    })
+                    .hover(move |d| d.bg(state_layer_hover(p, active_ctx)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(5.))
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if active_ctx {
+                                p.on_primary_container()
+                            } else {
+                                p.text_primary
+                            },
+                            ctx_label,
+                        )
+                        .font_features(TABULAR_NUMS.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(weight(500))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
                     )
-                    .font_features(TABULAR_NUMS.clone())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis(),
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.goto(PageId::Routing);
-                    cx.notify();
-                }))
-        });
+                    .child(div().flex_none().flex().items_center().child(
+                        Icon::new(IconName::ChevronDown).size(px(12.)).text_color(c(
+                            if active_ctx {
+                                p.on_primary_container()
+                            } else {
+                                p.text_secondary
+                            },
+                        )),
+                    ))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        with_agents_ui(|s| {
+                            s.effort_picker_agent = None;
+                            if s.context_picker_agent.as_deref() == Some(pid_ctx.as_str()) {
+                                s.context_picker_agent = None;
+                            } else {
+                                s.context_picker_agent = Some(pid_ctx.clone());
+                            }
+                        });
+                        cx.notify();
+                    })),
+            );
 
         // Primary action button (`一键同步` / `查看改动预览`)
         let pid_plan = pid.clone();
@@ -1254,7 +1450,7 @@ impl ShellView {
                 cx.notify();
             }));
 
-        // Main compact 52px columnar row: Name | Fixed Model Pill | Fixed Effort Slot | Cap Hint | Trailing Actions
+        // Main compact 52px columnar row: Name | Model Pill | Effort Slot | Context Slot | Spacer | Trailing Actions
         let top_row = div()
             .min_h(px(52.))
             .px(px(18.))
@@ -1271,7 +1467,7 @@ impl ShellView {
                     .gap(px(10.))
                     .child(dot(p, status_dot))
                     .child(
-                        text(type_scale::BODY, p.text_primary, display_name)
+                        text(type_scale::BODY, p.text_primary, display_name.clone())
                             .flex_1()
                             .min_w_0()
                             .font_weight(weight(600))
@@ -1282,15 +1478,8 @@ impl ShellView {
             )
             .child(model_pill)
             .when_some(effort_col, |d, col| d.child(col))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .when_some(cap_hint, |d, hint| d.child(hint)),
-            )
+            .child(context_col)
+            .child(div().flex_1().min_w_0())
             .child(
                 div()
                     .flex_none()
@@ -1441,6 +1630,232 @@ impl ShellView {
                                 with_agents_ui(|s| s.effort_picker_agent = None);
                                 cx.notify();
                             })),
+                    ),
+            );
+        }
+
+        // Single-row inline Context Window Cap selector strip (1-click immediate save, zero scrollbars).
+        if is_context_open {
+            let mut choices = div().flex().flex_wrap().items_center().gap(px(6.));
+            let is_follow_global = explicit_context_cap.is_none();
+            let follow_label = match global_context_cap {
+                Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
+                None => "跟随全局 (不限)".to_string(),
+            };
+            let pid_def = pid.clone();
+            let aid_def = agent_id.clone();
+            let name_def = display_name.clone();
+            let mp_def = live.model_policy.clone();
+
+            choices = choices.child(
+                div()
+                    .id(SharedString::from(format!("agent-ctx-opt-{pid}-default")))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if is_follow_global {
+                        c(p.primary_container())
+                    } else {
+                        c(p.surface_container_high())
+                    })
+                    .hover(move |d| d.bg(state_layer_hover(p, is_follow_global)))
+                    .flex()
+                    .items_center()
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if is_follow_global {
+                                p.on_primary_container()
+                            } else {
+                                p.text_primary
+                            },
+                            follow_label,
+                        )
+                        .font_features(TABULAR_NUMS.clone())
+                        .font_weight(weight(if is_follow_global { 600 } else { 500 }))
+                        .whitespace_nowrap(),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.save_agent_context_cap(
+                            &pid_def, &aid_def, &name_def, &mp_def, None, synced, cx,
+                        );
+                        with_agents_ui(|s| s.context_picker_agent = None);
+                    })),
+            );
+
+            for (idx, &(preset_label, tokens)) in AGENT_CONTEXT_PRESETS.iter().enumerate() {
+                let selected = explicit_context_cap == Some(tokens);
+                let pid_p = pid.clone();
+                let aid_p = agent_id.clone();
+                let name_p = display_name.clone();
+                let mp_p = live.model_policy.clone();
+
+                choices = choices.child(
+                    div()
+                        .id(SharedString::from(format!("agent-ctx-opt-{pid}-{idx}")))
+                        .h(px(28.))
+                        .px(px(12.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            c(p.primary_container())
+                        } else {
+                            c(p.surface_container_high())
+                        })
+                        .hover(move |d| d.bg(state_layer_hover(p, selected)))
+                        .flex()
+                        .items_center()
+                        .child(
+                            text(
+                                type_scale::SUB,
+                                if selected {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_primary
+                                },
+                                preset_label,
+                            )
+                            .font_features(TABULAR_NUMS.clone())
+                            .font_weight(weight(if selected { 600 } else { 500 }))
+                            .whitespace_nowrap(),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.save_agent_context_cap(
+                                &pid_p,
+                                &aid_p,
+                                &name_p,
+                                &mp_p,
+                                Some(tokens),
+                                synced,
+                                cx,
+                            );
+                            with_agents_ui(|s| s.context_picker_agent = None);
+                        })),
+                );
+            }
+
+            container = container.child(
+                div()
+                    .px(px(18.))
+                    .py(px(10.))
+                    .bg(
+                        c(p.surface_container_high()).opacity(if p.is_translucent() {
+                            0.65
+                        } else {
+                            0.55
+                        }),
+                    )
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(text(type_scale::SUB, p.text_secondary, "切换上下文上限"))
+                            .child(choices),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "agent-ctx-global-policy-{pid}"
+                                )))
+                                .label("全局策略 →")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        with_agents_ui(|s| s.context_picker_agent = None);
+                                        super::models::select_routing_section(
+                                            super::models::RoutingSection::ModelPolicy,
+                                            cx,
+                                        );
+                                        this.goto(PageId::Routing);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("agent-ctx-close-{pid}")))
+                                    .icon(IconName::Close)
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        with_agents_ui(|s| s.context_picker_agent = None);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        } else if is_resync_hint && !is_effort_open && synced {
+            let pid_resync = pid.clone();
+            let pol_resync = policy.clone();
+            container = container.child(
+                div()
+                    .px(px(18.))
+                    .py(px(8.))
+                    .bg(c(p.primary_container()).opacity(if p.is_dark() { 0.25 } else { 0.45 }))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(text(
+                        type_scale::SUB,
+                        p.on_primary_container(),
+                        format!(
+                            "已更新 {display_name} 上下文上限；如外部工具配置文件记录了上下文长度，可一键预览同步。"
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "agent-ctx-resync-{pid}"
+                                )))
+                                .label("预览同步")
+                                .outline()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    with_agents_ui(|s| s.context_resync_hint_agent = None);
+                                    if let Some(live) = &mut this.live {
+                                        let _ = live.tx.send(Command::PlanAgentSync {
+                                            plugin_id: pid_resync.clone(),
+                                            policy: pol_resync.clone(),
+                                        });
+                                        live.message = Some("正在生成改动预览…".into());
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "agent-ctx-resync-dismiss-{pid}"
+                                )))
+                                .icon(IconName::Close)
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    with_agents_ui(|s| s.context_resync_hint_agent = None);
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             );
         }
@@ -1664,11 +2079,15 @@ impl ShellView {
                                 Button::new(SharedString::from(format!(
                                     "agent-routing-link-{pid}"
                                 )))
-                                .label("设置上下文上限")
+                                .label("全局上下文策略")
                                 .ghost()
                                 .compact()
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
+                                        super::models::select_routing_section(
+                                            super::models::RoutingSection::ModelPolicy,
+                                            cx,
+                                        );
                                         this.goto(PageId::Routing);
                                         cx.notify();
                                     },
@@ -1848,6 +2267,69 @@ impl ShellView {
         }
 
         section
+    }
+
+    /// Navigate to `PageId::Agents` and expand/focus a specific agent tool (used by tray jumps).
+    pub fn navigate_to_agent(&mut self, plugin_id: String, cx: &mut Context<Self>) {
+        if let Some(live) = &mut self.live {
+            live.pending_focus_agent = Some(plugin_id);
+        }
+        self.navigate_to(PageId::Agents, cx);
+    }
+
+    /// Open the global `AGENTS.md` editor sheet directly from any page (e.g. Sync settings jump).
+    pub(super) fn open_global_rules_editor(&self, window: &mut Window, cx: &mut App) {
+        let Some(live) = &self.live else { return };
+        let rules = &live.global_rules;
+        let path_display = if rules.path.as_os_str().is_empty() {
+            "~/.zenpie/config/AGENTS.md".to_string()
+        } else {
+            rules.path.display().to_string()
+        };
+        open_agents_md_sheet(
+            window,
+            cx,
+            live.tx.clone(),
+            path_display,
+            rules.content.clone(),
+            self.reduce_motion(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_agent_context_cap(
+        &mut self,
+        plugin_id: &str,
+        agent_id: &str,
+        display_name: &str,
+        current_model_policy: &ModelPolicyDto,
+        cap: Option<u64>,
+        synced: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next_mp = current_model_policy.clone();
+        match cap {
+            Some(tokens) => {
+                next_mp
+                    .per_agent_max_context_tokens
+                    .insert(agent_id.to_string(), tokens);
+            }
+            None => {
+                next_mp.per_agent_max_context_tokens.remove(agent_id);
+            }
+        }
+        if let Some(live) = &mut self.live {
+            live.model_policy = next_mp.clone();
+            let _ = live.tx.send(Command::SaveModelPolicy(next_mp));
+            let label = cap
+                .map(format_context_tokens)
+                .unwrap_or_else(|| "跟随全局".to_string());
+            live.message = Some(format!("已将 {display_name} 上下文上限设为 {label}"));
+        }
+        with_agents_ui(|s| {
+            s.context_resync_hint_agent = synced.then(|| plugin_id.to_string());
+        });
+        cx.notify();
     }
 
     fn apply_agent_policy(
@@ -2602,15 +3084,7 @@ impl Render for AgentDefaultModelSheet {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(
-                list_items
-                    .flex_1()
-                    .min_h_0()
-                    .max_h(px(330.))
-                    .pr(px(10.))
-                    .overflow_y_scrollbar()
-                    .id("agent-model-sheet-list"),
-            );
+            .child(bounded_scroll_box("agent-model-sheet-list", 330.).child(list_items));
 
         let body = div()
             .flex()
@@ -2671,15 +3145,15 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn effort_labels_map_exact_plugin_levels() {
-        assert_eq!(effort_display_label("off", false), "关闭");
-        assert_eq!(effort_display_label("none", false), "关闭");
-        assert_eq!(effort_display_label("none", true), "无");
-        assert_eq!(effort_display_label("minimal", false), "极低");
-        assert_eq!(effort_display_label("low", false), "低");
-        assert_eq!(effort_display_label("medium", false), "中");
-        assert_eq!(effort_display_label("high", false), "高");
-        assert_eq!(effort_display_label("xhigh", false), "极高");
-        assert_eq!(effort_display_label("max", false), "最高");
+        assert_eq!(effort_display_label("off", false), "off");
+        assert_eq!(effort_display_label("none", false), "off");
+        assert_eq!(effort_display_label("none", true), "none");
+        assert_eq!(effort_display_label("minimal", false), "minimal");
+        assert_eq!(effort_display_label("low", false), "low");
+        assert_eq!(effort_display_label("medium", false), "medium");
+        assert_eq!(effort_display_label("high", false), "high");
+        assert_eq!(effort_display_label("xhigh", false), "xhigh");
+        assert_eq!(effort_display_label("max", false), "max");
     }
 
     #[core::prelude::v1::test]
@@ -2705,36 +3179,45 @@ mod tests {
         );
         assert_eq!(friendly_tool_name("agent-custom", " Adapter"), "custom");
 
-        let make_row = |id: &str, name: &str, active: bool| LiveAgentRow {
+        let make_row = |id: &str, name: &str, active: bool, detected: bool| LiveAgentRow {
             plugin_id: id.into(),
             name: name.into(),
             version: "1.0.0".into(),
             active,
+            detected,
+            binary_path: detected.then(|| format!("/usr/local/bin/{id}")),
             last_snapshot: None,
             rules_support: AgentRulesSupport::default(),
             private_state: AgentPrivateState::default(),
             policy: AgentSyncPolicy::default(),
         };
 
-        // Only OpenCode & Zed installed and active -> NO inactive section, NO uninstalled synthesis!
+        // Only Pi & Zed installed and active -> NO secondary section, NO uninstalled synthesis!
         let only_two = vec![
-            make_row("agent-opencode", "OpenCode Adapter", true),
-            make_row("agent-zed", "Zed Adapter", true),
+            make_row("agent-pi", "Pi Adapter", true, true),
+            make_row("agent-zed", "Zed Adapter", true, true),
         ];
         let (active, inactive) = partition_installed_agent_rows(&only_two);
         assert_eq!(active.len(), 2);
         assert!(inactive.is_empty());
 
-        // 1 active + 1 disabled installed -> cleanly partitioned without synthesizing other tools.
+        // Active adapter plugins whose local CLI is NOT detected (Claude/Codex/OpenCode) must NOT
+        // appear in detected_rows alongside genuinely detected Pi & Zed.
         let mixed = vec![
-            make_row("agent-opencode", "OpenCode Adapter", true),
-            make_row("agent-zed", "Zed Adapter", false),
+            make_row("agent-pi", "Pi Adapter", true, true),
+            make_row("agent-zed", "Zed Adapter", true, true),
+            make_row("agent-claude", "Claude Code Adapter", true, false),
+            make_row("agent-codex", "Codex Adapter", true, false),
+            make_row("agent-opencode", "OpenCode Adapter", false, true),
         ];
         let (active2, inactive2) = partition_installed_agent_rows(&mixed);
-        assert_eq!(active2.len(), 1);
-        assert_eq!(active2[0].plugin_id, "agent-opencode");
-        assert_eq!(inactive2.len(), 1);
-        assert_eq!(inactive2[0].plugin_id, "agent-zed");
+        let active_ids: Vec<&str> = active2.iter().map(|r| r.plugin_id.as_str()).collect();
+        let inactive_ids: Vec<&str> = inactive2.iter().map(|r| r.plugin_id.as_str()).collect();
+        assert_eq!(active_ids, vec!["agent-pi", "agent-zed"]);
+        assert_eq!(
+            inactive_ids,
+            vec!["agent-claude", "agent-codex", "agent-opencode"]
+        );
 
         // Zero installed -> both empty.
         let (active0, inactive0) = partition_installed_agent_rows(&[]);
@@ -3187,20 +3670,26 @@ mod tests {
         assert_eq!(normal.name_w, AgentRowColumns::NORMAL_NAME_W);
         assert_eq!(normal.model_w, AgentRowColumns::NORMAL_MODEL_W);
         assert_eq!(normal.effort_w, AgentRowColumns::NORMAL_EFFORT_W);
+        assert_eq!(normal.context_w, AgentRowColumns::NORMAL_CONTEXT_W);
         // Every row uses the same fixed offsets regardless of model/provider label length.
-        assert_eq!(normal.model_col_x(), 160.0);
-        assert_eq!(normal.effort_col_x(), 452.0);
+        assert_eq!(normal.model_col_x(), 126.0);
+        assert_eq!(normal.effort_col_x(), 338.0);
+        assert_eq!(normal.context_col_x(), 500.0);
+        // Wide enough for canonical English effort labels (`思考强度: minimal/medium/xhigh`) at 1.5x DPI.
+        assert!(normal.effort_w >= 152.0);
         // Fits comfortably within MIN_WINDOW (960px) inner width (~796px) including trailing actions.
-        assert!(normal.effort_col_x() + normal.effort_w + 180.0 <= 796.0);
+        assert!(normal.context_col_x() + normal.context_w + 180.0 <= 796.0);
 
         let no_effort = AgentRowColumns::compute(false, false);
         assert!(!no_effort.show_effort_col);
         assert_eq!(no_effort.effort_w, 0.0);
+        assert_eq!(no_effort.context_col_x(), 338.0);
 
         let drawer = AgentRowColumns::compute(true, true);
         assert!(drawer.show_effort_col);
         assert!(drawer.model_w < normal.model_w);
         assert!(drawer.effort_col_x() < normal.effort_col_x());
+        assert!(drawer.context_col_x() < normal.context_col_x());
     }
 
     #[core::prelude::v1::test]

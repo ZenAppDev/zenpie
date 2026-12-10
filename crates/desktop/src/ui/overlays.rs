@@ -1,13 +1,12 @@
 //! Shell overlays: Command Palette (`⌘K / Ctrl+K`), Quick Appearance Popover,
 //! Remote Scope Banner, and Multi-Node Federation Scope Dropdown.
 
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName};
 use zenpie_api::{NetworkZone, PeerHealth, PeerInfo};
 
 use super::components::{
-    animate_popover_enter, c, dot, hairline_h, mono, mono_chip, scaled_rem, state_layer_hover,
-    text, weight,
+    animate_popover_enter, bounded_scroll_box, c, dot, hairline_h, mono, mono_chip, scaled_rem,
+    state_layer_hover, text, weight,
 };
 use super::state::{PaletteAction, PaletteItem, filter_palette_items};
 use super::*;
@@ -315,15 +314,7 @@ impl ShellView {
             p.text_primary
         };
 
-        let mut list = div()
-            .w_full()
-            .max_h(px(360.))
-            .pr(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .overflow_y_scrollbar()
-            .id("palette-list");
+        let mut list = bounded_scroll_box("palette-list", 340.).gap(px(2.));
 
         if filtered.is_empty() {
             list = list.child(div().flex_shrink_0().p(px(16.)).child(text(
@@ -457,8 +448,8 @@ impl ShellView {
             ))
     }
 
-    /// TopBar Quick Appearance Popover: 12 curated themes (bounded scroll), 10 accents,
-    /// 6 font schemes, System/Light/Dark polarity, and text zoom.
+    /// TopBar Quick Appearance Popover: zero-scroll 4×3 theme swatch grid (all 12 themes visible),
+    /// single-row 10 circular accent dots, 7 compact font schemes, polarity, and text zoom.
     pub(super) fn appearance_popover_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let dark_preview = p.is_dark();
@@ -472,32 +463,31 @@ impl ShellView {
             .position(|&m| m == self.appearance_mode)
             .unwrap_or(1);
 
+        // 4×3 compact swatch grid: all 12 curated themes visible simultaneously with zero scrolling.
         let mut theme_grid = div()
+            .id("quick-theme-grid")
             .w_full()
-            .max_h(px(230.))
-            .pr(px(10.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .overflow_y_scrollbar()
-            .id("quick-theme-grid");
+            .gap(px(6.));
 
-        for row_presets in ThemePreset::ALL.chunks(2) {
-            let mut row = div().w_full().flex_shrink_0().flex().gap(px(8.));
+        for row_presets in ThemePreset::ALL.chunks(4) {
+            let mut row = div().w_full().flex().gap(px(6.));
             for &preset in row_presets {
                 let active = self.theme_preset == preset;
                 let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
                 let preview_grad = preset.preview_gradient(dark_preview);
                 let hover_bg = state_layer_hover(p, active);
                 let mut swatch = div()
-                    .h(px(28.))
+                    .h(px(16.))
                     .w_full()
-                    .rounded(px(7.))
-                    .p(px(3.))
+                    .rounded(px(5.))
+                    .p(px(2.))
                     .border_1()
-                    .border_color(c(p.hairline).opacity(0.6))
+                    .border_color(c(p.hairline).opacity(0.55))
                     .flex()
-                    .gap(px(3.));
+                    .items_center()
+                    .gap(px(2.));
                 if let Some(grad) = preview_grad {
                     swatch = swatch.bg(linear_gradient(
                         grad.angle_deg,
@@ -508,33 +498,16 @@ impl ShellView {
                     swatch = swatch.bg(c(shell_rgb));
                 }
                 swatch = swatch
-                    .child(
-                        div()
-                            .w(px(22.))
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap(px(2.))
-                            .child(div().h(px(5.)).w_full().rounded_full().bg(c(pill_rgb)))
-                            .child(
-                                div()
-                                    .h(px(4.))
-                                    .w(px(15.))
-                                    .rounded_full()
-                                    .bg(c(canvas_rgb).opacity(0.6)),
-                            ),
-                    )
-                    .child(div().flex_1().h_full().rounded(px(5.)).bg(c(canvas_rgb)));
+                    .child(div().w(px(10.)).h(px(5.)).rounded_full().bg(c(pill_rgb)))
+                    .child(div().flex_1().h_full().rounded(px(3.)).bg(c(canvas_rgb)));
 
                 let theme_key = preset.as_key();
                 let theme_card = div()
                     .id(SharedString::from(format!("quick-theme-{theme_key}")))
                     .flex_1()
                     .min_w_0()
-                    .flex_shrink_0()
-                    .p(px(7.))
-                    .rounded(px(12.))
+                    .p(px(4.))
+                    .rounded(px(9.))
                     .cursor_pointer()
                     .bg(if active {
                         c(p.primary_container)
@@ -546,22 +519,38 @@ impl ShellView {
                     .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
+                    .gap(px(3.))
                     .child(swatch)
                     .child(
                         div()
-                            .text_size(scaled_rem(12.))
-                            .font_weight(weight(if active { 600 } else { 500 }))
-                            .line_height(scaled_rem(16.))
-                            .text_color(c(if active {
-                                p.on_primary_container
-                            } else {
-                                p.text_primary
-                            }))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(preset.label()),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(scaled_rem(11.))
+                                    .font_weight(weight(if active { 600 } else { 500 }))
+                                    .line_height(scaled_rem(14.))
+                                    .text_color(c(if active {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(preset.label()),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(10.))
+                                        .text_color(c(p.on_primary_container)),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.set_theme_preset(preset, window, cx);
@@ -573,13 +562,13 @@ impl ShellView {
             theme_grid = theme_grid.child(row);
         }
 
-        let mut accent_row = div().flex().flex_wrap().items_center().gap(px(7.));
+        let mut accent_row = div().flex().items_center().gap(px(5.));
         for &acc in AccentPreset::ALL {
             let active = self.accent == acc;
             accent_row = accent_row.child(
                 div()
                     .id(SharedString::from(format!("quick-accent-{}", acc.as_key())))
-                    .size(px(24.))
+                    .size(px(20.))
                     .rounded_full()
                     .cursor_pointer()
                     .flex()
@@ -590,7 +579,7 @@ impl ShellView {
                     .when(active, |d| {
                         d.child(
                             Icon::new(IconName::Check)
-                                .size(px(11.))
+                                .size(px(10.))
                                 .text_color(c(0xFFFFFF)),
                         )
                     })
@@ -600,7 +589,7 @@ impl ShellView {
             );
         }
 
-        let mut font_scheme_row = div().flex().flex_wrap().items_center().gap(px(6.));
+        let mut font_scheme_row = div().flex().flex_wrap().items_center().gap(px(5.));
         for &scheme in fonts::FontScheme::ALL {
             let active = scheme.matches(self.ui_font.as_deref(), self.mono_font.as_deref());
             let downloading = self.is_scheme_downloading(scheme);
@@ -622,8 +611,8 @@ impl ShellView {
                         "quick-font-scheme-{}",
                         scheme.as_key()
                     )))
-                    .h(px(24.))
-                    .px(px(9.))
+                    .h(px(22.))
+                    .px(px(8.))
                     .rounded_full()
                     .cursor_pointer()
                     .bg(if active {
@@ -634,9 +623,9 @@ impl ShellView {
                     .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(3.))
                     .when(downloading, |d| {
-                        d.child(Icon::new(IconName::Loader).size(px(11.)).text_color(c(
+                        d.child(Icon::new(IconName::Loader).size(px(10.)).text_color(c(
                             if active {
                                 p.on_primary_container
                             } else {
@@ -647,16 +636,16 @@ impl ShellView {
                     .when(!downloading && needs_download && !active, |d| {
                         d.child(
                             Icon::new(IconName::ArrowDown)
-                                .size(px(11.))
+                                .size(px(10.))
                                 .text_color(c(p.accent_text)),
                         )
                     })
                     .child(
                         div()
                             .font_family(pill_family)
-                            .text_size(scaled_rem(12.))
+                            .text_size(scaled_rem(11.5))
                             .font_weight(weight(if active { 600 } else { 500 }))
-                            .line_height(scaled_rem(16.))
+                            .line_height(scaled_rem(15.))
                             .text_color(c(if active {
                                 p.on_primary_container
                             } else {
@@ -679,8 +668,8 @@ impl ShellView {
         let can_zoom_in = self.text_scale < MAX_TEXT_SCALE - 0.001;
         let card = with_test_selector(div(), || "appearance-popover-card".to_string())
             .occlude()
-            .w(px(348.))
-            .p(px(14.))
+            .w(px(368.))
+            .p(px(12.))
             .rounded(px(16.))
             .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_1()
@@ -688,22 +677,22 @@ impl ShellView {
             .shadow_lg()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(text(type_scale::GROUP, p.text_primary, "外观与排版"))
+                    .child(text(type_scale::GROUP, p.text_primary, "外观与配色"))
                     .child(
                         div()
                             .id("quick-appearance-more")
-                            .px(px(10.))
-                            .py(px(3.))
+                            .px(px(8.))
+                            .py(px(2.))
                             .rounded_full()
                             .cursor_pointer()
                             .hover(|d| d.bg(state_layer_hover(p, false)))
-                            .child(text(type_scale::SUB, p.accent_text(), "全部字体设置"))
+                            .child(text(type_scale::SUB, p.accent_text(), "全部设置 →"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.appearance_menu_open = false;
                                 this.goto(PageId::Settings(SettingsSection::Appearance));
@@ -727,9 +716,10 @@ impl ShellView {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(text(type_scale::SUB, p.text_secondary, "动态强调色"))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(text(type_scale::SUB, p.text_secondary, "强调色"))
                     .child(accent_row),
             )
             .child(hairline_h(p))
@@ -737,7 +727,7 @@ impl ShellView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(5.))
                     .child(text(type_scale::SUB, p.text_secondary, "字体方案"))
                     .child(font_scheme_row),
             )
@@ -752,11 +742,11 @@ impl ShellView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(5.))
                             .child(
                                 div()
                                     .id("quick-zoom-out")
-                                    .size(px(28.))
+                                    .size(px(24.))
                                     .rounded_full()
                                     .bg(c(p.surface_container_high))
                                     .when(can_zoom_out, |d| {
@@ -769,7 +759,7 @@ impl ShellView {
                                     .justify_center()
                                     .child(
                                         Icon::new(IconName::Minus)
-                                            .size(px(13.))
+                                            .size(px(12.))
                                             .text_color(c(p.text_primary)),
                                     )
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -779,8 +769,8 @@ impl ShellView {
                             .child(
                                 div()
                                     .id("quick-zoom-reset")
-                                    .px(px(10.))
-                                    .h(px(28.))
+                                    .px(px(9.))
+                                    .h(px(24.))
                                     .rounded_full()
                                     .bg(c(p.surface_container))
                                     .cursor_pointer()
@@ -799,7 +789,7 @@ impl ShellView {
                             .child(
                                 div()
                                     .id("quick-zoom-in")
-                                    .size(px(28.))
+                                    .size(px(24.))
                                     .rounded_full()
                                     .bg(c(p.surface_container_high))
                                     .when(can_zoom_in, |d| {
@@ -812,7 +802,7 @@ impl ShellView {
                                     .justify_center()
                                     .child(
                                         Icon::new(IconName::Plus)
-                                            .size(px(13.))
+                                            .size(px(12.))
                                             .text_color(c(p.text_primary)),
                                     )
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1143,22 +1133,37 @@ mod visual_tests {
 
                 let first_theme = cx
                     .debug_bounds("quick-theme-google_light")
-                    .expect("first theme card bounds");
-                let y0 = first_theme.origin.y;
-                scroll(cx, first_theme.center(), -160.);
-                let y_after = cx
-                    .debug_bounds("quick-theme-google_light")
-                    .expect("first theme card bounds after scroll")
-                    .origin
-                    .y;
+                    .expect("first theme tile bounds");
+                let last_theme = cx
+                    .debug_bounds("quick-theme-sakura_glass")
+                    .expect("last theme tile bounds");
                 assert!(
-                    y_after < y0,
-                    "12-theme quick grid must scroll vertically (before={y0:?}, after={y_after:?})"
+                    first_theme.origin.y >= card_bounds.origin.y
+                        && last_theme.bottom() <= card_bounds.bottom(),
+                    "all 12 themes must be visible simultaneously inside quick appearance card without scrolling \
+                     (first={first_theme:?}, last={last_theme:?}, card={card_bounds:?})"
                 );
 
-                // Verify Command Palette list also scrolls smoothly with 12 themes in the list
+                // Verify the full Settings -> Appearance page also fits inside the minimum window
+                // height with zero vertical scrolling when custom fonts drawer is collapsed.
                 view.update(cx, |this, cx| {
                     this.appearance_menu_open = false;
+                    this.goto(PageId::Settings(SettingsSection::Appearance));
+                    cx.notify();
+                });
+                draw(cx);
+                let appearance_content = cx
+                    .debug_bounds("appearance-page-content")
+                    .expect("appearance page content bounds");
+                assert!(
+                    appearance_content.bottom() <= px(size::MIN_WINDOW.1),
+                    "compact appearance settings page ({:?}) must fit completely inside {}px minimum window height without scrolling",
+                    appearance_content.bottom(),
+                    size::MIN_WINDOW.1
+                );
+
+                // Verify Command Palette list scrolls smoothly via wheel with zero visible scrollbar chrome
+                view.update(cx, |this, cx| {
                     this.palette_open = true;
                     cx.notify();
                 });

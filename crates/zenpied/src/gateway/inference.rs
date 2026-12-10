@@ -52,7 +52,9 @@ use super::pipeline::{
 use super::protocol::{TranslationError, attach_warning_header, normalize_protocol, same_protocol};
 use super::provider_models::{
     EFFORT_ORDER, active_provider_plugins, clamp_effort, has_configured_key,
-    is_anthropic_adaptive_model, is_claude_4_6_model, is_gemini_3_or_newer,
+    is_anthropic_adaptive_model, is_claude_4_6_model, is_claude_always_thinking_model,
+    is_claude_sonnet_5_5_model, is_gemini_3_or_newer, is_gemini_4_xhigh_model,
+    is_glm_always_thinking_model, is_glm_effort_model, is_minimax_fixed_thinking_model,
     is_openai_adaptive_none_model, normalize_effort_list,
 };
 use super::routing::{
@@ -2713,6 +2715,59 @@ fn anthropic_tail_tool_loop_missing_thinking(obj: &serde_json::Map<String, Value
     false
 }
 
+fn bare_model_lower_for_inject(model_id: &str) -> String {
+    let mut s = model_id.trim().to_ascii_lowercase();
+    if s.starts_with('[')
+        && let Some(end) = s.find(']')
+    {
+        let tail = s[end + 1..].trim();
+        if !tail.is_empty() {
+            s = tail.to_string();
+        }
+    }
+    s.rsplit_once('/')
+        .map_or(s.as_str(), |(_, t)| t)
+        .to_string()
+}
+
+fn legacy_budget_for_effort(eff: &str) -> u64 {
+    match eff {
+        "minimal" => 1_024,
+        "low" => 4_096,
+        "medium" => 10_000,
+        "high" => 24_000,
+        "xhigh" => 28_000,
+        "max" => 31_999,
+        _ => 10_000,
+    }
+}
+
+fn is_responses_none_capable(model_id: &str) -> bool {
+    if is_openai_adaptive_none_model(model_id) {
+        return true;
+    }
+    let bare = bare_model_lower_for_inject(model_id);
+    bare.starts_with("gpt-5.3-codex")
+        || bare.starts_with("gpt-5.4-codex")
+        || bare.starts_with("gpt-5.5-codex")
+}
+
+fn ensure_include_encrypted_reasoning(obj: &mut serde_json::Map<String, Value>) {
+    let entry = obj
+        .entry("include".to_string())
+        .or_insert_with(|| json!([]));
+    if !entry.is_array() {
+        *entry = json!([]);
+    }
+    if let Some(arr) = entry.as_array_mut()
+        && !arr
+            .iter()
+            .any(|v| v.as_str() == Some("reasoning.encrypted_content"))
+    {
+        arr.push(json!("reasoning.encrypted_content"));
+    }
+}
+
 /// Inject a canonical reasoning effort level into an outbound JSON body formatted for `target_protocol`.
 fn inject_reasoning_effort(
     body: &mut Value,
@@ -2728,10 +2783,142 @@ fn inject_reasoning_effort(
     if eff.is_empty() || eff == "default" {
         return;
     }
+    let is_off = eff == "off" || eff == "none";
+    let bare = bare_model_lower_for_inject(model_id);
     let proto = normalize_protocol(target_protocol);
     match proto.as_str() {
         "openai_chat" => {
-            if eff == "off" || eff == "none" {
+            if bare.starts_with("glm-") {
+                if is_off {
+                    obj.remove("reasoning_effort");
+                    if is_glm_always_thinking_model(model_id) {
+                        obj.remove("thinking");
+                    } else {
+                        obj.insert("thinking".into(), json!({"type": "disabled"}));
+                    }
+                } else if is_glm_effort_model(model_id) {
+                    obj.insert(
+                        "thinking".into(),
+                        json!({"type": "enabled", "clear_thinking": false}),
+                    );
+                    obj.insert("reasoning_effort".into(), json!(eff));
+                } else {
+                    obj.remove("reasoning_effort");
+                    obj.insert("thinking".into(), json!({"type": "enabled"}));
+                }
+            } else if bare.starts_with("deepseek-") {
+                let is_always =
+                    bare.starts_with("deepseek-r1") || bare.starts_with("deepseek-reasoner");
+                let is_effort =
+                    bare.starts_with("deepseek-v4") || bare.starts_with("deepseek-flash");
+                if is_off {
+                    obj.remove("reasoning_effort");
+                    if is_always || bare.ends_with("-chat") {
+                        obj.remove("thinking");
+                    } else {
+                        obj.insert("thinking".into(), json!({"type": "disabled"}));
+                    }
+                } else {
+                    obj.insert("thinking".into(), json!({"type": "enabled"}));
+                    if is_effort {
+                        obj.insert("reasoning_effort".into(), json!(eff));
+                    } else {
+                        obj.remove("reasoning_effort");
+                    }
+                }
+            } else if bare.starts_with("qwen") || bare.starts_with("qwq") || bare.starts_with("qvq")
+            {
+                obj.remove("reasoning_effort");
+                let stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
+                if !stream || is_off {
+                    obj.insert("enable_thinking".into(), json!(false));
+                    obj.remove("thinking_budget");
+                } else {
+                    obj.insert("enable_thinking".into(), json!(true));
+                    obj.insert(
+                        "thinking_budget".into(),
+                        json!(legacy_budget_for_effort(&eff)),
+                    );
+                }
+            } else if bare.starts_with("gemini-") {
+                obj.remove("reasoning_effort");
+                let is_flash = bare.contains("flash");
+                let tc = if is_off {
+                    if is_gemini_3_or_newer(model_id) {
+                        let lvl = if is_flash { "minimal" } else { "low" };
+                        json!({"include_thoughts": false, "thinking_level": lvl})
+                    } else if bare.contains("gemini-2.5-pro") {
+                        json!({"include_thoughts": false, "thinking_budget": 128})
+                    } else {
+                        json!({"include_thoughts": false, "thinking_budget": 0})
+                    }
+                } else if is_gemini_3_or_newer(model_id) {
+                    let lvl = match eff.as_str() {
+                        "minimal" => {
+                            if is_flash {
+                                "minimal"
+                            } else {
+                                "low"
+                            }
+                        }
+                        "low" => "low",
+                        "medium" => "medium",
+                        "xhigh" | "max" if is_gemini_4_xhigh_model(model_id) => "xhigh",
+                        _ => "high",
+                    };
+                    json!({"include_thoughts": true, "thinking_level": lvl})
+                } else {
+                    let budget: i64 = match eff.as_str() {
+                        "minimal" => 1024,
+                        "low" => 4096,
+                        "medium" => 8192,
+                        "high" => 16384,
+                        _ => 24576,
+                    };
+                    json!({"include_thoughts": true, "thinking_budget": budget})
+                };
+                let eb = obj
+                    .entry("extra_body".to_string())
+                    .or_insert_with(|| json!({}));
+                if !eb.is_object() {
+                    *eb = json!({});
+                }
+                if let Some(eb_obj) = eb.as_object_mut() {
+                    let g = eb_obj
+                        .entry("google".to_string())
+                        .or_insert_with(|| json!({}));
+                    if !g.is_object() {
+                        *g = json!({});
+                    }
+                    if let Some(g_obj) = g.as_object_mut() {
+                        g_obj.insert("thinking_config".into(), tc);
+                    }
+                }
+            } else if bare.starts_with("kimi-") {
+                let is_toggle = bare.starts_with("kimi-k2.5")
+                    || bare.starts_with("kimi-k2-5")
+                    || bare.starts_with("kimi-k2.6")
+                    || bare.starts_with("kimi-k2-6")
+                    || bare.starts_with("kimi-for-coding");
+                let is_k3 = bare.starts_with("kimi-k3");
+                if is_toggle {
+                    obj.remove("reasoning_effort");
+                    obj.insert(
+                        "thinking".into(),
+                        json!({"type": if is_off { "disabled" } else { "enabled" }}),
+                    );
+                } else if is_k3 {
+                    if is_off {
+                        obj.remove("reasoning_effort");
+                        obj.insert("thinking".into(), json!({"type": "disabled"}));
+                    } else {
+                        obj.remove("thinking");
+                        obj.insert("reasoning_effort".into(), json!(eff));
+                    }
+                } else {
+                    obj.remove("reasoning_effort");
+                }
+            } else if is_off {
                 if is_openai_adaptive_none_model(model_id) {
                     obj.insert("reasoning_effort".into(), json!("none"));
                 } else {
@@ -2742,26 +2929,72 @@ fn inject_reasoning_effort(
             }
         }
         "openai_responses" => {
-            let wire = if eff == "off" { "none" } else { eff.as_str() };
-            let reasoning = obj
-                .entry("reasoning".to_string())
-                .or_insert_with(|| json!({}));
-            if !reasoning.is_object() {
-                *reasoning = json!({});
-            }
-            if let Some(r_obj) = reasoning.as_object_mut() {
-                r_obj.insert("effort".into(), json!(wire));
+            if is_off {
+                if is_responses_none_capable(model_id) {
+                    let reasoning = obj
+                        .entry("reasoning".to_string())
+                        .or_insert_with(|| json!({}));
+                    if !reasoning.is_object() {
+                        *reasoning = json!({});
+                    }
+                    if let Some(r_obj) = reasoning.as_object_mut() {
+                        r_obj.insert("effort".into(), json!("none"));
+                    }
+                } else {
+                    obj.remove("reasoning");
+                }
+            } else {
+                let reasoning = obj
+                    .entry("reasoning".to_string())
+                    .or_insert_with(|| json!({}));
+                if !reasoning.is_object() {
+                    *reasoning = json!({});
+                }
+                if let Some(r_obj) = reasoning.as_object_mut() {
+                    r_obj.insert("effort".into(), json!(eff));
+                    if !r_obj.contains_key("summary") {
+                        r_obj.insert("summary".into(), json!("auto"));
+                    }
+                }
+                ensure_include_encrypted_reasoning(obj);
             }
         }
         "anthropic" => {
-            if eff == "off" || eff == "none" {
-                obj.insert("thinking".into(), json!({"type": "disabled"}));
-                if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
-                    oc.remove("effort");
+            if is_off {
+                if is_claude_sonnet_5_5_model(model_id) {
+                    obj.insert("thinking".into(), json!({"type": "between_tools"}));
+                    if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
+                        oc.remove("effort");
+                    }
+                } else if is_claude_always_thinking_model(model_id) {
+                    obj.remove("thinking");
+                    let oc = obj
+                        .entry("output_config".to_string())
+                        .or_insert_with(|| json!({}));
+                    if !oc.is_object() {
+                        *oc = json!({});
+                    }
+                    if let Some(oc_obj) = oc.as_object_mut() {
+                        oc_obj.insert("effort".into(), json!("low"));
+                    }
+                } else if is_glm_always_thinking_model(model_id)
+                    || is_minimax_fixed_thinking_model(model_id)
+                {
+                    obj.remove("thinking");
+                    if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
+                        oc.remove("effort");
+                    }
+                } else {
+                    obj.insert("thinking".into(), json!({"type": "disabled"}));
+                    if let Some(oc) = obj.get_mut("output_config").and_then(Value::as_object_mut) {
+                        oc.remove("effort");
+                    }
                 }
             } else {
                 let adaptive = is_anthropic_adaptive_model(model_id);
+                let glm_effort = is_glm_effort_model(model_id);
                 let max_tokens_too_small = !adaptive
+                    && !glm_effort
                     && obj
                         .get("max_tokens")
                         .filter(|v| !v.is_null())
@@ -2805,6 +3038,23 @@ fn inject_reasoning_effort(
                     if let Some(oc_obj) = oc.as_object_mut() {
                         oc_obj.insert("effort".into(), json!(effective_eff));
                     }
+                } else if glm_effort {
+                    obj.insert("thinking".into(), json!({"type": "enabled"}));
+                    let glm_eff = match eff.as_str() {
+                        "minimal" | "low" | "medium" => "low",
+                        "high" | "xhigh" => "high",
+                        "max" => "max",
+                        _ => "high",
+                    };
+                    let oc = obj
+                        .entry("output_config".to_string())
+                        .or_insert_with(|| json!({}));
+                    if !oc.is_object() {
+                        *oc = json!({});
+                    }
+                    if let Some(oc_obj) = oc.as_object_mut() {
+                        oc_obj.insert("effort".into(), json!(glm_eff));
+                    }
                 } else {
                     let body_max = obj.get("max_tokens").and_then(Value::as_u64);
                     let ceiling = max_output
@@ -2812,15 +3062,7 @@ fn inject_reasoning_effort(
                         .map(|m| m.saturating_sub(1))
                         .unwrap_or(31_999)
                         .clamp(1024, 31_999);
-                    let mut budget = match eff.as_str() {
-                        "minimal" => (ceiling / 8).max(1024),
-                        "low" => (ceiling / 4).max(1024),
-                        "medium" => (ceiling / 2).max(1024),
-                        "high" => ceiling.div_ceil(2).max(1024),
-                        "xhigh" => ((ceiling * 3) / 4).max(1024),
-                        "max" => ceiling,
-                        _ => (ceiling / 2).max(1024),
-                    };
+                    let mut budget = legacy_budget_for_effort(&eff).clamp(1024, ceiling);
                     if let Some(mt) = body_max
                         && mt > 1024
                     {
@@ -2834,6 +3076,7 @@ fn inject_reasoning_effort(
             }
         }
         "gemini" => {
+            let is_flash = bare.contains("flash");
             let gen_cfg = obj
                 .entry("generationConfig".to_string())
                 .or_insert_with(|| json!({}));
@@ -2848,19 +3091,34 @@ fn inject_reasoning_effort(
                     *tc = json!({});
                 }
                 if let Some(tc_obj) = tc.as_object_mut() {
-                    if eff == "off" || eff == "none" {
+                    if is_off {
                         if is_gemini_3_or_newer(model_id) {
+                            let lvl = if is_flash { "minimal" } else { "low" };
                             tc_obj.remove("thinkingBudget");
-                            tc_obj.insert("thinkingLevel".into(), json!("minimal"));
+                            tc_obj.insert("thinkingLevel".into(), json!(lvl));
+                            tc_obj.insert("includeThoughts".into(), json!(false));
                         } else {
+                            let off_budget: i64 = if bare.contains("gemini-2.5-pro") {
+                                128
+                            } else {
+                                0
+                            };
                             tc_obj.remove("thinkingLevel");
-                            tc_obj.insert("thinkingBudget".into(), json!(0));
+                            tc_obj.insert("thinkingBudget".into(), json!(off_budget));
+                            tc_obj.insert("includeThoughts".into(), json!(false));
                         }
                     } else if is_gemini_3_or_newer(model_id) {
                         let lvl = match eff.as_str() {
-                            "minimal" => "minimal",
+                            "minimal" => {
+                                if is_flash {
+                                    "minimal"
+                                } else {
+                                    "low"
+                                }
+                            }
                             "low" => "low",
                             "medium" => "medium",
+                            "xhigh" | "max" if is_gemini_4_xhigh_model(model_id) => "xhigh",
                             _ => "high",
                         };
                         tc_obj.remove("thinkingBudget");
@@ -2870,7 +3128,7 @@ fn inject_reasoning_effort(
                         let budget: i64 = match eff.as_str() {
                             "minimal" => 1024,
                             "low" => 4096,
-                            "medium" => -1,
+                            "medium" => 8192,
                             "high" => 16384,
                             _ => 24576,
                         };
@@ -4315,8 +4573,9 @@ async fn proxy_dispatch(
                 }
             }
             Some(inb) => {
-                if let Some(ref accepted) = cached_clamp
-                    && let Some(clamped) = clamp_effort(inb, accepted)
+                let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
+                if !supported_pool.is_empty()
+                    && let Some(clamped) = clamp_effort(inb, supported_pool)
                     && clamped != inb
                 {
                     (Some(clamped.clone()), Some(clamped))
@@ -6312,6 +6571,116 @@ mod tests {
         let mut oai_resp = json!({"model": "gpt-5", "input": "hi"});
         inject_reasoning_effort(&mut oai_resp, "openai_responses", "gpt-5", None, "xhigh");
         assert_eq!(oai_resp["reasoning"]["effort"], "xhigh");
+        assert_eq!(oai_resp["reasoning"]["summary"], "auto");
+        assert_eq!(oai_resp["include"], json!(["reasoning.encrypted_content"]));
+
+        // Fixed-reasoning Responses models must omit reasoning on off/none rather than sending invalid "none".
+        let mut o3_resp_off =
+            json!({"model": "o3", "input": "hi", "reasoning": {"effort": "high"}});
+        inject_reasoning_effort(&mut o3_resp_off, "openai_responses", "o3", None, "off");
+        assert!(o3_resp_off.get("reasoning").is_none());
+
+        // Legacy Anthropic budget_tokens must produce distinct tiers for low < medium < high < xhigh < max.
+        let mut ant_med = json!({"model": "claude-3-7-sonnet", "max_tokens": 64_000});
+        let mut ant_high = json!({"model": "claude-3-7-sonnet", "max_tokens": 64_000});
+        let mut ant_xhigh = json!({"model": "claude-3-7-sonnet", "max_tokens": 64_000});
+        inject_reasoning_effort(
+            &mut ant_med,
+            "anthropic",
+            "claude-3-7-sonnet",
+            Some(64_000),
+            "medium",
+        );
+        inject_reasoning_effort(
+            &mut ant_high,
+            "anthropic",
+            "claude-3-7-sonnet",
+            Some(64_000),
+            "high",
+        );
+        inject_reasoning_effort(
+            &mut ant_xhigh,
+            "anthropic",
+            "claude-3-7-sonnet",
+            Some(64_000),
+            "xhigh",
+        );
+        assert_eq!(ant_med["thinking"]["budget_tokens"], 10_000);
+        assert_eq!(ant_high["thinking"]["budget_tokens"], 24_000);
+        assert_eq!(ant_xhigh["thinking"]["budget_tokens"], 28_000);
+
+        // Anthropic GLM 5.3 uses enabled + output_config.effort (not adaptive) and omits disabled on off.
+        let mut ant_glm = json!({"model": "z-ai/glm-5.3", "max_tokens": 8192});
+        inject_reasoning_effort(&mut ant_glm, "anthropic", "z-ai/glm-5.3", None, "max");
+        assert_eq!(ant_glm["thinking"], json!({"type": "enabled"}));
+        assert_eq!(ant_glm["output_config"]["effort"], "max");
+        inject_reasoning_effort(&mut ant_glm, "anthropic", "z-ai/glm-5.3", None, "off");
+        assert!(ant_glm.get("thinking").is_none());
+
+        // Claude Sonnet 5.5 uses between_tools on off; Claude Opus 5.5 omits thinking and drops effort to low.
+        let mut ant_s55 = json!({"model": "claude-sonnet-5-5", "max_tokens": 8192});
+        inject_reasoning_effort(&mut ant_s55, "anthropic", "claude-sonnet-5-5", None, "off");
+        assert_eq!(ant_s55["thinking"]["type"], "between_tools");
+        let mut ant_o55 = json!({"model": "claude-opus-5-5", "max_tokens": 8192, "thinking": {"type": "adaptive"}});
+        inject_reasoning_effort(&mut ant_o55, "anthropic", "claude-opus-5-5", None, "off");
+        assert!(ant_o55.get("thinking").is_none());
+        assert_eq!(ant_o55["output_config"]["effort"], "low");
+
+        // Gemini 4 Neon preserves xhigh; Gemini 3 Pro off uses low (not minimal); Gemini 2.5 Pro off uses 128.
+        let mut gem4_neon = json!({"contents": []});
+        inject_reasoning_effort(
+            &mut gem4_neon,
+            "gemini",
+            "google/gemini-4-neon",
+            None,
+            "xhigh",
+        );
+        assert_eq!(
+            gem4_neon["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "xhigh"
+        );
+        let mut gem3_off = json!({"contents": []});
+        inject_reasoning_effort(&mut gem3_off, "gemini", "gemini-3-pro", None, "off");
+        assert_eq!(
+            gem3_off["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "low"
+        );
+        assert_eq!(
+            gem3_off["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            false
+        );
+        let mut gem25_off = json!({"contents": []});
+        inject_reasoning_effort(&mut gem25_off, "gemini", "gemini-2.5-pro", None, "off");
+        assert_eq!(
+            gem25_off["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            128
+        );
+        assert_eq!(
+            gem25_off["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            false
+        );
+
+        // OpenAI Chat vendor-aware injection: GLM 5.3 enabled+clear_thinking+effort, Gemini 4 Neon extra_body.
+        let mut chat_glm = json!({"model": "z-ai/glm-5.3", "messages": []});
+        inject_reasoning_effort(&mut chat_glm, "openai_chat", "z-ai/glm-5.3", None, "max");
+        assert_eq!(
+            chat_glm["thinking"],
+            json!({"type": "enabled", "clear_thinking": false})
+        );
+        assert_eq!(chat_glm["reasoning_effort"], "max");
+        let mut chat_gem = json!({"model": "google/gemini-4-neon", "messages": []});
+        inject_reasoning_effort(
+            &mut chat_gem,
+            "openai_chat",
+            "google/gemini-4-neon",
+            None,
+            "xhigh",
+        );
+        assert!(chat_gem.get("reasoning_effort").is_none());
+        assert_eq!(
+            chat_gem["extra_body"]["google"]["thinking_config"]["thinking_level"],
+            "xhigh"
+        );
 
         let mut ant_adapt = json!({"model": "claude-sonnet-4-6", "max_tokens": 8192});
         inject_reasoning_effort(

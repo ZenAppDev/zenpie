@@ -87,7 +87,7 @@ The desktop app uses a Google Material 3 tonal shell with 12 themes (solid, fros
 | **ZenPie Desktop** | Ships the built-in local Skills Hub, runs `agent.*` plugins (plus optional external `skills` override), renders `zenpie-decl 1.1` plugin settings, and applies approved edits to local agent files. |
 | **`zenpied`** | Ships the built-in router, MCP + web search hub, and four-protocol fallback codec, and runs `provider.*`, `middleware.*`, `observer.*`, and optional external `router`/`mcp`/`protocol` override plugins. Inference and MCP share one listener; the authenticated management API has its own listener. Core and host libraries (`zenpie-core`, `zenpie-host`, `wasmi`, TLS) stay strictly zero-C; binary entrypoints opt into audited `mimalloc` (and Windows MSVC `vc-ltl` CRT sharing), while desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
 
-Core built-in hubs work with zero plugins installed ([ADR-0014](docs/adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)), while installed external plugins in `router`, `mcp`, `protocol`, or `skills` exclusive slots keep precedence. Multiple `provider`, `agent`, `middleware`, and `observer` plugins run side by side under the same permission gates.
+Core built-in router and four-protocol fallback work out of the box, while standalone `mcp-hub` / `skills-hub` and any external plugins in `router`, `mcp`, `protocol`, or `skills` exclusive slots keep precedence over core primitives ([ADR-0018](docs/adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)). Multiple `provider`, `agent`, `middleware`, and `observer` plugins run side by side under the same permission gates.
 
 ## Plugin ecosystem
 

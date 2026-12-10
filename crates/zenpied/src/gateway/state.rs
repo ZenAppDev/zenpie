@@ -23,8 +23,8 @@ use zenpie_host::wasm::{
     ReqwestTransport, SettingsProvider, WasmRuntime,
 };
 use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, NavSlot, PluginKind, ScanIndex, Slot, TrustLedger, Version,
-    digest_dir, digest_dir_cached, gate, scan_root,
+    Candidate, GateOutcome, HostPolicy, Manifest, NavSlot, PluginKind, ScanIndex, Slot,
+    TrustLedger, Version, digest_dir, digest_dir_cached, gate, scan_root,
 };
 use zenpie_x::dirs::Dirs;
 
@@ -79,6 +79,10 @@ struct KeypoolHealthFile {
 #[derive(Debug, Clone)]
 pub(crate) struct PluginRecord {
     pub(crate) candidate: Option<Candidate>,
+    /// Stage 0 解析合法但被拒绝加载（如 ABI 0.1 / 摘要失败）时的清单，仅供展示与升级检测，绝不进入 `gate`/`Loader`。
+    pub(crate) rejected_manifest: Option<Manifest>,
+    /// 被拒绝插件的来源展示文案。
+    pub(crate) rejected_source: Option<String>,
     pub(crate) dir: PathBuf,
     pub(crate) state: PluginState,
 }
@@ -783,6 +787,8 @@ impl Shared {
                         c.id().to_string(),
                         PluginRecord {
                             candidate: Some(c.clone()),
+                            rejected_manifest: None,
+                            rejected_source: None,
                             dir: dir.path.clone(),
                             state: PluginState::Inactive,
                         },
@@ -794,6 +800,8 @@ impl Shared {
                         dir.manifest.id.clone(),
                         PluginRecord {
                             candidate: None,
+                            rejected_manifest: Some(dir.manifest.clone()),
+                            rejected_source: Some(source),
                             dir: dir.path.clone(),
                             state: PluginState::Rejected {
                                 reason: e.to_string(),
@@ -802,6 +810,35 @@ impl Shared {
                     );
                 }
             }
+        }
+        // 保留 ABI / decl 不兼容（如旧版 0.1.0）的网关插件为 Rejected 展示项：
+        // `candidate: None` 保证绝不进入 `gate`/`Loader`，同时让桌面端与更新检查能发现并升级至 1.0.x。
+        for (dir, err) in &scan.incompatible {
+            if records.contains_key(&dir.manifest.id) {
+                continue;
+            }
+            let local_only = dir
+                .manifest
+                .modules
+                .iter()
+                .any(|m| !m.slot.runs_in_gateway());
+            if local_only {
+                continue;
+            }
+            let source = crate::gateway::discovery::installed_source(&self.dirs, &dir.manifest.id)
+                .unwrap_or_else(|| dir.manifest.repository.clone());
+            records.insert(
+                dir.manifest.id.clone(),
+                PluginRecord {
+                    candidate: None,
+                    rejected_manifest: Some(dir.manifest.clone()),
+                    rejected_source: Some(source),
+                    dir: dir.path.clone(),
+                    state: PluginState::Rejected {
+                        reason: err.to_string(),
+                    },
+                },
+            );
         }
         let before_entries = scan_index.entries.len();
         scan_index.retain_plugins(&seen_ids);
@@ -984,7 +1021,11 @@ impl Shared {
         lock(&self.plugins)
             .iter()
             .map(|(id, rec)| {
-                let m = rec.candidate.as_ref().map(|c| &c.manifest);
+                let m = rec
+                    .candidate
+                    .as_ref()
+                    .map(|c| &c.manifest)
+                    .or(rec.rejected_manifest.as_ref());
                 PluginInfo {
                     id: id.clone(),
                     name: m.map_or_else(|| id.clone(), |m| m.name.clone()),
@@ -1003,7 +1044,9 @@ impl Shared {
                     source: rec
                         .candidate
                         .as_ref()
-                        .map_or_else(String::new, |c| c.source.clone()),
+                        .map(|c| c.source.clone())
+                        .or_else(|| rec.rejected_source.clone())
+                        .unwrap_or_default(),
                     enabled: active.contains(id),
                     state: rec.state.clone(),
                     ui: m.and_then(|m| m.ui.as_ref()).map(|ui| PluginUi {

@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::Scrollable;
 use gpui_kit::component::{Icon, IconName};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -24,9 +23,9 @@ use zenpie_api::{
 };
 
 use super::components::{
-    bounded_scroll_box, c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar,
-    scaled_rem, scroll_column, section_divider, section_heading, status_color, status_pill,
-    subtle_pill, text, tonal_section, weight,
+    c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar, scaled_rem,
+    scroll_column, section_divider, section_heading, status_color, status_pill, subtle_pill, text,
+    tonal_section, weight,
 };
 use super::key_sheet::{
     KeyPoolOption, RouteCatalog, RouteModelOption, RoutePeerOption, RouteProviderOption,
@@ -76,6 +75,14 @@ pub(super) fn select_routing_section(section: RoutingSection, cx: &mut App) {
     cx.global_mut::<ModelsUiGlobal>().selected_routing_section = section;
 }
 
+/// Pre-selects a provider brand group (by group key, `plugin_id`, or `provider_id`) when jumping to `PageId::Providers`.
+pub(super) fn select_provider_group(key_or_id: impl Into<String>, cx: &mut App) {
+    if !cx.has_global::<ModelsUiGlobal>() {
+        cx.set_global(ModelsUiGlobal::default());
+    }
+    cx.global_mut::<ModelsUiGlobal>().selected_provider_group = Some(key_or_id.into());
+}
+
 fn resolve_routing_section(selected: RoutingSection, has_middlewares: bool) -> RoutingSection {
     if selected == RoutingSection::Pipeline && !has_middlewares {
         RoutingSection::ModelPolicy
@@ -102,9 +109,11 @@ struct ModelsUiGlobal {
     show_auto_routes: bool,
     auto_routes_search_query: String,
     auto_routes_search_view: Option<Entity<RoutingSearchBarView>>,
+    auto_routes_page: usize,
     default_route_picker_open: bool,
     default_route_search_query: String,
     default_route_search_view: Option<Entity<RoutingSearchBarView>>,
+    default_route_page: usize,
 }
 
 impl Global for ModelsUiGlobal {}
@@ -148,9 +157,11 @@ impl Render for RoutingSearchBarView {
                         match target {
                             RoutingSearchTarget::DefaultModel => {
                                 global.default_route_search_query = val;
+                                global.default_route_page = 0;
                             }
                             RoutingSearchTarget::AutoRoutes => {
                                 global.auto_routes_search_query = val;
+                                global.auto_routes_page = 0;
                             }
                         }
                         if let Some(shell) = this.shell.upgrade() {
@@ -193,9 +204,11 @@ impl Render for RoutingSearchBarView {
                                 match target {
                                     RoutingSearchTarget::DefaultModel => {
                                         global.default_route_search_query.clear();
+                                        global.default_route_page = 0;
                                     }
                                     RoutingSearchTarget::AutoRoutes => {
                                         global.auto_routes_search_query.clear();
+                                        global.auto_routes_page = 0;
                                     }
                                 }
                             }
@@ -291,30 +304,33 @@ struct PolicyToolRow {
     detected: bool,
 }
 
-const GLOBAL_CTX_PRESETS: [(&str, Option<u64>); 5] = [
+const GLOBAL_CTX_PRESETS: [(&str, Option<u64>); 6] = [
     ("不限制", None),
     ("128K", Some(131_072)),
+    ("200K", Some(200_000)),
     ("256K", Some(262_144)),
     ("512K", Some(524_288)),
     ("1M", Some(1_048_576)),
 ];
 
-const TOOL_CTX_PRESETS: [(&str, Option<u64>); 5] = [
+const TOOL_CTX_PRESETS: [(&str, Option<u64>); 6] = [
     ("继承全局", None),
     ("128K", Some(131_072)),
     ("200K", Some(200_000)),
+    ("256K", Some(262_144)),
     ("512K", Some(524_288)),
     ("1M", Some(1_048_576)),
 ];
 
-const REASONING_EFFORT_OPTIONS: [(&str, Option<&str>); 7] = [
-    ("跟随默认", None),
-    ("关闭", Some("off")),
-    ("低", Some("low")),
-    ("中", Some("medium")),
-    ("高", Some("high")),
-    ("极高", Some("xhigh")),
-    ("最高", Some("max")),
+const REASONING_EFFORT_OPTIONS: [(&str, Option<&str>); 8] = [
+    ("默认", None),
+    ("off", Some("none")),
+    ("minimal", Some("minimal")),
+    ("low", Some("low")),
+    ("medium", Some("medium")),
+    ("high", Some("high")),
+    ("xhigh", Some("xhigh")),
+    ("max", Some("max")),
 ];
 
 fn matches_context_preset(current: Option<u64>, preset: Option<u64>) -> bool {
@@ -337,11 +353,12 @@ fn effort_option_index(current: Option<&str>) -> usize {
     match norm.as_str() {
         "" | "default" => 0,
         "off" | "none" => 1,
-        "minimal" | "low" => 2,
-        "medium" => 3,
-        "high" => 4,
-        "xhigh" => 5,
-        "max" => 6,
+        "minimal" => 2,
+        "low" => 3,
+        "medium" => 4,
+        "high" => 5,
+        "xhigh" => 6,
+        "max" => 7,
         _ => 0,
     }
 }
@@ -455,7 +472,7 @@ fn collect_policy_tools_from_parts(
         if short.is_empty() {
             continue;
         }
-        if row.active {
+        if row.active && row.detected {
             active_map.insert(short.clone(), friendly_policy_tool_label(&short, &row.name));
         } else {
             inactive_ids.insert(short);
@@ -541,6 +558,26 @@ impl ModelPolicyPanelView {
             match parse_context_tokens_input(&raw) {
                 Ok(parsed) => {
                     self.draft.global_max_context_tokens = parsed;
+                }
+                Err(msg) => {
+                    self.error = Some(msg);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if let (Some(tid), Some(input)) =
+            (self.custom_tool_id.clone(), self.tool_ctx_input.as_ref())
+        {
+            let raw = input.read(cx).value().to_string();
+            match parse_context_tokens_input(&raw) {
+                Ok(Some(v)) => {
+                    self.draft.per_agent_max_context_tokens.insert(tid, v);
+                    self.custom_tool_id = None;
+                }
+                Ok(None) => {
+                    self.draft.per_agent_max_context_tokens.remove(&tid);
+                    self.custom_tool_id = None;
                 }
                 Err(msg) => {
                     self.error = Some(msg);
@@ -2033,10 +2070,18 @@ fn resolve_selected_group_key<'a>(
     selected: Option<&'a str>,
     groups: &'a [ProviderBrandGroup],
 ) -> Option<&'a str> {
-    if let Some(sel) = selected
-        && groups.iter().any(|g| g.key == sel)
-    {
-        return Some(sel);
+    if let Some(sel) = selected {
+        if let Some(g) = groups.iter().find(|g| g.key == sel) {
+            return Some(g.key.as_str());
+        }
+        if let Some(g) = groups.iter().find(|g| {
+            g.plugin_id == sel
+                || g.variants
+                    .iter()
+                    .any(|v| v.cap.provider_id == sel || v.cap.plugin_id == sel)
+        }) {
+            return Some(g.key.as_str());
+        }
     }
     groups.first().map(|g| g.key.as_str())
 }
@@ -2465,7 +2510,7 @@ impl ShellView {
         custom_plugin: Option<&str>,
         search_query: &str,
         cx: &mut Context<Self>,
-    ) -> Scrollable<Div> {
+    ) -> AnyElement {
         let p = self.palette();
         let selected_zone = match self.zone_filter {
             1 => Some(NetworkZone::Local),
@@ -2679,7 +2724,7 @@ impl ShellView {
                     None,
                 ));
             }
-            return list;
+            return list.into_any_element();
         }
 
         let installed_rows = live_installed_plugins(live);
@@ -2700,16 +2745,15 @@ impl ShellView {
                 "前往「插件管理」安装任意模型供应商插件，配置密钥后即可接入所有 AI 工具。",
                 Some(
                     Button::new("models-go-plugins")
-                        .label("前往插件管理")
+                        .label("前往插件市场")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.goto(PageId::Plugins);
-                            cx.notify();
+                            this.open_plugins_tab(PluginTab::Catalog, cx);
                         }))
                         .into_any_element(),
                 ),
             ));
-            return list;
+            return list.into_any_element();
         }
 
         // 1. Two-level Brand Family Master-Detail Workspace
@@ -3097,8 +3141,7 @@ impl ShellView {
                                 .ghost()
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.goto(PageId::Plugins);
-                                    cx.notify();
+                                    this.open_plugins_tab(PluginTab::Provider, cx);
                                 }))
                                 .into_any_element(),
                         ),
@@ -3107,7 +3150,7 @@ impl ShellView {
             );
         }
 
-        list
+        list.into_any_element()
     }
 
     /// Level-1 left brand rail (`272px`) listing grouped provider families with status dots,
@@ -4435,6 +4478,179 @@ impl ShellView {
             .into_any_element()
     }
 
+    #[inline(never)]
+    fn routing_pager_bar(
+        &self,
+        id_prefix: &'static str,
+        summary: String,
+        cur_page: usize,
+        total_pages: usize,
+        is_auto_routes: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let prev_page = cur_page.saturating_sub(1);
+        let next_page = (cur_page + 1).min(total_pages - 1);
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(text(type_scale::SUB, p.text_tertiary(), summary))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        Button::new(SharedString::from(format!("{id_prefix}-prev")))
+                            .label("上一页")
+                            .ghost()
+                            .compact()
+                            .disabled(cur_page == 0)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if !cx.has_global::<ModelsUiGlobal>() {
+                                    cx.set_global(ModelsUiGlobal::default());
+                                }
+                                let g = cx.global_mut::<ModelsUiGlobal>();
+                                if is_auto_routes {
+                                    g.auto_routes_page = prev_page;
+                                } else {
+                                    g.default_route_page = prev_page;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("{id_prefix}-next")))
+                            .label("下一页")
+                            .ghost()
+                            .compact()
+                            .disabled(cur_page + 1 >= total_pages)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if !cx.has_global::<ModelsUiGlobal>() {
+                                    cx.set_global(ModelsUiGlobal::default());
+                                }
+                                let g = cx.global_mut::<ModelsUiGlobal>();
+                                if is_auto_routes {
+                                    g.auto_routes_page = next_page;
+                                } else {
+                                    g.default_route_page = next_page;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    #[inline(never)]
+    fn routing_default_picker_list(
+        &self,
+        router_cfg: &RouterConfigDto,
+        candidates: &[(&RouterRouteDto, bool)],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const DEFAULT_PICKER_PAGE_SIZE: usize = 8;
+        let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
+        let total_cands = candidates.len();
+        let total_pages = total_cands.div_ceil(DEFAULT_PICKER_PAGE_SIZE).max(1);
+        let cur_page = cx
+            .try_global::<ModelsUiGlobal>()
+            .map(|g| g.default_route_page)
+            .unwrap_or(0)
+            .min(total_pages - 1);
+        let page_slice = &candidates[cur_page * DEFAULT_PICKER_PAGE_SIZE
+            ..((cur_page + 1) * DEFAULT_PICKER_PAGE_SIZE).min(total_cands)];
+        let mut rows = div()
+            .flex_shrink_0()
+            .w_full()
+            .rounded(px(8.))
+            .bg(c(p.surface_container_high()))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        for (idx, (r, is_auto)) in page_slice.iter().copied().enumerate() {
+            let is_def = router_cfg.default_route.as_deref() == Some(r.name.as_str());
+            let mut next_cfg = router_cfg.clone();
+            next_cfg.default_route = Some(r.name.clone());
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "rt-def-pick-row-{cur_page}-{idx}"
+                    )))
+                    .flex_shrink_0()
+                    .min_h(px(32.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(is_def, |d| d.bg(c(p.primary_container())))
+                    .when(!is_def, move |d| d.hover(move |h| h.bg(hover_bg)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                mono(
+                                    if is_def {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    r.name.clone(),
+                                    cx,
+                                )
+                                .font_weight(weight(if is_def { 600 } else { 400 }))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                            )
+                            .child(subtle_pill(p, if is_auto { "自动同步" } else { "自定义" })),
+                    )
+                    .when(is_def, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .size(px(13.))
+                                .text_color(c(p.on_primary_container())),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(live) = &this.live {
+                            dispatch_router_save(live, next_cfg.clone());
+                        }
+                        if cx.has_global::<ModelsUiGlobal>() {
+                            cx.global_mut::<ModelsUiGlobal>().default_route_picker_open = false;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut wrap = div().flex().flex_col().gap(px(8.)).child(rows);
+        if total_pages > 1 {
+            wrap = wrap.child(self.routing_pager_bar(
+                "rt-def-pick",
+                format!(
+                    "共 {total_cands} 项 · 第 {} / {total_pages} 页",
+                    cur_page + 1
+                ),
+                cur_page,
+                total_pages,
+                false,
+                cx,
+            ));
+        }
+        wrap
+    }
+
     fn routing_routes_section(
         &self,
         live: &LiveMatrix,
@@ -4622,7 +4838,7 @@ impl ShellView {
             };
             if !quick_list.is_empty() {
                 let mut quick_picks = div().flex_shrink_0().flex().flex_wrap().gap(px(6.));
-                for (idx, r) in quick_list.iter().enumerate() {
+                for (idx, r) in quick_list.iter().take(12).enumerate() {
                     let is_def = router_cfg.default_route.as_deref() == Some(r.name.as_str());
                     let mut next_cfg = router_cfg.clone();
                     next_cfg.default_route = Some(r.name.clone());
@@ -4662,11 +4878,15 @@ impl ShellView {
                                 })),
                         );
                 }
+                default_bar = default_bar.child(quick_picks);
                 if quick_list.len() > 12 {
-                    default_bar = default_bar
-                        .child(bounded_scroll_box("rt-quick-def-scroll", 120.).child(quick_picks));
-                } else {
-                    default_bar = default_bar.child(quick_picks);
+                    default_bar = default_bar.child(text(
+                        type_scale::SUB,
+                        p.text_tertiary(),
+                        format!(
+                            "已展示前 12 条常用路线，点击「选择默认模型（{total_routes}）」可搜索并翻页查看全部。"
+                        ),
+                    ));
                 }
             }
             if total_routes > 8 && !auto_routes.is_empty() {
@@ -4674,7 +4894,7 @@ impl ShellView {
                     type_scale::SUB,
                     p.text_tertiary(),
                     format!(
-                        "点击「选择默认模型（{total_routes}）」可搜索并滚动选择任意自定义或已自动同步的模型。"
+                        "点击「选择默认模型（{total_routes}）」可搜索并翻页选择任意自定义或已自动同步的模型。"
                     ),
                 ));
             }
@@ -4697,82 +4917,11 @@ impl ShellView {
                     "没有符合当前搜索条件的路线或模型。",
                 ));
             } else {
-                let mut rows = div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .rounded(px(8.))
-                    .bg(c(p.surface_container_high()))
-                    .p(px(4.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.));
-                for (idx, (r, is_auto)) in candidates.into_iter().enumerate() {
-                    let is_def = router_cfg.default_route.as_deref() == Some(r.name.as_str());
-                    let mut next_cfg = router_cfg.clone();
-                    next_cfg.default_route = Some(r.name.clone());
-                    rows = rows.child(
-                        div()
-                            .id(SharedString::from(format!("rt-def-pick-row-{idx}")))
-                            .flex_shrink_0()
-                            .min_h(px(32.))
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .when(is_def, |d| d.bg(c(p.primary_container())))
-                            .when(!is_def, move |d| d.hover(move |h| h.bg(hover_bg)))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        mono(
-                                            if is_def {
-                                                p.on_primary_container()
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            r.name.clone(),
-                                            cx,
-                                        )
-                                        .font_weight(weight(if is_def { 600 } else { 400 }))
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis(),
-                                    )
-                                    .child(subtle_pill(
-                                        p,
-                                        if is_auto { "自动同步" } else { "自定义" },
-                                    )),
-                            )
-                            .when(is_def, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(13.))
-                                        .text_color(c(p.on_primary_container())),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(live) = &this.live {
-                                    dispatch_router_save(live, next_cfg.clone());
-                                }
-                                if cx.has_global::<ModelsUiGlobal>() {
-                                    cx.global_mut::<ModelsUiGlobal>().default_route_picker_open =
-                                        false;
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-                default_bar = default_bar
-                    .child(bounded_scroll_box("rt-default-picker-scroll", 200.).child(rows));
+                default_bar = default_bar.child(self.routing_default_picker_list(
+                    router_cfg,
+                    &candidates,
+                    cx,
+                ));
             }
         }
 
@@ -5251,6 +5400,16 @@ impl ShellView {
                         "没有符合当前搜索条件的自动同步路线。",
                     ));
                 } else {
+                    const AUTO_ROUTES_PAGE_SIZE: usize = 8;
+                    let total_auto = filtered_auto.len();
+                    let total_pages = total_auto.div_ceil(AUTO_ROUTES_PAGE_SIZE).max(1);
+                    let cur_page = cx
+                        .try_global::<ModelsUiGlobal>()
+                        .map(|g| g.auto_routes_page)
+                        .unwrap_or(0)
+                        .min(total_pages - 1);
+                    let page_slice = &filtered_auto[cur_page * AUTO_ROUTES_PAGE_SIZE
+                        ..((cur_page + 1) * AUTO_ROUTES_PAGE_SIZE).min(total_auto)];
                     let mut rows_wrap = div()
                         .flex_shrink_0()
                         .w_full()
@@ -5259,7 +5418,7 @@ impl ShellView {
                         .overflow_hidden()
                         .flex()
                         .flex_col();
-                    for (idx, route) in filtered_auto.into_iter().enumerate() {
+                    for (idx, route) in page_slice.iter().copied().enumerate() {
                         let is_def =
                             router_cfg.default_route.as_deref() == Some(route.name.as_str());
                         let cand_row = render_candidates_row(route, cx);
@@ -5332,7 +5491,7 @@ impl ShellView {
                                         .when(!is_def, |d| {
                                             d.child(
                                                 Button::new(SharedString::from(format!(
-                                                    "rt-auto-def-{idx}"
+                                                    "rt-auto-def-{cur_page}-{idx}"
                                                 )))
                                                 .label("设为默认")
                                                 .ghost()
@@ -5350,7 +5509,7 @@ impl ShellView {
                                         })
                                         .child(
                                             Button::new(SharedString::from(format!(
-                                                "rt-auto-custom-{idx}"
+                                                "rt-auto-custom-{cur_page}-{idx}"
                                             )))
                                             .label("自定义")
                                             .outline()
@@ -5373,8 +5532,20 @@ impl ShellView {
                                 ),
                         );
                     }
-                    expanded_body = expanded_body
-                        .child(bounded_scroll_box("rt-auto-routes-scroll", 340.).child(rows_wrap));
+                    expanded_body = expanded_body.child(rows_wrap);
+                    if total_pages > 1 {
+                        expanded_body = expanded_body.child(self.routing_pager_bar(
+                            "rt-auto",
+                            format!(
+                                "共 {total_auto} 条自动路线 · 第 {} / {total_pages} 页",
+                                cur_page + 1
+                            ),
+                            cur_page,
+                            total_pages,
+                            true,
+                            cx,
+                        ));
+                    }
                 }
                 disclosure = disclosure.child(expanded_body);
             }
@@ -5912,10 +6083,24 @@ mod tests {
 
         let rows = vec![
             LiveAgentRow {
-                plugin_id: "agent-opencode".into(),
-                name: "OpenCode Adapter".into(),
-                version: "0.1.0".into(),
+                plugin_id: "agent-pi".into(),
+                name: "Pi Adapter".into(),
+                version: "1.0.2".into(),
                 active: true,
+                detected: true,
+                binary_path: Some("/usr/local/bin/pi".into()),
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+            LiveAgentRow {
+                plugin_id: "agent-claude".into(),
+                name: "Claude Code Adapter".into(),
+                version: "1.0.2".into(),
+                active: true,
+                detected: false,
+                binary_path: None,
                 last_snapshot: None,
                 rules_support: AgentRulesSupport::default(),
                 private_state: AgentPrivateState::default(),
@@ -5924,8 +6109,10 @@ mod tests {
             LiveAgentRow {
                 plugin_id: "agent-codex".into(),
                 name: "Codex Adapter".into(),
-                version: "0.1.0".into(),
+                version: "1.0.2".into(),
                 active: false,
+                detected: false,
+                binary_path: None,
                 last_snapshot: None,
                 rules_support: AgentRulesSupport::default(),
                 private_state: AgentPrivateState::default(),
@@ -5934,8 +6121,10 @@ mod tests {
             LiveAgentRow {
                 plugin_id: "agent-mytool".into(),
                 name: "MyTool Adapter".into(),
-                version: "0.1.0".into(),
+                version: "1.0.0".into(),
                 active: true,
+                detected: true,
+                binary_path: Some("/usr/local/bin/mytool".into()),
                 last_snapshot: None,
                 rules_support: AgentRulesSupport::default(),
                 private_state: AgentPrivateState::default(),
@@ -5947,12 +6136,13 @@ mod tests {
             .per_agent_reasoning_effort
             .insert("zed".into(), "high".into());
 
-        let tools = collect_policy_tools_from_parts(&rows, &["codex".into()], &policy);
+        let tools =
+            collect_policy_tools_from_parts(&rows, &["codex".into(), "claude".into()], &policy);
         let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["mytool", "opencode", "zed"]);
+        assert_eq!(ids, vec!["mytool", "pi", "zed"]);
         assert_eq!(tools[0].label, "MyTool");
         assert!(tools[0].detected);
-        assert_eq!(tools[1].label, "OpenCode");
+        assert_eq!(tools[1].label, "Pi");
         assert!(tools[1].detected);
         assert_eq!(tools[2].label, "Zed");
         assert!(!tools[2].detected);
@@ -5999,8 +6189,22 @@ mod tests {
         let effort_labels: Vec<&str> = REASONING_EFFORT_OPTIONS.iter().map(|(l, _)| *l).collect();
         assert_eq!(
             effort_labels,
-            vec!["跟随默认", "关闭", "低", "中", "高", "极高", "最高"]
+            vec![
+                "默认", "off", "minimal", "low", "medium", "high", "xhigh", "max"
+            ]
         );
+        assert_eq!(effort_option_index(None), 0);
+        assert_eq!(effort_option_index(Some("off")), 1);
+        assert_eq!(effort_option_index(Some("none")), 1);
+        assert_eq!(effort_option_index(Some("minimal")), 2);
+        assert_eq!(effort_option_index(Some("low")), 3);
+        assert_eq!(effort_option_index(Some("medium")), 4);
+        assert_eq!(effort_option_index(Some("high")), 5);
+        assert_eq!(effort_option_index(Some("xhigh")), 6);
+        assert_eq!(effort_option_index(Some("max")), 7);
+        assert_eq!(GLOBAL_CTX_PRESETS.len(), TOOL_CTX_PRESETS.len());
+        assert!(GLOBAL_CTX_PRESETS.iter().any(|(l, _)| *l == "200K"));
+        assert!(TOOL_CTX_PRESETS.iter().any(|(l, _)| *l == "256K"));
     }
 
     #[core::prelude::v1::test]

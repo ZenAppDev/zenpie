@@ -8,7 +8,7 @@
 
 ## 1. 设计原则与运行时边界
 
-zenpie 采用“内置核心中枢 + 微内核插件底座”结构（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）：核心宿主开箱内置模型路由、MCP+WebSearch、四协议兜底转换与本机 Skills Hub，同时支持在运行期动态加载多例插件（`provider`、`agent`、`middleware`、`observer`）以及覆盖内置默认实现的独占槽位插件。插件体系遵守三条硬约束：
+zenpie 采用“薄宿主安全原语 + 微内核插件底座”结构（[ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）：核心宿主内置模型路由与四协议兜底转换，并保留 MCP / Skills 所需的加密池、白名单与落盘执行器，同时运行独立独占插件（`router`、`mcp`、`protocol`、`skills`）与多例插件（`provider`、`agent`、`middleware`、`observer`）。插件体系遵守三条硬约束：
 
 1. **核心与宿主零 C ABI、零 C/C++ 编译依赖**：不使用 C 头文件或手写 `extern "C"` 裸指针结构体；`zenpie-core`、`zenpie-host` 与插件链路严禁引入需要 `cc` / `cmake` / NASM 的依赖（由 `deny.toml`、`tests/deps` 与 `gateway-zero-c` 守门，见 [ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)）。
 2. **控制面与数据面分离**：元信息、声明式 UI（`zenpie-decl`）、配置、路由上下文、搜索参数、分配策略与 `SyncPlan` 一律以 UTF-8 JSON 字节过边界，确保字段演进不破坏二进制 ABI；流式 LLM 推理与大体积 HTTP 响应体经宿主 `BodyHandle`（`u32`）零拷贝直通。

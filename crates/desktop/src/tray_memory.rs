@@ -114,6 +114,21 @@ impl TrayWindowLifecycle {
         self.is_tray_idle() && self.gpu_attached && self.idle_generation == expected_generation
     }
 
+    /// Platform-aware GPU/windowing detach decision on tray idle.
+    ///
+    /// - **Windows (`is_windows = true`)**: returns `false` so the D3D11 device & DXGI factory
+    ///   stay warm across tray-idle periods, avoiding 1–4s hybrid-GPU `D3D11CreateDevice` stalls
+    ///   whenever the user clicks the tray icon.
+    /// - **macOS (`is_windows = false`)**: returns `true` so the app switches back to `Accessory`
+    ///   (hiding the Dock icon) when all windows are closed.
+    pub const fn should_detach_gpu_for_platform(
+        &self,
+        expected_generation: u64,
+        is_windows: bool,
+    ) -> bool {
+        !is_windows && self.should_detach_gpu(expected_generation)
+    }
+
     /// Returns `true` when the deferred memory-reclaim timer still matches the latest state and
     /// all windows remain closed.
     pub const fn should_reclaim_memory(&self, expected_generation: u64) -> bool {
@@ -304,10 +319,12 @@ mod tests {
         assert!(!lc.is_tray_idle());
         assert!(!lc.needs_attach_gpu_before_open(true, true));
 
-        // Close main window -> tray idle, eligible for GPU detach.
+        // Close main window -> tray idle, eligible for GPU detach on macOS, kept warm on Windows.
         let idle_gen = lc.on_main_window_closed();
         assert!(lc.is_tray_idle());
         assert!(lc.should_detach_gpu(idle_gen));
+        assert!(!lc.should_detach_gpu_for_platform(idle_gen, true));
+        assert!(lc.should_detach_gpu_for_platform(idle_gen, false));
         assert!(lc.should_reclaim_memory(idle_gen));
 
         // Opening a tray popup cancels the previous idle generation.

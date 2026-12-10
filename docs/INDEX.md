@@ -16,8 +16,8 @@
 - [ADR-0011](adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 重查：wasmi gains native Component Model support, ABI introduces a 1.1 minor generation, or a contract crate must release in lockstep with the host
 - [ADR-0012](adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 - [ADR-0013](adr/0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
-- [ADR-0014](adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
 - [ADR-0017](adr/0017-Redact-then-restore-with-host-local-detection.md) Redact then restore with host local detection · 重查：the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference
+- [ADR-0018](adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md) Decouple MCP and Skills hubs into standalone plugins · 重查：local stdio MCP subprocess pool requires new host RPC primitives, or Windows adopts MSI/MSIX signing
 
 ## 按代码位置
 
@@ -29,36 +29,41 @@
   - `Cargo.toml`：ADR-0002、ADR-0011、ADR-0012
   - `deny.toml`：ADR-0012
   - `Dockerfile`：ADR-0012
-  - `PRODUCT.md`：ADR-0014
+  - `PRODUCT.md`：ADR-0018
 - `crates/**`：ADR-0012
 - `crates/desktop/Cargo.toml`：ADR-0005
 - `crates/desktop/src/`
   - `federation.rs`：ADR-0005
-  - `win_install.rs`：ADR-0014
+  - `win_install.rs`：ADR-0018
 - `crates/zenpie-abi/**`：ADR-0002、ADR-0003、ADR-0006、ADR-0010、ADR-0011
-- `crates/zenpie-agent/src/skills_library.rs`：ADR-0014
+- `crates/zenpie-agent/src/skills_library.rs`：ADR-0018
 - `crates/zenpie-core/**`：ADR-0007
-- `crates/zenpie-core/src/router.rs`：ADR-0014
-- `crates/zenpie-decl/src/schema.rs`：ADR-0014
+- `crates/zenpie-core/src/`
+  - `config.rs`：ADR-0018
+  - `router.rs`：ADR-0018
+- `crates/zenpie-decl/src/schema.rs`：ADR-0018
 - `crates/zenpie-host/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-host/src/`
   - `discovery.rs`：ADR-0013
-  - `manifest.rs`：ADR-0011
+  - `manifest.rs`：ADR-0011、ADR-0018
   - `package.rs`：ADR-0013
   - `slot.rs`：ADR-0010
-- `crates/zenpie-host/src/wasm/**`：ADR-0011
+- `crates/zenpie-host/src/wasm/`
+  - `**`：ADR-0011
+  - `services.rs`：ADR-0018
 - `crates/zenpie-plugin-test/**`：ADR-0006
 - `crates/zenpie-plugin/**`：ADR-0002、ADR-0003、ADR-0006
 - `crates/zenpie-x/**`：ADR-0007
 - `crates/zenpied/src/gateway/`
   - `discovery.rs`：ADR-0013
   - `inference.rs`：ADR-0010
-  - `mcp_hub.rs`：ADR-0014
-  - `protocol_codec.rs`：ADR-0014
+  - `mcp_registry.rs`：ADR-0018
+  - `protocol_codec.rs`：ADR-0018
 - `docs/architecture/`
-  - `01-architecture.md`：ADR-0014
+  - `01-architecture.md`：ADR-0018
   - `03-plugin-abi.md`：ADR-0002、ADR-0006
-  - `04-cicd-ota.md`：ADR-0014
+  - `09-mcp-hub.md`：ADR-0018
+  - `10-skills-hub.md`：ADR-0018
   - `11-persistence-and-caching.md`：ADR-0007
   - `12-middleware-and-observer.md`：ADR-0017
   - `13-cross-device-sync.md`：ADR-0007
