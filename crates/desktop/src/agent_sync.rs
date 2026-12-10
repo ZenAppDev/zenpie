@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, NewKeyRequest, PluginState, PoolStatus,
-    ProviderModelFetchStatus, ProviderModelsEntry, ProviderModelsResponse,
+    ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
 };
 use zenpie_client::AdminClient;
 
@@ -826,6 +826,295 @@ pub fn extract_static_skills(index: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// 对话生成协议规范标识（与 `zenpie_core::router::CHAT_PROTOCOLS` 保持一致）。
+pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
+
+/// 非对话同协议透传协议规范标识（与 `zenpie_core::router::PASSTHROUGH_PROTOCOLS` 保持一致）。
+pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"];
+
+/// 将协议名或兼容别名归一化为网关规范协议 ID（大小写不敏感，去除首尾空白，对齐规范 §2.1）。
+pub fn normalize_protocol(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai_chat" | "openai-chat" | "chat" => "openai_chat".into(),
+        "responses" | "openai_responses" | "openai-responses" => "openai_responses".into(),
+        "anthropic" | "claude" => "anthropic".into(),
+        "gemini" | "google" => "gemini".into(),
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            "embeddings".into()
+        }
+        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => "rerank".into(),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            "systemone".into()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// 判断协议是否属于 4 套对话生成协议（`CHAT_PROTOCOLS`）。
+pub fn is_chat_protocol(raw: &str) -> bool {
+    let norm = normalize_protocol(raw);
+    CHAT_PROTOCOLS.contains(&norm.as_str())
+}
+
+/// 判断协议是否属于非对话同协议透传协议（`PASSTHROUGH_PROTOCOLS`）。
+pub fn is_passthrough_only_protocol(raw: &str) -> bool {
+    let norm = normalize_protocol(raw);
+    PASSTHROUGH_PROTOCOLS.contains(&norm.as_str())
+}
+
+/// 判断模型的协议集合是否**仅支持非对话透传协议**（有效协议非空，且不含任何 `CHAT_PROTOCOLS`）。
+///
+/// - 空列表（未携带协议元数据的旧自定义路由）返回 `false`（保留）；
+/// - 同时含对话协议与透传协议的多能力模型返回 `false`（保留）；
+/// - 仅含非对话协议（如 `["embeddings"]`、`["rerank"]`、`["systemone"]`）返回 `true`（从编程 Agent 列表中剔除）。
+pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
+    let mut has_non_empty = false;
+    for raw in protocols {
+        let norm = normalize_protocol(raw.as_ref());
+        if norm.is_empty() {
+            continue;
+        }
+        has_non_empty = true;
+        if CHAT_PROTOCOLS.contains(&norm.as_str()) {
+            return false;
+        }
+    }
+    has_non_empty
+}
+
+fn supported_api_to_protocol(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("/v1beta/")
+        .or_else(|| lower.strip_prefix("v1beta/"))
+        .or_else(|| lower.strip_prefix("/v1/"))
+        .or_else(|| lower.strip_prefix("v1/"))
+        .unwrap_or(lower.trim_start_matches('/'));
+    match stripped {
+        "chat.completions" | "chat_completions" | "chat/completions" | "chat" | "openai_chat"
+        | "openai-chat" => Some("openai_chat"),
+        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
+        "messages" | "anthropic" => Some("anthropic"),
+        "generatecontent" | "streamgeneratecontent" | "gemini" => Some("gemini"),
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            Some("embeddings")
+        }
+        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => Some("rerank"),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            Some("systemone")
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn provider_item_effective_protocols(
+    entry: &ProviderModelsEntry,
+    item: &ProviderModelItem,
+) -> Vec<String> {
+    let mut derived_from_apis = Vec::new();
+    for api in &item.supported_apis {
+        if let Some(proto) = supported_api_to_protocol(api)
+            && !derived_from_apis.iter().any(|p| p == proto)
+        {
+            derived_from_apis.push(proto.to_string());
+        }
+    }
+    if !derived_from_apis.is_empty() && is_pure_passthrough_protocols(&derived_from_apis) {
+        return derived_from_apis;
+    }
+
+    let mut out = Vec::new();
+    let source = if !item.protocols.is_empty() {
+        &item.protocols
+    } else {
+        &entry.protocols
+    };
+    for raw in source {
+        let norm = normalize_protocol(raw);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    for extra in derived_from_apis {
+        if !out.contains(&extra) {
+            out.push(extra);
+        }
+    }
+    out
+}
+
+pub(crate) fn provider_item_is_pure_passthrough(
+    entry: &ProviderModelsEntry,
+    item: &ProviderModelItem,
+) -> bool {
+    let eff = provider_item_effective_protocols(entry, item);
+    is_pure_passthrough_protocols(&eff)
+}
+
+fn extract_json_protocols(obj: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = obj.get("protocols").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let norm = normalize_protocol(s);
+                if !norm.is_empty() && !out.contains(&norm) {
+                    out.push(norm);
+                }
+            }
+        }
+    }
+    if let Some(single) = obj.get("protocol").and_then(Value::as_str) {
+        let norm = normalize_protocol(single);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// 从 `router_settings` 与 `provider_models` 收集已知**仅支持非对话透传协议**的模型/路由/别名 ID。
+pub(crate) fn collect_known_pure_passthrough_ids(
+    router_settings: Option<&Value>,
+    provider_models: Option<&ProviderModelsResponse>,
+) -> BTreeSet<String> {
+    let mut passthrough_ids = BTreeSet::new();
+    let mut bare_has_chat: BTreeMap<String, bool> = BTreeMap::new();
+    let mut pm_pair_passthrough: BTreeMap<(String, String), bool> = BTreeMap::new();
+
+    if let Some(pm) = provider_models {
+        for entry in &pm.providers {
+            if entry.status == ProviderModelFetchStatus::Unconfigured {
+                continue;
+            }
+            let prov_id = entry.provider_id.trim();
+            for item in &entry.models {
+                let mid = item.id.trim();
+                if mid.is_empty() {
+                    continue;
+                }
+                let pure_pass = provider_item_is_pure_passthrough(entry, item);
+                pm_pair_passthrough.insert((prov_id.to_string(), mid.to_string()), pure_pass);
+                if !item.enabled {
+                    continue;
+                }
+                if pure_pass {
+                    if !prov_id.is_empty() {
+                        passthrough_ids.insert(format!("{prov_id}/{mid}"));
+                    }
+                    bare_has_chat.entry(mid.to_string()).or_insert(false);
+                } else {
+                    if !prov_id.is_empty() {
+                        passthrough_ids.remove(&format!("{prov_id}/{mid}"));
+                    }
+                    bare_has_chat.insert(mid.to_string(), true);
+                }
+            }
+        }
+    }
+
+    for (bare, has_chat) in &bare_has_chat {
+        if !has_chat {
+            passthrough_ids.insert(bare.clone());
+        }
+    }
+
+    if let Some(settings) = router_settings {
+        for route in settings
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = route
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let route_is_pure_pass = match route.get("candidates").and_then(Value::as_array) {
+                Some(cands) if !cands.is_empty() => cands.iter().all(|c| {
+                    let explicit = extract_json_protocols(c);
+                    if !explicit.is_empty() {
+                        return is_pure_passthrough_protocols(&explicit);
+                    }
+                    let prov = c
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    let up_model = c
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    if !prov.is_empty()
+                        && let Some(&pure_pass) =
+                            pm_pair_passthrough.get(&(prov.to_string(), up_model.to_string()))
+                    {
+                        return pure_pass;
+                    }
+                    false
+                }),
+                _ => {
+                    let route_explicit = extract_json_protocols(route);
+                    if !route_explicit.is_empty() {
+                        is_pure_passthrough_protocols(&route_explicit)
+                    } else {
+                        passthrough_ids.contains(name)
+                    }
+                }
+            };
+            if route_is_pure_pass {
+                passthrough_ids.insert(name.to_string());
+            } else {
+                passthrough_ids.remove(name);
+            }
+        }
+
+        if let Some(aliases) = settings.get("aliases").and_then(Value::as_object) {
+            for (raw_alias, val) in aliases {
+                let alias = raw_alias.trim();
+                let Some(target) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if !alias.is_empty() && passthrough_ids.contains(target) {
+                    passthrough_ids.insert(alias.to_string());
+                }
+            }
+        }
+    }
+
+    passthrough_ids
+}
+
+/// 判断单条 `/v1/models` 条目是否仅支持非对话透传协议。
+pub fn is_inference_model_pure_passthrough(
+    item: &InferenceModelItem,
+    known_passthrough_ids: &BTreeSet<String>,
+) -> bool {
+    if !item.protocols.is_empty() {
+        return is_pure_passthrough_protocols(&item.protocols);
+    }
+    known_passthrough_ids.contains(item.id.trim())
+}
+
+/// 过滤实时 `/v1/models` 富模型列表，剔除仅支持非对话透传协议的模型。
+pub(crate) fn filter_chat_live_models(
+    live_items: &[InferenceModelItem],
+    router_settings: Option<&Value>,
+    provider_models: Option<&ProviderModelsResponse>,
+) -> Vec<InferenceModelItem> {
+    let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
+    live_items
+        .iter()
+        .filter(|item| !is_inference_model_pure_passthrough(item, &passthrough_ids))
+        .cloned()
+        .collect()
+}
+
 /// 判断某条 `ProviderModelsEntry` 是否属于当前已配置凭据的供应商。
 ///
 /// - `ProviderModelFetchStatus::Unconfigured` 一律视为未配置；
@@ -872,11 +1161,13 @@ pub fn merge_gateway_models(
         }
     };
 
+    let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, None);
+
     let default_route = router_settings
         .and_then(|s| s.get("default_route"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty() && !passthrough_ids.contains(*s));
 
     let mut route_names = BTreeSet::new();
     let mut redundant_aliases = BTreeSet::new();
@@ -895,7 +1186,9 @@ pub fn merge_gateway_models(
                 .filter(|s| !s.is_empty())
             {
                 route_names.insert(name.to_string());
-                fallback.push(name.to_string());
+                if !passthrough_ids.contains(name) {
+                    fallback.push(name.to_string());
+                }
             }
         }
         if let Some(aliases) = settings.get("aliases").and_then(Value::as_object) {
@@ -908,6 +1201,12 @@ pub fn merge_gateway_models(
                 .collect();
             alias_pairs.sort_unstable_by_key(|(k, _)| *k);
             for (alias, target) in alias_pairs {
+                if passthrough_ids.contains(alias)
+                    || target.is_some_and(|t| passthrough_ids.contains(t))
+                {
+                    redundant_aliases.insert(alias.to_string());
+                    continue;
+                }
                 let points_to_existing_route = target.is_some_and(|t| route_names.contains(t));
                 if points_to_existing_route && default_route != Some(alias) {
                     redundant_aliases.insert(alias.to_string());
@@ -922,7 +1221,11 @@ pub fn merge_gateway_models(
             .into_iter()
             .flatten()
         {
-            if let Some(id) = model.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(id) = model
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !passthrough_ids.contains(*s))
+            {
                 fallback.push(id.to_string());
             }
         }
@@ -930,7 +1233,9 @@ pub fn merge_gateway_models(
 
     if let Some(def) = default_route
         && ((live_models.is_empty() && (fallback.is_empty() || fallback.iter().any(|m| m == def)))
-            || live_models.iter().any(|m| m.trim() == def))
+            || live_models
+                .iter()
+                .any(|m| m.trim() == def && !passthrough_ids.contains(m.trim())))
     {
         push(def);
     }
@@ -938,14 +1243,16 @@ pub fn merge_gateway_models(
     if !live_models.is_empty() {
         for m in live_models {
             let trimmed = m.trim();
-            if redundant_aliases.contains(trimmed) {
+            if redundant_aliases.contains(trimmed) || passthrough_ids.contains(trimmed) {
                 continue;
             }
             push(trimmed);
         }
     } else {
         for m in &fallback {
-            push(m);
+            if !passthrough_ids.contains(m.as_str()) {
+                push(m);
+            }
         }
     }
 
@@ -959,10 +1266,16 @@ pub(crate) fn merge_live_or_fallback_models(
     provider_models: Option<&ProviderModelsResponse>,
 ) -> Vec<String> {
     if let Some(live) = live_models {
-        if live.is_empty() {
+        let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
+        let filtered_live: Vec<String> = live
+            .iter()
+            .filter(|id| !passthrough_ids.contains(id.trim()))
+            .cloned()
+            .collect();
+        if filtered_live.is_empty() {
             return Vec::new();
         }
-        return merge_gateway_models(live, router_settings);
+        return merge_gateway_models(&filtered_live, router_settings);
     }
     if let Some(pm) = provider_models {
         let empty = Value::Null;
@@ -1037,7 +1350,8 @@ pub(crate) fn available_agent_models_with_keypools(
             if id.is_empty() {
                 continue;
             }
-            let active = configured && item.enabled;
+            let active =
+                configured && item.enabled && !provider_item_is_pure_passthrough(entry, item);
             let slot = known_model_enabled.entry(id).or_insert(false);
             if active {
                 *slot = true;
@@ -1046,6 +1360,10 @@ pub(crate) fn available_agent_models_with_keypools(
     }
 
     let candidate_is_active = |cand: &Value, route_name: &str, auto_discovered: bool| -> bool {
+        let explicit_protos = extract_json_protocols(cand);
+        if is_pure_passthrough_protocols(&explicit_protos) {
+            return false;
+        }
         let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
             || cand.get("plugin").and_then(Value::as_str) == Some("peer");
         if is_peer {
@@ -1084,7 +1402,13 @@ pub(crate) fn available_agent_models_with_keypools(
                 return false;
             }
             if let Some(item) = entry.models.iter().find(|m| m.id.trim() == up_model) {
-                return item.enabled;
+                if !item.enabled {
+                    return false;
+                }
+                if explicit_protos.is_empty() && provider_item_is_pure_passthrough(entry, item) {
+                    return false;
+                }
+                return true;
             }
             if entry.selection_mode.eq_ignore_ascii_case("allowlist") {
                 return false;
@@ -1093,6 +1417,9 @@ pub(crate) fn available_agent_models_with_keypools(
                 && entry.status == ProviderModelFetchStatus::Ok
                 && !entry.models.is_empty()
             {
+                return false;
+            }
+            if explicit_protos.is_empty() && is_pure_passthrough_protocols(&entry.protocols) {
                 return false;
             }
             return true;
@@ -1149,7 +1476,11 @@ pub(crate) fn available_agent_models_with_keypools(
                 Some(cands) if !cands.is_empty() => cands
                     .iter()
                     .any(|c| candidate_is_active(c, name, auto_discovered)),
-                _ => known_model_enabled.get(name).copied().unwrap_or(true),
+                _ => {
+                    let route_protos = extract_json_protocols(route);
+                    !is_pure_passthrough_protocols(&route_protos)
+                        && known_model_enabled.get(name).copied().unwrap_or(true)
+                }
             };
             if is_active {
                 active_route_names.insert(name.to_string());
@@ -1171,9 +1502,24 @@ pub(crate) fn available_agent_models_with_keypools(
                     redundant_aliases.insert(alias.to_string());
                     continue;
                 }
-                let target_disabled = target
-                    .and_then(|t| known_model_enabled.get(t).copied())
-                    .is_some_and(|enabled| !enabled);
+                let target_disabled = target.is_some_and(|t| {
+                    if let Some(&enabled) = known_model_enabled.get(t) {
+                        return !enabled;
+                    }
+                    if let Some((prefix, rest)) = t.split_once('/')
+                        && let Some(entries) = entries_by_provider.get(prefix)
+                    {
+                        return !entries.iter().any(|entry| {
+                            is_provider_entry_configured(entry, keypools)
+                                && entry.models.iter().any(|m| {
+                                    m.id.trim() == rest
+                                        && m.enabled
+                                        && !provider_item_is_pure_passthrough(entry, m)
+                                })
+                        });
+                    }
+                    false
+                });
                 if target_disabled {
                     redundant_aliases.insert(alias.to_string());
                     continue;
@@ -1195,10 +1541,11 @@ pub(crate) fn available_agent_models_with_keypools(
         {
             return entries.iter().any(|entry| {
                 is_provider_entry_configured(entry, keypools)
-                    && entry
-                        .models
-                        .iter()
-                        .any(|m| m.id.trim() == rest && m.enabled)
+                    && entry.models.iter().any(|m| {
+                        m.id.trim() == rest
+                            && m.enabled
+                            && !provider_item_is_pure_passthrough(entry, m)
+                    })
             });
         }
         !has_catalog || active_aliases.iter().any(|a| a == def)
@@ -1230,7 +1577,7 @@ pub(crate) fn available_agent_models_with_keypools(
             continue;
         }
         for item in &entry.models {
-            if !item.enabled {
+            if !item.enabled || provider_item_is_pure_passthrough(entry, item) {
                 continue;
             }
             let id = item.id.trim();
@@ -1271,6 +1618,7 @@ pub fn build_agent_model_details(
     model_policy: Option<&ModelPolicyDto>,
     agent_id: Option<&str>,
 ) -> Vec<AgentModelDetail> {
+    let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
     let live_by_id: BTreeMap<&str, &InferenceModelItem> = live_items
         .iter()
         .map(|item| (item.id.as_str(), item))
@@ -1297,7 +1645,7 @@ pub fn build_agent_model_details(
                 .entry(entry.provider_id.as_str())
                 .or_insert_with(|| lbl.clone());
             for item in &entry.models {
-                if !item.enabled {
+                if !item.enabled || provider_item_is_pure_passthrough(entry, item) {
                     continue;
                 }
                 pm_by_provider_model.insert(
@@ -1359,6 +1707,16 @@ pub fn build_agent_model_details(
 
     models
         .iter()
+        .filter(|raw| {
+            let id = raw.trim();
+            if id.is_empty() {
+                return false;
+            }
+            if let Some(live) = live_by_id.get(id) {
+                return !is_inference_model_pure_passthrough(live, &passthrough_ids);
+            }
+            !passthrough_ids.contains(id)
+        })
         .map(|id| {
             let id = id.trim();
             if let Some(live) = live_by_id.get(id) {
@@ -2055,7 +2413,21 @@ pub async fn plan_agent_sync_with_store_policy(
                 .ok(),
             None => None,
         };
-        let live_ids: Option<Vec<String>> = live_detailed_res
+        let passthrough_ids =
+            collect_known_pure_passthrough_ids(router_settings.as_ref(), provider_models.as_ref());
+        let mut live_passthrough_ids = BTreeSet::new();
+        if let Some(items) = live_detailed_res.as_ref() {
+            for item in items {
+                if is_inference_model_pure_passthrough(item, &passthrough_ids) {
+                    live_passthrough_ids.insert(item.id.trim().to_string());
+                }
+            }
+        }
+        let filtered_live_detailed: Option<Vec<InferenceModelItem>> =
+            live_detailed_res.as_deref().map(|items| {
+                filter_chat_live_models(items, router_settings.as_ref(), provider_models.as_ref())
+            });
+        let live_ids: Option<Vec<String>> = filtered_live_detailed
             .as_ref()
             .map(|items| items.iter().map(|m| m.id.clone()).collect());
         let merged = merge_live_or_fallback_models(
@@ -2063,8 +2435,14 @@ pub async fn plan_agent_sync_with_store_policy(
             router_settings.as_ref(),
             provider_models.as_ref(),
         );
-        let ordered = apply_agent_default_model(merged, policy.default_model.as_deref());
-        let live_detailed = live_detailed_res.unwrap_or_default();
+        let preferred_default = policy.default_model.as_deref().filter(|def| {
+            let trimmed = def.trim();
+            !trimmed.is_empty()
+                && !passthrough_ids.contains(trimmed)
+                && !live_passthrough_ids.contains(trimmed)
+        });
+        let ordered = apply_agent_default_model(merged, preferred_default);
+        let live_detailed = filtered_live_detailed.unwrap_or_default();
         let details = build_agent_model_details(
             &ordered,
             &live_detailed,
@@ -3002,6 +3380,302 @@ mod tests {
             )
             .as_deref(),
             Some("max")
+        );
+    }
+
+    #[test]
+    fn protocol_normalization_and_pure_passthrough_classification_match_spec() {
+        for alias in ["openai", "openai_chat", "OpenAI-Chat", " CHAT "] {
+            assert_eq!(normalize_protocol(alias), "openai_chat");
+            assert!(is_chat_protocol(alias));
+            assert!(!is_passthrough_only_protocol(alias));
+        }
+        for alias in ["responses", "openai_responses", "OpenAI-Responses"] {
+            assert_eq!(normalize_protocol(alias), "openai_responses");
+            assert!(is_chat_protocol(alias));
+            assert!(!is_passthrough_only_protocol(alias));
+        }
+        for alias in ["anthropic", "Claude"] {
+            assert_eq!(normalize_protocol(alias), "anthropic");
+            assert!(is_chat_protocol(alias));
+        }
+        for alias in ["gemini", "GOOGLE"] {
+            assert_eq!(normalize_protocol(alias), "gemini");
+            assert!(is_chat_protocol(alias));
+        }
+        for alias in [
+            "embeddings",
+            "embedding",
+            "openai_embeddings",
+            "OpenAI-Embeddings",
+        ] {
+            assert_eq!(normalize_protocol(alias), "embeddings");
+            assert!(!is_chat_protocol(alias));
+            assert!(is_passthrough_only_protocol(alias));
+        }
+        for alias in ["rerank", "reranking", "openai_rerank", "Cohere_Rerank"] {
+            assert_eq!(normalize_protocol(alias), "rerank");
+            assert!(!is_chat_protocol(alias));
+            assert!(is_passthrough_only_protocol(alias));
+        }
+        for alias in [
+            "systemone",
+            "system_one",
+            "System-One",
+            "decisions",
+            "decision",
+            "JEV",
+        ] {
+            assert_eq!(normalize_protocol(alias), "systemone");
+            assert!(!is_chat_protocol(alias));
+            assert!(is_passthrough_only_protocol(alias));
+        }
+        assert_eq!(normalize_protocol(" Custom_Proto "), "custom_proto");
+
+        // Empty/untagged protocols and mixed chat+passthrough are NOT pure passthrough.
+        let empty: Vec<&str> = vec![];
+        assert!(!is_pure_passthrough_protocols(&empty));
+        assert!(!is_pure_passthrough_protocols(&["  "]));
+        assert!(!is_pure_passthrough_protocols(&["openai", "embeddings"]));
+        assert!(!is_pure_passthrough_protocols(&["anthropic", "rerank"]));
+        assert!(!is_pure_passthrough_protocols(&[
+            "gemini",
+            "systemone",
+            "embeddings"
+        ]));
+
+        // Pure passthrough (including aliases and multi-passthrough) ARE excluded.
+        assert!(is_pure_passthrough_protocols(&["embeddings"]));
+        assert!(is_pure_passthrough_protocols(&["openai-embeddings"]));
+        assert!(is_pure_passthrough_protocols(&["cohere_rerank"]));
+        assert!(is_pure_passthrough_protocols(&["decisions"]));
+        assert!(is_pure_passthrough_protocols(&[
+            "embeddings",
+            "rerank",
+            "jev"
+        ]));
+    }
+
+    #[test]
+    fn agent_sync_excludes_pure_passthrough_across_local_config_catalog_and_live_models() {
+        let router = json!({
+            "default_route": "text-embedding-3-large",
+            "routes": [
+                {
+                    "name": "claude-sonnet-4",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "claude-sonnet-4", "protocols": ["anthropic", "openai_chat"]}
+                    ]
+                },
+                {
+                    "name": "omni-chat-embed",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "omni-chat-embed", "protocols": ["openai_chat", "embeddings"]}
+                    ]
+                },
+                {
+                    "name": "legacy-untagged-custom",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "legacy-untagged-custom"}
+                    ]
+                },
+                {
+                    "name": "text-embedding-3-large",
+                    "auto_discovered": true,
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "text-embedding-3-large", "protocols": ["embeddings"]}
+                    ]
+                },
+                {
+                    "name": "jina-reranker-v2",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "jina-reranker-v2", "protocol": "rerank"}
+                    ]
+                },
+                {
+                    "name": "jev-decision-v1",
+                    "candidates": [
+                        {"plugin": "provider-zenmux", "provider": "zenmux-builder", "model": "jev-decision-v1", "protocol": "decisions"}
+                    ]
+                }
+            ],
+            "aliases": {
+                "embed-alias": "text-embedding-3-large",
+                "rerank-route-alias": "jina-reranker-v2",
+                "rerank-direct": "zenmux-builder/bge-reranker-v2-m3",
+                "remote-chat": "peer-office/deepseek-r1"
+            }
+        });
+
+        let pm = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux-builder".into(),
+                label: "ZenMux Builder".into(),
+                pool: "zenmux-builder".into(),
+                status: ProviderModelFetchStatus::Ok,
+                models: vec![
+                    ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        protocols: vec!["anthropic".into(), "openai_chat".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "omni-chat-embed".into(),
+                        protocols: vec!["openai_chat".into(), "embeddings".into()],
+                        supported_apis: vec!["chat.completions".into(), "embeddings".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "legacy-untagged-custom".into(),
+                        protocols: Vec::new(),
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "text-embedding-3-large".into(),
+                        protocols: vec!["embeddings".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "bge-reranker-v2-m3".into(),
+                        // Stale default "openai" in protocols overridden by pure passthrough supported_apis
+                        protocols: vec!["openai".into()],
+                        supported_apis: vec!["/v1/rerank".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "jev-decision-v1".into(),
+                        protocols: vec!["systemone".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                ],
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+
+        // 1. Offline catalog + router_settings (`available_agent_models_with_keypools`)
+        let (gw_default, avail) = available_agent_models_with_keypools(&router, &pm, None);
+        assert_eq!(
+            gw_default, None,
+            "pure passthrough default_route must not be promoted for coding agents"
+        );
+        assert_eq!(
+            avail,
+            vec![
+                "claude-sonnet-4".to_string(),
+                "omni-chat-embed".to_string(),
+                "legacy-untagged-custom".to_string(),
+                "remote-chat".to_string(),
+            ]
+        );
+
+        // 2. Router-only fallback (`provider_models = None`) strips pure passthrough routes & their aliases,
+        //    while keeping untagged external targets that have no protocol metadata when catalog is absent.
+        let router_only = merge_live_or_fallback_models(None, Some(&router), None);
+        assert_eq!(
+            router_only,
+            vec![
+                "claude-sonnet-4".to_string(),
+                "omni-chat-embed".to_string(),
+                "legacy-untagged-custom".to_string(),
+                "remote-chat".to_string(),
+                "rerank-direct".to_string(),
+            ]
+        );
+        // With `provider_models = Some(&pm)`, `rerank-direct` is also recognized as pure passthrough and stripped.
+        let with_catalog_fallback = merge_live_or_fallback_models(None, Some(&router), Some(&pm));
+        assert_eq!(
+            with_catalog_fallback,
+            vec![
+                "claude-sonnet-4".to_string(),
+                "omni-chat-embed".to_string(),
+                "legacy-untagged-custom".to_string(),
+                "remote-chat".to_string(),
+            ]
+        );
+
+        // 3. Live `/v1/models` with `InferenceModelItem.protocols` filters pure passthrough EVEN when
+        //    `provider_models` and `router_settings` caches are both `None` (including peer passthrough models).
+        let live_items = vec![
+            InferenceModelItem {
+                id: "claude-sonnet-4".into(),
+                owned_by: "ZenMux".into(),
+                protocols: vec!["anthropic".into(), "openai_chat".into()],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "omni-chat-embed".into(),
+                owned_by: "ZenMux".into(),
+                protocols: vec!["openai_chat".into(), "embeddings".into()],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "legacy-untagged-custom".into(),
+                owned_by: "zenpie".into(),
+                protocols: Vec::new(),
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "text-embedding-3-large".into(),
+                owned_by: "ZenMux".into(),
+                protocols: vec!["embeddings".into()],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "peer-gpu/bge-reranker-v2".into(),
+                owned_by: "peer:peer-gpu".into(),
+                protocols: vec!["rerank".into()],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "jev-decision-v1".into(),
+                owned_by: "ZenMux".into(),
+                protocols: vec!["systemone".into()],
+                ..InferenceModelItem::default()
+            },
+        ];
+        let chat_live = filter_chat_live_models(&live_items, None, None);
+        let chat_live_ids: Vec<String> = chat_live.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(
+            chat_live_ids,
+            vec![
+                "claude-sonnet-4".to_string(),
+                "omni-chat-embed".to_string(),
+                "legacy-untagged-custom".to_string(),
+            ]
+        );
+
+        let merged_live = merge_live_or_fallback_models(Some(&chat_live_ids), None, None);
+        let details = build_agent_model_details(&merged_live, &chat_live, None, None, None, None);
+        let detail_ids: Vec<&str> = details.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(
+            detail_ids,
+            vec![
+                "claude-sonnet-4",
+                "omni-chat-embed",
+                "legacy-untagged-custom"
+            ]
+        );
+
+        // 4. Live `/v1/models` containing ONLY passthrough models yields empty `gateway.models` (no fallback resurrection).
+        let passthrough_only_live = vec![InferenceModelItem {
+            id: "text-embedding-3-large".into(),
+            protocols: vec!["embeddings".into()],
+            ..InferenceModelItem::default()
+        }];
+        let filtered_empty =
+            filter_chat_live_models(&passthrough_only_live, Some(&router), Some(&pm));
+        let empty_ids: Vec<String> = filtered_empty.iter().map(|m| m.id.clone()).collect();
+        assert!(empty_ids.is_empty());
+        assert!(
+            merge_live_or_fallback_models(Some(&empty_ids), Some(&router), Some(&pm)).is_empty()
         );
     }
 }

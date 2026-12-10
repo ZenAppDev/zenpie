@@ -202,24 +202,105 @@ pub(crate) fn is_openai_adaptive_none_model(model_id: &str) -> bool {
     }
 }
 
-fn supported_apis_has_responses(supported_apis: &[String]) -> bool {
-    supported_apis.iter().any(|a| {
-        let trimmed = a.trim();
-        trimmed.eq_ignore_ascii_case("responses")
-            || trimmed.eq_ignore_ascii_case("openai_responses")
-    })
+fn protocol_from_supported_api(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("/v1beta/")
+        .or_else(|| lower.strip_prefix("v1beta/"))
+        .or_else(|| lower.strip_prefix("/v1/"))
+        .or_else(|| lower.strip_prefix("v1/"))
+        .unwrap_or(lower.as_str())
+        .trim_matches('/');
+    match stripped {
+        "chat.completions" | "chat_completions" | "chat/completions" | "chat" | "openai_chat"
+        | "openai-chat" => Some("openai_chat"),
+        "responses" | "openai_responses" | "openai-responses" => Some("openai_responses"),
+        "messages" | "anthropic" => Some("anthropic"),
+        "generatecontent"
+        | "streamgeneratecontent"
+        | ":generatecontent"
+        | ":streamgeneratecontent"
+        | "gemini" => Some("gemini"),
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            Some("embeddings")
+        }
+        "rerank" | "reranking" | "openai_rerank" | "openai-rerank" | "cohere_rerank"
+        | "cohere-rerank" => Some("rerank"),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            Some("systemone")
+        }
+        _ => None,
+    }
 }
 
-/// Append `"openai_responses"` to `protocols` when `supported_apis` explicitly declares
-/// `"responses"` (case-insensitive) and normalized `protocols` does not yet include
-/// `"openai_responses"`.
-fn ensure_responses_protocol(protocols: &mut Vec<String>, supported_apis: &[String]) {
-    if supported_apis_has_responses(supported_apis)
-        && !protocols
+fn derive_protocols_from_supported_apis(supported_apis: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for api in supported_apis {
+        if let Some(proto) = protocol_from_supported_api(api)
+            && !out.iter().any(|existing| existing == proto)
+        {
+            out.push(proto.to_string());
+        }
+    }
+    out
+}
+
+fn is_pure_passthrough_protocols(protocols: &[String]) -> bool {
+    let mut has_any = false;
+    for p in protocols {
+        let norm = super::protocol::normalize_protocol(p);
+        if norm.is_empty() {
+            continue;
+        }
+        if !zenpie_core::router::is_passthrough_only_protocol(&norm) {
+            return false;
+        }
+        has_any = true;
+    }
+    has_any
+}
+
+fn supported_apis_has_responses(supported_apis: &[String]) -> bool {
+    supported_apis
+        .iter()
+        .any(|a| protocol_from_supported_api(a) == Some("openai_responses"))
+}
+
+/// Reconcile `protocols` with `supported_apis` (passthrough-protocols-scope.md §4.1):
+/// - If `supported_apis` recognizes >= 1 protocol and ALL belong to `PASSTHROUGH_PROTOCOLS`
+///   (no `CHAT_PROTOCOLS`), replace `protocols` with ONLY those passthrough protocols (stripping
+///   default `"openai"` / `"openai_chat"`).
+/// - If `supported_apis` includes chat + passthrough (or chat only), keep existing `protocols`
+///   (seeding from `fallback_protocols` or `["openai"]` when empty) and append any missing
+///   normalized protocols (preserving `"responses"` -> `"openai_responses"` promotion).
+fn reconcile_model_protocols(
+    protocols: &mut Vec<String>,
+    supported_apis: &[String],
+    fallback_protocols: &[String],
+) {
+    let derived = derive_protocols_from_supported_apis(supported_apis);
+    if !derived.is_empty()
+        && derived
             .iter()
-            .any(|p| super::protocol::normalize_protocol(p) == "openai_responses")
+            .all(|p| zenpie_core::router::is_passthrough_only_protocol(p))
     {
-        protocols.push("openai_responses".to_string());
+        *protocols = derived;
+        return;
+    }
+    if protocols.is_empty() && !derived.is_empty() {
+        *protocols = if fallback_protocols.is_empty() {
+            vec!["openai".into()]
+        } else {
+            fallback_protocols.to_vec()
+        };
+    }
+    for dp in derived {
+        if !protocols
+            .iter()
+            .any(|existing| super::protocol::normalize_protocol(existing) == dp)
+        {
+            protocols.push(dp);
+        }
     }
 }
 
@@ -288,7 +369,7 @@ pub(crate) fn fallback_reasoning_efforts(
     supported_apis: &[String],
     capabilities: &Option<Value>,
 ) -> Vec<String> {
-    if !capabilities_has_reasoning(capabilities) {
+    if !capabilities_has_reasoning(capabilities) || is_pure_passthrough_protocols(protocols) {
         return Vec::new();
     }
     let bare = bare_model_id(model_id);
@@ -331,25 +412,21 @@ pub(crate) fn fallback_reasoning_efforts(
 }
 
 fn ensure_item_reasoning_efforts(item: &mut ProviderModelItem, fallback_protocols: &[String]) {
-    if supported_apis_has_responses(&item.supported_apis) {
-        if item.protocols.is_empty() {
-            item.protocols = if fallback_protocols.is_empty() {
-                vec!["openai".into()]
-            } else {
-                fallback_protocols.to_vec()
-            };
-        }
-        ensure_responses_protocol(&mut item.protocols, &item.supported_apis);
-    }
-    if capabilities_disables_reasoning(&item.capabilities) {
+    reconcile_model_protocols(
+        &mut item.protocols,
+        &item.supported_apis,
+        fallback_protocols,
+    );
+    let protos = if item.protocols.is_empty() {
+        fallback_protocols
+    } else {
+        &item.protocols
+    };
+    if capabilities_disables_reasoning(&item.capabilities) || is_pure_passthrough_protocols(protos)
+    {
         item.reasoning_efforts.clear();
         item.default_reasoning_effort = None;
     } else if item.reasoning_efforts.is_empty() {
-        let protos = if item.protocols.is_empty() {
-            fallback_protocols
-        } else {
-            &item.protocols
-        };
         item.reasoning_efforts = fallback_reasoning_efforts(
             &item.id,
             protos,
@@ -1011,9 +1088,11 @@ pub(crate) fn normalize_provider_models(
                     .collect()
             })
             .unwrap_or_default();
-        ensure_responses_protocol(&mut protocols, &supported_apis);
+        reconcile_model_protocols(&mut protocols, &supported_apis, default_protocols);
         let (reasoning_efforts, default_reasoning_effort) =
-            if capabilities_disables_reasoning(&capabilities) {
+            if capabilities_disables_reasoning(&capabilities)
+                || is_pure_passthrough_protocols(&protocols)
+            {
                 (Vec::new(), None)
             } else {
                 // Tier 1: plugin-reported reasoning_efforts (obj["reasoning_efforts"] / obj["efforts"] / capabilities.reasoning_efforts)
@@ -1145,7 +1224,7 @@ pub(crate) fn merge_discovered_models_into_router_settings(
         } else {
             vec!["openai".into()]
         };
-        ensure_responses_protocol(&mut protocols, &m.supported_apis);
+        reconcile_model_protocols(&mut protocols, &m.supported_apis, default_protocols);
         added.push(m.id.clone());
         new_routes.push(json!({
             "name": m.id,
@@ -1378,14 +1457,147 @@ fn sync_routes_with_config(
     sync_routes_with_config_for_plugins(cfg, entries, &BTreeSet::new())
 }
 
+fn normalized_unique_protocols(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let norm = super::protocol::normalize_protocol(item);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn candidate_effective_normalized_protocols(cand: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = cand.get("protocols").and_then(Value::as_array) {
+        for v in arr.iter().filter_map(Value::as_str) {
+            let norm = super::protocol::normalize_protocol(v);
+            if !norm.is_empty() && !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+    }
+    if out.is_empty()
+        && let Some(p) = cand.get("protocol").and_then(Value::as_str)
+    {
+        let norm = super::protocol::normalize_protocol(p);
+        if !norm.is_empty() {
+            out.push(norm);
+        }
+    }
+    if out.is_empty() {
+        out.push("openai_chat".to_string());
+    }
+    out
+}
+
+/// Self-heal `auto_discovered == true` route candidates in place when the corresponding
+/// provider model's normalized `protocols` changed (e.g. legacy `["openai"]` -> `["embeddings"]`).
+/// Strictly leaves user-created routes (`auto_discovered == false` or absent) untouched.
+fn heal_auto_discovered_route_protocols(
+    router_settings: &mut Value,
+    plugin_id: &str,
+    provider_id: &str,
+    default_protocols: &[String],
+    models: &[ProviderModelItem],
+) -> usize {
+    let Some(routes) = router_settings
+        .as_object_mut()
+        .and_then(|o| o.get_mut("routes"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let mut updated = 0usize;
+    for route in routes.iter_mut() {
+        let is_auto = route
+            .get("auto_discovered")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !is_auto {
+            continue;
+        }
+        let route_name = route
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let Some(cands) = route.get_mut("candidates").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for cand in cands.iter_mut() {
+            let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
+                || cand.get("plugin").and_then(Value::as_str) == Some("peer");
+            if is_peer {
+                continue;
+            }
+            let cand_plugin = cand
+                .get("plugin")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let cand_provider = cand
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if cand_provider != provider_id || (!cand_plugin.is_empty() && cand_plugin != plugin_id)
+            {
+                continue;
+            }
+            let cand_model = cand
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&route_name);
+            let Some(m) = models
+                .iter()
+                .find(|item| item.enabled && item.id == cand_model)
+            else {
+                continue;
+            };
+            let mut desired = if !m.protocols.is_empty() {
+                m.protocols.clone()
+            } else if !default_protocols.is_empty() {
+                default_protocols.to_vec()
+            } else {
+                vec!["openai".into()]
+            };
+            reconcile_model_protocols(&mut desired, &m.supported_apis, default_protocols);
+            let mut desired_norm = normalized_unique_protocols(&desired);
+            if desired_norm.is_empty() {
+                desired_norm.push("openai_chat".to_string());
+            }
+            let current_norm = candidate_effective_normalized_protocols(cand);
+            if current_norm != desired_norm
+                && let Some(cand_obj) = cand.as_object_mut()
+            {
+                cand_obj.remove("protocol");
+                cand_obj.insert("protocols".to_string(), json!(desired));
+                updated += 1;
+            }
+        }
+    }
+    updated
+}
+
 fn sync_routes_with_config_for_plugins(
     cfg: &mut GatewayConfig,
     entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> (Vec<String>, usize) {
+    let (added, pruned, _) = sync_routes_with_config_detailed(cfg, entries, active_plugins);
+    (added, pruned)
+}
+
+fn sync_routes_with_config_detailed(
+    cfg: &mut GatewayConfig,
+    entries: &[ProviderModelsEntry],
+    active_plugins: &BTreeSet<String>,
+) -> (Vec<String>, usize, usize) {
     let mut settings = router_settings_view(cfg);
     let pruned =
         prune_disabled_auto_discovered_routes_for_plugins(&mut settings, cfg, active_plugins);
+    let mut healed = 0usize;
     let mut added = Vec::new();
     for entry in entries.iter().filter(|e| {
         e.status == ProviderModelFetchStatus::Ok
@@ -1403,6 +1615,13 @@ fn sync_routes_with_config_for_plugins(
                 m
             })
             .collect();
+        healed += heal_auto_discovered_route_protocols(
+            &mut settings,
+            &entry.plugin_id,
+            &entry.provider_id,
+            &entry.protocols,
+            &enabled_models,
+        );
         added.extend(merge_discovered_models_into_router_settings(
             &mut settings,
             &entry.plugin_id,
@@ -1412,14 +1631,14 @@ fn sync_routes_with_config_for_plugins(
             &enabled_models,
         ));
     }
-    if pruned > 0 || !added.is_empty() {
+    if pruned > 0 || !added.is_empty() || healed > 0 {
         cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&settings);
         cfg.plugin_settings
             .entry(ROUTER_CORE_ID.to_string())
             .or_default()
             .insert("default".to_string(), settings);
     }
-    (added, pruned)
+    (added, pruned, healed)
 }
 
 fn sync_routes_for_entries(
@@ -1428,13 +1647,13 @@ fn sync_routes_for_entries(
     active_plugins: &BTreeSet<String>,
 ) -> Result<Vec<String>, GatewayError> {
     let mut preview_cfg = s.config();
-    let (preview_added, preview_pruned) =
-        sync_routes_with_config_for_plugins(&mut preview_cfg, entries, active_plugins);
-    if preview_added.is_empty() && preview_pruned == 0 {
+    let (preview_added, preview_pruned, preview_healed) =
+        sync_routes_with_config_detailed(&mut preview_cfg, entries, active_plugins);
+    if preview_added.is_empty() && preview_pruned == 0 && preview_healed == 0 {
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
-        let (added, _) = sync_routes_with_config_for_plugins(cfg, entries, active_plugins);
+        let (added, _, _) = sync_routes_with_config_detailed(cfg, entries, active_plugins);
         Ok(added)
     })
 }
@@ -2526,5 +2745,250 @@ mod tests {
                 "`{non_adaptive}` must NOT receive reasoning_effort=none"
             );
         }
+    }
+
+    #[test]
+    fn supported_apis_derives_passthrough_protocols_strips_default_openai_and_clears_reasoning() {
+        for (raw_api, expected_proto) in [
+            ("chat.completions", "openai_chat"),
+            ("chat_completions", "openai_chat"),
+            ("chat", "openai_chat"),
+            ("openai_chat", "openai_chat"),
+            ("/v1/chat/completions", "openai_chat"),
+            ("responses", "openai_responses"),
+            ("/v1/responses", "openai_responses"),
+            ("openai_responses", "openai_responses"),
+            ("messages", "anthropic"),
+            ("/v1/messages", "anthropic"),
+            ("anthropic", "anthropic"),
+            ("generateContent", "gemini"),
+            ("/v1beta/streamGenerateContent", "gemini"),
+            ("gemini", "gemini"),
+            ("embeddings", "embeddings"),
+            ("/v1/embeddings", "embeddings"),
+            ("/embedding", "embeddings"),
+            ("openai_embeddings", "embeddings"),
+            ("OPENAI-EMBEDDINGS", "embeddings"),
+            ("rerank", "rerank"),
+            ("/v1/reranking", "rerank"),
+            ("openai_rerank", "rerank"),
+            ("COHERE_RERANK", "rerank"),
+            ("systemone", "systemone"),
+            ("/v1/system_one", "systemone"),
+            ("system-one", "systemone"),
+            ("decisions", "systemone"),
+            ("decision", "systemone"),
+            ("JEV", "systemone"),
+        ] {
+            assert_eq!(
+                protocol_from_supported_api(raw_api),
+                Some(expected_proto),
+                "supported_api `{raw_api}`"
+            );
+        }
+
+        let raw = json!([
+            // Pure passthrough via supported_apis (plugin returned default `protocols: ["openai"]` + spurious reasoning)
+            {
+                "id": "text-embedding-3-large",
+                "protocols": ["openai"],
+                "supported_apis": ["/v1/embeddings"],
+                "capabilities": {"reasoning": true},
+                "reasoning_efforts": ["low", "high"],
+                "default_reasoning_effort": "high"
+            },
+            {
+                "id": "bge-reranker-v2-m3",
+                "supported_apis": ["cohere_rerank", "reranking"],
+                "capabilities": {"reasoning": true}
+            },
+            {
+                "id": "jev-decision-v1",
+                "protocols": ["openai_chat"],
+                "supported_apis": ["/v1/decisions"]
+            },
+            // Multi-passthrough without chat
+            {
+                "id": "multi-rag",
+                "protocols": ["openai"],
+                "supported_apis": ["embedding", "/v1/rerank"]
+            },
+            // Pure passthrough declared directly via `protocols` (no `supported_apis`)
+            {
+                "id": "direct-embed",
+                "protocols": ["embeddings"],
+                "capabilities": {"reasoning": true},
+                "reasoning_efforts": ["medium", "high"],
+                "default_reasoning_effort": "medium"
+            },
+            // Hybrid chat + passthrough model keeps chat protocols + reasoning efforts and appends passthrough
+            {
+                "id": "omni-chat-embed",
+                "protocols": ["openai"],
+                "supported_apis": ["chat.completions", "responses", "/v1/embeddings"],
+                "capabilities": {"reasoning": true}
+            }
+        ]);
+
+        let list = normalize_provider_models(&raw, &["openai".into()]);
+        let by_id: BTreeMap<&str, &ProviderModelItem> =
+            list.iter().map(|m| (m.id.as_str(), m)).collect();
+
+        assert_eq!(
+            by_id["text-embedding-3-large"].protocols,
+            vec!["embeddings"]
+        );
+        assert!(by_id["text-embedding-3-large"].reasoning_efforts.is_empty());
+        assert_eq!(
+            by_id["text-embedding-3-large"].default_reasoning_effort,
+            None
+        );
+
+        assert_eq!(by_id["bge-reranker-v2-m3"].protocols, vec!["rerank"]);
+        assert!(by_id["bge-reranker-v2-m3"].reasoning_efforts.is_empty());
+
+        assert_eq!(by_id["jev-decision-v1"].protocols, vec!["systemone"]);
+        assert!(by_id["jev-decision-v1"].reasoning_efforts.is_empty());
+
+        assert_eq!(by_id["multi-rag"].protocols, vec!["embeddings", "rerank"]);
+        assert!(by_id["multi-rag"].reasoning_efforts.is_empty());
+
+        assert_eq!(by_id["direct-embed"].protocols, vec!["embeddings"]);
+        assert!(by_id["direct-embed"].reasoning_efforts.is_empty());
+        assert_eq!(by_id["direct-embed"].default_reasoning_effort, None);
+
+        assert_eq!(
+            by_id["omni-chat-embed"].protocols,
+            vec!["openai", "openai_responses", "embeddings"]
+        );
+        assert_eq!(
+            by_id["omni-chat-embed"].reasoning_efforts,
+            vec!["low", "medium", "high"]
+        );
+    }
+
+    #[test]
+    fn route_sync_self_heals_auto_discovered_passthrough_routes_without_touching_user_routes() {
+        let mut cfg = GatewayConfig::default();
+        let initial_router = json!({
+            "routes": [
+                {
+                    "name": "text-embedding-3-large",
+                    "strategy": "failover",
+                    "auto_discovered": true,
+                    "candidates": [{
+                        "target": "provider",
+                        "plugin": "provider-zenmux",
+                        "provider": "zenmux",
+                        "pool": "zenmux",
+                        "model": "text-embedding-3-large",
+                        "protocols": ["openai"]
+                    }]
+                },
+                {
+                    "name": "bge-reranker-v2",
+                    "strategy": "failover",
+                    "auto_discovered": true,
+                    "candidates": [{
+                        "target": "provider",
+                        "plugin": "provider-zenmux",
+                        "provider": "zenmux",
+                        "pool": "zenmux",
+                        "model": "bge-reranker-v2",
+                        "protocol": "openai"
+                    }]
+                },
+                {
+                    "name": "jev-user-custom",
+                    "strategy": "round_robin",
+                    "auto_discovered": false,
+                    "candidates": [{
+                        "target": "provider",
+                        "plugin": "provider-zenmux",
+                        "provider": "zenmux",
+                        "pool": "zenmux",
+                        "model": "jev-user-custom",
+                        "protocols": ["openai"]
+                    }]
+                }
+            ]
+        });
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&initial_router);
+        cfg.sync_router_legacy_mirror();
+
+        let entries = vec![ProviderModelsEntry {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux".into(),
+            label: "ZenMux".into(),
+            pool: "zenmux".into(),
+            protocols: vec!["openai".into()],
+            status: ProviderModelFetchStatus::Ok,
+            models: vec![
+                ProviderModelItem {
+                    id: "text-embedding-3-large".into(),
+                    name: "text-embedding-3-large".into(),
+                    protocols: vec!["openai".into()],
+                    supported_apis: vec!["embeddings".into()],
+                    enabled: true,
+                    ..ProviderModelItem::default()
+                },
+                ProviderModelItem {
+                    id: "bge-reranker-v2".into(),
+                    name: "bge-reranker-v2".into(),
+                    protocols: vec!["rerank".into()],
+                    supported_apis: vec!["rerank".into()],
+                    enabled: true,
+                    ..ProviderModelItem::default()
+                },
+                ProviderModelItem {
+                    id: "jev-user-custom".into(),
+                    name: "jev-user-custom".into(),
+                    protocols: vec!["systemone".into()],
+                    supported_apis: vec!["systemone".into()],
+                    enabled: true,
+                    ..ProviderModelItem::default()
+                },
+            ],
+            ..ProviderModelsEntry::default()
+        }];
+
+        let (added, pruned, healed) =
+            sync_routes_with_config_detailed(&mut cfg, &entries, &BTreeSet::new());
+        assert!(added.is_empty());
+        assert_eq!(pruned, 0);
+        assert_eq!(healed, 2);
+
+        let embed_route = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "text-embedding-3-large")
+            .expect("embed route");
+        assert_eq!(embed_route.candidates[0].protocols, vec!["embeddings"]);
+        assert_eq!(embed_route.candidates[0].protocol, None);
+
+        let rerank_route = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "bge-reranker-v2")
+            .expect("rerank route");
+        assert_eq!(rerank_route.candidates[0].protocols, vec!["rerank"]);
+        assert_eq!(rerank_route.candidates[0].protocol, None);
+
+        // User-created route (`auto_discovered == false`) MUST remain untouched!
+        let user_route = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "jev-user-custom")
+            .expect("user route");
+        assert_eq!(user_route.strategy, "round_robin");
+        assert_eq!(user_route.candidates[0].protocols, vec!["openai"]);
+
+        // Second sync is strictly idempotent (`healed == 0`).
+        let (_, _, healed_again) =
+            sync_routes_with_config_detailed(&mut cfg, &entries, &BTreeSet::new());
+        assert_eq!(healed_again, 0);
     }
 }

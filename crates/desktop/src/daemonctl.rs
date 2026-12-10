@@ -1344,11 +1344,13 @@ mod tests {
     use zenpie_x::dirs::Dirs;
     use zenpie_x::ipc::{Endpoint, IpcServer};
 
+    #[cfg(windows)]
+    use super::is_windows_image_locked;
     use super::{
         ADMIN_KEY_FILE, AlignOutcome, DaemonCtl, DaemonOptions, IpcProbe, VersionAlignmentDecision,
         align_running_daemon_version, classify_ipc_err_message, decide_version_alignment,
-        is_transient_spawn_failure, is_windows_image_locked, normalize_version, open_boot_log,
-        parse_daemon_version_output, probe_binary_version, stop_running_daemon,
+        is_transient_spawn_failure, normalize_version, open_boot_log, parse_daemon_version_output,
+        probe_binary_version, stop_running_daemon,
     };
 
     fn write_fake_version_binary(dir: &Path, name: &str, output_line: &str) -> PathBuf {
