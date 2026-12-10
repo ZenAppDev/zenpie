@@ -2664,9 +2664,9 @@ fn paint_tps_gauge(
         const ROW_OPACITIES: [f32; 3] = [1.0, 0.58, 0.34];
 
         let col_ts_x = left_x;
-        let col_ag_x = left_x + 60.0;
-        let col_tar_x = left_x + 140.0;
-        let col_ms_right_x = left_x + 272.0;
+        let col_ag_x = left_x + 62.0;
+        let col_tar_x = left_x + 152.0;
+        let col_ms_right_x = left_x + 288.0;
 
         for (ix, rec) in gauge.recent_calls.iter().take(count).enumerate() {
             let row_fade = base_fade * ROW_OPACITIES.get(ix).copied().unwrap_or(0.34);
@@ -2700,7 +2700,7 @@ fn paint_tps_gauge(
                 text_cache,
                 Vec2::new(col_ag_x, y),
                 rec.agent_label.as_ref(),
-                74.0,
+                78.0,
                 fonts.mono.clone(),
                 1,
                 tokens.typography.label.size_px,

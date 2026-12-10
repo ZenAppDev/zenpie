@@ -662,6 +662,7 @@ impl CapabilitiesView {
                     .when_some(feedback_el, |this, el| this.child(el))
                     .child(
                         ZpButton::new("capabilities-intake-submit")
+                            .primary()
                             .small()
                             .label("添加服务")
                             .on_click(cx.listener(|this, _, window, cx| {

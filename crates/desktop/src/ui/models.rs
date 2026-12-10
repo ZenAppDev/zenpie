@@ -1966,9 +1966,9 @@ impl ModelsView {
                 .into_any_element();
         }
 
-        // 计算所有行共享的第 6 列宽度，保证 960px 零溢出且 1400px 铺满无大片留白
+        // 计算所有行共享的第 6 列宽度，保证 960px 总行宽严格 <= 960px 零重叠，1400px 铺满无大片留白
         let viewport_w_px: f32 = window.viewport_size().width.into();
-        let models_col_px = (viewport_w_px - 888.0).clamp(76.0, 440.0);
+        let models_col_px = (viewport_w_px - 896.0).clamp(52.0, 440.0);
 
         let mut rows = Vec::with_capacity(filtered.len());
         for pool in &filtered {
@@ -2019,21 +2019,21 @@ impl ModelsView {
                 && self.keyboard_nav_active
                 && self.selected_pool.as_deref() == Some(pool.pool.as_str()));
 
-        // Column 2：固定宽度大号 8×16px MeterSegments（上限 8 段 + 超量 +N 徽标，杜绝 16 把 Key 挤偏列）
+        // Column 2：固定宽度大号 8×16px MeterSegments（无超量最多 8 段；超量 >8 把 Key 时最多渲染 6 段 + +N，确保「限流」不被截断）
         let ordered = ordered_keys_and_segments(
             model,
             pool,
             self.key_order_overrides.get(&pool.pool).map(Vec::as_slice),
         );
         let all_segments: Vec<KeySegmentState> = ordered.iter().map(|(_, s)| *s).collect();
-        let visible_segments: Vec<KeySegmentState> = all_segments
-            .iter()
-            .copied()
-            .take(MAX_VISIBLE_METER_SEGMENTS)
-            .collect();
-        let overflow_keys = all_segments
-            .len()
-            .saturating_sub(MAX_VISIBLE_METER_SEGMENTS);
+        let segment_cap = if all_segments.len() > MAX_VISIBLE_METER_SEGMENTS {
+            6
+        } else {
+            MAX_VISIBLE_METER_SEGMENTS
+        };
+        let visible_segments: Vec<KeySegmentState> =
+            all_segments.iter().copied().take(segment_cap).collect();
+        let overflow_keys = all_segments.len().saturating_sub(segment_cap);
 
         let (avail, total) = model.pool_available_key_counts(pool);
         let has_rate_limit = all_segments
@@ -2058,11 +2058,11 @@ impl ModelsView {
         };
 
         let meter_col = h_flex()
-            .w(px_to_rems(164.0))
+            .w(px_to_rems(168.0))
             .flex_shrink_0()
             .overflow_hidden()
             .items_center()
-            .gap(tokens.spacing.sm)
+            .gap(tokens.spacing.xs)
             .child(
                 MeterSegments::new(
                     SharedString::from(format!("models-meter-{pool_id}")),
@@ -2084,6 +2084,7 @@ impl ModelsView {
                 div()
                     .min_w_0()
                     .truncate()
+                    .whitespace_nowrap()
                     .text_color(meter_summary_color)
                     .zp_text(tokens.typography.mono, &fonts)
                     .zp_tabular_nums()
@@ -2147,20 +2148,25 @@ impl ModelsView {
                 balance_display,
                 ..
             } => {
+                let row_readout = if is_over_limit {
+                    format!("超限 {:.0}%", used_pct)
+                } else {
+                    readout.clone()
+                };
                 let (animated_norm, animated_readout) =
                     if let Some(spring) = self.quota_springs.get(&pool.pool) {
                         let disp = spring.display_value().clamp(0.0, 100.0);
                         let norm = (disp / 100.0).clamp(0.0, 1.0) as f32;
                         let text = if is_over_limit {
-                            readout.clone()
+                            row_readout.clone()
                         } else if !spring.is_settled() {
                             format!("{:.0}%", disp)
                         } else {
-                            readout.clone()
+                            row_readout.clone()
                         };
                         (norm, text)
                     } else {
-                        (normalized, readout.clone())
+                        (normalized, row_readout.clone())
                     };
 
                 // 正常 / 低配额读数用沉静 ink-3（让 warn 游标尖端承担警示）；超限用 err-fg 明确区分
@@ -2173,10 +2179,7 @@ impl ModelsView {
                     reduced_motion,
                 );
                 let quota_tip = if is_over_limit {
-                    SharedString::from(format!(
-                        "剩余 0%，已用 {:.0}%（超过当前配额上限）",
-                        used_pct
-                    ))
+                    SharedString::from(format!("剩余 0% (超限 {:.0}%)", used_pct))
                 } else if let Some(bal) = balance_display {
                     SharedString::from(format!("剩余 {:.0}%  余额 {bal}", remaining_pct))
                 } else {
@@ -2185,7 +2188,7 @@ impl ModelsView {
 
                 h_flex()
                     .id(SharedString::from(format!("models-quota-col-{pool_id}")))
-                    .w(px_to_rems(204.0))
+                    .w(px_to_rems(180.0))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .items_center()
@@ -2209,6 +2212,7 @@ impl ModelsView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .whitespace_nowrap()
                             .text_color(readout_color)
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
@@ -2217,7 +2221,7 @@ impl ModelsView {
                     .into_any_element()
             }
             PoolQuotaDisplay::Unsupported(_) => div()
-                .w(px_to_rems(204.0))
+                .w(px_to_rems(180.0))
                 .flex_shrink_0()
                 .truncate()
                 .text_color(c.ink_3)
@@ -2225,7 +2229,7 @@ impl ModelsView {
                 .child("无配额接口")
                 .into_any_element(),
             PoolQuotaDisplay::Unconfigured(_) => div()
-                .w(px_to_rems(204.0))
+                .w(px_to_rems(180.0))
                 .flex_shrink_0()
                 .truncate()
                 .text_color(c.ink_3)
@@ -2233,7 +2237,7 @@ impl ModelsView {
                 .child("未配置配额")
                 .into_any_element(),
             PoolQuotaDisplay::Error(_) => div()
-                .w(px_to_rems(204.0))
+                .w(px_to_rems(180.0))
                 .flex_shrink_0()
                 .truncate()
                 .text_color(c.err_fg)
@@ -2241,7 +2245,7 @@ impl ModelsView {
                 .child("查询失败")
                 .into_any_element(),
             PoolQuotaDisplay::Missing => div()
-                .w(px_to_rems(204.0))
+                .w(px_to_rems(180.0))
                 .flex_shrink_0()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.label, &fonts)
@@ -2250,17 +2254,19 @@ impl ModelsView {
         };
 
         let middle = h_flex()
+            .flex_shrink_0()
+            .overflow_hidden()
             .items_center()
             .gap(tokens.spacing.md)
             .child(meter_col)
             .child(agents_col)
             .child(quota_col);
 
-        // Column 5 & 6（行尾）：延迟读数（1.4s 平滑褪色）+ 简洁模型预览 + 悬停微弱箭头（零常驻“详情”文字）
+        // Column 5 & 6（行尾）：延迟读数（1.4s 平滑褪色，紧凑 `{ms}ms` 不换行）+ 简洁模型预览 + 悬停微弱箭头（零常驻“详情”文字）
         let latency_ms =
             pool_latency_ms(model, pool, self.probed_latencies.get(&pool.pool).copied());
         let latency_text = match latency_ms {
-            Some(ms) => format!("{ms} ms"),
+            Some(ms) => format!("{ms}ms"),
             None => "—".to_string(),
         };
         let latency_lit = self
@@ -2282,12 +2288,14 @@ impl ModelsView {
         };
 
         let trailing = h_flex()
+            .flex_shrink_0()
             .items_center()
             .gap(tokens.spacing.md)
             .child(
                 div()
-                    .w(px_to_rems(56.0))
+                    .w(px_to_rems(60.0))
                     .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_right()
                     .text_color(latency_color)
                     .zp_text(tokens.typography.mono, &fonts)
