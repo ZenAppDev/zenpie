@@ -9,14 +9,14 @@
 //!
 //! 插件只给出计划，所有路径由宿主按插件声明的 `agent_paths` 重新展开和复核。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
-use zenpie_edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml};
+use zenpie_edit::{BlockError, edit_jsonc, edit_managed_markdown_with_options, edit_toml};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
 
@@ -223,6 +223,29 @@ impl Work {
     }
 }
 
+/// 落盘预览时的外部漂移（Drift）逐文件决议策略。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriftPolicy {
+    /// 保留本机手改、本次同步跳过写入的虚拟路径集合（优先级高于 `overwrite_paths`）。
+    #[serde(default)]
+    pub skip_paths: BTreeSet<String>,
+    /// 经用户逐项确认允许覆盖漂移内容的虚拟路径集合。
+    #[serde(default)]
+    pub overwrite_paths: BTreeSet<String>,
+}
+
+impl DriftPolicy {
+    /// 指定虚拟路径是否应被跳过。
+    pub fn should_skip(&self, path: &str) -> bool {
+        self.skip_paths.contains(path)
+    }
+
+    /// 指定虚拟路径是否已被用户明确授权覆盖漂移内容（若同时在跳过集中，以跳过为准）。
+    pub fn should_overwrite(&self, path: &str) -> bool {
+        !self.skip_paths.contains(path) && self.overwrite_paths.contains(path)
+    }
+}
+
 /// 落盘执行器。
 #[derive(Debug, Clone)]
 pub struct SyncExecutor {
@@ -247,6 +270,17 @@ impl SyncExecutor {
 
     /// 生成预览：全程只读，不碰磁盘上的任何文件。
     pub fn preview(&self, plan: &SyncPlan, caps: &Capabilities) -> Result<Preview, SyncError> {
+        self.preview_with_policy(plan, caps, &DriftPolicy::default())
+    }
+
+    /// 带外部漂移（Drift）逐文件策略生成预览：支持跳过指定路径或覆盖已授权的漂移文件，
+    /// 并基于最终变更列表精确重算 `Preview.digest`。
+    pub fn preview_with_policy(
+        &self,
+        plan: &SyncPlan,
+        caps: &Capabilities,
+        policy: &DriftPolicy,
+    ) -> Result<Preview, SyncError> {
         if !safe_token(&plan.agent) {
             return Err(SyncError::Denied(format!(
                 "插件 id {:?} 不合法",
@@ -261,7 +295,7 @@ impl SyncExecutor {
                     format,
                     edits,
                 } => {
-                    if edits.is_empty() {
+                    if edits.is_empty() || policy.should_skip(path) {
                         continue;
                     }
                     let real = self.resolve(caps, path)?;
@@ -281,16 +315,23 @@ impl SyncExecutor {
                     f.after = Some(text);
                 }
                 SyncOp::EditManagedMarkdown { path, body } => {
+                    if policy.should_skip(path) {
+                        continue;
+                    }
                     let real = self.resolve(caps, path)?;
                     let f = work.slot(path, real)?;
                     let doc = f.after.clone().unwrap_or_default();
-                    let out =
-                        edit_managed_markdown(&doc, &plan.agent, body.as_deref()).map_err(|e| {
-                            match e {
-                                BlockError::Drift => SyncError::Drift(path.clone()),
-                                other => edit_err(path, other),
-                            }
-                        })?;
+                    let allow_drift = policy.should_overwrite(path);
+                    let out = edit_managed_markdown_with_options(
+                        &doc,
+                        &plan.agent,
+                        body.as_deref(),
+                        allow_drift,
+                    )
+                    .map_err(|e| match e {
+                        BlockError::Drift => SyncError::Drift(path.clone()),
+                        other => edit_err(path, other),
+                    })?;
                     // 解绑后文件只剩空白：说明它本来就只装着受管区块，整个删除
                     f.after = if body.is_none() && out.trim().is_empty() {
                         None
@@ -302,8 +343,11 @@ impl SyncExecutor {
                     name,
                     target,
                     files,
-                } => self.plan_skill(&mut work, caps, &plan.agent, name, target, files)?,
+                } => self.plan_skill(&mut work, caps, &plan.agent, name, target, files, policy)?,
                 SyncOp::ManageOwnedFile { path, content } => {
+                    if policy.should_skip(path) {
+                        continue;
+                    }
                     let real = self.resolve(caps, path)?;
                     work.slot(path, real)?.after = content.clone();
                 }
@@ -329,6 +373,7 @@ impl SyncExecutor {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn plan_skill(
         &self,
         work: &mut Work,
@@ -337,41 +382,63 @@ impl SyncExecutor {
         name: &str,
         target: &str,
         files: &BTreeMap<String, String>,
+        policy: &DriftPolicy,
     ) -> Result<(), SyncError> {
         if !safe_token(name) {
             return Err(SyncError::Denied(format!("Skill 名称 {name:?} 不合法")));
         }
         let dir_v = format!("{}/{name}", target.trim_end_matches('/'));
-        let dir = self.resolve(caps, &dir_v)?;
         let manifest_v = format!("{dir_v}/{SKILL_MANIFEST}");
+        if policy.should_skip(&dir_v) || policy.should_skip(&manifest_v) {
+            return Ok(());
+        }
+        let dir = self.resolve(caps, &dir_v)?;
         let manifest_real = self.resolve(caps, &manifest_v)?;
+        let overwrite_dir = policy.should_overwrite(&dir_v);
+        let overwrite_manifest = overwrite_dir || policy.should_overwrite(&manifest_v);
         let old: Option<SkillManifest> = match read_text(&manifest_real, &manifest_v)? {
-            Some(t) => {
-                Some(serde_json::from_str(&t).map_err(|_| SyncError::Drift(manifest_v.clone()))?)
-            }
+            Some(t) => match serde_json::from_str(&t) {
+                Ok(m) => Some(m),
+                Err(_) if overwrite_manifest => None,
+                Err(_) => return Err(SyncError::Drift(manifest_v.clone())),
+            },
             None => None,
         };
+        let mut skipped_old_hashes: BTreeMap<String, String> = BTreeMap::new();
         match &old {
             None => {
-                // 同名目录不是 ZenPie 管理的：用户自己的 Skill，绝不覆盖
-                if dir.is_dir() && std::fs::read_dir(&dir).map_err(io)?.next().is_some() {
+                // 同名目录不是 ZenPie 管理的：用户自己的 Skill，默认绝不覆盖（除非用户显式授权覆盖目录或重建受损清单）
+                if !overwrite_manifest
+                    && dir.is_dir()
+                    && std::fs::read_dir(&dir).map_err(io)?.next().is_some()
+                {
                     return Err(SyncError::Drift(dir_v));
                 }
             }
             Some(m) => {
-                if m.owner != agent {
+                if m.owner != agent && !overwrite_dir {
                     return Err(SyncError::Drift(dir_v));
                 }
                 for (rel, sha) in &m.files {
                     let v = format!("{dir_v}/{rel}");
+                    if policy.should_skip(&v) {
+                        skipped_old_hashes.insert(rel.clone(), sha.clone());
+                        continue;
+                    }
                     let real = self.resolve(caps, &v)?;
                     let cur = read_text(&real, &v)?;
-                    if cur.as_deref().map(sha_hex).as_deref() != Some(sha.as_str()) {
+                    if cur.as_deref().map(sha_hex).as_deref() != Some(sha.as_str())
+                        && !overwrite_dir
+                        && !policy.should_overwrite(&v)
+                    {
                         return Err(SyncError::Drift(v));
                     }
                 }
                 for rel in m.files.keys().filter(|r| !files.contains_key(*r)) {
                     let v = format!("{dir_v}/{rel}");
+                    if policy.should_skip(&v) {
+                        continue;
+                    }
                     let real = self.resolve(caps, &v)?;
                     work.slot(&v, real)?.after = None;
                 }
@@ -390,13 +457,22 @@ impl SyncExecutor {
                 return Err(SyncError::Denied(format!("Skill 文件路径 {rel:?} 不合法")));
             }
             let v = format!("{dir_v}/{rel}");
+            if policy.should_skip(&v) {
+                if let Some(old_sha) = skipped_old_hashes.remove(rel) {
+                    hashes.insert(rel.clone(), old_sha);
+                }
+                continue;
+            }
             let real = self.resolve(caps, &v)?;
             work.slot(&v, real)?.after = Some(content.clone());
             hashes.insert(rel.clone(), sha_hex(content));
         }
+        for (rel, old_sha) in skipped_old_hashes {
+            hashes.entry(rel).or_insert(old_sha);
+        }
         // 清单最后写：中途失败时不会留下「清单说受管、文件却没写」的状态
         let manifest = work.slot(&manifest_v, manifest_real)?;
-        manifest.after = if files.is_empty() {
+        manifest.after = if files.is_empty() && hashes.is_empty() {
             None
         } else {
             let m = SkillManifest {

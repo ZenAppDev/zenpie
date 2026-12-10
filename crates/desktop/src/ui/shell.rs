@@ -1580,6 +1580,55 @@ impl AppShell {
                         action: None,
                     },
                     ShellCommandDef {
+                        id: "open-traces",
+                        label: "请求记录".into(),
+                        category: "天体仪与视图",
+                        keywords: &[
+                            "open-traces",
+                            "trace",
+                            "traces",
+                            "请求记录",
+                            "调用追踪",
+                            "追踪",
+                        ],
+                        icon: LucideIcon::Terminal,
+                        shortcut: None,
+                        action: None,
+                    },
+                    ShellCommandDef {
+                        id: "open-advanced-routing",
+                        label: "高级路由".into(),
+                        category: "天体仪与视图",
+                        keywords: &[
+                            "open-advanced-routing",
+                            "routing",
+                            "router",
+                            "高级路由",
+                            "路由",
+                            "模型",
+                        ],
+                        icon: LucideIcon::Layers,
+                        shortcut: None,
+                        action: None,
+                    },
+                    ShellCommandDef {
+                        id: "probe-local-agents",
+                        label: "检测本机 Agent".into(),
+                        category: "天体仪与视图",
+                        keywords: &[
+                            "probe-local-agents",
+                            "probe",
+                            "detect",
+                            "agent",
+                            "检测本机 Agent",
+                            "检测",
+                            "探测",
+                        ],
+                        icon: LucideIcon::RefreshCw,
+                        shortcut: None,
+                        action: None,
+                    },
+                    ShellCommandDef {
                         id: "refresh-quotas",
                         label: "刷新供应商配额".into(),
                         category: "天体仪与视图",
@@ -1775,6 +1824,18 @@ impl AppShell {
                 } else {
                     self.show_toast("暂无已接管的 Agent，无法预览变更", StatusTone::Warn, cx);
                 }
+            }
+            "open-traces" => {
+                self.store
+                    .update(cx, |s, cx| s.open_trace_drawer_command(cx));
+            }
+            "open-advanced-routing" => {
+                self.store
+                    .update(cx, |s, cx| s.open_advanced_routing_command(cx));
+            }
+            "probe-local-agents" => {
+                self.store
+                    .update(cx, |s, cx| s.probe_local_agents_command(cx));
             }
             "refresh-quotas" => {
                 self.store.update(cx, |s, cx| s.refresh_provider_quotas(cx));
@@ -4145,5 +4206,70 @@ mod tests {
             );
         })
         .expect("demo periodic route fired");
+    }
+
+    #[gpui_kit::test]
+    async fn command_palette_includes_updated_terminology_and_navigation_commands(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_shell_keys(cx);
+        });
+
+        let opts = AppShellOptions::new()
+            .with_initial_tab(NavTab::Workbench)
+            .demo_mode(true);
+        let (handle, shell) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| AppShell::new(opts, window, cx)),
+                )
+            })
+            .await
+            .expect("open command palette shell");
+
+        cx.update_window(handle, |_, window, cx| {
+            let items = shell.read(cx).filtered_commands(cx);
+            let labels: Vec<&str> = items.iter().map(|i| i.title.as_ref()).collect();
+            for required in ["远程节点", "请求记录", "高级路由", "检测本机 Agent"] {
+                assert!(
+                    labels.contains(&required),
+                    "⌘K 命令面板应包含 `{required}`，当前列表：{labels:?}"
+                );
+            }
+            for forbidden in ["联邦", "备援", "对等节点"] {
+                assert!(
+                    !labels.iter().any(|l| l.contains(forbidden)),
+                    "⌘K 命令面板不得出现禁用术语 `{forbidden}`：{labels:?}"
+                );
+            }
+
+            let store = shell.read(cx).store().clone();
+            shell.update(cx, |s, cx| s.run_command("open-traces", window, cx));
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
+            assert!(store.read(cx).model().is_trace_drawer_open());
+
+            shell.update(cx, |s, cx| {
+                s.run_command("open-advanced-routing", window, cx);
+            });
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Models);
+            assert!(store.read(cx).model().is_advanced_routing_drawer_open());
+
+            shell.update(cx, |s, cx| s.run_command("probe-local-agents", window, cx));
+            assert_eq!(store.read(cx).model().active_tab, NavTab::Workbench);
+            assert!(store.read(cx).model().is_agents_probed());
+        })
+        .expect("verify command palette items and actions");
     }
 }

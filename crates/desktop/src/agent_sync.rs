@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use zenpie_agent::{LocalHost, Preview};
+use zenpie_agent::{DriftPolicy, LocalHost, Preview};
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, NewKeyRequest, PluginState, PoolStatus,
     ProviderModelFetchStatus, ProviderModelsEntry, ProviderModelsResponse,
@@ -1834,6 +1834,31 @@ pub async fn plan_agent_sync_with_policy_outcome(
     plugin_id: &str,
     policy: &AgentSyncPolicy,
 ) -> Result<Preview, PlanSyncError> {
+    plan_agent_sync_with_policy_and_drift_outcome(
+        admin,
+        host,
+        config_dir,
+        data_dir,
+        inference_url,
+        plugin_id,
+        policy,
+        &DriftPolicy::default(),
+    )
+    .await
+}
+
+/// 带完整 [`AgentSyncPolicy`] 与逐文件 [`DriftPolicy`] 的端到端 `plan-sync`。
+#[allow(clippy::too_many_arguments)]
+pub async fn plan_agent_sync_with_policy_and_drift_outcome(
+    admin: &AdminClient,
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+    inference_url: &str,
+    plugin_id: &str,
+    policy: &AgentSyncPolicy,
+    drift_policy: &DriftPolicy,
+) -> Result<Preview, PlanSyncError> {
     let store = AgentKeyStore::in_data_dir(data_dir);
     let home = zenpie_x::dirs::home_dir();
     let os_config = home.as_deref().map(default_os_config_dir);
@@ -1845,6 +1870,7 @@ pub async fn plan_agent_sync_with_policy_outcome(
         inference_url,
         plugin_id,
         policy,
+        drift_policy,
         home.as_deref(),
         os_config.as_deref(),
     )
@@ -2012,6 +2038,7 @@ pub async fn plan_agent_sync_with_store_policy(
         inference_url,
         plugin_id,
         policy,
+        &DriftPolicy::default(),
         user_home,
         os_config_dir,
     )
@@ -2028,6 +2055,7 @@ async fn plan_agent_sync_with_store_policy_outcome(
     inference_url: &str,
     plugin_id: &str,
     policy: &AgentSyncPolicy,
+    drift_policy: &DriftPolicy,
     user_home: Option<&Path>,
     os_config_dir: Option<&Path>,
 ) -> Result<Preview, PlanSyncError> {
@@ -2172,7 +2200,7 @@ async fn plan_agent_sync_with_store_policy_outcome(
         &prune_files,
         policy,
     );
-    host.plan_sync(plugin_id, &agent_id, input)
+    host.plan_sync_with_policy(plugin_id, &agent_id, input, drift_policy)
         .await
         .map_err(classify_host_plan_error)
 }

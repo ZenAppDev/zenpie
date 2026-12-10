@@ -2726,31 +2726,25 @@ async fn run(
                         plugin_id,
                         policy,
                         skip_paths,
-                        overwrite_paths: _,
+                        overwrite_paths,
                     } => {
-                        let mut effective_policy = policy.clone();
-                        if skip_paths
-                            .iter()
-                            .any(|p| p.ends_with(".md") || p.ends_with(".rules"))
-                        {
-                            effective_policy.sync_rules = false;
-                        }
-                        if skip_paths.iter().any(|p| p.contains("/skills/")) {
-                            effective_policy.sync_skills = false;
-                        }
-                        match crate::agent_sync::plan_agent_sync_with_policy_outcome(
+                        let drift_policy = zenpie_agent::DriftPolicy {
+                            skip_paths,
+                            overwrite_paths,
+                        };
+                        match crate::agent_sync::plan_agent_sync_with_policy_and_drift_outcome(
                             &admin,
                             &host,
                             &config_dir,
                             &data_dir,
                             &inference_url,
                             &plugin_id,
-                            &effective_policy,
+                            &policy,
+                            &drift_policy,
                         )
                         .await
                         {
-                            Ok(mut preview) => {
-                                preview.filter_out_paths(&skip_paths);
+                            Ok(preview) => {
                                 let _ = tx.send(Update::AgentPreview { plugin_id, preview });
                             }
                             Err(crate::agent_sync::PlanSyncError::Drift { path, message }) => {

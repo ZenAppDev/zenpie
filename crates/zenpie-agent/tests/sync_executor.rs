@@ -2,11 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::json;
-use zenpie_agent::{SKILL_MANIFEST, SyncError, SyncExecutor};
+use zenpie_agent::{DriftPolicy, SKILL_MANIFEST, SyncError, SyncExecutor};
 use zenpie_decl::{KeyEdit, StructuredFormat, SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
@@ -274,5 +274,122 @@ fn filtered_preview_recomputes_digest_and_applies_cleanly() {
     assert!(
         read(h, ".codex/config.toml").contains("url = \"http://127.0.0.1:3625/mcp\""),
         "未跳过的文件应正常写入"
+    );
+}
+
+#[test]
+fn drift_policy_skips_or_overwrites_drifted_markdown_and_skills_with_valid_digest() {
+    let home = tempfile::tempdir().expect("home");
+    let h = home.path();
+    seed(h);
+    let ex = executor(h);
+
+    // 首次同步落盘
+    let initial = ex.preview(&plan(h), &caps()).expect("initial preview");
+    ex.apply(&initial, &initial.digest).expect("initial apply");
+
+    // 模拟用户在磁盘上手改受管 AGENTS.md 区块与受管 Skill 文件
+    let drifted_md = read(h, ".codex/AGENTS.md").replace("Use ZenPie MCP.", "User Custom Rule.");
+    std::fs::write(h.join(".codex/AGENTS.md"), &drifted_md).expect("write drifted md");
+    std::fs::write(h.join(".codex/skills/pdf/SKILL.md"), "# hand edited\n")
+        .expect("write drifted skill");
+
+    let mut next_plan = plan(h);
+    next_plan.operations[1] = SyncOp::EditManagedMarkdown {
+        path: "~/.codex/AGENTS.md".into(),
+        body: Some("Updated ZenPie Rule.".into()),
+    };
+
+    // 1. 默认严格预览首先在 AGENTS.md 处暂停
+    assert!(matches!(
+        ex.preview(&next_plan, &caps()),
+        Err(SyncError::Drift(p)) if p == "~/.codex/AGENTS.md"
+    ));
+
+    // 2. 仅跳过 AGENTS.md 后，再预览应继续暴露受管 Skill 文件的漂移（逐文件决议）
+    let skip_md_only = DriftPolicy {
+        skip_paths: BTreeSet::from(["~/.codex/AGENTS.md".to_string()]),
+        overwrite_paths: BTreeSet::new(),
+    };
+    assert!(matches!(
+        ex.preview_with_policy(&next_plan, &caps(), &skip_md_only),
+        Err(SyncError::Drift(p)) if p == "~/.codex/skills/pdf/SKILL.md"
+    ));
+
+    // 3. 跳过 AGENTS.md + 显式覆盖受管 Skill 文件：生成准确 digest 并原子落盘
+    let skip_md_overwrite_skill = DriftPolicy {
+        skip_paths: BTreeSet::from(["~/.codex/AGENTS.md".to_string()]),
+        overwrite_paths: BTreeSet::from(["~/.codex/skills/pdf/SKILL.md".to_string()]),
+    };
+    let preview = ex
+        .preview_with_policy(&next_plan, &caps(), &skip_md_overwrite_skill)
+        .expect("preview with skip+overwrite");
+    assert!(
+        !preview
+            .changes
+            .iter()
+            .any(|c| c.path == "~/.codex/AGENTS.md"),
+        "跳过的 AGENTS.md 不得进入变更集"
+    );
+    assert!(
+        preview
+            .changes
+            .iter()
+            .any(|c| c.path == "~/.codex/skills/pdf/SKILL.md"),
+        "允许覆盖的 SKILL.md 应出现在变更集中"
+    );
+    ex.apply(&preview, &preview.digest)
+        .expect("apply with recomputed digest");
+    assert_eq!(
+        read(h, ".codex/AGENTS.md"),
+        drifted_md,
+        "跳过的手改 AGENTS.md 应原样保留"
+    );
+    assert_eq!(
+        read(h, ".codex/skills/pdf/SKILL.md"),
+        "# pdf\n",
+        "确认覆盖的 SKILL.md 应已更新为受管内容"
+    );
+
+    // 4. 再显式覆盖已漂移的 AGENTS.md：重算 sha256 落盘后，严格模式后续预览恢复幂等
+    let overwrite_md = DriftPolicy {
+        skip_paths: BTreeSet::new(),
+        overwrite_paths: BTreeSet::from(["~/.codex/AGENTS.md".to_string()]),
+    };
+    let md_preview = ex
+        .preview_with_policy(&next_plan, &caps(), &overwrite_md)
+        .expect("overwrite drifted md");
+    assert_eq!(md_preview.changes.len(), 1);
+    assert_eq!(md_preview.changes[0].path, "~/.codex/AGENTS.md");
+    ex.apply(&md_preview, &md_preview.digest)
+        .expect("apply overwritten md");
+    assert!(read(h, ".codex/AGENTS.md").contains("Updated ZenPie Rule."));
+    assert!(
+        ex.preview(&next_plan, &caps())
+            .expect("strict preview after overwrite")
+            .is_empty()
+    );
+
+    // 5. 损坏的 Skill 清单在 overwrite_paths 授权下可干净重建
+    let manifest_virt = format!("~/.codex/skills/pdf/{SKILL_MANIFEST}");
+    std::fs::write(h.join(".codex/skills/pdf").join(SKILL_MANIFEST), "{corrupt")
+        .expect("corrupt manifest");
+    assert!(matches!(
+        ex.preview(&next_plan, &caps()),
+        Err(SyncError::Drift(p)) if p == manifest_virt
+    ));
+    let overwrite_manifest = DriftPolicy {
+        skip_paths: BTreeSet::new(),
+        overwrite_paths: BTreeSet::from([manifest_virt.clone()]),
+    };
+    let repaired = ex
+        .preview_with_policy(&next_plan, &caps(), &overwrite_manifest)
+        .expect("repair corrupt manifest");
+    ex.apply(&repaired, &repaired.digest)
+        .expect("apply repaired manifest");
+    assert!(
+        ex.preview(&next_plan, &caps())
+            .expect("strict preview after manifest repair")
+            .is_empty()
     );
 }

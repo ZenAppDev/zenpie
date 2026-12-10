@@ -28,7 +28,7 @@ fn digest(body: &str) -> String {
     format!("{:x}", Sha256::digest(body.as_bytes()))
 }
 
-fn locate(doc: &str, owner: &str) -> Result<Option<Range<usize>>, BlockError> {
+fn locate(doc: &str, owner: &str, allow_drift: bool) -> Result<Option<Range<usize>>, BlockError> {
     let mut block = None;
     let mut current = None;
     let mut pos = doc.len() - doc.trim_start_matches('\u{feff}').len();
@@ -58,7 +58,7 @@ fn locate(doc: &str, owner: &str) -> Result<Option<Range<usize>>, BlockError> {
                 if block.is_some() {
                     return Err(BlockError::InvalidMarkers);
                 }
-                if digest(&doc[body_start..pos]) != expected {
+                if !allow_drift && digest(&doc[body_start..pos]) != expected {
                     return Err(BlockError::Drift);
                 }
                 block = Some(start..pos + line.len());
@@ -73,15 +73,26 @@ fn locate(doc: &str, owner: &str) -> Result<Option<Range<usize>>, BlockError> {
 }
 
 /// 预览指定所有者的受管区块变更。`None` 移除该区块。保留区块外字节与文档换行风格。
+/// 默认严格拒绝受管区块被外部手改（[`BlockError::Drift`]）。
 pub fn edit_managed_markdown(
     doc: &str,
     owner: &str,
     body: Option<&str>,
 ) -> Result<String, BlockError> {
+    edit_managed_markdown_with_options(doc, owner, body, false)
+}
+
+/// 预览指定所有者的受管区块变更，可通过 `allow_drift` 显式允许覆写已漂移的受管区块并重算 `sha256` 标记。
+pub fn edit_managed_markdown_with_options(
+    doc: &str,
+    owner: &str,
+    body: Option<&str>,
+    allow_drift: bool,
+) -> Result<String, BlockError> {
     if !valid_owner(owner) {
         return Err(BlockError::InvalidOwner);
     }
-    let range = locate(doc, owner)?;
+    let range = locate(doc, owner, allow_drift)?;
     let mut result = doc.to_owned();
     let Some(body) = body else {
         if let Some(range) = range {
@@ -162,6 +173,46 @@ mod tests {
                 edit_managed_markdown(&broken, "a", None),
                 Err(BlockError::InvalidMarkers)
             );
+            assert_eq!(
+                edit_managed_markdown_with_options(&broken, "a", Some("x"), true),
+                Err(BlockError::InvalidMarkers)
+            );
         }
+    }
+
+    #[test]
+    fn allow_drift_replaces_drifted_block_and_recomputes_sha256() {
+        let original = "\u{feff}# 手写说明\r\n";
+        let with_a = edit_managed_markdown(original, "agent-a", Some("v1")).expect("insert a");
+        let with_ab = edit_managed_markdown(&with_a, "agent-b", Some("other")).expect("insert b");
+        let drifted = with_ab.replace("\r\nv1\r\n", "\r\nuser-edited\r\n");
+
+        assert_eq!(
+            edit_managed_markdown(&drifted, "agent-a", Some("v2")),
+            Err(BlockError::Drift)
+        );
+        assert_eq!(
+            edit_managed_markdown_with_options(&drifted, "agent-a", Some("v2"), false),
+            Err(BlockError::Drift)
+        );
+
+        let overwritten = edit_managed_markdown_with_options(&drifted, "agent-a", Some("v2"), true)
+            .expect("overwrite drifted block");
+        assert!(overwritten.starts_with(original));
+        assert!(overwritten.contains("\r\nv2\r\n"));
+        assert!(!overwritten.contains("user-edited"));
+        assert!(overwritten.contains("owner=\"agent-b\""));
+        assert!(!overwritten.replace("\r\n", "").contains('\n'));
+
+        // 重算 sha256 后，严格模式再次编辑必须直接通过
+        let next =
+            edit_managed_markdown(&overwritten, "agent-a", Some("v3")).expect("strict follow-up");
+        assert!(next.contains("\r\nv3\r\n"));
+
+        // allow_drift 也支持解绑移除已漂移区块
+        let removed = edit_managed_markdown_with_options(&drifted, "agent-a", None, true)
+            .expect("remove drifted block");
+        assert!(!removed.contains("owner=\"agent-a\""));
+        assert!(removed.contains("owner=\"agent-b\""));
     }
 }

@@ -8,6 +8,13 @@
 //!
 //! `--exit-after-ms` 供三平台窗口冒烟与截图脚本使用：渲染若干帧后自动干净退出。
 //!
+//! 双进程生命周期遵循 `PRODUCT.md` 与 `ADR-0016`：
+//! - 关闭窗口（`⌘W` / 窗口关闭按钮）：在可用原生托盘环境（macOS 菜单栏 / Windows 通知区）下释放重型
+//!   GPUI 窗口并下发 `Command::CloseForTray`，保持轻量级 `zenpied` 后台运行，点击托盘或 Dock 随时重开；
+//!   无可用托盘（如 Linux 无托盘环境、画廊或 `--exit-after-ms` 模式）时直接走完整退出流程，绝不隐藏到无法找回。
+//! - 显式退出（`⌘Q` / 应用菜单 / Dock 菜单 / 托盘「退出 ZenPie」 / `StoreEvent::QuitRequested`）：
+//!   优雅停止本机 `zenpied`、清理托盘图标并退出桌面进程，确保零后台残留进程。
+//!
 //! Windows 上以 `WINDOWS_GUI` 子系统构建（开发期与发布期一致），避免双击、自启或 OTA 重拉起时弹出
 //! 黑色控制台窗口；仅在 `cfg(test)` 下保留控制台子系统以保证 `cargo test` 输出正常。
 //! 从终端调用 `--version` / `--help` / 参数错误或 `cargo run` 时，经 `AttachConsole(ATTACH_PARENT_PROCESS)`
@@ -21,7 +28,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(windows, target_env = "msvc"))]
 extern crate vc_ltl as _;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Duration;
 
 use desktop::demo::DemoMode;
@@ -34,6 +43,7 @@ use desktop::ui::{
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::tooltip::TooltipDefaults;
 use gpui_kit::*;
+use tokio::sync::mpsc::UnboundedSender;
 
 const USAGE: &str = "\
 用法：zenpie-desktop [选项]
@@ -49,6 +59,64 @@ const USAGE: &str = "\
   --exit-after-ms <MS>                    渲染指定毫秒后自动干净退出
   -V, --version                           打印版本号
   -h, --help                              打印帮助信息";
+
+actions!(
+    zenpie_desktop,
+    [
+        ShowMainWindow,
+        OpenWorkbench,
+        OpenModels,
+        OpenCapabilities,
+        CloseWindow,
+        QuitZenPie,
+    ]
+);
+
+/// 原生托盘与单实例唤醒通道传递的高层动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayAction {
+    ShowMainWindow,
+    Quit,
+}
+
+/// 窗口关闭时的生命周期去向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowCloseOutcome {
+    /// 托盘可用：释放重型窗口并保持后台 `zenpied` 运行，等待托盘/Dock 唤醒重开。
+    CloseToTray,
+    /// 无可用托盘或处于画廊/冒烟退出模式：直接完整退出，避免窗口隐藏后无法找回。
+    FullQuit,
+}
+
+/// 桌面端关闭窗口 / 托盘驻留 / 退出停网关决策策略（纯函数，可跨平台单测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LifecyclePolicy {
+    tray_available: bool,
+    is_demo: bool,
+    is_gallery: bool,
+    has_exit_after: bool,
+}
+
+impl LifecyclePolicy {
+    /// 是否应尝试安装原生系统托盘图标（画廊模式与 `--exit-after-ms` 冒烟模式绝不挂托盘）。
+    const fn should_init_tray(is_gallery: bool, has_exit_after: bool) -> bool {
+        !is_gallery && !has_exit_after
+    }
+
+    /// 决定关闭主窗口时的行为：托盘驻留或完整退出。
+    const fn on_window_close(self) -> WindowCloseOutcome {
+        if self.tray_available && !self.is_gallery && !self.has_exit_after {
+            WindowCloseOutcome::CloseToTray
+        } else {
+            WindowCloseOutcome::FullQuit
+        }
+    }
+
+    /// 显式退出时是否应同步排空并停止本机托管的 `zenpied` 进程。
+    const fn should_stop_local_daemon_on_quit(self) -> bool {
+        !self.is_demo && !self.is_gallery && !self.has_exit_after
+    }
+}
 
 #[cfg(windows)]
 #[allow(
@@ -121,8 +189,9 @@ mod win_icon {
     const WM_SETICON: u32 = 0x0080;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
-    const ICON_VERSION: u32 = 0x0003_0000;
-    const APP_ICO: &[u8] = include_bytes!("../../../assets/brand/icons/zenpie-graphite-light.ico");
+    pub(super) const ICON_VERSION: u32 = 0x0003_0000;
+    pub(super) const APP_ICO: &[u8] =
+        include_bytes!("../../../assets/brand/icons/zenpie-graphite-light.ico");
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -149,7 +218,7 @@ mod win_icon {
     }
 
     /// 从标准 `.ico` 二进制中挑选最接近目标边长的帧数据切片（兼容 PNG 与 DIB 帧）。
-    fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
+    pub(super) fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
         if ico.len() < 6 {
             return None;
         }
@@ -225,6 +294,871 @@ mod win_icon {
         };
         if state.big != 0 || state.small != 0 {
             unsafe { EnumWindows(enum_cb, (&raw const state) as isize) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "macOS 菜单栏系统托盘经零新增依赖的 Objective-C Runtime 与 CoreGraphics FFI 调用 AppKit NSStatusBar，并安全通过通道回传动作至 GPUI 主循环"
+)]
+mod mac_tray {
+    use std::ffi::{CString, c_char, c_void};
+    use std::ptr::null_mut;
+    use std::sync::{Mutex, Once, OnceLock};
+
+    use tokio::sync::mpsc::UnboundedSender;
+
+    use super::TrayAction;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSSize {
+        width: f64,
+        height: f64,
+    }
+
+    const NS_VARIABLE_STATUS_ITEM_LENGTH: f64 = -1.0;
+    const K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
+
+    static TRAY_SENDER: OnceLock<Mutex<Option<UnboundedSender<TrayAction>>>> = OnceLock::new();
+    static REGISTER_TARGET_CLASS: Once = Once::new();
+
+    #[link(name = "objc", kind = "dylib")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_allocateClassPair(
+            superclass: *mut c_void,
+            name: *const c_char,
+            extra_bytes: usize,
+        ) -> *mut c_void;
+        fn objc_registerClassPair(cls: *mut c_void);
+        fn class_addMethod(
+            cls: *mut c_void,
+            name: *mut c_void,
+            imp: *const c_void,
+            types: *const c_char,
+        ) -> i8;
+        fn objc_msgSend();
+    }
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {}
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+        fn CGColorSpaceRelease(space: *mut c_void);
+        fn CGBitmapContextCreate(
+            data: *mut c_void,
+            width: usize,
+            height: usize,
+            bits_per_component: usize,
+            bytes_per_row: usize,
+            space: *mut c_void,
+            bitmap_info: u32,
+        ) -> *mut c_void;
+        fn CGContextSetRGBFillColor(ctx: *mut c_void, r: f64, g: f64, b: f64, a: f64);
+        fn CGContextBeginPath(ctx: *mut c_void);
+        fn CGContextMoveToPoint(ctx: *mut c_void, x: f64, y: f64);
+        fn CGContextAddLineToPoint(ctx: *mut c_void, x: f64, y: f64);
+        fn CGContextAddCurveToPoint(
+            ctx: *mut c_void,
+            cp1x: f64,
+            cp1y: f64,
+            cp2x: f64,
+            cp2y: f64,
+            x: f64,
+            y: f64,
+        );
+        fn CGContextClosePath(ctx: *mut c_void);
+        fn CGContextFillPath(ctx: *mut c_void);
+        fn CGBitmapContextCreateImage(ctx: *mut c_void) -> *mut c_void;
+        fn CGContextRelease(ctx: *mut c_void);
+        fn CGImageRelease(image: *mut c_void);
+    }
+
+    fn send_action(action: TrayAction) {
+        if let Some(lock) = TRAY_SENDER.get()
+            && let Ok(guard) = lock.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.send(action);
+        }
+    }
+
+    unsafe extern "C" fn on_show_window(
+        _this: *mut c_void,
+        _cmd: *mut c_void,
+        _sender: *mut c_void,
+    ) {
+        send_action(TrayAction::ShowMainWindow);
+    }
+
+    unsafe extern "C" fn on_quit(_this: *mut c_void, _cmd: *mut c_void, _sender: *mut c_void) {
+        send_action(TrayAction::Quit);
+    }
+
+    unsafe fn cls(name: &str) -> *mut c_void {
+        let Ok(cstr) = CString::new(name) else {
+            return null_mut();
+        };
+        unsafe { objc_getClass(cstr.as_ptr()) }
+    }
+
+    unsafe fn sel(name: &str) -> *mut c_void {
+        let Ok(cstr) = CString::new(name) else {
+            return null_mut();
+        };
+        unsafe { sel_registerName(cstr.as_ptr()) }
+    }
+
+    unsafe fn msg0_ptr(obj: *mut c_void, selector: *mut c_void) -> *mut c_void {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(obj, selector) }
+    }
+
+    unsafe fn msg0_void(obj: *mut c_void, selector: *mut c_void) {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(obj, selector) };
+    }
+
+    unsafe fn msg1_ptr(obj: *mut c_void, selector: *mut c_void, a1: *mut c_void) -> *mut c_void {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(obj, selector, a1) }
+    }
+
+    unsafe fn msg1_void(obj: *mut c_void, selector: *mut c_void, a1: *mut c_void) {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(obj, selector, a1) };
+    }
+
+    unsafe fn msg1_f64_ptr(obj: *mut c_void, selector: *mut c_void, a1: f64) -> *mut c_void {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void, f64) -> *mut c_void =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(obj, selector, a1) }
+    }
+
+    unsafe fn msg1_bool_void(obj: *mut c_void, selector: *mut c_void, a1: i8) {
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void, i8) =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(obj, selector, a1) };
+    }
+
+    unsafe fn ns_string(text: &str) -> *mut c_void {
+        let ns_str_cls = unsafe { cls("NSString") };
+        if ns_str_cls.is_null() {
+            return null_mut();
+        }
+        let Ok(cstr) = CString::new(text) else {
+            return null_mut();
+        };
+        let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe { f(ns_str_cls, sel("stringWithUTF8String:"), cstr.as_ptr()) }
+    }
+
+    unsafe fn make_menu_item(
+        title: &str,
+        action_sel: *mut c_void,
+        target: *mut c_void,
+    ) -> *mut c_void {
+        let item_cls = unsafe { cls("NSMenuItem") };
+        if item_cls.is_null() {
+            return null_mut();
+        }
+        let alloc = unsafe { msg0_ptr(item_cls, sel("alloc")) };
+        if alloc.is_null() {
+            return null_mut();
+        }
+        let ns_title = unsafe { ns_string(title) };
+        let empty = unsafe { ns_string("") };
+        let init_fn: unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+        ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        let item = unsafe {
+            init_fn(
+                alloc,
+                sel("initWithTitle:action:keyEquivalent:"),
+                ns_title,
+                action_sel,
+                empty,
+            )
+        };
+        if !item.is_null() {
+            unsafe { msg1_void(item, sel("setTarget:"), target) };
+        }
+        item
+    }
+
+    /// 以 CoreGraphics 绘制 36×36（@2x 18pt）单色透明模板 `NSImage`，严格复刻官方 `zenpie-symbol-mono-ink.svg` 双路径。
+    unsafe fn create_template_brand_image() -> *mut c_void {
+        let color_space = unsafe { CGColorSpaceCreateDeviceRGB() };
+        if color_space.is_null() {
+            return null_mut();
+        }
+        let dim = 36usize;
+        let ctx = unsafe {
+            CGBitmapContextCreate(
+                null_mut(),
+                dim,
+                dim,
+                8,
+                dim * 4,
+                color_space,
+                K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST,
+            )
+        };
+        unsafe { CGColorSpaceRelease(color_space) };
+        if ctx.is_null() {
+            return null_mut();
+        }
+
+        let canvas = dim as f64;
+        let scale = 30.0_f64 / 246.05_f64;
+        let tx = (canvas - 226.0 * scale) * 0.5;
+        let ty = (canvas - 246.05 * scale) * 0.5;
+        let pt = |x: f64, y: f64| -> (f64, f64) {
+            let sx = x - 15.0;
+            let sy = y - 5.35;
+            (tx + sx * scale, canvas - (ty + sy * scale))
+        };
+
+        unsafe {
+            CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+
+            // 上半几何面片
+            CGContextBeginPath(ctx);
+            let (x, y) = pt(34.18, 63.91);
+            CGContextMoveToPoint(ctx, x, y);
+            let (x, y) = pt(114.0, 23.99);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(120.94, 20.52);
+            let (c2x, c2y) = pt(129.09, 20.47);
+            let (x, y) = pt(136.07, 23.85);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(214.84, 61.98);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(221.49, 65.2);
+            let (c2x, c2y) = pt(225.0, 70.8);
+            let (x, y) = pt(225.0, 78.18);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(225.0, 156.67);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(225.0, 166.8);
+            let (c2x, c2y) = pt(218.57, 171.65);
+            let (x, y) = pt(211.75, 169.19);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(142.05, 144.1);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(140.65, 143.59);
+            let (c2x, c2y) = pt(140.27, 141.79);
+            let (x, y) = pt(141.35, 140.77);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(169.67, 113.79);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (x, y) = pt(34.36, 66.67);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(33.1, 66.23);
+            let (c2x, c2y) = pt(32.99, 64.5);
+            let (x, y) = pt(34.18, 63.91);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            CGContextClosePath(ctx);
+            CGContextFillPath(ctx);
+
+            // 下半几何面片
+            CGContextBeginPath(ctx);
+            let (x, y) = pt(37.95, 136.71);
+            CGContextMoveToPoint(ctx, x, y);
+            let (x, y) = pt(97.65, 111.0);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(99.93, 110.01);
+            let (c2x, c2y) = pt(101.8, 109.84);
+            let (x, y) = pt(103.5, 110.26);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(113.57, 112.77);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(116.94, 113.61);
+            let (c2x, c2y) = pt(118.45, 117.54);
+            let (x, y) = pt(116.51, 120.42);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(89.75, 160.09);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (x, y) = pt(190.37, 197.51);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(191.97, 198.1);
+            let (c2x, c2y) = pt(192.13, 200.31);
+            let (x, y) = pt(190.64, 201.13);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(134.87, 231.92);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(127.2, 236.15);
+            let (c2x, c2y) = pt(118.0, 236.55);
+            let (x, y) = pt(109.99, 233.0);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(40.58, 202.24);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(34.44, 199.53);
+            let (c2x, c2y) = pt(31.0, 194.23);
+            let (x, y) = pt(31.0, 187.52);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            let (x, y) = pt(31.0, 147.27);
+            CGContextAddLineToPoint(ctx, x, y);
+            let (c1x, c1y) = pt(31.0, 142.43);
+            let (c2x, c2y) = pt(33.51, 138.62);
+            let (x, y) = pt(37.95, 136.71);
+            CGContextAddCurveToPoint(ctx, c1x, c1y, c2x, c2y, x, y);
+            CGContextClosePath(ctx);
+            CGContextFillPath(ctx);
+        }
+
+        let cg_image = unsafe { CGBitmapContextCreateImage(ctx) };
+        unsafe { CGContextRelease(ctx) };
+        if cg_image.is_null() {
+            return null_mut();
+        }
+
+        let ns_image_cls = unsafe { cls("NSImage") };
+        if ns_image_cls.is_null() {
+            unsafe { CGImageRelease(cg_image) };
+            return null_mut();
+        }
+        let alloc = unsafe { msg0_ptr(ns_image_cls, sel("alloc")) };
+        if alloc.is_null() {
+            unsafe { CGImageRelease(cg_image) };
+            return null_mut();
+        }
+        let init_fn: unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            *mut c_void,
+            NSSize,
+        ) -> *mut c_void = unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        let ns_image = unsafe {
+            init_fn(
+                alloc,
+                sel("initWithCGImage:size:"),
+                cg_image,
+                NSSize {
+                    width: 18.0,
+                    height: 18.0,
+                },
+            )
+        };
+        unsafe { CGImageRelease(cg_image) };
+        if !ns_image.is_null() {
+            unsafe { msg1_bool_void(ns_image, sel("setTemplate:"), 1) };
+        }
+        ns_image
+    }
+
+    unsafe fn ensure_target_class() -> *mut c_void {
+        REGISTER_TARGET_CLASS.call_once(|| {
+            let ns_object = unsafe { cls("NSObject") };
+            if ns_object.is_null() {
+                return;
+            }
+            let Ok(class_name) = CString::new("ZenPieMacTrayTarget") else {
+                return;
+            };
+            let target_cls = unsafe { objc_allocateClassPair(ns_object, class_name.as_ptr(), 0) };
+            if target_cls.is_null() {
+                return;
+            }
+            if let Ok(sig) = CString::new("v@:@") {
+                unsafe {
+                    class_addMethod(
+                        target_cls,
+                        sel("onShowWindow:"),
+                        on_show_window as *const c_void,
+                        sig.as_ptr(),
+                    );
+                    class_addMethod(
+                        target_cls,
+                        sel("onQuit:"),
+                        on_quit as *const c_void,
+                        sig.as_ptr(),
+                    );
+                }
+            }
+            unsafe { objc_registerClassPair(target_cls) };
+        });
+        unsafe { cls("ZenPieMacTrayTarget") }
+    }
+
+    pub(super) struct MacTray {
+        status_item: *mut c_void,
+        menu: *mut c_void,
+        target: *mut c_void,
+    }
+
+    impl MacTray {
+        /// 在 macOS 菜单栏安装单色模板状态图标及右键/左键下拉菜单。无头或不可用时安全返回 `None`。
+        pub(super) fn install(tx: UnboundedSender<TrayAction>) -> Option<Self> {
+            let sender_slot = TRAY_SENDER.get_or_init(|| Mutex::new(None));
+            if let Ok(mut guard) = sender_slot.lock() {
+                *guard = Some(tx);
+            }
+
+            unsafe {
+                let pool_cls = cls("NSAutoreleasePool");
+                let pool = if !pool_cls.is_null() {
+                    let a = msg0_ptr(pool_cls, sel("alloc"));
+                    if !a.is_null() {
+                        msg0_ptr(a, sel("init"))
+                    } else {
+                        null_mut()
+                    }
+                } else {
+                    null_mut()
+                };
+
+                let result = (|| -> Option<Self> {
+                    let bar_cls = cls("NSStatusBar");
+                    if bar_cls.is_null() {
+                        return None;
+                    }
+                    let bar = msg0_ptr(bar_cls, sel("systemStatusBar"));
+                    if bar.is_null() {
+                        return None;
+                    }
+                    let item = msg1_f64_ptr(
+                        bar,
+                        sel("statusItemWithLength:"),
+                        NS_VARIABLE_STATUS_ITEM_LENGTH,
+                    );
+                    if item.is_null() {
+                        return None;
+                    }
+                    let button = msg0_ptr(item, sel("button"));
+                    if button.is_null() {
+                        msg1_void(bar, sel("removeStatusItem:"), item);
+                        return None;
+                    }
+
+                    let target_cls = ensure_target_class();
+                    if target_cls.is_null() {
+                        msg1_void(bar, sel("removeStatusItem:"), item);
+                        return None;
+                    }
+                    let target_alloc = msg0_ptr(target_cls, sel("alloc"));
+                    let target = if target_alloc.is_null() {
+                        null_mut()
+                    } else {
+                        msg0_ptr(target_alloc, sel("init"))
+                    };
+                    if target.is_null() {
+                        msg1_void(bar, sel("removeStatusItem:"), item);
+                        return None;
+                    }
+
+                    let menu_cls = cls("NSMenu");
+                    let menu_alloc = if menu_cls.is_null() {
+                        null_mut()
+                    } else {
+                        msg0_ptr(menu_cls, sel("alloc"))
+                    };
+                    let menu = if menu_alloc.is_null() {
+                        null_mut()
+                    } else {
+                        msg1_ptr(menu_alloc, sel("initWithTitle:"), ns_string("ZenPie"))
+                    };
+                    if menu.is_null() {
+                        msg0_void(target, sel("release"));
+                        msg1_void(bar, sel("removeStatusItem:"), item);
+                        return None;
+                    }
+
+                    let show_item =
+                        make_menu_item("显示 ZenPie 主窗口", sel("onShowWindow:"), target);
+                    if !show_item.is_null() {
+                        msg1_void(menu, sel("addItem:"), show_item);
+                        msg0_void(show_item, sel("release"));
+                    }
+                    let item_cls = cls("NSMenuItem");
+                    if !item_cls.is_null() {
+                        let sep = msg0_ptr(item_cls, sel("separatorItem"));
+                        if !sep.is_null() {
+                            msg1_void(menu, sel("addItem:"), sep);
+                        }
+                    }
+                    let quit_item = make_menu_item("退出 ZenPie", sel("onQuit:"), target);
+                    if !quit_item.is_null() {
+                        msg1_void(menu, sel("addItem:"), quit_item);
+                        msg0_void(quit_item, sel("release"));
+                    }
+
+                    let img = create_template_brand_image();
+                    if !img.is_null() {
+                        msg1_void(button, sel("setImage:"), img);
+                        msg0_void(img, sel("release"));
+                    } else {
+                        msg1_void(button, sel("setTitle:"), ns_string("ZenPie"));
+                    }
+                    msg1_void(button, sel("setToolTip:"), ns_string("ZenPie"));
+                    msg1_void(item, sel("setMenu:"), menu);
+                    let _ = msg0_ptr(item, sel("retain"));
+
+                    Some(Self {
+                        status_item: item,
+                        menu,
+                        target,
+                    })
+                })();
+
+                if !pool.is_null() {
+                    msg0_void(pool, sel("drain"));
+                }
+                result
+            }
+        }
+
+        pub(super) fn shutdown(&mut self) {
+            if let Some(lock) = TRAY_SENDER.get()
+                && let Ok(mut guard) = lock.lock()
+            {
+                *guard = None;
+            }
+            if !self.status_item.is_null() {
+                unsafe {
+                    let bar_cls = cls("NSStatusBar");
+                    if !bar_cls.is_null() {
+                        let bar = msg0_ptr(bar_cls, sel("systemStatusBar"));
+                        if !bar.is_null() {
+                            msg1_void(bar, sel("removeStatusItem:"), self.status_item);
+                        }
+                    }
+                    msg0_void(self.status_item, sel("release"));
+                }
+                self.status_item = null_mut();
+            }
+            if !self.menu.is_null() {
+                unsafe { msg0_void(self.menu, sel("release")) };
+                self.menu = null_mut();
+            }
+            if !self.target.is_null() {
+                unsafe { msg0_void(self.target, sel("release")) };
+                self.target = null_mut();
+            }
+        }
+    }
+
+    impl Drop for MacTray {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows 通知区域托盘图标直接调用已启用的 windows::Win32::UI::Shell::Shell_NotifyIconW 与弹出菜单 API，零新增 Cargo 依赖"
+)]
+mod win_tray {
+    use std::ffi::c_void;
+    use std::sync::{Mutex, OnceLock, mpsc};
+    use std::thread::JoinHandle;
+
+    use tokio::sync::mpsc::UnboundedSender;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+        HICON, IMAGE_FLAGS, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    };
+    use windows::core::PCWSTR;
+
+    use super::{TrayAction, win_icon};
+
+    const TRAY_CALLBACK_MSG: u32 = WM_APP + 1;
+    const TRAY_ICON_UID: u32 = 1;
+    const MENU_ID_SHOW: usize = 1001;
+    const MENU_ID_QUIT: usize = 1002;
+
+    static WIN_TRAY_SENDER: OnceLock<Mutex<Option<UnboundedSender<TrayAction>>>> = OnceLock::new();
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn send_action(action: TrayAction) {
+        if let Some(lock) = WIN_TRAY_SENDER.get()
+            && let Ok(guard) = lock.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.send(action);
+        }
+    }
+
+    unsafe fn show_context_menu(hwnd: HWND) {
+        let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+            return;
+        };
+        let show_label = to_wide("显示 ZenPie 主窗口");
+        let quit_label = to_wide("退出 ZenPie");
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, MENU_ID_SHOW, PCWSTR(show_label.as_ptr())) };
+        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, MENU_ID_QUIT, PCWSTR(quit_label.as_ptr())) };
+
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            let _ = unsafe { SetForegroundWindow(hwnd) };
+            let cmd = unsafe {
+                TrackPopupMenu(
+                    menu,
+                    TPM_LEFTALIGN
+                        | TPM_BOTTOMALIGN
+                        | TPM_RIGHTBUTTON
+                        | TPM_RETURNCMD
+                        | TPM_NONOTIFY,
+                    pt.x,
+                    pt.y,
+                    None,
+                    hwnd,
+                    None,
+                )
+            };
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+            match cmd.0 as usize {
+                MENU_ID_SHOW => send_action(TrayAction::ShowMainWindow),
+                MENU_ID_QUIT => send_action(TrayAction::Quit),
+                _ => {}
+            }
+        }
+        let _ = unsafe { DestroyMenu(menu) };
+    }
+
+    unsafe extern "system" fn tray_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            TRAY_CALLBACK_MSG => {
+                let event = (lparam.0 & 0xFFFF) as u32;
+                match event {
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => send_action(TrayAction::ShowMainWindow),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_context_menu(hwnd) },
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = unsafe { DestroyWindow(hwnd) };
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                unsafe { PostQuitMessage(0) };
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    pub(super) struct WinTray {
+        hwnd_raw: usize,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl WinTray {
+        /// 在独立 Win32 消息线程上注册 `Shell_NotifyIconW` 托盘图标与右键菜单；失败时返回 `None`。
+        pub(super) fn install(tx: UnboundedSender<TrayAction>) -> Option<Self> {
+            let sender_slot = WIN_TRAY_SENDER.get_or_init(|| Mutex::new(None));
+            if let Ok(mut guard) = sender_slot.lock() {
+                *guard = Some(tx);
+            }
+
+            let (ready_tx, ready_rx) = mpsc::channel::<Option<usize>>();
+            let thread = std::thread::Builder::new()
+                .name("zenpie-win-tray".into())
+                .spawn(move || {
+                    let class_name = to_wide("ZenPieTrayHiddenWindow");
+                    let wc = WNDCLASSW {
+                        lpfnWndProc: Some(tray_wnd_proc),
+                        hInstance: HINSTANCE::default(),
+                        lpszClassName: PCWSTR(class_name.as_ptr()),
+                        ..Default::default()
+                    };
+                    let _ = unsafe { RegisterClassW(&wc) };
+
+                    let title = to_wide("ZenPie Tray");
+                    let Ok(hwnd) = (unsafe {
+                        CreateWindowExW(
+                            WINDOW_EX_STYLE(0),
+                            PCWSTR(class_name.as_ptr()),
+                            PCWSTR(title.as_ptr()),
+                            WS_OVERLAPPED,
+                            0,
+                            0,
+                            0,
+                            0,
+                            None,
+                            None,
+                            None,
+                            None::<*const c_void>,
+                        )
+                    }) else {
+                        let _ = ready_tx.send(None);
+                        return;
+                    };
+
+                    let hicon: HICON = win_icon::pick_ico_frame(win_icon::APP_ICO, 32)
+                        .and_then(|(slice, dim)| unsafe {
+                            CreateIconFromResourceEx(
+                                slice,
+                                true,
+                                win_icon::ICON_VERSION,
+                                dim,
+                                dim,
+                                IMAGE_FLAGS(0),
+                            )
+                            .ok()
+                        })
+                        .unwrap_or_default();
+
+                    let mut nid = NOTIFYICONDATAW {
+                        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                        hWnd: hwnd,
+                        uID: TRAY_ICON_UID,
+                        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+                        uCallbackMessage: TRAY_CALLBACK_MSG,
+                        hIcon: hicon,
+                        ..Default::default()
+                    };
+                    let tip: Vec<u16> = "ZenPie".encode_utf16().collect();
+                    for (dst, src) in nid.szTip.iter_mut().zip(tip.iter()) {
+                        *dst = *src;
+                    }
+
+                    if !unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool() {
+                        if !hicon.is_invalid() {
+                            let _ = unsafe { DestroyIcon(hicon) };
+                        }
+                        let _ = unsafe { DestroyWindow(hwnd) };
+                        let _ = ready_tx.send(None);
+                        return;
+                    }
+
+                    let _ = ready_tx.send(Some(hwnd.0 as usize));
+
+                    let mut msg = MSG::default();
+                    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+                        let _ = unsafe { TranslateMessage(&msg) };
+                        let _ = unsafe { DispatchMessageW(&msg) };
+                    }
+
+                    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
+                    if !hicon.is_invalid() {
+                        let _ = unsafe { DestroyIcon(hicon) };
+                    }
+                })
+                .ok()?;
+
+            match ready_rx.recv() {
+                Ok(Some(hwnd_raw)) if hwnd_raw != 0 => Some(Self {
+                    hwnd_raw,
+                    thread: Some(thread),
+                }),
+                _ => {
+                    let _ = thread.join();
+                    None
+                }
+            }
+        }
+
+        pub(super) fn shutdown(&mut self) {
+            if let Some(lock) = WIN_TRAY_SENDER.get()
+                && let Ok(mut guard) = lock.lock()
+            {
+                *guard = None;
+            }
+            if self.hwnd_raw != 0 {
+                let hwnd = HWND(self.hwnd_raw as *mut c_void);
+                let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                self.hwnd_raw = 0;
+            }
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    impl Drop for WinTray {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+}
+
+/// 跨平台原生系统托盘封装（Linux 或不可用环境自动降级为 `is_available() == false`）。
+struct NativeTray {
+    #[cfg(target_os = "macos")]
+    inner: Option<mac_tray::MacTray>,
+    #[cfg(windows)]
+    inner: Option<win_tray::WinTray>,
+    #[cfg(not(any(target_os = "macos", windows)))]
+    inner: Option<()>,
+}
+
+impl NativeTray {
+    fn disabled() -> Self {
+        Self { inner: None }
+    }
+
+    fn install(tx: UnboundedSender<TrayAction>) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                inner: mac_tray::MacTray::install(tx),
+            }
+        }
+        #[cfg(windows)]
+        {
+            Self {
+                inner: win_tray::WinTray::install(tx),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = tx;
+            Self { inner: None }
+        }
+    }
+
+    fn is_available(&self) -> bool {
+        self.inner.is_some()
+    }
+
+    fn shutdown(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(mut inner) = self.inner.take() {
+            inner.shutdown();
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            self.inner = None;
         }
     }
 }
@@ -338,6 +1272,7 @@ impl Drop for DesktopSingleInstance {
 /// 返回 `Ok(Some(guard))` 表示当前进程成为唯一实例；`Ok(None)` 表示已有实例在运行（已通知后可直接退出）。
 fn acquire_desktop_instance(
     runtime: &std::path::Path,
+    focus_tx: UnboundedSender<TrayAction>,
 ) -> std::io::Result<Option<DesktopSingleInstance>> {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, "zenpie-desktop");
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::io::Result<bool>>();
@@ -358,9 +1293,15 @@ fn acquire_desktop_instance(
                     Ok(server) => {
                         let _ = ready_tx.send(Ok(true));
                         let _ = server
-                            .serve(|_req| async { br#"{"ok":"focused"}"#.to_vec() }, async {
-                                let _ = stop_rx.await;
-                            })
+                            .serve(
+                                move |_req| {
+                                    let _ = focus_tx.send(TrayAction::ShowMainWindow);
+                                    async { br#"{"ok":"focused"}"#.to_vec() }
+                                },
+                                async {
+                                    let _ = stop_rx.await;
+                                },
+                            )
                             .await;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -389,6 +1330,272 @@ fn acquire_desktop_instance(
         Err(_) => {
             let _ = thread.join();
             Err(std::io::Error::other("单实例监听线程提前退出"))
+        }
+    }
+}
+
+/// 运行期主窗口与托盘共享状态（单线程 GPUI 主循环持有）。
+struct RuntimeState {
+    policy: LifecyclePolicy,
+    tray: NativeTray,
+    active_window: Option<AnyWindowHandle>,
+    active_shell: Option<Entity<AppShell>>,
+    active_store: Option<Entity<DesktopStore>>,
+    opening_window: bool,
+    explicit_quit: bool,
+    daemon_stopped: bool,
+    window_prefs: desktop::prefs::WindowPrefs,
+    explicit_size: bool,
+    shell_options: AppShellOptions,
+    is_demo_launch: bool,
+    worst_case: bool,
+    last_tab: NavTab,
+}
+
+fn build_window_options(
+    window_prefs: &desktop::prefs::WindowPrefs,
+    explicit_size: bool,
+    cx: &App,
+) -> WindowOptions {
+    let mut win_prefs = window_prefs.clone();
+    if !explicit_size {
+        let mut rects = Vec::new();
+        if let Some(primary) = cx.primary_display() {
+            let b = primary.visible_bounds();
+            rects.push((
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            ));
+        }
+        for d in cx.displays() {
+            let b = d.visible_bounds();
+            let rect = (
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            );
+            if !rects.contains(&rect) {
+                rects.push(rect);
+            }
+        }
+        win_prefs.clamp_to_displays(&rects);
+    }
+    let win_size = gpui_kit::size(px(win_prefs.width), px(win_prefs.height));
+    let bounds = match (win_prefs.x, win_prefs.y) {
+        (Some(x), Some(y)) => Bounds::new(point(px(x), px(y)), win_size),
+        _ => Bounds::centered(None, win_size, cx),
+    };
+    let window_bounds = if win_prefs.maximized && !explicit_size {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
+    // macOS 红绿灯垂直居中于 44px 顶部栏
+    WindowOptions {
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(gpui_kit::size(
+            px(size::MIN_WINDOW.0),
+            px(size::MIN_WINDOW.1),
+        )),
+        app_id: Some("dev.zenpie.desktop".into()),
+        titlebar: Some(TitlebarOptions {
+            title: Some("ZenPie".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.), px(15.))),
+        }),
+        ..TitleBar::window_options()
+    }
+}
+
+fn install_native_menus(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", QuitZenPie, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-q", QuitZenPie, None),
+        KeyBinding::new("ctrl-w", CloseWindow, None),
+    ]);
+
+    cx.set_menus(vec![Menu::new("ZenPie").items(vec![
+        MenuItem::action("显示 ZenPie 主窗口", ShowMainWindow),
+        MenuItem::separator(),
+        MenuItem::action("工作台", OpenWorkbench),
+        MenuItem::action("模型", OpenModels),
+        MenuItem::action("能力", OpenCapabilities),
+        MenuItem::separator(),
+        MenuItem::action("关闭窗口", CloseWindow),
+        MenuItem::action("退出 ZenPie", QuitZenPie),
+    ])]);
+
+    cx.set_dock_menu(vec![
+        MenuItem::action("显示 ZenPie 主窗口", ShowMainWindow),
+        MenuItem::separator(),
+        MenuItem::action("工作台", OpenWorkbench),
+        MenuItem::action("模型", OpenModels),
+        MenuItem::action("能力", OpenCapabilities),
+        MenuItem::separator(),
+        MenuItem::action("退出 ZenPie", QuitZenPie),
+    ]);
+}
+
+fn request_full_quit(state: &Rc<RefCell<RuntimeState>>, cx: &mut App) {
+    {
+        let mut st = state.borrow_mut();
+        st.explicit_quit = true;
+        st.tray.shutdown();
+    }
+    cx.quit();
+}
+
+/// 激活已有主窗口，或从托盘常驻态重新创建一扇全新工作台窗口。
+fn show_or_reopen_workbench(
+    state: &Rc<RefCell<RuntimeState>>,
+    target_tab: Option<NavTab>,
+    cx: &mut App,
+) {
+    if state.borrow().policy.is_gallery {
+        cx.activate(true);
+        return;
+    }
+
+    let (existing_win, existing_shell, opening) = {
+        let st = state.borrow();
+        (st.active_window, st.active_shell.clone(), st.opening_window)
+    };
+    if let Some(handle) = existing_win {
+        let updated = handle.update(cx, |_, window, cx| {
+            if let Some(tab) = target_tab
+                && let Some(shell) = existing_shell.as_ref()
+            {
+                shell.update(cx, |s, cx| s.set_active_tab(tab, cx));
+            }
+            window.activate_window();
+        });
+        if updated.is_ok() {
+            if let Some(tab) = target_tab {
+                state.borrow_mut().last_tab = tab;
+            }
+            cx.activate(true);
+            return;
+        }
+        let mut st = state.borrow_mut();
+        st.active_window = None;
+        st.active_shell = None;
+        st.active_store = None;
+    }
+    if opening {
+        if let Some(tab) = target_tab {
+            state.borrow_mut().last_tab = tab;
+        }
+        return;
+    }
+
+    let (options, initial_tab, shell_options, is_demo_launch, worst_case) = {
+        let mut st = state.borrow_mut();
+        st.opening_window = true;
+        let tab = target_tab.unwrap_or(st.last_tab);
+        st.last_tab = tab;
+        let opts = build_window_options(&st.window_prefs, st.explicit_size, cx);
+        let shell_opts = st.shell_options.with_initial_tab(tab);
+        (opts, tab, shell_opts, st.is_demo_launch, st.worst_case)
+    };
+
+    let state_for_build = Rc::clone(state);
+    let state_for_task = Rc::clone(state);
+    let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
+        #[cfg(windows)]
+        win_icon::apply_process_window_icons();
+
+        let store = if is_demo_launch {
+            let mode = if worst_case {
+                DemoMode::WorstCase
+            } else {
+                DemoMode::Normal
+            };
+            cx.new(|cx| DesktopStore::new_demo(mode, initial_tab, cx))
+        } else {
+            cx.new(|cx| DesktopStore::connect_live(initial_tab, cx))
+        };
+
+        let store_for_close = store.clone();
+        let state_for_close = Rc::clone(&state_for_build);
+        window.on_window_should_close(cx, move |_window, cx| {
+            let (explicit_quit, outcome) = {
+                let st = state_for_close.borrow();
+                (st.explicit_quit, st.policy.on_window_close())
+            };
+            if explicit_quit {
+                return true;
+            }
+            match outcome {
+                WindowCloseOutcome::CloseToTray => {
+                    let tab = store_for_close.read(cx).model().active_tab;
+                    store_for_close.update(cx, |s, _| s.close_for_tray());
+                    let mut st = state_for_close.borrow_mut();
+                    st.last_tab = tab;
+                    st.active_window = None;
+                    st.active_shell = None;
+                    st.active_store = None;
+                    true
+                }
+                WindowCloseOutcome::FullQuit => {
+                    request_full_quit(&state_for_close, cx);
+                    true
+                }
+            }
+        });
+
+        let shell = cx.new(|cx| AppShell::with_store(store.clone(), shell_options, window, cx));
+        let mut st = state_for_build.borrow_mut();
+        st.active_window = Some(window.window_handle());
+        st.active_shell = Some(shell.clone());
+        st.active_store = Some(store);
+        shell
+    });
+
+    cx.spawn(async move |cx| {
+        let res = open_task.await;
+        cx.update(|cx| {
+            let mut st = state_for_task.borrow_mut();
+            st.opening_window = false;
+            if let Ok((handle, shell)) = res {
+                st.active_window = Some(handle);
+                st.active_shell = Some(shell);
+                drop(st);
+                cx.activate(true);
+            }
+        });
+    })
+    .detach();
+}
+
+fn close_active_window_for_policy(state: &Rc<RefCell<RuntimeState>>, cx: &mut App) {
+    let outcome = state.borrow().policy.on_window_close();
+    match outcome {
+        WindowCloseOutcome::CloseToTray => {
+            let (win, store) = {
+                let mut st = state.borrow_mut();
+                st.active_shell = None;
+                (st.active_window.take(), st.active_store.take())
+            };
+            if let Some(store) = store {
+                let tab = store.read(cx).model().active_tab;
+                state.borrow_mut().last_tab = tab;
+                store.update(cx, |s, _| s.close_for_tray());
+            }
+            if let Some(handle) = win {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+        WindowCloseOutcome::FullQuit => {
+            request_full_quit(state, cx);
         }
     }
 }
@@ -449,6 +1656,7 @@ fn main() -> ExitCode {
         .try_init();
 
     let is_demo_launch = args.demo || args.worst_case;
+    let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel::<TrayAction>();
 
     // Phase 0：先秒读 config/desktop.json 恢复上次主题、窗口尺寸与页面（11 规范 §3.1 / §4.1）
     let saved_prefs = if !is_demo_launch
@@ -482,7 +1690,7 @@ fn main() -> ExitCode {
         && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None)
     {
         let _ = dirs.ensure();
-        match acquire_desktop_instance(&dirs.runtime) {
+        match acquire_desktop_instance(&dirs.runtime, tray_tx.clone()) {
             Ok(Some(guard)) => _single_instance = Some(guard),
             Ok(None) => {
                 #[cfg(windows)]
@@ -511,113 +1719,164 @@ fn main() -> ExitCode {
             }
         }
     }
-    gpui_kit::application()
-        .with_assets(desktop::icons::DesktopAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            TooltipDefaults::new()
-                .with_show_delay(Duration::from_millis(500))
-                .with_grace_period(Duration::from_millis(300))
-                .with_move_transition(false)
-                .install(cx);
-            desktop::theme::register_fonts(cx);
-            desktop::theme::apply_theme(initial_theme, cx);
-            bind_shell_keys(cx);
-            bind_workbench_keys(cx);
-            bind_models_keys(cx);
-            bind_capabilities_keys(cx);
-            let mut win_prefs = initial_window.clone();
-            if !explicit_size {
-                let mut rects = Vec::new();
-                if let Some(primary) = cx.primary_display() {
-                    let b = primary.visible_bounds();
-                    rects.push((
-                        f32::from(b.origin.x),
-                        f32::from(b.origin.y),
-                        f32::from(b.size.width),
-                        f32::from(b.size.height),
-                    ));
-                }
-                for d in cx.displays() {
-                    let b = d.visible_bounds();
-                    let rect = (
-                        f32::from(b.origin.x),
-                        f32::from(b.origin.y),
-                        f32::from(b.size.width),
-                        f32::from(b.size.height),
-                    );
-                    if !rects.contains(&rect) {
-                        rects.push(rect);
-                    }
-                }
-                win_prefs.clamp_to_displays(&rects);
-            }
-            let win_size = gpui_kit::size(px(win_prefs.width), px(win_prefs.height));
-            let bounds = match (win_prefs.x, win_prefs.y) {
-                (Some(x), Some(y)) => Bounds::new(point(px(x), px(y)), win_size),
-                _ => Bounds::centered(None, win_size, cx),
-            };
-            let window_bounds = if win_prefs.maximized && !explicit_size {
-                WindowBounds::Maximized(bounds)
-            } else {
-                WindowBounds::Windowed(bounds)
-            };
-            // 基于 TitleBar 的窗口选项：Windows / Linux 自绘窗口按钮并接管拖动，
-            // macOS 红绿灯垂直居中于 44px 顶部栏
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                window_min_size: Some(gpui_kit::size(
-                    px(size::MIN_WINDOW.0),
-                    px(size::MIN_WINDOW.1),
-                )),
-                app_id: Some("dev.zenpie.desktop".into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("ZenPie".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.), px(15.))),
-                }),
-                ..TitleBar::window_options()
-            };
-            let open_gallery = args.gallery;
-            let initial_tab = args.page.unwrap_or(NavTab::Workbench);
-            let shell_options = AppShellOptions::new()
-                .with_initial_tab(initial_tab)
-                .demo_mode(args.demo)
-                .worst_case(args.worst_case)
-                .with_orrery_pose(args.orrery.unwrap_or(CameraPose::Expanded));
-            if open_gallery {
-                gpui_kit::open_window(options, cx, move |window, cx| {
-                    #[cfg(windows)]
-                    win_icon::apply_process_window_icons();
-                    cx.new(|cx| GalleryView::new(window, cx))
-                })
-                .detach_and_log_err(cx);
-            } else {
-                gpui_kit::open_window(options, cx, move |window, cx| {
-                    #[cfg(windows)]
-                    win_icon::apply_process_window_icons();
-                    let store = if is_demo_launch {
-                        let mode = if args.worst_case {
-                            DemoMode::WorstCase
-                        } else {
-                            DemoMode::Normal
-                        };
-                        cx.new(|cx| DesktopStore::new_demo(mode, initial_tab, cx))
-                    } else {
-                        cx.new(|cx| DesktopStore::connect_live(initial_tab, cx))
-                    };
-                    cx.new(|cx| AppShell::with_store(store, shell_options, window, cx))
-                })
-                .detach_and_log_err(cx);
-            }
-            if let Some(after) = args.exit_after {
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(after).await;
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
-            }
+
+    let app = gpui_kit::application().with_assets(desktop::icons::DesktopAssets);
+    let reopen_tx = tray_tx.clone();
+    app.on_reopen(move |_cx| {
+        let _ = reopen_tx.send(TrayAction::ShowMainWindow);
+    });
+
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        TooltipDefaults::new()
+            .with_show_delay(Duration::from_millis(500))
+            .with_grace_period(Duration::from_millis(300))
+            .with_move_transition(false)
+            .install(cx);
+        desktop::theme::register_fonts(cx);
+        desktop::theme::apply_theme(initial_theme, cx);
+        bind_shell_keys(cx);
+        bind_workbench_keys(cx);
+        bind_models_keys(cx);
+        bind_capabilities_keys(cx);
+        install_native_menus(cx);
+
+        let tray = if LifecyclePolicy::should_init_tray(args.gallery, args.exit_after.is_some()) {
+            NativeTray::install(tray_tx.clone())
+        } else {
+            NativeTray::disabled()
+        };
+        let policy = LifecyclePolicy {
+            tray_available: tray.is_available(),
+            is_demo: is_demo_launch,
+            is_gallery: args.gallery,
+            has_exit_after: args.exit_after.is_some(),
+        };
+
+        let initial_tab = args.page.unwrap_or(NavTab::Workbench);
+        let shell_options = AppShellOptions::new()
+            .with_initial_tab(initial_tab)
+            .demo_mode(args.demo)
+            .worst_case(args.worst_case)
+            .with_orrery_pose(args.orrery.unwrap_or(CameraPose::Expanded));
+
+        let runtime_state = Rc::new(RefCell::new(RuntimeState {
+            policy,
+            tray,
+            active_window: None,
+            active_shell: None,
+            active_store: None,
+            opening_window: false,
+            explicit_quit: false,
+            daemon_stopped: false,
+            window_prefs: initial_window.clone(),
+            explicit_size,
+            shell_options,
+            is_demo_launch,
+            worst_case: args.worst_case,
+            last_tab: initial_tab,
+        }));
+
+        // 全局应用菜单 / Dock 菜单 / 快捷键动作
+        let st_show = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &ShowMainWindow, cx| {
+            show_or_reopen_workbench(&st_show, None, cx);
         });
+        let st_wb = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &OpenWorkbench, cx| {
+            show_or_reopen_workbench(&st_wb, Some(NavTab::Workbench), cx);
+        });
+        let st_models = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &OpenModels, cx| {
+            show_or_reopen_workbench(&st_models, Some(NavTab::Models), cx);
+        });
+        let st_caps = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &OpenCapabilities, cx| {
+            show_or_reopen_workbench(&st_caps, Some(NavTab::Capabilities), cx);
+        });
+        let st_close = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &CloseWindow, cx| {
+            close_active_window_for_policy(&st_close, cx);
+        });
+        let st_quit = Rc::clone(&runtime_state);
+        cx.on_action(move |_: &QuitZenPie, cx| {
+            request_full_quit(&st_quit, cx);
+        });
+
+        // 统一完整退出清理钩子（覆盖 ⌘Q、菜单/托盘退出、Linux 无托盘关窗及 StoreEvent::QuitRequested）：
+        // 清理托盘图标并优雅排空停止本机托管 zenpied，确保退出后零后台残留进程。
+        let st_on_quit = Rc::clone(&runtime_state);
+        cx.on_app_quit(move |cx| {
+            let should_stop = {
+                let mut st = st_on_quit.borrow_mut();
+                st.explicit_quit = true;
+                st.tray.shutdown();
+                if let Some(store) = st.active_store.take() {
+                    store.update(cx, |s, _| s.shutdown_daemon_now());
+                }
+                if st.policy.should_stop_local_daemon_on_quit() && !st.daemon_stopped {
+                    st.daemon_stopped = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            let bg = cx.background_executor().clone();
+            async move {
+                if should_stop && let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
+                    bg.spawn(async move {
+                        let _ = desktop::daemonctl::stop_local_daemon_blocking(
+                            &dirs.runtime,
+                            None,
+                            Duration::from_secs(4),
+                        );
+                    })
+                    .await;
+                }
+            }
+        })
+        .detach();
+
+        // 消费托盘图标、Dock on_reopen 与单实例 IPC 唤醒动作（纯事件驱动，零轮询开销）
+        let st_tray_loop = Rc::clone(&runtime_state);
+        cx.spawn(async move |cx| {
+            while let Some(action) = tray_rx.recv().await {
+                let st_inner = Rc::clone(&st_tray_loop);
+                cx.update(|cx| match action {
+                    TrayAction::ShowMainWindow => show_or_reopen_workbench(&st_inner, None, cx),
+                    TrayAction::Quit => request_full_quit(&st_inner, cx),
+                });
+            }
+        })
+        .detach();
+
+        if args.gallery {
+            let options = build_window_options(&initial_window, explicit_size, cx);
+            let st_gallery = Rc::clone(&runtime_state);
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                #[cfg(windows)]
+                win_icon::apply_process_window_icons();
+                let st_close = Rc::clone(&st_gallery);
+                window.on_window_should_close(cx, move |_, cx| {
+                    request_full_quit(&st_close, cx);
+                    true
+                });
+                cx.new(|cx| GalleryView::new(window, cx))
+            })
+            .detach_and_log_err(cx);
+        } else {
+            show_or_reopen_workbench(&runtime_state, Some(initial_tab), cx);
+        }
+
+        if let Some(after) = args.exit_after {
+            let st_timer = Rc::clone(&runtime_state);
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(after).await;
+                cx.update(|cx| request_full_quit(&st_timer, cx));
+            })
+            .detach();
+        }
+    });
     ExitCode::SUCCESS
 }
 
@@ -629,7 +1888,7 @@ mod tests {
     use desktop::tokens::ThemeMode;
     use desktop::ui::NavTab;
 
-    use super::{Args, CliAction, parse_args};
+    use super::{Args, CliAction, LifecyclePolicy, WindowCloseOutcome, parse_args};
 
     #[test]
     fn parses_version_and_help_flags() {
@@ -686,5 +1945,72 @@ mod tests {
         assert!(parse_args(["--unknown"]).is_err());
         assert!(parse_args(["--page", "invalid"]).is_err());
         assert!(parse_args(["--orrery", "invalid"]).is_err());
+    }
+
+    #[test]
+    fn lifecycle_policy_distinguishes_tray_close_from_full_quit() {
+        // 托盘初始化门禁：仅正常 / demo 模式安装托盘，gallery 与 --exit-after-ms 绝不挂托盘
+        assert!(LifecyclePolicy::should_init_tray(false, false));
+        assert!(!LifecyclePolicy::should_init_tray(true, false));
+        assert!(!LifecyclePolicy::should_init_tray(false, true));
+        assert!(!LifecyclePolicy::should_init_tray(true, true));
+
+        // 1. Live 模式 + 托盘可用：关闭窗口仅关闭主窗并保持 zenpied，显式退出则停止本机网关
+        let live_with_tray = LifecyclePolicy {
+            tray_available: true,
+            is_demo: false,
+            is_gallery: false,
+            has_exit_after: false,
+        };
+        assert_eq!(
+            live_with_tray.on_window_close(),
+            WindowCloseOutcome::CloseToTray
+        );
+        assert!(live_with_tray.should_stop_local_daemon_on_quit());
+
+        // 2. Live 模式 + 无可用托盘（如 Linux 无托盘桌面）：关闭窗口直接走完整退出并停止本机网关（PRODUCT.md:25）
+        let linux_no_tray = LifecyclePolicy {
+            tray_available: false,
+            is_demo: false,
+            is_gallery: false,
+            has_exit_after: false,
+        };
+        assert_eq!(
+            linux_no_tray.on_window_close(),
+            WindowCloseOutcome::FullQuit
+        );
+        assert!(linux_no_tray.should_stop_local_daemon_on_quit());
+
+        // 3. Demo 模式 + 托盘可用：关闭窗口可测试托盘驻留，但退出绝不误杀用户本机真实 zenpied
+        let demo_with_tray = LifecyclePolicy {
+            tray_available: true,
+            is_demo: true,
+            is_gallery: false,
+            has_exit_after: false,
+        };
+        assert_eq!(
+            demo_with_tray.on_window_close(),
+            WindowCloseOutcome::CloseToTray
+        );
+        assert!(!demo_with_tray.should_stop_local_daemon_on_quit());
+
+        // 4. --exit-after-ms 冒烟与 --gallery 画廊：强制关闭即退出且不碰真实 zenpied
+        let smoke = LifecyclePolicy {
+            tray_available: false,
+            is_demo: true,
+            is_gallery: false,
+            has_exit_after: true,
+        };
+        assert_eq!(smoke.on_window_close(), WindowCloseOutcome::FullQuit);
+        assert!(!smoke.should_stop_local_daemon_on_quit());
+
+        let gallery = LifecyclePolicy {
+            tray_available: true,
+            is_demo: false,
+            is_gallery: true,
+            has_exit_after: false,
+        };
+        assert_eq!(gallery.on_window_close(), WindowCloseOutcome::FullQuit);
+        assert!(!gallery.should_stop_local_daemon_on_quit());
     }
 }

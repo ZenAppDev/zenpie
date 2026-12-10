@@ -516,7 +516,10 @@ impl SyncDiffModal {
         if is_applying {
             return;
         }
-        store.update(cx, |s, cx| s.close_sync_diff_modal(cx));
+        store.update(cx, |s, cx| {
+            s.reset_sync_drift_decisions(cx);
+            s.close_sync_diff_modal(cx);
+        });
         if let Some(cb) = on_dismiss {
             cb(window, cx);
         }
@@ -974,6 +977,104 @@ impl SyncDiffModal {
             )
     }
 
+    fn render_drift_banner(
+        modal_id: &ElementId,
+        drift_path: &str,
+        busy: bool,
+        store: &Entity<DesktopStore>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let skip_store = store.clone();
+        let overwrite_store = store.clone();
+        let skip_path = drift_path.to_string();
+        let overwrite_path = drift_path.to_string();
+
+        v_flex()
+            .id((modal_id.clone(), "drift-banner"))
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.md)
+            .gap(tokens.spacing.sm)
+            .bg(c.warn_soft)
+            .border_b_1()
+            .border_color(c.warn_line)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px_to_rems(14.0))
+                            .text_color(c.warn_fg)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(c.ink)
+                            .zp_text(tokens.typography.name, &fonts)
+                            .child("检测到受管文件已被本机手动修改，已暂停自动覆盖"),
+                    ),
+            )
+            .child(
+                OverflowTooltipText::new((modal_id.clone(), "drift-path"), drift_path.to_string())
+                    .role(tokens.typography.mono)
+                    .color(c.warn_fg)
+                    .w_full(),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        div()
+                            .id((modal_id.clone(), "drift-skip-slot"))
+                            .test_support()
+                            .flex_shrink_0()
+                            .child(
+                                ZpButton::new((modal_id.clone(), "drift-skip"))
+                                    .secondary()
+                                    .label("保留本机手改（跳过此文件）")
+                                    .disabled(busy)
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        let target = skip_path.clone();
+                                        skip_store.update(cx, |s, cx| {
+                                            s.skip_drifted_sync_file(&target, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id((modal_id.clone(), "drift-overwrite-slot"))
+                            .test_support()
+                            .flex_shrink_0()
+                            .child(
+                                ZpButton::new((modal_id.clone(), "drift-overwrite"))
+                                    .ghost()
+                                    .label("仍用 ZenPie 覆盖此文件")
+                                    .disabled(busy)
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        let target = overwrite_path.clone();
+                                        overwrite_store.update(cx, |s, cx| {
+                                            s.overwrite_drifted_sync_file(&target, cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+    }
+
     fn render_sheet_body(
         modal_id: &ElementId,
         session_key: &SharedString,
@@ -1025,6 +1126,11 @@ impl SyncDiffModal {
         }
 
         let Some(diff) = session.diff.as_ref() else {
+            let empty_copy = if session.drift_path.is_some() {
+                "请选择保留本机手改或覆盖此文件后重新生成变更预览。"
+            } else {
+                "暂无变更预览"
+            };
             return body.child(
                 v_flex()
                     .w_full()
@@ -1037,7 +1143,7 @@ impl SyncDiffModal {
                         div()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.body, &fonts)
-                            .child("暂无变更预览"),
+                            .child(empty_copy),
                     ),
             );
         };
@@ -1370,7 +1476,7 @@ impl RenderOnce for SyncDiffModal {
         let key_dismiss = on_dismiss.clone();
 
         let applying = session.applying;
-        let can_apply = session.is_ready_to_apply();
+        let can_apply = session.is_ready_to_apply() && session.drift_path.is_none();
         let confirm_label = sync_confirm_button_label(session.is_unsync, applying);
 
         let close_btn = div()
@@ -1414,7 +1520,9 @@ impl RenderOnce for SyncDiffModal {
                     .disabled(!can_apply)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         apply_store.update(cx, |s, cx| {
-                            s.apply_sync_diff(cx);
+                            if s.apply_sync_diff(cx) && s.model().is_demo() {
+                                s.reset_sync_drift_decisions(cx);
+                            }
                         });
                     }),
             );
@@ -1464,6 +1572,15 @@ impl RenderOnce for SyncDiffModal {
             scrim_bg.a *= p;
         }
 
+        let drift_banner = session.drift_path.as_deref().map(|drift_path| {
+            Self::render_drift_banner(
+                &modal_id,
+                drift_path,
+                session.loading || applying,
+                &store,
+                cx,
+            )
+        });
         let view_handles = SyncModalViewHandles {
             selected_file: selected_file_state,
             raw_expanded: raw_expanded_state,
@@ -1578,35 +1695,44 @@ impl RenderOnce for SyncDiffModal {
                     )
                     .child(close_btn),
             )
-            // 2. 可选事实错误横幅（使用 AA 对比度 err_fg）
-            .when_some(session.error.clone(), |this, err_msg| {
-                this.child(
-                    h_flex()
-                        .id((modal_id.clone(), "error-banner"))
-                        .w_full()
-                        .flex_shrink_0()
-                        .px(tokens.spacing.xl)
-                        .py(tokens.spacing.sm)
-                        .gap(tokens.spacing.sm)
-                        .bg(c.err_soft)
-                        .border_b_1()
-                        .border_color(c.err_line)
-                        .items_center()
-                        .child(
-                            Icon::new(IconName::CircleAlert)
-                                .size(px_to_rems(14.0))
-                                .text_color(c.err_fg),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(c.err_fg)
-                                .zp_text(tokens.typography.body, &fonts)
-                                .child(err_msg),
-                        ),
-                )
-            })
+            // 2a. 外部手改漂移（Drift）逐文件决议横幅（克制 warn 色调，提供保留手改 / 确认覆盖两项显式按钮）
+            .when_some(drift_banner, |this, banner| this.child(banner))
+            // 2b. 可选事实错误横幅（非漂移冲突时使用 AA 对比度 err_fg）
+            .when_some(
+                session
+                    .drift_path
+                    .is_none()
+                    .then(|| session.error.clone())
+                    .flatten(),
+                |this, err_msg| {
+                    this.child(
+                        h_flex()
+                            .id((modal_id.clone(), "error-banner"))
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(tokens.spacing.xl)
+                            .py(tokens.spacing.sm)
+                            .gap(tokens.spacing.sm)
+                            .bg(c.err_soft)
+                            .border_b_1()
+                            .border_color(c.err_line)
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(px_to_rems(14.0))
+                                    .text_color(c.err_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(c.err_fg)
+                                    .zp_text(tokens.typography.body, &fonts)
+                                    .child(err_msg),
+                            ),
+                    )
+                },
+            )
             // 3. 语义变更摘要 + 可折叠虚拟化原文统一 Diff
             .child(body_el)
             // 4. 内凹 bench 底栏：还原接入前快照 + 取消 + 确认写入
@@ -2265,5 +2391,198 @@ mod tests {
             cmd,
             crate::session::Command::ApplyAgentSync { plugin_id, .. } if plugin_id == "agent-claude"
         ));
+    }
+
+    #[gpui_kit::test]
+    async fn sync_diff_modal_drift_banner_supports_skip_and_overwrite_replan(
+        cx: &mut TestAppContext,
+    ) {
+        use tokio::sync::mpsc::unbounded_channel;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+        });
+
+        // 1. Live 模式：收到 AgentSyncDrift 后渲染冲突横幅，分别验证「跳过」与「覆盖」立即重算预览
+        let (cmd_tx, mut cmd_rx) = unbounded_channel();
+        let (upd_tx, upd_rx) = unbounded_channel();
+        let live_store =
+            cx.new(|cx| DesktopStore::from_live_channel(NavTab::Workbench, cmd_tx, upd_rx, cx));
+
+        let _ = upd_tx.send(crate::session::Update::AgentSyncDrift {
+            plugin_id: "agent-claude".into(),
+            path: "~/.claude/CLAUDE.md".into(),
+            message: "~/.claude/CLAUDE.md 已被手动修改，已暂停自动覆盖".into(),
+        });
+        cx.run_until_parked();
+
+        let (live_handle, _live_host) = cx
+            .update(|cx| {
+                let s = live_store.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_window, cx| cx.new(|cx| ModalTestHost::new(s, cx)),
+                )
+            })
+            .await
+            .expect("open live drift modal window");
+
+        cx.update_window(live_handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find((ElementId::from("sync-diff-modal"), "drift-banner"))
+                    .is_some(),
+                "漂移暂停时应展示冲突决议横幅"
+            );
+            assert!(
+                window
+                    .try_find((ElementId::from("sync-diff-modal"), "drift-skip-slot"))
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find((ElementId::from("sync-diff-modal"), "drift-overwrite-slot"))
+                    .is_some()
+            );
+
+            // 点击「保留本机手改（跳过此文件）」立即记录并重算
+            window.click((ElementId::from("sync-diff-modal"), "drift-skip-slot"), cx);
+            window.render_frame(cx);
+        })
+        .expect("click drift skip");
+
+        cx.update(|cx| {
+            let model = live_store.read(cx).model();
+            assert!(
+                model
+                    .sync_drift_skip_paths()
+                    .contains("~/.claude/CLAUDE.md")
+            );
+            assert!(model.sync_drift_path().is_none());
+        });
+        let skip_cmd = cmd_rx
+            .try_recv()
+            .expect("PlanAgentSyncWithDrift command sent after skip");
+        assert!(matches!(
+            skip_cmd,
+            crate::session::Command::PlanAgentSyncWithDrift {
+                ref plugin_id,
+                ref skip_paths,
+                ref overwrite_paths,
+                ..
+            } if plugin_id == "agent-claude"
+                && skip_paths.contains("~/.claude/CLAUDE.md")
+                && overwrite_paths.is_empty()
+        ));
+
+        // 后端回报第二个文件的漂移，点击「仍用 ZenPie 覆盖此文件」
+        let _ = upd_tx.send(crate::session::Update::AgentSyncDrift {
+            plugin_id: "agent-claude".into(),
+            path: "~/.claude/skills/docstrata/SKILL.md".into(),
+            message: "~/.claude/skills/docstrata/SKILL.md 已被手动修改，已暂停自动覆盖".into(),
+        });
+        cx.run_until_parked();
+
+        cx.update_window(live_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(
+                (ElementId::from("sync-diff-modal"), "drift-overwrite-slot"),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .expect("click drift overwrite");
+
+        let overwrite_cmd = cmd_rx
+            .try_recv()
+            .expect("PlanAgentSyncWithDrift command sent after overwrite");
+        assert!(matches!(
+            overwrite_cmd,
+            crate::session::Command::PlanAgentSyncWithDrift {
+                ref plugin_id,
+                ref skip_paths,
+                ref overwrite_paths,
+                ..
+            } if plugin_id == "agent-claude"
+                && skip_paths.contains("~/.claude/CLAUDE.md")
+                && overwrite_paths.contains("~/.claude/skills/docstrata/SKILL.md")
+        ));
+
+        // 2. Demo 模式：触发漂移后选择覆盖，立即展示精确覆盖 Diff 供用户核对后点击确认写入
+        let demo_store =
+            cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Workbench, cx));
+        cx.update(|cx| {
+            demo_store.update(cx, |s, cx| {
+                assert!(s.trigger_demo_sync_drift("claude", cx));
+            });
+        });
+
+        let (demo_handle, _demo_host) = cx
+            .update(|cx| {
+                let s = demo_store.clone();
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(960.0), px(640.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |_window, cx| cx.new(|cx| ModalTestHost::new(s, cx)),
+                )
+            })
+            .await
+            .expect("open demo drift modal window");
+
+        cx.update_window(demo_handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find((ElementId::from("sync-diff-modal"), "drift-banner"))
+                    .is_some()
+            );
+            window.click(
+                (ElementId::from("sync-diff-modal"), "drift-overwrite-slot"),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find((ElementId::from("sync-diff-modal"), "drift-banner"))
+                    .is_none(),
+                "决议后冲突横幅应关闭并切换为可审阅的覆盖 Diff"
+            );
+            assert!(
+                window
+                    .try_find((ElementId::from("sync-diff-modal"), "diff-viewer"))
+                    .is_some(),
+                "覆盖决议后应立即可见精确原文 Diff"
+            );
+        })
+        .expect("demo drift overwrite shows diff");
+
+        cx.update(|cx| {
+            let model = demo_store.read(cx).model();
+            let modal = model.sync_diff_modal.as_ref().expect("ready modal");
+            assert!(modal.is_ready_to_apply());
+            assert!(modal.drift_path.is_none());
+            assert!(
+                modal
+                    .diff
+                    .as_ref()
+                    .is_some_and(|d| d.files.iter().any(|f| f.path == "~/.claude/CLAUDE.md"))
+            );
+        });
     }
 }

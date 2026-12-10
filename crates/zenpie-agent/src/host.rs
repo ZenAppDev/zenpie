@@ -32,7 +32,7 @@ use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
 use crate::skills_library::{BUILTIN_SKILLS_HUB_ID, LocalSettings};
-use crate::sync::{Preview, SyncError, SyncExecutor};
+use crate::sync::{DriftPolicy, Preview, SyncError, SyncExecutor};
 
 const LEDGER_FILE: &str = "agent-trust-ledger.toml";
 const ACTIVE_FILE: &str = "agent-active.json";
@@ -1314,6 +1314,7 @@ impl LocalHost {
         function: &str,
         agent_id: &str,
         input: Value,
+        drift_policy: &DriftPolicy,
     ) -> Result<Preview, HostError> {
         let candidate = self.active_agent(id)?;
         let out = self
@@ -1328,9 +1329,11 @@ impl LocalHost {
                 plan.agent
             )));
         }
-        Ok(self
-            .executor
-            .preview(&plan, &candidate.manifest.capabilities)?)
+        Ok(self.executor.preview_with_policy(
+            &plan,
+            &candidate.manifest.capabilities,
+            drift_policy,
+        )?)
     }
 
     /// `plan-sync` → 预览（不落盘）。
@@ -1340,7 +1343,20 @@ impl LocalHost {
         agent_id: &str,
         input: Value,
     ) -> Result<Preview, HostError> {
-        self.plan(id, "plan-sync", agent_id, input).await
+        self.plan_sync_with_policy(id, agent_id, input, &DriftPolicy::default())
+            .await
+    }
+
+    /// 带外部漂移（Drift）逐文件决议策略的 `plan-sync` → 预览（不落盘）。
+    pub async fn plan_sync_with_policy(
+        &self,
+        id: &str,
+        agent_id: &str,
+        input: Value,
+        drift_policy: &DriftPolicy,
+    ) -> Result<Preview, HostError> {
+        self.plan(id, "plan-sync", agent_id, input, drift_policy)
+            .await
     }
 
     /// `plan-unsync` → 预览（不落盘）。
@@ -1350,7 +1366,20 @@ impl LocalHost {
         agent_id: &str,
         input: Value,
     ) -> Result<Preview, HostError> {
-        self.plan(id, "plan-unsync", agent_id, input).await
+        self.plan_unsync_with_policy(id, agent_id, input, &DriftPolicy::default())
+            .await
+    }
+
+    /// 带外部漂移（Drift）逐文件决议策略的 `plan-unsync` → 预览（不落盘）。
+    pub async fn plan_unsync_with_policy(
+        &self,
+        id: &str,
+        agent_id: &str,
+        input: Value,
+        drift_policy: &DriftPolicy,
+    ) -> Result<Preview, HostError> {
+        self.plan(id, "plan-unsync", agent_id, input, drift_policy)
+            .await
     }
 
     /// 用户确认后落盘，返回快照 id，并原子更新 `state/agent-sync-state.json`（11 规范 §3.2）。

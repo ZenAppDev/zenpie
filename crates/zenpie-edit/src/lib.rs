@@ -7,5 +7,5 @@ mod markdown;
 mod toml;
 
 pub use jsonc::{JsoncEditError, edit_jsonc};
-pub use markdown::{BlockError, edit_managed_markdown};
+pub use markdown::{BlockError, edit_managed_markdown, edit_managed_markdown_with_options};
 pub use toml::{TomlEditError, edit_toml};
