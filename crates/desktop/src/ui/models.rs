@@ -86,6 +86,7 @@ const LIST_ROW_FIXED_OVERHEAD_PX: f32 = 48.0 + 17.0 + 16.0 + 220.0 + 16.0 + 16.0
 const METER_COL_WIDTH_PX: f32 = 152.0;
 const AGENTS_COL_WIDTH_PX: f32 = 108.0;
 const QUOTA_COL_WIDTH_PX: f32 = 148.0;
+const QUOTA_COL_WIDE_WIDTH_PX: f32 = 160.0;
 const LATENCY_COL_WIDTH_PX: f32 = 60.0;
 const CHEVRON_COL_WIDTH_PX: f32 = 16.0;
 const ROW_COL_GAP_PX: f32 = 12.0;
@@ -113,28 +114,28 @@ pub(crate) struct PoolRowColumnBudget {
 impl PoolRowColumnBudget {
     /// 根据当前视口宽度计算列表行各列预算。
     pub(crate) fn for_viewport(viewport_w_px: f32) -> Self {
+        let (vernier_ticks, vernier_major_every, quota_col_px) =
+            if viewport_w_px < COMPACT_VERNIER_VIEWPORT_THRESHOLD_PX {
+                (QUOTA_VERNIER_COMPACT_TICKS, 4, QUOTA_COL_WIDTH_PX)
+            } else {
+                (QUOTA_VERNIER_TICKS, 5, QUOTA_COL_WIDE_WIDTH_PX)
+            };
         let fixed_without_models = LIST_ROW_FIXED_OVERHEAD_PX
             + METER_COL_WIDTH_PX
             + ROW_COL_GAP_PX
             + AGENTS_COL_WIDTH_PX
             + ROW_COL_GAP_PX
-            + QUOTA_COL_WIDTH_PX
+            + quota_col_px
             + LATENCY_COL_WIDTH_PX
             + ROW_COL_GAP_PX
             + ROW_COL_GAP_PX
             + CHEVRON_COL_WIDTH_PX;
         let models_col_px =
             (viewport_w_px - fixed_without_models - ROW_RIGHT_SAFETY_MARGIN_PX).clamp(64.0, 440.0);
-        let (vernier_ticks, vernier_major_every) =
-            if viewport_w_px < COMPACT_VERNIER_VIEWPORT_THRESHOLD_PX {
-                (QUOTA_VERNIER_COMPACT_TICKS, 4)
-            } else {
-                (QUOTA_VERNIER_TICKS, 5)
-            };
         Self {
             meter_col_px: METER_COL_WIDTH_PX,
             agents_col_px: AGENTS_COL_WIDTH_PX,
-            quota_col_px: QUOTA_COL_WIDTH_PX,
+            quota_col_px,
             latency_col_px: LATENCY_COL_WIDTH_PX,
             models_col_px,
             vernier_ticks,
@@ -180,17 +181,8 @@ pub fn bind_models_keys(cx: &mut App) {
     ]);
 }
 
-#[cfg(test)]
-fn register_test_target<E: gpui_kit::test::TestSupportExt + IntoElement>(
-    el: E,
-) -> gpui_kit::AnyElement {
+fn register_test_target<E: gpui_kit::TestSupportExt + IntoElement>(el: E) -> gpui_kit::AnyElement {
     el.test_support().into_any_element()
-}
-
-#[cfg(not(test))]
-#[inline]
-fn register_test_target<E: IntoElement>(el: E) -> gpui_kit::AnyElement {
-    el.into_any_element()
 }
 
 // ============================================================================
@@ -2328,9 +2320,9 @@ impl ModelsView {
                 balance_display,
                 ..
             } => {
-                // 窄列表行超限时以紧凑 `"142%"` 配合 `err_fg` 呈现，完整 `"已用 142%（超限）"` 见悬停与抽屉
+                // 窄列表行超限时以紧凑 `"超限 142%"` 配合 `err_fg` 明确区分于剩余百分比，完整说明见悬停与抽屉
                 let row_readout = if is_over_limit {
-                    format!("{:.0}%", used_pct)
+                    format!("超限 {:.0}%", used_pct)
                 } else {
                     readout.clone()
                 };

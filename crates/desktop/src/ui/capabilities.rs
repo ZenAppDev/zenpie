@@ -170,17 +170,8 @@ impl CapabilityFilter {
     }
 }
 
-#[cfg(test)]
-fn register_test_target<E: gpui_kit::test::TestSupportExt + IntoElement>(
-    el: E,
-) -> gpui_kit::AnyElement {
+fn register_test_target<E: gpui_kit::TestSupportExt + IntoElement>(el: E) -> gpui_kit::AnyElement {
     el.test_support().into_any_element()
-}
-
-#[cfg(not(test))]
-#[inline]
-fn register_test_target<E: IntoElement>(el: E) -> gpui_kit::AnyElement {
-    el.into_any_element()
 }
 
 #[derive(Debug, Clone)]
@@ -1076,7 +1067,7 @@ impl CapabilitiesView {
                     .child("类型"),
             )
             .child(
-                h_flex().h(px_to_rems(24.0)).items_center().child(
+                h_flex().h(tokens.height.control).items_center().child(
                     div()
                         .text_color(c.ink)
                         .zp_text(tokens.typography.control, &fonts)
@@ -1130,18 +1121,9 @@ impl CapabilitiesView {
                 )
                 .child(
                     h_flex()
-                        .h(px_to_rems(24.0))
+                        .h(tokens.height.control)
                         .items_center()
                         .gap(tokens.spacing.xs)
-                        // 遵循 The Fixed Position Rule：5×5px 状态点永久挂载，仅驱动透明度显隐，零 9px 位移
-                        .child(
-                            div()
-                                .size(tokens.layout.status_dot_size)
-                                .flex_shrink_0()
-                                .rounded(tokens.radius.full)
-                                .bg(if show_err_dot { c.err } else { c.live })
-                                .opacity(if show_err_dot { 1.0 } else { lit_alpha }),
-                        )
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -1149,6 +1131,16 @@ impl CapabilitiesView {
                                 .zp_text(tokens.typography.mono, &fonts)
                                 .zp_tabular_nums()
                                 .child(value_text),
+                        )
+                        // 遵循 The Fixed Position Rule：5×5px 状态点永久挂载于数值之后，
+                        // 仅驱动透明度显隐，保证「延迟」与数值左缘严格对齐且零位移闪烁
+                        .child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .flex_shrink_0()
+                                .rounded(tokens.radius.full)
+                                .bg(if show_err_dot { c.err } else { c.live })
+                                .opacity(if show_err_dot { 1.0 } else { lit_alpha }),
                         )
                         .when_some(test_btn, |el, btn| el.child(btn)),
                 )
@@ -1162,7 +1154,7 @@ impl CapabilitiesView {
                         .child("来源"),
                 )
                 .child(
-                    h_flex().h(px_to_rems(24.0)).items_center().child(
+                    h_flex().h(tokens.height.control).items_center().child(
                         div()
                             .text_color(c.ink_2)
                             .zp_text(tokens.typography.control, &fonts)
@@ -1171,9 +1163,12 @@ impl CapabilitiesView {
                 )
         };
 
-        let tool_id_static = tool_id.clone();
-        let tool_id_dynamic = tool_id.clone();
-        let is_static = load_mode == LoadMode::Static;
+        let tool_id_for_mode = tool_id.clone();
+        let active_load_mode = if load_mode == LoadMode::Dynamic {
+            "dynamic"
+        } else {
+            "static"
+        };
         let load_mode_col = v_flex()
             .gap(tokens.spacing.xs)
             .items_end()
@@ -1184,46 +1179,24 @@ impl CapabilitiesView {
                     .child("加载方式"),
             )
             .child(
-                h_flex()
-                    .h(px_to_rems(24.0))
-                    .items_center()
-                    .gap(tokens.spacing.xs)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("cap-load-static-{tool_id}")))
-                            .px(tokens.spacing.xs)
-                            .py(tokens.spacing.xxs)
-                            .rounded(tokens.radius.sm)
-                            .text_color(if is_static { c.ink } else { c.ink_3 })
-                            .zp_text(tokens.typography.control, &fonts)
-                            .when(is_static, |el| el.bg(c.bench))
-                            .when(!is_static, |el| {
-                                el.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_load_mode(&tool_id_static, LoadMode::Static, cx);
-                            }))
-                            .child("常驻"),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("cap-load-dynamic-{tool_id}")))
-                            .px(tokens.spacing.xs)
-                            .py(tokens.spacing.xxs)
-                            .rounded(tokens.radius.sm)
-                            .text_color(if !is_static { c.ink } else { c.ink_3 })
-                            .zp_text(tokens.typography.control, &fonts)
-                            .when(!is_static, |el| el.bg(c.bench))
-                            .when(is_static, |el| {
-                                el.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.set_load_mode(&tool_id_dynamic, LoadMode::Dynamic, cx);
-                            }))
-                            .child("按需"),
-                    ),
+                SegmentedUnderline::new(
+                    SharedString::from(format!("cap-load-mode-{tool_id}")),
+                    vec![
+                        SegmentItem::new("static", "常驻"),
+                        SegmentItem::new("dynamic", "按需"),
+                    ],
+                    active_load_mode,
+                )
+                .on_select(cx.listener(
+                    move |this, selected: &SharedString, _, cx| {
+                        let next = if selected.as_ref() == "dynamic" {
+                            LoadMode::Dynamic
+                        } else {
+                            LoadMode::Static
+                        };
+                        this.set_load_mode(&tool_id_for_mode, next, cx);
+                    },
+                )),
             );
 
         let mut meta_section = v_flex()

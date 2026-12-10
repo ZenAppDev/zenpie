@@ -42,7 +42,7 @@ const USAGE: &str = "\
   --theme <light|dark>                    初始主题
   --demo                                  以离线演示模式启动，不连接本机 zenpied
   --gallery                               启动 M1 基础组件与 Token 验收画廊
-  --worst-case                            启用极端数据压测夹具（配合 break-ui）
+  --worst-case                            启用极端测试数据
   --page <workbench|models|capabilities>  初始打开页签
   --orrery <expanded|operational>         天体仪 Hero 初始镜头姿态（344px 展开 / 86px 操作）
   --size <WxH>                            初始窗口尺寸（如 1400x880）

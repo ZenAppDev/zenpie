@@ -375,6 +375,7 @@ pub enum StoreEvent {
 struct DemoRollbackSnapshot {
     previous_snapshot: Option<String>,
     previous_policy: AgentSyncPolicy,
+    previous_synced_policy: Option<AgentSyncPolicy>,
     previous_synced: BTreeMap<(Capability, String), bool>,
     previous_desired: BTreeMap<(Capability, String), bool>,
 }
@@ -446,6 +447,8 @@ pub struct DesktopModel {
     matrix_rows: Vec<MatrixRow>,
     /// 已写入各 Agent 原生配置文件的基线分配真值：`(norm_agent_id, capability, tool_id) -> bool`。
     synced_assignments: BTreeMap<(String, Capability, String), bool>,
+    /// 已写入各 Agent 原生配置文件的同步策略基线（用于判断接管模式 / 默认模型是否真实发生变更）。
+    synced_policies: BTreeMap<String, AgentSyncPolicy>,
     /// 尚未写入 Agent 原生配置的待同步变更清单（严格由 `matrix_rows` 与 `synced_assignments` 派生）。
     pending_assignments: Vec<PendingAssignmentChange>,
     eligibility: CapabilityEligibility,
@@ -540,6 +543,7 @@ impl DesktopModel {
             skills: Vec::new(),
             matrix_rows: Vec::new(),
             synced_assignments: BTreeMap::new(),
+            synced_policies: BTreeMap::new(),
             pending_assignments: Vec::new(),
             eligibility: CapabilityEligibility::default(),
             protocol_status: ProtocolStatus::default(),
@@ -610,8 +614,10 @@ impl DesktopModel {
 
         // 从 DemoDataset 初始 matrix_rows 与 pending_assignments 反推各 Agent 已落盘基线
         let mut synced_assignments = BTreeMap::new();
+        let mut synced_policies = BTreeMap::new();
         for agent in &dataset.agents {
             let norm_agent = normalize_agent_id(&agent.agent_id);
+            synced_policies.insert(norm_agent.clone(), agent.policy.clone());
             for row in &dataset.matrix_rows {
                 if !dataset
                     .eligibility
@@ -662,6 +668,7 @@ impl DesktopModel {
         model.skills = dataset.skills;
         model.matrix_rows = dataset.matrix_rows;
         model.synced_assignments = synced_assignments;
+        model.synced_policies = synced_policies;
         model.eligibility = dataset.eligibility;
         model.protocol_status = dataset.protocol_status;
         model.model_policy = dataset.model_policy;
@@ -863,6 +870,12 @@ impl DesktopModel {
     /// 当前尚未写入 Agent 原生配置的全部待同步变更。
     pub fn pending_assignments(&self) -> &[PendingAssignmentChange] {
         &self.pending_assignments
+    }
+
+    /// 指定 Agent 上次已落盘的同步策略基线（用于语义变更摘要区分真实变更与上下文信息）。
+    pub fn synced_agent_policy(&self, agent_or_plugin_id: &str) -> Option<&AgentSyncPolicy> {
+        let norm = normalize_agent_id(agent_or_plugin_id);
+        self.synced_policies.get(&norm)
     }
 
     /// 待写入原生配置的变更总条数（用于页头计数与导航 `warn` 提示点）。
@@ -2568,6 +2581,7 @@ impl DesktopModel {
             DemoRollbackSnapshot {
                 previous_snapshot: agent.last_snapshot.clone(),
                 previous_policy: agent.policy.clone(),
+                previous_synced_policy: self.synced_policies.get(&norm_agent).cloned(),
                 previous_synced,
                 previous_desired,
             },
@@ -2578,6 +2592,8 @@ impl DesktopModel {
                 target.policy.mode = AgentOwnershipMode::Private;
                 target.last_snapshot = Some(snapshot_id.clone());
                 target.pending_sync = false;
+                self.synced_policies
+                    .insert(norm_agent.clone(), target.policy.clone());
             }
             // 解绑后将该 Agent 的已落盘标记清零
             for row in &self.matrix_rows {
@@ -2681,6 +2697,10 @@ impl DesktopModel {
             } else {
                 norm_agent.clone()
             };
+        if let Some(prev_synced_policy) = record.previous_synced_policy {
+            self.synced_policies
+                .insert(norm_agent.clone(), prev_synced_policy);
+        }
 
         self.recompute_pending_assignments();
         self.mark_event_lit(format!("agent:{norm_agent}"));
@@ -3138,6 +3158,9 @@ impl DesktopModel {
     fn seed_missing_synced_baselines(&mut self) {
         for agent in &self.agents {
             let norm = normalize_agent_id(&agent.agent_id);
+            self.synced_policies
+                .entry(norm.clone())
+                .or_insert_with(|| agent.policy.clone());
             for row in &self.matrix_rows {
                 if !self
                     .eligibility
@@ -3178,6 +3201,8 @@ impl DesktopModel {
                 agent.last_snapshot = Some(snap);
             }
             agent.pending_sync = false;
+            self.synced_policies
+                .insert(norm_agent.to_string(), agent.policy.clone());
         }
     }
 

@@ -2406,7 +2406,7 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
-        // 3. 固定 110px 备援池槽位（无备援时以静音「无备援」占位，绝不消失或跳动）
+        // 3. 固定 164px 备援池槽位（无备援时以静音「无备援」占位，绝不消失或跳动）
         let fallback_slot = if let Some(fb) = &routing.fallback_pool {
             let fb_id = fb.pool_id.clone();
             let tip = fb.tooltip.clone();
@@ -2416,7 +2416,7 @@ impl WorkbenchView {
             h_flex()
                 .id(SharedString::from(format!("wb-pool-meter:{fb_id}")))
                 .test_support()
-                .w(px_to_rems(110.0))
+                .w(px_to_rems(164.0))
                 .h(tokens.height.control)
                 .flex_shrink_0()
                 .px(tokens.spacing.xs)
@@ -2449,7 +2449,7 @@ impl WorkbenchView {
             h_flex()
                 .id("wb-fallback-empty")
                 .test_support()
-                .w(px_to_rems(110.0))
+                .w(px_to_rems(164.0))
                 .h(tokens.height.control)
                 .flex_shrink_0()
                 .px(tokens.spacing.xs)
@@ -3238,7 +3238,13 @@ fn render_model_picker_popover_content(
                         cx.notify();
                     });
                 })
-                .child(svg().path(ZENPIE_MARK_ICON).size(px_to_rems(14.0))),
+                .child(
+                    svg()
+                        .path(ZENPIE_MARK_ICON)
+                        .size(px_to_rems(14.0))
+                        .text_color(if all_active { c.ink } else { c.ink_3 })
+                        .flex_shrink_0(),
+                ),
         )
         .children(data.providers.iter().map(|provider| {
             let is_on = active_provider == Some(provider.id.as_str());
@@ -3282,7 +3288,9 @@ fn render_model_picker_popover_content(
                 .child(
                     svg()
                         .path(provider_icon_path(&provider.id))
-                        .size(px_to_rems(14.0)),
+                        .size(px_to_rems(14.0))
+                        .text_color(if is_on { c.ink } else { c.ink_3 })
+                        .flex_shrink_0(),
                 )
         }));
 

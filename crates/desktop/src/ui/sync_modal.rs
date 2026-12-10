@@ -280,11 +280,20 @@ pub fn build_semantic_changes(
     }
 
     if let Some(agent) = agent {
+        let synced_policy = model.synced_agent_policy(&agent.agent_id);
+        let mode_changed = synced_policy.is_some_and(|synced| synced.mode != agent.policy.mode);
+        let model_changed =
+            synced_policy.is_some_and(|synced| synced.default_model != agent.policy.default_model);
+
         rows.push(SemanticChangeRow {
             label: "接管模式".to_string(),
             detail: ownership_mode_display_label(agent.policy.mode).to_string(),
             detail_is_mono: false,
-            tone: StatusTone::Warn,
+            tone: if mode_changed {
+                StatusTone::Warn
+            } else {
+                StatusTone::Neutral
+            },
         });
 
         let active_model = agent
@@ -297,7 +306,11 @@ pub fn build_semantic_changes(
                 label: "默认模型".to_string(),
                 detail: model_slug.to_string(),
                 detail_is_mono: true,
-                tone: StatusTone::Warn,
+                tone: if model_changed {
+                    StatusTone::Warn
+                } else {
+                    StatusTone::Neutral
+                },
             });
         }
     }
@@ -1140,7 +1153,8 @@ impl SyncDiffModal {
                         .change_background(true)
                         .header_visible(true)
                         .sticky_header(true)
-                        .soft_wrap(true)
+                        // 关闭 soft_wrap：gpui-component 0.13.0 仅在确定行高下才不会把 Bars 的 h_full 塌缩为 0px，同时启用横向滚动
+                        .soft_wrap(false)
                         .render_header(move |file, _window, cx| {
                             render_diff_file_header(&header_modal_id, file, cx)
                         }),
@@ -1712,15 +1726,17 @@ mod tests {
             .expect("claude sync session created");
         let rows = build_semantic_changes(&model, &session);
         assert!(
-            rows.iter()
-                .any(|r| r.label == "接管模式" && r.detail == "完全接管"),
-            "语义摘要应含接管模式: {rows:?}"
+            rows.iter().any(|r| r.label == "接管模式"
+                && r.detail == "完全接管"
+                && r.tone == StatusTone::Neutral),
+            "仅工具变更时未修改的接管模式应保持 Neutral: {rows:?}"
         );
         assert!(
             rows.iter().any(|r| r.label == "默认模型"
                 && r.detail == "claude-opus-4-6"
-                && r.detail_is_mono),
-            "语义摘要应含默认模型: {rows:?}"
+                && r.detail_is_mono
+                && r.tone == StatusTone::Neutral),
+            "仅工具变更时未修改的默认模型应保持 Neutral: {rows:?}"
         );
         assert!(
             rows.iter()
@@ -1737,16 +1753,57 @@ mod tests {
             .expect("opencode sync session created");
         let oc_rows = build_semantic_changes(&model, &oc_session);
         assert!(
-            oc_rows
-                .iter()
-                .any(|r| r.label == "接管模式" && r.detail == "合并接管"),
-            "Merge 模式语义摘要必须为「合并接管」: {oc_rows:?}"
+            oc_rows.iter().any(|r| r.label == "接管模式"
+                && r.detail == "合并接管"
+                && r.tone == StatusTone::Neutral),
+            "Merge 模式未改动接管方式时应为 Neutral「合并接管」: {oc_rows:?}"
         );
         assert!(
             oc_rows
                 .iter()
                 .any(|r| r.detail == "移除能力" && r.tone == StatusTone::Err),
             "待移除能力应以 Err 色标明「移除能力」: {oc_rows:?}"
+        );
+
+        // 真实修改接管模式与默认模型后，仅改动字段标为 Warn
+        let mut next_policy = model
+            .find_agent("opencode")
+            .expect("opencode exists")
+            .policy
+            .clone();
+        next_policy.mode = AgentOwnershipMode::FullTakeover;
+        assert!(model.save_agent_sync_policy("opencode", next_policy.clone()));
+        let _ = model.begin_plan_agent_sync("opencode", false);
+        let mode_changed_session = model
+            .sync_diff_modal
+            .clone()
+            .expect("opencode mode change session");
+        let mode_changed_rows = build_semantic_changes(&model, &mode_changed_session);
+        assert!(
+            mode_changed_rows.iter().any(|r| r.label == "接管模式"
+                && r.detail == "完全接管"
+                && r.tone == StatusTone::Warn),
+            "接管模式发生变更时应标为 Warn: {mode_changed_rows:?}"
+        );
+        assert!(
+            mode_changed_rows
+                .iter()
+                .any(|r| r.label == "默认模型" && r.tone == StatusTone::Neutral),
+            "未修改默认模型时应继续保持 Neutral: {mode_changed_rows:?}"
+        );
+        next_policy.default_model = Some("gpt-5.4".to_string());
+        assert!(model.save_agent_sync_policy("opencode", next_policy));
+        let _ = model.begin_plan_agent_sync("opencode", false);
+        let model_changed_session = model
+            .sync_diff_modal
+            .clone()
+            .expect("opencode model change session");
+        let model_changed_rows = build_semantic_changes(&model, &model_changed_session);
+        assert!(
+            model_changed_rows.iter().any(|r| r.label == "默认模型"
+                && r.detail == "gpt-5.4"
+                && r.tone == StatusTone::Warn),
+            "默认模型发生变更时应标为 Warn: {model_changed_rows:?}"
         );
 
         // 解绑模式语义摘要使用正式清晰文案
