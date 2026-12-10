@@ -108,6 +108,9 @@ impl VernierSpring {
     /// - `reduced_motion == true` 时立即吸附到新目标且速度归零。
     pub fn set_target(&mut self, target: f64, reduced_motion: bool) {
         let target = sanitize_finite(target, self.target);
+        if !reduced_motion && !self.settled && (target - self.target).abs() <= f64::EPSILON {
+            return;
+        }
         self.target = target;
         if reduced_motion {
             self.position = target;

@@ -55,6 +55,15 @@ pub const RING_III_RADIUS_RATIO: f64 = 2.519_842_099_789_746_4;
 /// 纪元刻度经度差在此阈值（度）以内时出现对齐线。
 pub const ALIGNMENT_THRESHOLD_DEG: f64 = 3.0;
 
+/// I 环初始纪元经度偏移（度，与 HTML 原型 `74°` 一致，使首次合相落在正前方开阔天区）。
+pub const RING_I_EPOCH_OFFSET_DEG: f64 = 74.0;
+
+/// 首次 I–II 环纪元对齐时刻（秒，此后按 240s 周期对齐）。
+pub const RING_I_II_FIRST_ALIGNMENT_SECS: f64 = 12.0;
+
+/// 首次 I–III 环纪元对齐时刻（秒，此后按 160s 周期对齐）。
+pub const RING_I_III_FIRST_ALIGNMENT_SECS: f64 = 34.0;
+
 /// I 环模型密钥池等距排布间隔（度，`cos 36° = φ/2`）。
 pub const POOL_SPACING_DEG: f64 = 36.0;
 
@@ -522,10 +531,28 @@ impl RingId {
         TAU / self.period_secs()
     }
 
+    /// 初始纪元经度偏移（rad，与 HTML 原型 `zenpie-orrery.html:1733-1738` 对齐）。
+    ///
+    /// 使 I–II 环首次在 `t ≈ 12s` 对齐（周期 240s），I–III 环首次在 `t ≈ 34s` 对齐（周期 160s）。
+    #[must_use]
+    pub const fn epoch_offset_rad(self) -> f64 {
+        let r1_epoch = RING_I_EPOCH_OFFSET_DEG * PI / 180.0;
+        let w1 = TAU / RING_I_PERIOD_SECS;
+        match self {
+            RingId::RingI => r1_epoch,
+            RingId::RingII => {
+                r1_epoch + (w1 - TAU / RING_II_PERIOD_SECS) * RING_I_II_FIRST_ALIGNMENT_SECS
+            }
+            RingId::RingIII => {
+                r1_epoch + (w1 - TAU / RING_III_PERIOD_SECS) * RING_I_III_FIRST_ALIGNMENT_SECS
+            }
+        }
+    }
+
     /// 给定轨道仿真时间 `orbit_time_secs` 时的纪元刻度经度（rad，`[0, 2π)`）。
     #[must_use]
     pub fn epoch_longitude_rad(self, orbit_time_secs: f64) -> f64 {
-        (self.angular_velocity() * orbit_time_secs).rem_euclid(TAU)
+        (self.epoch_offset_rad() + self.angular_velocity() * orbit_time_secs).rem_euclid(TAU)
     }
 }
 
@@ -1123,6 +1150,15 @@ pub struct OrreryAgentInput {
     pub enabled_tool_ids: Vec<String>,
 }
 
+/// 单个 Agent 在天体仪悬停预览时的遥测元数据（不改动 `OrreryAgentInput` 结构，保持上游兼容）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AgentOrreryMeta {
+    /// 该 Agent 当前实时 TPS（不接管或空闲时为 `0.0`）。
+    pub tps: f64,
+    /// 该 Agent 最近或中位首字延迟（ms），无数据时为 `None`。
+    pub ttft_ms: Option<u32>,
+}
+
 /// 天体仪场景中的单把 API Key 输入描述。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrreryKeyInput {
@@ -1325,6 +1361,276 @@ pub struct MatrixDot {
     pub halftone_coverage: f64,
     /// 对象级状态染色（有向涟漪经过时携带，`Neutral` 表示中性色）。
     pub tint: NodeStatus,
+}
+
+/// 静态点阵布局缓存键（按量化视口尺寸、姿态与主题索引）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BaseDotGridKey {
+    pub width_px: i32,
+    pub height_px: i32,
+    pub morph_hundredths: i32,
+    pub is_dark: bool,
+    pub operational: bool,
+    pub scale_hundredths: i32,
+}
+
+/// 预计算的静态点阵单元：缓存引力透镜坐标、核心清空因子、固定颗粒与半色调过渡带，
+/// 使静止巡航帧免于每帧执行数千次 `sin/cos/hypot/smoothstep`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CachedBaseDot {
+    pub grid_x: f32,
+    pub grid_y: f32,
+    pub lensed_x: f32,
+    pub lensed_y: f32,
+    pub col: u16,
+    pub row: u16,
+    pub grain: f32,
+    pub core_alpha: f32,
+    pub halftone_coverage: f32,
+    pub halftone_side_px: f32,
+    pub base_alpha: f32,
+    pub base_size_px: f32,
+}
+
+/// 缓存的基础点阵布局与低开销可分离背景波表。
+#[derive(Debug, Clone, Default)]
+pub struct CachedBaseDotGrid {
+    pub key: Option<BaseDotGridKey>,
+    pub cols: usize,
+    pub rows: usize,
+    pub ox: f64,
+    pub oy: f64,
+    pub plate_x: f64,
+    pub morph_m: f64,
+    pub is_dark: bool,
+    pub last_wave_orbit_time: f64,
+    pub dots: Vec<CachedBaseDot>,
+    col_sin: Vec<f32>,
+    col_cos: Vec<f32>,
+    row_sin: Vec<f32>,
+    row_cos: Vec<f32>,
+}
+
+impl CachedBaseDotGrid {
+    /// 构建量化缓存键。
+    #[must_use]
+    pub fn make_key(
+        viewport_width: f64,
+        morph_m: f64,
+        is_dark: bool,
+        scale_factor: f64,
+    ) -> BaseDotGridKey {
+        let operational = morph_m > 0.99;
+        let height = if operational {
+            HERO_HEIGHT_OPERATIONAL_PX
+        } else {
+            hero_height_for_morph(morph_m)
+        };
+        BaseDotGridKey {
+            width_px: (viewport_width / 2.0).round() as i32 * 2,
+            height_px: height.round() as i32,
+            morph_hundredths: if operational {
+                100
+            } else {
+                (morph_m.clamp(0.0, 1.0) * 100.0).round() as i32
+            },
+            is_dark,
+            operational,
+            scale_hundredths: (scale_factor * 100.0).round() as i32,
+        }
+    }
+
+    /// 确保点阵基础布局与当前视口/姿态/主题同步；静止帧命中缓存时零几何重建，
+    /// 仅在轨道时间推进 `>= 0.25s` 时以 `O(cols + rows)` 可分离查表刷新缓慢背景漂移。
+    ///
+    /// 返回 `true` 表示本次触发了完整几何重建（用于测试校验缓存命中）。
+    pub fn ensure_synced(
+        &mut self,
+        viewport_width: f64,
+        morph_m: f64,
+        orbit_time_secs: f64,
+        is_dark: bool,
+        scale_factor: f64,
+    ) -> bool {
+        let width = if viewport_width.is_finite() && viewport_width > 0.0 {
+            viewport_width
+        } else {
+            1200.0
+        };
+        let key = Self::make_key(width, morph_m, is_dark, scale_factor);
+        if self.key == Some(key) {
+            if (orbit_time_secs - self.last_wave_orbit_time).abs() >= 0.25 {
+                self.refresh_slow_drift(orbit_time_secs);
+            }
+            return false;
+        }
+
+        let m = if key.operational {
+            1.0
+        } else {
+            morph_m.clamp(0.0, 1.0)
+        };
+        let height = if key.operational {
+            HERO_HEIGHT_OPERATIONAL_PX
+        } else {
+            hero_height_for_morph(m)
+        };
+        let center = orrery_center(width, height, m);
+        let k = core_k_for_morph(m);
+        let plate_x = plate_x_for_morph(m);
+
+        let cols = (width / DOT_GRID_SPACING_PX).ceil() as usize + 1;
+        let rows = (height / DOT_GRID_SPACING_PX).ceil() as usize + 1;
+        let ox = ((width - ((cols - 1) as f64) * DOT_GRID_SPACING_PX) * 0.5).round();
+        let oy = 5.0;
+
+        let lens_l2 = (27.0 * k).powi(2);
+        let lens_influence_r = 280.0 * k + 60.0;
+        let clear_in = 30.0 * k;
+        let clear_out = 54.0 * k;
+        let max_y = if key.operational {
+            HERO_HEIGHT_OPERATIONAL_PX
+        } else {
+            height + DOT_GRID_SPACING_PX * 0.5
+        };
+
+        self.dots.clear();
+        self.dots.reserve(cols * rows);
+        self.key = Some(key);
+        self.cols = cols;
+        self.rows = rows;
+        self.ox = ox;
+        self.oy = oy;
+        self.plate_x = plate_x;
+        self.morph_m = m;
+        self.is_dark = is_dark;
+
+        for row in 0..rows {
+            let base_y = oy + (row as f64) * DOT_GRID_SPACING_PX;
+            if base_y > max_y {
+                break;
+            }
+            for col in 0..cols {
+                let base_x = ox + (col as f64) * DOT_GRID_SPACING_PX;
+                if base_x > width + DOT_GRID_SPACING_PX * 0.5 {
+                    break;
+                }
+
+                let halftone_coverage = if plate_x > -HALFTONE_SEAM_WIDTH_PX + 1e-4 {
+                    smoothstep(plate_x + HALFTONE_SEAM_WIDTH_PX, plate_x, base_x)
+                } else {
+                    0.0
+                };
+
+                // 完全被左侧实面覆盖的格子直接跳过，零绘制原语
+                if halftone_coverage > 0.999 && base_x + DOT_GRID_SPACING_PX * 0.5 <= plate_x {
+                    continue;
+                }
+
+                let halftone_side_px = if halftone_coverage > 0.001 {
+                    ((DOT_GRID_SPACING_PX * halftone_coverage.powf(0.85) * 2.0).round() * 0.5)
+                        .clamp(0.0, DOT_GRID_SPACING_PX)
+                } else {
+                    0.0
+                };
+
+                let dx_core = base_x - center.x;
+                let dy_core = base_y - center.y;
+                let core_dist_sq = dx_core * dx_core + dy_core * dy_core;
+                let mut lensed_x = base_x;
+                let mut lensed_y = base_y;
+                let core_alpha = if core_dist_sq < lens_influence_r * lens_influence_r {
+                    let core_dist = core_dist_sq.sqrt();
+                    if core_dist > 1e-4 {
+                        let fall = (1.0 - core_dist / lens_influence_r).powi(2);
+                        let push = (lens_l2 / core_dist.max(16.0)) * fall;
+                        lensed_x += (dx_core / core_dist) * push;
+                        lensed_y += (dy_core / core_dist) * push;
+                        smoothstep(clear_in, clear_out, core_dist)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    1.0
+                };
+
+                // 核心内部彻底淡出且不在半色调过渡带内的点无需进入缓存
+                if core_alpha <= 0.005 && halftone_coverage <= 0.001 {
+                    continue;
+                }
+
+                let grain = deterministic_unit(
+                    (col as u64).wrapping_mul(997) ^ (row as u64).wrapping_mul(31),
+                    42,
+                ) as f32;
+
+                self.dots.push(CachedBaseDot {
+                    grid_x: base_x as f32,
+                    grid_y: base_y as f32,
+                    lensed_x: snap_to_device_pixel(lensed_x, scale_factor) as f32,
+                    lensed_y: snap_to_device_pixel(lensed_y, scale_factor) as f32,
+                    col: col as u16,
+                    row: row as u16,
+                    grain,
+                    core_alpha: core_alpha as f32,
+                    halftone_coverage: halftone_coverage as f32,
+                    halftone_side_px: halftone_side_px as f32,
+                    base_alpha: 0.0,
+                    base_size_px: 1.0,
+                });
+            }
+        }
+
+        self.refresh_slow_drift(orbit_time_secs);
+        true
+    }
+
+    fn refresh_slow_drift(&mut self, orbit_time_secs: f64) {
+        self.last_wave_orbit_time = orbit_time_secs;
+        self.col_sin.resize(self.cols, 0.0);
+        self.col_cos.resize(self.cols, 0.0);
+        self.row_sin.resize(self.rows, 0.0);
+        self.row_cos.resize(self.rows, 0.0);
+
+        let phase_x = TAU * orbit_time_secs / BACKGROUND_NOISE_MIN_PERIOD_SECS;
+        let phase_y = TAU * orbit_time_secs / 31.0;
+        for col in 0..self.cols {
+            let gx = self.ox + (col as f64) * DOT_GRID_SPACING_PX;
+            let (s, c) = (gx * 0.019 + phase_x).sin_cos();
+            self.col_sin[col] = s as f32;
+            self.col_cos[col] = c as f32;
+        }
+        for row in 0..self.rows {
+            let gy = self.oy + (row as f64) * DOT_GRID_SPACING_PX;
+            let (s, c) = (gy * 0.026 - phase_y).sin_cos();
+            self.row_sin[row] = s as f32;
+            self.row_cos[row] = c as f32;
+        }
+
+        // 展开态适度提升点阵对比度，对齐 hero-light.png / hero-dark.png（操作态保持轻柔克制）
+        let base_dot_a = if self.is_dark { 0.075_f32 } else { 0.085_f32 };
+        let expanded_boost = 1.0 + 0.24 * (1.0 - self.morph_m as f32);
+        let scale_a = base_dot_a * expanded_boost;
+
+        for dot in &mut self.dots {
+            let c_ix = usize::from(dot.col);
+            let r_ix = usize::from(dot.row);
+            let n1 = self.col_sin[c_ix] * self.row_cos[r_ix];
+            let n2 = self.col_cos[c_ix] * self.row_sin[r_ix];
+            let bg_wave = 0.5 + 0.5 * (0.58 * n1 + 0.42 * n2);
+            let cmb = bg_wave * 0.75 + dot.grain * 0.25;
+            let intensity = (0.58 + 0.62 * cmb) * dot.core_alpha;
+            let fade_out = (1.0 - dot.halftone_coverage).clamp(0.0, 1.0);
+            dot.base_alpha = (scale_a * intensity * fade_out).clamp(0.0, 0.78);
+            dot.base_size_px = if intensity > 1.48 {
+                2.0
+            } else if cmb > 0.72 {
+                1.5
+            } else {
+                1.0
+            };
+        }
+    }
 }
 
 /// 投影后的 Agent 节点（西侧子午弧固定位，永不漂移）。
@@ -1566,6 +1872,14 @@ impl DirectionalRipple {
         }
     }
 
+    /// 该涟漪在当前年龄下影响半径上限（px），超出此半径能量 `< 1e-4` 可直接跳过。
+    #[must_use]
+    pub fn max_influence_radius(&self) -> f64 {
+        let front_r = self.speed_px_per_sec * self.age_secs.max(0.0);
+        let sigma = self.width_px.max(4.0);
+        front_r + sigma * 4.5
+    }
+
     /// 计算波在位置 `point` 处的 `(位移向量, 亮度增量)` 贡献。
     #[must_use]
     pub fn sample_at(&self, point: Vec2) -> (Vec2, f64) {
@@ -1573,8 +1887,18 @@ impl DirectionalRipple {
             return (Vec2::default(), 0.0);
         }
         let rel = point - self.origin;
-        let dist = rel.length();
-        if dist < 1e-4 {
+        let front_r = self.speed_px_per_sec * self.age_secs;
+        let sigma = self.width_px.max(4.0);
+        let max_r = front_r + sigma * 4.5;
+        if rel.x.abs() > max_r || rel.y.abs() > max_r {
+            return (Vec2::default(), 0.0);
+        }
+        let dist_sq = rel.x * rel.x + rel.y * rel.y;
+        if dist_sq < 1e-8 || dist_sq > max_r * max_r {
+            return (Vec2::default(), 0.0);
+        }
+        let dist = dist_sq.sqrt();
+        if !self.has_back_rebound && dist < front_r - sigma * 4.5 {
             return (Vec2::default(), 0.0);
         }
         let radial_dir = Vec2::new(rel.x / dist, rel.y / dist);
@@ -1584,8 +1908,6 @@ impl DirectionalRipple {
         let life_t = (self.age_secs / self.lifetime_secs).clamp(0.0, 1.0);
         let decay = (1.0 - life_t) * (1.0 - life_t);
 
-        let front_r = self.speed_px_per_sec * self.age_secs;
-        let sigma = self.width_px.max(4.0);
         let delta_r = dist - front_r;
         let front_env = (-0.5 * (delta_r / sigma).powi(2)).exp();
 
@@ -1704,6 +2026,8 @@ pub struct OrrerySimulation {
     /// 是否已完成首次场景同步。
     has_synced_scene: bool,
     agents: BTreeMap<String, TrackedAgent>,
+    /// 当前悬停聚焦的 Agent ID（优先高亮该 Agent 及其连接密钥池导管）。
+    hovered_agent_id: Option<String>,
     /// Agent 对象级状态覆盖（供上层同步冲突/待同步状态而不改动 `OrreryAgentInput` 结构体）。
     agent_statuses: HashMap<String, NodeStatus>,
     pools: BTreeMap<String, TrackedPool>,
@@ -1744,6 +2068,7 @@ impl OrrerySimulation {
             core_cloud: ZenPiePointCloud::generate(),
             has_synced_scene: false,
             agents: BTreeMap::new(),
+            hovered_agent_id: None,
             agent_statuses: HashMap::new(),
             pools: BTreeMap::new(),
             pool_glints: HashMap::new(),
@@ -1850,6 +2175,77 @@ impl OrrerySimulation {
     #[must_use]
     pub fn ripples(&self) -> &[DirectionalRipple] {
         &self.ripples
+    }
+
+    /// 是否正在执行双镜头姿态过渡。
+    #[must_use]
+    pub fn is_pose_transitioning(&self) -> bool {
+        self.pose_transition.is_some()
+    }
+
+    /// 是否存在尚未释放的排队路由。
+    #[must_use]
+    pub fn has_pending_routes(&self) -> bool {
+        !self.pending_routes.is_empty()
+    }
+
+    /// 是否存在正在绽放或衰减的工具星芒。
+    #[must_use]
+    pub fn has_active_starburst(&self) -> bool {
+        self.tools.values().any(|t| t.starburst_age.is_some())
+    }
+
+    /// 是否存在正在衰减的密钥池抵达微闪。
+    #[must_use]
+    pub fn has_active_glints(&self) -> bool {
+        !self.pool_glints.is_empty()
+    }
+
+    /// 是否存在节点淡入/淡出或槽位平滑重排动画。
+    #[must_use]
+    pub fn has_node_transitions(&self) -> bool {
+        self.agents.values().any(|a| {
+            a.fading_out || a.opacity < 1.0 - 1e-4 || (a.target_slot_pos - a.slot_pos).abs() > 1e-4
+        }) || self.pools.values().any(|p| {
+            p.fading_out || p.opacity < 1.0 - 1e-4 || (p.target_slot_pos - p.slot_pos).abs() > 1e-4
+        }) || self
+            .tools
+            .values()
+            .any(|t| t.fading_out || t.opacity < 1.0 - 1e-4)
+    }
+
+    /// 当前是否需要高频 60–120Hz 动画帧（开场、姿态变换、路由、星芒、微闪、涟漪或节点过渡）。
+    #[must_use]
+    pub fn has_high_rate_activity(&self) -> bool {
+        !self.startup_complete()
+            || self.is_pose_transitioning()
+            || !self.active_routes.is_empty()
+            || !self.pending_routes.is_empty()
+            || !self.ripples.is_empty()
+            || self.has_active_starburst()
+            || self.has_active_glints()
+            || self.has_node_transitions()
+    }
+
+    /// 只读访问 Agent 对象级状态映射。
+    #[must_use]
+    pub fn agent_statuses(&self) -> &HashMap<String, NodeStatus> {
+        &self.agent_statuses
+    }
+
+    /// 读取当前悬停聚焦的 Agent ID。
+    #[must_use]
+    pub fn hovered_agent(&self) -> Option<&str> {
+        self.hovered_agent_id.as_deref()
+    }
+
+    /// 设置或清除当前悬停聚焦的 Agent ID；返回是否发生变化。
+    pub fn set_hovered_agent(&mut self, agent_id: Option<String>) -> bool {
+        if self.hovered_agent_id == agent_id {
+            return false;
+        }
+        self.hovered_agent_id = agent_id;
+        true
     }
 
     /// 切换镜头姿态：收起 360ms、展开 440ms，曲线 `ease-drawer`；途中反向时按剩余距离比例缩放时长；`reduced_motion` 下直切。
@@ -2379,7 +2775,12 @@ impl OrrerySimulation {
             self.last_viewport_width
         };
         let m = self.morph_m;
-        let height = hero_height_for_morph(m);
+        let operational = m > 0.99;
+        let height = if operational {
+            HERO_HEIGHT_OPERATIONAL_PX
+        } else {
+            hero_height_for_morph(m)
+        };
         let center = orrery_center(width, height, m);
         let k = core_k_for_morph(m);
         let plate_x = plate_x_for_morph(m);
@@ -2396,10 +2797,15 @@ impl OrrerySimulation {
         let lens_influence_r = 280.0 * k + 60.0;
         let clear_in = 30.0 * k;
         let clear_out = 54.0 * k;
+        let max_y = if operational {
+            HERO_HEIGHT_OPERATIONAL_PX
+        } else {
+            height + DOT_GRID_SPACING_PX * 0.5
+        };
 
         for row in 0..rows {
             let base_y = oy + (row as f64) * DOT_GRID_SPACING_PX;
-            if base_y > height + DOT_GRID_SPACING_PX * 0.5 {
+            if base_y > max_y {
                 break;
             }
             for col in 0..cols {
@@ -2540,7 +2946,7 @@ impl OrrerySimulation {
                 if let Some(tool) = self.tools.get(tid) {
                     let arrival_orbit_time = self.orbit_time_secs + total_duration;
                     let base_lon = golden_angle_longitude_rad(tool.golden_index);
-                    let pred_lon = (base_lon + tool.ring.angular_velocity() * arrival_orbit_time)
+                    let pred_lon = (base_lon + tool.ring.epoch_longitude_rad(arrival_orbit_time))
                         .rem_euclid(TAU);
                     (Some(pred_lon), Some(tool.ring))
                 } else {
@@ -2986,11 +3392,12 @@ impl OrrerySimulation {
         let mut list = Vec::with_capacity(ordered.len());
         let mut map = HashMap::with_capacity(ordered.len());
 
-        // 找出当前选中 Agent 正在使用的主密钥池（用于强调 Active Agent → Core → Active Pool 脊梁线）
+        // 找出当前悬停（优先）或选中 Agent 正在使用的主密钥池（用于强调 Agent → Core → Pool 脊梁线）
         let primary_active_pool: Option<&str> = self
-            .agents
-            .values()
-            .find(|a| a.selected && !a.fading_out)
+            .hovered_agent_id
+            .as_deref()
+            .and_then(|id| self.agents.get(id).filter(|a| !a.fading_out))
+            .or_else(|| self.agents.values().find(|a| a.selected && !a.fading_out))
             .or_else(|| self.agents.values().find(|a| !a.fading_out))
             .and_then(|a| a.pool_ids.first().map(String::as_str));
 
@@ -3828,58 +4235,87 @@ mod tests {
 
     #[test]
     fn laplace_alignment_timing_240s_and_160s_and_3deg_window() {
-        // t = 0: 三对全部精确对齐（delta = 0°, intensity = 1.0）
-        let at_zero = detect_alignments(0.0);
-        assert_eq!(at_zero.len(), 3);
-        for line in &at_zero {
-            assert!(line.delta_deg < 1e-9);
-            assert!((line.intensity - 1.0).abs() < 1e-9);
-        }
-
-        // t = 160s: I 环与 III 环对齐（每 160s 一次），I 与 II 未对齐
-        let at_160 = detect_alignments(160.0);
+        // HTML 原型纪元偏移：t = 0 开阔天区无合相，I–II 首次在 t = 12s 对齐（周期 240s），
+        // I–III 首次在 t = 34s 对齐（周期 160s）
         assert!(
-            at_160.iter().any(|l| l.inner == RingId::RingI
-                && l.outer == RingId::RingIII
-                && l.delta_deg < 1e-6),
-            "Ring I & III must align at 160s, got {at_160:?}"
-        );
-        assert!(
-            !at_160
-                .iter()
-                .any(|l| l.inner == RingId::RingI && l.outer == RingId::RingII),
-            "Ring I & II must not align at 160s"
+            detect_alignments(0.0).is_empty(),
+            "t = 0 should start with open sky without immediate triple alignment"
         );
 
-        // t = 240s: I 环与 II 环对齐（每 240s 一次），I 与 III 未对齐
-        let at_240 = detect_alignments(240.0);
+        // t = 12s: I 环与 II 环首次精确对齐（delta = 0°, intensity = 1.0），I 与 III 未对齐
+        let at_12 = detect_alignments(RING_I_II_FIRST_ALIGNMENT_SECS);
+        let r12_first = at_12
+            .iter()
+            .find(|l| l.inner == RingId::RingI && l.outer == RingId::RingII)
+            .expect("Ring I & II must align at t = 12s");
+        assert!(r12_first.delta_deg < 1e-6);
+        assert!((r12_first.intensity - 1.0).abs() < 1e-6);
         assert!(
-            at_240.iter().any(|l| l.inner == RingId::RingI
-                && l.outer == RingId::RingII
-                && l.delta_deg < 1e-6),
-            "Ring I & II must align at 240s, got {at_240:?}"
-        );
-        assert!(
-            !at_240
+            !at_12
                 .iter()
                 .any(|l| l.inner == RingId::RingI && l.outer == RingId::RingIII),
-            "Ring I & III must not align at 240s"
+            "Ring I & III must not align at t = 12s"
+        );
+
+        // t = 34s: I 环与 III 环首次精确对齐（delta = 0°, intensity = 1.0），I 与 II 未对齐
+        let at_34 = detect_alignments(RING_I_III_FIRST_ALIGNMENT_SECS);
+        let r13_first = at_34
+            .iter()
+            .find(|l| l.inner == RingId::RingI && l.outer == RingId::RingIII)
+            .expect("Ring I & III must align at t = 34s");
+        assert!(r13_first.delta_deg < 1e-6);
+        assert!((r13_first.intensity - 1.0).abs() < 1e-6);
+        assert!(
+            !at_34
+                .iter()
+                .any(|l| l.inner == RingId::RingI && l.outer == RingId::RingII),
+            "Ring I & II must not align at t = 34s"
+        );
+
+        // t = 34 + 160 = 194s: I 环与 III 环按 160s 周期再次精确对齐
+        let at_194 = detect_alignments(RING_I_III_FIRST_ALIGNMENT_SECS + 160.0);
+        assert!(
+            at_194.iter().any(|l| l.inner == RingId::RingI
+                && l.outer == RingId::RingIII
+                && l.delta_deg < 1e-6),
+            "Ring I & III must align again at t = 194s (160s period), got {at_194:?}"
+        );
+        assert!(
+            !at_194
+                .iter()
+                .any(|l| l.inner == RingId::RingI && l.outer == RingId::RingII),
+            "Ring I & II must not align at t = 194s"
+        );
+
+        // t = 12 + 240 = 252s: I 环与 II 环按 240s 周期再次精确对齐
+        let at_252 = detect_alignments(RING_I_II_FIRST_ALIGNMENT_SECS + 240.0);
+        assert!(
+            at_252.iter().any(|l| l.inner == RingId::RingI
+                && l.outer == RingId::RingII
+                && l.delta_deg < 1e-6),
+            "Ring I & II must align again at t = 252s (240s period), got {at_252:?}"
+        );
+        assert!(
+            !at_252
+                .iter()
+                .any(|l| l.inner == RingId::RingI && l.outer == RingId::RingIII),
+            "Ring I & III must not align at t = 252s"
         );
 
         // 3° 窗口边界验证：I 与 II 相对角速度为 360°/240s = 1.5°/s
-        // t = 240 + 1.0s => delta = 1.5°（可见，亮度 0.25）
-        let at_241 = detect_alignments(241.0);
-        let near = at_241
+        // t = 12 + 1.0s => delta = 1.5°（可见，亮度 0.25）
+        let at_13 = detect_alignments(RING_I_II_FIRST_ALIGNMENT_SECS + 1.0);
+        let near = at_13
             .iter()
             .find(|l| l.inner == RingId::RingI && l.outer == RingId::RingII)
             .expect("Ring I & II must be aligned within 1.5 deg");
         assert!((near.delta_deg - 1.5).abs() < 1e-6);
         assert!(near.intensity > 0.0 && near.intensity < 1.0);
 
-        // t = 240 + 2.5s => delta = 3.75° > 3°（消失）
-        let at_242_5 = detect_alignments(242.5);
+        // t = 12 + 2.5s => delta = 3.75° > 3°（消失）
+        let at_14_5 = detect_alignments(RING_I_II_FIRST_ALIGNMENT_SECS + 2.5);
         assert!(
-            !at_242_5
+            !at_14_5
                 .iter()
                 .any(|l| l.inner == RingId::RingI && l.outer == RingId::RingII),
             "alignment must disappear beyond 3 deg"
@@ -4561,5 +4997,75 @@ mod tests {
         assert_eq!(route.trail_vis.len(), 23);
         assert!(route.spiral_path.len() >= 60);
         assert!(route.spiral_opacity > 0.8);
+    }
+
+    #[test]
+    fn cached_base_dot_grid_hits_cache_and_skips_operational_below_86px() {
+        let mut cache = CachedBaseDotGrid::default();
+        assert!(cache.ensure_synced(1280.0, 0.0, 0.0, false, 2.0));
+        let expanded_count = cache.dots.len();
+        assert!(expanded_count > 1000);
+        // 相同参数静止帧直接命中缓存，不重建几何
+        assert!(!cache.ensure_synced(1280.0, 0.0, 0.05, false, 2.0));
+        assert_eq!(cache.dots.len(), expanded_count);
+
+        // 操作态（morph > 0.99）跳过 86px 以下与左侧实面区域，点数显著下降
+        assert!(cache.ensure_synced(1280.0, 1.0, 0.1, false, 2.0));
+        assert!(cache.dots.len() < expanded_count / 3);
+        assert!(
+            cache
+                .dots
+                .iter()
+                .all(|d| f64::from(d.grid_y) <= HERO_HEIGHT_OPERATIONAL_PX),
+            "operational dot cache must never evaluate dots below 86px"
+        );
+        assert!(
+            cache.dots.iter().all(
+                |d| f64::from(d.grid_x) + DOT_GRID_SPACING_PX * 0.5 > OPERATIONAL_SLAB_WIDTH_PX
+            ),
+            "operational dot cache must skip dots covered by the 176px solid slab"
+        );
+    }
+
+    #[test]
+    fn hovered_agent_highlights_its_connected_pool_and_high_rate_activity_tracks_lifecycle() {
+        let mut sim = OrrerySimulation::new(false);
+        sim.sync_scene(&sample_scene_input());
+        // 开场未完成时属于高频动画
+        assert!(sim.has_high_rate_activity());
+
+        sim.complete_startup();
+        // 开场完成且无路由/涟漪/姿态过渡 -> 可切入低频巡航
+        assert!(!sim.has_high_rate_activity());
+
+        // 选中 claude（主池 zenmux），悬停 codex（主池 anthropic）应立即高亮 anthropic
+        let f_default = sim.project_frame(1200.0, 2.0);
+        assert!(
+            f_default
+                .pools
+                .iter()
+                .find(|p| p.id == "zenmux")
+                .expect("zenmux")
+                .is_active
+        );
+        assert!(sim.set_hovered_agent(Some("codex".into())));
+        let f_hovered = sim.project_frame(1200.0, 2.0);
+        assert!(
+            f_hovered
+                .pools
+                .iter()
+                .find(|p| p.id == "anthropic")
+                .expect("anthropic")
+                .is_active
+        );
+        assert!(
+            !f_hovered
+                .pools
+                .iter()
+                .find(|p| p.id == "zenmux")
+                .expect("zenmux")
+                .is_active
+        );
+        assert!(sim.set_hovered_agent(None));
     }
 }
