@@ -20,11 +20,11 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-use archive::{extract_verified_binaries, hex_lower, parse_checksum_sidecar, sha256_file};
+use crate::crypto::Sha256Hasher;
+use archive::{extract_verified_binaries, parse_checksum_sidecar, sha256_file};
 use replace::{is_pid_alive, lock_path_for, remove_file_brief_retry, rename_with_retry};
 
 /// 进程内下载暂存目录单调序号，避免同进程并发测试/下载同名碰撞。
@@ -981,7 +981,7 @@ async fn stream_download_to_file(
         let file = File::create(&dest_owned)
             .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
         let mut writer = BufWriter::with_capacity(archive::HASH_CHUNK_BYTES, file);
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha256Hasher::new();
         let mut total: u64 = 0;
         while let Some(chunk) = rx.blocking_recv() {
             total = total.saturating_add(chunk.len() as u64);
@@ -1004,7 +1004,7 @@ async fn stream_download_to_file(
             .map_err(|e| OtaError::Io(format!("{}: {}", dest_owned.display(), e.error())))?
             .sync_all()
             .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
-        Ok(hex_lower(&hasher.finalize()))
+        Ok(hasher.finalize_hex())
     });
 
     let mut stream = resp.bytes_stream();

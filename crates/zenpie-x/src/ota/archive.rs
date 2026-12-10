@@ -1,14 +1,12 @@
 //! OTA 归档校验与安全解压（04-cicd-ota.md §5.3）。
 //!
-//! 全部纯 Rust（`sha2` + `tar`/`flate2` + `zip`）；拒绝路径穿越、符号链接、硬链接、
+//! 全部纯 Rust（`graviola` + `tar`/`flate2` + `zip`）；拒绝路径穿越、符号链接、硬链接、
 //! 盘符注入、非白名单可执行文件，并按实际写入字节数拦截压缩炸弹。
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
-
-use sha2::{Digest, Sha256};
 
 use crate::archive::{
     ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, copy_limited_with_sha256,
@@ -35,25 +33,7 @@ pub struct ExtractedBinary {
 
 /// 流式计算文件 SHA-256（64 KiB 分块，零整包内存驻留）。
 pub fn sha256_file(path: &Path) -> Result<String, OtaError> {
-    let file = File::open(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
-    let mut reader = BufReader::with_capacity(HASH_CHUNK_BYTES, file);
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; HASH_CHUNK_BYTES];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-/// 将 32 字节摘要转为 64 位小写十六进制字符串。
-pub(crate) fn hex_lower(bytes: &[u8]) -> String {
-    crate::archive::hex_lower(bytes)
+    crate::crypto::sha256_file(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))
 }
 
 /// 解析 `.sha256` sidecar（格式：`<64位十六进制>  <filename>` 或纯 64 位十六进制）。
@@ -275,5 +255,5 @@ fn extract_zip(
 /// 辅助：检查读取并哈希内存字节（仅用于内部校验与测试）。
 #[cfg(test)]
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
-    hex_lower(&Sha256::digest(bytes))
+    crate::crypto::sha256_hex(bytes)
 }

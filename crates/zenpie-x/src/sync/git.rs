@@ -55,8 +55,8 @@ impl AskpassGuard {
     fn create(dir: &Path, token: &str) -> Result<Self, SyncError> {
         fs::create_dir_all(dir).map_err(|e| SyncError::Io(e.to_string()))?;
         let mut rand = [0u8; 8];
-        getrandom::fill(&mut rand).map_err(|e| SyncError::Io(e.to_string()))?;
-        let suffix: String = rand.iter().map(|b| format!("{b:02x}")).collect();
+        crate::crypto::random_bytes(&mut rand).map_err(|e| SyncError::Io(e.to_string()))?;
+        let suffix = crate::crypto::hex_lower(&rand);
         #[cfg(windows)]
         let (name, content) = (
             format!("askpass-{suffix}.cmd"),

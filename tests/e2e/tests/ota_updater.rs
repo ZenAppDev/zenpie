@@ -10,7 +10,6 @@ use std::io::Write;
 use std::process::Command;
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use zenpie_desktop::daemonctl::{DaemonCtl, DaemonOptions};
 use zenpie_desktop::updater::DesktopUpdater;
 use zenpie_e2e::daemon::{TEST_MASTER_KEY, zenpie_bin};
@@ -24,12 +23,7 @@ use zenpie_x::ota::{
 };
 
 fn hex_sha256(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(64);
-    for b in Sha256::digest(bytes) {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    zenpie_x::crypto::sha256_hex(bytes)
 }
 
 fn build_archive(is_zip: bool, entries: &[(&str, &[u8])]) -> Vec<u8> {

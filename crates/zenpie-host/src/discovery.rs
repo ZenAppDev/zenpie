@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zenpie_x::crypto::Sha256Hasher;
 
 use crate::package::{self, MAX_ARCHIVE_BYTES, PackageError};
 use crate::single_flight::SingleFlight;
@@ -694,7 +694,7 @@ impl UpdateSummaryCache {
         host_version: Version,
         policy: &HostPolicy,
     ) -> String {
-        let mut h = Sha256::new();
+        let mut h = Sha256Hasher::new();
         h.update(b"schema:");
         h.update(Self::SCHEMA_VERSION.to_le_bytes());
         h.update(b"\nhost:");
@@ -792,7 +792,7 @@ impl UpdateSummaryCache {
                 h.update(b"\n");
             }
         }
-        format!("{:x}", h.finalize())
+        h.finalize_hex()
     }
 
     /// 仅当格式版本与输入指纹均一致时命中快照；损坏静默删除。

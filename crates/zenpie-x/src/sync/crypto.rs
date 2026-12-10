@@ -1,23 +1,22 @@
 //! 端到端加密凭据协议（`enc:sync:v1:`，13-cross-device-sync.md §4）。
 //!
-//! 100% 复用工作区纯 Rust 密码学原语（`hkdf`、`sha2`、`hmac`、`aes-gcm`、`subtle`、`getrandom`），
+//! 100% 复用工作区统一纯 Rust 密码学原语（[`crate::crypto`]，基于 `graviola` + `subtle`），
 //! 与各设备本机 `MasterKey` 物理隔离，支持强字段 AAD 绑定与“未变零 Diff”幂等导出。
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
-use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 use crate::atomic_write_restricted;
+use crate::crypto::{
+    AES_GCM_NONCE_LEN, AES_GCM_TAG_LEN, aes_256_gcm_open, aes_256_gcm_seal, hex_lower,
+    hkdf_sha256_32, hmac_sha256, random_bytes,
+};
 
 /// 密文前缀（13 规范 §4.2）。
 pub const SYNC_ENVELOPE_PREFIX: &str = "enc:sync:v1:";
@@ -30,9 +29,7 @@ const HKDF_SALT: &[u8] = b"zenpie-sync";
 const ENC_KEY_INFO: &[u8] = b"enc:sync:v1";
 const FP_KEY_INFO: &[u8] = b"fp:sync:v1";
 const FP_MSG: &[u8] = b"zenpie-sync-v1";
-const NONCE_LEN: usize = 12;
-
-type HmacSha256 = Hmac<Sha256>;
+const NONCE_LEN: usize = AES_GCM_NONCE_LEN;
 
 /// 凭据加解密错误（严格 fail-closed）。
 #[derive(Debug, Error)]
@@ -89,7 +86,7 @@ impl SyncKey {
     /// 生成一把全新的随机 256 位 `SyncKey`。
     pub fn generate() -> Result<Self, SyncCryptoError> {
         let mut raw = [0u8; 32];
-        getrandom::fill(&mut raw).map_err(|e| SyncCryptoError::Random(e.to_string()))?;
+        random_bytes(&mut raw).map_err(|e| SyncCryptoError::Random(e.to_string()))?;
         Ok(Self(raw))
     }
 
@@ -144,25 +141,14 @@ impl SyncKey {
     }
 
     fn derive_subkey(&self, info: &[u8]) -> [u8; 32] {
-        let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), &self.0);
-        let mut out = [0u8; 32];
-        // 32 字节对于 HKDF-SHA256 永不超长
-        let _ = hk.expand(info, &mut out);
-        out
+        hkdf_sha256_32(Some(HKDF_SALT), &self.0, info)
     }
 
     /// 计算不可逆密钥指纹：`hex(HMAC-SHA256(fp_key, "zenpie-sync-v1"))[0..16]`（13 规范 §4.1）。
     pub fn fingerprint(&self) -> String {
         let fp_key = self.derive_subkey(FP_KEY_INFO);
-        let mut mac =
-            <HmacSha256 as Mac>::new_from_slice(&fp_key).unwrap_or_else(|_| unreachable!());
-        mac.update(FP_MSG);
-        let tag = mac.finalize().into_bytes();
-        let mut hex = String::with_capacity(16);
-        for b in &tag[..8] {
-            hex.push_str(&format!("{b:02x}"));
-        }
-        hex
+        let tag = hmac_sha256(&fp_key, FP_MSG);
+        hex_lower(&tag[..8])
     }
 
     /// 校验与远端 `manifest.json` 的 `sync_key_fingerprint` 是否一致。
@@ -181,20 +167,10 @@ impl SyncKey {
     /// 使用 `AAD = "enc:sync:v1|" + item_path` 与全新随机 96 位 nonce 加密单条凭据。
     pub fn seal_entry(&self, item_path: &str, plaintext: &[u8]) -> Result<String, SyncCryptoError> {
         let enc_key = self.derive_subkey(ENC_KEY_INFO);
-        let cipher = Aes256Gcm::new_from_slice(&enc_key)
-            .map_err(|e| SyncCryptoError::Random(e.to_string()))?;
         let mut nonce_bytes = [0u8; NONCE_LEN];
-        getrandom::fill(&mut nonce_bytes).map_err(|e| SyncCryptoError::Random(e.to_string()))?;
+        random_bytes(&mut nonce_bytes).map_err(|e| SyncCryptoError::Random(e.to_string()))?;
         let aad = format!("enc:sync:v1|{item_path}");
-        let ct = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: plaintext,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|e| SyncCryptoError::Random(e.to_string()))?;
+        let ct = aes_256_gcm_seal(&enc_key, &nonce_bytes, aad.as_bytes(), plaintext);
         let mut blob = Vec::with_capacity(NONCE_LEN + ct.len());
         blob.extend_from_slice(&nonce_bytes);
         blob.extend_from_slice(&ct);
@@ -217,31 +193,23 @@ impl SyncKey {
                 path: item_path.to_string(),
                 reason: format!("base64 非法：{e}"),
             })?;
-        if blob.len() < NONCE_LEN + 16 {
+        if blob.len() < NONCE_LEN + AES_GCM_TAG_LEN {
             return Err(SyncCryptoError::Decrypt {
                 path: item_path.to_string(),
                 reason: "密文长度不足".into(),
             });
         }
-        let (nonce_bytes, ct) = blob.split_at(NONCE_LEN);
+        let (nonce_slice, ct) = blob.split_at(NONCE_LEN);
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        nonce_bytes.copy_from_slice(nonce_slice);
         let enc_key = self.derive_subkey(ENC_KEY_INFO);
-        let cipher = Aes256Gcm::new_from_slice(&enc_key).map_err(|e| SyncCryptoError::Decrypt {
-            path: item_path.to_string(),
-            reason: e.to_string(),
-        })?;
         let aad = format!("enc:sync:v1|{item_path}");
-        cipher
-            .decrypt(
-                Nonce::from_slice(nonce_bytes),
-                Payload {
-                    msg: ct,
-                    aad: aad.as_bytes(),
-                },
-            )
-            .map_err(|_| SyncCryptoError::Decrypt {
+        aes_256_gcm_open(&enc_key, &nonce_bytes, aad.as_bytes(), ct).map_err(|_| {
+            SyncCryptoError::Decrypt {
                 path: item_path.to_string(),
                 reason: "密钥错误、密文被篡改或条目路径 AAD 不匹配".into(),
-            })
+            }
+        })
     }
 
     /// 未变零 Diff 加密（13 规范 §4.2）：若仓库内已有同路径密文且常量时间比对明文未变化，
@@ -441,5 +409,16 @@ mod tests {
             swapped.open_map(&k1).is_err(),
             "置换条目路径必须被 AAD 拦截"
         );
+    }
+
+    #[test]
+    fn enc_sync_v1_wire_format_vector_is_bit_compatible() {
+        let key = SyncKey::from_bytes([0x7a; 32]);
+        assert_eq!(key.fingerprint(), "fb050c39e0c7ae92");
+        let vector = "enc:sync:v1:AQIDBAUGBwgJCgsMk14A8KJ2g3elCOeSzowEpnW8jv8iMwJ3z4QX+3ro+TMYtS0=";
+        let plain = key
+            .open_entry("keypools/provider-std/openai/key-1", vector)
+            .expect("open wire vector");
+        assert_eq!(plain, b"sk-live-sync-compat");
     }
 }

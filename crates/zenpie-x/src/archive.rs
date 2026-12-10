@@ -11,8 +11,10 @@ use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use flate2::read::GzDecoder;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+use crate::crypto::Sha256Hasher;
+pub use crate::crypto::hex_lower;
 
 /// 流式读写与哈希缓冲区大小（64 KiB）。
 pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -111,16 +113,6 @@ pub struct ExtractSummary {
     pub total_bytes: u64,
 }
 
-/// 将字节切片格式化为小写十六进制字符串。
-pub fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
 /// 校验归档内的相对文件路径，拒绝越界与危险字符，返回规范化 `PathBuf`。
 pub fn validate_relative_path(raw: &str) -> Result<PathBuf, ArchiveError> {
     if raw.is_empty() {
@@ -203,7 +195,7 @@ pub fn copy_limited_with_sha256(
     let file =
         File::create(dest).map_err(|e| ArchiveError::Io(format!("{}: {e}", dest.display())))?;
     let mut writer = BufWriter::with_capacity(STREAM_CHUNK_BYTES, file);
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; STREAM_CHUNK_BYTES];
     let mut written: u64 = 0;
 
@@ -252,7 +244,7 @@ pub fn copy_limited_with_sha256(
             .sync_all()
             .map_err(|e| ArchiveError::Io(format!("{}: {e}", dest.display())))?;
     }
-    Ok((hex_lower(&hasher.finalize()), written))
+    Ok((hasher.finalize_hex(), written))
 }
 
 /// 从 `.tar.gz` 流中按调用方选择策略安全提取条目。
@@ -429,10 +421,7 @@ mod tests {
             fs::read(tmp.path().join("dir/b.bin")).expect("read b"),
             b"world!"
         );
-        assert_eq!(
-            summary.files[0].sha256,
-            hex_lower(&Sha256::digest(b"hello"))
-        );
+        assert_eq!(summary.files[0].sha256, crate::crypto::sha256_hex(b"hello"));
     }
 
     #[test]
