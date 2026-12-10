@@ -1,10 +1,15 @@
-//! 桌面端「插件中心」双宿主控制器（05-plugin-discovery-update.md §6.3 / §7、02-layout.md §4.3）。
+//! 桌面端「插件管理」双宿主控制器与状态模型（05-plugin-discovery-update.md §6.3 / §7）。
 //!
-//! 协同本机网关（`zenpied` via `AdminClient`）与桌面端内嵌本机宿主（`zenpie-agent::LocalHost`）：
-//! - 统一汇总新插件自发现（`NewInRegistry`，只展示不自动安装）与双宿主已装插件更新数；
-//! - 生成系统级不可伪造的原生更新/安装确认模型（双 SHA-256 + 逐项权限 Diff + 琥珀色高危提示）；
-//! - 批量更新严格只放行「无权限扩张且未升格 `rust-dylib`」的补丁，高危项强制留待逐个独立确认；
-//! - 支持双宿主不断流热更新、保留 `data/` 与一键回退至本地上一版本快照。
+//! 协同后台服务（`AdminClient`）与桌面端本机插件环境（`zenpie-agent::LocalHost`）：
+//! - 统一汇总新上架插件发现（只展示不自动安装）、已安装插件一句话简介与双宿主更新计数；
+//! - 生成系统级不可伪造的原生安装/更新权限确认模型（双 SHA-256 + 逐项权限变更 + 高风险提示）；
+//! - 常规插件批量更新严格只放行「无需新增权限且未切换 `rust-dylib`」的更新，其余留待逐个确认；
+//! - 支持双宿主平滑更新、单仓库自动识别后台/本机插件、保留 `data/` 与一键回退至上一版本快照。
+
+mod ops;
+mod preview;
+
+pub use preview::*;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,27 +17,28 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    ApplyUpdateResult, PluginState, PluginSyncRequest, PluginUpdateDiff, PluginUpdateStatus,
-    RegistryEntryInfo, SourceInfo, SourceSyncInfo,
+    PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo, SourceInfo,
+    SourceSyncInfo,
 };
 use zenpie_client::AdminClient;
 
-/// 四个独占能力槽位（01-architecture.md §1.1、14-protocol-translation.md；WebSearch 作为 MCP 工具归入 `mcp`）。
+/// 四个核心组件（独占槽位：`router` / `protocol` / `mcp` / `skills`）。
 pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
 
-/// 插件所属运行宿主（D5）。
+/// 插件所属运行环境。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PluginHost {
-    /// 网关宿主（`zenpied`：`router` / `protocol` / `mcp` / `provider` / `middleware` / `observer`）。
+    /// 后台服务（`router` / `protocol` / `mcp` / `provider` / `tools` / `middleware` / `observer`）。
     Gateway,
-    /// 本机宿主（`zenpie-agent`：`skills` / `agent`）。
+    /// 本机环境（`zenpie-agent`：`skills` / `agent`）。
     Local,
 }
 
 impl PluginHost {
-    /// 根据槽位列表判定归属宿主。
+    /// 根据槽位列表判定归属运行环境。
     pub fn for_slots(slots: &[String]) -> Self {
         if slots.iter().any(|s| s == "skills" || s == "agent") {
             Self::Local
@@ -41,30 +47,30 @@ impl PluginHost {
         }
     }
 
-    /// 展示名。
+    /// 平实中文归属标签。
     pub fn label(self) -> &'static str {
         match self {
-            Self::Gateway => "网关",
+            Self::Gateway => "后台服务",
             Self::Local => "本机",
         }
     }
 }
 
-/// 插件中心错误。
+/// 插件管理错误。
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PluginCenterError {
-    /// 网关管理 API 失败。
-    #[error("网关管理 API 失败：{0}")]
+    /// 后台服务管理接口请求失败。
+    #[error("后台服务请求失败：{0}")]
     Gateway(String),
-    /// 本机 `zenpie-agent` 失败。
-    #[error("本机宿主失败：{0}")]
+    /// 本机插件环境运行异常。
+    #[error("本机插件环境异常：{0}")]
     Local(String),
-    /// 未连接本机 `zenpie-agent`。
-    #[error("未启用本机 zenpie-agent 宿主")]
+    /// 本机插件环境未启用或当前正在管理远程服务器。
+    #[error("本机插件环境未就绪")]
     LocalUnavailable,
-    /// 用户确认的联合 SHA-256 与当前弹窗不一致（防 TOCTOU）。
-    #[error("确认的联合 SHA-256 与待应用版本不一致")]
+    /// 用户确认的校验摘要与待应用版本不一致（防 TOCTOU）。
+    #[error("安装包校验摘要已变化，请重新打开确认框核对")]
     ConfirmMismatch,
     /// 序列化/反序列化失败。
     #[error("数据解析失败：{0}")]
@@ -84,7 +90,7 @@ pub struct InstalledPluginRow {
     pub kind: String,
     /// 槽位列表。
     pub slots: Vec<String>,
-    /// 所属宿主。
+    /// 所属运行环境。
     pub host: PluginHost,
     /// 来源标签。
     pub source: String,
@@ -92,19 +98,19 @@ pub struct InstalledPluginRow {
     pub enabled: bool,
     /// 当前是否处于激活运行态。
     pub active: bool,
-    /// 素净状态文案。
+    /// 平实状态文案。
     pub state_label: String,
-    /// 联合摘要（用于待确认时直接确认）。
+    /// 完整校验摘要（用于待确认权限时直接确认）。
     pub sha256: Option<String>,
     /// 更新检查结果。
     pub update: Option<PluginUpdateStatus>,
     /// 是否有本地上一版本快照可供一键回退。
     pub can_rollback: bool,
-    /// 是否已锁定版本（不提示自动更新）。
+    /// 是否已锁定版本（不纳入自动更新）。
     pub pinned: bool,
-    /// 待确认态原因列表（非空表示当前处于 `PendingConfirmation`）。
+    /// 待确认权限原因列表（非空表示当前处于 `PendingConfirmation`）。
     pub pending_reasons: Vec<String>,
-    /// 清单声明的能力（供「权限与设置」抽屉只读展示）。
+    /// 清单声明的权限能力（供详情抽屉只读展示）。
     pub capabilities: Value,
 }
 
@@ -117,7 +123,7 @@ pub struct RemoveConfirmModel {
     pub name: String,
     /// 当前版本。
     pub version: String,
-    /// 所属宿主。
+    /// 所属运行环境。
     pub host: PluginHost,
     /// 声明槽位。
     pub slots: Vec<String>,
@@ -125,38 +131,38 @@ pub struct RemoveConfirmModel {
     pub active: bool,
 }
 
-/// 单个插件的「权限与设置」抽屉快照。
+/// 单个插件的「设置与详情」抽屉快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginDetailSnapshot {
     /// 插件 id。
     pub id: String,
-    /// 所属宿主。
+    /// 所属运行环境。
     pub host: PluginHost,
     /// 模块名（默认 `"default"`）。
     pub module: String,
-    /// 网关运行期授权出站域名（本机插件恒为空）。
+    /// 后台服务运行期额外允许访问的域名（本机插件为空）。
     pub granted_hosts: Vec<String>,
     /// 当前模块设置 JSON 对象。
     pub settings: Value,
 }
 
-/// 插件中心原生抽屉异步请求（订阅源 / 单仓库安装 / 权限与设置）。
+/// 插件管理抽屉异步请求（插件来源 / 单仓库安装 / 设置与详情）。
 #[derive(Debug, Clone)]
 pub enum PluginDrawerRequest {
-    /// 读取全部订阅源清单。
+    /// 读取全部插件来源清单。
     ListSources,
-    /// 添加社区或团队插件索引订阅源。
+    /// 添加自定义插件来源。
     AddSource {
-        /// 订阅源 id。
+        /// 来源标识。
         id: String,
         /// 仓库地址（https）。
         repository: String,
         /// 可选自定义 `registry.json` URL。
         index_url: Option<String>,
     },
-    /// 移除订阅源。
+    /// 移除插件来源。
     RemoveSource {
-        /// 订阅源 id。
+        /// 来源标识。
         id: String,
     },
     /// 从无 `registry.json` 的社区单插件 GitHub 仓库暂存预览安装。
@@ -164,76 +170,159 @@ pub enum PluginDrawerRequest {
         /// 仓库地址（https）。
         repository: String,
     },
-    /// 读取单个插件的授权主机与模块设置。
+    /// 读取单个插件的授权域名与模块设置。
     LoadDetail {
         /// 插件 id。
         id: String,
-        /// 所属宿主。
+        /// 所属运行环境。
         host: PluginHost,
         /// 模块名。
         module: String,
     },
-    /// 保存单个插件的授权主机与模块设置。
+    /// 保存单个插件的授权域名与模块设置。
     SaveDetail {
         /// 插件 id。
         id: String,
-        /// 所属宿主。
+        /// 所属运行环境。
         host: PluginHost,
         /// 模块名。
         module: String,
-        /// 网关插件的新授权主机列表（本机插件为 `None`）。
+        /// 后台服务插件的新授权域名列表（本机插件为 `None`）。
         granted_hosts: Option<Vec<String>>,
         /// 新的模块设置 JSON 对象。
         settings: Value,
     },
 }
 
-/// 插件中心原生抽屉异步响应。
+/// 插件管理抽屉异步响应。
 #[derive(Debug, Clone)]
 pub enum PluginDrawerResponse {
-    /// 订阅源列表。
+    /// 插件来源列表。
     Sources(Vec<SourceInfo>),
-    /// 单仓库暂存预览已推送至原生权限审批框。
+    /// 单仓库暂存预览已推送至原生权限确认框。
     PreviewReady,
     /// 单个插件的权限与设置快照。
     Detail(PluginDetailSnapshot),
 }
 
-/// 独占能力槽位视图的一行。
+/// 插件管理界面派发的可观测动作（用于无头 UI 集成测试验证抽屉与卡片交互闭环）。
+#[derive(Debug)]
+pub enum PluginDispatchedEvent {
+    /// 抽屉请求（读取/保存详情、管理来源、单仓库预览）。
+    DrawerAction {
+        /// 请求体。
+        request: PluginDrawerRequest,
+        /// 响应回传通道。
+        reply: oneshot::Sender<Result<PluginDrawerResponse, String>>,
+    },
+    /// 调用插件声明式 `ActionSpec`。
+    InvokeAction {
+        /// 插件 id。
+        plugin_id: String,
+        /// 动作 id。
+        action_id: String,
+        /// 输入载荷。
+        payload: Value,
+    },
+    /// 请求加载插件声明式 UI。
+    LoadUi(String),
+    /// 请求同步插件市场索引 `(force, mark_seen)`。
+    SyncCatalog {
+        /// 是否强制联网刷新。
+        force: bool,
+        /// 是否标记新插件已读。
+        mark_seen: bool,
+    },
+    /// 请求预览安装市场插件。
+    PreviewInstall {
+        /// 插件 id。
+        id: String,
+        /// 插件来源 id。
+        source: Option<String>,
+        /// 目标运行环境。
+        host: PluginHost,
+    },
+    /// 请求预览更新已安装插件。
+    PreviewUpdate {
+        /// 插件 id。
+        id: String,
+        /// 目标运行环境。
+        host: PluginHost,
+    },
+    /// 请求一键更新常规插件。
+    ApplySafeUpdates,
+}
+
+/// 插件详情抽屉内部运行态只读快照（用于无头 UI 集成测试断言加载、超时、防覆盖与切页防串页）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInspectorDebugSnapshot {
+    /// 当前抽屉绑定的插件 id。
+    pub loaded_plugin_id: String,
+    /// 是否正在读写后台配置。
+    pub busy: bool,
+    /// 当前设置是否已成功读回（未读回时禁止保存以防覆盖）。
+    pub detail_loaded: bool,
+    /// 当前错误横幅文案。
+    pub error: Option<String>,
+    /// 当前成功提示文案。
+    pub notice: Option<String>,
+    /// 原始 JSON 编辑器当前文本。
+    pub raw_json_text: String,
+    /// 底部开发者原始设置区是否展开。
+    pub show_raw_json: bool,
+}
+
+/// 插件管理 UI 集成测试事件接收器。
+#[derive(Debug)]
+pub struct PluginSessionTap {
+    rx: mpsc::UnboundedReceiver<PluginDispatchedEvent>,
+}
+
+impl PluginSessionTap {
+    pub(crate) fn new(rx: mpsc::UnboundedReceiver<PluginDispatchedEvent>) -> Self {
+        Self { rx }
+    }
+
+    /// 非阻塞读取下一条事件。
+    pub fn try_recv(&mut self) -> Option<PluginDispatchedEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+/// 核心组件（独占槽位）状态栏的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExclusiveSlotRow {
     /// 槽位名（`router` / `protocol` / `mcp` / `skills`）。
     pub slot: String,
-    /// 所属宿主。
+    /// 所属运行环境。
     pub host: PluginHost,
-    /// 当前激活插件 id。
+    /// 当前启用中的插件 id。
     pub active_id: Option<String>,
-    /// 已安装的候选插件 id 列表。
+    /// 已安装的同槽位候选插件 id 列表。
     pub candidates: Vec<String>,
 }
 
-/// 索引目录发现视图的一行。
+/// 插件市场目录的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogPluginRow {
-    /// 订阅源 id。
+    /// 插件来源 id。
     pub source_id: String,
     /// 索引条目元数据。
     pub entry: RegistryEntryInfo,
-    /// 目标运行宿主。
+    /// 目标运行环境。
     pub host: PluginHost,
-    /// 本机是否已安装。
+    /// 缓存记录中是否已安装（UI 展示时始终再与 `LocalPluginsSnapshot` 实时核对）。
     pub installed: bool,
-    /// 新上架未读标记（素净文案 `新上架`，绝不自动安装）。
+    /// 新上架未读标记（绝不自动安装）。
     pub new_in_registry: bool,
     /// 不兼容原因。
     pub incompatible: Option<String>,
 }
 
-/// 单个已安装插件的更新诊断与迁移提示（用于向 UI 解释非 `UpdateAvailable` 状态并提供一键处理入口）。
+/// 单个已安装插件的更新诊断与迁移提示。
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PluginUpdateDiagnostic {
-    /// 当插件处于 `LocalOnly`（如 `dev_dir` / `local_archive`）且其 `plugin.toml` 声明仓库
-    /// 严格匹配已启用订阅源且该源提供该插件时，记录可切换的订阅源 id（如 `"official"`）。
+    /// 当本地安装插件声明的仓库严格匹配已添加插件来源时，记录可一键切换的来源 id。
     #[serde(default)]
     pub switchable_source_id: Option<String>,
     /// 当旧插件已更名或被取代（如 `protocol-hub` -> `protocol-bridge`）时，记录替代插件 id。
@@ -242,38 +331,81 @@ pub struct PluginUpdateDiagnostic {
     /// 替代插件展示名称。
     #[serde(default)]
     pub replacement_name: Option<String>,
-    /// 提供替代插件的订阅源 id（供 `Command::PreviewInstall` 直接使用）。
+    /// 提供替代插件的来源 id。
     #[serde(default)]
     pub replacement_source_id: Option<String>,
-    /// 替代插件是否属于本机宿主（`skills` / `agent`）；`false` 表示网关宿主（`zenpied`）。
+    /// 替代插件是否属于本机环境（`skills` / `agent`）。
     #[serde(default)]
     pub replacement_is_local: bool,
 }
 
-/// 本机已安装插件与独占槽位快照（纯本地确定性状态，严禁依赖外网，11-persistence-and-caching.md §4.3）。
+/// 本机已安装插件与核心组件快照（纯本地确定性状态，严禁依赖外网）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalPluginsSnapshot {
     /// 双宿主已安装插件合并列表。
     pub installed: Vec<InstalledPluginRow>,
-    /// 4 个独占能力槽位状态。
+    /// 4 个核心组件槽位状态。
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
-    /// 可升级插件数（基于本地共享缓存比对；为 0 时完全安静）。
+    /// 可升级未锁定插件数。
     pub update_count: usize,
-    /// 按插件 id 索引的更新诊断与迁移提示（可切回官方源 / 更名替代插件）。
+    /// 按插件 id 索引的更新诊断与迁移提示。
     pub diagnostics: BTreeMap<String, PluginUpdateDiagnostic>,
+    /// 按插件 id 索引的一句话功能简介（直接取自 `PluginInfo.description` 与 `LocalPlugin.description`）。
+    pub descriptions: BTreeMap<String, String>,
 }
 
 impl LocalPluginsSnapshot {
-    /// 查询指定插件的可操作更新诊断（如可切回同仓库订阅源，或更名后的替代插件）。
+    /// 查询指定插件的可操作更新诊断。
     pub fn diagnostic(&self, id: &str) -> Option<&PluginUpdateDiagnostic> {
         self.diagnostics.get(id)
     }
+
+    /// 查询指定已安装插件自身的清单简介（若为空返回 `None`）。
+    pub fn description(&self, id: &str) -> Option<&str> {
+        self.descriptions
+            .get(id)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 解析已安装插件的功能简介：优先使用已安装清单简介，缺失时自动回退至插件市场目录中的同 ID 简介。
+    pub fn resolve_description<'a>(
+        &'a self,
+        id: &str,
+        remote: Option<&'a RemoteCatalogSnapshot>,
+    ) -> &'a str {
+        if let Some(desc) = self.description(id) {
+            return desc;
+        }
+        remote
+            .and_then(|r| r.catalog.iter().find(|item| item.entry.id == id))
+            .map(|item| item.entry.description.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+    }
 }
 
-/// 远端仓库目录快照（基于本地共享索引缓存渲染，附同步时间与过期标记，11-persistence-and-caching.md §4.3）。
+/// 解析已安装插件简介（兼容 `local` 尚未就绪的场景）。
+pub fn resolve_installed_description<'a>(
+    id: &str,
+    local: Option<&'a LocalPluginsSnapshot>,
+    remote: Option<&'a RemoteCatalogSnapshot>,
+) -> &'a str {
+    if let Some(snap) = local {
+        return snap.resolve_description(id, remote);
+    }
+    remote
+        .and_then(|r| r.catalog.iter().find(|item| item.entry.id == id))
+        .map(|item| item.entry.description.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+}
+
+/// 插件市场目录快照（基于本地共享索引缓存渲染，附同步时间与过期标记）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RemoteCatalogSnapshot {
-    /// 订阅源索引目录。
+    /// 插件来源索引目录。
     pub catalog: Vec<CatalogPluginRow>,
     /// 新上架未读插件数（来自 `state/discovery-seen.json`）。
     pub new_count: usize,
@@ -281,179 +413,32 @@ pub struct RemoteCatalogSnapshot {
     pub last_synced_at: Option<u64>,
     /// 缓存是否为空或已过 Fresh TTL。
     pub stale: bool,
-    /// 各订阅源状态摘要。
+    /// 各插件来源同步状态摘要。
     pub sources: Vec<SourceSyncInfo>,
 }
 
-/// 插件中心全量快照。
+/// 插件管理全量快照。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginCenterSnapshot {
     /// 双宿主已安装插件合并列表。
     pub installed: Vec<InstalledPluginRow>,
-    /// 订阅源索引目录。
+    /// 插件来源索引目录。
     pub catalog: Vec<CatalogPluginRow>,
-    /// 4 个独占能力槽位状态。
+    /// 4 个核心组件槽位状态。
     pub exclusive_slots: Vec<ExclusiveSlotRow>,
-    /// 可升级插件数（侧栏「插件中心」素净计数；为 0 时完全安静）。
+    /// 可升级插件数。
     pub update_count: usize,
     /// 新上架未读插件数。
     pub new_count: usize,
 }
 
-/// 权限确认框内的一条逐项权限 Diff。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PermissionDiffLine {
-    /// 权限类别（`HTTP(S) 域名` / `内网访问` / `总线槽位` / `持久化存储` / `本地只读路径` / `探测二进制`）。
-    pub category: &'static str,
-    /// 新增的权限值。
-    pub value: String,
-}
-
-/// 原生权限确认对话框数据模型（系统级模态，插件不可伪造，05-plugin-discovery-update.md §6.3）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalDialogModel {
-    /// 插件 id。
-    pub plugin_id: String,
-    /// 目标宿主。
-    pub host: PluginHost,
-    /// 来源仓库 URL。
-    pub repository: String,
-    /// 旧版本（首次安装为空）。
-    pub from_version: Option<String>,
-    /// 新版本。
-    pub to_version: String,
-    /// 旧联合 SHA-256。
-    pub old_combined_sha256: Option<String>,
-    /// 新联合 SHA-256（点击「确认并更新」时必须原样回传）。
-    pub new_combined_sha256: String,
-    /// 归档包 SHA-256。
-    pub package_sha256: String,
-    /// 执行形态。
-    pub kind: String,
-    /// 是否升格为 `rust-dylib`。
-    pub kind_escalated: bool,
-    /// 高危琥珀色标记：存在权限扩张或形态升格，禁止纳入一键批量更新。
-    pub high_risk_amber: bool,
-    /// 本次更新未请求新增权限且未升格。
-    pub no_new_permissions: bool,
-    /// 逐条新增权限清单。
-    pub permission_diffs: Vec<PermissionDiffLine>,
-    /// 底部唯一主按钮文案（`确认并更新` / `确认并安装`）。
-    pub primary_action: &'static str,
-}
-
-impl ApprovalDialogModel {
-    /// 从 Stage 0 `PluginUpdateDiff` 构建原生确认框模型。
-    pub fn from_diff(diff: PluginUpdateDiff, host: PluginHost) -> Self {
-        let mut permission_diffs = Vec::new();
-        for h in &diff.added.http_allow_hosts {
-            permission_diffs.push(PermissionDiffLine {
-                category: "HTTP(S) 域名",
-                value: h.clone(),
-            });
-        }
-        if diff.added.allow_private_network {
-            permission_diffs.push(PermissionDiffLine {
-                category: "内网访问",
-                value: "允许 provider 访问 RFC1918 私网与 IPv6 ULA；回环和链路本地地址仍拒绝"
-                    .into(),
-            });
-        }
-        for s in &diff.added.use_slots {
-            permission_diffs.push(PermissionDiffLine {
-                category: "总线槽位",
-                value: s.clone(),
-            });
-        }
-        if diff.added.storage {
-            permission_diffs.push(PermissionDiffLine {
-                category: "持久化存储",
-                value: "启用插件独立数据目录".into(),
-            });
-        }
-        for p in &diff.added.agent_paths {
-            permission_diffs.push(PermissionDiffLine {
-                category: "本地只读路径",
-                value: p.clone(),
-            });
-        }
-        for b in &diff.added.probe_binaries {
-            permission_diffs.push(PermissionDiffLine {
-                category: "探测二进制",
-                value: b.clone(),
-            });
-        }
-        let no_new_permissions = permission_diffs.is_empty() && !diff.kind_escalated;
-        let high_risk_amber = diff.requires_individual_confirmation
-            || !permission_diffs.is_empty()
-            || diff.kind_escalated;
-        let primary_action = if diff.from_version.is_some() {
-            "确认并更新"
-        } else {
-            "确认并安装"
-        };
-        Self {
-            plugin_id: diff.id,
-            host,
-            repository: diff.repository,
-            from_version: diff.from_version,
-            to_version: diff.to_version,
-            old_combined_sha256: diff.old_combined_sha256,
-            new_combined_sha256: diff.new_combined_sha256,
-            package_sha256: diff.package_sha256,
-            kind: diff.kind,
-            kind_escalated: diff.kind_escalated,
-            high_risk_amber,
-            no_new_permissions,
-            permission_diffs,
-            primary_action,
-        }
-    }
-
-    /// 素净摘要文案（无新增权限时的固定提示，05 规范 §6.3）。
-    pub fn permission_summary(&self) -> &'static str {
-        if self.kind_escalated {
-            "高危：本次更新将执行形态升格为原生 Rust 动态库（rust-dylib），请逐项核对"
-        } else if self.high_risk_amber {
-            "本次更新请求新增权限，需逐个独立确认"
-        } else {
-            "本次更新未请求新增权限"
-        }
-    }
-}
-
-/// 批量安全更新结果（高危项绝不自动放行，单独返回给原生确认框）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BatchUpdateOutcome {
-    /// 已自动更新的「无权限扩张」补丁。
-    pub applied: Vec<ApplyUpdateResult>,
-    /// 含权限扩张或 `rust-dylib` 升格、必须逐个弹窗确认的更新。
-    pub needs_individual_review: Vec<ApprovalDialogModel>,
-    /// 单个插件预览或应用失败的记录 `(plugin_id, error)`（单插件异常绝不阻断其余安全更新）。
-    pub failed: Vec<(String, String)>,
-}
-
-/// Pure ADR-0013 candidate filter: skip pinned plugins and anything not reporting `UpdateAvailable`.
-pub(crate) fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
-    !row.pinned && matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
-}
-
-/// Pure ADR-0013 Stage 0 safety gate: never auto-apply permission expansions, `rust-dylib`
-/// escalations, items flagged for individual confirmation, or first-time installs.
-pub(crate) fn dialog_allows_safe_auto_update(dialog: &ApprovalDialogModel) -> bool {
-    dialog.from_version.is_some()
-        && !dialog.high_risk_amber
-        && dialog.no_new_permissions
-        && !dialog.kind_escalated
-}
-
-/// 双宿主插件中心控制器。
+/// 双宿主插件管理控制器。
 #[derive(Debug, Clone)]
 pub struct PluginCenter {
-    admin: AdminClient,
-    agent: Option<Arc<LocalHost>>,
-    data_dir: PathBuf,
-    cache_dir: PathBuf,
+    pub(super) admin: AdminClient,
+    pub(super) agent: Option<Arc<LocalHost>>,
+    pub(super) data_dir: PathBuf,
+    pub(super) cache_dir: PathBuf,
 }
 
 impl PluginCenter {
@@ -493,7 +478,7 @@ impl PluginCenter {
             .unwrap_or(false)
     }
 
-    /// 纯本地秒读双宿主已安装插件、独占槽位与基于本地共享缓存的更新比对（**严禁发起任何外网请求**，11 规范 §4.1 / §4.3）。
+    /// 纯本地秒读双宿主已安装插件、核心组件与基于本地共享缓存的更新比对（严禁发起外网请求）。
     pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
         let gw_plugins = self
             .admin
@@ -501,7 +486,6 @@ impl PluginCenter {
             .await
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
 
-        // 双宿主更新比对一律读取本地共享缓存（零外网请求）
         let mut updates: BTreeMap<String, PluginUpdateStatus> = BTreeMap::new();
         for st in self
             .admin
@@ -523,6 +507,7 @@ impl PluginCenter {
         }
 
         let mut installed = Vec::new();
+        let mut descriptions = BTreeMap::new();
         for p in gw_plugins {
             let slots: Vec<String> = p.slots.iter().map(|s| s.slot.clone()).collect();
             let active = matches!(p.state, PluginState::Active { .. });
@@ -531,7 +516,7 @@ impl PluginCenter {
                 PluginState::Inactive => "未启用".into(),
                 PluginState::PendingConfirmation { .. } => "待确认".into(),
                 PluginState::Rejected { .. } => "已拒绝".into(),
-                PluginState::Quarantined => "已隔离".into(),
+                PluginState::Quarantined => "异常停用".into(),
                 PluginState::Failed { .. } => "加载失败".into(),
                 _ => "未知".into(),
             };
@@ -542,6 +527,10 @@ impl PluginCenter {
             let update = updates.get(&p.id).cloned();
             let can_rollback = Self::has_rollback(&self.data_dir, &p.id);
             let pinned = Self::is_pinned(&self.data_dir, &p.id, update.as_ref());
+            let trimmed_desc = p.description.trim();
+            if !trimmed_desc.is_empty() {
+                descriptions.insert(p.id.clone(), trimmed_desc.to_string());
+            }
             installed.push(InstalledPluginRow {
                 id: p.id,
                 name: p.name,
@@ -579,6 +568,10 @@ impl PluginCenter {
                 };
                 let update = updates.get(&p.id).cloned();
                 let pinned = Self::is_pinned(&self.data_dir, &p.id, update.as_ref());
+                let trimmed_desc = p.description.trim();
+                if !trimmed_desc.is_empty() {
+                    descriptions.insert(p.id.clone(), trimmed_desc.to_string());
+                }
                 installed.push(InstalledPluginRow {
                     id: p.id,
                     name: p.name,
@@ -648,22 +641,11 @@ impl PluginCenter {
             exclusive_slots,
             update_count,
             diagnostics,
+            descriptions,
         })
     }
 
-    /// 显式将本地安装插件（`dev_dir` / `local_archive` / 无状态旧版）切换回同仓库的已启用订阅源
-    /// （严格遵循 ADR-0013 同仓校验，绝不跨仓劫持），返回绑定后的订阅源 id。
-    pub fn switch_plugin_to_registry_source(&self, id: &str) -> Result<String, PluginCenterError> {
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or(PluginCenterError::LocalUnavailable)?;
-        agent
-            .rebind_plugin_to_registry_source(id)
-            .map_err(|e| PluginCenterError::Local(e.to_string()))
-    }
-
-    /// 纯本地秒读远端仓库目录缓存（**严禁发起任何外网请求**，11 规范 §4.1 / §4.3）。
+    /// 纯本地秒读插件市场目录缓存（严禁发起任何外网请求）。
     pub async fn cached_catalog(
         &self,
         mark_seen: bool,
@@ -700,7 +682,7 @@ impl PluginCenter {
         })
     }
 
-    /// 显式异步同步远端仓库索引（Fresh TTL + Single-Flight + ETag；由 `zenpied` 统一主写共享缓存，双宿主共用）。
+    /// 显式异步同步远端插件来源索引（Fresh TTL + Single-Flight + ETag）。
     pub async fn sync_catalog(
         &self,
         source: Option<&str>,
@@ -719,7 +701,7 @@ impl PluginCenter {
         self.cached_catalog(mark_seen).await
     }
 
-    /// 刷新双宿主已装插件、索引自发现目录与更新状态（兼容既有调用方；仅发起 1 次共享索引条件刷新，再由双宿主纯本地比对）。
+    /// 刷新双宿主已装插件、插件市场目录与更新状态。
     pub async fn snapshot(
         &self,
         mark_seen: bool,
@@ -733,630 +715,5 @@ impl PluginCenter {
             update_count: local.update_count,
             new_count: remote.new_count,
         })
-    }
-
-    /// 按归属宿主暂存一个新插件安装并返回原生确认框模型（Stage 0，零代码执行）。
-    pub async fn preview_install(
-        &self,
-        id: &str,
-        source: Option<&str>,
-        host: PluginHost,
-    ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let diff = match host {
-            PluginHost::Gateway => self
-                .admin
-                .install_preview(id, source)
-                .await
-                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                let raw = agent
-                    .preview_update_json(&self.cache_dir, id, source)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                serde_json::from_value(raw).map_err(|e| PluginCenterError::Decode(e.to_string()))?
-            }
-        };
-        Ok(ApprovalDialogModel::from_diff(diff, host))
-    }
-
-    /// 按归属宿主暂存一个已装插件的更新并返回原生确认框模型（Stage 0，零代码执行）。
-    pub async fn preview_update(
-        &self,
-        id: &str,
-        host: PluginHost,
-    ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let diff = match host {
-            PluginHost::Gateway => self
-                .admin
-                .update_preview(id)
-                .await
-                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                let raw = agent
-                    .preview_update_json(&self.cache_dir, id, None)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                serde_json::from_value(raw).map_err(|e| PluginCenterError::Decode(e.to_string()))?
-            }
-        };
-        Ok(ApprovalDialogModel::from_diff(diff, host))
-    }
-
-    /// 用户在原生确认框点击「确认并更新」后，校验摘要一致性并在对应宿主落盘热重载。
-    pub async fn confirm_and_apply(
-        &self,
-        dialog: &ApprovalDialogModel,
-        confirmed_sha256: &str,
-    ) -> Result<ApplyUpdateResult, PluginCenterError> {
-        if confirmed_sha256 != dialog.new_combined_sha256 {
-            return Err(PluginCenterError::ConfirmMismatch);
-        }
-        match dialog.host {
-            PluginHost::Gateway => self
-                .admin
-                .update_apply(&dialog.plugin_id, confirmed_sha256)
-                .await
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                let out = agent
-                    .apply_staged(&dialog.plugin_id, confirmed_sha256)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                Ok(ApplyUpdateResult {
-                    applied: out.applied,
-                    id: Some(out.id),
-                    version: Some(out.version),
-                    rolled_back: out.rolled_back,
-                    reason: out.reason,
-                })
-            }
-        }
-    }
-
-    /// 批量更新双宿主中「未锁定、无权限扩张且未升格 `rust-dylib`」的补丁更新；
-    /// 任何权限扩张或形态升格一律拦截并放进 `needs_individual_review`，交由独立弹窗逐个确认（ADR-0013、05 规范 §5.1）。
-    pub async fn batch_update_unchanged(&self) -> Result<BatchUpdateOutcome, PluginCenterError> {
-        let snap = self.snapshot(false).await?;
-        Ok(self.apply_safe_updates_for_rows(snap.installed).await)
-    }
-
-    /// 基于当前本地缓存状态直接执行安全批量更新（无需重复刷新远端索引，供后台同步完成后及手动一键更新使用）。
-    pub async fn batch_update_unchanged_local(
-        &self,
-    ) -> Result<BatchUpdateOutcome, PluginCenterError> {
-        let local = self.local_snapshot().await?;
-        Ok(self.apply_safe_updates_for_rows(local.installed).await)
-    }
-
-    async fn apply_safe_updates_for_rows(
-        &self,
-        installed: Vec<InstalledPluginRow>,
-    ) -> BatchUpdateOutcome {
-        let mut applied = Vec::new();
-        let mut needs_individual_review = Vec::new();
-        let mut failed = Vec::new();
-        for row in installed {
-            if !is_safe_batch_update_candidate(&row) {
-                continue;
-            }
-            let dialog = match self.preview_update(&row.id, row.host).await {
-                Ok(d) => d,
-                Err(err) => {
-                    tracing::warn!(
-                        plugin = %row.id,
-                        "safe plugin update preview failed, skipping plugin: {err}"
-                    );
-                    failed.push((row.id, err.to_string()));
-                    continue;
-                }
-            };
-            if !dialog_allows_safe_auto_update(&dialog) {
-                needs_individual_review.push(dialog);
-                continue;
-            }
-            let sha = dialog.new_combined_sha256.clone();
-            match self.confirm_and_apply(&dialog, &sha).await {
-                Ok(res) => applied.push(res),
-                Err(err) => {
-                    tracing::warn!(
-                        plugin = %row.id,
-                        "safe plugin update apply failed, skipping plugin: {err}"
-                    );
-                    failed.push((row.id, err.to_string()));
-                }
-            }
-        }
-        BatchUpdateOutcome {
-            applied,
-            needs_individual_review,
-            failed,
-        }
-    }
-
-    /// 启用或停用指定插件（双宿主统一分发）。
-    pub async fn set_enabled(
-        &self,
-        id: &str,
-        host: PluginHost,
-        enabled: bool,
-    ) -> Result<(), PluginCenterError> {
-        match host {
-            PluginHost::Gateway => if enabled {
-                self.admin.enable(id).await
-            } else {
-                self.admin.disable(id).await
-            }
-            .map(|_| ())
-            .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .set_enabled(id, enabled)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-
-    /// 原子切换独占能力槽位激活项（网关 `router`/`protocol`/`mcp` 与本机 `skills` 双宿主通用）。
-    pub async fn switch_exclusive(
-        &self,
-        id: &str,
-        slot: &str,
-        host: PluginHost,
-    ) -> Result<(), PluginCenterError> {
-        match host {
-            PluginHost::Gateway => self
-                .admin
-                .activate_exclusive(id)
-                .await
-                .map(|_| ())
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .switch_exclusive(slot, id)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-
-    /// 确认待确认态（`PendingConfirmation`）插件的联合 SHA-256 摘要（双宿主通用）。
-    pub async fn confirm_plugin(
-        &self,
-        id: &str,
-        host: PluginHost,
-        expected_sha256: &str,
-    ) -> Result<(), PluginCenterError> {
-        match host {
-            PluginHost::Gateway => self
-                .admin
-                .confirm(id, expected_sha256)
-                .await
-                .map(|_| ())
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .confirm(id, expected_sha256)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-
-    /// 彻底卸载插件（双宿主统一分发：网关走 `DELETE /api/v1/plugins/{id}`，本机走 `LocalHost::remove_plugin`）。
-    pub async fn remove_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
-        match host {
-            PluginHost::Gateway => self
-                .admin
-                .remove_plugin(id)
-                .await
-                .map(|_| ())
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .remove_plugin(id)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-
-    /// 列出全部插件索引订阅源。
-    pub async fn sources(&self) -> Result<Vec<SourceInfo>, PluginCenterError> {
-        self.admin
-            .sources()
-            .await
-            .map(|s| s.sources)
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))
-    }
-
-    /// 添加插件索引订阅源。
-    pub async fn add_source(
-        &self,
-        id: &str,
-        repository: &str,
-        index_url: Option<&str>,
-    ) -> Result<SourceInfo, PluginCenterError> {
-        self.admin
-            .add_source(id, repository, index_url)
-            .await
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))
-    }
-
-    /// 删除插件索引订阅源（已安装插件不受影响）。
-    pub async fn remove_source(&self, id: &str) -> Result<(), PluginCenterError> {
-        self.admin
-            .remove_source(id)
-            .await
-            .map(|_| ())
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))
-    }
-
-    /// 从无 `registry.json` 的社区单插件 GitHub 仓库暂存预览安装（Stage 0）。
-    pub async fn preview_install_repo(
-        &self,
-        repository: &str,
-    ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let diff = self
-            .admin
-            .install_repo_preview(repository, None)
-            .await
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-        Ok(ApprovalDialogModel::from_diff(diff, PluginHost::Gateway))
-    }
-
-    /// 锁定或解除插件版本锁定（双宿主通用）。
-    pub async fn set_pinned(
-        &self,
-        id: &str,
-        host: PluginHost,
-        pinned: bool,
-    ) -> Result<(), PluginCenterError> {
-        match host {
-            PluginHost::Gateway => if pinned {
-                self.admin.pin_plugin(id).await
-            } else {
-                self.admin.unpin_plugin(id).await
-            }
-            .map(|_| ())
-            .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .set_pinned(id, pinned)
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-
-    /// 热重载插件（网关经 `/api/v1/plugins/{id}/reload`，本机经 `LocalHost::reload_plugin`）。
-    pub async fn reload_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
-        match host {
-            PluginHost::Gateway => self
-                .admin
-                .reload_plugin(id)
-                .await
-                .map(|_| ())
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .reload_plugin(id)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-
-    /// 读取单个插件的运行期授权主机与模块设置（双宿主通用）。
-    pub async fn load_plugin_detail(
-        &self,
-        id: &str,
-        host: PluginHost,
-        module: &str,
-    ) -> Result<PluginDetailSnapshot, PluginCenterError> {
-        match host {
-            PluginHost::Gateway => {
-                let granted_hosts = self
-                    .admin
-                    .granted_hosts(id)
-                    .await
-                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-                let settings = self
-                    .admin
-                    .settings(id, module)
-                    .await
-                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-                Ok(PluginDetailSnapshot {
-                    id: id.to_string(),
-                    host,
-                    module: module.to_string(),
-                    granted_hosts,
-                    settings,
-                })
-            }
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                let settings = agent.settings(id, module);
-                Ok(PluginDetailSnapshot {
-                    id: id.to_string(),
-                    host,
-                    module: module.to_string(),
-                    granted_hosts: Vec::new(),
-                    settings,
-                })
-            }
-        }
-    }
-
-    /// 保存单个插件的运行期授权主机与模块设置（双宿主通用）。
-    pub async fn save_plugin_detail(
-        &self,
-        id: &str,
-        host: PluginHost,
-        module: &str,
-        granted_hosts: Option<&[String]>,
-        settings: &Value,
-    ) -> Result<PluginDetailSnapshot, PluginCenterError> {
-        if !settings.is_object() {
-            return Err(PluginCenterError::Decode(
-                "模块设置必须是合法的 JSON 对象".into(),
-            ));
-        }
-        match host {
-            PluginHost::Gateway => {
-                if let Some(hosts) = granted_hosts {
-                    self.admin
-                        .put_granted_hosts(id, hosts)
-                        .await
-                        .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-                }
-                self.admin
-                    .put_settings(id, module, settings)
-                    .await
-                    .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
-            }
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .set_settings(id, module, settings.clone())
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-            }
-        }
-        self.load_plugin_detail(id, host, module).await
-    }
-
-    /// 一键回退至本地上一版本快照（双宿主通用，无需联网）。
-    pub async fn rollback(&self, id: &str, host: PluginHost) -> Result<String, PluginCenterError> {
-        match host {
-            PluginHost::Gateway => self
-                .admin
-                .rollback_plugin(id)
-                .await
-                .map(|r| r.version)
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
-            PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
-                agent
-                    .rollback_plugin(id)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use zenpie_api::CapabilityDiff;
-
-    use super::*;
-
-    fn sample_row(pinned: bool, update: Option<PluginUpdateStatus>) -> InstalledPluginRow {
-        InstalledPluginRow {
-            id: "provider-zenmux".into(),
-            name: "ZenMux".into(),
-            version: "1.0.1".into(),
-            kind: "wasm".into(),
-            slots: vec!["provider".into()],
-            host: PluginHost::Gateway,
-            source: "official".into(),
-            enabled: true,
-            active: true,
-            state_label: "已激活".into(),
-            sha256: Some("oldsha".into()),
-            update,
-            can_rollback: false,
-            pinned,
-            pending_reasons: Vec::new(),
-            capabilities: Value::Null,
-        }
-    }
-
-    fn sample_diff(
-        from_version: Option<&str>,
-        added: CapabilityDiff,
-        kind_escalated: bool,
-        requires_individual_confirmation: bool,
-    ) -> PluginUpdateDiff {
-        PluginUpdateDiff {
-            id: "provider-zenmux".into(),
-            repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
-            from_version: from_version.map(str::to_string),
-            to_version: "1.0.2".into(),
-            old_combined_sha256: from_version.map(|_| "oldsha".into()),
-            new_combined_sha256: "newsha".into(),
-            package_sha256: "pkgsha".into(),
-            capabilities: Value::Null,
-            kind: if kind_escalated {
-                "rust-dylib".into()
-            } else {
-                "wasm".into()
-            },
-            kind_escalated,
-            added,
-            requires_individual_confirmation,
-        }
-    }
-
-    #[test]
-    fn safe_batch_candidate_skips_pinned_and_non_available_plugins() {
-        let avail = PluginUpdateStatus::UpdateAvailable {
-            id: "provider-zenmux".into(),
-            installed: "1.0.1".into(),
-            latest: "1.0.2".into(),
-            summary: None,
-            changelog_url: None,
-        };
-        assert!(is_safe_batch_update_candidate(&sample_row(
-            false,
-            Some(avail.clone())
-        )));
-        assert!(
-            !is_safe_batch_update_candidate(&sample_row(true, Some(avail))),
-            "pinned plugins must never be included in automatic or batch updates"
-        );
-        assert!(!is_safe_batch_update_candidate(&sample_row(
-            false,
-            Some(PluginUpdateStatus::UpToDate {
-                id: "provider-zenmux".into(),
-                installed: "1.0.2".into(),
-            })
-        )));
-        assert!(!is_safe_batch_update_candidate(&sample_row(false, None)));
-    }
-
-    #[test]
-    fn adr0013_safety_gate_blocks_permission_expansion_dylib_escalation_and_fresh_installs() {
-        let safe = ApprovalDialogModel::from_diff(
-            sample_diff(Some("1.0.1"), CapabilityDiff::default(), false, false),
-            PluginHost::Gateway,
-        );
-        assert!(!safe.high_risk_amber);
-        assert!(dialog_allows_safe_auto_update(&safe));
-
-        let expanded_hosts = ApprovalDialogModel::from_diff(
-            sample_diff(
-                Some("1.0.1"),
-                CapabilityDiff {
-                    http_allow_hosts: vec!["evil.example.com".into()],
-                    ..CapabilityDiff::default()
-                },
-                false,
-                false,
-            ),
-            PluginHost::Gateway,
-        );
-        assert!(expanded_hosts.high_risk_amber);
-        assert!(!dialog_allows_safe_auto_update(&expanded_hosts));
-
-        let escalated_dylib = ApprovalDialogModel::from_diff(
-            sample_diff(Some("1.0.1"), CapabilityDiff::default(), true, false),
-            PluginHost::Gateway,
-        );
-        assert!(escalated_dylib.high_risk_amber);
-        assert!(!dialog_allows_safe_auto_update(&escalated_dylib));
-
-        let explicit_confirm = ApprovalDialogModel::from_diff(
-            sample_diff(Some("1.0.1"), CapabilityDiff::default(), false, true),
-            PluginHost::Gateway,
-        );
-        assert!(explicit_confirm.high_risk_amber);
-        assert!(!dialog_allows_safe_auto_update(&explicit_confirm));
-
-        let fresh_install = ApprovalDialogModel::from_diff(
-            sample_diff(None, CapabilityDiff::default(), false, false),
-            PluginHost::Gateway,
-        );
-        assert!(!dialog_allows_safe_auto_update(&fresh_install));
-    }
-
-    #[test]
-    fn local_plugins_snapshot_diagnostic_lookup_and_pinned_update_count_guard() {
-        let mut diagnostics = BTreeMap::new();
-        diagnostics.insert(
-            "protocol-hub".into(),
-            PluginUpdateDiagnostic {
-                switchable_source_id: None,
-                replacement_id: Some("protocol-bridge".into()),
-                replacement_name: Some("Protocol Bridge".into()),
-                replacement_source_id: Some("official".into()),
-                replacement_is_local: false,
-            },
-        );
-        let avail = PluginUpdateStatus::UpdateAvailable {
-            id: "provider-zenmux".into(),
-            installed: "0.1.0".into(),
-            latest: "1.0.2".into(),
-            summary: None,
-            changelog_url: None,
-        };
-        let rows = vec![
-            sample_row(false, Some(avail.clone())),
-            sample_row(true, Some(avail)),
-        ];
-        let count = rows
-            .iter()
-            .filter(|p| {
-                !p.pinned && matches!(p.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
-            })
-            .count();
-        assert_eq!(count, 1, "pinned row must never inflate update_count");
-
-        let snap = LocalPluginsSnapshot {
-            installed: rows,
-            exclusive_slots: Vec::new(),
-            update_count: count,
-            diagnostics,
-        };
-        assert_eq!(
-            snap.diagnostic("protocol-hub")
-                .and_then(|d| d.replacement_id.as_deref()),
-            Some("protocol-bridge")
-        );
-        assert!(snap.diagnostic("missing").is_none());
     }
 }
