@@ -472,7 +472,10 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         let val = zenpie_host::wasm::unwrap_result(out.value.unwrap_or(Value::Null))
             .expect("static route ok");
-        assert!(val.is_array(), "未开启决策路由组必须原样返回数组：{val}");
+        assert!(
+            val["candidates"].is_array() && val["decision"].is_null(),
+            "未开启决策路由组必须返回 decision=null 的候选信封：{val}"
+        );
         static_select_ms.push(elapsed_ms);
     }
     static_select_ms.sort_unstable();

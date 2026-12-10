@@ -301,7 +301,7 @@ impl ShellView {
                     .items_center()
                     .justify_end()
                     .gap(px(10.))
-                    .child(div().w(px(260.)).min_w(px(180.)).child(search_bar))
+                    .child(div().w(px(296.)).min_w(px(180.)).child(search_bar))
                     .child(right_controls),
             );
 

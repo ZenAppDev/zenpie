@@ -458,11 +458,11 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
         table["columns"],
         json!([
             "模型别名",
-            "策略",
-            "候选链",
-            "跨安全域回退",
-            "动态决策",
-            "会话亲和"
+            "分配方式",
+            "备用顺序",
+            "切换到远程服务器备用",
+            "智能选路",
+            "连续对话保持"
         ])
     );
 
@@ -472,7 +472,7 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     let manifest =
         zenpie_host::Manifest::parse(&manifest_text).expect("parse router-core manifest");
     assert_eq!(manifest.id, "router-core");
-    assert_eq!(manifest.version, "1.2.0");
+    assert_eq!(manifest.version, "0.0.1");
     assert!(manifest.capabilities.http_allow_hosts.is_empty());
     assert!(manifest.capabilities.storage);
 
@@ -512,7 +512,7 @@ async fn e2e_decision_conformance_router_core_040_suite_and_decl() {
     assert_eq!(report.checks.len(), 7);
     assert!(
         report.all_passed(),
-        "router-core 1.2.0 conformance checks failed: {:?}",
+        "router-core 0.0.1 conformance checks failed: {:?}",
         report.failed_checks()
     );
 }

@@ -235,7 +235,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         !oc_models.contains_key("default") && !oc_models.contains_key("minimax"),
         "指向已有本地路由的冗余别名（default / minimax）不得污染 OpenCode 模型列表：{oc_models:?}"
     );
-    assert_eq!(oc_models["MiniMax-M4"]["name"], json!("MiniMax-M4"));
+    assert_eq!(
+        oc_models["MiniMax-M4"]["name"],
+        json!("MiniMax-M4 (openai)")
+    );
     assert_eq!(
         oc_models["MiniMax-M4"]["capabilities"]["tools"],
         json!(true)
@@ -596,7 +599,7 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     let zed_first_model =
         &zed_settings["language_models"]["openai_compatible"]["ZenPie"]["available_models"][0];
     assert_eq!(zed_first_model["name"], "MiniMax-M4");
-    assert_eq!(zed_first_model["display_name"], "MiniMax-M4");
+    assert_eq!(zed_first_model["display_name"], "MiniMax-M4 (openai)");
     assert_eq!(zed_first_model["capabilities"]["tools"], true);
     assert_eq!(zed_first_model["capabilities"]["prompt_cache_key"], true);
     assert_eq!(

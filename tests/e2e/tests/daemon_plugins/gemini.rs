@@ -380,8 +380,13 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         .collect();
     assert_eq!(
         gm_names,
-        ["models/gemini-pro", "models/google/gemini-2.5-pro"],
-        "GET /v1beta/models 只列出支持 gemini 的路由：{gm_models}"
+        [
+            "models/gpt",
+            "models/claude",
+            "models/gemini-pro",
+            "models/google/gemini-2.5-pro",
+        ],
+        "GET /v1beta/models 列出原生支持或可经 4x4 协议互转的对话路由：{gm_models}"
     );
 
     let fed_cat = http_client()
@@ -417,7 +422,11 @@ async fn e2e_gateway_gemini_protocol_streaming_failover_and_native_headers() {
         .await
         .expect("oa");
     assert_eq!(oa_resp.status(), 200);
-    let oa_hit = &up.hits("/oa/v1/chat/completions")[0];
+    let oa_hit = up
+        .hits("/oa/v1/chat/completions")
+        .into_iter()
+        .last()
+        .expect("oa hit");
     assert_eq!(
         oa_hit.header("user-agent").as_deref(),
         Some("opencode/2.4.6")

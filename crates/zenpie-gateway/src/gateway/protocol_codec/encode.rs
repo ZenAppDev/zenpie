@@ -516,14 +516,14 @@ pub(super) fn translate_error_body(to: &str, status: u16, raw: &[u8]) -> Value {
         "gemini" => json!({
             "error": {
                 "code": status,
-                "status": if status == 429 {
-                    "RESOURCE_EXHAUSTED"
-                } else if status == 400 {
-                    "INVALID_ARGUMENT"
-                } else if status == 401 || status == 403 {
-                    "PERMISSION_DENIED"
-                } else {
-                    "INTERNAL"
+                "status": match status {
+                    400 => "INVALID_ARGUMENT",
+                    401 | 403 => "PERMISSION_DENIED",
+                    404 => "NOT_FOUND",
+                    429 => "RESOURCE_EXHAUSTED",
+                    502 | 503 => "UNAVAILABLE",
+                    504 => "DEADLINE_EXCEEDED",
+                    _ => "INTERNAL",
                 },
                 "message": msg,
             }
