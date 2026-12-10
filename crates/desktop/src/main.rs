@@ -32,6 +32,7 @@ use desktop::ui::{
     bind_models_keys, bind_shell_keys, bind_workbench_keys, parse_orrery_pose,
 };
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::tooltip::TooltipDefaults;
 use gpui_kit::*;
 
 const USAGE: &str = "\
@@ -514,6 +515,10 @@ fn main() -> ExitCode {
         .with_assets(desktop::icons::DesktopAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            TooltipDefaults::new()
+                .with_show_delay(Duration::from_millis(500))
+                .with_grace_period(Duration::from_millis(300))
+                .install(cx);
             desktop::theme::register_fonts(cx);
             desktop::theme::apply_theme(initial_theme, cx);
             bind_shell_keys(cx);
