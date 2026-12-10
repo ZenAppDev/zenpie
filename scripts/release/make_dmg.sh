@@ -46,7 +46,8 @@ python3 - "$app/Contents/Info.plist" "$version" <<'PY'
 import plistlib
 import sys
 with open(sys.argv[1], 'wb') as f:
-    plistlib.dump(dict(CFBundleName='ZenPie', CFBundleIdentifier='com.zenappdev.zenpie',
+    plistlib.dump(dict(CFBundleName='ZenPie', CFBundleDisplayName='ZenPie',
+                       CFBundleIdentifier='com.zenappdev.zenpie',
                        CFBundleExecutable='zenpie-desktop', CFBundlePackageType='APPL',
                        CFBundleIconFile='icon.icns', CFBundleVersion=sys.argv[2],
                        CFBundleShortVersionString=sys.argv[2], NSHighResolutionCapable=True,
