@@ -143,6 +143,7 @@ pub(crate) struct RouterRouteDraft {
     pub(crate) name: String,
     pub(crate) strategy: String,
     pub(crate) allow_cross_zone_fallback: bool,
+    pub(crate) auto_discovered: bool,
     pub(crate) decision: Option<Value>,
     pub(crate) candidates: Vec<RouterCandidateDraft>,
 }
@@ -1058,6 +1059,10 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                         .get("allow_cross_zone_fallback")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let auto_discovered = r
+                        .get("auto_discovered")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let candidates = r
                         .get("candidates")
                         .and_then(Value::as_array)
@@ -1130,6 +1135,7 @@ pub(crate) fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDr
                         name,
                         strategy,
                         allow_cross_zone_fallback,
+                        auto_discovered,
                         decision,
                         candidates,
                     })
@@ -1214,6 +1220,9 @@ pub(crate) fn apply_router_settings(
             );
             if r.allow_cross_zone_fallback {
                 obj.insert("allow_cross_zone_fallback".into(), json!(true));
+            }
+            if r.auto_discovered {
+                obj.insert("auto_discovered".into(), json!(true));
             }
             if let Some(decision) = &r.decision {
                 obj.insert("decision".into(), decision.clone());
@@ -1626,6 +1635,16 @@ mod tests {
                         "provider": "minimax-cn",
                         "model": "MiniMax-M4"
                     }]
+                },
+                {
+                    "name": "baidu/ernie-5.5-flash-preview",
+                    "strategy": "failover",
+                    "auto_discovered": true,
+                    "candidates": [{
+                        "plugin": "provider-zenmux",
+                        "provider": "zenmux-builder",
+                        "model": "baidu/ernie-5.5-flash-preview"
+                    }]
                 }
             ],
             "aliases": {"fast": "MiniMax-M4"},
@@ -1633,7 +1652,9 @@ mod tests {
         });
         let routes = router_routes_from_settings(&r0);
         let aliases = router_aliases_from_settings(&r0);
-        assert_eq!(routes.len(), 1);
+        assert_eq!(routes.len(), 2);
+        assert!(!routes[0].auto_discovered);
+        assert!(routes[1].auto_discovered);
         assert_eq!(routes[0].decision.as_ref(), Some(&decision_cfg));
         assert_eq!(routes[0].candidates[0].id.as_deref(), Some("mm-primary"));
         assert_eq!(
@@ -1643,6 +1664,8 @@ mod tests {
         assert_eq!(aliases.get("fast").map(String::as_str), Some("MiniMax-M4"));
         let r1 = apply_router_settings(&r0, &routes, Some("MiniMax-M4"), &aliases);
         assert_eq!(router_routes_from_settings(&r1), routes);
+        assert!(r1["routes"][0].get("auto_discovered").is_none());
+        assert_eq!(r1["routes"][1]["auto_discovered"], true);
         assert_eq!(r1["routes"][0]["decision"], decision_cfg);
         assert_eq!(r1["routes"][0]["candidates"][0]["id"], "mm-primary");
         assert_eq!(
