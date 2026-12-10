@@ -6,7 +6,8 @@
 //!   and `配置与详情` opening a smooth `animate_sheet_enter` 520px Plugin Inspector Sheet.
 //! - Generic `zenpie-decl 1.1` native renderer (`StatusView`, `ConfigSchema`, `ActionSpec`,
 //!   and read-only `DeclNode`) with encrypted `Secret { pool }` integration, native `AllowHosts`,
-//!   action confirmation flows, and a collapsible `高级 JSON 配置` escape hatch.
+//!   action confirmation flows, a jump to the plugin's native settings page, and a collapsed
+//!   `原始设置（开发者选项）` raw editor kept last as an escape hatch.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -3056,6 +3057,217 @@ impl PluginInspectorView {
         }
     }
 
+    /// Where this plugin's settings live: a jump to the native page, or a pointer to the
+    /// developer section. Kept out of `render` to bound its stack frame.
+    #[inline(never)]
+    fn render_guide(&self, has_schema_fields: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let native_page = native_settings_page(&self.row.slots).filter(|nav| {
+            let Some(shell) = self.shell.upgrade() else {
+                return true;
+            };
+            let shell = shell.read(cx);
+            match nav.page {
+                PageId::Mcp => shell.is_mcp_enabled(),
+                PageId::Skills => shell.is_skills_enabled(),
+                _ => true,
+            }
+        });
+        let guide_text = match (&native_page, &self.ui_error) {
+            (_, Some(ui_err)) => Some(format!(
+                "未能读取插件的设置界面（{ui_err}）。可点右上角的刷新按钮重试，或到页面底部展开「原始设置」修改。"
+            )),
+            (Some(nav), None) => Some(format!("日常设置请到「{}」页修改。", nav.title)),
+            (None, None) if !has_schema_fields => Some(
+                "这个插件没有图形化设置页。需要修改时，到页面底部展开「原始设置」。".to_string(),
+            ),
+            (None, None) => None,
+        };
+        guide_text.map(|msg| {
+            let mut guide = with_test_selector(
+                tonal_section(&p)
+                    .flex_shrink_0()
+                    .p(px(14.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.)),
+                || "inspector-guide".to_string(),
+            )
+            .child(div().flex_1().min_w_0().child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                msg,
+            )));
+            if let Some(nav) = native_page {
+                let button = Button::new("inspector-open-native-page")
+                    .label(nav.button)
+                    .compact();
+                // Keep a single primary action per drawer: the schema form owns it when present.
+                let button = if has_schema_fields {
+                    button.outline()
+                } else {
+                    button.primary()
+                };
+                guide = guide.child(
+                    with_test_selector(div().flex_none(), || {
+                        "inspector-open-native-page".to_string()
+                    })
+                    .child(button.on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(section) = nav.routing_section {
+                                select_routing_section(section, cx);
+                            }
+                            if let Some(shell) = this.shell.upgrade() {
+                                let page = nav.page.clone();
+                                shell.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                            }
+                        },
+                    ))),
+                );
+            }
+            guide.into_any_element()
+        })
+    }
+
+    /// Collapsed developer section with the raw settings editor.
+    #[inline(never)]
+    fn render_raw_settings(
+        &self,
+        is_gateway: bool,
+        schema_has_allow_hosts: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let mut raw_disclosure = with_test_selector(
+            tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.)),
+            || "inspector-raw-json-section".to_string(),
+        )
+        .child(
+            div()
+                .id("inspector-toggle-raw-json")
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(if self.show_raw_json {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(14.))
+                            .text_color(c(p.text_secondary)),
+                        )
+                        .child(text(
+                            type_scale::BODY,
+                            p.text_primary,
+                            "原始设置（开发者选项）",
+                        )),
+                )
+                .child(text(
+                    type_scale::SUB,
+                    p.text_tertiary(),
+                    "直接修改插件保存的原始数据",
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.show_raw_json = !this.show_raw_json;
+                    cx.notify();
+                })),
+        );
+
+        if self.show_raw_json {
+            if is_gateway
+                && !schema_has_allow_hosts
+                && let Some(hosts) = &self.hosts_input
+            {
+                raw_disclosure = raw_disclosure.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(text(type_scale::SUB, p.text_primary, "额外允许访问的域名"))
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            "每行填写一个允许该插件额外访问的域名，留空表示不额外放行。",
+                        ))
+                        .child(Textarea::new(hosts).h(px(80.))),
+                );
+            }
+            if let (Some(mod_in), Some(set_in)) = (&self.module_input, &self.settings_input) {
+                let picker = if self.show_module_picker {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(Input::new(mod_in)))
+                        .child(
+                            Button::new("inspector-load-mod")
+                                .label(if self.busy && !self.busy_saving {
+                                    "读取中…"
+                                } else {
+                                    "读取"
+                                })
+                                .outline()
+                                .compact()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let m = this
+                                        .module_input
+                                        .as_ref()
+                                        .map(|i| i.read(cx).value().trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| this.target_module());
+                                    this.load_module(m, window, cx);
+                                })),
+                        )
+                } else {
+                    div().child(
+                        div()
+                            .id("inspector-toggle-module-picker")
+                            .cursor_pointer()
+                            .child(text(type_scale::SUB, p.primary(), "读取其他设置分组"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.show_module_picker = true;
+                                cx.notify();
+                            })),
+                    )
+                };
+                let raw_blocked = self.raw_save_blocked(cx);
+                raw_disclosure = raw_disclosure
+                    .child(picker)
+                    .child(Textarea::new(set_in).h(px(180.)))
+                    .child(save_row(
+                        &p,
+                        raw_blocked.filter(|_| !self.busy),
+                        with_test_selector(div(), || "inspector-save-raw".to_string()).child(
+                            Button::new("inspector-save-raw")
+                                .label(if self.busy && self.busy_saving {
+                                    "保存中…"
+                                } else if self.busy {
+                                    "读取中…"
+                                } else {
+                                    "保存原始设置"
+                                })
+                                .outline()
+                                .compact()
+                                .disabled(self.busy || raw_blocked.is_some())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_raw_json(window, cx);
+                                })),
+                        ),
+                    ));
+            }
+        }
+        raw_disclosure.into_any_element()
+    }
+
     fn render_decl_node(&self, node: &DeclNode, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.palette;
         match node {
@@ -3809,202 +4021,8 @@ impl Render for PluginInspectorView {
         }
         let mut perm_block = Some(perm_box.into_any_element());
 
-        // 6. Guide: where this plugin's settings live (native page, or the developer section).
-        let native_page = native_settings_page(&self.row.slots).filter(|nav| {
-            let Some(shell) = self.shell.upgrade() else {
-                return true;
-            };
-            let shell = shell.read(cx);
-            match nav.page {
-                PageId::Mcp => shell.is_mcp_enabled(),
-                PageId::Skills => shell.is_skills_enabled(),
-                _ => true,
-            }
-        });
-        let guide_text = match (&native_page, &self.ui_error) {
-            (_, Some(ui_err)) => Some(format!(
-                "未能读取插件的设置界面（{ui_err}）。可点右上角的刷新按钮重试，或到页面底部展开「原始设置」修改。"
-            )),
-            (Some(nav), None) => Some(format!("日常设置请到「{}」页修改。", nav.title)),
-            (None, None) if !has_schema_fields => Some(
-                "这个插件没有图形化设置页。需要修改时，到页面底部展开「原始设置」。".to_string(),
-            ),
-            (None, None) => None,
-        };
-        let mut guide_block = guide_text.map(|msg| {
-            let mut guide = with_test_selector(
-                tonal_section(&p)
-                    .flex_shrink_0()
-                    .p(px(14.))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.)),
-                || "inspector-guide".to_string(),
-            )
-            .child(div().flex_1().min_w_0().child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                msg,
-            )));
-            if let Some(nav) = native_page {
-                let button = Button::new("inspector-open-native-page")
-                    .label(nav.button)
-                    .compact();
-                // Keep a single primary action per drawer: the schema form owns it when present.
-                let button = if has_schema_fields {
-                    button.outline()
-                } else {
-                    button.primary()
-                };
-                guide = guide.child(
-                    with_test_selector(div().flex_none(), || {
-                        "inspector-open-native-page".to_string()
-                    })
-                    .child(button.on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(section) = nav.routing_section {
-                                select_routing_section(section, cx);
-                            }
-                            if let Some(shell) = this.shell.upgrade() {
-                                let page = nav.page.clone();
-                                shell.update(cx, |shell, cx| shell.navigate_to(page, cx));
-                            }
-                        },
-                    ))),
-                );
-            }
-            guide.into_any_element()
-        });
-
-        // 7. Collapsed developer section: raw settings editor kept last as an escape hatch.
-        let mut raw_disclosure = with_test_selector(
-            tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.)),
-            || "inspector-raw-json-section".to_string(),
-        )
-        .child(
-            div()
-                .id("inspector-toggle-raw-json")
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            Icon::new(if self.show_raw_json {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(14.))
-                            .text_color(c(p.text_secondary)),
-                        )
-                        .child(text(
-                            type_scale::BODY,
-                            p.text_primary,
-                            "原始设置（开发者选项）",
-                        )),
-                )
-                .child(text(
-                    type_scale::SUB,
-                    p.text_tertiary(),
-                    "直接修改插件保存的原始数据",
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.show_raw_json = !this.show_raw_json;
-                    cx.notify();
-                })),
-        );
-
-        if self.show_raw_json {
-            if is_gateway
-                && !schema_has_allow_hosts
-                && let Some(hosts) = &self.hosts_input
-            {
-                raw_disclosure = raw_disclosure.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(text(type_scale::SUB, p.text_primary, "额外允许访问的域名"))
-                        .child(text(
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "每行填写一个允许该插件额外访问的域名，留空表示不额外放行。",
-                        ))
-                        .child(Textarea::new(hosts).h(px(80.))),
-                );
-            }
-            if let (Some(mod_in), Some(set_in)) = (&self.module_input, &self.settings_input) {
-                let picker = if self.show_module_picker {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().flex_1().child(Input::new(mod_in)))
-                        .child(
-                            Button::new("inspector-load-mod")
-                                .label(if self.busy && !self.busy_saving {
-                                    "读取中…"
-                                } else {
-                                    "读取"
-                                })
-                                .outline()
-                                .compact()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let m = this
-                                        .module_input
-                                        .as_ref()
-                                        .map(|i| i.read(cx).value().trim().to_string())
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or_else(|| this.target_module());
-                                    this.load_module(m, window, cx);
-                                })),
-                        )
-                } else {
-                    div().child(
-                        div()
-                            .id("inspector-toggle-module-picker")
-                            .cursor_pointer()
-                            .child(text(type_scale::SUB, p.primary(), "读取其他设置分组"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.show_module_picker = true;
-                                cx.notify();
-                            })),
-                    )
-                };
-                let raw_blocked = self.raw_save_blocked(cx);
-                raw_disclosure = raw_disclosure
-                    .child(picker)
-                    .child(Textarea::new(set_in).h(px(180.)))
-                    .child(save_row(
-                        &p,
-                        raw_blocked.filter(|_| !self.busy),
-                        with_test_selector(div(), || "inspector-save-raw".to_string()).child(
-                            Button::new("inspector-save-raw")
-                                .label(if self.busy && self.busy_saving {
-                                    "保存中…"
-                                } else if self.busy {
-                                    "读取中…"
-                                } else {
-                                    "保存原始设置"
-                                })
-                                .outline()
-                                .compact()
-                                .disabled(self.busy || raw_blocked.is_some())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_raw_json(window, cx);
-                                })),
-                        ),
-                    ));
-            }
-        }
-        let mut raw_block = Some(raw_disclosure.into_any_element());
+        let mut guide_block = self.render_guide(has_schema_fields, cx);
+        let mut raw_block = Some(self.render_raw_settings(is_gateway, schema_has_allow_hosts, cx));
 
         for &section in &INSPECTOR_SECTION_ORDER {
             let el = match section {
