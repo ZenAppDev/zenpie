@@ -373,6 +373,40 @@ impl LiveMatrix {
 
 const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
 const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
+const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
+
+/// Duration after which a one-time post-update TopBar notice (`已更新到 vX.Y.Z`) auto-dismisses.
+pub const APPLIED_NOTICE_AUTO_DISMISS: Duration = Duration::from_secs(8);
+
+/// Returns `true` when `hint` is a one-time post-update notice (`已更新到 vX.Y.Z`).
+pub(super) fn is_applied_update_hint(hint: &str) -> bool {
+    hint.starts_with(APPLIED_UPDATE_HINT_PREFIX)
+}
+
+/// Clear `ota_hint` ONLY when it holds a one-time post-update notice (`已更新到 vX.Y.Z`).
+///
+/// Returns `true` when cleared, or `false` if already empty or replaced by an actionable hint
+/// (`更新可用 v...`, `正在下载...`, `重启以更新`).
+pub(super) fn dismiss_applied_ota_hint(ota_hint: &mut Option<String>) -> bool {
+    if ota_hint.as_deref().is_some_and(is_applied_update_hint) {
+        *ota_hint = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// Recover live shell status after a startup/reconnect failure when fresh gateway data arrives.
+pub(super) fn recover_startup_connection_status(
+    status: &mut Status,
+    message: &mut Option<String>,
+    has_overview: bool,
+) {
+    if *status == Status::Idle || (*status == Status::Error && !has_overview) {
+        *message = None;
+    }
+    *status = Status::Ok;
+}
 
 /// 将后台推送的 `OtaSnapshot` 同步至 UI 状态：
 /// - 离开 `Checking` / `Downloading` 时立即清除顶栏瞬态进度文案，防止状态卡死；
@@ -386,9 +420,7 @@ pub(super) fn apply_ota_update(
     if let Some(hint) = &ota.topbar_hint {
         *ota_hint = Some(hint.clone());
     } else {
-        let preserve_applied_notice = ota_hint
-            .as_deref()
-            .is_some_and(|h| h.starts_with("已更新到 v"));
+        let preserve_applied_notice = ota_hint.as_deref().is_some_and(is_applied_update_hint);
         if !preserve_applied_notice {
             *ota_hint = None;
         }
@@ -631,11 +663,12 @@ impl ShellView {
                                 this.capabilities = caps;
                                 live.rows = rows;
                                 live.agents = agents;
-                                // 仅在初始连接阶段清掉「正在连接网关…」，不覆盖用户操作产生的错误提示
-                                if live.status == Status::Idle {
-                                    live.message = None;
-                                }
-                                live.status = Status::Ok;
+                                // 清除初始连接或启动重试失败残留的状态提示，不覆盖已连接后用户操作产生的错误提示
+                                recover_startup_connection_status(
+                                    &mut live.status,
+                                    &mut live.message,
+                                    live.overview.is_some(),
+                                );
                                 this.rebuild_nav();
                             }
                             Update::Overview(ov) => {
@@ -794,12 +827,19 @@ impl ShellView {
                                 live.autostart = enabled;
                             }
                             Update::Ota(ota) => {
+                                let prev_hint = this.ota_hint.clone();
                                 apply_ota_update(
                                     &mut this.ota_hint,
                                     &mut live.message,
                                     &mut live.ota,
                                     ota,
                                 );
+                                if this.ota_hint != prev_hint
+                                    && this.ota_hint.as_deref().is_some_and(is_applied_update_hint)
+                                {
+                                    this.ota_hint_dismiss_pending = true;
+                                }
+                                this.ensure_ota_dismiss_timer(cx);
                             }
                             Update::QuitApp => {
                                 cx.quit();
@@ -926,8 +966,12 @@ impl ShellView {
                             }
                             Update::SseConnected(connected) => {
                                 live.sse_connected = connected;
-                                if connected && live.status == Status::Idle {
-                                    live.status = Status::Ok;
+                                if connected && live.status != Status::Ok {
+                                    recover_startup_connection_status(
+                                        &mut live.status,
+                                        &mut live.message,
+                                        live.overview.is_some(),
+                                    );
                                 }
                             }
                             Update::Notice(msg) => {
@@ -972,6 +1016,10 @@ impl ShellView {
         let y = f32::from(bounds.origin.y);
 
         self.bounds_save_task = None;
+        self.ota_hint_dismiss_task = None;
+        self.ota_hint_dismiss_pending = false;
+        self.font_download_task = None;
+        self.downloading_fonts.clear();
         if let Some(live) = &mut self.live {
             live.prefs.window.maximized = maximized;
             if !maximized {
@@ -1216,5 +1264,83 @@ mod tests {
         );
         assert_eq!(live_message, None);
         assert_eq!(ota_hint.as_deref(), Some("重启以更新"));
+    }
+
+    #[core::prelude::v1::test]
+    fn applied_update_notice_helper_only_dismisses_post_update_hints() {
+        assert_eq!(APPLIED_NOTICE_AUTO_DISMISS, Duration::from_secs(8));
+
+        assert!(is_applied_update_hint("已更新到 v0.4.5"));
+        assert!(is_applied_update_hint("已更新到 v1.0.0-rc.1"));
+        assert!(!is_applied_update_hint("更新可用 v0.4.6"));
+        assert!(!is_applied_update_hint("正在下载 v0.4.6…"));
+        assert!(!is_applied_update_hint("重启以更新"));
+        assert!(!is_applied_update_hint(""));
+
+        // Dismisses an applied notice cleanly.
+        let mut hint = Some("已更新到 v0.4.5".to_string());
+        assert!(dismiss_applied_ota_hint(&mut hint));
+        assert_eq!(hint, None);
+        // Second dismiss on None is a no-op.
+        assert!(!dismiss_applied_ota_hint(&mut hint));
+
+        // Never wipes out actionable OTA hints if they replaced the applied notice.
+        for actionable in ["更新可用 v0.4.6", "正在下载 v0.4.6…", "重启以更新"] {
+            let mut h = Some(actionable.to_string());
+            assert!(!dismiss_applied_ota_hint(&mut h));
+            assert_eq!(h.as_deref(), Some(actionable));
+        }
+
+        // Full lifecycle: applied notice survives UpToDate, then auto-dismisses; if replaced by
+        // Available before dismissal, firing dismiss_applied_ota_hint keeps Available intact.
+        let mut ota_hint = Some("已更新到 v0.4.5".to_string());
+        let mut live_message = None;
+        let mut live_ota = None;
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(UpdateState::UpToDate, None),
+        );
+        assert_eq!(ota_hint.as_deref(), Some("已更新到 v0.4.5"));
+        assert!(dismiss_applied_ota_hint(&mut ota_hint));
+        assert_eq!(ota_hint, None);
+
+        ota_hint = Some("已更新到 v0.4.5".to_string());
+        apply_ota_update(
+            &mut ota_hint,
+            &mut live_message,
+            &mut live_ota,
+            snapshot(
+                UpdateState::Available(sample_offer("0.4.6")),
+                Some("更新可用 v0.4.6"),
+            ),
+        );
+        assert!(!dismiss_applied_ota_hint(&mut ota_hint));
+        assert_eq!(ota_hint.as_deref(), Some("更新可用 v0.4.6"));
+    }
+
+    #[core::prelude::v1::test]
+    fn startup_recovery_clears_stale_boot_error_but_preserves_post_connect_errors() {
+        // Idle -> Ok clears "正在连接网关…"
+        let mut status = Status::Idle;
+        let mut message = Some("正在连接网关…".into());
+        recover_startup_connection_status(&mut status, &mut message, false);
+        assert_eq!(status, Status::Ok);
+        assert_eq!(message, None);
+
+        // Startup Error before overview hydrated -> Ok clears stale boot failure
+        let mut status = Status::Error;
+        let mut message = Some("本地服务未就绪".into());
+        recover_startup_connection_status(&mut status, &mut message, false);
+        assert_eq!(status, Status::Ok);
+        assert_eq!(message, None);
+
+        // Error AFTER overview hydrated (e.g. user action failure) -> keeps message visible
+        let mut status = Status::Error;
+        let mut message = Some("保存供应商配置失败".into());
+        recover_startup_connection_status(&mut status, &mut message, true);
+        assert_eq!(status, Status::Ok);
+        assert_eq!(message.as_deref(), Some("保存供应商配置失败"));
     }
 }

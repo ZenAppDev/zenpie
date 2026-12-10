@@ -1,6 +1,7 @@
 //! Shell overlays: Command Palette (`⌘K / Ctrl+K`), Quick Appearance Popover,
 //! Remote Scope Banner, and Multi-Node Federation Scope Dropdown.
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName};
 use zenpie_api::{NetworkZone, PeerHealth, PeerInfo};
 
@@ -12,8 +13,19 @@ use super::state::{PaletteAction, PaletteItem, filter_palette_items};
 use super::*;
 use crate::session::Command;
 use crate::tokens::{
-    AccentPreset, AppearanceMode, MAX_TEXT_SCALE, MIN_TEXT_SCALE, ThemePreset, format_text_scale,
+    AccentPreset, AppearanceMode, MAX_TEXT_SCALE, MIN_TEXT_SCALE, ThemePreset, fonts,
+    format_text_scale,
 };
+
+#[cfg(test)]
+fn with_test_selector<E: InteractiveElement>(el: E, selector: impl Fn() -> String + 'static) -> E {
+    el.debug_selector(selector)
+}
+
+#[cfg(not(test))]
+fn with_test_selector<E>(el: E, _selector: impl Fn() -> String + 'static) -> E {
+    el
+}
 
 impl ShellView {
     /// Build all searchable entries for the `⌘K / Ctrl+K` Command Palette.
@@ -304,15 +316,17 @@ impl ShellView {
         };
 
         let mut list = div()
-            .id("palette-list")
+            .w_full()
             .max_h(px(360.))
-            .overflow_y_scroll()
+            .pr(px(10.))
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(2.))
+            .overflow_y_scrollbar()
+            .id("palette-list");
 
         if filtered.is_empty() {
-            list = list.child(div().p(px(16.)).child(text(
+            list = list.child(div().flex_shrink_0().p(px(16.)).child(text(
                 type_scale::SUB,
                 p.text_secondary,
                 "未找到匹配条目",
@@ -322,43 +336,47 @@ impl ShellView {
                 let is_sel = idx == selected;
                 let act = item.action.clone();
                 let hover_bg = state_layer_hover(p, is_sel);
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("palette-item-{idx}")))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(px(12.))
-                        .cursor_pointer()
-                        .when(is_sel, |d| d.bg(c(p.primary_container)))
-                        .hover(move |d| d.bg(hover_bg))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            text(
-                                type_scale::BODY,
-                                if is_sel {
-                                    p.on_primary_container
-                                } else {
-                                    p.text_primary
-                                },
-                                item.title,
-                            )
-                            .when(is_sel, |d| d.font_weight(weight(600))),
-                        )
-                        .child(text(
-                            type_scale::SUB,
+                let row_el = div()
+                    .id(SharedString::from(format!("palette-item-{idx}")))
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .when(is_sel, |d| d.bg(c(p.primary_container)))
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        text(
+                            type_scale::BODY,
                             if is_sel {
                                 p.on_primary_container
                             } else {
-                                p.text_secondary
+                                p.text_primary
                             },
-                            item.subtitle,
-                        ))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.execute_palette_action(act.clone(), window, cx);
-                        })),
-                );
+                            item.title,
+                        )
+                        .when(is_sel, |d| d.font_weight(weight(600))),
+                    )
+                    .child(text(
+                        type_scale::SUB,
+                        if is_sel {
+                            p.on_primary_container
+                        } else {
+                            p.text_secondary
+                        },
+                        item.subtitle,
+                    ))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.execute_palette_action(act.clone(), window, cx);
+                    }));
+                list = list.child(with_test_selector(row_el, move || {
+                    format!("palette-item-{idx}")
+                }));
             }
         }
 
@@ -439,7 +457,8 @@ impl ShellView {
             ))
     }
 
-    /// TopBar Quick Appearance Popover: 6 curated themes, 7 accents, System/Light/Dark, text zoom.
+    /// TopBar Quick Appearance Popover: 12 curated themes (bounded scroll), 10 accents,
+    /// 6 font schemes, System/Light/Dark polarity, and text zoom.
     pub(super) fn appearance_popover_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let dark_preview = p.is_dark();
@@ -453,19 +472,68 @@ impl ShellView {
             .position(|&m| m == self.appearance_mode)
             .unwrap_or(1);
 
-        let mut theme_grid = div().flex().flex_wrap().gap(px(8.));
-        for &preset in ThemePreset::ALL {
-            let active = self.theme_preset == preset;
-            let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
-            let hover_bg = state_layer_hover(p, active);
-            theme_grid = theme_grid.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "quick-theme-{}",
-                        preset.as_key()
-                    )))
-                    .w(px(148.))
-                    .p(px(8.))
+        let mut theme_grid = div()
+            .w_full()
+            .max_h(px(230.))
+            .pr(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .overflow_y_scrollbar()
+            .id("quick-theme-grid");
+
+        for row_presets in ThemePreset::ALL.chunks(2) {
+            let mut row = div().w_full().flex_shrink_0().flex().gap(px(8.));
+            for &preset in row_presets {
+                let active = self.theme_preset == preset;
+                let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
+                let preview_grad = preset.preview_gradient(dark_preview);
+                let hover_bg = state_layer_hover(p, active);
+                let mut swatch = div()
+                    .h(px(28.))
+                    .w_full()
+                    .rounded(px(7.))
+                    .p(px(3.))
+                    .border_1()
+                    .border_color(c(p.hairline).opacity(0.6))
+                    .flex()
+                    .gap(px(3.));
+                if let Some(grad) = preview_grad {
+                    swatch = swatch.bg(linear_gradient(
+                        grad.angle_deg,
+                        linear_color_stop(c(grad.start_rgb), 0.0),
+                        linear_color_stop(c(grad.end_rgb), 1.0),
+                    ));
+                } else {
+                    swatch = swatch.bg(c(shell_rgb));
+                }
+                swatch = swatch
+                    .child(
+                        div()
+                            .w(px(22.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(2.))
+                            .child(div().h(px(5.)).w_full().rounded_full().bg(c(pill_rgb)))
+                            .child(
+                                div()
+                                    .h(px(4.))
+                                    .w(px(15.))
+                                    .rounded_full()
+                                    .bg(c(canvas_rgb).opacity(0.6)),
+                            ),
+                    )
+                    .child(div().flex_1().h_full().rounded(px(5.)).bg(c(canvas_rgb)));
+
+                let theme_key = preset.as_key();
+                let theme_card = div()
+                    .id(SharedString::from(format!("quick-theme-{theme_key}")))
+                    .flex_1()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .p(px(7.))
                     .rounded(px(12.))
                     .cursor_pointer()
                     .bg(if active {
@@ -478,38 +546,8 @@ impl ShellView {
                     .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        // Mini Material 3 shell + rounded inner sheet preview
-                        div()
-                            .h(px(30.))
-                            .w_full()
-                            .rounded(px(7.))
-                            .p(px(3.))
-                            .bg(c(shell_rgb))
-                            .border_1()
-                            .border_color(c(p.hairline).opacity(0.6))
-                            .flex()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .w(px(22.))
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .gap(px(2.))
-                                    .child(div().h(px(5.)).w_full().rounded_full().bg(c(pill_rgb)))
-                                    .child(
-                                        div()
-                                            .h(px(4.))
-                                            .w(px(15.))
-                                            .rounded_full()
-                                            .bg(c(canvas_rgb).opacity(0.6)),
-                                    ),
-                            )
-                            .child(div().flex_1().h_full().rounded(px(5.)).bg(c(canvas_rgb))),
-                    )
+                    .gap(px(5.))
+                    .child(swatch)
                     .child(
                         div()
                             .text_size(scaled_rem(12.))
@@ -521,21 +559,27 @@ impl ShellView {
                                 p.text_primary
                             }))
                             .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .child(preset.label()),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.set_theme_preset(preset, window, cx);
-                    })),
-            );
+                    }));
+                row = row.child(with_test_selector(theme_card, move || {
+                    format!("quick-theme-{theme_key}")
+                }));
+            }
+            theme_grid = theme_grid.child(row);
         }
 
-        let mut accent_row = div().flex().items_center().gap(px(8.));
+        let mut accent_row = div().flex().flex_wrap().items_center().gap(px(7.));
         for &acc in AccentPreset::ALL {
             let active = self.accent == acc;
             accent_row = accent_row.child(
                 div()
                     .id(SharedString::from(format!("quick-accent-{}", acc.as_key())))
-                    .size(px(26.))
+                    .size(px(24.))
                     .rounded_full()
                     .cursor_pointer()
                     .flex()
@@ -546,7 +590,7 @@ impl ShellView {
                     .when(active, |d| {
                         d.child(
                             Icon::new(IconName::Check)
-                                .size(px(12.))
+                                .size(px(11.))
                                 .text_color(c(0xFFFFFF)),
                         )
                     })
@@ -556,12 +600,87 @@ impl ShellView {
             );
         }
 
+        let mut font_scheme_row = div().flex().flex_wrap().items_center().gap(px(6.));
+        for &scheme in fonts::FontScheme::ALL {
+            let active = scheme.matches(self.ui_font.as_deref(), self.mono_font.as_deref());
+            let downloading = self.is_scheme_downloading(scheme);
+            let needs_download =
+                super::font_store::missing_downloadables_for_scheme(scheme, &self.installed_fonts)
+                    .is_ok_and(|list| !list.is_empty());
+            let hover_bg = state_layer_hover(p, active);
+            let pill_family: SharedString = if super::font_store::is_font_installed(
+                &self.installed_fonts,
+                scheme.resolved_ui_font(),
+            ) {
+                scheme.resolved_ui_font().into()
+            } else {
+                fonts::default_ui_font().into()
+            };
+            font_scheme_row = font_scheme_row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "quick-font-scheme-{}",
+                        scheme.as_key()
+                    )))
+                    .h(px(24.))
+                    .px(px(9.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container_high)
+                    })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(downloading, |d| {
+                        d.child(Icon::new(IconName::Loader).size(px(11.)).text_color(c(
+                            if active {
+                                p.on_primary_container
+                            } else {
+                                p.accent_text
+                            },
+                        )))
+                    })
+                    .when(!downloading && needs_download && !active, |d| {
+                        d.child(
+                            Icon::new(IconName::ArrowDown)
+                                .size(px(11.))
+                                .text_color(c(p.accent_text)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .font_family(pill_family)
+                            .text_size(scaled_rem(12.))
+                            .font_weight(weight(if active { 600 } else { 500 }))
+                            .line_height(scaled_rem(16.))
+                            .text_color(c(if active {
+                                p.on_primary_container
+                            } else {
+                                p.text_primary
+                            }))
+                            .whitespace_nowrap()
+                            .child(if downloading {
+                                "下载中…"
+                            } else {
+                                scheme.label()
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.select_font_scheme(scheme, window, cx);
+                    })),
+            );
+        }
+
         let can_zoom_out = self.text_scale > MIN_TEXT_SCALE + 0.001;
         let can_zoom_in = self.text_scale < MAX_TEXT_SCALE - 0.001;
-        let card = div()
+        let card = with_test_selector(div(), || "appearance-popover-card".to_string())
             .occlude()
-            .w(px(336.))
-            .p(px(16.))
+            .w(px(348.))
+            .p(px(14.))
             .rounded(px(16.))
             .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_1()
@@ -569,7 +688,7 @@ impl ShellView {
             .shadow_lg()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
@@ -609,9 +728,18 @@ impl ShellView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .child(text(type_scale::SUB, p.text_secondary, "动态强调色"))
                     .child(accent_row),
+            )
+            .child(hairline_h(p))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(text(type_scale::SUB, p.text_secondary, "字体方案"))
+                    .child(font_scheme_row),
             )
             .child(hairline_h(p))
             .child(
@@ -951,5 +1079,169 @@ impl ShellView {
                 SharedString::from(format!("scope-card-{}", self.overlay_epoch)),
                 self.reduce_motion,
             ))
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn scroll(cx: &mut VisualTestContext, pos: Point<Pixels>, dy: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: pos,
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_appearance_popover_fits_min_window_and_overlays_scroll() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let (view, cx) = cx.add_window_view(|_, _| {
+                    let mut shell = ShellView::new(PageId::Overview, ThemeMode::Light, false);
+                    shell.reduce_motion = true;
+                    shell.appearance_menu_open = true;
+                    shell
+                });
+                let cx: &mut VisualTestContext = cx;
+                let handle = cx.update(|window, _| window.window_handle());
+                cx.simulate_window_resize(
+                    handle,
+                    gpui_kit::size(px(size::MIN_WINDOW.0), px(size::MIN_WINDOW.1)),
+                );
+                draw(cx);
+
+                let card_bounds = cx
+                    .debug_bounds("appearance-popover-card")
+                    .expect("appearance popover card bounds");
+                assert!(
+                    card_bounds.bottom() <= px(size::MIN_WINDOW.1),
+                    "appearance popover bottom ({:?}) must fit inside {}px minimum window height",
+                    card_bounds.bottom(),
+                    size::MIN_WINDOW.1
+                );
+
+                let first_theme = cx
+                    .debug_bounds("quick-theme-google_light")
+                    .expect("first theme card bounds");
+                let y0 = first_theme.origin.y;
+                scroll(cx, first_theme.center(), -160.);
+                let y_after = cx
+                    .debug_bounds("quick-theme-google_light")
+                    .expect("first theme card bounds after scroll")
+                    .origin
+                    .y;
+                assert!(
+                    y_after < y0,
+                    "12-theme quick grid must scroll vertically (before={y0:?}, after={y_after:?})"
+                );
+
+                // Verify Command Palette list also scrolls smoothly with 12 themes in the list
+                view.update(cx, |this, cx| {
+                    this.appearance_menu_open = false;
+                    this.palette_open = true;
+                    cx.notify();
+                });
+                draw(cx);
+                let first_cmd = cx
+                    .debug_bounds("palette-item-0")
+                    .expect("first command palette item bounds");
+                let cmd_y0 = first_cmd.origin.y;
+                scroll(cx, first_cmd.center(), -160.);
+                let cmd_y_after = cx
+                    .debug_bounds("palette-item-0")
+                    .expect("first command palette item bounds after scroll")
+                    .origin
+                    .y;
+                assert!(
+                    cmd_y_after < cmd_y0,
+                    "command palette list must scroll vertically (before={cmd_y0:?}, after={cmd_y_after:?})"
+                );
+
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_ota_applied_notice_auto_dismisses_and_protects_actionable_hints() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let (view, cx) = cx.add_window_view(|_, _| {
+                    let mut shell = ShellView::new(PageId::Overview, ThemeMode::Light, false);
+                    shell.reduce_motion = true;
+                    shell.set_ota_hint(Some("已更新到 v0.4.5".into()));
+                    shell
+                });
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+
+                // Still visible before 8s elapses
+                cx.background_executor
+                    .advance_clock(APPLIED_NOTICE_AUTO_DISMISS - Duration::from_secs(1));
+                draw(cx);
+                assert_eq!(
+                    view.update(cx, |s, _| s.ota_hint.clone()).as_deref(),
+                    Some("已更新到 v0.4.5")
+                );
+
+                // Auto-dismisses once the 8s timer fires
+                cx.background_executor.advance_clock(Duration::from_secs(2));
+                draw(cx);
+                assert_eq!(view.update(cx, |s, _| s.ota_hint.clone()), None);
+
+                // If an actionable hint replaces the applied notice, the old timer is cancelled
+                // and the actionable hint stays visible indefinitely.
+                view.update(cx, |s, cx| {
+                    s.set_ota_hint(Some("已更新到 v0.4.5".into()));
+                    cx.notify();
+                });
+                draw(cx);
+                view.update(cx, |s, cx| {
+                    s.set_ota_hint(Some("更新可用 v0.4.6".into()));
+                    cx.notify();
+                });
+                draw(cx);
+                cx.background_executor
+                    .advance_clock(APPLIED_NOTICE_AUTO_DISMISS + Duration::from_secs(5));
+                draw(cx);
+                assert_eq!(
+                    view.update(cx, |s, _| s.ota_hint.clone()).as_deref(),
+                    Some("更新可用 v0.4.6")
+                );
+
+                drop(exec);
+            },
+            None,
+        );
     }
 }

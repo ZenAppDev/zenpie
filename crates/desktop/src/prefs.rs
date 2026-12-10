@@ -333,20 +333,28 @@ impl DesktopPrefs {
         self.sync_legacy_theme_field();
     }
 
-    /// Select a curated [`ThemePreset`], updating polarity cleanly for explicitly light/dark presets.
+    /// Select a curated [`ThemePreset`], updating polarity for explicitly light/dark presets while
+    /// preserving the current [`AppearanceMode`] for dual-polarity ambient gradient presets.
     pub fn set_theme_preset(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
         match preset {
-            ThemePreset::GoogleDark | ThemePreset::FrostedObsidian => {
+            ThemePreset::GoogleDark
+            | ThemePreset::EspressoDark
+            | ThemePreset::MidnightNord
+            | ThemePreset::FrostedObsidian => {
                 self.appearance_mode = AppearanceMode::Dark;
             }
-            ThemePreset::GoogleLight | ThemePreset::FrostedLight => {
+            ThemePreset::GoogleLight
+            | ThemePreset::WarmPaper
+            | ThemePreset::NordicFrost
+            | ThemePreset::FrostedLight => {
                 self.appearance_mode = AppearanceMode::Light;
             }
-            ThemePreset::AuroraGlass | ThemePreset::MistGradient => {
-                if self.appearance_mode == AppearanceMode::Dark {
-                    self.appearance_mode = AppearanceMode::Light;
-                }
+            ThemePreset::AuroraGlass
+            | ThemePreset::MistGradient
+            | ThemePreset::SunsetGlass
+            | ThemePreset::SakuraGlass => {
+                // Keep existing Light / Dark / System polarity intact for dual-polarity gradients.
             }
         }
         self.sync_legacy_theme_field();
@@ -570,5 +578,56 @@ mod tests {
             size::LEGACY_DEFAULT_WINDOW,
             "custom positioned window should not be rewritten"
         );
+    }
+
+    #[test]
+    fn gradient_presets_preserve_appearance_mode_and_new_skins_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let mut prefs = DesktopPrefs::default();
+
+        // Explicit dark skins switch polarity to Dark
+        prefs.set_theme_preset(ThemePreset::EspressoDark);
+        assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
+        assert!(prefs.resolve_palette(false).is_dark());
+
+        // Switching to a gradient skin while in Dark mode preserves Dark polarity (no light flash!)
+        for gradient in [
+            ThemePreset::AuroraGlass,
+            ThemePreset::MistGradient,
+            ThemePreset::SunsetGlass,
+            ThemePreset::SakuraGlass,
+        ] {
+            prefs.set_theme_preset(gradient);
+            assert_eq!(prefs.theme_preset, gradient);
+            assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
+            assert!(prefs.resolve_palette(false).is_dark());
+        }
+
+        // System mode is also preserved for gradient skins
+        prefs.set_appearance_mode(AppearanceMode::System);
+        prefs.set_theme_preset(ThemePreset::SakuraGlass);
+        assert_eq!(prefs.appearance_mode, AppearanceMode::System);
+        assert!(prefs.resolve_palette(true).is_dark());
+        assert!(!prefs.resolve_palette(false).is_dark());
+
+        // Explicit light skin switches back to Light, and new skins/accents persist cleanly
+        prefs.set_theme_preset(ThemePreset::WarmPaper);
+        assert_eq!(prefs.appearance_mode, AppearanceMode::Light);
+        prefs.set_appearance_mode(AppearanceMode::Dark);
+        assert_eq!(prefs.theme_preset, ThemePreset::EspressoDark);
+        prefs.set_theme_preset(ThemePreset::NordicFrost);
+        assert_eq!(prefs.appearance_mode, AppearanceMode::Light);
+        prefs.set_appearance_mode(AppearanceMode::Dark);
+        assert_eq!(prefs.theme_preset, ThemePreset::MidnightNord);
+
+        prefs.set_theme_preset(ThemePreset::SunsetGlass);
+        prefs.accent = AccentPreset::Terracotta;
+        prefs.save(tmp.path()).expect("save");
+
+        let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
+        assert!(quarantined.is_none());
+        assert_eq!(loaded.theme_preset, ThemePreset::SunsetGlass);
+        assert_eq!(loaded.appearance_mode, AppearanceMode::Dark);
+        assert_eq!(loaded.accent, AccentPreset::Terracotta);
     }
 }

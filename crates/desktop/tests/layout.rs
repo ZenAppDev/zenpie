@@ -212,21 +212,52 @@ fn e2e_desktop_001_window_breakpoints() {
     assert_eq!(size::FORM_MAX_W, 720.0);
 }
 
-/// Exhaustive WCAG contrast check across ALL 6 themes x 7 accents (plus dark gradient variants).
+/// Exhaustive WCAG contrast check across ALL 12 themes x 10 accents (plus 4 dark gradient variants = 160 palettes).
 #[test]
 fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
-    assert_eq!(ThemePreset::ALL.len(), 6);
-    assert_eq!(AccentPreset::ALL.len(), 7);
+    assert_eq!(ThemePreset::ALL.len(), 12);
+    assert_eq!(AccentPreset::ALL.len(), 10);
 
-    // Verify backdrop & gradient metadata on the 6 curated themes
+    // Every theme key roundtrips through ThemePreset::parse
+    for &preset in ThemePreset::ALL {
+        assert_eq!(ThemePreset::parse(preset.as_key()), Some(preset));
+        assert!(!preset.label().is_empty());
+        assert!(!preset.subtitle().is_empty());
+    }
+
+    // Verify paired light/dark polarity transitions
     assert_eq!(
-        Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue).backdrop,
-        WindowBackdrop::Opaque
+        ThemePreset::WarmPaper.with_polarity(true),
+        ThemePreset::EspressoDark
     );
     assert_eq!(
-        Palette::for_preset(ThemePreset::GoogleDark, AccentPreset::GoogleBlue).backdrop,
-        WindowBackdrop::Opaque
+        ThemePreset::EspressoDark.with_polarity(false),
+        ThemePreset::WarmPaper
     );
+    assert_eq!(
+        ThemePreset::NordicFrost.with_polarity(true),
+        ThemePreset::MidnightNord
+    );
+    assert_eq!(
+        ThemePreset::MidnightNord.with_polarity(false),
+        ThemePreset::NordicFrost
+    );
+
+    // Verify backdrop & gradient metadata on all 12 curated themes
+    for opaque in [
+        ThemePreset::GoogleLight,
+        ThemePreset::GoogleDark,
+        ThemePreset::WarmPaper,
+        ThemePreset::EspressoDark,
+        ThemePreset::NordicFrost,
+        ThemePreset::MidnightNord,
+    ] {
+        let p = Palette::for_preset(opaque, AccentPreset::GoogleBlue);
+        assert_eq!(p.backdrop, WindowBackdrop::Opaque, "{opaque:?}");
+        assert!(!opaque.is_translucent(), "{opaque:?}");
+        assert!(!opaque.is_gradient(), "{opaque:?}");
+        assert!(p.shell_gradient.is_none(), "{opaque:?}");
+    }
     assert_eq!(
         Palette::for_preset(ThemePreset::FrostedLight, AccentPreset::GoogleBlue).backdrop,
         WindowBackdrop::Mica
@@ -235,16 +266,29 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
         Palette::for_preset(ThemePreset::FrostedObsidian, AccentPreset::GoogleBlue).backdrop,
         WindowBackdrop::MicaAlt
     );
-    assert!(
-        Palette::for_preset(ThemePreset::AuroraGlass, AccentPreset::GoogleBlue)
-            .shell_gradient
-            .is_some()
-    );
-    assert!(
-        Palette::for_preset(ThemePreset::MistGradient, AccentPreset::GoogleBlue)
-            .shell_gradient
-            .is_some()
-    );
+    for grad in [
+        ThemePreset::AuroraGlass,
+        ThemePreset::MistGradient,
+        ThemePreset::SunsetGlass,
+        ThemePreset::SakuraGlass,
+    ] {
+        assert!(grad.is_translucent(), "{grad:?}");
+        assert!(grad.is_gradient(), "{grad:?}");
+        let light_p = Palette::resolve(grad, AccentPreset::GoogleBlue, false);
+        let dark_p = Palette::resolve(grad, AccentPreset::GoogleBlue, true);
+        assert_eq!(light_p.backdrop, WindowBackdrop::Blurred, "{grad:?} light");
+        assert_eq!(dark_p.backdrop, WindowBackdrop::Blurred, "{grad:?} dark");
+        assert!(light_p.shell_gradient.is_some(), "{grad:?} light gradient");
+        assert!(dark_p.shell_gradient.is_some(), "{grad:?} dark gradient");
+        assert!(
+            grad.preview_gradient(false).is_some(),
+            "{grad:?} preview light"
+        );
+        assert!(
+            grad.preview_gradient(true).is_some(),
+            "{grad:?} preview dark"
+        );
+    }
 
     let check_palette = |label: &str, p: Palette| {
         assert!(
@@ -307,22 +351,29 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
     check_palette("const LIGHT", LIGHT);
     check_palette("const DARK", DARK);
 
+    let mut checked_palettes = 0usize;
     for &preset in ThemePreset::ALL {
         for &accent in AccentPreset::ALL {
             let p = Palette::for_preset(preset, accent);
             check_palette(&format!("{preset:?}/{accent:?}"), p);
-            // Also verify explicit dark & light polarities for translucent gradient themes
-            if matches!(preset, ThemePreset::AuroraGlass | ThemePreset::MistGradient) {
+            checked_palettes += 1;
+            // Also verify explicit dark polarity for all 4 dual-polarity gradient themes
+            if preset.is_gradient() {
                 check_palette(
                     &format!("{preset:?}/{accent:?}/dark"),
                     Palette::resolve(preset, accent, true),
                 );
+                checked_palettes += 1;
             }
         }
     }
+    assert_eq!(
+        checked_palettes, 160,
+        "must verify all 16 surfaces x 10 accents = 160 palettes"
+    );
 }
 
-/// Text scale clamping, zoom stepping, and platform font resolution.
+/// Text scale clamping, zoom stepping, curated font schemes, and platform font resolution.
 #[test]
 fn e2e_desktop_001_typography_scale_and_fonts() {
     assert_eq!(TEXT_SCALE_STEPS, [0.90, 1.00, 1.10, 1.15, 1.25]);
@@ -342,6 +393,42 @@ fn e2e_desktop_001_typography_scale_and_fonts() {
         fonts::resolve_mono_font(Some("JetBrains Mono")),
         "JetBrains Mono"
     );
+
+    // Curated FontScheme invariants: 7 pairings (5 OS built-ins + Developer + WenKai), mutually exclusive matching, backed by presets
+    assert_eq!(fonts::FontScheme::ALL.len(), 7);
+    assert!(fonts::FontScheme::SystemModern.matches(None, None));
+    assert!(fonts::FontScheme::SystemModern.matches(
+        Some(fonts::default_ui_font()),
+        Some(fonts::default_mono_font())
+    ));
+    for &scheme in fonts::FontScheme::ALL {
+        assert!(!scheme.label().is_empty());
+        assert!(!scheme.subtitle().is_empty());
+        assert!(!scheme.resolved_ui_font().is_empty());
+        assert!(!scheme.resolved_mono_font().is_empty());
+        assert!(scheme.matches(scheme.ui_font(), scheme.mono_font()));
+        // No two distinct schemes match the same pair
+        for &other in fonts::FontScheme::ALL {
+            if other != scheme {
+                assert!(
+                    !other.matches(scheme.ui_font(), scheme.mono_font()),
+                    "{other:?} should not collide with {scheme:?}"
+                );
+            }
+        }
+        if let Some(ui) = scheme.ui_font() {
+            assert!(
+                fonts::UI_PRESETS.iter().any(|&(v, _)| v == ui),
+                "UI_PRESETS missing {ui} from {scheme:?}"
+            );
+        }
+        if let Some(mono) = scheme.mono_font() {
+            assert!(
+                fonts::MONO_PRESETS.iter().any(|&(v, _)| v == mono),
+                "MONO_PRESETS missing {mono} from {scheme:?}"
+            );
+        }
+    }
 }
 
 /// Page keys remain stable for CLI, persistence, and screenshot scripts.
