@@ -28,6 +28,8 @@ M3 要求完成 `api` / `abi` / `decl` 定版 `1.0`，但 `03-plugin-abi.md §8.
 
 当首个真实插件在 `wasmi` + `BodyHandle` 零拷贝下撞到吞吐天花板，或出现无法经宿主导入满足的原生系统调用需求时，重评并启用独立 Post-1.0 Track B 扩展包。
 
+2026-12-10：`middleware-redact` 要运行本机识别模型，触发了吞吐天花板这一条。这个需求能经宿主导入满足，所以本条结论不变，Track B 继续推迟，做法见 [ADR-0017](0017-Redact-then-restore-with-host-local-detection.md)。
+
 ## 附录
 
 2026-12-08 现状基线：工作区 `0.1.1`，`ABI_VERSION = "0.1"`，`crates/zenpie-abi` 仅含 `core` 模块且启用 `#![forbid(unsafe_code)]`；`wasmi` 实测冷加载 `< 5 ms`、流式零拷贝代理开销 `< 1 ms`（[ADR-0002](0002-Use-wasmi-for-pure-Rust-zero-C-Wasm-plugins.md)、[ADR-0003](0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)）。

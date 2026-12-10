@@ -20,7 +20,7 @@
 
 ### 1.2 核心非目标
 
-- 不在内核内置专用脚本引擎或硬编码脱敏正则：`middleware-redact`、`observer-ledger` 均作为标准 Wasm 插件维护在独立仓 `ZenAppDev/zenpie-plugins`（或社区仓库），与第三方插件零特权差异。
+- 不在内核内置专用脚本引擎或硬编码脱敏正则：`middleware-redact`、`observer-ledger` 均作为标准 Wasm 插件维护在独立仓 `ZenAppDev/zenpie-plugins`（或社区仓库），与第三方插件零特权差异。宿主经 `host-detect` 导入运行本机识别模型时，只返回位置、类别和分数，替换和还原仍在插件里（[local-detect-scope.md](../specs/local-detect-scope.md)）。
 - 不将 `middleware.*` / `observer.*` 挂载到桌面端一级侧边栏（严守 [02-layout.md §2.3](02-layout.md) 防膨胀纪律）。
 - 不把 `observer.*` 做成分布式日志收集器或强一致计费账本（遵守 [PRODUCT.md](../../PRODUCT.md) 不做企业集中审计与分账计费）。
 
@@ -216,14 +216,16 @@ Agent / Client (127.0.0.1:3625：/v1/* 与 /mcp)
 
 | 插件 ID | 槽位 | 职责摘要 | 典型权限声明 | 推荐默认策略 |
 | --- | --- | --- | --- | --- |
-| `middleware-redact` | `middleware` | 推理请求发往上游前把敏感值换成占位符，响应回到网关时换回原文（§6.1） | `http_allow_hosts = []`, `storage = true` | `fail_closed` |
+| `middleware-redact` | `middleware` | 推理请求发往上游前把敏感值换成占位符，响应回到网关时换回原文（§6.1） | `http_allow_hosts = []`, `storage = true`；使用本机识别模型时加 `local_models = ["text-detect"]` | `fail_closed` |
 | `observer-ledger` | `observer` | 将 `request.completed` / `mcp.tool_called` 聚合为按日用量账本，支持导出 CSV / JSON 或上报自定义 Webhook | `storage = true`（可选用户显式授权上报域名） | 只读异步 |
 
 ### 6.1 `middleware-redact` 替换后还原
 
-`middleware-redact` 在 `on-request` 把敏感值换成占位符，在 `on-response` 把占位符换回原文，Agent 始终看到真实值。原因和放弃的方案见 [ADR-0015](../adr/0015-Redact-then-restore-values-in-middleware-redact.md)。
+`middleware-redact` 在 `on-request` 把敏感值换成占位符，在 `on-response` 把占位符换回原文，Agent 始终看到真实值。原因和放弃的方案见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)。
 
 识别规则、占位符格式、设置项和推荐管线配置写在 `ZenAppDev/zenpie-plugins` 仓库的 middleware/redact/README.md，由该插件的测试覆盖。
+
+插件可以经宿主导入 `host-detect` 调用本机识别模型，补规则认不出的人名、地址等。已经发给上游的文本在后续请求里必须按第一次的方式替换，模型晚到的结果只用于新文本，否则会打破决策路由的会话亲和与上游提示词缓存。导入契约、识别后端、模型下载和验收锚点见 [local-detect-scope.md](../specs/local-detect-scope.md)。
 
 插件现在由 `request_id` 派生密钥，并把替换映射加密后经 `ctx.middleware_meta` 交给 `on-response`。宿主提供下面任一项后，插件可以去掉这两个变通做法：
 

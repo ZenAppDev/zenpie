@@ -81,7 +81,7 @@ zenpie 采用“内置核心中枢 + 微内核插件底座”结构（[ADR-0014]
 
 ### 3.1 WIT 接口契约（`wit/zenpie-plugin.wit`）
 
-语言无关的接口真源位于 [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（`package zenpie:plugin@1.0.0;`），对应的 Core Wasm 函数名与签名常量表维护在 [`crates/zenpie-abi/src/core.rs`](../../crates/zenpie-abi/src/core.rs) 并由 [`crates/zenpie-abi/tests/core_table.rs`](../../crates/zenpie-abi/tests/core_table.rs) 通过 `wit-parser` 强制对齐。完整线性内存编码、收件箱机制与提前返回协议见 [core-wasm-abi.md](../specs/core-wasm-abi.md)。
+语言无关的接口真源位于 [`wit/zenpie-plugin.wit`](../../wit/zenpie-plugin.wit)（当前为 `package zenpie:plugin@1.1.0;`，`1.2.0` 提案见 [local-detect-scope.md](../specs/local-detect-scope.md)），对应的 Core Wasm 函数名与签名常量表维护在 [`crates/zenpie-abi/src/core.rs`](../../crates/zenpie-abi/src/core.rs) 并由 [`crates/zenpie-abi/tests/core_table.rs`](../../crates/zenpie-abi/tests/core_table.rs) 通过 `wit-parser` 强制对齐。完整线性内存编码、收件箱机制与提前返回协议见 [core-wasm-abi.md](../specs/core-wasm-abi.md)。
 
 接口层必须遵守以下非代码不变量：
 
@@ -89,7 +89,8 @@ zenpie 采用“内置核心中枢 + 微内核插件底座”结构（[ADR-0014]
 - **World 分层**：
   - `gateway-base`（`import host`、`export ui-decl`）承载 5 类网关插件：`provider-plugin`、`router-plugin`、`mcp-hub-plugin`、`middleware-plugin`、`observer-plugin`。
   - `local-base`（在 `gateway-base` 基础上追加只读 `import host-local-probe`）承载运行在 `zenpie-agent` 的 2 类本地插件：`skills-hub-plugin`、`agent-plugin`。远端无头 `zenpied` 永不挂载 `host-local-probe`。
-- **宿主导入守门**：`http-send` 强制校验 `http_allow_hosts`、系统代理与凭据脱敏；`bus-invoke` 强制校验 `use_slots`；`storage-*` 仅在 `capabilities.storage = true` 时开放；`host-local-probe` 只读且受 `agent_paths` 与 `probe_binaries` 白名单约束。
+  - `1.2` 起 `middleware-plugin` 在 `gateway-base` 之外再导入 `host-detect`（本机识别模型，只返回位置、类别和分数），其他 world 不导入它。
+- **宿主导入守门**：`http-send` 强制校验 `http_allow_hosts`、系统代理与凭据脱敏；`bus-invoke` 强制校验 `use_slots`；`storage-*` 仅在 `capabilities.storage = true` 时开放；`host-local-probe` 只读且受 `agent_paths` 与 `probe_binaries` 白名单约束；`host-detect` 仅在 `capabilities.local_models` 含 `"text-detect"` 时开放。
 
 ### 3.2 `BodyHandle` 零拷贝流式直通语义
 
@@ -175,7 +176,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 3. **无密钥签名透明信任模型**：不引入非对称密钥签名或中心化证书链，安全边界由三要素构成：
    - **可追溯来源**：固定记录来源 GitHub 仓库 URL 与 Release Tag。
    - **内容摘要校验**：安装与每次加载均核验整包确定性 SHA-256。
-   - **权限清单人工确认**：桌面端通过系统级原生对话框列出 `(id, version, source, sha256, kind, capabilities)`，用户确认后写入本地信任账本。凡发生 **SHA-256 变化**、**能力范围扩大**（新增域名、总线槽位、存储或只读路径）或 **`kind` 升级为 `rust-dylib`**，均自动降级为 `PendingConfirmation`，必须重新确认后方可执行。
+   - **权限清单人工确认**：桌面端通过系统级原生对话框列出 `(id, version, source, sha256, kind, capabilities)`，用户确认后写入本地信任账本。凡发生 **SHA-256 变化**、**能力范围扩大**（新增域名、总线槽位、存储、只读路径或本机模型）或 **`kind` 升级为 `rust-dylib`**，均自动降级为 `PendingConfirmation`，必须重新确认后方可执行。
 
 ### 6.3 `plugin.toml` 清单规范
 
@@ -184,7 +185,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 - **版本兼容**：`schema_version` 固定为 `1`；`abi_version` 与可选的 `decl_version` 仅支持 `1.x`（预发布 `0.1` 已退役，见 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 - **模块与基数一致**：`[[modules]]` 至少包含 1 项，模块名在插件内唯一，且 `cardinality` 必须与槽位内置基数一致（不得伪报）。
 - **导航槽位限制**：`[ui].nav_slot = "capability"` 仅允许独占槽位使用；多例插件（如 `provider`、`agent`）必须设为 `"none"`，由宿主统一聚合展示。
-- **最小权限默认拒绝**：`[capabilities]` 缺省全为空 / `false`，未声明能力一律拒绝；`storage = true` 同时开放持久化 `data/` 与进程内存易失 `mem.*` KV；`agent_paths` 与 `probe_binaries` 仅允许 `skills` / `agent` 本地槽位声明。
+- **最小权限默认拒绝**：`[capabilities]` 缺省全为空 / `false`，未声明能力一律拒绝；`storage = true` 同时开放持久化 `data/` 与进程内存易失 `mem.*` KV；`agent_paths` 与 `probe_binaries` 仅允许 `skills` / `agent` 本地槽位声明；`local_models`（`1.2` 起，取值 `"text-detect"`）仅允许 `middleware` 槽位声明。
 - **provider 内网能力需要宿主 v0.4.3+**：`allow_private_network = true` 仅允许纯 provider 插件声明，放行白名单目标的 RFC1918 私网与 IPv6 ULA（包括 DNS 解析结果）；回环、链路本地、CGNAT 与云元数据地址仍拒绝。旧宿主会忽略该字段，因此依赖此能力的插件必须将 `min_host_version` 设为 `0.4.3` 或更高版本。
 - **资源期望受宿主钳制**：`[limits]`（`max_memory_mb`、`call_timeout_ms`、`idle_reclaim_secs`）仅作期望值，运行期受宿主硬上限钳制。
 
@@ -220,7 +221,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 
 ### Stage 5：隔离执行与闲置回收
 
-- 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略；仅用户确认 `allow_private_network = true` 的纯 provider 插件可使用额外放行 RFC1918/ULA 的独立客户端，DNS 解析结果使用同一判断，回环和链路本地地址仍拒绝）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）及 `host-local-probe`（核验规范化真实路径位于 `agent_paths` 白名单内，防符号链接逃逸）均在宿主侧强制守门。`--dev-allow-private-network` 是显式开发例外：不再单独确认内网能力，并允许所有插件访问 HTTP、回环和链路本地地址，不得用于生产。
+- 每次 `http-send`（核验 `http_allow_hosts` 与非私有 IP 策略；仅用户确认 `allow_private_network = true` 的纯 provider 插件可使用额外放行 RFC1918/ULA 的独立客户端，DNS 解析结果使用同一判断，回环和链路本地地址仍拒绝）、`bus-invoke`（核验 `use_slots`）、`storage-*`（核验 `storage = true` 与键名约束）、`host-local-probe`（核验规范化真实路径位于 `agent_paths` 白名单内，防符号链接逃逸）及 `host-detect`（核验 `local_models`，等待时间受剩余调用时间钳制）均在宿主侧强制守门。`--dev-allow-private-network` 是显式开发例外：不再单独确认内网能力，并允许所有插件访问 HTTP、回环和链路本地地址，不得用于生产。
 - 每次调用同时受 Fuel 指令预算与宿主 `tokio::time::timeout` 约束，指令耗尽在解释器边界安全中止。
 - **闲置回收**：`lazy` 插件连续 `idle_reclaim_secs` 无调用后自动释放 `StorePool` 实例（及 `mcp-hub` 懒启动的 stdio 子进程），保留内存中的 `Arc<wasmi::Module>` 以便下次瞬时恢复。
 
@@ -247,7 +248,7 @@ zenpie 采用去中心化的 GitHub 仓库分发模式，官方与社区走同�
 | `abi_version` | `wit/zenpie-plugin.wit` 与 Core Wasm JSON ABI（[core-wasm-abi.md](../specs/core-wasm-abi.md)） | `1.0` 覆盖 Track A Core Wasm + `declarative`（[ADR-0006](../adr/0006-Defer-Track-B-rust-dylib-out-of-1-0-ABI-scope.md)），按 SemVer 演进：次版本只允许新增可选接口/方法与 record 尾部可选字段，删改已有签名必须升主版本 |
 | `decl_version` | `zenpie-decl` 声明式 UI、类型化配置/动作/状态 Schema（`1.1` 见 [`crates/zenpie-decl/src/schema.rs`](../../crates/zenpie-decl/src/schema.rs)）与 `SyncPlan` JSON | 经 JSON 过边界，`1.1`（`DECL_SCHEMA_VERSION = "1.1"`）以加法方式新增 `ConfigSchema`、`ActionSpec`、`StatusView` 且向后兼容 `1.0`；公开枚举均带 `#[non_exhaustive]`，未知字段/节点自动降级 |
 
-- **契约 crate 独立 `1.0.0` 发版与 `0.1` 退役**（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）：`zenpie-abi`、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` 独立维护 `1.0.0` 版本号，不跟随宿主工作区版本；`zenpie-abi` 保持 `#![forbid(unsafe_code)]`；预发布 `0.1` 兼容代已退役，宿主通过 `GENERATIONS` 支持后续 `1.x` 次版本（如 `1.1` 见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)）向下兼容。
+- **契约 crate 独立 `1.0.0` 发版与 `0.1` 退役**（[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）：`zenpie-abi`、`zenpie-decl`、`zenpie-api`、`zenpie-plugin`、`zenpie-plugin-test` 独立维护 `1.0.0` 版本号，不跟随宿主工作区版本；`zenpie-abi` 保持 `#![forbid(unsafe_code)]`；预发布 `0.1` 兼容代已退役，宿主通过 `GENERATIONS` 支持后续 `1.x` 次版本（如 `1.1` 见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)，`1.2` 新增 `host-detect` 见 [ADR-0017](../adr/0017-Redact-then-restore-with-host-local-detection.md)）向下兼容。
 - **Rust 结构体演进约定（`1.x` 源码兼容）**：契约 crate 的公开结构体全部实现 `Default`，`1.x` 只追加带 `#[serde(default)]` 的字段，不删除、不改名、不改类型；下游构造结构体时统一写 `..Default::default()`，对 `#[non_exhaustive]` 枚举保留通配分支。
 
 ### 8.2 插件一致性测试套件（`zenpie-plugin-test`）

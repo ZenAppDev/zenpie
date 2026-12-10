@@ -103,6 +103,7 @@
 | 任意节点的 `X-Zenpie-Admin-Key` | 仅存于各桌面端系统钥匙串（[ADR-0005](../adr/0005-Keep-node-admin-keys-in-the-OS-keyring-with-a-06.md)），严禁离开本机 |
 | `data/plugins/<id>/` 产物、`.rollback/`、`data/update/` | 二进制与安装缓存体积大且含平台差异，按 `plugins-desired.json` 从来源仓重新拉取校验 |
 | `data/agent-snapshots/` | 强绑定单机本地文件系统路径的回滚快照 |
+| `data/models/` | 本机识别模型文件体积大，且每台设备都要由用户确认后才能下载（[local-detect-scope.md §6](../specs/local-detect-scope.md)） |
 | `state/`、`cache/`、`logs/`、`run/` | 单机临时运行态、SWR 缓存、脱敏日志与 IPC 锁 |
 | 各 Agent 原生配置文件（`~/.claude/*`、`~/.codex/*` 等） | 同步只更新 ZenPie 内部四维 Profile；写回目标机原生 Agent 文件仍必须走 `zenpie-agent` 的 `Plan-Only` Diff 审批落盘 |
 | 窗口像素坐标 `{ x, y, width, height }` | 多屏分辨率因设备而异，不同步以避免窗口飞出屏幕 |
