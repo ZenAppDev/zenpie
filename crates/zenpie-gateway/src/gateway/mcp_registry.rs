@@ -21,6 +21,7 @@ use zenpie_host::wasm::unwrap_result;
 use zenpie_host::{Capabilities, wasm::HttpPolicy};
 
 use super::admin::AdminError;
+use super::mcp_servers::invalid;
 use super::{GatewayError, Shared};
 
 const MODULE: &str = "default";
@@ -40,10 +41,6 @@ pub(super) fn routes() -> Router<Arc<Shared>> {
         )
         .route(paths::MCP_REGISTRY_PREVIEW, post(preview))
         .route(paths::MCP_REGISTRY_CONFIRM, post(confirm))
-}
-
-fn invalid(message: impl Into<String>) -> AdminError {
-    AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", message)
 }
 
 fn plugin_unavailable(message: impl Into<String>) -> AdminError {

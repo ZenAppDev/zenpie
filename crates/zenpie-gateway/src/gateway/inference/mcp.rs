@@ -1,0 +1,757 @@
+//! `/mcp` Streamable HTTP JSON-RPC 聚合路由（本机 `Slot::Mcp` 总控与联邦单跳 Peer 工具转发）。
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+use zenpie_api::{NetworkZone, PeerHealth, PipelineSurface, TraceHop, federation_headers};
+use zenpie_decl::LoadMode;
+use zenpie_host::Slot;
+use zenpie_host::bus::{CallContext, PluginError};
+
+use super::CONTROL_BUDGET;
+use super::auth::{
+    Caller, FederationContext, attach_request_id, authenticate, check_federation_headers, error,
+    presented_api_key,
+};
+use super::catalog::attach_pipeline_request_id;
+use super::route_resolve::{ms_since, peer_hop};
+use crate::gateway::Shared;
+use crate::gateway::federation::build_peer_http;
+use crate::gateway::pipeline::{
+    MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
+    scope_violation_response,
+};
+use crate::gateway::trace::{TraceBuilder, hop};
+
+// ------------------------------------------------------------------ /mcp
+
+/// 目录中的一个工具（本机自有或单跳对等节点镜像）。
+#[derive(Debug, Clone)]
+pub(super) struct CatalogEntry {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) load_mode: LoadMode,
+    pub(super) schema: Option<Value>,
+    /// mcp-hub 对尚未展开的动态服务返回的占位（只表示「有可检索的工具」）。
+    pub(super) placeholder: bool,
+    /// 若来自对等节点，记录 `(peer_id, remote_tool_name)`；本机自有为 `None`。
+    pub(super) peer: Option<(String, String)>,
+}
+
+fn rpc_ok(id: &Value, result: Value) -> Response {
+    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+}
+
+fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
+    Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}}))
+        .into_response()
+}
+
+/// 调用独占 `mcp` 插件的 `discover-catalog`。
+///
+/// `peers` 为宿主下发的对等节点自有工具（`ctx.peers`，08 规范 §5.1）；插件按三维矩阵过滤后，
+/// Peer 条目带 `peer: {id, tool}` 回来，由 [`catalog`] 校验后交给宿主单跳转发。
+pub(super) async fn local_mcp_catalog(
+    s: &Shared,
+    agent: Option<&str>,
+    include_dynamic: bool,
+    peers: Value,
+) -> Result<Vec<CatalogEntry>, PluginError> {
+    let raw_items: Vec<Value> = if s.bus.active(Slot::Mcp).is_some() {
+        let payload = serde_json::to_vec(
+            &json!({"ctx": {"agent": agent, "include_dynamic": include_dynamic, "peers": peers}}),
+        )
+        .unwrap_or_default();
+        let v = s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Mcp,
+                "discover-catalog",
+                &payload,
+            )
+            .await
+            .map_err(|e| e.into_plugin_error())?;
+        let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
+        items.as_array().cloned().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut out = Vec::new();
+    for t in raw_items {
+        let Some(id) = t.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        out.push(CatalogEntry {
+            id: id.to_string(),
+            name: t
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string(),
+            description: t
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            load_mode: serde_json::from_value(t.get("load_mode").cloned().unwrap_or(Value::Null))
+                .unwrap_or_default(),
+            schema: t.get("input_schema").cloned().filter(|v| !v.is_null()),
+            placeholder: t
+                .get("placeholder")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            peer: t.get("peer").and_then(|p| {
+                Some((
+                    p.get("id")?.as_str()?.to_string(),
+                    p.get("tool")?.as_str()?.to_string(),
+                ))
+            }),
+        });
+    }
+    Ok(out)
+}
+
+/// Peer 工具下发表：`(peer_id, 对端工具名) → 对端 Schema`，用于校验插件回传的 Peer 条目与补全动态条目 Schema。
+type PeerToolIndex = BTreeMap<(String, String), Option<Value>>;
+
+/// 组装 `ctx.peers`：只含已启用、在线（非 Unreachable）、且调用方安全域允许的对等节点的自有工具。
+fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
+    let cfg = s.config();
+    let catalogs = s.peers.catalogs();
+    let mut list = Vec::new();
+    let mut index = PeerToolIndex::new();
+    for peer in cfg.peers.iter().filter(|p| p.enabled) {
+        let pzone = NetworkZone::parse_lossy(&peer.zone);
+        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+            continue;
+        }
+        let Some((health, cat)) = catalogs.get(&peer.id) else {
+            continue;
+        };
+        // 单节点离线隔离（§5.1）：不可达节点的工具整体不下发，不阻塞其他节点
+        if *health == PeerHealth::Unreachable || cat.mcp_tools.is_empty() {
+            continue;
+        }
+        let tools: Vec<Value> = cat
+            .mcp_tools
+            .iter()
+            .map(|t| {
+                index.insert((peer.id.clone(), t.name.clone()), t.input_schema.clone());
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "suggested_load_mode": t.suggested_load_mode,
+                    "input_schema": t.input_schema,
+                })
+            })
+            .collect();
+        list.push(json!({
+            "id": peer.id,
+            "name": if peer.name.is_empty() { &peer.id } else { &peer.name },
+            "zone": pzone.as_str(),
+            "env": peer.env,
+            "tools": tools,
+        }));
+    }
+    (Value::Array(list), index)
+}
+
+/// 聚合目录：本机自有工具 +（允许单跳联邦时）经 `mcp` 插件三维矩阵放行的对等节点工具（08 规范 §5.1）。
+///
+/// 宿主只负责下发与转发：哪些 Peer 工具对哪个 Agent 可见、静态还是动态、叫什么名字都由插件决定；
+/// 插件回传的 Peer 条目必须能在下发表里找到，否则丢弃（插件无法借此让宿主转发到任意节点或工具）。
+async fn catalog(
+    s: &Shared,
+    caller: &Caller,
+    agent: Option<&str>,
+    include_dynamic: bool,
+    include_peers: bool,
+) -> Result<Vec<CatalogEntry>, PluginError> {
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let local_ok = caller.allows_zone_env(local_zone, cfg.env.as_deref());
+    let (peers, index) = if include_peers {
+        peer_ctx(s, caller)
+    } else {
+        (json!([]), PeerToolIndex::new())
+    };
+    if !local_ok && index.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = local_mcp_catalog(s, agent, include_dynamic, peers).await?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|mut e| match e.peer.clone() {
+            None => local_ok.then_some(e),
+            Some(key) => match index.get(&key) {
+                Some(schema) => {
+                    if e.schema.is_none() {
+                        e.schema = schema.clone().or_else(|| Some(json!({"type": "object"})));
+                    }
+                    Some(e)
+                }
+                None => {
+                    tracing::warn!(peer = %key.0, tool = %key.1, "mcp 插件回传了未下发的对等节点工具，已丢弃");
+                    None
+                }
+            },
+        })
+        .collect())
+}
+
+async fn tool_schema(s: &Shared, agent: Option<&str>, entry: &CatalogEntry) -> Value {
+    if let Some(schema) = &entry.schema {
+        return schema.clone();
+    }
+    if s.bus.active(Slot::Mcp).is_some() {
+        let payload = serde_json::to_vec(&json!({"ctx": {"agent": agent}, "tool-id": entry.id}))
+            .unwrap_or_default();
+        return s
+            .bus
+            .invoke(
+                &CallContext::host().with_budget(CONTROL_BUDGET),
+                Slot::Mcp,
+                "load-tool-schema",
+                &payload,
+            )
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_else(|| json!({"type": "object"}));
+    }
+    json!({"type": "object"})
+}
+
+fn tool_json(entry: &CatalogEntry, schema: Value) -> Value {
+    json!({"name": entry.name, "description": entry.description, "inputSchema": schema})
+}
+
+fn meta_tools() -> Vec<Value> {
+    vec![
+        json!({"name": "zenpie_find_tools", "description": "Search the progressively-loaded tool catalog (including dynamic MCP servers, web_search, and fetch / web_fetch when set to dynamic). Returns matching tools with their input schemas.",
+               "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}),
+        json!({"name": "zenpie_call_tool", "description": "Call a tool found via zenpie_find_tools.",
+               "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}}, "required": ["name"]}}),
+    ]
+}
+
+pub(super) fn matches_find_tools_query(query: &str, name: &str, description: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let haystack = format!("{} {}", name.to_lowercase(), description.to_lowercase());
+    if haystack.contains(&q) {
+        return true;
+    }
+    let tokens: Vec<&str> = q
+        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-' | '/' | ':' | '.'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    !tokens.is_empty() && tokens.iter().all(|tok| haystack.contains(tok))
+}
+
+fn text_result(v: &Value, is_error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": if let Some(s) = v.as_str() { s.to_string() } else { v.to_string() }}], "isError": is_error})
+}
+
+async fn call_tool(
+    s: &Shared,
+    fed: &FederationContext,
+    agent: Option<&str>,
+    entry: &CatalogEntry,
+    args: Value,
+) -> Value {
+    if let Some((peer_id, remote_name)) = &entry.peer {
+        let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
+            return text_result(
+                &json!(format!("[peer_unreachable] 对等节点 {peer_id} 不存在")),
+                true,
+            );
+        };
+        if !rec.enabled || s.peers.runtime(peer_id).health == PeerHealth::Unreachable {
+            return text_result(
+                &json!(format!("[peer_unreachable] 对等节点 {peer_id} 当前不可达")),
+                true,
+            );
+        }
+        let client = match build_peer_http(&s.dirs, &s.config().net, &rec) {
+            Ok(c) => c,
+            Err(e) => return text_result(&json!(format!("[internal] {e}")), true),
+        };
+        let via_val = if fed.via.is_empty() {
+            s.instance_id().to_string()
+        } else {
+            format!("{},{}", fed.via.join(","), s.instance_id())
+        };
+        let rpc_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": remote_name, "arguments": args},
+        });
+        let mut req = client
+            .post(format!("{}/mcp", rec.inference_url.trim_end_matches('/')))
+            .header("authorization", format!("Bearer {secret}"))
+            .header("content-type", "application/json")
+            .header(federation_headers::VIA, via_val)
+            .header(federation_headers::HOPS_REMAINING, "0")
+            .header(federation_headers::REQUEST_ID, &fed.request_id)
+            .timeout(CONTROL_BUDGET);
+        if let Some(ag) = agent {
+            req = req.header(federation_headers::AGENT, ag);
+        }
+        return match req
+            .body(serde_json::to_vec(&rpc_body).unwrap_or_default())
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let bytes = resp.bytes().await.unwrap_or_default();
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(res) = v.get("result") {
+                    res.clone()
+                } else if let Some(err) = v.get("error") {
+                    text_result(
+                        &json!(
+                            err.get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("对端调用失败")
+                        ),
+                        true,
+                    )
+                } else {
+                    text_result(&v, false)
+                }
+            }
+            Ok(resp) => text_result(
+                &json!(format!(
+                    "[peer_error] 对端返回 HTTP {}",
+                    resp.status().as_u16()
+                )),
+                true,
+            ),
+            Err(e) => {
+                s.peers
+                    .record_outcome(peer_id, PeerHealth::Unreachable, None, Some(e.to_string()));
+                text_result(&json!(format!("[peer_unreachable] {e}")), true)
+            }
+        };
+    }
+
+    if s.bus.active(Slot::Mcp).is_some() {
+        let ctx = CallContext::host().with_budget(CONTROL_BUDGET);
+        let payload = json!({"ctx": {"agent": agent}, "tool-id": entry.id, "args": args});
+        return match s
+            .bus
+            .invoke(
+                &ctx,
+                Slot::Mcp,
+                "call-tool",
+                &serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+            .await
+        {
+            Ok(bytes) => {
+                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                // 插件已按 MCP `CallToolResult` 形态回包（`content` 为内容块数组，可带 `isError`）时原样透传；
+                // 其余 JSON（如 `fetch` 结果里字符串形态的 `content` 正文）一律包成文本内容块
+                if v.get("content").is_some_and(Value::is_array) {
+                    v
+                } else {
+                    text_result(&v, false)
+                }
+            }
+            Err(e) => {
+                let e = e.into_plugin_error();
+                text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true)
+            }
+        };
+    }
+
+    text_result(&json!("[capability_denied] MCP 插件未激活"), true)
+}
+
+struct McpCallRecord<'a> {
+    exposed: &'a str,
+    entry: &'a CatalogEntry,
+    result: &'a Value,
+    t0: Instant,
+}
+
+/// 一次 MCP 工具调用的追踪记录（本机 MCP 总控或单跳 Peer）。
+fn mcp_trace(
+    s: &Shared,
+    caller: &Caller,
+    fed: &FederationContext,
+    agent: Option<&str>,
+    rec: McpCallRecord<'_>,
+) -> zenpie_api::RequestTrace {
+    let McpCallRecord {
+        exposed,
+        entry,
+        result,
+        t0,
+    } = rec;
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let outcome = if is_error { "failed" } else { "ok" };
+    let detail = is_error
+        .then(|| {
+            result["content"][0]["text"]
+                .as_str()
+                .map(|t| t.chars().take(160).collect::<String>())
+        })
+        .flatten();
+    let mut h = match &entry.peer {
+        Some((peer_id, tool)) => peer_hop(peer_id, Some(tool), outcome, detail),
+        None => TraceHop {
+            model: Some(entry.id.clone()),
+            detail,
+            ..hop("mcp", outcome)
+        },
+    };
+    h.latency_ms = ms_since(t0);
+    let mut tb = TraceBuilder::new(s.instance_id(), "mcp");
+    tb.trace.request_id = fed.request_id.clone();
+    tb.trace.via = fed.via.clone();
+    tb.trace.agent = agent.map(str::to_string);
+    tb.trace.key_id = Some(caller.key_id.clone());
+    tb.trace.model = Some(exposed.to_string());
+    tb.hop(h);
+    tb.finish(200, None)
+}
+
+pub(super) async fn mcp(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    mut body: Bytes,
+) -> Response {
+    let caller = match authenticate(&s, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let req_t0 = Instant::now();
+    let presented_key = presented_api_key(&headers).map(str::to_string);
+    let extra_secrets: Vec<&str> = presented_key.iter().map(String::as_str).collect();
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let cfg_zone = s.config().zone;
+
+    s.pipeline.emit_event(
+        &s,
+        "request.started",
+        json!({
+            "request_id": fed.request_id,
+            "surface": "mcp",
+            "agent_id": agent,
+            "model": Value::Null,
+        }),
+        &extra_secrets,
+    );
+
+    let mut mw_ctx = MiddlewareContext {
+        request_id: fed.request_id.clone(),
+        surface: PipelineSurface::Mcp,
+        agent_id: agent.map(str::to_string),
+        model: None,
+        target_zone: Some(cfg_zone.clone()),
+        short_circuited_by: None,
+        middleware_meta: BTreeMap::new(),
+        trace_ids: Vec::new(),
+    };
+    let mut passed_mws = Vec::new();
+    if s.pipeline.has_active_middlewares(&s, PipelineSurface::Mcp) {
+        let p_req = PipelineRequest {
+            method: "POST".into(),
+            url: "/mcp".into(),
+            headers,
+            body,
+        };
+        match s.pipeline.run_on_request(&s, p_req, mw_ctx).await {
+            OnRequestOutcome::Continue { req, ctx, passed } => {
+                body = req.body;
+                mw_ctx = ctx;
+                passed_mws = passed;
+            }
+            OnRequestOutcome::ShortCircuit {
+                resp,
+                ctx,
+                passed,
+                by,
+            } => {
+                let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
+                let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
+                let status = final_resp.status.as_u16();
+                s.pipeline.emit_event(
+                    &s,
+                    "request.completed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "mcp",
+                        "agent_id": agent,
+                        "target_type": "short_circuit",
+                        "target_id": by,
+                        "zone": cfg_zone,
+                        "status": status,
+                        "latency_ms": ms_since(req_t0),
+                        "middleware_trace": ctx.trace_ids,
+                    }),
+                    &extra_secrets,
+                );
+                return final_resp.into_axum();
+            }
+            OnRequestOutcome::FailClosed { plugin_id, message } => {
+                s.pipeline.emit_event(
+                    &s,
+                    "request.failed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "mcp",
+                        "agent_id": agent,
+                        "error_code": "middleware_failed",
+                        "plugin_id": plugin_id,
+                        "stage": "middleware.on_request",
+                        "latency_ms": ms_since(req_t0),
+                    }),
+                    &extra_secrets,
+                );
+                return attach_pipeline_request_id(
+                    fail_closed_response(&plugin_id, &message),
+                    &fed.request_id,
+                )
+                .into_axum();
+            }
+            OnRequestOutcome::ScopeViolation { plugin_id, message } => {
+                s.pipeline.emit_event(
+                    &s,
+                    "request.failed",
+                    json!({
+                        "request_id": fed.request_id,
+                        "surface": "mcp",
+                        "agent_id": agent,
+                        "error_code": "scope_violation",
+                        "plugin_id": plugin_id,
+                        "stage": "middleware.on_request",
+                        "latency_ms": ms_since(req_t0),
+                    }),
+                    &extra_secrets,
+                );
+                return attach_pipeline_request_id(
+                    scope_violation_response(&plugin_id, &message),
+                    &fed.request_id,
+                )
+                .into_axum();
+            }
+        }
+    }
+
+    let req: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            let err_resp = error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "MCP 请求体必须是合法 JSON",
+            );
+            s.pipeline.emit_event(
+                &s,
+                "request.failed",
+                json!({
+                    "request_id": fed.request_id,
+                    "surface": "mcp",
+                    "agent_id": agent,
+                    "error_code": "invalid_request",
+                    "stage": "mcp",
+                    "latency_ms": ms_since(req_t0),
+                }),
+                &extra_secrets,
+            );
+            return attach_request_id(err_resp, &fed.request_id);
+        }
+    };
+
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let resp = match method {
+        "initialize" => rpc_ok(
+            &id,
+            json!({
+                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "zenpie", "version": env!("CARGO_PKG_VERSION")},
+            }),
+        ),
+        m if m.starts_with("notifications/") => StatusCode::ACCEPTED.into_response(),
+        "ping" => rpc_ok(&id, json!({})),
+        "tools/list" => match catalog(&s, &caller, agent, false, !fed.no_peer_forward).await {
+            Ok(entries) => {
+                let mut tools = Vec::new();
+                let mut any_dynamic = false;
+                for e in &entries {
+                    match e.load_mode {
+                        LoadMode::Dynamic => any_dynamic = true,
+                        _ => tools.push(tool_json(e, tool_schema(&s, agent, e).await)),
+                    }
+                }
+                if any_dynamic {
+                    tools.extend(meta_tools());
+                }
+                rpc_ok(&id, json!({"tools": tools}))
+            }
+            Err(e) => rpc_err(&id, -32603, e.to_string()),
+        },
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            // 检索与调用才展开动态服务（会连接其上游）；占位条目本身不可调用
+            match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
+                Err(e) => rpc_err(&id, -32603, e.to_string()),
+                Ok(raw_entries) => {
+                    let entries: Vec<CatalogEntry> =
+                        raw_entries.into_iter().filter(|e| !e.placeholder).collect();
+                    if name == "zenpie_find_tools" {
+                        let q = args
+                            .get("query")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let mut hits = Vec::new();
+                        for e in entries.iter().filter(|e| e.load_mode == LoadMode::Dynamic) {
+                            if matches_find_tools_query(q, &e.name, &e.description) {
+                                hits.push(tool_json(e, tool_schema(&s, agent, e).await));
+                            }
+                        }
+                        rpc_ok(&id, text_result(&json!({"tools": hits}), false))
+                    } else {
+                        let (target, args) = if name == "zenpie_call_tool" {
+                            (
+                                args.get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                args.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                            )
+                        } else {
+                            (name, args)
+                        };
+                        match entries.iter().find(|e| e.name == target) {
+                            Some(entry) => {
+                                let t0 = Instant::now();
+                                let result = call_tool(&s, &fed, agent, entry, args).await;
+                                let tool_ms = ms_since(t0);
+                                let ok = !result
+                                    .get("isError")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                s.traces.push(mcp_trace(
+                                    &s,
+                                    &caller,
+                                    &fed,
+                                    agent,
+                                    McpCallRecord {
+                                        exposed: &target,
+                                        entry,
+                                        result: &result,
+                                        t0,
+                                    },
+                                ));
+                                s.pipeline.emit_event(
+                                    &s,
+                                    "mcp.tool_called",
+                                    json!({
+                                        "request_id": fed.request_id,
+                                        "agent_id": agent,
+                                        "tool_id": entry.id,
+                                        "source": entry.peer.as_ref().map_or("local".to_string(), |(pid, _)| format!("peer:{pid}")),
+                                        "load_mode": format!("{:?}", entry.load_mode).to_lowercase(),
+                                        "latency_ms": tool_ms,
+                                        "ok": ok,
+                                    }),
+                                    &extra_secrets,
+                                );
+                                rpc_ok(&id, result)
+                            }
+                            // 不可见与不存在不区分，避免向未授权 Agent 泄露工具是否存在
+                            None => rpc_err(&id, -32602, format!("未知工具 {target}")),
+                        }
+                    }
+                }
+            }
+        }
+        other => rpc_err(&id, -32601, format!("不支持的方法 {other}")),
+    };
+
+    let final_resp = if passed_mws.is_empty() {
+        attach_request_id(resp, &fed.request_id)
+    } else {
+        let p_resp = PipelineResponse::from_axum(resp);
+        let after = s
+            .pipeline
+            .run_on_response(p_resp, &mw_ctx, passed_mws)
+            .await;
+        attach_pipeline_request_id(after, &fed.request_id).into_axum()
+    };
+
+    let status = final_resp.status().as_u16();
+    let elapsed = ms_since(req_t0);
+    if status < 400 {
+        s.pipeline.emit_event(
+            &s,
+            "request.completed",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "mcp",
+                "agent_id": agent,
+                "target_type": "mcp",
+                "target_id": method,
+                "zone": cfg_zone,
+                "cross_zone_fallback": false,
+                "status": status,
+                "latency_ms": elapsed,
+                "middleware_trace": mw_ctx.trace_ids,
+            }),
+            &extra_secrets,
+        );
+    } else {
+        s.pipeline.emit_event(
+            &s,
+            "request.failed",
+            json!({
+                "request_id": fed.request_id,
+                "surface": "mcp",
+                "agent_id": agent,
+                "error_code": format!("http_{status}"),
+                "stage": "mcp",
+                "latency_ms": elapsed,
+            }),
+            &extra_secrets,
+        );
+    }
+    final_resp
+}
