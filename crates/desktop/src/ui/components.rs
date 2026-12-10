@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use gpui_kit::base::{
     Button as BaseButton, Checkbox as BaseCheckbox, CheckboxIndicator as BaseCheckboxIndicator,
-    ElementExt as _, Keyframe, Keyframes, Presence, StyledExt as _, Timing, TooltipDefaults,
-    Transition, animate_keyframes, transition,
+    Easing, ElementExt as _, Keyframe, Keyframes, Presence, StyledExt as _, Timing,
+    TooltipDefaults, Transition, animate_keyframes, transition,
 };
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -50,6 +50,36 @@ fn inset_focus_shadow(color: Hsla, width: Pixels) -> Vec<BoxShadow> {
 #[inline]
 fn easing_fn(easing: gpui_kit::base::Easing) -> impl Fn(f32) -> f32 + 'static {
     move |t| easing.sample(t)
+}
+
+/// 浮层沿触发方向展开的标准位移量（下方弹出 `-6px → 0`，向上翻转 `+6px → 0`）。
+pub(crate) const POPOVER_SLIDE_OFFSET_PX: f32 = 6.0;
+
+/// 进场透明度领先位移完成的时间占比（前 60% 内达到 `1.0`，避免半透明残影）。
+pub(crate) const OPACITY_LEADS_MOTION_FRACTION: f32 = 0.6;
+
+/// 计算同心嵌套内圆角（`inner_r = max(floor, outer_r - padding)`，规范下限 `4px`）。
+#[inline]
+pub(crate) fn concentric_inner_radius(outer: Pixels, padding: Pixels, floor: Pixels) -> Pixels {
+    (outer - padding).max(floor)
+}
+
+/// 透明度领先位移映射：在进场前 60% 进度内线性抵达 `1.0`，使内容在落稳前即锐利可读。
+#[inline]
+pub(crate) fn opacity_leads_motion(progress: f32) -> f32 {
+    (progress / OPACITY_LEADS_MOTION_FRACTION).clamp(0.0, 1.0)
+}
+
+/// 小浮层与提示条退场曲线（短促 `ease-in`，快于进场且零回弹）。
+#[inline]
+pub(crate) fn crisp_exit_easing() -> Easing {
+    Easing::EaseIn
+}
+
+/// 微小控件（勾选框对勾）触感微弹曲线（轻微过冲后落稳，不用于抽屉与大表面）。
+#[inline]
+pub(crate) fn tactile_pop_easing() -> Easing {
+    Easing::cubic_bezier(0.34, 1.45, 0.64, 1.0).unwrap_or(Easing::EaseOut)
 }
 
 /// 按强度缩放一组投影的透明度（避免半透明淡入期间投影穿透底面形成暗块）。
@@ -872,6 +902,7 @@ pub struct ZpButton {
     icon_path: Option<SharedString>,
     variant: ZpButtonVariant,
     size: ZpButtonSize,
+    radius_override: Option<Pixels>,
     fixed_width: Option<Pixels>,
     disabled: bool,
     selected: bool,
@@ -892,6 +923,7 @@ impl ZpButton {
             icon_path: None,
             variant: ZpButtonVariant::Default,
             size: ZpButtonSize::Normal,
+            radius_override: None,
             fixed_width: None,
             disabled: false,
             selected: false,
@@ -966,6 +998,12 @@ impl ZpButton {
     pub fn icon_only(mut self) -> Self {
         self.size = ZpButtonSize::Icon;
         self.variant = ZpButtonVariant::Ghost;
+        self
+    }
+
+    /// 覆盖圆角（用于嵌套在 `rounded.lg` 浮层内的按钮对齐同心内圆角 `tokens.radius.sm`）。
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.radius_override = Some(radius);
         self
     }
 
@@ -1140,13 +1178,15 @@ impl RenderOnce for ZpButton {
         let press_up = pressed_state.clone();
         let press_up_out = pressed_state;
 
+        let corner_radius = self.radius_override.unwrap_or(tokens.radius.md);
+
         let surface_layer = div()
             .absolute()
             .top(press_inset)
             .bottom(press_inset)
             .left(press_inset)
             .right(press_inset)
-            .rounded(tokens.radius.md)
+            .rounded(corner_radius)
             .bg(surface_bg)
             .when_some(border_color, |this, bc| this.border_1().border_color(bc))
             .when(
@@ -1184,7 +1224,7 @@ impl RenderOnce for ZpButton {
             .group("zp-btn")
             .relative()
             .flex_shrink_0()
-            .rounded(tokens.radius.md)
+            .rounded(corner_radius)
             .text_color(effective_fg)
             .zp_text(tokens.typography.control, &fonts)
             .whitespace_nowrap()
@@ -1234,7 +1274,6 @@ impl RenderOnce for ZpButton {
             })
             .when_some(self.tooltip_text, |this, tip| {
                 this.tooltip_show_delay(tooltip_delay)
-                    .tooltip_show_delay(TooltipDefaults::global(cx).show_delay())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .child(surface_layer)
@@ -1264,6 +1303,7 @@ pub struct ZpInput {
     id: ElementId,
     state: Entity<InputState>,
     variant: ZpInputVariant,
+    radius_override: Option<Pixels>,
     prefix_icon: Option<IconName>,
     cleanable: bool,
     disabled: bool,
@@ -1276,6 +1316,7 @@ impl ZpInput {
             id: id.into(),
             state: state.clone(),
             variant: ZpInputVariant::Standard,
+            radius_override: None,
             prefix_icon: None,
             cleanable: false,
             disabled: false,
@@ -1288,6 +1329,7 @@ impl ZpInput {
             id: id.into(),
             state: state.clone(),
             variant: ZpInputVariant::Filter,
+            radius_override: None,
             prefix_icon: Some(IconName::Search),
             cleanable: true,
             disabled: false,
@@ -1300,10 +1342,17 @@ impl ZpInput {
             id: id.into(),
             state: state.clone(),
             variant: ZpInputVariant::Inline,
+            radius_override: None,
             prefix_icon: Some(IconName::Search),
             cleanable: false,
             disabled: false,
         }
+    }
+
+    /// 覆盖输入框圆角（用于嵌套在 `rounded.lg` 浮层内时对齐同心内圆角 `tokens.radius.sm`）。
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.radius_override = Some(radius);
+        self
     }
 
     /// 自定义前缀图标。
@@ -1343,6 +1392,8 @@ impl RenderOnce for ZpInput {
             .cleanable(self.cleanable)
             .disabled(self.disabled);
 
+        let corner_radius = self.radius_override.unwrap_or(tokens.radius.md);
+
         let frame = h_flex()
             .id(self.id)
             .w_full()
@@ -1355,14 +1406,14 @@ impl RenderOnce for ZpInput {
                     .h(tokens.height.control)
                     .px(tokens.spacing.sm)
                     .bg(c.slab)
-                    .rounded(tokens.radius.md)
+                    .rounded(corner_radius)
                     .border_1()
                     .border_color(border_color),
                 ZpInputVariant::Filter => this
                     .h(tokens.height.small_control)
                     .px(tokens.spacing.sm)
                     .bg(c.slab)
-                    .rounded(tokens.radius.md)
+                    .rounded(corner_radius)
                     .border_1()
                     .border_color(border_color),
                 ZpInputVariant::Inline => this
@@ -2062,6 +2113,7 @@ impl RenderOnce for ListRow {
                                         this.child(
                                             div()
                                                 .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .text_color(c.ink_3)
                                                 .zp_text(tokens.typography.label, &fonts)
                                                 .child("未使用"),
@@ -2194,7 +2246,7 @@ impl RenderOnce for DetailDrawer {
         let close_btn = ZpButton::new((drawer_id.clone(), "close"))
             .icon_only()
             .icon(IconName::Close)
-            .tooltip("关闭抽屉 (Esc)")
+            .tooltip("关闭抽屉（Esc）")
             .when_some(self.on_close, |btn, cb| {
                 btn.on_click(move |ev, window, cx| cb(ev, window, cx))
             });
@@ -2233,7 +2285,7 @@ impl RenderOnce for DetailDrawer {
                         cx,
                     );
                     let t = sampled.value.clamp(0.0, 1.0);
-                    (0.35 + 0.65 * t, px(8.0 * (1.0 - t)))
+                    (0.35 + 0.65 * opacity_leads_motion(t), px(8.0 * (1.0 - t)))
                 } else {
                     (1.0_f32, px(0.0))
                 }
@@ -2261,7 +2313,12 @@ impl RenderOnce for DetailDrawer {
         let drawer_shadows = tokens.shadow.drawer_shadows();
         let slide_travel = px(64.0).min(drawer_w_px);
         let slide_offset = slide_travel * (1.0 - p);
-        let drawer_opacity = if closing { p } else { 0.15 + 0.85 * p };
+        // 透明先于位移落定：进场前 60% 内即达 1.0，大抽屉全程零回弹
+        let drawer_opacity = if closing {
+            p
+        } else {
+            0.15 + 0.85 * opacity_leads_motion(p)
+        };
 
         v_flex()
             .id(self.id)
@@ -2598,7 +2655,12 @@ impl RenderOnce for ZpCheckbox {
             window,
             cx,
         );
-        // 140ms ease-out 对勾进出过渡（无 0ms 突兀跳显；reduced_motion 下自动直切）
+        // 140ms 对勾进出过渡：勾选时保留微小控件专属触感微弹，取消勾选以 ease-out 干脆收起；reduced_motion 下自动直切
+        let check_easing = if !disabled && self.checked {
+            tactile_pop_easing()
+        } else {
+            tokens.motion.gpui_ease_out()
+        };
         let check_t = transition(
             (self.id.clone(), "check-mark"),
             if !disabled && self.checked {
@@ -2606,15 +2668,16 @@ impl RenderOnce for ZpCheckbox {
             } else {
                 0.0_f32
             },
-            Transition::new(Duration::from_millis(140)).easing(tokens.motion.gpui_ease_out()),
+            Transition::new(Duration::from_millis(140)).easing(check_easing),
             window,
             cx,
         );
+        let check_opacity = check_t.clamp(0.0, 1.0);
 
         let base_px = tokens.layout.checkbox_size.to_pixels(window.rem_size());
         let scale = 1.0 - (1.0 - tokens.motion.checkbox_press_scale) * press_t;
         let box_size = base_px * scale;
-        let check_size = px(9.0 * scale * (0.65 + 0.35 * check_t));
+        let check_size = px(9.0 * scale * (0.65 + 0.35 * check_t.max(0.0)));
         let focus_stroke_width = tokens.layout.focus_stroke_width;
 
         let press_down = pressed_state.clone();
@@ -2636,13 +2699,17 @@ impl RenderOnce for ZpCheckbox {
                     this.border_1().border_color(c.line)
                 } else {
                     this.border_1()
-                        .border_color(if check_t > 0.5 { c.ink } else { c.line_strong })
-                        .when(check_t > 0.01, |this| {
-                            this.bg(c.ink.opacity(check_t)).child(
+                        .border_color(if check_opacity > 0.5 {
+                            c.ink
+                        } else {
+                            c.line_strong
+                        })
+                        .when(check_opacity > 0.01, |this| {
+                            this.bg(c.ink.opacity(check_opacity)).child(
                                 Icon::new(IconName::Check)
                                     .size(check_size)
                                     .text_color(c.ink_inv)
-                                    .opacity(check_t),
+                                    .opacity(check_opacity),
                             )
                         })
                 }
@@ -2970,6 +3037,7 @@ impl RenderOnce for CheckboxGridCell {
                             this.child(
                                 div()
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .opacity(0.0)
                                     .group_hover("grid-cell", |s| s.opacity(1.0))
                                     .text_color(c.ink_3)
@@ -3481,10 +3549,10 @@ impl RenderOnce for Toast {
             self.id.clone(),
             if closing { "toast-exit" } else { "toast-enter" },
         );
-        let duration = if closing {
-            Duration::from_millis(140)
+        let (duration, anim_easing) = if closing {
+            (Duration::from_millis(140), crisp_exit_easing())
         } else {
-            m.toast_enter
+            (m.toast_enter, m.gpui_ease_out())
         };
 
         h_flex()
@@ -3496,6 +3564,7 @@ impl RenderOnce for Toast {
             .bg(c.ink)
             .text_color(c.ink_inv)
             .zp_text(tokens.typography.control, &fonts)
+            .whitespace_nowrap()
             .items_center()
             .gap(tokens.spacing.sm)
             .when_some(dot_color, |this, dc| {
@@ -3509,12 +3578,12 @@ impl RenderOnce for Toast {
             .child(self.message)
             .with_animation(
                 anim_id,
-                Animation::new(duration).with_easing(easing_fn(m.gpui_ease_out())),
+                Animation::new(duration).with_easing(easing_fn(anim_easing)),
                 move |this, delta| {
                     let (opacity, y_offset) = if closing {
                         (1.0 - delta, px(14.0 * delta))
                     } else {
-                        (delta, px(14.0 * (1.0 - delta)))
+                        (opacity_leads_motion(delta), px(14.0 * (1.0 - delta)))
                     };
                     this.top(y_offset)
                         .opacity(opacity)
@@ -3615,7 +3684,7 @@ impl CommandPalette {
 }
 
 impl RenderOnce for CommandPalette {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
@@ -3623,6 +3692,12 @@ impl RenderOnce for CommandPalette {
         let on_select = self.on_select;
         let selected_index = self.selected_index;
         let is_empty = self.items.is_empty();
+        // 同心内圆角：外圆角 8px（lg）- 内边距 8px（sm），受 4px（sm）下限保护
+        let item_radius = concentric_inner_radius(
+            tokens.radius.lg,
+            tokens.spacing.sm.to_pixels(window.rem_size()),
+            tokens.radius.sm,
+        );
 
         // 遮罩层（scrim）+ 居中偏上 480px 面板，0ms 开关无动画
         div()
@@ -3681,7 +3756,7 @@ impl RenderOnce for CommandPalette {
                                     .w_full()
                                     .h(tokens.height.command_item)
                                     .px(tokens.spacing.md)
-                                    .rounded(tokens.radius.md)
+                                    .rounded(item_radius)
                                     .items_center()
                                     .justify_between()
                                     .gap(tokens.spacing.sm)
@@ -3698,12 +3773,16 @@ impl RenderOnce for CommandPalette {
                                     })
                                     .child(
                                         h_flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .items_center()
                                             .gap(tokens.spacing.sm)
-                                            .child(item.title)
+                                            .child(div().min_w_0().truncate().child(item.title))
                                             .when_some(item.category, |this, cat| {
                                                 this.child(
                                                     div()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.label, &fonts)
                                                         .child(cat),
@@ -3713,6 +3792,8 @@ impl RenderOnce for CommandPalette {
                                     .when_some(item.shortcut, |this, sc| {
                                         this.child(
                                             div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .text_color(c.ink_3)
                                                 .zp_text(tokens.typography.mono, &fonts)
                                                 .child(sc),
@@ -4872,5 +4953,40 @@ mod tests {
         vcx.simulate_click(point(px(8.0), px(20.0)), gpui_kit::Modifiers::default());
         vcx.simulate_click(point(px(192.0), px(20.0)), gpui_kit::Modifiers::default());
         assert_eq!(clicks.get(), 2, "ScrollEdgeFade 必须完全非交互且点击穿透");
+    }
+
+    #[test]
+    fn vibedesign_concentric_radius_and_motion_helpers_behave_precisely() {
+        // 同心内圆角：r = max(4px, R - p)
+        assert_eq!(
+            concentric_inner_radius(px(8.0), px(4.0), px(4.0)),
+            px(4.0),
+            "8px 浮层 + 4px 内边距应得 4px 内圆角"
+        );
+        assert_eq!(
+            concentric_inner_radius(px(8.0), px(8.0), px(4.0)),
+            px(4.0),
+            "8px 浮层 + 8px 内边距应触发 4px 下限保护"
+        );
+        assert_eq!(
+            concentric_inner_radius(px(12.0), px(6.0), px(4.0)),
+            px(6.0),
+            "12px 容器 + 6px 内边距应得 6px 内圆角"
+        );
+
+        // 透明领先位移：前 60% 内抵达 1.0，首尾精确钳制
+        assert_eq!(opacity_leads_motion(0.0), 0.0);
+        assert!((opacity_leads_motion(0.3) - 0.5).abs() < 1e-5);
+        assert_eq!(opacity_leads_motion(0.6), 1.0);
+        assert_eq!(opacity_leads_motion(1.0), 1.0);
+
+        // 勾选框微弹曲线：中段轻微过冲，起点 0、终点 1
+        let pop = tactile_pop_easing();
+        assert!((pop.sample(0.0) - 0.0).abs() < 1e-4);
+        assert!((pop.sample(1.0) - 1.0).abs() < 1e-4);
+        assert!(
+            pop.sample(0.65) > 1.0,
+            "勾选框微弹曲线中段应产生轻微触感过冲"
+        );
     }
 }

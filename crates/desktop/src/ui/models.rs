@@ -2280,6 +2280,7 @@ impl ModelsView {
                 if visible_chips.is_empty() {
                     this.child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.label, &fonts)
                             .child("未使用"),
@@ -2466,6 +2467,7 @@ impl ModelsView {
             tokens.typography.mono
         })
         .color(c.ink_3)
+        .tabular_nums(budget.compact_models_count)
         .available_width_hint(px(budget.models_col_px))
         .w(px_to_rems(budget.models_col_px))
         .flex_shrink_0();
@@ -2956,6 +2958,7 @@ impl ModelsView {
                         div()
                             .w(px_to_rems(20.0))
                             .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
@@ -2975,6 +2978,7 @@ impl ModelsView {
                             .gap(tokens.spacing.xxs)
                             .child(
                                 div()
+                                    .min_w_0()
                                     .truncate()
                                     .text_color(key_text_color)
                                     .zp_text(tokens.typography.mono, &fonts)
@@ -3005,6 +3009,7 @@ impl ModelsView {
                                     .whitespace_nowrap()
                                     .text_color(cue_color)
                                     .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
                                     .child(cue_text),
                             )
                             .child(
@@ -3166,6 +3171,7 @@ impl ModelsView {
                             })
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.label, &fonts)
                                     .child("今日请求"),
@@ -3241,6 +3247,7 @@ impl ModelsView {
                             .child(
                                 div()
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.label, &fonts)
                                     .child(fb_text),
@@ -3270,6 +3277,7 @@ impl ModelsView {
                                     )
                                     .child(
                                         div()
+                                            .whitespace_nowrap()
                                             .text_color(c.ink_2)
                                             .zp_text(tokens.typography.control, &fonts)
                                             .child(agent_name.clone()),
@@ -3303,6 +3311,7 @@ impl ModelsView {
                     )
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
@@ -3507,6 +3516,7 @@ impl ModelsView {
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(count_color)
                                     .zp_text(tokens.typography.mono, &fonts)
                                     .zp_tabular_nums()

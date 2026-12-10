@@ -45,7 +45,7 @@ use crate::diff_util::{
 use crate::icons::agent_icon_path;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
-use crate::ui::components::{StatusTone, ZpButton};
+use crate::ui::components::{StatusTone, ZpButton, opacity_leads_motion};
 use crate::ui::state::{DesktopModel, DesktopStore, SyncDiffSession};
 
 type DismissCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -460,6 +460,7 @@ fn render_diff_file_header(
                 .flex_shrink_0()
                 .items_center()
                 .gap(tokens.spacing.xs)
+                .whitespace_nowrap()
                 .zp_text(tokens.typography.mono, &fonts)
                 .zp_tabular_nums()
                 .child(
@@ -596,10 +597,12 @@ impl SyncDiffModal {
                                 SharedString::from(format!("sem-detail-{ix}")),
                             ))
                             .max_w(px_to_rems(220.0))
+                            .min_w_0()
                             .flex_shrink_0()
                             .truncate()
                             .text_color(detail_color)
                             .zp_text(detail_role, &fonts)
+                            .zp_tabular_nums()
                             .tooltip(move |window, cx| {
                                 Tooltip::new(detail_tip.clone()).build(window, cx)
                             })
@@ -767,7 +770,7 @@ impl SyncDiffModal {
                             cx.notify();
                         });
                     })
-                    .child(div().truncate().child(tab_label))
+                    .child(div().min_w_0().truncate().child(tab_label))
                     .when(is_active, |this| {
                         this.child(
                             div()
@@ -831,7 +834,7 @@ impl SyncDiffModal {
                 .test_support()
                 .size(tokens.height.small_control)
                 .flex_shrink_0()
-                .rounded(tokens.radius.sm)
+                .rounded(tokens.radius.md)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -923,6 +926,7 @@ impl SyncDiffModal {
             })
             .child(
                 div()
+                    .whitespace_nowrap()
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.mono, &fonts)
                     .child(format_label),
@@ -934,6 +938,7 @@ impl SyncDiffModal {
                     .gap(tokens.spacing.sm)
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(c.ink_2)
                             .zp_text(tokens.typography.control, &fonts)
                             .child(toggle_label),
@@ -942,6 +947,7 @@ impl SyncDiffModal {
                         h_flex()
                             .items_center()
                             .gap(tokens.spacing.xxs)
+                            .whitespace_nowrap()
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
                             .child(
@@ -1323,7 +1329,7 @@ impl RenderOnce for SyncDiffModal {
                     .icon_only()
                     .icon(IconName::Close)
                     .disabled(applying)
-                    .tooltip("关闭预览 (Esc)")
+                    .tooltip("关闭预览（Esc）")
                     .on_click(move |_: &ClickEvent, window, cx| {
                         Self::dismiss(&close_store, &close_dismiss, window, cx);
                     }),
@@ -1507,6 +1513,7 @@ impl RenderOnce for SyncDiffModal {
                                             row.child(
                                                 div()
                                                     .flex_shrink_0()
+                                                    .whitespace_nowrap()
                                                     .text_color(c.ink_3)
                                                     .zp_text(tokens.typography.label, &fonts)
                                                     .zp_tabular_nums()
@@ -1581,7 +1588,11 @@ impl RenderOnce for SyncDiffModal {
                     let (offset, opacity) = if reduced_motion {
                         (px(0.0), 1.0)
                     } else {
-                        (slide_travel * (1.0 - delta), 0.12 + 0.88 * delta)
+                        // 透明先于位移落定，Proof Sheet 保持 ease-drawer 零回弹
+                        (
+                            slide_travel * (1.0 - delta),
+                            0.12 + 0.88 * opacity_leads_motion(delta),
+                        )
                     };
                     this.left(offset)
                         .opacity(opacity)

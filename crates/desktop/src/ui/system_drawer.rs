@@ -218,6 +218,7 @@ impl SystemDrawerView {
                         .child(section_heading("本地已装插件", cx))
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .zp_tabular_nums()
@@ -294,6 +295,7 @@ impl SystemDrawerView {
                                         .gap(tokens.spacing.xxs)
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .truncate()
                                                 .text_color(c.ink)
                                                 .zp_text(tokens.typography.name, &fonts)
@@ -306,6 +308,7 @@ impl SystemDrawerView {
                                                 .gap(tokens.spacing.sm)
                                                 .child(
                                                     div()
+                                                        .min_w_0()
                                                         .truncate()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.mono, &fonts)
@@ -314,6 +317,7 @@ impl SystemDrawerView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.mono, &fonts)
                                                         .zp_tabular_nums()
@@ -322,6 +326,7 @@ impl SystemDrawerView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.label, &fonts)
                                                         .child(host.label()),
@@ -329,6 +334,7 @@ impl SystemDrawerView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.mono, &fonts)
                                                         .child(plugin.kind),
@@ -338,6 +344,7 @@ impl SystemDrawerView {
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_color(if plugin.active { c.ink_2 } else { c.ink_3 })
                                         .zp_text(tokens.typography.label, &fonts)
                                         .child(plugin.state_label),
@@ -443,16 +450,19 @@ impl SystemDrawerView {
                         .gap(tokens.spacing.sm)
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .items_baseline()
                                 .gap(tokens.spacing.sm)
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_color(c.ink_2)
                                         .zp_text(tokens.typography.mono, &fonts)
                                         .child(slot.slot),
                                 )
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_color(c.ink_3)
                                         .zp_text(tokens.typography.label, &fonts)
                                         .child(slot.host.label()),
@@ -460,6 +470,7 @@ impl SystemDrawerView {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .truncate()
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.mono, &fonts)
@@ -546,6 +557,7 @@ impl SystemDrawerView {
                             })
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(title_color)
                                     .zp_text(tokens.typography.name, &fonts)
                                     .child("插件权限确认"),
@@ -553,6 +565,7 @@ impl SystemDrawerView {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .text_color(c.ink_2)
                             .zp_text(tokens.typography.mono, &fonts)
@@ -567,7 +580,7 @@ impl SystemDrawerView {
             )
             .child(kv_row("版本变更", version_transition, true, cx))
             .child(kv_row("运行方式", dialog.kind.clone(), true, cx))
-            .child(kv_row("校验指纹 (SHA-256)", sha_short, true, cx))
+            .child(kv_row("校验指纹（SHA-256）", sha_short, true, cx))
             .child(kv_row("来源仓库", dialog.repository.clone(), true, cx));
 
         if !dialog.permission_diffs.is_empty() {
@@ -588,6 +601,7 @@ impl SystemDrawerView {
                         .child(
                             div()
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(c.warn_fg)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child(format!("+ {}", line.category)),
@@ -785,6 +799,7 @@ impl SystemDrawerView {
                                         )
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
                                                 .text_color(tone_color)
                                                 .zp_text(tokens.typography.mono, &fonts)
                                                 .zp_tabular_nums()
@@ -792,6 +807,7 @@ impl SystemDrawerView {
                                         )
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
                                                 .text_color(tone_color)
                                                 .zp_text(tokens.typography.mono, &fonts)
                                                 .zp_tabular_nums()
@@ -890,6 +906,7 @@ impl SystemDrawerView {
                     .child(section_heading("日志文件", cx))
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.mono, &fonts)
@@ -961,6 +978,8 @@ impl SystemDrawerView {
                         })
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .text_color(if is_active { c.ink } else { c.ink_2 })
                                 .zp_text(tokens.typography.mono, &fonts)
@@ -969,6 +988,7 @@ impl SystemDrawerView {
                         .child(
                             div()
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.mono, &fonts)
                                 .zp_tabular_nums()
@@ -1041,6 +1061,7 @@ impl SystemDrawerView {
                                 .child(
                                     div()
                                         .w_full()
+                                        .min_w_0()
                                         .truncate()
                                         .text_color(c.ink_2)
                                         .zp_text(tokens.typography.mono, &fonts)
@@ -1071,6 +1092,7 @@ impl SystemDrawerView {
                     .when_some(preview_file, |this, name| {
                         this.child(
                             div()
+                                .min_w_0()
                                 .truncate()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.mono, &fonts)
@@ -1205,6 +1227,7 @@ impl SystemDrawerView {
                             .gap(tokens.spacing.md)
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_2)
                                     .zp_text(tokens.typography.mono, &fonts)
                                     .zp_tabular_nums()
@@ -1212,6 +1235,7 @@ impl SystemDrawerView {
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_2)
                                     .zp_text(tokens.typography.mono, &fonts)
                                     .zp_tabular_nums()
@@ -1219,6 +1243,7 @@ impl SystemDrawerView {
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(if sync.conflicts.is_empty() {
                                         c.ink_3
                                     } else {
@@ -1251,6 +1276,7 @@ impl SystemDrawerView {
                     )
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(c.err_fg)
                             .zp_text(tokens.typography.headline, &fonts)
                             .zp_tabular_nums()
@@ -1386,6 +1412,7 @@ impl SystemDrawerView {
                 .child(section_heading("对等节点", cx))
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .zp_tabular_nums()
@@ -1453,6 +1480,7 @@ impl SystemDrawerView {
                                         .gap(tokens.spacing.xxs)
                                         .child(
                                             div()
+                                                .min_w_0()
                                                 .truncate()
                                                 .text_color(c.ink)
                                                 .zp_text(tokens.typography.name, &fonts)
@@ -1470,6 +1498,7 @@ impl SystemDrawerView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.label, &fonts)
                                                         .child(peer.zone.label()),
@@ -1477,6 +1506,7 @@ impl SystemDrawerView {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .whitespace_nowrap()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.mono, &fonts)
                                                         .zp_tabular_nums()
@@ -1484,6 +1514,7 @@ impl SystemDrawerView {
                                                 )
                                                 .child(
                                                     div()
+                                                        .min_w_0()
                                                         .truncate()
                                                         .text_color(c.ink_3)
                                                         .zp_text(tokens.typography.mono, &fonts)
@@ -1511,6 +1542,7 @@ impl SystemDrawerView {
                                         )
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
                                                 .text_color(health_fg)
                                                 .zp_text(tokens.typography.label, &fonts)
                                                 .child(health_label),
@@ -1529,6 +1561,7 @@ impl SystemDrawerView {
                                         .gap(tokens.spacing.md)
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
                                                 .text_color(c.ink_3)
                                                 .zp_text(tokens.typography.label, &fonts)
                                                 .zp_tabular_nums()
@@ -1536,6 +1569,7 @@ impl SystemDrawerView {
                                         )
                                         .child(
                                             div()
+                                                .whitespace_nowrap()
                                                 .text_color(c.ink_3)
                                                 .zp_text(tokens.typography.label, &fonts)
                                                 .zp_tabular_nums()
@@ -1621,6 +1655,8 @@ impl SystemDrawerView {
                         .gap(tokens.spacing.sm)
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .truncate()
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.control, &fonts)
@@ -1633,6 +1669,7 @@ impl SystemDrawerView {
                         .child(
                             div()
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child(zones_desc),
@@ -1845,6 +1882,7 @@ impl SystemDrawerView {
                                             .w(px_to_rems(40.0))
                                             .flex()
                                             .justify_end()
+                                            .whitespace_nowrap()
                                             .text_color(if autostart { c.ink_2 } else { c.ink_3 })
                                             .zp_text(tokens.typography.label, &fonts)
                                             .child(if autostart {
@@ -2045,6 +2083,7 @@ fn kv_row(
         .child(
             div()
                 .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.label, &fonts)
                 .child(key),
@@ -2053,7 +2092,8 @@ fn kv_row(
             div().flex_1().min_w_0().flex().justify_end().child(
                 OverflowTooltipText::new(SharedString::from(format!("sys-kv-{key}")), val)
                     .role(role)
-                    .color(c.ink_2),
+                    .color(c.ink_2)
+                    .tabular_nums(mono),
             ),
         )
 }
@@ -2110,6 +2150,7 @@ fn hub_toggle_row(
                         .w(px_to_rems(40.0))
                         .flex()
                         .justify_end()
+                        .whitespace_nowrap()
                         .text_color(if enabled { c.ink_2 } else { c.ink_3 })
                         .zp_text(tokens.typography.label, &fonts)
                         .child(if enabled { "已启用" } else { "已停用" }),

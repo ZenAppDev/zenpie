@@ -45,7 +45,10 @@ use crate::orrery::{AgentOrreryMeta, CameraPose, NodeStatus, OrrerySceneInput, R
 use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens};
 use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::capabilities::CapabilitiesView;
-use crate::ui::components::{CommandPaletteItem, KeySegmentState, StatusTone, ZpButton};
+use crate::ui::components::{
+    CommandPaletteItem, KeySegmentState, POPOVER_SLIDE_OFFSET_PX, StatusTone, ZpButton,
+    concentric_inner_radius, crisp_exit_easing, opacity_leads_motion,
+};
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
 use crate::ui::state::{DesktopModel, DesktopStore, StoreEvent, StoreMode, SystemSection};
@@ -624,6 +627,7 @@ pub struct AppShell {
     command_state: Entity<CommandState>,
     gateway_popover_open: bool,
     gateway_popover_last_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    gateway_popover_flipped_above: Rc<Cell<bool>>,
     orrery_seeded: bool,
     orrery_dirty: bool,
     demo_route_seq: u64,
@@ -741,6 +745,7 @@ impl AppShell {
             command_state,
             gateway_popover_open: false,
             gateway_popover_last_bounds: Rc::new(Cell::new(None)),
+            gateway_popover_flipped_above: Rc::new(Cell::new(false)),
             orrery_seeded: false,
             orrery_dirty: false,
             demo_route_seq: DEMO_ROUTE_SEQ_START,
@@ -1888,13 +1893,16 @@ impl AppShell {
             )
         };
         let gw_last_bounds = self.gateway_popover_last_bounds.clone();
+        let gw_flipped_cell = self.gateway_popover_flipped_above.clone();
+        let gw_flipped_for_content = self.gateway_popover_flipped_above.get();
         let weak_for_gw_popover = cx.weak_entity();
         let gateway_popover = BasePopover::new("topbar-gateway-popover")
             .anchor(Anchor::TopRight)
             .offset(px(6.0))
             .open(gateway_popover_open)
-            .on_position(move |resolved, _| {
+            .on_position(move |resolved, trigger_bounds| {
                 gw_last_bounds.set(Some(resolved.bounds));
+                gw_flipped_cell.set(resolved.bounds.origin.y < trigger_bounds.origin.y);
             })
             .on_open_change(cx.listener(|this, open: &bool, _window, cx| {
                 this.set_gateway_popover_open(*open, cx);
@@ -1915,6 +1923,7 @@ impl AppShell {
                     .items_center()
                     .justify_center()
                     .gap(tokens.spacing.xs)
+                    .whitespace_nowrap()
                     .text_color(gw_text_color)
                     .zp_text(tokens.typography.control, &fonts)
                     .when(is_open, |this| this.bg(c.hover))
@@ -1941,6 +1950,7 @@ impl AppShell {
                     gw_popover_snapshot.2.as_ref(),
                     gw_popover_snapshot.3,
                     gw_progress,
+                    gw_flipped_for_content,
                     &weak_for_gw_popover,
                     pop_cx,
                 )
@@ -2023,6 +2033,7 @@ impl AppShell {
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink)
                                     .zp_text(tokens.typography.name, &fonts)
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
@@ -2068,6 +2079,7 @@ impl AppShell {
                                     .px(tokens.spacing.lg)
                                     .flex()
                                     .items_center()
+                                    .whitespace_nowrap()
                                     .text_color(text_color)
                                     .zp_text(tokens.typography.name, &fonts)
                                     .hover(move |s| s.text_color(hover_color))
@@ -2155,7 +2167,7 @@ impl AppShell {
                             .ghost()
                             .small()
                             .label("⌘K")
-                            .tooltip("打开命令面板 (⌘K)")
+                            .tooltip("打开命令面板（⌘K）")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_palette(window, cx);
                             })),
@@ -2210,6 +2222,7 @@ impl AppShell {
         let mut confirm_ids: Vec<Vec<&'static str>> = Vec::with_capacity(groups.len());
         let mut kit_cmd = KitCommand::new(&self.command_state)
             .bordered(false)
+            .rounded(tokens.radius.lg)
             .placeholder("搜索命令、切换页面或系统设置…")
             .aria_label("命令面板搜索")
             .max_h(px_to_rems(320.0))
@@ -2337,20 +2350,33 @@ impl AppShell {
     }
 }
 
-/// 顶栏网关状态紧凑浮层内容（280px 宽，正文与底栏统一 12px 水平内边距对齐，Presence 驱动淡入与位移）。
+/// 顶栏网关状态紧凑浮层内容（280px 宽，正文与底栏统一 12px 水平内边距对齐，透明领先位移展开 + 同心内圆角）。
+#[allow(
+    clippy::too_many_arguments,
+    reason = "集中渲染 280px 网关状态 Popover（含方向性展开与同心内圆角）"
+)]
 fn render_gateway_popover_content(
     health: GatewayHealth,
     rate_limited_keys: usize,
     gw_status: Option<&zenpie_api::Status>,
     key_counts: Option<(usize, usize)>,
     progress: f32,
+    flipped_above: bool,
     weak_shell: &gpui_kit::WeakEntity<AppShell>,
     cx: &mut App,
 ) -> AnyElement {
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), progress.powi(3));
+    let opacity = opacity_leads_motion(progress);
+    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
+    let slide_px = if flipped_above {
+        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
+    } else {
+        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
+    };
+    // 同心内圆角：外圆角 8px（lg）- 底栏纵向内边距 4px（xs）= 4px（sm）
+    let inner_btn_radius = concentric_inner_radius(tokens.radius.lg, px(4.0), tokens.radius.sm);
 
     let (dot_color, title_color, title_label) = match health {
         GatewayHealth::Running => (c.live, c.ink, "运行中"),
@@ -2376,8 +2402,8 @@ fn render_gateway_popover_content(
         .id("shell-gateway-popover")
         .test_support()
         .relative()
-        .top(px(-4.0 * (1.0 - progress)))
-        .opacity(progress)
+        .top(px(slide_px))
+        .opacity(opacity)
         .w(tokens.layout.popover_width)
         .bg(c.slab)
         .rounded(tokens.radius.lg)
@@ -2406,6 +2432,7 @@ fn render_gateway_popover_content(
                         )
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(title_color)
                                 .zp_text(tokens.typography.name, &fonts)
                                 .child(title_label),
@@ -2413,8 +2440,10 @@ fn render_gateway_popover_content(
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.mono, &fonts)
+                        .zp_tabular_nums()
                         .child(version_label),
                 ),
         )
@@ -2432,18 +2461,21 @@ fn render_gateway_popover_content(
                         .items_center()
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child("网关地址"),
                         )
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(if gw_status.is_some() {
                                     c.ink_2
                                 } else {
                                     c.err_fg
                                 })
                                 .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
                                 .child(endpoint_label),
                         ),
                 )
@@ -2453,18 +2485,21 @@ fn render_gateway_popover_content(
                         .items_center()
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child("可用密钥"),
                         )
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(if rate_limited_keys > 0 {
                                     c.warn_fg
                                 } else {
                                     c.ink_2
                                 })
                                 .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
                                 .child(keys_label),
                         ),
                 )
@@ -2475,14 +2510,17 @@ fn render_gateway_popover_content(
                             .items_center()
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.label, &fonts)
                                     .child("限流状态"),
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.warn_fg)
                                     .zp_text(tokens.typography.label, &fonts)
+                                    .zp_tabular_nums()
                                     .child(format!("{rate_limited_keys} 把密钥冷却中")),
                             ),
                     )
@@ -2494,20 +2532,23 @@ fn render_gateway_popover_content(
                             .items_center()
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.label, &fonts)
                                     .child("运行时长"),
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_2)
                                     .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_tabular_nums()
                                     .child(up),
                             ),
                     )
                 }),
         )
-        // 底部快捷跳转（与正文严格对齐 12px 水平内边距）
+        // 底部快捷跳转（与正文严格对齐 12px 水平内边距，按钮采用同心 4px 内圆角）
         .child(
             h_flex()
                 .px(tokens.spacing.md)
@@ -2523,6 +2564,7 @@ fn render_gateway_popover_content(
                             ZpButton::new("gateway-popover-federation")
                                 .ghost()
                                 .small()
+                                .radius(inner_btn_radius)
                                 .label("节点联邦")
                                 .on_click(move |_, _, cx| {
                                     let _ = weak_fed.update(cx, |this, cx| {
@@ -2539,6 +2581,7 @@ fn render_gateway_popover_content(
                         ZpButton::new("gateway-popover-logs")
                             .ghost()
                             .small()
+                            .radius(inner_btn_radius)
                             .label("运行日志")
                             .on_click(move |_, _, cx| {
                                 let _ = weak_logs.update(cx, |this, cx| {
@@ -2558,17 +2601,23 @@ fn render_gateway_popover_content(
 fn render_gateway_popover_exit_ghost(
     bounds: Bounds<Pixels>,
     progress: f32,
+    flipped_above: bool,
     cx: &App,
 ) -> AnyElement {
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), progress.powi(3));
+    let slide_px = if flipped_above {
+        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
+    } else {
+        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
+    };
 
     deferred(
         div()
             .absolute()
             .left(bounds.origin.x)
-            .top(bounds.origin.y + px(-4.0 * (1.0 - progress)))
+            .top(bounds.origin.y + px(slide_px))
             .w(bounds.size.width)
             .h(bounds.size.height)
             .bg(c.slab)
@@ -2614,16 +2663,22 @@ impl Render for AppShell {
         } else {
             m.popover_exit
         };
+        let gw_presence_easing = if gateway_popover_open {
+            m.gpui_ease_out()
+        } else {
+            crisp_exit_easing()
+        };
         let gw_presence = Presence::new("shell-gateway-popover-presence", gateway_popover_open)
-            .transition(Transition::new(gw_presence_dur).easing(m.gpui_ease_out()))
+            .transition(Transition::new(gw_presence_dur).easing(gw_presence_easing))
             .sample(window, cx);
         let gw_progress = gw_presence.progress.clamp(0.0, 1.0);
+        let gw_flipped = self.gateway_popover_flipped_above.get();
         let gw_exit_ghost = (!gateway_popover_open && gw_presence.should_render())
             .then(|| self.gateway_popover_last_bounds.get())
             .flatten()
-            .map(|bounds| render_gateway_popover_exit_ghost(bounds, gw_progress, cx));
+            .map(|bounds| render_gateway_popover_exit_ghost(bounds, gw_progress, gw_flipped, cx));
 
-        // Toast 由 gpui_kit::base::Presence 原生驱动进出场（220ms 进 / 140ms 出，可中途打断）
+        // Toast 由 gpui_kit::base::Presence 原生驱动进出场（220ms ease-out 进 / 140ms ease-in 出，可中途打断）
         let active_toast = self.active_toast(cx);
         if let Some(ref current) = active_toast {
             self.last_toast_snapshot = Some(current.clone());
@@ -2636,8 +2691,13 @@ impl Render for AppShell {
         } else {
             TOAST_EXIT_DURATION
         };
+        let toast_easing = if toast_present {
+            m.gpui_ease_out()
+        } else {
+            crisp_exit_easing()
+        };
         let toast_presence = Presence::new("shell-toast-presence", toast_present)
-            .transition(Transition::new(toast_dur).easing(m.gpui_ease_out()))
+            .transition(Transition::new(toast_dur).easing(toast_easing))
             .sample(window, cx);
         self.toast_exiting = matches!(toast_presence.phase, PresencePhase::Exiting);
         if !toast_presence.should_render() {
@@ -2648,7 +2708,12 @@ impl Render for AppShell {
             .then(|| active_toast.or_else(|| self.last_toast_snapshot.clone()))
             .flatten();
         let toast_progress = toast_presence.progress.clamp(0.0, 1.0);
-        let toast_shadows = scale_shadows(&tokens.shadow.overlay_shadows(), toast_progress.powi(3));
+        let toast_opacity = if toast_present {
+            opacity_leads_motion(toast_progress)
+        } else {
+            toast_progress
+        };
+        let toast_shadows = scale_shadows(&tokens.shadow.overlay_shadows(), toast_opacity.powi(3));
 
         let focus_for_modal = self.focus_handle.clone();
 
@@ -2746,13 +2811,14 @@ impl Render for AppShell {
                                 .id("shell-toast-dismiss")
                                 .relative()
                                 .top(px(14.0 * (1.0 - toast_progress)))
-                                .opacity(toast_progress)
+                                .opacity(toast_opacity)
                                 .h(tokens.height.control)
                                 .px(tokens.spacing.md)
                                 .rounded(tokens.radius.md)
                                 .bg(c.ink)
                                 .text_color(c.ink_inv)
                                 .zp_text(tokens.typography.control, &fonts)
+                                .whitespace_nowrap()
                                 .shadow(toast_shadows)
                                 .items_center()
                                 .gap(tokens.spacing.sm)

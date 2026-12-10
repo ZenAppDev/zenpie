@@ -668,6 +668,7 @@ impl CapabilitiesView {
                 .child(
                     div()
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .child("关闭"),
@@ -701,12 +702,14 @@ impl CapabilitiesView {
                 .gap(tokens.spacing.sm)
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .child(group.label()),
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .zp_tabular_nums()
@@ -819,6 +822,7 @@ impl CapabilitiesView {
                             .child(
                                 div()
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(fg)
                                     .zp_text(tokens.typography.mono, &fonts)
                                     .zp_tabular_nums()
@@ -843,6 +847,7 @@ impl CapabilitiesView {
                             .child(
                                 div()
                                     .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(c.err_fg)
                                     .zp_text(tokens.typography.label, &fonts)
                                     .child("失败"),
@@ -869,6 +874,7 @@ impl CapabilitiesView {
                         .child(
                             div()
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.mono, &fonts)
                                 .zp_tabular_nums()
@@ -889,6 +895,7 @@ impl CapabilitiesView {
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
+                    .whitespace_nowrap()
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.label, &fonts)
                     .child(load_mode_text),
@@ -1127,6 +1134,7 @@ impl CapabilitiesView {
                         .child(
                             div()
                                 .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_color(value_color)
                                 .zp_text(tokens.typography.mono, &fonts)
                                 .zp_tabular_nums()
@@ -1279,6 +1287,7 @@ impl CapabilitiesView {
                 )
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .zp_tabular_nums()
@@ -1372,6 +1381,7 @@ impl CapabilitiesView {
                                 )
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_color(status_color)
                                         .zp_text(tokens.typography.label, &fonts)
                                         .child(status_label),
@@ -1383,6 +1393,7 @@ impl CapabilitiesView {
                                 .flex_shrink_0()
                                 .flex()
                                 .justify_end()
+                                .whitespace_nowrap()
                                 .opacity(0.0)
                                 .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                 .text_color(c.ink)
@@ -1515,6 +1526,7 @@ impl CapabilitiesView {
                             .px(tokens.spacing.xs)
                             .py(tokens.spacing.xxs)
                             .rounded(tokens.radius.sm)
+                            .whitespace_nowrap()
                             .text_color(c.warn_fg)
                             .zp_text(tokens.typography.label, &fonts)
                             .hover(move |s| s.bg(c.warn_soft))
@@ -1529,6 +1541,7 @@ impl CapabilitiesView {
                         div()
                             .px(tokens.spacing.xs)
                             .py(tokens.spacing.xxs)
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.label, &fonts)
                             .child("已写入")
@@ -1795,6 +1808,7 @@ impl CapabilitiesView {
                                 .gap(tokens.spacing.md)
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_color(if assigned > 0 { c.ink_2 } else { c.ink_3 })
                                         .zp_text(tokens.typography.mono, &fonts)
                                         .zp_tabular_nums()
@@ -1806,6 +1820,7 @@ impl CapabilitiesView {
                                         .flex_shrink_0()
                                         .flex()
                                         .justify_end()
+                                        .whitespace_nowrap()
                                         .map(|el| {
                                             if interactive {
                                                 el.opacity(0.0)
@@ -1849,6 +1864,7 @@ impl CapabilitiesView {
                         )
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.headline, &fonts)
                                 .zp_tabular_nums()

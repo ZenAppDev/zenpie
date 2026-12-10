@@ -52,8 +52,9 @@ use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     CheckboxGridCell, DetailDrawer, FilterInput, KeySegmentState, MeterSegments,
-    OverflowTooltipText, ScrollEdgeFade, SegmentItem, SegmentedUnderline, ZpButton,
-    ZpButtonVariant, compact_latency_ms, smart_truncate_path, strip_model_display_noise,
+    OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, ScrollEdgeFade, SegmentItem, SegmentedUnderline,
+    ZpButton, ZpButtonVariant, compact_latency_ms, crisp_exit_easing, opacity_leads_motion,
+    smart_truncate_path, strip_model_display_noise,
 };
 use crate::ui::shell::NavTab;
 use crate::ui::state::{DesktopModel, DesktopStore};
@@ -76,8 +77,8 @@ const POLICY_POPOVER_FLIP_HEIGHT_PX: f32 = 120.0;
 /// 模型选择器单行高度 + 间距（34px + 2px），用于键盘导航跟随滚动。
 const MODEL_PICKER_ROW_PITCH_PX: f32 = 36.0;
 
-/// 模型选择器右侧滚动可视区高度（224px - 12px 上下内边距）。
-const MODEL_PICKER_VIEWPORT_PX: f32 = 212.0;
+/// 模型选择器右侧滚动可视区高度（224px - 8px 上下内边距，匹配 `4px` 同心内边距）。
+const MODEL_PICKER_VIEWPORT_PX: f32 = 216.0;
 
 actions!(
     zenpie_workbench,
@@ -914,7 +915,7 @@ impl WorkbenchRenderSnapshot {
                 } else if pool_health == NodeStatus::Warn {
                     (
                         SidebarDotKind::Warn,
-                        Some(SharedString::from("关联密钥池限流 (429) 或配额偏低")),
+                        Some(SharedString::from("关联密钥池限流（429）或配额偏低")),
                     )
                 } else if is_live {
                     let ttft_suffix = model
@@ -1959,9 +1960,10 @@ impl WorkbenchView {
                     .test_support()
                     .h(tokens.height.control)
                     .px(tokens.spacing.sm)
-                    .rounded(tokens.radius.sm)
+                    .rounded(tokens.radius.md)
                     .items_center()
                     .gap(tokens.spacing.sm)
+                    .whitespace_nowrap()
                     .text_color(if rules_active { c.ink } else { c.ink_2 })
                     .when(rules_active, |this| this.bg(c.hover))
                     .hover(move |s| s.bg(c.hover).text_color(c.ink))
@@ -2217,7 +2219,7 @@ impl WorkbenchView {
         let routing = &selected.routing;
         let viewport = window.viewport_size();
 
-        // 1. 悬浮模型选择器 Popover（锚定在固定 224×32px 触发按钮，自动上下翻转 + 视口钳制，零页面推挤）
+        // 1. 悬浮模型选择器 Popover（锚定在固定 224×32px 触发按钮，自动上下翻转 + 视口钳制，160ms ease-out 进 / 110ms ease-in 出）
         let picker_presence = Presence::new("wb-model-picker-presence", self.model_picker_open)
             .transition(
                 Transition::new(if self.model_picker_open {
@@ -2225,7 +2227,11 @@ impl WorkbenchView {
                 } else {
                     m.popover_exit
                 })
-                .easing(m.gpui_ease_out()),
+                .easing(if self.model_picker_open {
+                    m.gpui_ease_out()
+                } else {
+                    crisp_exit_easing()
+                }),
             )
             .sample(window, cx);
         let picker_progress = picker_presence.progress.clamp(0.0, 1.0);
@@ -2442,6 +2448,7 @@ impl WorkbenchView {
                     OverflowTooltipText::new("wb-fallback-pool-label", fb.display.clone())
                         .role(tokens.typography.control)
                         .color(c.ink_2)
+                        .tabular_nums(true)
                         .flex_1(),
                 )
                 .into_any_element()
@@ -2464,7 +2471,7 @@ impl WorkbenchView {
                 .into_any_element()
         };
 
-        // 4. 悬浮「策略」Popover（锚定在右侧策略按钮，零工具网格纵向推挤）
+        // 4. 悬浮「策略」Popover（锚定在右侧策略按钮，160ms ease-out 进 / 110ms ease-in 出，零工具网格纵向推挤）
         let policy_presence = Presence::new("wb-policy-popover-presence", self.policy_panel_open)
             .transition(
                 Transition::new(if self.policy_panel_open {
@@ -2472,7 +2479,11 @@ impl WorkbenchView {
                 } else {
                     m.popover_exit
                 })
-                .easing(m.gpui_ease_out()),
+                .easing(if self.policy_panel_open {
+                    m.gpui_ease_out()
+                } else {
+                    crisp_exit_easing()
+                }),
             )
             .sample(window, cx);
         let policy_progress = policy_presence.progress.clamp(0.0, 1.0);
@@ -3053,6 +3064,7 @@ impl WorkbenchView {
                     )
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_color(c.ink_3)
                             .zp_text(tokens.typography.mono, &fonts)
                             .zp_tabular_nums()
@@ -3079,6 +3091,7 @@ impl WorkbenchView {
             .gap(tokens.spacing.sm)
             .child(
                 div()
+                    .whitespace_nowrap()
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.label, &fonts)
                     .zp_tabular_nums()
@@ -3179,11 +3192,12 @@ fn render_model_picker_popover_content(
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), progress.powi(3));
+    let opacity = opacity_leads_motion(progress);
+    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
     let slide_px = if flipped_above {
-        4.0 * (1.0 - progress)
+        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
     } else {
-        -4.0 * (1.0 - progress)
+        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
     };
 
     let Some(data) = data else {
@@ -3204,7 +3218,7 @@ fn render_model_picker_popover_content(
         .bg(c.bench)
         .border_r_1()
         .border_color(c.line)
-        .py(px_to_rems(6.0))
+        .py(tokens.spacing.xs)
         .items_center()
         .gap(tokens.spacing.xs)
         .overflow_y_scroll()
@@ -3307,7 +3321,7 @@ fn render_model_picker_popover_content(
     let options_list = v_flex()
         .id("wb-model-picker-options")
         .size_full()
-        .p(px_to_rems(6.0))
+        .p(tokens.spacing.xs)
         .gap(tokens.spacing.xxs)
         .overflow_y_scroll()
         .track_scroll(scroll_handle)
@@ -3492,7 +3506,7 @@ fn render_model_picker_popover_content(
         .test_support()
         .relative()
         .top(px(slide_px))
-        .opacity(progress)
+        .opacity(opacity)
         .w(px_to_rems(392.0))
         .bg(c.slab)
         .rounded(tokens.radius.lg)
@@ -3596,11 +3610,12 @@ fn render_policy_popover_content(
     let tokens = zp_tokens(cx);
     let c = tokens.colors;
     let fonts = zp_fonts(cx);
-    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), progress.powi(3));
+    let opacity = opacity_leads_motion(progress);
+    let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), opacity.powi(3));
     let slide_px = if flipped_above {
-        4.0 * (1.0 - progress)
+        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
     } else {
-        -4.0 * (1.0 - progress)
+        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
     };
 
     let Some(data) = data else {
@@ -3617,7 +3632,7 @@ fn render_policy_popover_content(
         .test_support()
         .relative()
         .top(px(slide_px))
-        .opacity(progress)
+        .opacity(opacity)
         .w(px_to_rems(380.0))
         .bg(c.slab)
         .rounded(tokens.radius.lg)
@@ -3639,6 +3654,7 @@ fn render_policy_popover_content(
                 .child(
                     div()
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .child("上下文上限"),
@@ -3680,6 +3696,7 @@ fn render_policy_popover_content(
                 .child(
                     div()
                         .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.label, &fonts)
                         .child("思考强度"),
@@ -3723,9 +3740,9 @@ fn render_popover_exit_ghost(
     let c = tokens.colors;
     let shadows = scale_shadows(&tokens.shadow.overlay_shadows(), progress.powi(3));
     let slide_px = if flipped_above {
-        4.0 * (1.0 - progress)
+        POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
     } else {
-        -4.0 * (1.0 - progress)
+        -POPOVER_SLIDE_OFFSET_PX * (1.0 - progress)
     };
 
     deferred(
