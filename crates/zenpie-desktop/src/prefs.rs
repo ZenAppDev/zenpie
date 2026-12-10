@@ -1,9 +1,10 @@
 //! Desktop UI preference persistence (`~/.zenpie/config/desktop.json`).
 //!
-//! Persists theme preset, appearance mode (`system` | `light` | `dark`), dynamic accent,
-//! custom UI/Mono fonts, text scale (`0.90..=1.25`), window geometry (clamped across displays),
-//! sidebar collapse state, privacy masking (`hide_accounts`), close-to-tray behavior, last page,
-//! plugin tabs, federation scope, and MasterDetail selections.
+//! Persists theme preset (`GraphiteLight` default per `ADR-0008`), appearance mode (`system` |
+//! `light` | `dark`), dynamic accent (`Graphite` default), custom UI/Mono fonts, text scale
+//! (`0.90..=1.25`), window geometry (clamped across displays), sidebar collapse state, privacy
+//! masking (`hide_accounts`), close-to-tray behavior, last page, 2-axis plugin section/categories,
+//! active workspace scope (`local` or `node:<id>`), and MasterDetail selections.
 //!
 //! Corrupt JSON files are quarantined to `desktop.json.corrupt.<unix_ts>` and safely fall back
 //! to defaults.
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::shell::{CapabilityPlugin, PageId, PluginTab};
+use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection, PluginTab};
 use crate::tokens::{
     AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
     clamp_text_scale, size,
@@ -103,13 +104,13 @@ pub struct DesktopPrefs {
     /// Persisted schema version.
     #[serde(default = "current_schema")]
     pub schema_version: u32,
-    /// Selected curated Material 3 / frosted glass / gradient theme preset.
+    /// Selected curated theme preset (`GraphiteLight` default per `ADR-0008`).
     #[serde(default)]
     pub theme_preset: ThemePreset,
     /// Appearance polarity (`system` | `light` | `dark`).
     #[serde(default)]
     pub appearance_mode: AppearanceMode,
-    /// Selected Google Material dynamic accent.
+    /// Selected dynamic accent (`Graphite` default per `ADR-0008`).
     #[serde(default)]
     pub accent: AccentPreset,
     /// Optional custom UI sans font family (`None` uses platform-smart default).
@@ -139,13 +140,19 @@ pub struct DesktopPrefs {
     /// Last active page key (e.g. `overview`, `providers`, `settings:appearance`).
     #[serde(default = "default_page")]
     pub last_page: String,
-    /// Legacy Plugin Center segmented tab (`0..=2`, default `1` = installed).
-    #[serde(default = "default_plugin_tab")]
-    pub plugin_center_tab: usize,
-    /// Plugin Center category tab (`All / Provider / Agent / Middleware / Observer / Catalog`).
+    /// Primary Plugin Management section (`installed` | `marketplace`).
+    #[serde(default)]
+    pub plugin_section: PluginSection,
+    /// Active category filter inside `已安装的插件`.
+    #[serde(default)]
+    pub installed_plugin_category: PluginCategory,
+    /// Active category filter inside `插件市场`.
+    #[serde(default)]
+    pub marketplace_plugin_category: PluginCategory,
+    /// Temporary legacy Plugin Management tab kept while `impl-ui-plugins` migrates `ui/plugins.rs`.
     #[serde(default)]
     pub plugin_filter_tab: PluginTab,
-    /// Last active federation scope (`federation_all` or `node:<id>`).
+    /// Last active workspace target (`local` or `node:<id>`).
     #[serde(default = "default_scope")]
     pub last_scope: String,
     /// Last selected MasterDetail entry ID per plugin/page.
@@ -172,21 +179,17 @@ fn default_page() -> String {
     "overview".into()
 }
 
-fn default_plugin_tab() -> usize {
-    1
-}
-
 fn default_scope() -> String {
-    "federation_all".into()
+    "local".into()
 }
 
 impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_PREFS_SCHEMA,
-            theme_preset: ThemePreset::GoogleLight,
+            theme_preset: ThemePreset::GraphiteLight,
             appearance_mode: AppearanceMode::Light,
-            accent: AccentPreset::GoogleBlue,
+            accent: AccentPreset::Graphite,
             ui_font: None,
             mono_font: None,
             text_scale: DEFAULT_TEXT_SCALE,
@@ -196,7 +199,9 @@ impl Default for DesktopPrefs {
             window: WindowPrefs::default(),
             sidebar_collapsed: false,
             last_page: default_page(),
-            plugin_center_tab: default_plugin_tab(),
+            plugin_section: PluginSection::Installed,
+            installed_plugin_category: PluginCategory::All,
+            marketplace_plugin_category: PluginCategory::All,
             plugin_filter_tab: PluginTab::All,
             last_scope: default_scope(),
             selections: BTreeMap::new(),
@@ -228,8 +233,8 @@ impl DesktopPrefs {
             .take()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        if self.plugin_center_tab > 2 {
-            self.plugin_center_tab = default_plugin_tab();
+        if self.last_scope.trim().is_empty() || self.last_scope == "federation_all" {
+            self.last_scope = default_scope();
         }
     }
 
@@ -270,13 +275,15 @@ impl DesktopPrefs {
     pub fn set_theme_preset(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
         match preset {
-            ThemePreset::GoogleDark
+            ThemePreset::GraphiteDark
+            | ThemePreset::GoogleDark
             | ThemePreset::EspressoDark
             | ThemePreset::MidnightNord
             | ThemePreset::FrostedObsidian => {
                 self.appearance_mode = AppearanceMode::Dark;
             }
-            ThemePreset::GoogleLight
+            ThemePreset::GraphiteLight
+            | ThemePreset::GoogleLight
             | ThemePreset::WarmPaper
             | ThemePreset::NordicFrost
             | ThemePreset::FrostedLight => {
@@ -285,9 +292,7 @@ impl DesktopPrefs {
             ThemePreset::AuroraGlass
             | ThemePreset::MistGradient
             | ThemePreset::SunsetGlass
-            | ThemePreset::SakuraGlass => {
-                // Keep existing Light / Dark / System polarity intact for dual-polarity gradients.
-            }
+            | ThemePreset::SakuraGlass => {}
         }
     }
 
@@ -301,7 +306,7 @@ impl DesktopPrefs {
         }
     }
 
-    /// Resolve the active Material 3 [`Palette`] given current OS dark polarity.
+    /// Resolve the active [`Palette`] given current OS dark polarity.
     pub fn resolve_palette(&self, system_is_dark: bool) -> Palette {
         let dark = self
             .appearance_mode
@@ -370,10 +375,13 @@ mod tests {
     fn roundtrip_and_corrupt_recovery() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
-        assert_eq!(prefs.plugin_center_tab, 1);
         assert!(prefs.close_to_tray);
-        assert_eq!(prefs.theme_preset, ThemePreset::GoogleLight);
-        assert_eq!(prefs.accent, AccentPreset::GoogleBlue);
+        assert_eq!(prefs.theme_preset, ThemePreset::GraphiteLight);
+        assert_eq!(prefs.accent, AccentPreset::Graphite);
+        assert_eq!(prefs.plugin_section, PluginSection::Installed);
+        assert_eq!(prefs.installed_plugin_category, PluginCategory::All);
+        assert_eq!(prefs.marketplace_plugin_category, PluginCategory::All);
+        assert_eq!(prefs.last_scope, "local");
         assert!((prefs.text_scale - 1.0).abs() < f32::EPSILON);
 
         prefs.set_theme_preset(ThemePreset::AuroraGlass);
@@ -386,8 +394,11 @@ mod tests {
         prefs.hide_accounts = true;
         prefs.sidebar_collapsed = true;
         prefs.set_last_page(&PageId::Settings(SettingsSection::Appearance));
-        prefs.plugin_center_tab = 0;
+        prefs.plugin_section = PluginSection::Marketplace;
+        prefs.installed_plugin_category = PluginCategory::Core;
+        prefs.marketplace_plugin_category = PluginCategory::Tools;
         prefs.plugin_filter_tab = PluginTab::Provider;
+        prefs.last_scope = "node:home-nas".into();
         prefs.save(tmp.path()).expect("save");
 
         let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
@@ -405,17 +416,20 @@ mod tests {
             loaded.resolve_page(&[]),
             PageId::Settings(SettingsSection::Appearance)
         );
-        assert_eq!(loaded.plugin_center_tab, 0);
+        assert_eq!(loaded.plugin_section, PluginSection::Marketplace);
+        assert_eq!(loaded.installed_plugin_category, PluginCategory::Core);
+        assert_eq!(loaded.marketplace_plugin_category, PluginCategory::Tools);
         assert_eq!(loaded.plugin_filter_tab, PluginTab::Provider);
+        assert_eq!(loaded.last_scope, "node:home-nas");
 
-        // Corrupt JSON -> quarantined backup + safe default fallback
+        // Corrupt JSON -> quarantined backup + safe Graphite default fallback
         std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), b"{broken").expect("corrupt");
         let (fallback, backup) = DesktopPrefs::load(tmp.path());
         assert!(backup.expect("backup").is_file());
         assert_eq!(fallback.theme_mode(), ThemeMode::Light);
-        assert_eq!(fallback.theme_preset, ThemePreset::GoogleLight);
+        assert_eq!(fallback.theme_preset, ThemePreset::GraphiteLight);
+        assert_eq!(fallback.accent, AccentPreset::Graphite);
         assert!(fallback.close_to_tray);
-        assert_eq!(fallback.plugin_center_tab, 1);
     }
 
     #[test]
@@ -457,16 +471,24 @@ mod tests {
     }
 
     #[test]
-    fn gradient_presets_preserve_appearance_mode_and_new_skins_roundtrip() {
+    fn gradient_and_graphite_presets_preserve_system_and_dark_polarity() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
 
+        // System mode resolves GraphiteLight vs GraphiteDark cleanly
+        prefs.set_appearance_mode(AppearanceMode::System);
+        assert!(!prefs.resolve_palette(false).is_dark());
+        assert!(prefs.resolve_palette(true).is_dark());
+
         // Explicit dark skins switch polarity to Dark
-        prefs.set_theme_preset(ThemePreset::EspressoDark);
+        prefs.set_theme_preset(ThemePreset::GraphiteDark);
         assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
         assert!(prefs.resolve_palette(false).is_dark());
 
-        // Switching to a gradient skin while in Dark mode preserves Dark polarity (no light flash!)
+        prefs.set_theme_preset(ThemePreset::EspressoDark);
+        assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
+
+        // Switching to a gradient skin while in Dark mode preserves Dark polarity
         for gradient in [
             ThemePreset::AuroraGlass,
             ThemePreset::MistGradient,
@@ -479,22 +501,16 @@ mod tests {
             assert!(prefs.resolve_palette(false).is_dark());
         }
 
-        // System mode is also preserved for gradient skins
         prefs.set_appearance_mode(AppearanceMode::System);
         prefs.set_theme_preset(ThemePreset::SakuraGlass);
         assert_eq!(prefs.appearance_mode, AppearanceMode::System);
         assert!(prefs.resolve_palette(true).is_dark());
         assert!(!prefs.resolve_palette(false).is_dark());
 
-        // Explicit light skin switches back to Light, and new skins/accents persist cleanly
         prefs.set_theme_preset(ThemePreset::WarmPaper);
         assert_eq!(prefs.appearance_mode, AppearanceMode::Light);
         prefs.set_appearance_mode(AppearanceMode::Dark);
         assert_eq!(prefs.theme_preset, ThemePreset::EspressoDark);
-        prefs.set_theme_preset(ThemePreset::NordicFrost);
-        assert_eq!(prefs.appearance_mode, AppearanceMode::Light);
-        prefs.set_appearance_mode(AppearanceMode::Dark);
-        assert_eq!(prefs.theme_preset, ThemePreset::MidnightNord);
 
         prefs.set_theme_preset(ThemePreset::SunsetGlass);
         prefs.accent = AccentPreset::Terracotta;

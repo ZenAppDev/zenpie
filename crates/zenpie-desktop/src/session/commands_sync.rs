@@ -1,0 +1,338 @@
+//! 会话命令分发器（同步、网络代理、日志文件与窗口关闭收尾）。
+
+use std::path::Path;
+
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::{NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode};
+
+use super::commands::CommandFlow;
+use super::views::{
+    live_agent_rows, load_workspace_log_files, open_directory_in_explorer, push_global_rules,
+    push_runtime_views, snapshot,
+};
+use super::worker::WorkspaceRuntime;
+use super::{Command, Update};
+
+pub(super) async fn dispatch_sync_and_io_command(
+    rt: &mut WorkspaceRuntime,
+    cmd: Command,
+    tx: &UnboundedSender<Update>,
+) -> CommandFlow {
+    match cmd {
+        Command::SyncFetch => match rt.admin.sync_fetch().await {
+            Ok(st) => {
+                let msg = format!(
+                    "远程仓库检查完成：待拉取 {} 项，待推送 {} 项，冲突 {} 项",
+                    st.remote_ahead.len(),
+                    st.local_ahead.len(),
+                    st.conflicts.len()
+                );
+                let _ = tx.send(Update::Sync(st));
+                let _ = tx.send(Update::Notice(msg));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SyncPull { apply } => match rt.admin.sync_pull(apply).await {
+            Ok(res) => {
+                let msg = if !res.conflicts.is_empty() {
+                    format!(
+                        "拉取已暂停：发现 {} 项配置冲突，请选择保留哪一版",
+                        res.conflicts.len()
+                    )
+                } else if res.applied {
+                    format!("已应用 {} 项远程配置变更", res.applied_files.len())
+                } else {
+                    format!("预览：远程仓库有 {} 项待拉取变更", res.remote_ahead.len())
+                };
+                let _ = tx.send(Update::Notice(msg));
+                if res.applied && rt.active_workspace.is_local() {
+                    push_global_rules(&rt.config_dir, tx);
+                    let _ = tx.send(Update::Agents(live_agent_rows(
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                    )));
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SyncPush { message } => match rt.admin.sync_push(message.as_deref()).await {
+            Ok(res) => {
+                let msg = if !res.conflicts.is_empty() {
+                    format!(
+                        "推送已暂停：发现 {} 项配置冲突，请选择保留哪一版",
+                        res.conflicts.len()
+                    )
+                } else if res.pushed {
+                    format!("已推送 {} 项配置变更", res.pushed_files.len())
+                } else {
+                    "当前与远程仓库一致，无需推送".into()
+                };
+                let _ = tx.send(Update::Notice(msg));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SyncResolve { path, choice } => match rt.admin.sync_resolve(&path, choice).await {
+            Ok(st) => {
+                let _ = tx.send(Update::Sync(st));
+                let _ = tx.send(Update::Notice(format!("已解决冲突：{path}")));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SyncUpdateConfig(cfg) => match rt.admin.put_sync_config(&cfg).await {
+            Ok(resp) => {
+                if let Some(phrase) = resp.generated_sync_key {
+                    let _ = tx.send(Update::GeneratedSyncKey(phrase));
+                }
+                let _ = tx.send(Update::Notice("多设备同步配置已保存".into()));
+                if let Ok(st) = rt.admin.sync_status().await {
+                    let _ = tx.send(Update::Sync(st));
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SyncExportSnapshot {
+            include_secrets,
+            reply,
+        } => {
+            let out = rt
+                .admin
+                .sync_export(include_secrets)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
+            let _ = reply.send(out);
+        }
+        Command::SyncImportSnapshot { json, reply } => {
+            let parsed = serde_json::from_str::<SyncGatewaySnapshot>(&json)
+                .map_err(|e| format!("配置快照 JSON 格式无效：{e}"));
+            let out = match parsed {
+                Ok(snap) => match rt.admin.sync_import(&snap).await {
+                    Ok(res) => {
+                        let msg = format!(
+                            "已导入 {} 个配置项（同步加密密钥 {} 条）",
+                            res.applied_files.len(),
+                            res.imported_secrets
+                        );
+                        if rt.active_workspace.is_local() {
+                            push_global_rules(&rt.config_dir, tx);
+                        }
+                        if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
+                        {
+                            let _ = tx.send(s);
+                        }
+                        push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
+                            .await;
+                        let _ = tx.send(Update::Notice(msg.clone()));
+                        Ok(msg)
+                    }
+                    Err(e) => Err(e.to_string()),
+                },
+                Err(e) => Err(e),
+            };
+            let _ = reply.send(out);
+        }
+        Command::SaveRouterConfig(cfg) => match rt.admin.put_router_config(&cfg).await {
+            Ok(_) => {
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                let _ = tx.send(Update::Notice("模型路线与默认模型已保存".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("保存模型路线配置失败：{e}")));
+            }
+        },
+        Command::UpdateProviderModelsSelection(req) => {
+            match rt.admin.put_provider_models_selection(&req).await {
+                Ok(resp) => {
+                    let _ = tx.send(Update::ProviderModels(resp));
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    let _ = tx.send(Update::Notice("已更新模型开关".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("更新模型开关失败：{e}")));
+                }
+            }
+        }
+        Command::SaveModelPolicy(policy) => match rt.admin.put_model_policy(&policy).await {
+            Ok(saved) => {
+                let _ = tx.send(Update::ModelPolicy(saved));
+                if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                    let _ = tx.send(s);
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                let _ = tx.send(Update::Notice("已保存模型与上下文策略".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("保存模型与上下文策略失败：{e}")));
+            }
+        },
+        Command::SetWebSearchMode(mode) => {
+            let mut policy = rt.admin.web_search_policy().await.unwrap_or_default();
+            policy.mode = mode;
+            match rt.admin.put_web_search_policy(&policy).await {
+                Ok(saved) => {
+                    let label = match saved.mode {
+                        WebSearchMode::Auto => "自动",
+                        WebSearchMode::NativeOnly => "仅使用模型自带搜索",
+                        WebSearchMode::Emulate => "使用搜索工具",
+                        WebSearchMode::Off => "关闭",
+                        _ => "自动",
+                    };
+                    let _ = tx.send(Update::WebSearchPolicy(saved));
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    let _ = tx.send(Update::Notice(format!("已将联网搜索模式设为「{label}」")));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("更新联网搜索模式失败：{e}")));
+                }
+            }
+        }
+        Command::LoadNetworkConfig => match rt.admin.network_config().await {
+            Ok(cfg) => {
+                let _ = tx.send(Update::NetworkConfig(cfg));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("读取网络与代理配置失败：{e}")));
+            }
+        },
+        Command::SaveNetworkConfig(cfg) => match rt.admin.put_network_config(&cfg).await {
+            Ok(saved) => {
+                if rt.active_workspace.is_local() {
+                    if let Some(u) = &mut rt.updater
+                        && let Err(err) = u.refresh_http_client()
+                    {
+                        tracing::warn!("刷新桌面端更新器 HTTP 代理客户端失败：{err}");
+                    }
+                    if let Err(err) = rt.host.refresh_http_client() {
+                        tracing::warn!("刷新本机插件环境 HTTP 代理客户端失败：{err}");
+                    }
+                }
+                let _ = tx.send(Update::NetworkConfig(saved));
+                let _ = tx.send(Update::Notice("已保存网络与代理配置并立即生效".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(format!("保存网络与代理配置失败：{e}")));
+            }
+        },
+        Command::TestNetworkProxy { config, test_url } => {
+            let _ = tx.send(Update::NetworkTesting(true));
+            let t_admin = rt.admin.clone();
+            let t_tx = tx.clone();
+            tokio::spawn(async move {
+                let req = NetworkTestRequest { config, test_url };
+                match t_admin.test_network_proxy(&req).await {
+                    Ok(res) => {
+                        let msg = format!(
+                            "代理连通测试成功：HTTP {}（{}ms · {}）",
+                            res.status, res.latency_ms, res.source
+                        );
+                        let _ = t_tx.send(Update::NetworkTestResult(Ok(res)));
+                        let _ = t_tx.send(Update::Notice(msg));
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = t_tx.send(Update::NetworkTestResult(Err(msg.clone())));
+                        let _ = t_tx.send(Update::Error(format!("代理连通测试失败：{msg}")));
+                    }
+                }
+                let _ = t_tx.send(Update::NetworkTesting(false));
+            });
+        }
+        Command::LoadLogFiles => {
+            let l_admin = rt.admin.clone();
+            let l_dir = rt.active_local_logs_dir().map(Path::to_path_buf);
+            let l_tx = tx.clone();
+            tokio::spawn(async move {
+                let files = load_workspace_log_files(&l_admin, l_dir.as_deref()).await;
+                let _ = l_tx.send(Update::LogFiles(files));
+            });
+        }
+        Command::LoadLogTail { file, lines } => {
+            let _ = tx.send(Update::LogTailLoading(true));
+            let l_admin = rt.admin.clone();
+            let l_dir = rt.active_local_logs_dir().map(Path::to_path_buf);
+            let l_tx = tx.clone();
+            tokio::spawn(async move {
+                let max_lines = if lines == 0 { 200 } else { lines.min(5000) };
+                let content_res = match l_admin.log_tail(&file, max_lines).await {
+                    Ok(resp) => Ok(resp.content),
+                    Err(gw_err) => {
+                        if let Some(dir) = l_dir {
+                            let fname = file.clone();
+                            tokio::task::spawn_blocking(move || {
+                                zenpie_x::logging::read_log_tail(&dir, Path::new(&fname), max_lines)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r.map_err(|_| gw_err.to_string()))
+                        } else {
+                            Err(gw_err.to_string())
+                        }
+                    }
+                };
+                match content_res {
+                    Ok(content) => {
+                        let _ = l_tx.send(Update::LogTail { file, content });
+                    }
+                    Err(e) => {
+                        let _ =
+                            l_tx.send(Update::Error(format!("读取日志文件「{file}」失败：{e}")));
+                    }
+                }
+                let _ = l_tx.send(Update::LogTailLoading(false));
+            });
+        }
+        Command::OpenLogsDir => match open_directory_in_explorer(&rt.dirs.logs) {
+            Ok(()) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "已打开本机日志目录：{}",
+                    rt.dirs.logs.display()
+                )));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e));
+            }
+        },
+        #[cfg(target_os = "windows")]
+        Command::RecreateWindowsShortcuts => {
+            let s_dirs = rt.dirs.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                crate::win_install::ensure_windows_shortcuts(&s_dirs)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+            match res {
+                Ok(_report) => {
+                    let info = crate::win_install::windows_install_info(&rt.dirs);
+                    let _ = tx.send(Update::InstallInfo(info));
+                    let _ = tx.send(Update::Notice("已重新创建桌面与开始菜单快捷方式".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("重新创建快捷方式失败：{e}")));
+                }
+            }
+        }
+        Command::CloseForTray => {
+            rt.closing_for_tray = true;
+            if let Some(u) = &mut rt.updater {
+                u.cancel_armed_background();
+            }
+            return CommandFlow::Break;
+        }
+        _ => {}
+    }
+    CommandFlow::Continue
+}
