@@ -1,43 +1,55 @@
 //! ZenPie 能力页视图（`CapabilitiesView`）。
 //!
 //! 严格对齐 `DESIGN.md` 与 `PRODUCT.md`：
-//! - 86px 实材质 `PageHead`：唯一 24px Geist Pixel Square 读数（`已分配/总数` + `已分配能力`），
-//!   两组键值（`接管的 Agent X / Y`、`待写入 N`），右侧分类下划线分段（`全部` / `MCP` / `Skills`）、
-//!   24px `FilterInput` 与固定占位宽度的「预览 Diff」按钮（遵循 `The Fixed Position Rule`）；
-//! - 铺满整页的 56px `ListRow` 列表：遵循 `The Drawer Zone Rule`，左侧名称与中性类别文案（无彩色类型徽章），
-//!   名称右侧为仅含已接管 Agent 的 `AgentStrip`（抽屉打开时仍可见），行尾放来源/传输与测活延迟（1.4s `live` 亮起）；
+//! - 86px 实材质 `PageHead`：分子 24px Geist Pixel Square 读数 + 11px `ink-3` 分母/单位（`/ N 已启用`），
+//!   两组键值（`接管的 Agent X / Y`、`待写入 N 处`），右侧 4 档无计数下划线分段（`全部` / `MCP` / `联网搜索` / `Skills`）
+//!   与紧凑 24px `FilterInput`；
+//! - 页头正下方 44px 无边框行内导入条（`ZpInputVariant::Inline` + `添加服务` 小按钮 + 底部 1px `line` 发丝线）；
+//! - 分组列表（`MCP` / `联网搜索` / `Skills`）：30px 分组头 + 56px `ListRow`，左侧采用 LobeHub 单色 SVG 图标，
+//!   副标题展示真实命令 / URL / 紧凑相对技能路径，名称右侧为无框单色 SVG `AgentStrip`（抽屉打开时仍可见），
+//!   行尾右对齐 `常驻` / `按需` 与延迟读数（1.4s `event_lit_intensity()` 平滑褪色）；
 //! - 原生桌面多选：单击、`⌘+单击`、`Shift+单击`、方向键 `↑↓`、`Enter` 开抽屉、`Esc` 关抽屉；
-//! - 468px 右侧 `DetailDrawer`（无遮罩，列表保持可点，原地切换）：
-//!   - 单选态：来源/URL/路径、按 Agent 分配清单与 `CapabilityEligibility` 明确不支持原因、MCP 测活、跳转 Diff、二次点击危险删除；
-//!   - 多选批量态（`Interaction Convention #2` 绝不预选）：按 Agent 展示「已有 X / 可分配 Y」并单次点击执行，明确列出全部跳过组合及原因。
+//! - 468px 右侧动画 `DetailDrawer`（无遮罩，列表保持可点，原地淡入切换，180ms 退场）：
+//!   - 单选态：顶部横向 `cp-meta` 条（类型 | 延迟 + 测活 | 加载方式 `常驻`/`按需` 切换）、可点击 36px Agent 行
+//!     （无框单色 SVG + 悬停显现 `分配`/`移除`）、独立 `写入位置`（精准配置文件与 JSON/TOML 键路径 + `预览 Diff`）、
+//!     内凹 `bench` 底栏固定宽度二次确认 `移除服务`（未武装为幽灵按钮，武装后切换 `err-soft`）；
+//!   - 多选批量态（`Interaction Convention #2` 绝不预选）：副标题列出实际选中工具名、可点击 36px Agent 行
+//!     （无框单色 SVG + 等宽 `2 / 4` + 悬停显现 `全部分配`/`全部移除`），明确列出全部跳过原因。
 
+use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, actions, div, px,
+    App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, actions,
+    div, px, svg,
 };
 use zenpie_api::McpServerInfo;
 use zenpie_decl::LoadMode;
 
-use crate::demo::{AssignmentSyncState, DemoSkillMeta, EligibilityResult};
+use crate::demo::{AssignmentSyncState, DemoAgent, DemoSkillMeta, EligibilityResult};
+use crate::hub::parse_mcp_servers_json;
+use crate::icons::{agent_icon_path, tool_icon_path};
 use crate::matrix::{Capability, MatrixRow, PEER_PREFIX, SEARCH_TOOLS};
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{
     AgentStrip, DetailDrawer, FilterInput, ListRow, PageHead, PageHeadKv, SegmentItem,
-    SegmentedUnderline, StatusTone, ZpButton,
+    SegmentedUnderline, StatusTone, ZpButton, ZpButtonVariant, ZpInput,
 };
 use crate::ui::state::{
-    DangerAction, DesktopModel, DesktopStore, SystemSection, agent_short_label,
+    DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, SystemSection,
 };
 
 const CAPABILITIES_KEY_CONTEXT: &str = "ZenPieCapabilities";
+const LIVE_FADE_TICK_MS: u64 = 33;
 
 actions!(
     zenpie_capabilities,
@@ -67,14 +79,50 @@ pub fn bind_capabilities_keys(cx: &mut App) {
     ]);
 }
 
+/// 能力页分组类别（严格与顶部分类筛选及天体仪环层一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityGroup {
+    /// 远程 / 联邦 MCP 服务。
+    Mcp,
+    /// 内置联网搜索工具（`web_search` / `fetch`）。
+    Search,
+    /// 本机 Skills。
+    Skills,
+}
+
+impl CapabilityGroup {
+    /// 分组渲染固定顺序。
+    pub const ALL: [Self; 3] = [Self::Mcp, Self::Search, Self::Skills];
+
+    /// 稳定业务标识。
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Search => "search",
+            Self::Skills => "skills",
+        }
+    }
+
+    /// 正式中文分组标题。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mcp => "MCP",
+            Self::Search => "联网搜索",
+            Self::Skills => "Skills",
+        }
+    }
+}
+
 /// 能力页分类筛选。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CapabilityFilter {
-    /// 全部能力（MCP 与 Skills）。
+    /// 全部能力（MCP、联网搜索与 Skills）。
     #[default]
     All,
-    /// 仅 MCP 服务与内置搜索工具。
+    /// 仅 MCP 服务。
     Mcp,
+    /// 仅联网搜索工具。
+    Search,
     /// 仅本机 Skills。
     Skills,
 }
@@ -85,6 +133,7 @@ impl CapabilityFilter {
         match self {
             Self::All => "all",
             Self::Mcp => "mcp",
+            Self::Search => "search",
             Self::Skills => "skills",
         }
     }
@@ -94,6 +143,7 @@ impl CapabilityFilter {
         match self {
             Self::All => "全部",
             Self::Mcp => "MCP",
+            Self::Search => "联网搜索",
             Self::Skills => "Skills",
         }
     }
@@ -102,19 +152,27 @@ impl CapabilityFilter {
     pub fn from_id(id: &str) -> Self {
         match id {
             "mcp" => Self::Mcp,
+            "search" => Self::Search,
             "skills" => Self::Skills,
             _ => Self::All,
         }
     }
 
     /// 判断一行能力是否满足当前分类筛选。
-    pub const fn matches(self, capability: Capability) -> bool {
+    pub fn matches_row(self, row: &MatrixRow) -> bool {
         match self {
             Self::All => true,
-            Self::Mcp => matches!(capability, Capability::Mcp),
-            Self::Skills => matches!(capability, Capability::Skills),
+            Self::Mcp => capability_group(row) == CapabilityGroup::Mcp,
+            Self::Search => capability_group(row) == CapabilityGroup::Search,
+            Self::Skills => capability_group(row) == CapabilityGroup::Skills,
         }
     }
+}
+
+#[derive(Debug, Clone)]
+enum DrawerSnapshot {
+    Single(MatrixRow),
+    Batch,
 }
 
 /// 能力页主视图（观察 `Entity<DesktopStore>`，与工作台共享同一份分配真源）。
@@ -122,6 +180,15 @@ pub struct CapabilitiesView {
     store: Entity<DesktopStore>,
     filter: CapabilityFilter,
     search_input: Entity<InputState>,
+    intake_input: Entity<InputState>,
+    intake_feedback: Option<(SharedString, StatusTone)>,
+    load_mode_overrides: HashMap<String, LoadMode>,
+    lit_started_at: HashMap<String, Instant>,
+    live_fade_task: Option<Task<()>>,
+    was_drawer_open: bool,
+    last_drawer_snapshot: Option<DrawerSnapshot>,
+    closing_drawer: Option<DrawerSnapshot>,
+    drawer_close_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -141,26 +208,58 @@ impl Focusable for CapabilitiesView {
 }
 
 impl CapabilitiesView {
-    /// 创建能力页视图并订阅 `DesktopStore` 与筛选输入框变化。
+    /// 创建能力页视图并订阅 `DesktopStore`、筛选输入框与行内导入输入框变化。
     pub fn new(store: Entity<DesktopStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("筛选能力名称或标识…"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选能力"));
+        let intake_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("粘贴 mcpServers JSON 配置"));
 
-        let store_sub = cx.observe(&store, |_, _, cx| {
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            this.sync_from_store(&store, cx);
             cx.notify();
         });
-        let input_sub = cx.observe(&search_input, |_, _, cx| {
+        let search_sub = cx.observe(&search_input, |_, _, cx| {
             cx.notify();
         });
+        let intake_sub = cx.subscribe_in(
+            &intake_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    if this.intake_feedback.is_some() {
+                        this.intake_feedback = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_intake(window, cx);
+                }
+                _ => {}
+            },
+        );
 
-        Self {
-            store,
+        let initial_open = store.read(cx).model().capabilities_drawer_open;
+        let initial_snapshot = current_drawer_snapshot(store.read(cx).model());
+
+        let mut view = Self {
+            store: store.clone(),
             filter: CapabilityFilter::All,
             search_input,
+            intake_input,
+            intake_feedback: None,
+            load_mode_overrides: HashMap::new(),
+            lit_started_at: HashMap::new(),
+            live_fade_task: None,
+            was_drawer_open: initial_open,
+            last_drawer_snapshot: initial_snapshot,
+            closing_drawer: None,
+            drawer_close_task: None,
             focus_handle,
-            _subscriptions: vec![store_sub, input_sub],
-        }
+            _subscriptions: vec![store_sub, search_sub, intake_sub],
+        };
+        view.sync_lit_events(&store, cx);
+        view
     }
 
     /// 当前分类筛选。
@@ -181,6 +280,84 @@ impl CapabilitiesView {
         &self.search_input
     }
 
+    /// 获取行内导入输入框实体（便于测试或外部聚焦）。
+    pub fn intake_input(&self) -> &Entity<InputState> {
+        &self.intake_input
+    }
+
+    /// 读取最近一次行内导入校验反馈（供测试断言）。
+    pub fn intake_feedback(&self) -> Option<(&str, StatusTone)> {
+        self.intake_feedback
+            .as_ref()
+            .map(|(msg, tone)| (msg.as_ref(), *tone))
+    }
+
+    /// 解析并提交行内 `mcpServers` JSON 配置。
+    pub fn submit_intake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.intake_input.read(cx).value();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            let input_focus = self.intake_input.read(cx).focus_handle(cx);
+            window.focus(&input_focus, cx);
+            self.intake_feedback = Some((
+                SharedString::from("请先粘贴 mcpServers JSON 配置"),
+                StatusTone::Neutral,
+            ));
+            cx.notify();
+            return;
+        }
+
+        match parse_mcp_servers_json(trimmed, Some("mcp-hub".to_string()), Vec::new()) {
+            Ok(reqs) => {
+                let names: Vec<String> = reqs.iter().take(3).map(|r| r.label.clone()).collect();
+                let suffix = if reqs.len() > 3 {
+                    format!(" 等 {} 项", reqs.len())
+                } else {
+                    String::new()
+                };
+                self.intake_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+                self.intake_feedback = Some((
+                    SharedString::from(format!("已识别：{}{suffix}", names.join("、"))),
+                    StatusTone::Live,
+                ));
+                self.lit_started_at
+                    .insert("intake:ok".to_string(), Instant::now());
+                self.ensure_live_fade_loop(cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.intake_feedback = Some((SharedString::from(err), StatusTone::Err));
+                cx.notify();
+            }
+        }
+    }
+
+    /// 查询某项能力当前的有效加载方式（包含抽屉内交互切换结果）。
+    pub fn effective_load_mode(&self, row: &MatrixRow) -> LoadMode {
+        self.load_mode_overrides
+            .get(&row.assignment.id)
+            .copied()
+            .unwrap_or(row.assignment.load_mode)
+    }
+
+    /// 在抽屉 `cp-meta` 中切换指定能力的加载方式（`常驻` / `按需`）。
+    pub fn set_load_mode(&mut self, tool_id: &str, mode: LoadMode, cx: &mut Context<Self>) {
+        self.load_mode_overrides.insert(tool_id.to_string(), mode);
+        cx.notify();
+    }
+
+    /// 触发指定 MCP 服务的连通性测活，并立即启动 1.4s `live` 平滑褪色循环。
+    pub fn trigger_mcp_test(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        self.lit_started_at
+            .insert(format!("mcp:{server_id}"), Instant::now());
+        self.store
+            .update(cx, |s, cx| s.test_mcp_server(server_id, cx));
+        self.ensure_live_fade_loop(cx);
+        cx.notify();
+    }
+
     /// 清除分类与关键词筛选。
     pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter = CapabilityFilter::All;
@@ -190,14 +367,18 @@ impl CapabilitiesView {
         cx.notify();
     }
 
-    /// 计算当前筛选条件下的可见能力行列表（保持原始稳定顺序，绝不因状态变化重排）。
+    /// 计算当前筛选条件下的可见能力行列表（按 `MCP` / `联网搜索` / `Skills` 分组顺序排列，组内严格保序）。
     pub fn visible_rows(&self, cx: &App) -> Vec<MatrixRow> {
         let query = self.search_input.read(cx).value();
         let model = self.store.read(cx).model();
-        filter_capability_rows(model, self.filter, query.as_ref())
+        let filtered = filter_capability_rows(model, self.filter, query.as_ref());
+        grouped_capability_rows(&filtered)
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .collect()
     }
 
-    /// 返回当前可见能力行的稳定 ID 顺序（用于 Shift 范围选择与方向键移动）。
+    /// 返回当前可见能力行的稳定 ID 顺序（与界面视觉渲染顺序完全一致，供 Shift 范围选择与方向键使用）。
     pub fn visible_ids(&self, cx: &App) -> Vec<String> {
         self.visible_rows(cx)
             .into_iter()
@@ -226,43 +407,167 @@ impl CapabilitiesView {
         }
     }
 
+    /// 计算指定事件键当前的 1.4s 褪色强度（`1.0` 刚亮起 → `0.0` 褪回中性色）。
+    pub fn event_lit_intensity_for(&self, model: &DesktopModel, key: &str) -> f32 {
+        if key == "intake:ok" {
+            return self
+                .lit_started_at
+                .get(key)
+                .map_or(0.0, |started| local_instant_intensity(*started));
+        }
+        if !model.is_demo() {
+            return model.event_lit_intensity(key, model.now_ms());
+        }
+        let base_now = model.now_ms();
+        let effective_now = self.lit_started_at.get(key).map_or(base_now, |started| {
+            base_now.saturating_add(started.elapsed().as_millis() as u64)
+        });
+        model.event_lit_intensity(key, effective_now)
+    }
+
+    fn sync_from_store(&mut self, store: &Entity<DesktopStore>, cx: &mut Context<Self>) {
+        let (is_open, snapshot) = {
+            let model = store.read(cx).model();
+            (
+                model.capabilities_drawer_open,
+                current_drawer_snapshot(model),
+            )
+        };
+
+        if is_open {
+            self.closing_drawer = None;
+            self.drawer_close_task = None;
+            if snapshot.is_some() {
+                self.last_drawer_snapshot = snapshot;
+            }
+        } else if self.was_drawer_open {
+            if !cx.reduce_motion()
+                && let Some(prev) = self.last_drawer_snapshot.clone()
+            {
+                let exit_dur = zp_tokens(cx).motion.drawer_exit;
+                self.closing_drawer = Some(prev);
+                self.drawer_close_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+                    cx.background_executor().timer(exit_dur).await;
+                    let _ = this.update(cx, |view, cx| {
+                        view.closing_drawer = None;
+                        view.drawer_close_task = None;
+                        cx.notify();
+                    });
+                }));
+            } else {
+                self.closing_drawer = None;
+                self.drawer_close_task = None;
+            }
+        }
+        self.was_drawer_open = is_open;
+
+        self.sync_lit_events(store, cx);
+    }
+
+    fn sync_lit_events(&mut self, store: &Entity<DesktopStore>, cx: &mut Context<Self>) {
+        let lit_keys: Vec<String> = {
+            let model = store.read(cx).model();
+            let now_ms = model.now_ms();
+            model
+                .mcp_servers()
+                .iter()
+                .map(|s| format!("mcp:{}", s.id))
+                .filter(|k| model.is_event_lit(k, now_ms))
+                .collect()
+        };
+
+        let now_instant = Instant::now();
+        for key in lit_keys {
+            self.lit_started_at.entry(key).or_insert(now_instant);
+        }
+
+        if self.has_any_active_lit(cx) {
+            self.ensure_live_fade_loop(cx);
+        }
+    }
+
+    fn has_any_active_lit(&self, cx: &App) -> bool {
+        let model = self.store.read(cx).model();
+        if self.event_lit_intensity_for(model, "intake:ok") > 0.0 {
+            return true;
+        }
+        model
+            .mcp_servers()
+            .iter()
+            .any(|s| self.event_lit_intensity_for(model, &format!("mcp:{}", s.id)) > 0.0)
+    }
+
+    fn prune_finished_lit(&mut self, cx: &App) {
+        let model = self.store.read(cx).model();
+        let expired: Vec<String> = self
+            .lit_started_at
+            .keys()
+            .filter(|k| self.event_lit_intensity_for(model, k) <= 0.0)
+            .cloned()
+            .collect();
+        for key in expired {
+            self.lit_started_at.remove(&key);
+        }
+    }
+
+    fn ensure_live_fade_loop(&mut self, cx: &mut Context<Self>) {
+        if self.live_fade_task.is_some() || !self.has_any_active_lit(cx) {
+            return;
+        }
+        let step_ms = if cx.reduce_motion() {
+            EVENT_LIT_DURATION_MS + 16
+        } else {
+            LIVE_FADE_TICK_MS
+        };
+        self.live_fade_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(step_ms))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        view.prune_finished_lit(cx);
+                        cx.notify();
+                        if view.has_any_active_lit(cx) {
+                            true
+                        } else {
+                            view.live_fade_task = None;
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    // ---------------------------------------------------------------- 1. PageHead (86px)
+
     fn render_page_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.store.read(cx).model();
         let (assigned_count, total_count) = capability_assigned_counts(model);
         let (managed_agents, total_agents) = model.managed_agent_count();
         let pending_count = model.pending_write_count();
 
-        let mcp_count = model
-            .matrix_rows()
-            .iter()
-            .filter(|r| r.capability == Capability::Mcp)
-            .count();
-        let skills_count = model
-            .matrix_rows()
-            .iter()
-            .filter(|r| r.capability == Capability::Skills)
-            .count();
-
         let pending_kv = if pending_count > 0 {
-            PageHeadKv::new("待写入", format!("{pending_count} 项待同步")).tone(StatusTone::Warn)
+            PageHeadKv::new("待写入", format!("{pending_count} 处")).tone(StatusTone::Warn)
         } else {
-            PageHeadKv::new("待写入", "0")
+            PageHeadKv::new("待写入", "0 处")
         };
 
-        let first_pending_agent = primary_pending_agent_id(model);
-        let store_for_diff = self.store.clone();
-        let diff_visible = pending_count > 0 && first_pending_agent.is_some();
-
         let segments = vec![
-            SegmentItem::new(CapabilityFilter::All.id(), CapabilityFilter::All.label())
-                .count(total_count),
-            SegmentItem::new(CapabilityFilter::Mcp.id(), CapabilityFilter::Mcp.label())
-                .count(mcp_count),
+            SegmentItem::new(CapabilityFilter::All.id(), CapabilityFilter::All.label()),
+            SegmentItem::new(CapabilityFilter::Mcp.id(), CapabilityFilter::Mcp.label()),
+            SegmentItem::new(
+                CapabilityFilter::Search.id(),
+                CapabilityFilter::Search.label(),
+            ),
             SegmentItem::new(
                 CapabilityFilter::Skills.id(),
                 CapabilityFilter::Skills.label(),
-            )
-            .count(skills_count),
+            ),
         ];
 
         let filter_segment =
@@ -272,35 +577,16 @@ impl CapabilitiesView {
                 }));
 
         let filter_input = div()
-            .w(px_to_rems(184.0))
+            .w(px_to_rems(168.0))
             .flex_shrink_0()
             .child(FilterInput::filter(
                 "capabilities-filter-input",
                 &self.search_input,
             ));
 
-        // 遵循 The Fixed Position Rule：预留固定宽度，用透明度显隐，绝不挤动相邻筛选控件
-        let diff_button_slot = div()
-            .w(px_to_rems(88.0))
-            .flex_shrink_0()
-            .flex()
-            .justify_end()
-            .when(!diff_visible, |this| this.opacity(0.0))
-            .child(
-                ZpButton::new("capabilities-preview-diff")
-                    .primary()
-                    .small()
-                    .label("预览 Diff")
-                    .disabled(!diff_visible)
-                    .on_click(move |_, _, cx| {
-                        if let Some(ref agent_id) = first_pending_agent {
-                            store_for_diff.update(cx, |s, cx| s.open_agent_diff(agent_id, cx));
-                        }
-                    }),
-            );
-
-        PageHead::new(format!("{assigned_count}/{total_count}"))
-            .readout_unit("已分配能力")
+        PageHead::new(format!("{assigned_count}"))
+            .readout_denominator(format!("{total_count}"))
+            .readout_unit("已启用")
             .kv(PageHeadKv::new(
                 "接管的 Agent",
                 format!("{managed_agents} / {total_agents}"),
@@ -308,7 +594,119 @@ impl CapabilitiesView {
             .kv(pending_kv)
             .control(filter_segment)
             .control(filter_input)
-            .control(diff_button_slot)
+    }
+
+    // ---------------------------------------------------------------- 2. 44px Borderless Inline Intake Bar
+
+    fn render_intake_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+        let model = self.store.read(cx).model();
+        let intake_lit = self.event_lit_intensity_for(model, "intake:ok");
+
+        let feedback_el = self.intake_feedback.as_ref().map(|(msg, tone)| {
+            let fg = match tone {
+                StatusTone::Err => c.err_fg,
+                StatusTone::Warn => c.warn_fg,
+                StatusTone::Live => {
+                    let alpha = ease_out_cubic(intake_lit);
+                    if alpha > 0.01 {
+                        c.ink_3.blend(c.live_fg.opacity(alpha))
+                    } else {
+                        c.ink_3
+                    }
+                }
+                StatusTone::Neutral => c.ink_3,
+            };
+            let tip = msg.clone();
+            div()
+                .id("capabilities-intake-feedback")
+                .max_w(px_to_rems(280.0))
+                .truncate()
+                .text_color(fg)
+                .zp_text(tokens.typography.label, &fonts)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(msg.clone())
+        });
+
+        h_flex()
+            .id("capabilities-intake-bar")
+            .w_full()
+            .h(tokens.height.topbar)
+            .flex_shrink_0()
+            .bg(c.slab)
+            .items_center()
+            // 左侧 8px 补齐 ZpInput::inline 内置 16px 内边距，使文字严格对齐全局 24px 边距线
+            .child(
+                div()
+                    .w(tokens.spacing.sm)
+                    .h_full()
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(c.line),
+            )
+            .child(div().flex_1().min_w_0().child(
+                ZpInput::inline("capabilities-intake-input", &self.intake_input).prefix_icon(None),
+            ))
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_shrink_0()
+                    .pr(tokens.spacing.xl)
+                    .bg(c.slab)
+                    .border_b_1()
+                    .border_color(c.line)
+                    .items_center()
+                    .gap(tokens.spacing.sm)
+                    .when_some(feedback_el, |this, el| this.child(el))
+                    .child(
+                        ZpButton::new("capabilities-intake-submit")
+                            .small()
+                            .label("添加服务")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_intake(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    // ---------------------------------------------------------------- 3. Grouped List & Rows
+
+    fn render_group_header(
+        &self,
+        group: CapabilityGroup,
+        count: usize,
+        cx: &App,
+    ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        h_flex()
+            .id(SharedString::from(format!("cap-group-{}", group.id())))
+            .w_full()
+            .h(px_to_rems(30.0))
+            .flex_shrink_0()
+            .px(tokens.spacing.xl)
+            .bg(c.bench)
+            .border_b_1()
+            .border_color(c.line)
+            .items_center()
+            .gap(tokens.spacing.sm)
+            .child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(group.label()),
+            )
+            .child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .zp_tabular_nums()
+                    .child(count.to_string()),
+            )
     }
 
     fn render_list_row(
@@ -321,24 +719,26 @@ impl CapabilitiesView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
-        let now_ms = model.now_ms();
 
         let tool_id = row.assignment.id.clone();
         let capability = row.capability;
+        let is_search = is_search_capability(row);
         let display_name = capability_display_name(row, model);
-        let type_text = capability_type_label(capability);
+        let subtitle = capability_row_subtitle(row, model);
         let is_selected = model.is_capability_selected(&tool_id);
         let is_assigned = is_row_assigned_to_any_managed(model, row);
-        let chips = model.capability_agent_chips(row);
 
-        let icon_name = capability_icon(row);
-        let icon_color = if is_selected {
-            c.ink
-        } else if !is_assigned {
-            c.ink_3
-        } else {
-            c.ink_2
-        };
+        // 为 AgentStrip 芯片挂载无框单色 LobeHub SVG 路径
+        let chips: Vec<_> = model
+            .capability_agent_chips(row)
+            .into_iter()
+            .map(|chip| {
+                let path = agent_icon_path(chip.id.as_ref());
+                chip.icon_path(path)
+            })
+            .collect();
+
+        let icon_path = tool_icon_path(&tool_id, capability == Capability::Skills, is_search);
 
         let store_for_strip = self.store.clone();
         let tool_id_for_strip = tool_id.clone();
@@ -361,52 +761,95 @@ impl CapabilitiesView {
                 },
             ));
 
-        // 行尾次要信息（遵循 The Drawer Zone Rule：抽屉覆盖右侧 468px 时这些信息在抽屉内同样可见）
-        let source_summary = capability_trailing_source(row, model);
+        // 行尾：固定列宽加载方式（常驻 / 按需）+ 延迟读数（1.4s 平滑褪色）
+        let load_mode_text = load_mode_short_label(self.effective_load_mode(row));
         let test_result = if capability == Capability::Mcp {
             model.mcp_test_result(&tool_id)
         } else {
             None
         };
-        let is_lit = model.is_event_lit(&format!("mcp:{tool_id}"), now_ms);
+        let trace_latency = if capability == Capability::Mcp && test_result.is_none() {
+            latest_mcp_trace_latency_ms(model, &tool_id)
+        } else {
+            None
+        };
+        let lit_intensity = if capability == Capability::Mcp {
+            self.event_lit_intensity_for(model, &format!("mcp:{tool_id}"))
+        } else {
+            0.0
+        };
+        let lit_alpha = ease_out_cubic(lit_intensity);
 
-        let trailing = h_flex()
+        let latency_slot = h_flex()
+            .w(px_to_rems(64.0))
+            .flex_shrink_0()
             .items_center()
-            .gap(tokens.spacing.md)
-            .child(
-                div()
-                    .max_w(px_to_rems(200.0))
-                    .truncate()
-                    .text_color(c.ink_3)
-                    .zp_text(tokens.typography.mono, &fonts)
-                    .child(source_summary),
-            )
-            .when_some(test_result, |this, res| {
-                let (latency_text, tone_color, show_dot) = if res.ok {
-                    (
-                        format!("{}ms", res.latency_ms),
-                        if is_lit { c.live } else { c.ink_3 },
-                        is_lit,
-                    )
-                } else {
-                    ("失败".to_string(), c.err, true)
-                };
-                this.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(tokens.spacing.xs)
-                        .when(show_dot, |row_el| {
-                            row_el.child(div().size(px(4.0)).bg(tone_color))
+            .justify_end()
+            .gap(tokens.spacing.xs)
+            .map(|slot| {
+                if let Some(res) = test_result {
+                    if res.ok {
+                        let fg = if lit_alpha > 0.01 {
+                            c.ink_3.blend(c.live_fg.opacity(lit_alpha))
+                        } else {
+                            c.ink_3
+                        };
+                        slot.when(lit_alpha > 0.01, |el| {
+                            el.child(
+                                div()
+                                    .size(tokens.layout.status_dot_size)
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.live.opacity(lit_alpha)),
+                            )
                         })
                         .child(
                             div()
-                                .text_color(tone_color)
+                                .text_color(fg)
                                 .zp_text(tokens.typography.mono, &fonts)
-                                .child(latency_text),
-                        ),
-                )
+                                .zp_tabular_nums()
+                                .child(format!("{}ms", res.latency_ms)),
+                        )
+                    } else {
+                        slot.child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .rounded(tokens.radius.full)
+                                .bg(c.err),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.err_fg)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child("失败"),
+                        )
+                    }
+                } else if let Some(ms) = trace_latency {
+                    slot.child(
+                        div()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .zp_tabular_nums()
+                            .child(format!("{ms}ms")),
+                    )
+                } else {
+                    slot
+                }
             });
+
+        let trailing = h_flex()
+            .items_center()
+            .gap(tokens.spacing.lg)
+            .child(
+                div()
+                    .w(px_to_rems(32.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(load_mode_text),
+            )
+            .child(latency_slot);
 
         let row_id = SharedString::from(format!("cap-row-{}-{}", capability.slot(), tool_id));
         let click_tool_id = tool_id;
@@ -415,21 +858,10 @@ impl CapabilitiesView {
         let focus_for_row = self.focus_handle.clone();
 
         ListRow::new(row_id, display_name)
-            .subtitle(type_text)
+            .subtitle(subtitle)
+            .leading_icon_path(icon_path)
             .selected(is_selected)
             .unused(!is_assigned)
-            .leading(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(icon_name)
-                            .size(px_to_rems(15.0))
-                            .text_color(icon_color),
-                    ),
-            )
             .middle(agent_strip)
             .trailing(trailing)
             .on_click(move |ev, window, cx| {
@@ -513,7 +945,9 @@ impl CapabilitiesView {
                     div()
                         .text_color(c.ink_3)
                         .zp_text(tokens.typography.body, &fonts)
-                        .child("新增能力默认对已有 Agent 不可见，接入后可按 Agent 逐项分配"),
+                        .child(
+                            "新增能力默认对已有 Agent 不可见，可在上方粘贴配置或前往插件中枢接入",
+                        ),
                 )
                 .child(
                     ZpButton::new("capabilities-open-plugins")
@@ -527,262 +961,391 @@ impl CapabilitiesView {
         }
     }
 
-    fn render_unassigned_notice_bar(
+    // ---------------------------------------------------------------- 4. Single DetailDrawer (468px)
+
+    fn render_single_drawer(
         &self,
-        first_row_id: Option<String>,
+        row: &MatrixRow,
+        closing: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
-        let store = self.store.clone();
-
-        h_flex()
-            .id("capabilities-unassigned-notice")
-            .w_full()
-            .h(tokens.height.dense_row)
-            .flex_shrink_0()
-            .px(tokens.spacing.xl)
-            .bg(c.slab)
-            .border_b_1()
-            .border_color(c.line)
-            .items_center()
-            .justify_between()
-            .gap(tokens.spacing.md)
-            .child(
-                div()
-                    .text_color(c.ink_2)
-                    .zp_text(tokens.typography.control, &fonts)
-                    .child("新增能力默认对已有 Agent 不可见，点击行内 Agent 图标或打开详情抽屉进行分配"),
-            )
-            .when_some(first_row_id, |this, row_id| {
-                this.child(
-                    ZpButton::new("capabilities-inspect-first")
-                        .small()
-                        .label("打开首项详情")
-                        .on_click(move |_, _, cx| {
-                            store.update(cx, |s, cx| {
-                                s.select_single(&row_id, cx);
-                                s.open_capabilities_drawer(cx);
-                            });
-                        }),
-                )
-            })
-    }
-
-    fn render_single_drawer(&self, row: &MatrixRow, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = zp_tokens(cx);
-        let c = tokens.colors;
-        let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
-        let now_ms = model.now_ms();
 
         let tool_id = row.assignment.id.clone();
         let capability = row.capability;
+        let is_search = is_search_capability(row);
         let display_name = capability_display_name(row, model);
         let source_detail = capability_drawer_subtitle(row, model);
+        let icon_path = tool_icon_path(&tool_id, capability == Capability::Skills, is_search);
         let mcp_server = find_mcp_server(model, &tool_id).cloned();
         let skill_meta = find_skill_meta(model, &tool_id).cloned();
         let test_result = model.mcp_test_result(&tool_id).cloned();
-        let is_lit = model.is_event_lit(&format!("mcp:{tool_id}"), now_ms);
-        let is_assigned = is_row_assigned_to_any_managed(model, row);
-
-        let load_mode_label = match row.assignment.load_mode {
-            LoadMode::Static => "静态常驻",
-            LoadMode::Dynamic => "按需加载",
-            _ => "静态常驻",
+        let trace_latency = if capability == Capability::Mcp && test_result.is_none() {
+            latest_mcp_trace_latency_ms(model, &tool_id)
+        } else {
+            None
         };
+        let lit_intensity = if capability == Capability::Mcp {
+            self.event_lit_intensity_for(model, &format!("mcp:{tool_id}"))
+        } else {
+            0.0
+        };
+        let lit_alpha = ease_out_cubic(lit_intensity);
+        let load_mode = self.effective_load_mode(row);
 
-        // 来源与运行元数据区
-        let mut meta_section = v_flex()
-            .gap(tokens.spacing.sm)
+        // ---- A. 横向 cp-meta 条（类型 | 延迟 + 测活 | 加载方式: 常驻/按需） ----
+        let type_col = v_flex()
+            .gap(tokens.spacing.xs)
+            .child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("类型"),
+            )
             .child(
                 div()
                     .text_color(c.ink)
-                    .zp_text(tokens.typography.headline, &fonts)
-                    .child("来源与状态"),
-            )
-            .child(kv_line(
-                "类型",
-                capability_type_label(capability),
-                false,
-                cx,
-            ))
-            .child(kv_line("加载方式", load_mode_label, false, cx))
-            .child(kv_line("来源", source_detail.clone(), true, cx));
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child(capability_group(row).label()),
+            );
 
-        if let Some(ref server) = mcp_server {
-            let auth_summary = if server.auth_headers.is_empty() && server.auth_pool.is_none() {
-                "无鉴权头".to_string()
-            } else {
-                let count = server
-                    .auth_headers
-                    .len()
-                    .max(usize::from(server.auth_pool.is_some()));
-                format!("{count} 项凭据头")
+        let latency_col = if capability == Capability::Mcp {
+            let (value_text, value_color, show_err_dot) = match &test_result {
+                Some(res) if res.ok => {
+                    let fg = if lit_alpha > 0.01 {
+                        c.ink.blend(c.live_fg.opacity(lit_alpha))
+                    } else {
+                        c.ink
+                    };
+                    (format!("{}ms", res.latency_ms), fg, false)
+                }
+                Some(_) => ("失败".to_string(), c.err_fg, true),
+                None => match trace_latency {
+                    Some(ms) => (format!("{ms}ms"), c.ink_2, false),
+                    None => ("—".to_string(), c.ink_3, false),
+                },
             };
-            meta_section = meta_section.child(kv_line("鉴权凭据", auth_summary, false, cx));
-        }
+            let test_btn = mcp_server.as_ref().map(|server| {
+                let server_id = server.id.clone();
+                ZpButton::new(SharedString::from(format!("cap-meta-probe-{server_id}")))
+                    .ghost()
+                    .small()
+                    .label("测活")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.trigger_mcp_test(&server_id, cx);
+                    }))
+            });
+
+            v_flex()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("延迟"),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(tokens.spacing.xs)
+                        .when(lit_alpha > 0.01 && !show_err_dot, |el| {
+                            el.child(
+                                div()
+                                    .size(tokens.layout.status_dot_size)
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.live.opacity(lit_alpha)),
+                            )
+                        })
+                        .when(show_err_dot, |el| {
+                            el.child(
+                                div()
+                                    .size(tokens.layout.status_dot_size)
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.err),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_color(value_color)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
+                                .child(value_text),
+                        )
+                        .when_some(test_btn, |el, btn| el.child(btn)),
+                )
+        } else {
+            v_flex()
+                .gap(tokens.spacing.xs)
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child("来源"),
+                )
+                .child(
+                    div()
+                        .text_color(c.ink_2)
+                        .zp_text(tokens.typography.control, &fonts)
+                        .child("本机技能库"),
+                )
+        };
+
+        let tool_id_static = tool_id.clone();
+        let tool_id_dynamic = tool_id.clone();
+        let is_static = load_mode == LoadMode::Static;
+        let load_mode_col = v_flex()
+            .gap(tokens.spacing.xs)
+            .items_end()
+            .child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child("加载方式"),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(tokens.spacing.xs)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cap-load-static-{tool_id}")))
+                            .px(tokens.spacing.xs)
+                            .py(tokens.spacing.xxs)
+                            .rounded(tokens.radius.sm)
+                            .text_color(if is_static { c.ink } else { c.ink_3 })
+                            .zp_text(tokens.typography.control, &fonts)
+                            .when(is_static, |el| el.bg(c.bench))
+                            .when(!is_static, |el| {
+                                el.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_load_mode(&tool_id_static, LoadMode::Static, cx);
+                            }))
+                            .child("常驻"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("cap-load-dynamic-{tool_id}")))
+                            .px(tokens.spacing.xs)
+                            .py(tokens.spacing.xxs)
+                            .rounded(tokens.radius.sm)
+                            .text_color(if !is_static { c.ink } else { c.ink_3 })
+                            .zp_text(tokens.typography.control, &fonts)
+                            .when(!is_static, |el| el.bg(c.bench))
+                            .when(is_static, |el| {
+                                el.hover(move |s| s.bg(c.hover).text_color(c.ink_2))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_load_mode(&tool_id_dynamic, LoadMode::Dynamic, cx);
+                            }))
+                            .child("按需"),
+                    ),
+            );
+
+        let mut meta_section = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.md)
+            .border_b_1()
+            .border_color(c.line)
+            .gap(tokens.spacing.sm)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap(tokens.spacing.md)
+                    .child(type_col)
+                    .child(latency_col)
+                    .child(load_mode_col),
+            );
 
         if let Some(ref skill) = skill_meta
             && !skill.summary.trim().is_empty()
         {
-            meta_section = meta_section.child(kv_line("摘要", skill.summary.clone(), false, cx));
-        }
-
-        if let Some(ref res) = test_result {
-            let latency_color = if !res.ok {
-                c.err
-            } else if is_lit {
-                c.live
-            } else {
-                c.ink
-            };
-            let result_text = if res.ok {
-                match res.tool_count {
-                    Some(cnt) => format!("连通正常 · {}ms · {} 个工具", res.latency_ms, cnt),
-                    None => format!("连通正常 · {}ms", res.latency_ms),
-                }
-            } else {
-                res.message
-                    .clone()
-                    .unwrap_or_else(|| "连通性探测失败".to_string())
-            };
             meta_section = meta_section.child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(tokens.spacing.sm)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child("最近测活"),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(tokens.spacing.xs)
-                            .when(is_lit || !res.ok, |this| {
-                                this.child(div().size(px(4.0)).bg(latency_color))
-                            })
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(latency_color)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .child(result_text),
-                            ),
-                    ),
-            );
-        }
-
-        // Agent 分配清单区
-        let managed_agents: Vec<_> = model.managed_agents().into_iter().cloned().collect();
-        let mut assignment_section = v_flex().gap(tokens.spacing.sm).child(
-            div()
-                .text_color(c.ink)
-                .zp_text(tokens.typography.headline, &fonts)
-                .child("Agent 分配"),
-        );
-
-        if !is_assigned {
-            assignment_section = assignment_section.child(
                 div()
-                    .py(tokens.spacing.sm)
-                    .px(tokens.spacing.md)
-                    .bg(c.bench)
-                    .rounded(tokens.radius.sm)
-                    .border_1()
-                    .border_color(c.line)
+                    .w_full()
                     .text_color(c.ink_3)
-                    .zp_text(tokens.typography.control, &fonts)
-                    .child("新增能力默认对已有 Agent 不可见，按需为下方 Agent 开启分配"),
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(skill.summary.clone()),
             );
         }
+
+        if let Some(ref res) = test_result
+            && !res.ok
+            && let Some(ref msg) = res.message
+        {
+            meta_section = meta_section.child(
+                div()
+                    .w_full()
+                    .text_color(c.err_fg)
+                    .zp_text(tokens.typography.label, &fonts)
+                    .child(msg.clone()),
+            );
+        }
+
+        // ---- B. Agent 分配（全宽可点击 36px 行，无框单色 SVG + 悬停显现 分配/移除） ----
+        let managed_agents: Vec<DemoAgent> = model.managed_agents().into_iter().cloned().collect();
+        let eligible_count = managed_agents
+            .iter()
+            .filter(|a| {
+                model
+                    .eligibility()
+                    .check(&a.agent_id, capability, &tool_id)
+                    .is_eligible()
+            })
+            .count();
+        let assigned_agents_count = managed_agents
+            .iter()
+            .filter(|a| {
+                matches!(
+                    model.assignment_state(&a.agent_id, row).0,
+                    AssignmentSyncState::Synced | AssignmentSyncState::PendingWrite
+                )
+            })
+            .count();
+
+        let mut assignment_section = v_flex().w_full().border_b_1().border_color(c.line).child(
+            h_flex()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_color(c.ink)
+                        .zp_text(tokens.typography.headline, &fonts)
+                        .child("Agent 分配"),
+                )
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .zp_tabular_nums()
+                        .child(format!("{assigned_agents_count} / {eligible_count}")),
+                ),
+        );
 
         if managed_agents.is_empty() {
             assignment_section = assignment_section.child(
                 div()
-                    .py(tokens.spacing.md)
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("当前没有已接管的 Agent"),
             );
         } else {
-            let mut rows_box = v_flex().w_full().border_t_1().border_color(c.line);
-            for agent in managed_agents {
+            let mut rows_box = v_flex().w_full();
+            for agent in &managed_agents {
                 let (sync_state, unsupported_reason) = model.assignment_state(&agent.agent_id, row);
-                let short = agent_short_label(&agent.agent_id, &agent.name);
-                let config_path = agent
-                    .config_path
-                    .clone()
-                    .unwrap_or_else(|| format!("~/.config/{}", agent.agent_id));
+                let agent_svg = agent_icon_path(&agent.agent_id);
+                let is_unsupported = sync_state == AssignmentSyncState::Unsupported;
+                let is_active = matches!(
+                    sync_state,
+                    AssignmentSyncState::Synced | AssignmentSyncState::PendingWrite
+                );
+                let icon_color = if is_active {
+                    c.ink
+                } else {
+                    c.ink_3.opacity(0.45)
+                };
+                let name_color = if is_unsupported {
+                    c.ink_3
+                } else if is_active {
+                    c.ink
+                } else {
+                    c.ink_2
+                };
+
                 let agent_id_click = agent.agent_id.clone();
                 let tool_id_click = tool_id.clone();
                 let store_click = self.store.clone();
+                let row_group = SharedString::from(format!("cap-agent-{}", agent.agent_id));
 
-                let right_control = match sync_state {
-                    AssignmentSyncState::Unsupported => {
-                        let reason_text = unsupported_reason
-                            .unwrap_or_else(|| "当前 Agent 不支持该能力".to_string());
-                        div()
-                            .id(SharedString::from(format!(
-                                "cap-drawer-unsupported-{}-{}",
-                                tool_id, agent.agent_id
-                            )))
-                            .max_w(px_to_rems(200.0))
-                            .truncate()
-                            .text_color(c.ink_3)
-                            .zp_text(tokens.typography.label, &fonts)
-                            .child(reason_text)
-                            .into_any_element()
-                    }
-                    other => {
-                        let (status_label, status_color, has_warn_square, action_label) =
-                            match other {
-                                AssignmentSyncState::Synced => {
-                                    ("已写入", c.ink_3, false, "取消分配")
-                                }
-                                AssignmentSyncState::Unassigned => {
-                                    ("未分配", c.ink_3, false, "分配")
-                                }
-                                AssignmentSyncState::PendingWrite => {
-                                    ("待写入", c.warn, true, "取消分配")
-                                }
-                                AssignmentSyncState::PendingRemove => {
-                                    ("待移除", c.warn, true, "恢复分配")
-                                }
-                                AssignmentSyncState::Unsupported => unreachable!(),
-                            };
+                let right_el = if is_unsupported {
+                    let reason_text =
+                        unsupported_reason.unwrap_or_else(|| "当前 Agent 不支持该能力".to_string());
+                    let reason_tip = reason_text.clone();
+                    div()
+                        .id(SharedString::from(format!(
+                            "cap-drawer-unsupported-{}-{}",
+                            tool_id, agent.agent_id
+                        )))
+                        .max_w(px_to_rems(220.0))
+                        .truncate()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(reason_tip.clone()).build(window, cx)
+                        })
+                        .child(reason_text)
+                        .into_any_element()
+                } else {
+                    let (status_label, status_color, has_warn_dot, hover_action) = match sync_state
+                    {
+                        AssignmentSyncState::Synced => ("已写入", c.ink_3, false, "移除"),
+                        AssignmentSyncState::Unassigned => ("未分配", c.ink_3, false, "分配"),
+                        AssignmentSyncState::PendingWrite => ("待写入", c.warn_fg, true, "移除"),
+                        AssignmentSyncState::PendingRemove => ("待移除", c.warn_fg, true, "恢复"),
+                        AssignmentSyncState::Unsupported => ("不支持", c.ink_3, false, ""),
+                    };
 
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(tokens.spacing.sm)
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(tokens.spacing.xs)
-                                    .when(has_warn_square, |this| {
-                                        this.child(div().size(px(4.0)).bg(c.warn))
-                                    })
-                                    .child(
-                                        div()
-                                            .text_color(status_color)
-                                            .zp_text(tokens.typography.label, &fonts)
-                                            .child(status_label),
-                                    ),
-                            )
-                            .child(
-                                ZpButton::new(SharedString::from(format!(
-                                    "cap-drawer-toggle-{}-{}",
-                                    tool_id, agent.agent_id
-                                )))
-                                .small()
-                                .label(action_label)
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(tokens.spacing.md)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(tokens.spacing.xs)
+                                .when(has_warn_dot, |el| el.child(div().size(px(4.0)).bg(c.warn)))
+                                .child(
+                                    div()
+                                        .text_color(status_color)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(status_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px_to_rems(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .opacity(0.0)
+                                .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                                .text_color(c.ink)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .child(hover_action),
+                        )
+                        .into_any_element()
+                };
+
+                rows_box = rows_box.child(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "cap-drawer-agent-{}-{}",
+                            tool_id, agent.agent_id
+                        )))
+                        .group(row_group)
+                        .w_full()
+                        .h(px_to_rems(36.0))
+                        .px(tokens.spacing.xl)
+                        .border_t_1()
+                        .border_color(c.line)
+                        .items_center()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .when(!is_unsupported, |el| {
+                            el.hover(move |s| s.bg(c.hover_on(c.slab)))
+                                .active(move |s| s.bg(c.pressed_on(c.slab)))
                                 .on_click(move |_, _, cx| {
                                     store_click.update(cx, |s, cx| {
                                         s.toggle_tool_assignment(
@@ -792,34 +1355,8 @@ impl CapabilitiesView {
                                             cx,
                                         );
                                     });
-                                }),
-                            )
-                            .into_any_element()
-                    }
-                };
-
-                let agent_badge_bg = match sync_state {
-                    AssignmentSyncState::Synced | AssignmentSyncState::PendingWrite => c.slab,
-                    _ => c.bench,
-                };
-                let agent_badge_fg = match sync_state {
-                    AssignmentSyncState::Synced | AssignmentSyncState::PendingWrite => c.ink,
-                    _ => c.ink_3,
-                };
-
-                rows_box = rows_box.child(
-                    h_flex()
-                        .id(SharedString::from(format!(
-                            "cap-drawer-agent-{}-{}",
-                            tool_id, agent.agent_id
-                        )))
-                        .w_full()
-                        .h(tokens.height.dense_row)
-                        .border_b_1()
-                        .border_color(c.line)
-                        .items_center()
-                        .justify_between()
-                        .gap(tokens.spacing.sm)
+                                })
+                        })
                         .child(
                             h_flex()
                                 .flex_1()
@@ -827,83 +1364,170 @@ impl CapabilitiesView {
                                 .items_center()
                                 .gap(tokens.spacing.sm)
                                 .child(
-                                    div()
-                                        .size(tokens.layout.agent_square_size)
-                                        .flex_shrink_0()
-                                        .rounded(tokens.radius.sm)
-                                        .bg(agent_badge_bg)
-                                        .border_1()
-                                        .border_color(c.line_strong)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(agent_badge_fg)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .child(short),
+                                    svg()
+                                        .path(agent_svg)
+                                        .size(px_to_rems(14.0))
+                                        .text_color(icon_color)
+                                        .flex_shrink_0(),
                                 )
                                 .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink)
-                                                .zp_text(tokens.typography.control, &fonts)
-                                                .child(agent.name),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.label, &fonts)
-                                                .child(config_path),
-                                        ),
+                                    div()
+                                        .truncate()
+                                        .text_color(name_color)
+                                        .zp_text(tokens.typography.control, &fonts)
+                                        .child(agent.name.clone()),
                                 ),
                         )
-                        .child(right_control),
+                        .child(right_el),
                 );
             }
             assignment_section = assignment_section.child(rows_box);
         }
 
-        // 抽屉底部固定操作栏
-        let pending_agent_for_tool = model
-            .pending_assignments()
+        // ---- C. 写入位置（精准配置文件 + JSON/TOML 键路径 + 内联 warn_fg 预览 Diff） ----
+        let write_targets: Vec<(&DemoAgent, AssignmentSyncState)> = managed_agents
             .iter()
-            .find(|p| p.capability == capability && p.tool_id == tool_id)
-            .map(|p| p.agent_id.clone());
+            .filter_map(|agent| {
+                let (state, _) = model.assignment_state(&agent.agent_id, row);
+                match state {
+                    AssignmentSyncState::Synced
+                    | AssignmentSyncState::PendingWrite
+                    | AssignmentSyncState::PendingRemove => Some((agent, state)),
+                    AssignmentSyncState::Unassigned | AssignmentSyncState::Unsupported => None,
+                }
+            })
+            .collect();
 
-        let mut left_actions = h_flex().items_center().gap(tokens.spacing.sm);
-        if let Some(ref server) = mcp_server {
-            let server_id = server.id.clone();
-            let store_test = self.store.clone();
-            left_actions = left_actions.child(
-                ZpButton::new(SharedString::from(format!("cap-test-mcp-{server_id}")))
-                    .label("测试连通")
-                    .on_click(move |_, _, cx| {
-                        store_test.update(cx, |s, cx| s.test_mcp_server(&server_id, cx));
-                    }),
-            );
-        }
-        if let Some(agent_id) = pending_agent_for_tool {
-            let store_diff = self.store.clone();
-            left_actions = left_actions.child(
-                ZpButton::new(SharedString::from(format!("cap-drawer-diff-{tool_id}")))
-                    .primary()
-                    .label("预览 Diff")
-                    .on_click(move |_, _, cx| {
-                        store_diff.update(cx, |s, cx| s.open_agent_diff(&agent_id, cx));
-                    }),
-            );
-        }
-
-        let mut footer = h_flex()
+        let mut write_section = v_flex()
             .w_full()
-            .items_center()
-            .justify_between()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
             .gap(tokens.spacing.sm)
-            .child(left_actions);
+            .child(
+                div()
+                    .text_color(c.ink)
+                    .zp_text(tokens.typography.headline, &fonts)
+                    .child("写入位置"),
+            );
+
+        if write_targets.is_empty() {
+            write_section = write_section.child(
+                div()
+                    .text_color(c.ink_3)
+                    .zp_text(tokens.typography.control, &fonts)
+                    .child("尚未分配给任何 Agent，新增能力默认对已有 Agent 不可见"),
+            );
+        } else {
+            let mut locations = v_flex().w_full().gap(tokens.spacing.sm);
+            for (agent, state) in write_targets {
+                let (file_path, key_path) = agent_write_location(agent, row);
+                let is_pending = matches!(
+                    state,
+                    AssignmentSyncState::PendingWrite | AssignmentSyncState::PendingRemove
+                );
+                let file_tip = file_path.clone();
+                let key_tip = key_path.clone();
+                let agent_id_diff = agent.agent_id.clone();
+                let store_diff = self.store.clone();
+
+                locations = locations.child(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "cap-write-loc-{}-{}",
+                            tool_id, agent.agent_id
+                        )))
+                        .w_full()
+                        .items_start()
+                        .justify_between()
+                        .gap(tokens.spacing.sm)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(tokens.spacing.xxs)
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            svg()
+                                                .path(agent_icon_path(&agent.agent_id))
+                                                .size(px_to_rems(12.0))
+                                                .text_color(c.ink_2)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "cap-write-file-{}-{}",
+                                                    tool_id, agent.agent_id
+                                                )))
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(c.ink_2)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(file_tip.clone()).build(window, cx)
+                                                })
+                                                .child(file_path),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "cap-write-key-{}-{}",
+                                            tool_id, agent.agent_id
+                                        )))
+                                        .pl(px_to_rems(16.0))
+                                        .truncate()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(key_tip.clone()).build(window, cx)
+                                        })
+                                        .child(key_path),
+                                ),
+                        )
+                        .when(is_pending, |el| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "cap-write-diff-{}-{}",
+                                        tool_id, agent.agent_id
+                                    )))
+                                    .flex_shrink_0()
+                                    .px(tokens.spacing.xs)
+                                    .py(tokens.spacing.xxs)
+                                    .rounded(tokens.radius.sm)
+                                    .text_color(c.warn_fg)
+                                    .zp_text(tokens.typography.label, &fonts)
+                                    .hover(move |s| s.bg(c.warn_soft))
+                                    .on_click(move |_, _, cx| {
+                                        store_diff.update(cx, |s, cx| {
+                                            s.open_agent_diff(&agent_id_diff, cx)
+                                        });
+                                    })
+                                    .child("预览 Diff"),
+                            )
+                        }),
+                );
+            }
+            write_section = write_section.child(locations);
+        }
+
+        // ---- D. 内凹 bench 底栏（幽灵「移除服务」→ 武装后切 err_soft，固定宽度不挤动） ----
+        let mut drawer = DetailDrawer::new("cap-detail-drawer", display_name)
+            .icon_path(icon_path)
+            .subtitle(source_detail)
+            .content_key(SharedString::from(format!("single:{tool_id}")))
+            .closing(closing)
+            .on_close(cx.listener(|this, _, window, cx| {
+                this.close_drawer(window, cx);
+            }))
+            .child(meta_section)
+            .child(assignment_section)
+            .child(write_section);
 
         if let Some(ref server) = mcp_server {
             let danger_action = DangerAction::DeleteMcpServer {
@@ -911,61 +1535,74 @@ impl CapabilitiesView {
             };
             let armed = model.is_danger_armed(&danger_action);
             let delete_label = if armed {
-                danger_action.confirm_label()
+                "确认移除"
             } else {
-                "删除服务"
+                "移除服务"
             };
+            let footer_note = if armed {
+                "再次点击将从网关配置中移除该服务"
+            } else if !server.auth_headers.is_empty() || server.auth_pool.is_some() {
+                "凭据由本机密钥池保管"
+            } else {
+                "由内置 MCP Hub 托管"
+            };
+            let note_color = if armed { c.err_fg } else { c.ink_3 };
             let store_delete = self.store.clone();
             let server_id = server.id.clone();
-            footer = footer.child(
-                ZpButton::new(SharedString::from(format!("cap-delete-mcp-{server_id}")))
-                    .danger()
-                    .confirm_pending(armed)
-                    .label(delete_label)
-                    .on_click(move |_, _, cx| {
-                        store_delete.update(cx, |s, cx| {
-                            s.trigger_danger_action(danger_action.clone(), cx);
-                        });
-                    }),
-            );
+
+            let footer = h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(tokens.spacing.sm)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(note_color)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .child(footer_note),
+                )
+                .child(
+                    ZpButton::new(SharedString::from(format!("cap-delete-mcp-{server_id}")))
+                        .with_variant(if armed {
+                            ZpButtonVariant::Danger
+                        } else {
+                            ZpButtonVariant::Ghost
+                        })
+                        .fixed_width(px(84.0))
+                        .label(delete_label)
+                        .on_click(move |_, _, cx| {
+                            store_delete.update(cx, |s, cx| {
+                                s.trigger_danger_action(danger_action.clone(), cx);
+                            });
+                        }),
+                );
+            drawer = drawer.footer(footer);
         }
 
-        DetailDrawer::new(
-            SharedString::from(format!("cap-detail-drawer-{tool_id}")),
-            display_name,
-        )
-        .subtitle(source_detail)
-        .on_close(cx.listener(|this, _, window, cx| {
-            this.close_drawer(window, cx);
-        }))
-        .child(meta_section)
-        .child(assignment_section)
-        .footer(footer)
+        drawer
     }
 
-    fn render_batch_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    // ---------------------------------------------------------------- 5. Batch DetailDrawer (468px)
+
+    fn render_batch_drawer(&self, closing: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
         let model = self.store.read(cx).model();
 
-        let selected_count = model.capabilities_selected_ids.len();
-        let mut mcp_selected = 0usize;
-        let mut skills_selected = 0usize;
-        for id in &model.capabilities_selected_ids {
-            if let Some(row) = model.find_matrix_row_by_id(id) {
-                match row.capability {
-                    Capability::Mcp => mcp_selected += 1,
-                    Capability::Skills => skills_selected += 1,
-                }
-            }
-        }
+        let selected_ids = &model.capabilities_selected_ids;
+        let selected_count = selected_ids.len();
+        let subtitle = format_batch_subtitle(selected_ids);
 
         let summaries = model.capabilities_batch_summary();
-        let mut all_skipped: Vec<(String, String, String)> = Vec::new();
+        let mut all_skipped: Vec<(String, String, String, String)> = Vec::new();
         for summary in &summaries {
             for skip in &summary.eligibility.skipped {
                 all_skipped.push((
+                    summary.agent_id.clone(),
                     summary.agent_name.clone(),
                     skip.label.clone(),
                     skip.reason.clone(),
@@ -973,48 +1610,76 @@ impl CapabilitiesView {
             }
         }
 
-        // 批量分配 Agent 列表（严格遵循 Interaction Convention #2：不预选，逐 Agent 点击执行）
-        let mut agent_list = v_flex().gap(tokens.spacing.sm).child(
+        // 批量分配 Agent 列表（严格遵循 Interaction Convention #2：不预选，点击整行单次执行，无常驻按钮）
+        let mut agent_section = v_flex().w_full().border_b_1().border_color(c.line).child(
             div()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
                 .text_color(c.ink)
                 .zp_text(tokens.typography.headline, &fonts)
                 .child("批量分配到 Agent"),
         );
 
         if summaries.is_empty() {
-            agent_list = agent_list.child(
+            agent_section = agent_section.child(
                 div()
-                    .py(tokens.spacing.md)
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("当前没有已接管的 Agent"),
             );
         } else {
-            let mut rows_box = v_flex().w_full().border_t_1().border_color(c.line);
+            let mut rows_box = v_flex().w_full();
             for summary in summaries {
                 let agent_id = summary.agent_id.clone();
+                let agent_svg = agent_icon_path(&agent_id);
                 let eligible = summary.eligibility.eligible_count;
                 let assigned = summary.eligibility.assigned_count;
-                let can_assign = eligible > 0 && assigned < eligible;
-                let can_remove = assigned > 0;
+                let interactive = eligible > 0;
+                let assign_next = assigned < eligible;
+                let hover_action = if assign_next {
+                    "全部分配"
+                } else {
+                    "全部移除"
+                };
 
-                let store_assign = self.store.clone();
-                let agent_id_assign = agent_id.clone();
-                let store_remove = self.store.clone();
-                let agent_id_remove = agent_id.clone();
-
-                let count_text = format!("已有 {assigned} / 可分配 {eligible}");
+                let store_click = self.store.clone();
+                let agent_id_click = agent_id.clone();
+                let row_group = SharedString::from(format!("cap-batch-row-{agent_id}"));
+                let icon_color = if assigned > 0 {
+                    c.ink
+                } else {
+                    c.ink_3.opacity(0.45)
+                };
+                let name_color = if interactive { c.ink } else { c.ink_3 };
 
                 rows_box = rows_box.child(
                     h_flex()
                         .id(SharedString::from(format!("cap-batch-agent-{agent_id}")))
+                        .group(row_group.clone())
                         .w_full()
-                        .h(tokens.height.dense_row)
-                        .border_b_1()
+                        .h(px_to_rems(36.0))
+                        .px(tokens.spacing.xl)
+                        .border_t_1()
                         .border_color(c.line)
                         .items_center()
                         .justify_between()
                         .gap(tokens.spacing.sm)
+                        .when(interactive, |el| {
+                            el.hover(move |s| s.bg(c.hover_on(c.slab)))
+                                .active(move |s| s.bg(c.pressed_on(c.slab)))
+                                .on_click(move |_, _, cx| {
+                                    store_click.update(cx, |s, cx| {
+                                        s.batch_assign_selected_to_agent(
+                                            &agent_id_click,
+                                            assign_next,
+                                            cx,
+                                        );
+                                    });
+                                })
+                        })
                         .child(
                             h_flex()
                                 .flex_1()
@@ -1022,88 +1687,56 @@ impl CapabilitiesView {
                                 .items_center()
                                 .gap(tokens.spacing.sm)
                                 .child(
-                                    div()
-                                        .size(tokens.layout.agent_square_size)
-                                        .flex_shrink_0()
-                                        .rounded(tokens.radius.sm)
-                                        .bg(c.bench)
-                                        .border_1()
-                                        .border_color(c.line_strong)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(c.ink_2)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .child(summary.short_label),
+                                    svg()
+                                        .path(agent_svg)
+                                        .size(px_to_rems(14.0))
+                                        .text_color(icon_color)
+                                        .flex_shrink_0(),
                                 )
                                 .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink)
-                                                .zp_text(tokens.typography.control, &fonts)
-                                                .child(summary.agent_name),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .child(count_text),
-                                        ),
+                                    div()
+                                        .truncate()
+                                        .text_color(name_color)
+                                        .zp_text(tokens.typography.control, &fonts)
+                                        .child(summary.agent_name),
                                 ),
                         )
                         .child(
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(tokens.spacing.xs)
+                                .gap(tokens.spacing.md)
                                 .child(
-                                    ZpButton::new(SharedString::from(format!(
-                                        "cap-batch-assign-{agent_id}"
-                                    )))
-                                    .small()
-                                    .label("分配")
-                                    .disabled(!can_assign)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            store_assign.update(cx, |s, cx| {
-                                                s.batch_assign_selected_to_agent(
-                                                    &agent_id_assign,
-                                                    true,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ),
+                                    div()
+                                        .text_color(if assigned > 0 { c.ink_2 } else { c.ink_3 })
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .zp_tabular_nums()
+                                        .child(format!("{assigned} / {eligible}")),
                                 )
                                 .child(
-                                    ZpButton::new(SharedString::from(format!(
-                                        "cap-batch-remove-{agent_id}"
-                                    )))
-                                    .ghost()
-                                    .small()
-                                    .label("移除")
-                                    .disabled(!can_remove)
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            store_remove.update(cx, |s, cx| {
-                                                s.batch_assign_selected_to_agent(
-                                                    &agent_id_remove,
-                                                    false,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ),
+                                    div()
+                                        .w(px_to_rems(52.0))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .justify_end()
+                                        .map(|el| {
+                                            if interactive {
+                                                el.opacity(0.0)
+                                                    .group_hover(row_group, |s| s.opacity(1.0))
+                                                    .text_color(c.ink)
+                                                    .zp_text(tokens.typography.label, &fonts)
+                                                    .child(hover_action)
+                                            } else {
+                                                el.text_color(c.ink_3)
+                                                    .zp_text(tokens.typography.label, &fonts)
+                                                    .child("不支持")
+                                            }
+                                        }),
                                 ),
                         ),
                 );
             }
-            agent_list = agent_list.child(rows_box);
+            agent_section = agent_section.child(rows_box);
         }
 
         // 明确列出全部不支持的跳过组合与原因（绝不静默跳过）
@@ -1112,36 +1745,71 @@ impl CapabilitiesView {
         } else {
             let mut section = v_flex()
                 .id("cap-batch-skipped-section")
+                .w_full()
+                .px(tokens.spacing.xl)
+                .py(tokens.spacing.lg)
                 .gap(tokens.spacing.sm)
                 .child(
                     h_flex()
                         .items_center()
                         .gap(tokens.spacing.xs)
-                        .child(div().size(px(4.0)).bg(c.warn))
+                        .child(
+                            div()
+                                .size(tokens.layout.status_dot_size)
+                                .rounded(tokens.radius.full)
+                                .bg(c.warn),
+                        )
                         .child(
                             div()
                                 .text_color(c.ink)
                                 .zp_text(tokens.typography.headline, &fonts)
-                                .child(format!("将跳过的不兼容组合（{}）", all_skipped.len())),
+                                .zp_tabular_nums()
+                                .child(format!("跳过的不兼容项（{}）", all_skipped.len())),
                         ),
                 );
-            let mut list = v_flex().w_full().border_t_1().border_color(c.line);
-            for (agent_name, tool_label, reason) in all_skipped {
+            let mut list = v_flex().w_full().gap(tokens.spacing.sm);
+            for (agent_id, agent_name, tool_label, reason) in all_skipped {
                 list = list.child(
                     v_flex()
-                        .py(tokens.spacing.sm)
-                        .border_b_1()
-                        .border_color(c.line)
+                        .w_full()
                         .gap(tokens.spacing.xxs)
                         .child(
-                            div()
-                                .truncate()
-                                .text_color(c.ink_2)
-                                .zp_text(tokens.typography.control, &fonts)
-                                .child(format!("{agent_name} · {tool_label}")),
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            svg()
+                                                .path(agent_icon_path(&agent_id))
+                                                .size(px_to_rems(12.0))
+                                                .text_color(c.ink_3)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_color(c.ink_2)
+                                                .zp_text(tokens.typography.control, &fonts)
+                                                .child(agent_name),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .child(tool_label),
+                                ),
                         )
                         .child(
                             div()
+                                .pl(px_to_rems(16.0))
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child(reason),
@@ -1154,6 +1822,7 @@ impl CapabilitiesView {
 
         let store_clear = self.store.clone();
         let pending_agent = primary_pending_agent_id(model);
+        let has_pending = pending_agent.is_some();
         let store_diff = self.store.clone();
 
         let footer = h_flex()
@@ -1169,24 +1838,37 @@ impl CapabilitiesView {
                         store_clear.update(cx, |s, cx| s.clear_capabilities_selection(cx));
                     }),
             )
-            .when_some(pending_agent, |this, agent_id| {
-                this.child(
-                    ZpButton::new("cap-batch-preview-diff")
-                        .primary()
-                        .label("预览 Diff")
-                        .on_click(move |_, _, cx| {
-                            store_diff.update(cx, |s, cx| s.open_agent_diff(&agent_id, cx));
-                        }),
-                )
-            });
+            // 遵循 The Fixed Position Rule：预留固定占位宽度，用透明度显隐
+            .child(
+                div()
+                    .w(px_to_rems(88.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .when(!has_pending, |el| el.opacity(0.0))
+                    .child(
+                        ZpButton::new("cap-batch-preview-diff")
+                            .primary()
+                            .label("预览 Diff")
+                            .disabled(!has_pending)
+                            .on_click(move |_, _, cx| {
+                                if let Some(ref agent_id) = pending_agent {
+                                    store_diff.update(cx, |s, cx| s.open_agent_diff(agent_id, cx));
+                                }
+                            }),
+                    ),
+            );
 
+        let content_key = SharedString::from(format!("batch:{}", selected_ids.join(",")));
         let mut drawer =
-            DetailDrawer::new("cap-batch-drawer", format!("已选 {selected_count} 项能力"))
-                .subtitle(format!("MCP {mcp_selected} · Skills {skills_selected}"))
+            DetailDrawer::new("cap-detail-drawer", format!("已选 {selected_count} 项能力"))
+                .subtitle(subtitle)
+                .content_key(content_key)
+                .closing(closing)
                 .on_close(cx.listener(|this, _, window, cx| {
                     this.close_drawer(window, cx);
                 }))
-                .child(agent_list)
+                .child(agent_section)
                 .footer(footer);
 
         if let Some(skipped) = skipped_section {
@@ -1201,35 +1883,22 @@ impl Render for CapabilitiesView {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
 
-        let visible_rows = self.visible_rows(cx);
-        let visible_ids: Vec<String> = visible_rows
-            .iter()
-            .map(|r| r.assignment.id.clone())
-            .collect();
-
-        let (total_rows, assigned_count, drawer_open, selected_ids, single_row) = {
+        let query = self.search_input.read(cx).value();
+        let (total_rows, filtered_rows, drawer_open, active_snapshot) = {
             let model = self.store.read(cx).model();
-            let (assigned, total) = capability_assigned_counts(model);
-            let single = if model.capabilities_selected_ids.len() == 1 {
-                model
-                    .find_matrix_row_by_id(&model.capabilities_selected_ids[0])
-                    .cloned()
-            } else {
-                None
-            };
-            (
-                total,
-                assigned,
-                model.capabilities_drawer_open,
-                model.capabilities_selected_ids.clone(),
-                single,
-            )
+            let total = model.matrix_rows().len();
+            let filtered = filter_capability_rows(model, self.filter, query.as_ref());
+            let snap = current_drawer_snapshot(model);
+            (total, filtered, model.capabilities_drawer_open, snap)
         };
 
-        let show_unassigned_banner = total_rows > 0 && assigned_count == 0;
-        let first_visible_id = visible_ids.first().cloned();
+        let groups = grouped_capability_rows(&filtered_rows);
+        let visible_ids: Vec<String> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| r.assignment.id.clone()))
+            .collect();
 
-        let list_body = if visible_rows.is_empty() {
+        let list_body = if groups.is_empty() {
             self.render_empty_state(total_rows > 0, cx)
                 .into_any_element()
         } else {
@@ -1239,16 +1908,35 @@ impl Render for CapabilitiesView {
                 .min_h_0()
                 .w_full()
                 .overflow_y_scrollbar();
-            for row in &visible_rows {
-                list_scroll = list_scroll.child(self.render_list_row(row, &visible_ids, cx));
+            for (group, rows) in &groups {
+                list_scroll = list_scroll.child(self.render_group_header(*group, rows.len(), cx));
+                for row in rows {
+                    list_scroll = list_scroll.child(self.render_list_row(row, &visible_ids, cx));
+                }
             }
             list_scroll.into_any_element()
         };
 
-        let drawer_overlay = if drawer_open && selected_ids.len() > 1 {
-            Some(self.render_batch_drawer(cx).into_any_element())
-        } else if drawer_open {
-            single_row.map(|row| self.render_single_drawer(&row, cx).into_any_element())
+        let drawer_overlay = if drawer_open {
+            match active_snapshot {
+                Some(DrawerSnapshot::Batch) => {
+                    Some(self.render_batch_drawer(false, cx).into_any_element())
+                }
+                Some(DrawerSnapshot::Single(row)) => Some(
+                    self.render_single_drawer(&row, false, cx)
+                        .into_any_element(),
+                ),
+                None => None,
+            }
+        } else if let Some(closing_snap) = self.closing_drawer.clone() {
+            match closing_snap {
+                DrawerSnapshot::Batch => {
+                    Some(self.render_batch_drawer(true, cx).into_any_element())
+                }
+                DrawerSnapshot::Single(row) => {
+                    Some(self.render_single_drawer(&row, true, cx).into_any_element())
+                }
+            }
         } else {
             None
         };
@@ -1272,6 +1960,7 @@ impl Render for CapabilitiesView {
                 this.close_drawer(window, cx);
             }))
             .child(self.render_page_head(cx))
+            .child(self.render_intake_bar(cx))
             .child(
                 div()
                     .id("capabilities-body-zone")
@@ -1291,9 +1980,6 @@ impl Render for CapabilitiesView {
                             window.focus(&this.focus_handle, cx);
                         }
                     }))
-                    .when(show_unassigned_banner, |this| {
-                        this.child(self.render_unassigned_notice_bar(first_visible_id, cx))
-                    })
                     .child(list_body)
                     // 468px 右侧详情/批量抽屉叠在列表右侧，无遮罩，列表保持可点击
                     .when_some(drawer_overlay, |this, drawer| {
@@ -1315,6 +2001,36 @@ impl Render for CapabilitiesView {
 // 纯函数辅助（供视图与单元测试共用）
 // ============================================================================
 
+/// 判断一行能力是否属于内置联网搜索分组（与天体仪及矩阵判定保持一致）。
+pub fn is_search_capability(row: &MatrixRow) -> bool {
+    row.capability == Capability::Mcp && SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id)
+}
+
+/// 将矩阵行归类到 `MCP` / `联网搜索` / `Skills` 分组。
+pub fn capability_group(row: &MatrixRow) -> CapabilityGroup {
+    match row.capability {
+        Capability::Skills => CapabilityGroup::Skills,
+        Capability::Mcp if is_search_capability(row) => CapabilityGroup::Search,
+        Capability::Mcp => CapabilityGroup::Mcp,
+    }
+}
+
+/// 按 `MCP` / `联网搜索` / `Skills` 分组整理可见行（严格保留组内原始稳定顺序，过滤空组）。
+pub fn grouped_capability_rows(rows: &[MatrixRow]) -> Vec<(CapabilityGroup, Vec<MatrixRow>)> {
+    let mut out = Vec::new();
+    for group in CapabilityGroup::ALL {
+        let items: Vec<MatrixRow> = rows
+            .iter()
+            .filter(|row| capability_group(row) == group)
+            .cloned()
+            .collect();
+        if !items.is_empty() {
+            out.push((group, items));
+        }
+    }
+    out
+}
+
 /// 按分类与关键词筛选能力行，严格保留原始列表顺序（状态变化不重排）。
 pub fn filter_capability_rows(
     model: &DesktopModel,
@@ -1326,7 +2042,7 @@ pub fn filter_capability_rows(
         .matrix_rows()
         .iter()
         .filter(|row| {
-            if !filter.matches(row.capability) {
+            if !filter.matches_row(row) {
                 return false;
             }
             if query.is_empty() {
@@ -1334,12 +2050,14 @@ pub fn filter_capability_rows(
             }
             let name = capability_display_name(row, model).to_lowercase();
             let id = row.assignment.id.to_lowercase();
-            let type_label = capability_type_label(row.capability).to_lowercase();
+            let group_label = capability_group(row).label().to_lowercase();
             let source = capability_drawer_subtitle(row, model).to_lowercase();
+            let row_sub = capability_row_subtitle(row, model).to_lowercase();
             name.contains(&query)
                 || id.contains(&query)
-                || type_label.contains(&query)
+                || group_label.contains(&query)
                 || source.contains(&query)
+                || row_sub.contains(&query)
         })
         .cloned()
         .collect()
@@ -1368,6 +2086,95 @@ pub fn is_row_assigned_to_any_managed(model: &DesktopModel, row: &MatrixRow) -> 
     })
 }
 
+/// 生成某项能力在目标 Agent 原生配置中的 `(配置文件路径, 写入键路径)`。
+pub fn agent_write_location(agent: &DemoAgent, row: &MatrixRow) -> (String, String) {
+    match row.capability {
+        Capability::Mcp => {
+            let file = agent
+                .config_path
+                .clone()
+                .unwrap_or_else(|| format!("~/.config/{}/settings.json", agent.agent_id));
+            let key = match agent.agent_id.as_str() {
+                "zed" => format!("context_servers.{}", row.assignment.id),
+                "codex" => format!("mcp_servers.{}", row.assignment.id),
+                "opencode" => format!("mcp.{}", row.assignment.id),
+                _ => format!("mcpServers.{}", row.assignment.id),
+            };
+            (file, key)
+        }
+        Capability::Skills => {
+            let skills_root = agent
+                .private_state
+                .skills_dir
+                .clone()
+                .unwrap_or_else(|| format!("~/.{}/skills", agent.agent_id));
+            let file = format!("{skills_root}/{}", row.assignment.id);
+            (file, "SKILL.md".to_string())
+        }
+    }
+}
+
+/// 将本机 Skill 完整路径压缩为清晰可区分的相对路径（如 `skills/rust-review`）。
+pub fn compact_skill_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_manifest = trimmed
+        .strip_suffix("/SKILL.md")
+        .or_else(|| trimmed.strip_suffix("/skill.md"))
+        .unwrap_or(trimmed);
+    if let Some(idx) = without_manifest.find("skills/") {
+        return without_manifest[idx..].to_string();
+    }
+    without_manifest.to_string()
+}
+
+fn current_drawer_snapshot(model: &DesktopModel) -> Option<DrawerSnapshot> {
+    if !model.capabilities_drawer_open {
+        return None;
+    }
+    if model.capabilities_selected_ids.len() > 1 {
+        Some(DrawerSnapshot::Batch)
+    } else if model.capabilities_selected_ids.len() == 1 {
+        model
+            .find_matrix_row_by_id(&model.capabilities_selected_ids[0])
+            .cloned()
+            .map(DrawerSnapshot::Single)
+    } else {
+        None
+    }
+}
+
+fn local_instant_intensity(started: Instant) -> f32 {
+    let elapsed = started.elapsed().as_millis() as u64;
+    if elapsed >= EVENT_LIT_DURATION_MS {
+        return 0.0;
+    }
+    1.0 - (elapsed as f32 / EVENT_LIT_DURATION_MS as f32)
+}
+
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+fn load_mode_short_label(mode: LoadMode) -> &'static str {
+    match mode {
+        LoadMode::Static => "常驻",
+        LoadMode::Dynamic => "按需",
+        _ => "常驻",
+    }
+}
+
+fn format_batch_subtitle(selected_ids: &[String]) -> String {
+    const MAX_LISTED: usize = 5;
+    if selected_ids.len() <= MAX_LISTED {
+        selected_ids.join(" · ")
+    } else {
+        let head = selected_ids[..MAX_LISTED].join(" · ");
+        format!("{head} 等 {} 项", selected_ids.len())
+    }
+}
+
 fn primary_pending_agent_id(model: &DesktopModel) -> Option<String> {
     model
         .pending_assignments()
@@ -1380,13 +2187,6 @@ fn primary_pending_agent_id(model: &DesktopModel) -> Option<String> {
                 .find(|a| a.pending_sync)
                 .map(|a| a.agent_id.clone())
         })
-}
-
-fn capability_type_label(capability: Capability) -> &'static str {
-    match capability {
-        Capability::Mcp => "MCP",
-        Capability::Skills => "Skill",
-    }
 }
 
 fn capability_display_name(row: &MatrixRow, model: &DesktopModel) -> String {
@@ -1408,21 +2208,6 @@ fn capability_display_name(row: &MatrixRow, model: &DesktopModel) -> String {
     row.assignment.id.clone()
 }
 
-fn capability_icon(row: &MatrixRow) -> IconName {
-    match row.capability {
-        Capability::Skills => IconName::BookOpen,
-        Capability::Mcp => {
-            if SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id) {
-                IconName::Globe
-            } else if row.assignment.id.starts_with(PEER_PREFIX) {
-                IconName::Network
-            } else {
-                IconName::HardDrive
-            }
-        }
-    }
-}
-
 fn find_mcp_server<'a>(model: &'a DesktopModel, id: &str) -> Option<&'a McpServerInfo> {
     model.mcp_servers().iter().find(|s| s.id == id)
 }
@@ -1431,36 +2216,75 @@ fn find_skill_meta<'a>(model: &'a DesktopModel, id: &str) -> Option<&'a DemoSkil
     model.skills().iter().find(|s| s.id == id)
 }
 
-fn capability_trailing_source(row: &MatrixRow, model: &DesktopModel) -> String {
+fn latest_mcp_trace_latency_ms(model: &DesktopModel, tool_id: &str) -> Option<u64> {
+    model
+        .trace_rows()
+        .iter()
+        .filter(|tr| tr.kind == "mcp" && tr.total_ms > 0)
+        .filter(|tr| {
+            tr.target == tool_id
+                || tr.target.starts_with(&format!("{tool_id}/"))
+                || tr.hops.iter().any(|h| {
+                    h.target == "mcp"
+                        && h.model
+                            .as_deref()
+                            .is_some_and(|m| m == tool_id || m.starts_with(&format!("{tool_id}/")))
+                })
+        })
+        .max_by_key(|tr| tr.started_at_ms)
+        .map(|tr| tr.total_ms)
+}
+
+/// 列表行副标题：展示真实命令 / URL / 紧凑相对技能路径（不再重复无意义的 `MCP` / `Skill` 标签）。
+pub fn capability_row_subtitle(row: &MatrixRow, model: &DesktopModel) -> String {
     match row.capability {
         Capability::Mcp => {
-            if SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id) {
-                "内置 MCP".to_string()
+            if is_search_capability(row) {
+                if row.assignment.id == "web_search" {
+                    let sources: Vec<&str> = model
+                        .mcp_search()
+                        .sources
+                        .iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| s.id.as_str())
+                        .collect();
+                    if !sources.is_empty() {
+                        return format!("mcp-hub/web_search ({})", sources.join(", "));
+                    }
+                }
+                format!("{}/{}", row.plugin_id, row.assignment.id)
             } else if let Some(peer) = row.assignment.id.strip_prefix(PEER_PREFIX) {
-                format!("联邦 · {peer}")
+                format!("peer:{peer}")
             } else if let Some(server) = find_mcp_server(model, &row.assignment.id) {
-                compact_host_or_url(&server.url)
+                strip_url_scheme(&server.url)
             } else {
-                row.plugin_id.clone()
+                format!("{}/{}", row.plugin_id, row.assignment.id)
             }
         }
-        Capability::Skills => find_skill_meta(model, &row.assignment.id)
-            .map(|s| s.source_path.clone())
-            .unwrap_or_else(|| format!("~/.zenpie/skills/{}", row.assignment.id)),
+        Capability::Skills => {
+            let full = find_skill_meta(model, &row.assignment.id)
+                .map(|s| s.source_path.as_str())
+                .unwrap_or("");
+            if full.is_empty() {
+                format!("skills/{}", row.assignment.id)
+            } else {
+                compact_skill_path(full)
+            }
+        }
     }
 }
 
 fn capability_drawer_subtitle(row: &MatrixRow, model: &DesktopModel) -> String {
     match row.capability {
         Capability::Mcp => {
-            if SEARCH_TOOLS.iter().any(|(id, _)| *id == row.assignment.id) {
-                format!("{} · 内置搜索工具", row.plugin_id)
+            if is_search_capability(row) {
+                format!("{}/{}", row.plugin_id, row.assignment.id)
             } else if let Some(peer) = row.assignment.id.strip_prefix(PEER_PREFIX) {
-                format!("peer:{peer} · 联邦导出")
+                format!("peer:{peer}")
             } else if let Some(server) = find_mcp_server(model, &row.assignment.id) {
                 server.url.clone()
             } else {
-                format!("{} · {}", row.plugin_id, row.assignment.id)
+                format!("{}/{}", row.plugin_id, row.assignment.id)
             }
         }
         Capability::Skills => find_skill_meta(model, &row.assignment.id)
@@ -1469,50 +2293,13 @@ fn capability_drawer_subtitle(row: &MatrixRow, model: &DesktopModel) -> String {
     }
 }
 
-fn compact_host_or_url(url: &str) -> String {
-    let stripped = url
+fn strip_url_scheme(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    trimmed
         .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    stripped.split('/').next().unwrap_or(stripped).to_string()
-}
-
-fn kv_line(
-    key: &'static str,
-    value: impl Into<SharedString>,
-    mono: bool,
-    cx: &App,
-) -> impl IntoElement {
-    let tokens = zp_tokens(cx);
-    let c = tokens.colors;
-    let fonts = zp_fonts(cx);
-    let value_role = if mono {
-        tokens.typography.mono
-    } else {
-        tokens.typography.control
-    };
-
-    h_flex()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(tokens.spacing.md)
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(c.ink_3)
-                .zp_text(tokens.typography.label, &fonts)
-                .child(key),
-        )
-        .child(
-            div().flex_1().min_w_0().flex().justify_end().child(
-                div()
-                    .truncate()
-                    .text_color(c.ink_2)
-                    .zp_text(value_role, &fonts)
-                    .child(value.into()),
-            ),
-        )
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed)
+        .to_string()
 }
 
 // ============================================================================
@@ -1532,7 +2319,7 @@ mod tests {
     use crate::ui::state::{AssignmentToggleOutcome, DangerClickOutcome};
 
     #[test]
-    fn filter_and_counts_preserve_order_and_match_categories() {
+    fn filter_groups_and_subtitles_preserve_order_and_distinguish_paths() {
         let model = DesktopModel::from_demo(DemoMode::Normal, NavTab::Capabilities);
         let (assigned, total) = capability_assigned_counts(&model);
         assert!(total >= 8);
@@ -1542,10 +2329,64 @@ mod tests {
         assert_eq!(all.len(), total);
 
         let mcp = filter_capability_rows(&model, CapabilityFilter::Mcp, "");
+        let search = filter_capability_rows(&model, CapabilityFilter::Search, "");
         let skills = filter_capability_rows(&model, CapabilityFilter::Skills, "");
-        assert_eq!(mcp.len() + skills.len(), total);
-        assert!(mcp.iter().all(|r| r.capability == Capability::Mcp));
-        assert!(skills.iter().all(|r| r.capability == Capability::Skills));
+        assert!(!mcp.is_empty());
+        assert!(!search.is_empty());
+        assert!(!skills.is_empty());
+        assert_eq!(mcp.len() + search.len() + skills.len(), total);
+        assert!(
+            mcp.iter()
+                .all(|r| capability_group(r) == CapabilityGroup::Mcp)
+        );
+        assert!(
+            search
+                .iter()
+                .all(|r| capability_group(r) == CapabilityGroup::Search)
+        );
+        assert!(
+            skills
+                .iter()
+                .all(|r| capability_group(r) == CapabilityGroup::Skills)
+        );
+
+        // 分组顺序固定为 MCP -> 联网搜索 -> Skills
+        let groups = grouped_capability_rows(&all);
+        let group_kinds: Vec<CapabilityGroup> = groups.iter().map(|(g, _)| *g).collect();
+        assert_eq!(
+            group_kinds,
+            vec![
+                CapabilityGroup::Mcp,
+                CapabilityGroup::Search,
+                CapabilityGroup::Skills
+            ]
+        );
+
+        // 技能路径压缩后保留唯一目录名，避免截断成相同前缀
+        assert_eq!(
+            compact_skill_path("~/.zenpie/data/skills/rust-review/SKILL.md"),
+            "skills/rust-review"
+        );
+        let skill_sub = capability_row_subtitle(&skills[0], &model);
+        assert!(skill_sub.starts_with("skills/"), "实际副标题: {skill_sub}");
+
+        // 写入位置准确映射不同 Agent 的配置键
+        let claude = model.find_agent("claude").expect("claude agent");
+        let zed = model.find_agent("zed").expect("zed agent");
+        let codex = model.find_agent("codex").expect("codex agent");
+        let ctx_row = model.find_matrix_row_by_id("context7").expect("context7");
+        assert_eq!(
+            agent_write_location(claude, ctx_row).1,
+            "mcpServers.context7"
+        );
+        assert_eq!(
+            agent_write_location(zed, ctx_row).1,
+            "context_servers.context7"
+        );
+        assert_eq!(
+            agent_write_location(codex, ctx_row).1,
+            "mcp_servers.context7"
+        );
 
         let filtered = filter_capability_rows(&model, CapabilityFilter::All, "context7");
         assert_eq!(filtered.len(), 1);
@@ -1594,11 +2435,85 @@ mod tests {
         let (worst_view, worst_vcx) =
             cx.add_window_view(|window, cx| CapabilitiesView::new(worst_store.clone(), window, cx));
         worst_vcx.update(|window, cx| {
-            // 打开单选抽屉渲染长 URL / CJK / emoji
             let first_id = worst_view.read(cx).visible_ids(cx)[0].clone();
             worst_store.update(cx, |s, cx| s.click_capability_row(&first_id, cx));
             window.draw(cx).clear(cx);
             assert!(worst_store.read(cx).model().capabilities_drawer_open);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn capabilities_inline_intake_load_mode_and_fade_intensity_work(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_capabilities_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Capabilities, cx));
+        let (view, vcx) =
+            cx.add_window_view(|window, cx| CapabilitiesView::new(store.clone(), window, cx));
+
+        vcx.update(|window, cx| {
+            // 1. 行内 JSON 导入校验：无效 JSON 给出错误反馈，合法 mcpServers JSON 识别并清空输入框
+            let intake = view.read(cx).intake_input().clone();
+            intake.update(cx, |state, cx| {
+                state.set_value("{invalid", window, cx);
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            assert_eq!(
+                view.read(cx).intake_feedback().map(|(_, t)| t),
+                Some(StatusTone::Err)
+            );
+            window.draw(cx).clear(cx);
+
+            intake.update(cx, |state, cx| {
+                state.set_value(
+                    r#"{"mcpServers":{"notion":{"url":"https://mcp.notion.com/mcp"}}}"#,
+                    window,
+                    cx,
+                );
+            });
+            view.update(cx, |v, cx| v.submit_intake(window, cx));
+            assert_eq!(
+                view.read(cx).intake_feedback().map(|(_, t)| t),
+                Some(StatusTone::Live)
+            );
+            assert!(view.read(cx).intake_input().read(cx).value().is_empty());
+
+            // 2. 加载方式（常驻 / 按需）交互切换
+            let ctx_row = store
+                .read(cx)
+                .model()
+                .find_matrix_row_by_id("context7")
+                .expect("context7")
+                .clone();
+            assert_eq!(
+                view.read(cx).effective_load_mode(&ctx_row),
+                LoadMode::Static
+            );
+            view.update(cx, |v, cx| {
+                v.set_load_mode("context7", LoadMode::Dynamic, cx)
+            });
+            assert_eq!(
+                view.read(cx).effective_load_mode(&ctx_row),
+                LoadMode::Dynamic
+            );
+
+            // 3. 测活点亮 1.4s 褪色强度读数
+            store.update(cx, |s, cx| s.click_capability_row("context7", cx));
+            view.update(cx, |v, cx| v.trigger_mcp_test("context7", cx));
+            let initial_intensity = {
+                let model = store.read(cx).model();
+                view.read(cx).event_lit_intensity_for(model, "mcp:context7")
+            };
+            assert!(
+                initial_intensity > 0.8,
+                "刚测活时亮起强度应接近 1.0，实际 {initial_intensity}"
+            );
+            window.draw(cx).clear(cx);
         });
     }
 

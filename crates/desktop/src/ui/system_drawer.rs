@@ -2,18 +2,23 @@
 //!
 //! 遵循 `PRODUCT.md`（低频高级选项默认折叠）与 `DESIGN.md`（不新增第 4 个顶层页签）：
 //! - 仅在 `store.model().system_drawer` 为 `Some(section)` 时渲染 468px 右侧 `DetailDrawer`；
-//! - 顶部通过 `SegmentedUnderline` 在 6 个低频分区间原地切换：`插件` / `网络` / `日志` / `同步` / `联邦` / `更新`；
-//! - 内置 MCP / Skills Hub 开关（ADR-0014）、Stage 0 插件权限 Diff 审批面板（`ApprovalDialogModel`）、
-//!   网络代理探测、诊断日志尾部只读预览、跨设备 Git 同步、多节点联邦安全域与 OTA 更新全部接入 `DesktopStore`。
+//! - 顶部通过 `SegmentedUnderline` 在 6 个低频分区间原地淡入切换：`插件` / `网络` / `日志` / `同步` / `联邦` / `更新`；
+//! - 遵循 `The Jobs Rule` 与 `The Hairline Within Rule`：抽屉内全宽发丝线分区，零框中框卡片、零 `·` 拼接、零教学说明；
+//! - 遵循 `The Status-Only Color Rule` 与 `The Real Event Rule`：静态健康态（`Online` / `UpToDate` / `Ready`）保持中性墨色，
+//!   `live_fg` 严格保留给 1.4s 真实事件亮起并通过重绘循环平滑褪回；
+//! - 遵循 `The Fixed Position Rule`：全部二次确认危险按钮与动态文案按钮均固定宽度，防止挤动相邻控件。
 
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
+    App, AsyncApp, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    px,
 };
 use zenpie_api::{NetworkZone, PeerHealth, SyncResolutionChoice};
 use zenpie_x::ota::UpdateState;
@@ -22,11 +27,17 @@ use crate::plugins::ApprovalDialogModel;
 use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
 use crate::tokens::px_to_rems;
 use crate::ui::components::{DetailDrawer, SegmentItem, SegmentedUnderline, StatusTone, ZpButton};
-use crate::ui::state::{DangerAction, DesktopStore, SystemSection};
+use crate::ui::state::{
+    DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, SystemSection,
+};
+
+const LIVE_FADE_TICK_MS: u64 = 33;
 
 /// 468px 低频系统抽屉视图（观察 `Entity<DesktopStore>`，仅在 `system_drawer` 打开时渲染）。
 pub struct SystemDrawerView {
     store: Entity<DesktopStore>,
+    network_lit_started: Option<Instant>,
+    live_fade_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -39,13 +50,18 @@ impl fmt::Debug for SystemDrawerView {
 impl SystemDrawerView {
     /// 创建低频系统抽屉视图并订阅 `DesktopStore` 状态变更。
     pub fn new(store: Entity<DesktopStore>, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&store, |_, _, cx| {
+        let sub = cx.observe(&store, |this, store, cx| {
+            this.sync_lit_events(&store, cx);
             cx.notify();
         });
-        Self {
-            store,
+        let mut view = Self {
+            store: store.clone(),
+            network_lit_started: None,
+            live_fade_task: None,
             _subscriptions: vec![sub],
-        }
+        };
+        view.sync_lit_events(&store, cx);
+        view
     }
 
     /// 返回当前打开的系统抽屉分区（未打开时返回 `None`）。
@@ -53,11 +69,80 @@ impl SystemDrawerView {
         self.store.read(cx).model().system_drawer
     }
 
+    /// 触发代理连通性探测并启动 1.4s `live` 褪色循环。
+    pub fn trigger_network_test(&mut self, cx: &mut Context<Self>) {
+        self.network_lit_started = Some(Instant::now());
+        self.store
+            .update(cx, |s, cx| s.test_network_proxy(None, None, cx));
+        self.ensure_live_fade_loop(cx);
+        cx.notify();
+    }
+
+    /// 返回 `network:proxy` 当前的 1.4s 亮起强度（`1.0` 刚触发 → `0.0` 褪回中性色）。
+    pub fn network_lit_intensity(&self, model: &DesktopModel) -> f32 {
+        if !model.is_demo() {
+            return model.event_lit_intensity("network:proxy", model.now_ms());
+        }
+        let base_now = model.now_ms();
+        let effective_now = self.network_lit_started.map_or(base_now, |started| {
+            base_now.saturating_add(started.elapsed().as_millis() as u64)
+        });
+        model.event_lit_intensity("network:proxy", effective_now)
+    }
+
+    fn sync_lit_events(&mut self, store: &Entity<DesktopStore>, cx: &mut Context<Self>) {
+        let is_lit = {
+            let model = store.read(cx).model();
+            model.is_event_lit("network:proxy", model.now_ms())
+        };
+        if is_lit {
+            self.network_lit_started.get_or_insert_with(Instant::now);
+            self.ensure_live_fade_loop(cx);
+        }
+    }
+
+    fn ensure_live_fade_loop(&mut self, cx: &mut Context<Self>) {
+        let active = self.network_lit_intensity(self.store.read(cx).model()) > 0.0;
+        if self.live_fade_task.is_some() || !active {
+            return;
+        }
+        let step_ms = if cx.reduce_motion() {
+            EVENT_LIT_DURATION_MS + 16
+        } else {
+            LIVE_FADE_TICK_MS
+        };
+        self.live_fade_task = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(step_ms))
+                    .await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        let intensity = view.network_lit_intensity(view.store.read(cx).model());
+                        cx.notify();
+                        if intensity > 0.0 {
+                            true
+                        } else {
+                            view.network_lit_started = None;
+                            view.live_fade_task = None;
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn render_section_tabs(
         &self,
         active: SystemSection,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
         let model = self.store.read(cx).model();
         let has_plugin_notice =
             model.pending_approval().is_some() || model.local_plugins().update_count > 0;
@@ -81,13 +166,20 @@ impl SystemDrawerView {
             .collect();
 
         let store = self.store.clone();
-        SegmentedUnderline::new("system-drawer-section-tabs", items, active.id()).on_select(
-            move |id: &SharedString, _, cx| {
-                if let Some(target) = section_from_id(id.as_ref()) {
-                    store.update(cx, |s, cx| s.open_system_drawer(target, cx));
-                }
-            },
-        )
+        div()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.sm)
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                SegmentedUnderline::new("system-drawer-section-tabs", items, active.id())
+                    .on_select(move |id: &SharedString, _, cx| {
+                        if let Some(target) = section_from_id(id.as_ref()) {
+                            store.update(cx, |s, cx| s.open_system_drawer(target, cx));
+                        }
+                    }),
+            )
     }
 
     fn render_plugins_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -107,56 +199,71 @@ impl SystemDrawerView {
         let store_skills = self.store.clone();
         let store_sync = self.store.clone();
 
-        // 1. 内置核心中枢（ADR-0014）
+        // 1. 内置核心中枢（ADR-0014），全宽发丝线分区
         let hubs_section = v_flex()
-            .gap(tokens.spacing.sm)
-            .child(section_heading("内置核心中枢", cx))
+            .w_full()
+            .border_b_1()
+            .border_color(c.line)
             .child(
-                v_flex()
-                    .w_full()
-                    .border_t_1()
-                    .border_color(c.line)
-                    .child(hub_toggle_row(
-                        "system-hub-mcp",
-                        "内置 MCP Hub",
-                        "mcp-hub · 远程服务与内置联网搜索",
-                        mcp_enabled,
-                        move |next, cx| {
-                            store_mcp.update(cx, |s, cx| s.set_mcp_enabled(next, cx));
-                        },
-                        cx,
-                    ))
-                    .child(hub_toggle_row(
-                        "system-hub-skills",
-                        "内置 Skills Hub",
-                        "skills-hub · 本机技能索引与按 Agent 隔离",
-                        skills_enabled,
-                        move |next, cx| {
-                            store_skills.update(cx, |s, cx| s.set_skills_enabled(next, cx));
-                        },
-                        cx,
-                    )),
-            );
+                div()
+                    .px(tokens.spacing.xl)
+                    .pt(tokens.spacing.lg)
+                    .pb(tokens.spacing.sm)
+                    .child(section_heading("内置核心中枢", cx)),
+            )
+            .child(hub_toggle_row(
+                "system-hub-mcp",
+                "内置 MCP Hub",
+                "远程服务与内置联网搜索",
+                mcp_enabled,
+                move |next, cx| {
+                    store_mcp.update(cx, |s, cx| s.set_mcp_enabled(next, cx));
+                },
+                cx,
+            ))
+            .child(hub_toggle_row(
+                "system-hub-skills",
+                "内置 Skills Hub",
+                "本机技能索引与按 Agent 隔离",
+                skills_enabled,
+                move |next, cx| {
+                    store_skills.update(cx, |s, cx| s.set_skills_enabled(next, cx));
+                },
+                cx,
+            ));
 
-        // 2. Stage 0 权限 Diff 审批确认面板（ApprovalDialogModel）
+        // 2. Stage 0 权限 Diff 审批确认区（全宽发丝线分区，无框中框）
         let approval_panel = approval
             .as_ref()
             .map(|dialog| self.render_approval_panel(dialog, cx).into_any_element());
 
         // 3. 本地已装插件清单
-        let mut installed_section = v_flex().gap(tokens.spacing.sm).child(
+        let mut installed_section = v_flex().w_full().border_b_1().border_color(c.line).child(
             h_flex()
                 .w_full()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
                 .items_center()
                 .justify_between()
                 .gap(tokens.spacing.sm)
-                .child(section_heading(
-                    format!("本地已装插件（{}）", installed.len()),
-                    cx,
-                ))
+                .child(
+                    h_flex()
+                        .items_baseline()
+                        .gap(tokens.spacing.xs)
+                        .child(section_heading("本地已装插件", cx))
+                        .child(
+                            div()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
+                                .child(installed.len().to_string()),
+                        ),
+                )
                 .child(
                     ZpButton::new("system-plugins-sync")
                         .small()
+                        .fixed_width(px(76.0))
                         .label(if syncing {
                             "同步中…"
                         } else {
@@ -172,18 +279,14 @@ impl SystemDrawerView {
         if installed.is_empty() {
             installed_section = installed_section.child(
                 div()
-                    .py(tokens.spacing.md)
-                    .px(tokens.spacing.md)
-                    .bg(c.bench)
-                    .rounded(tokens.radius.sm)
-                    .border_1()
-                    .border_color(c.line)
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("当前仅运行内置核心中枢，尚未安装额外外部插件"),
             );
         } else {
-            let mut list = v_flex().w_full().border_t_1().border_color(c.line);
+            let mut list = v_flex().w_full();
             for plugin in installed {
                 let plugin_id = plugin.id.clone();
                 let host = plugin.host;
@@ -193,11 +296,7 @@ impl SystemDrawerView {
                     host,
                 };
                 let armed = model.is_danger_armed(&danger);
-                let remove_label = if armed {
-                    danger.confirm_label()
-                } else {
-                    "卸载"
-                };
+                let remove_label = if armed { "确认卸载" } else { "卸载" };
 
                 let store_toggle = self.store.clone();
                 let id_toggle = plugin_id.clone();
@@ -213,8 +312,9 @@ impl SystemDrawerView {
                             plugin_id
                         )))
                         .w_full()
+                        .px(tokens.spacing.xl)
                         .py(tokens.spacing.sm)
-                        .border_b_1()
+                        .border_t_1()
                         .border_color(c.line)
                         .gap(tokens.spacing.xs)
                         .child(
@@ -227,6 +327,7 @@ impl SystemDrawerView {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
+                                        .gap(tokens.spacing.xxs)
                                         .child(
                                             div()
                                                 .truncate()
@@ -235,17 +336,39 @@ impl SystemDrawerView {
                                                 .child(plugin.name),
                                         )
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .child(format!(
-                                                    "{} · v{} · {} · {}",
-                                                    plugin_id,
-                                                    plugin.version,
-                                                    host.label(),
-                                                    plugin.kind
-                                                )),
+                                            h_flex()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(tokens.spacing.sm)
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.mono, &fonts)
+                                                        .child(plugin_id.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.mono, &fonts)
+                                                        .zp_tabular_nums()
+                                                        .child(format!("v{}", plugin.version)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.label, &fonts)
+                                                        .child(host.label()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.mono, &fonts)
+                                                        .child(plugin.kind),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -267,6 +390,7 @@ impl SystemDrawerView {
                                         "system-plugin-toggle-{plugin_id}"
                                     )))
                                     .small()
+                                    .fixed_width(px(52.0))
                                     .label(if enabled { "停用" } else { "启用" })
                                     .on_click(
                                         move |_, _, cx| {
@@ -308,6 +432,7 @@ impl SystemDrawerView {
                                     )))
                                     .danger()
                                     .small()
+                                    .fixed_width(px(84.0))
                                     .confirm_pending(armed)
                                     .label(remove_label)
                                     .on_click(
@@ -328,23 +453,35 @@ impl SystemDrawerView {
         let slots_section = if slots.is_empty() {
             None
         } else {
-            let mut box_el = v_flex().w_full().border_t_1().border_color(c.line);
+            let mut box_el = v_flex().w_full();
             for slot in slots {
                 let active_text = slot.active_id.unwrap_or_else(|| "内置默认".to_string());
                 box_el = box_el.child(
                     h_flex()
                         .w_full()
                         .h(tokens.height.dense_row)
-                        .border_b_1()
+                        .px(tokens.spacing.xl)
+                        .border_t_1()
                         .border_color(c.line)
                         .items_center()
                         .justify_between()
                         .gap(tokens.spacing.sm)
                         .child(
-                            div()
-                                .text_color(c.ink_2)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(format!("{} ({})", slot.slot, slot.host.label())),
+                            h_flex()
+                                .items_center()
+                                .gap(tokens.spacing.sm)
+                                .child(
+                                    div()
+                                        .text_color(c.ink_2)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .child(slot.slot),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child(slot.host.label()),
+                                ),
                         )
                         .child(
                             div()
@@ -357,8 +494,14 @@ impl SystemDrawerView {
             }
             Some(
                 v_flex()
-                    .gap(tokens.spacing.sm)
-                    .child(section_heading("独占槽位", cx))
+                    .w_full()
+                    .child(
+                        div()
+                            .px(tokens.spacing.xl)
+                            .pt(tokens.spacing.lg)
+                            .pb(tokens.spacing.sm)
+                            .child(section_heading("独占槽位", cx)),
+                    )
                     .child(box_el),
             )
         };
@@ -366,7 +509,6 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-plugins")
             .w_full()
-            .gap(tokens.spacing.lg)
             .child(hubs_section)
             .when_some(approval_panel, |this, panel| this.child(panel))
             .child(installed_section)
@@ -383,9 +525,9 @@ impl SystemDrawerView {
         let fonts = zp_fonts(cx);
 
         let (bg, border, title_color) = if dialog.high_risk_amber {
-            (c.warn_soft, c.warn_line, c.warn)
+            (c.warn_soft, c.warn_line, c.warn_fg)
         } else {
-            (c.bench, c.line_strong, c.ink)
+            (c.bench, c.line, c.ink)
         };
 
         let version_transition = match &dialog.from_version {
@@ -403,24 +545,43 @@ impl SystemDrawerView {
                 dialog.plugin_id
             )))
             .w_full()
-            .p(tokens.spacing.md)
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
             .bg(bg)
-            .rounded(tokens.radius.md)
-            .border_1()
+            .border_b_1()
             .border_color(border)
             .gap(tokens.spacing.sm)
             .child(
                 h_flex()
+                    .w_full()
                     .items_center()
-                    .gap(tokens.spacing.xs)
-                    .when(dialog.high_risk_amber, |this| {
-                        this.child(div().size(px(5.0)).bg(c.warn))
-                    })
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(tokens.spacing.xs)
+                            .when(dialog.high_risk_amber, |this| {
+                                this.child(
+                                    div()
+                                        .size(tokens.layout.status_dot_size)
+                                        .rounded(tokens.radius.full)
+                                        .bg(c.warn),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_color(title_color)
+                                    .zp_text(tokens.typography.name, &fonts)
+                                    .child("Stage 0 权限 Diff 审批"),
+                            ),
+                    )
                     .child(
                         div()
-                            .text_color(title_color)
-                            .zp_text(tokens.typography.name, &fonts)
-                            .child(format!("Stage 0 权限 Diff 审批 · {}", dialog.plugin_id)),
+                            .truncate()
+                            .text_color(c.ink_2)
+                            .zp_text(tokens.typography.mono, &fonts)
+                            .child(dialog.plugin_id.clone()),
                     ),
             )
             .child(
@@ -451,7 +612,7 @@ impl SystemDrawerView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(c.warn)
+                                .text_color(c.warn_fg)
                                 .zp_text(tokens.typography.label, &fonts)
                                 .child(format!("+ {}", line.category)),
                         )
@@ -508,7 +669,8 @@ impl SystemDrawerView {
         let cfg = model.network_config().clone();
         let testing = model.is_network_testing();
         let test_result = model.network_test_result().cloned();
-        let is_lit = model.is_event_lit("network:proxy", model.now_ms());
+        let lit_intensity = self.network_lit_intensity(model);
+        let lit_alpha = ease_out_cubic(lit_intensity);
 
         let mode_items = vec![
             SegmentItem::new("system", "跟随系统"),
@@ -541,6 +703,11 @@ impl SystemDrawerView {
             .unwrap_or_else(|| "无（直连）".to_string());
 
         let mut status_block = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .border_b_1()
+            .border_color(c.line)
             .gap(tokens.spacing.sm)
             .child(section_heading("本机代理配置", cx))
             .child(mode_selector)
@@ -567,12 +734,14 @@ impl SystemDrawerView {
             status_block = status_block.child(kv_row("绕过规则", cfg.no_proxy.clone(), true, cx));
         }
 
-        let store_test = self.store.clone();
         let test_section = v_flex()
-            .gap(tokens.spacing.sm)
+            .w_full()
             .child(
                 h_flex()
                     .w_full()
+                    .px(tokens.spacing.xl)
+                    .pt(tokens.spacing.lg)
+                    .pb(tokens.spacing.sm)
                     .items_center()
                     .justify_between()
                     .gap(tokens.spacing.sm)
@@ -580,41 +749,71 @@ impl SystemDrawerView {
                     .child(
                         ZpButton::new("system-network-test")
                             .small()
+                            .fixed_width(px(96.0))
                             .label(if testing {
                                 "探测中…"
                             } else {
                                 "测试代理连通"
                             })
                             .disabled(testing)
-                            .on_click(move |_, _, cx| {
-                                store_test.update(cx, |s, cx| s.test_network_proxy(None, None, cx));
-                            }),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_network_test(cx);
+                            })),
                     ),
             )
             .child(match test_result {
                 Some(Ok(res)) => {
-                    let tone_color = if is_lit { c.live } else { c.ink };
+                    let tone_color = if lit_alpha > 0.01 {
+                        c.ink.blend(c.live_fg.opacity(lit_alpha))
+                    } else {
+                        c.ink
+                    };
                     v_flex()
                         .id("system-network-test-ok")
-                        .p(tokens.spacing.md)
-                        .bg(c.bench)
-                        .rounded(tokens.radius.sm)
-                        .border_1()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .py(tokens.spacing.md)
+                        .border_t_1()
                         .border_color(c.line)
-                        .gap(tokens.spacing.xs)
+                        .gap(tokens.spacing.sm)
                         .child(
                             h_flex()
+                                .w_full()
                                 .items_center()
-                                .gap(tokens.spacing.xs)
-                                .when(is_lit, |this| this.child(div().size(px(4.0)).bg(c.live)))
+                                .justify_between()
+                                .gap(tokens.spacing.sm)
                                 .child(
                                     div()
-                                        .text_color(tone_color)
-                                        .zp_text(tokens.typography.mono, &fonts)
-                                        .child(format!(
-                                            "HTTP {} · {}ms",
-                                            res.status, res.latency_ms
-                                        )),
+                                        .text_color(c.ink_3)
+                                        .zp_text(tokens.typography.label, &fonts)
+                                        .child("探测结果"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(tokens.spacing.sm)
+                                        .when(lit_alpha > 0.01, |this| {
+                                            this.child(
+                                                div()
+                                                    .size(tokens.layout.status_dot_size)
+                                                    .rounded(tokens.radius.full)
+                                                    .bg(c.live.opacity(lit_alpha)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_color(tone_color)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(format!("HTTP {}", res.status)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(tone_color)
+                                                .zp_text(tokens.typography.mono, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(format!("{}ms", res.latency_ms)),
+                                        ),
                                 ),
                         )
                         .child(kv_row("探测目标", res.test_url, true, cx))
@@ -623,20 +822,27 @@ impl SystemDrawerView {
                 }
                 Some(Err(err)) => v_flex()
                     .id("system-network-test-err")
-                    .p(tokens.spacing.md)
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
                     .bg(c.err_soft)
-                    .rounded(tokens.radius.sm)
-                    .border_1()
+                    .border_t_1()
+                    .border_b_1()
                     .border_color(c.err_line)
                     .gap(tokens.spacing.xs)
                     .child(
                         h_flex()
                             .items_center()
                             .gap(tokens.spacing.xs)
-                            .child(div().size(px(4.0)).bg(c.err))
                             .child(
                                 div()
-                                    .text_color(c.err)
+                                    .size(tokens.layout.status_dot_size)
+                                    .rounded(tokens.radius.full)
+                                    .bg(c.err),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.err_fg)
                                     .zp_text(tokens.typography.control, &fonts)
                                     .child("代理探测失败"),
                             ),
@@ -649,7 +855,8 @@ impl SystemDrawerView {
                     )
                     .into_any_element(),
                 None => div()
-                    .py(tokens.spacing.sm)
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("尚未执行代理连通性探测")
@@ -659,7 +866,6 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-network")
             .w_full()
-            .gap(tokens.spacing.lg)
             .child(status_block)
             .child(test_section)
     }
@@ -687,6 +893,9 @@ impl SystemDrawerView {
 
         let header = h_flex()
             .w_full()
+            .px(tokens.spacing.xl)
+            .pt(tokens.spacing.lg)
+            .pb(tokens.spacing.sm)
             .items_center()
             .justify_between()
             .gap(tokens.spacing.sm)
@@ -694,6 +903,7 @@ impl SystemDrawerView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .gap(tokens.spacing.xxs)
                     .child(section_heading("日志文件", cx))
                     .child(
                         div()
@@ -734,14 +944,17 @@ impl SystemDrawerView {
 
         let files_list = if files.is_empty() {
             div()
-                .py(tokens.spacing.sm)
+                .px(tokens.spacing.xl)
+                .pb(tokens.spacing.lg)
+                .border_b_1()
+                .border_color(c.line)
                 .text_color(c.ink_3)
                 .zp_text(tokens.typography.body, &fonts)
                 .child("目录中暂无持久化日志文件")
                 .into_any_element()
         } else {
             let selected_file = current_tail.as_ref().map(|(f, _)| f.as_str());
-            let mut list = v_flex().w_full().border_t_1().border_color(c.line);
+            let mut list = v_flex().w_full().border_b_1().border_color(c.line);
             for file in &files {
                 let is_active = selected_file == Some(file.name.as_str());
                 let file_name = file.name.clone();
@@ -751,14 +964,14 @@ impl SystemDrawerView {
                         .id(SharedString::from(format!("system-log-file-{}", file.name)))
                         .w_full()
                         .h(tokens.height.dense_row)
-                        .px(tokens.spacing.sm)
+                        .px(tokens.spacing.xl)
                         .bg(if is_active { c.bench } else { c.slab })
-                        .border_b_1()
+                        .border_t_1()
                         .border_color(c.line)
                         .items_center()
                         .justify_between()
                         .gap(tokens.spacing.sm)
-                        .hover(move |s| s.bg(c.hover))
+                        .hover(move |s| s.bg(c.hover_on(if is_active { c.bench } else { c.slab })))
                         .on_click(move |_, _, cx| {
                             store_tail
                                 .update(cx, |s, cx| s.load_log_tail(file_name.clone(), 200, cx));
@@ -775,6 +988,7 @@ impl SystemDrawerView {
                                 .flex_shrink_0()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
                                 .child(format_bytes(file.size_bytes)),
                         ),
                 );
@@ -782,15 +996,15 @@ impl SystemDrawerView {
             list.into_any_element()
         };
 
-        let (preview_title, preview_body) = if loading {
-            ("尾部预览".to_string(), "正在加载日志尾部…".to_string())
+        let (preview_heading, preview_file, preview_body) = if loading {
+            ("尾部预览", None, "正在加载日志尾部…".to_string())
         } else if let Some((name, content)) = current_tail {
             let text = if content.trim().is_empty() {
                 "文件当前为空".to_string()
             } else {
                 content
             };
-            (format!("尾部预览 · {name}"), text)
+            ("尾部预览", Some(name), text)
         } else if !live_logs.is_empty() {
             let formatted = live_logs
                 .iter()
@@ -808,28 +1022,45 @@ impl SystemDrawerView {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            ("实时网关日志".to_string(), formatted)
+            ("实时网关日志", None, formatted)
         } else {
-            (
-                "尾部预览".to_string(),
-                "点击上方日志文件或「刷新日志」查看尾部输出".to_string(),
-            )
+            ("尾部预览", None, "暂无日志内容".to_string())
         };
 
         let tail_preview = v_flex()
-            .gap(tokens.spacing.xs)
-            .child(section_heading(preview_title, cx))
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(tokens.spacing.xl)
+                    .pt(tokens.spacing.lg)
+                    .pb(tokens.spacing.sm)
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.sm)
+                    .child(section_heading(preview_heading, cx))
+                    .when_some(preview_file, |this, name| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .child(name),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .id("system-logs-tail-preview")
                     .w_full()
                     .min_h(px_to_rems(160.0))
-                    .max_h(px_to_rems(280.0))
+                    .max_h(px_to_rems(320.0))
                     .overflow_y_scrollbar()
-                    .p(tokens.spacing.md)
+                    .px(tokens.spacing.xl)
+                    .py(tokens.spacing.md)
                     .bg(c.bench)
-                    .rounded(tokens.radius.sm)
-                    .border_1()
+                    .border_t_1()
+                    .border_b_1()
                     .border_color(c.line)
                     .text_color(c.ink_2)
                     .zp_text(tokens.typography.mono, &fonts)
@@ -839,7 +1070,6 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-logs")
             .w_full()
-            .gap(tokens.spacing.lg)
             .child(header)
             .child(files_list)
             .child(tail_preview)
@@ -885,6 +1115,7 @@ impl SystemDrawerView {
 
         let actions_bar = h_flex()
             .w_full()
+            .pt(tokens.spacing.xs)
             .items_center()
             .gap(tokens.spacing.sm)
             .child(
@@ -913,7 +1144,12 @@ impl SystemDrawerView {
                     }),
             );
 
-        let mut summary = v_flex()
+        let summary = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .border_b_1()
+            .border_color(c.line)
             .gap(tokens.spacing.sm)
             .child(section_heading("跨设备 Git 同步", cx))
             .child(kv_row("同步状态", status_text, false, cx))
@@ -921,111 +1157,152 @@ impl SystemDrawerView {
             .child(kv_row("私有仓库", remote_text, true, cx))
             .child(kv_row("分支", branch_text, true, cx))
             .child(kv_row("最近提交", last_commit, true, cx))
-            .child(kv_row(
-                "变更队列",
-                format!(
-                    "待推送 {} · 待拉取 {} · 冲突 {}",
-                    sync.local_ahead.len(),
-                    sync.remote_ahead.len(),
-                    sync.conflicts.len()
-                ),
-                true,
-                cx,
-            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(tokens.spacing.md)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(c.ink_3)
+                            .zp_text(tokens.typography.label, &fonts)
+                            .child("变更队列"),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(tokens.spacing.md)
+                            .child(
+                                div()
+                                    .text_color(c.ink_2)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(format!("待推送 {}", sync.local_ahead.len())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c.ink_2)
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(format!("待拉取 {}", sync.remote_ahead.len())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(if sync.conflicts.is_empty() {
+                                        c.ink_3
+                                    } else {
+                                        c.err_fg
+                                    })
+                                    .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_tabular_nums()
+                                    .child(format!("冲突 {}", sync.conflicts.len())),
+                            ),
+                    ),
+            )
             .child(actions_bar);
 
-        if !sync.conflicts.is_empty() {
-            let mut conflicts_box = v_flex()
-                .id("system-sync-conflicts")
-                .gap(tokens.spacing.sm)
-                .child(
+        let conflicts_section =
+            if sync.conflicts.is_empty() {
+                None
+            } else {
+                let mut conflicts_box = v_flex().id("system-sync-conflicts").w_full().child(
                     h_flex()
+                        .w_full()
+                        .px(tokens.spacing.xl)
+                        .pt(tokens.spacing.lg)
+                        .pb(tokens.spacing.sm)
                         .items_center()
                         .gap(tokens.spacing.xs)
-                        .child(div().size(px(4.0)).bg(c.err))
                         .child(
                             div()
-                                .text_color(c.err)
+                                .size(tokens.layout.status_dot_size)
+                                .rounded(tokens.radius.full)
+                                .bg(c.err),
+                        )
+                        .child(
+                            div()
+                                .text_color(c.err_fg)
                                 .zp_text(tokens.typography.headline, &fonts)
+                                .zp_tabular_nums()
                                 .child(format!("待逐项裁决冲突（{}）", sync.conflicts.len())),
                         ),
                 );
-            for conflict in sync.conflicts {
-                let path_keep = conflict.path.clone();
-                let path_accept = conflict.path.clone();
-                let store_keep = self.store.clone();
-                let store_accept = self.store.clone();
-                conflicts_box = conflicts_box.child(
-                    v_flex()
-                        .id(SharedString::from(format!(
-                            "system-sync-conflict-{}",
-                            conflict.path
-                        )))
-                        .p(tokens.spacing.sm)
-                        .bg(c.err_soft)
-                        .rounded(tokens.radius.sm)
-                        .border_1()
-                        .border_color(c.err_line)
-                        .gap(tokens.spacing.xs)
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(c.ink)
-                                .zp_text(tokens.typography.mono, &fonts)
-                                .child(conflict.path),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_end()
+                for conflict in sync.conflicts {
+                    let path_keep = conflict.path.clone();
+                    let path_accept = conflict.path.clone();
+                    let store_keep = self.store.clone();
+                    let store_accept = self.store.clone();
+                    conflicts_box =
+                        conflicts_box.child(
+                            v_flex()
+                                .id(SharedString::from(format!(
+                                    "system-sync-conflict-{}",
+                                    conflict.path
+                                )))
+                                .w_full()
+                                .px(tokens.spacing.xl)
+                                .py(tokens.spacing.sm)
+                                .bg(c.err_soft)
+                                .border_t_1()
+                                .border_color(c.err_line)
                                 .gap(tokens.spacing.xs)
                                 .child(
-                                    ZpButton::new(SharedString::from(format!(
-                                        "system-sync-keep-{path_keep}"
-                                    )))
-                                    .small()
-                                    .label("保留本机")
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            store_keep.update(cx, |s, cx| {
-                                                s.sync_resolve(
-                                                    path_keep.clone(),
-                                                    SyncResolutionChoice::KeepLocal,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ),
+                                    div()
+                                        .truncate()
+                                        .text_color(c.ink)
+                                        .zp_text(tokens.typography.mono, &fonts)
+                                        .child(conflict.path),
                                 )
                                 .child(
-                                    ZpButton::new(SharedString::from(format!(
-                                        "system-sync-accept-{path_accept}"
-                                    )))
-                                    .small()
-                                    .label("采纳远端")
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            store_accept.update(cx, |s, cx| {
-                                                s.sync_resolve(
-                                                    path_accept.clone(),
-                                                    SyncResolutionChoice::AcceptRemote,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    ),
+                                    h_flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(tokens.spacing.xs)
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "system-sync-keep-{path_keep}"
+                                            )))
+                                            .small()
+                                            .label("保留本机")
+                                            .on_click(move |_, _, cx| {
+                                                store_keep.update(cx, |s, cx| {
+                                                    s.sync_resolve(
+                                                        path_keep.clone(),
+                                                        SyncResolutionChoice::KeepLocal,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
+                                        .child(
+                                            ZpButton::new(SharedString::from(format!(
+                                                "system-sync-accept-{path_accept}"
+                                            )))
+                                            .small()
+                                            .label("采纳远端")
+                                            .on_click(move |_, _, cx| {
+                                                store_accept.update(cx, |s, cx| {
+                                                    s.sync_resolve(
+                                                        path_accept.clone(),
+                                                        SyncResolutionChoice::AcceptRemote,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        ),
                                 ),
-                        ),
-                );
-            }
-            summary = summary.child(conflicts_box);
-        }
+                        );
+                }
+                Some(conflicts_box)
+            };
 
         v_flex()
             .id("system-section-sync")
             .w_full()
-            .gap(tokens.spacing.lg)
             .child(summary)
+            .when_some(conflicts_section, |this, el| this.child(el))
     }
 
     fn render_federation_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1052,44 +1329,60 @@ impl SystemDrawerView {
         };
 
         let local_section = v_flex()
+            .w_full()
+            .px(tokens.spacing.xl)
+            .py(tokens.spacing.lg)
+            .border_b_1()
+            .border_color(c.line)
             .gap(tokens.spacing.sm)
             .child(section_heading("本机节点", cx))
             .child(kv_row("节点标识", local_id, true, cx))
             .child(kv_row("安全域", local_zone, false, cx))
             .child(kv_row("推理监听", inference_addr, true, cx));
 
-        let mut peers_section = v_flex()
-            .gap(tokens.spacing.sm)
-            .child(section_heading(format!("对等节点（{}）", peers.len()), cx));
+        let mut peers_section = v_flex().w_full().border_b_1().border_color(c.line).child(
+            h_flex()
+                .w_full()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
+                .items_baseline()
+                .gap(tokens.spacing.xs)
+                .child(section_heading("对等节点", cx))
+                .child(
+                    div()
+                        .text_color(c.ink_3)
+                        .zp_text(tokens.typography.label, &fonts)
+                        .zp_tabular_nums()
+                        .child(peers.len().to_string()),
+                ),
+        );
 
         if peers.is_empty() {
             peers_section = peers_section.child(
                 div()
-                    .py(tokens.spacing.md)
-                    .px(tokens.spacing.md)
-                    .bg(c.bench)
-                    .rounded(tokens.radius.sm)
-                    .border_1()
-                    .border_color(c.line)
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("尚未关联内网或远端联邦节点"),
             );
         } else {
-            let mut list = v_flex().w_full().border_t_1().border_color(c.line);
+            let mut list = v_flex().w_full();
             for peer in peers {
                 let peer_id = peer.id.clone();
-                let (health_label, health_color, show_cue) = match peer.health {
-                    PeerHealth::Online => ("在线", c.live, true),
-                    PeerHealth::Degraded => ("降级", c.warn, true),
-                    PeerHealth::Unreachable | _ => ("不可达", c.err, true),
+                // 遵循 Status-Only Color Rule：静态在线为中性墨色，仅降级/不可达着色
+                let (health_label, health_fg, dot_color) = match peer.health {
+                    PeerHealth::Online => ("在线", c.ink_2, None),
+                    PeerHealth::Degraded => ("降级", c.warn_fg, Some(c.warn)),
+                    PeerHealth::Unreachable | _ => ("不可达", c.err_fg, Some(c.err)),
                 };
                 let danger = DangerAction::RemovePeer {
                     id: peer_id.clone(),
                 };
                 let armed = model.is_danger_armed(&danger);
                 let remove_label = if armed {
-                    danger.confirm_label()
+                    "确认移除"
                 } else {
                     "移除节点"
                 };
@@ -1107,8 +1400,9 @@ impl SystemDrawerView {
                     v_flex()
                         .id(SharedString::from(format!("system-peer-row-{peer_id}")))
                         .w_full()
+                        .px(tokens.spacing.xl)
                         .py(tokens.spacing.sm)
-                        .border_b_1()
+                        .border_t_1()
                         .border_color(c.line)
                         .gap(tokens.spacing.xs)
                         .child(
@@ -1121,6 +1415,7 @@ impl SystemDrawerView {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
+                                        .gap(tokens.spacing.xxs)
                                         .child(
                                             div()
                                                 .truncate()
@@ -1133,16 +1428,32 @@ impl SystemDrawerView {
                                                 }),
                                         )
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(c.ink_3)
-                                                .zp_text(tokens.typography.mono, &fonts)
-                                                .child(format!(
-                                                    "{} · {} · {}",
-                                                    peer.zone.label(),
-                                                    latency_str,
-                                                    peer.inference_url
-                                                )),
+                                            h_flex()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(tokens.spacing.sm)
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.label, &fonts)
+                                                        .child(peer.zone.label()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.mono, &fonts)
+                                                        .zp_tabular_nums()
+                                                        .child(latency_str),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_color(c.ink_3)
+                                                        .zp_text(tokens.typography.mono, &fonts)
+                                                        .child(peer.inference_url),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -1150,12 +1461,17 @@ impl SystemDrawerView {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap(tokens.spacing.xs)
-                                        .when(show_cue, |this| {
-                                            this.child(div().size(px(4.0)).bg(health_color))
+                                        .when_some(dot_color, |this, dc| {
+                                            this.child(
+                                                div()
+                                                    .size(tokens.layout.status_dot_size)
+                                                    .rounded(tokens.radius.full)
+                                                    .bg(dc),
+                                            )
                                         })
                                         .child(
                                             div()
-                                                .text_color(health_color)
+                                                .text_color(health_fg)
                                                 .zp_text(tokens.typography.label, &fonts)
                                                 .child(health_label),
                                         ),
@@ -1168,13 +1484,23 @@ impl SystemDrawerView {
                                 .justify_between()
                                 .gap(tokens.spacing.sm)
                                 .child(
-                                    div()
-                                        .text_color(c.ink_3)
-                                        .zp_text(tokens.typography.label, &fonts)
-                                        .child(format!(
-                                            "模型 {} · MCP 工具 {}",
-                                            peer.model_count, peer.mcp_tool_count
-                                        )),
+                                    h_flex()
+                                        .items_center()
+                                        .gap(tokens.spacing.md)
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(format!("模型 {}", peer.model_count)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(c.ink_3)
+                                                .zp_text(tokens.typography.label, &fonts)
+                                                .zp_tabular_nums()
+                                                .child(format!("MCP {}", peer.mcp_tool_count)),
+                                        ),
                                 )
                                 .child(
                                     h_flex()
@@ -1198,6 +1524,7 @@ impl SystemDrawerView {
                                             )))
                                             .danger()
                                             .small()
+                                            .fixed_width(px(84.0))
                                             .confirm_pending(armed)
                                             .label(remove_label)
                                             .on_click(move |_, _, cx| {
@@ -1213,18 +1540,24 @@ impl SystemDrawerView {
             peers_section = peers_section.child(list);
         }
 
-        let mut zones_section = v_flex()
-            .gap(tokens.spacing.sm)
-            .child(section_heading("安全域策略", cx));
+        let mut zones_section = v_flex().w_full().child(
+            div()
+                .px(tokens.spacing.xl)
+                .pt(tokens.spacing.lg)
+                .pb(tokens.spacing.sm)
+                .child(section_heading("安全域策略", cx)),
+        );
         if zones.is_empty() {
             zones_section = zones_section.child(
                 div()
+                    .px(tokens.spacing.xl)
+                    .pb(tokens.spacing.lg)
                     .text_color(c.ink_3)
                     .zp_text(tokens.typography.body, &fonts)
                     .child("当前使用默认安全域隔离规则（本机 / 内网 / 远端）"),
             );
         } else {
-            let mut list = v_flex().w_full().border_t_1().border_color(c.line);
+            let mut list = v_flex().w_full();
             for zone in zones {
                 let zones_desc = if zone.allowed_zones.is_empty() {
                     "不限安全域".to_string()
@@ -1240,7 +1573,8 @@ impl SystemDrawerView {
                         .id(SharedString::from(format!("system-zone-{}", zone.id)))
                         .w_full()
                         .h(tokens.height.dense_row)
-                        .border_b_1()
+                        .px(tokens.spacing.xl)
+                        .border_t_1()
                         .border_color(c.line)
                         .items_center()
                         .justify_between()
@@ -1271,7 +1605,6 @@ impl SystemDrawerView {
         v_flex()
             .id("system-section-federation")
             .w_full()
-            .gap(tokens.spacing.lg)
             .child(local_section)
             .child(peers_section)
             .child(zones_section)
@@ -1286,7 +1619,7 @@ impl SystemDrawerView {
         let current_version = model
             .gateway_status()
             .map(|s| format!("v{}", s.version))
-            .unwrap_or_else(|| "v0.4.5".to_string());
+            .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
         let autostart = model.is_autostart_enabled();
         let ota_state = model
             .ota()
@@ -1300,6 +1633,7 @@ impl SystemDrawerView {
         let store_cache = self.store.clone();
         let store_daemon = self.store.clone();
 
+        // 静态健康态（UpToDate / Ready）使用中性色，绝不滥用 live
         let (ota_status_text, ota_tone, ota_action_el) = match ota_state {
             UpdateState::Idle => (
                 "尚未检查更新".to_string(),
@@ -1324,7 +1658,7 @@ impl SystemDrawerView {
             ),
             UpdateState::UpToDate => (
                 "当前已是最新版本".to_string(),
-                StatusTone::Live,
+                StatusTone::Neutral,
                 ZpButton::new("system-ota-recheck")
                     .small()
                     .label("重新检查")
@@ -1359,7 +1693,7 @@ impl SystemDrawerView {
             ),
             UpdateState::Ready(prepared) => (
                 format!("v{} 已校验就绪，重启后立即生效", prepared.version),
-                StatusTone::Live,
+                StatusTone::Neutral,
                 ZpButton::new("system-ota-apply")
                     .primary()
                     .small()
@@ -1384,27 +1718,35 @@ impl SystemDrawerView {
 
         let status_color = match ota_tone {
             StatusTone::Neutral => c.ink_2,
-            StatusTone::Live => c.live,
-            StatusTone::Warn => c.warn,
-            StatusTone::Err => c.err,
+            StatusTone::Live => c.live_fg,
+            StatusTone::Warn => c.warn_fg,
+            StatusTone::Err => c.err_fg,
         };
 
         v_flex()
             .id("system-section-updates")
             .w_full()
-            .gap(tokens.spacing.lg)
             .child(
                 v_flex()
-                    .gap(tokens.spacing.sm)
-                    .child(section_heading("客户端与网关版本", cx))
-                    .child(kv_row("当前版本", current_version, true, cx))
+                    .w_full()
+                    .border_b_1()
+                    .border_color(c.line)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .px(tokens.spacing.xl)
+                            .pt(tokens.spacing.lg)
+                            .pb(tokens.spacing.md)
+                            .gap(tokens.spacing.sm)
+                            .child(section_heading("客户端与网关版本", cx))
+                            .child(kv_row("当前版本", current_version, true, cx)),
+                    )
                     .child(
                         h_flex()
                             .w_full()
-                            .p(tokens.spacing.md)
-                            .bg(c.bench)
-                            .rounded(tokens.radius.sm)
-                            .border_1()
+                            .px(tokens.spacing.xl)
+                            .py(tokens.spacing.md)
+                            .border_t_1()
                             .border_color(c.line)
                             .items_center()
                             .justify_between()
@@ -1422,82 +1764,85 @@ impl SystemDrawerView {
             )
             .child(
                 v_flex()
-                    .gap(tokens.spacing.sm)
-                    .child(section_heading("启动与维护", cx))
+                    .w_full()
                     .child(
-                        v_flex()
+                        div()
+                            .px(tokens.spacing.xl)
+                            .pt(tokens.spacing.lg)
+                            .pb(tokens.spacing.sm)
+                            .child(section_heading("启动与维护", cx)),
+                    )
+                    .child(
+                        h_flex()
                             .w_full()
+                            .h(tokens.height.dense_row)
+                            .px(tokens.spacing.xl)
                             .border_t_1()
                             .border_color(c.line)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .h(tokens.height.dense_row)
-                                    .border_b_1()
-                                    .border_color(c.line)
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(tokens.spacing.sm)
-                                    .child(
-                                        div()
-                                            .text_color(c.ink)
-                                            .zp_text(tokens.typography.control, &fonts)
-                                            .child("开机自启"),
-                                    )
-                                    .child(
-                                        ZpButton::new("system-autostart-toggle")
-                                            .small()
-                                            .label(if autostart {
-                                                "关闭自启"
-                                            } else {
-                                                "开启自启"
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                store_autostart.update(cx, |s, cx| {
-                                                    s.set_autostart(!autostart, cx);
-                                                });
-                                            }),
-                                    ),
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child("开机自启"),
+                            )
+                            .child(
+                                ZpButton::new("system-autostart-toggle")
+                                    .small()
+                                    .fixed_width(px(76.0))
+                                    .label(if autostart {
+                                        "关闭自启"
+                                    } else {
+                                        "开启自启"
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        store_autostart.update(cx, |s, cx| {
+                                            s.set_autostart(!autostart, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(tokens.height.dense_row)
+                            .px(tokens.spacing.xl)
+                            .border_t_1()
+                            .border_b_1()
+                            .border_color(c.line)
+                            .items_center()
+                            .justify_between()
+                            .gap(tokens.spacing.sm)
+                            .child(
+                                div()
+                                    .text_color(c.ink)
+                                    .zp_text(tokens.typography.control, &fonts)
+                                    .child("本地缓存与网关"),
                             )
                             .child(
                                 h_flex()
-                                    .w_full()
-                                    .h(tokens.height.dense_row)
-                                    .border_b_1()
-                                    .border_color(c.line)
                                     .items_center()
-                                    .justify_between()
-                                    .gap(tokens.spacing.sm)
+                                    .gap(tokens.spacing.xs)
                                     .child(
-                                        div()
-                                            .text_color(c.ink)
-                                            .zp_text(tokens.typography.control, &fonts)
-                                            .child("本地缓存与网关"),
+                                        ZpButton::new("system-clear-cache")
+                                            .ghost()
+                                            .small()
+                                            .label("清理缓存")
+                                            .on_click(move |_, _, cx| {
+                                                store_cache.update(cx, |s, cx| s.clear_cache(cx));
+                                            }),
                                     )
                                     .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(tokens.spacing.xs)
-                                            .child(
-                                                ZpButton::new("system-clear-cache")
-                                                    .ghost()
-                                                    .small()
-                                                    .label("清理缓存")
-                                                    .on_click(move |_, _, cx| {
-                                                        store_cache
-                                                            .update(cx, |s, cx| s.clear_cache(cx));
-                                                    }),
-                                            )
-                                            .child(
-                                                ZpButton::new("system-restart-daemon")
-                                                    .small()
-                                                    .label("重启网关")
-                                                    .on_click(move |_, _, cx| {
-                                                        store_daemon.update(cx, |s, cx| {
-                                                            s.restart_daemon(cx);
-                                                        });
-                                                    }),
-                                            ),
+                                        ZpButton::new("system-restart-daemon")
+                                            .small()
+                                            .label("重启网关")
+                                            .on_click(move |_, _, cx| {
+                                                store_daemon.update(cx, |s, cx| {
+                                                    s.restart_daemon(cx);
+                                                });
+                                            }),
                                     ),
                             ),
                     ),
@@ -1514,8 +1859,8 @@ impl Render for SystemDrawerView {
         let subtitle = {
             let model = self.store.read(cx).model();
             match model.gateway_status() {
-                Some(status) => format!("v{} · {}", status.version, status.inference_addr),
-                None => "v0.4.5 · 本机系统选项".to_string(),
+                Some(status) => format!("v{}  {}", status.version, status.inference_addr),
+                None => format!("v{}", env!("CARGO_PKG_VERSION")),
             }
         };
 
@@ -1531,6 +1876,7 @@ impl Render for SystemDrawerView {
         let store_close = self.store.clone();
         DetailDrawer::new("zenpie-system-drawer", section.label())
             .subtitle(subtitle)
+            .content_key(SharedString::from(section.id()))
             .on_close(move |_, _, cx| {
                 store_close.update(cx, |s, cx| s.close_system_drawer(cx));
             })
@@ -1543,6 +1889,12 @@ impl Render for SystemDrawerView {
 // ============================================================================
 // 私有辅助函数
 // ============================================================================
+
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
 
 fn section_short_label(section: SystemSection) -> &'static str {
     match section {
@@ -1609,6 +1961,8 @@ fn kv_row(
     } else {
         tokens.typography.control
     };
+    let val: SharedString = value.into();
+    let tip = val.clone();
 
     h_flex()
         .w_full()
@@ -1625,10 +1979,12 @@ fn kv_row(
         .child(
             div().flex_1().min_w_0().flex().justify_end().child(
                 div()
+                    .id(SharedString::from(format!("sys-kv-{key}")))
                     .truncate()
                     .text_color(c.ink_2)
                     .zp_text(role, &fonts)
-                    .child(value.into()),
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(val),
             ),
         )
 }
@@ -1649,7 +2005,8 @@ fn hub_toggle_row(
         .id(id)
         .w_full()
         .h(tokens.height.list_row)
-        .border_b_1()
+        .px(tokens.spacing.xl)
+        .border_t_1()
         .border_color(c.line)
         .items_center()
         .justify_between()
@@ -1681,6 +2038,9 @@ fn hub_toggle_row(
                 .gap(tokens.spacing.sm)
                 .child(
                     div()
+                        .w(px_to_rems(40.0))
+                        .flex()
+                        .justify_end()
                         .text_color(if enabled { c.ink_2 } else { c.ink_3 })
                         .zp_text(tokens.typography.label, &fonts)
                         .child(if enabled { "已启用" } else { "已停用" }),
@@ -1688,6 +2048,7 @@ fn hub_toggle_row(
                 .child(
                     ZpButton::new(SharedString::from(format!("{id}-btn")))
                         .small()
+                        .fixed_width(px(52.0))
                         .label(if enabled { "停用" } else { "启用" })
                         .on_click(move |_, _, cx| {
                             on_toggle(!enabled, cx);
@@ -1725,6 +2086,7 @@ mod tests {
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 MB");
         assert_eq!(truncate_sha("abcdef1234567890fedcba"), "abcdef12…fedcba");
+        assert!(!env!("CARGO_PKG_VERSION").is_empty());
     }
 
     #[gpui_kit::test]
@@ -1761,17 +2123,22 @@ mod tests {
             assert!(!store.read(cx).model().is_skills_enabled());
             window.draw(cx).clear(cx);
 
-            // 网络分区：测试代理连通并产生 1.4s live 结果
+            // 网络分区：测试代理连通并产生 1.4s live 褪色强度
             store.update(cx, |s, cx| {
                 s.open_system_drawer(SystemSection::Network, cx);
-                s.test_network_proxy(None, None, cx);
             });
+            view.update(cx, |v, cx| v.trigger_network_test(cx));
             assert!(
                 store
                     .read(cx)
                     .model()
                     .network_test_result()
                     .is_some_and(Result::is_ok)
+            );
+            let intensity = view.read(cx).network_lit_intensity(store.read(cx).model());
+            assert!(
+                intensity > 0.8,
+                "代理测活后应立刻点亮 1.4s live 强度，实际 {intensity}"
             );
             window.draw(cx).clear(cx);
 
