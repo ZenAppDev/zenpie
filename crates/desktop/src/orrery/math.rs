@@ -247,6 +247,48 @@ impl OrreryPalette {
             backdrop_center_x_ratio: 0.54,
         }
     }
+
+    /// 按归一化画布坐标 `(u, v) ∈ [0, 1]²` 采样精确的径向椭圆大气色 `G(u, v)`。
+    ///
+    /// 与离屏 2× Retina 底图共享同一椭圆方程，确保 32 帧呼吸光罩在空白背景处满足
+    /// `mix(G, G, a) == G`，无任何色带或边界伪影。
+    #[must_use]
+    pub fn sample_backdrop_rgba_uv(&self, u: f64, v: f64) -> RgbaColor {
+        let rx = f64::from(self.backdrop_ellipse_width_ratio).max(1e-4);
+        let ry = f64::from(self.backdrop_ellipse_height_ratio).max(1e-4);
+        let nx = (u - f64::from(self.backdrop_center_x_ratio)) / rx;
+        let ny = (v - 0.50) / ry;
+        let r_norm = (nx.hypot(ny) as f32).clamp(0.0, 1.0);
+        let mid_stop = self.backdrop_mid_stop.clamp(0.1, 0.9);
+        if r_norm <= mid_stop {
+            let t = (r_norm / mid_stop).clamp(0.0, 1.0);
+            RgbaColor::new(
+                self.backdrop_center.r + (self.backdrop_mid.r - self.backdrop_center.r) * t,
+                self.backdrop_center.g + (self.backdrop_mid.g - self.backdrop_center.g) * t,
+                self.backdrop_center.b + (self.backdrop_mid.b - self.backdrop_center.b) * t,
+                1.0,
+            )
+        } else {
+            let t = ((r_norm - mid_stop) / (1.0 - mid_stop)).clamp(0.0, 1.0);
+            RgbaColor::new(
+                self.backdrop_mid.r + (self.backdrop_edge.r - self.backdrop_mid.r) * t,
+                self.backdrop_mid.g + (self.backdrop_edge.g - self.backdrop_mid.g) * t,
+                self.backdrop_mid.b + (self.backdrop_edge.b - self.backdrop_mid.b) * t,
+                1.0,
+            )
+        }
+    }
+
+    /// 按归一化画布坐标 `(u, v) ∈ [0, 1]²` 采样精确的径向椭圆大气 sRGB 字节值 `[r, g, b]`。
+    #[must_use]
+    pub fn sample_backdrop_rgb_u8_uv(&self, u: f64, v: f64) -> [u8; 3] {
+        let c = self.sample_backdrop_rgba_uv(u, v);
+        [
+            (c.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (c.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (c.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
 }
 
 // ============================================================================

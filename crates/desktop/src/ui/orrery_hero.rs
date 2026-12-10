@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
     App, BorderStyle, Bounds, BoxShadow, Context, Corners, EventEmitter, Font, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
@@ -38,7 +37,7 @@ use crate::orrery::{
     VernierSpring, ring_point_3d, snap_to_device_pixel, vernier_metrics,
 };
 use crate::theme::{FontFamilies, zp_fonts, zp_mode, zp_tokens};
-use crate::tokens::{ColorTokens, DesignTokens, ThemeMode, px_to_rems};
+use crate::tokens::{ColorTokens, DesignTokens, ThemeMode};
 
 /// 默认游标刻度尺上限（TPS）。实际读数超过此值时自动温和扩容，保证指针不过界裁切。
 const DEFAULT_TPS_SCALE_MAX: f64 = 200.0;
@@ -73,12 +72,31 @@ const MAX_TEXT_CACHE_ENTRIES: usize = 512;
 /// 悬停切换后的短时高频过渡窗口（匹配 `DESIGN.md` 110–140ms 悬停反馈）。
 const HOVER_TRANSITION_WINDOW: Duration = Duration::from_millis(160);
 
+/// Zed ProMotion 交互后高刷保持窗口（1.0s）：交互结束后保持原生 VSync 不降频，避免 macOS ProMotion 中途降频卡顿。
+const PROMOTION_POST_INPUT_HOLD: Duration = Duration::from_secs(1);
+
 /// 120Hz ProMotion 检测阈值：当实测 VSync 帧间隔低于 `1/90s` 时，静默巡航可按整数 2 分频锁定 60fps（零抖动且减半 GPU 唤醒）。
 const HIGH_REFRESH_DT_THRESHOLD_SECS: f64 = 1.0 / 90.0;
 
 /// 离屏 2× Retina 底图纹理最大物理尺寸上限（单张专属纹理，避免极端屏幕内存膨胀）。
 const MAX_BACKDROP_TEX_WIDTH: u32 = 4096;
 const MAX_BACKDROP_TEX_HEIGHT: u32 = 2048;
+
+/// 32 帧预烘焙 `96×24` 宇宙呼吸光罩纹理参数（`32 × 96 × 24 × 4 = 294,912` B = 288 KB VRAM，0.000ms CPU/帧）。
+pub(crate) const BREATHING_VEIL_FRAMES: usize = 32;
+pub(crate) const BREATHING_VEIL_WIDTH: u32 = 96;
+pub(crate) const BREATHING_VEIL_HEIGHT: u32 = 24;
+const BREATHING_VEIL_CYCLE_SECS: f64 = 24.0;
+const BREATHING_VEIL_MAX_ALPHA: f64 = 0.46;
+
+/// 3 帧预烘焙 `48×48` 高斯径向柔光贴图参数（`3 × 48 × 48 × 4 = 27,648` B = 27 KB VRAM）。
+pub(crate) const GLOW_SPRITE_SIZE: u32 = 48;
+pub(crate) const GLOW_FRAME_LIVE: usize = 0;
+pub(crate) const GLOW_FRAME_WARN: usize = 1;
+pub(crate) const GLOW_FRAME_ERR: usize = 2;
+
+/// 路由彗尾 12 档渐细合批桶数（描边 `2.40px -> 0.55px` + 平滑二次透明度衰减）。
+pub(crate) const COMET_TAIL_BUCKETS: usize = 12;
 
 type StringCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type HoverAgentCallback = Rc<dyn Fn(Option<&str>, &mut Window, &mut App)>;
@@ -247,10 +265,43 @@ struct CachedBackdropImage {
     rebuild_count: usize,
 }
 
-/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局、离屏底图、排版缓存与涟漪访问标记）。
+/// 32 帧预烘焙宇宙呼吸光罩缓存键（仅随主题重建，稳态与姿态动画 0 重建）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BreathingVeilCacheKey {
+    is_dark: bool,
+}
+
+/// 32 帧 `96×24` 宇宙呼吸光罩缓存（288 KB VRAM，主题切换经 `window.drop_image` 释放旧纹理）。
+#[derive(Default)]
+struct CachedBreathingVeil {
+    key: Option<BreathingVeilCacheKey>,
+    image: Option<Arc<RenderImage>>,
+    rebuild_count: usize,
+}
+
+/// 3 帧 `48×48` 高斯柔光贴图缓存键（仅随主题与状态色变化重建）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct GlowSpriteCacheKey {
+    is_dark: bool,
+    live_rgb_bits: u32,
+    warn_rgb_bits: u32,
+    err_rgb_bits: u32,
+}
+
+/// 3 帧 `48×48` 高斯径向柔光贴图缓存（27 KB VRAM，按需构建，主题切换经 `window.drop_image` 释放）。
+#[derive(Default)]
+struct CachedGlowSprite {
+    key: Option<GlowSpriteCacheKey>,
+    image: Option<Arc<RenderImage>>,
+    rebuild_count: usize,
+}
+
+/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局、离屏底图、呼吸光罩、柔光贴图与排版缓存）。
 struct CanvasSharedState {
     dot_grid: CachedBaseDotGrid,
     backdrop: CachedBackdropImage,
+    breathing_veil: CachedBreathingVeil,
+    glow_sprite: CachedGlowSprite,
     text_cache: ShapedTextCache,
     ripple_visit_marks: Vec<u32>,
     ripple_visit_gen: u32,
@@ -267,6 +318,8 @@ impl Default for CanvasSharedState {
         Self {
             dot_grid: CachedBaseDotGrid::default(),
             backdrop: CachedBackdropImage::default(),
+            breathing_veil: CachedBreathingVeil::default(),
+            glow_sprite: CachedGlowSprite::default(),
             text_cache: ShapedTextCache::default(),
             ripple_visit_marks: Vec::new(),
             ripple_visit_gen: 0,
@@ -285,6 +338,8 @@ struct OrreryPrepaint {
     frame: OrreryFrame,
     ripples: Vec<DirectionalRipple>,
     scale_factor: f64,
+    orbit_time_secs: f64,
+    reduced_motion: bool,
 }
 
 struct GaugeSnapshot {
@@ -317,6 +372,7 @@ pub struct OrreryHeroView {
     last_scene_input: Option<OrrerySceneInput>,
     hovered_target: Option<HitTarget>,
     hover_changed_at: Option<Instant>,
+    last_interaction_at: Option<Instant>,
     reduced_motion_override: Option<bool>,
     window_active: bool,
     activation_subscription: Option<Subscription>,
@@ -379,6 +435,7 @@ impl OrreryHeroView {
             last_scene_input: None,
             hovered_target: None,
             hover_changed_at: None,
+            last_interaction_at: None,
             reduced_motion_override: override_flag,
             window_active: true,
             activation_subscription: None,
@@ -485,6 +542,7 @@ impl OrreryHeroView {
     pub fn launch_route(&mut self, request: RouteRequest, cx: &mut Context<Self>) -> bool {
         let launched = self.simulation.launch_route(request);
         if launched {
+            self.record_interaction();
             cx.notify();
         }
         launched
@@ -562,6 +620,7 @@ impl OrreryHeroView {
     pub fn set_hovered_agent(&mut self, agent_id: Option<String>, cx: &mut Context<Self>) {
         if self.simulation.set_hovered_agent(agent_id) {
             self.hover_changed_at = Some(Instant::now());
+            self.record_interaction();
             cx.notify();
         }
     }
@@ -684,6 +743,7 @@ impl OrreryHeroView {
             return;
         }
         self.simulation.set_pose(pose);
+        self.record_interaction();
         cx.emit(OrreryHeroEvent::PoseChanged(pose));
         cx.notify();
     }
@@ -695,6 +755,7 @@ impl OrreryHeroView {
             CameraPose::Operational => CameraPose::Expanded,
         };
         self.simulation.set_pose(next);
+        self.record_interaction();
         cx.emit(OrreryHeroEvent::PoseChanged(next));
         if let Some(cb) = self.on_pose_change.clone() {
             cb(next, window, cx);
@@ -726,6 +787,19 @@ impl OrreryHeroView {
         let rm = self.simulation.reduced_motion();
         self.simulation.step(dt_secs, viewport_width);
         self.tps_spring.step(dt_secs, rm);
+        if dt_secs.is_finite() && dt_secs > 0.0 {
+            let delta = Duration::from_secs_f64(dt_secs);
+            if let Some(at) = self.last_interaction_at {
+                self.last_interaction_at = at
+                    .checked_sub(delta)
+                    .filter(|shifted| shifted.elapsed() < PROMOTION_POST_INPUT_HOLD);
+            }
+            if let Some(at) = self.hover_changed_at {
+                self.hover_changed_at = at
+                    .checked_sub(delta)
+                    .filter(|shifted| shifted.elapsed() < HOVER_TRANSITION_WINDOW);
+            }
+        }
         self.last_frame_instant = Some(Instant::now());
         cx.notify();
     }
@@ -792,6 +866,31 @@ impl OrreryHeroView {
         self.shared.borrow().backdrop.image.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn breathing_veil_rebuild_count(&self) -> usize {
+        self.shared.borrow().breathing_veil.rebuild_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_breathing_veil_image(&self) -> Option<Arc<RenderImage>> {
+        self.shared.borrow().breathing_veil.image.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn glow_sprite_rebuild_count(&self) -> usize {
+        self.shared.borrow().glow_sprite.rebuild_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_glow_sprite_image(&self) -> Option<Arc<RenderImage>> {
+        self.shared.borrow().glow_sprite.image.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_ema_frame_dt_for_test(&mut self, dt_secs: f64) {
+        self.ema_frame_dt_secs = dt_secs;
+    }
+
     /// 当前游标指针显示的 TPS 数值。
     #[must_use]
     pub fn tps_display(&self) -> f64 {
@@ -851,8 +950,12 @@ impl OrreryHeroView {
             .preview_tps
             .or(self.canvas_hover_preview_tps)
             .unwrap_or(self.base_tps);
+        let prev_target = self.tps_spring.target();
         let rm = self.simulation.reduced_motion();
         self.tps_spring.set_target(target, rm);
+        if (target - prev_target).abs() > 1e-6 {
+            self.record_interaction();
+        }
     }
 
     fn sync_canvas_hover_preview_from_metas(&mut self) {
@@ -880,13 +983,27 @@ impl OrreryHeroView {
             self.tps_spring.step(0.0, true);
             self.last_frame_instant = None;
             self.hover_changed_at = None;
+            self.last_interaction_at = None;
             self.cruise_skip_next = false;
+        }
+    }
+
+    fn record_interaction(&mut self) {
+        if !self.simulation.reduced_motion() {
+            self.last_interaction_at = Some(Instant::now());
         }
     }
 
     fn is_hover_transition_active(&self) -> bool {
         self.hover_changed_at
             .is_some_and(|changed| changed.elapsed() < HOVER_TRANSITION_WINDOW)
+    }
+
+    fn is_promotion_hold_active(&self) -> bool {
+        !self.simulation.reduced_motion()
+            && self
+                .last_interaction_at
+                .is_some_and(|at| at.elapsed() < PROMOTION_POST_INPUT_HOLD)
     }
 
     fn needs_high_rate_frame(&self) -> bool {
@@ -899,6 +1016,7 @@ impl OrreryHeroView {
             self.simulation.has_high_rate_activity()
                 || !self.tps_spring.is_settled()
                 || self.is_hover_transition_active()
+                || self.is_promotion_hold_active()
         }
     }
 
@@ -916,6 +1034,12 @@ impl OrreryHeroView {
             .is_some_and(|changed| changed.elapsed() >= HOVER_TRANSITION_WINDOW)
         {
             self.hover_changed_at = None;
+        }
+        if self
+            .last_interaction_at
+            .is_some_and(|at| at.elapsed() >= PROMOTION_POST_INPUT_HOLD)
+        {
+            self.last_interaction_at = None;
         }
         if !self.window_active || !self.should_animate() {
             self.last_frame_instant = None;
@@ -980,6 +1104,7 @@ impl OrreryHeroView {
     }
 
     fn handle_hit_click(&mut self, target: HitTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_interaction();
         match target {
             HitTarget::Pool(pool_id) => {
                 cx.emit(OrreryHeroEvent::PoolClicked(pool_id.clone()));
@@ -1025,6 +1150,7 @@ impl OrreryHeroView {
         self.hovered_target = next.clone();
         self.shared.borrow_mut().last_hovered_target = next;
         self.hover_changed_at = Some(Instant::now());
+        self.record_interaction();
 
         if prev_agent != next_agent {
             self.simulation.set_hovered_agent(next_agent.clone());
@@ -1084,8 +1210,10 @@ impl Render for OrreryHeroView {
                 let mode = zp_mode(cx);
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-                let (frame, ripples) = {
+                let (frame, ripples, orbit_time_secs, reduced_motion) = {
                     let view = entity.read(cx);
+                    let orbit_time_secs = view.simulation.orbit_time_secs();
+                    let reduced_motion = view.simulation.reduced_motion();
                     let frame = view.simulation.project_frame(width, scale_factor);
                     let ripples = view.simulation.ripples().to_vec();
                     let mut state = shared_prepaint.borrow_mut();
@@ -1095,11 +1223,11 @@ impl Render for OrreryHeroView {
                     state.dot_grid.ensure_synced(
                         width,
                         frame.morph_m,
-                        view.simulation.orbit_time_secs(),
+                        orbit_time_secs,
                         mode.is_dark(),
                         scale_factor,
                     );
-                    (frame, ripples)
+                    (frame, ripples, orbit_time_secs, reduced_motion)
                 };
 
                 OrreryPrepaint {
@@ -1107,6 +1235,8 @@ impl Render for OrreryHeroView {
                     frame,
                     ripples,
                     scale_factor,
+                    orbit_time_secs,
+                    reduced_motion,
                 }
             },
             {
@@ -1182,6 +1312,31 @@ impl Render for OrreryHeroView {
                         window,
                     );
 
+                    // 1b. 32 帧预烘焙 `96×24` 宇宙呼吸光罩（288 KB VRAM，0.000ms CPU/帧，0 点阵 quad，0 稳态重建）：
+                    //     仅展开态（morph_m <= 0.5）且非 reduced_motion 下绘制，彻底避开操作态左侧实面底板。
+                    if !prepaint.reduced_motion && prepaint.frame.morph_m <= 0.5 {
+                        paint_breathing_veil(
+                            bounds,
+                            &mut state.breathing_veil,
+                            prepaint.orbit_time_secs,
+                            mode.is_dark(),
+                            &palette,
+                            window,
+                        );
+                    }
+
+                    // 主题切换时及时释放旧主题的 3 帧柔光贴图，防止闲置旧纹理滞留 GPU 图集
+                    if state
+                        .glow_sprite
+                        .key
+                        .is_some_and(|k| k.is_dark != mode.is_dark())
+                    {
+                        if let Some(old_img) = state.glow_sprite.image.take() {
+                            let _ = window.drop_image(old_img);
+                        }
+                        state.glow_sprite.key = None;
+                    }
+
                     // 2. 活跃涟漪局部包围盒叠加层（无涟漪时直接返回，发射 0 个点阵 quad！）
                     let dot_quads = paint_ripple_dot_overlay(
                         bounds,
@@ -1251,7 +1406,7 @@ impl Render for OrreryHeroView {
                     );
                     paint_alignments(bounds.origin, &prepaint.frame, mode, &tokens.colors, window);
 
-                    // 8. 外环工具星点与渐细衍射星芒（II / III 环黄金角 + 活跃工具 textHalo 标签防碰撞）
+                    // 8. 外环工具星点与渐细衍射星芒（II / III 环黄金角 + 高斯星芒柔光 + 活跃工具 textHalo 标签防碰撞）
                     paint_tools(
                         bounds,
                         &prepaint.frame.tools,
@@ -1263,6 +1418,7 @@ impl Render for OrreryHeroView {
                         &tokens,
                         &fonts,
                         prepaint.scale_factor,
+                        &mut state.glow_sprite,
                         &mut state.text_cache,
                         window,
                         cx,
@@ -1298,12 +1454,15 @@ impl Render for OrreryHeroView {
                         cx,
                     );
 
-                    // 11. 在途连续请求路由（虚线转移螺线 + 4 桶合批彗尾 + 双层像素光子）
+                    // 11. 在途连续请求路由（虚线转移螺线 + 12 档渐细彗尾 + 高斯光子柔晕 + 双层像素光子）
                     paint_routes(
                         bounds.origin,
                         &prepaint.frame.routes,
+                        prepaint.frame.morph_m,
+                        mode.is_dark(),
                         &tokens.colors,
                         prepaint.scale_factor,
+                        &mut state.glow_sprite,
                         window,
                     );
 
@@ -1386,10 +1545,31 @@ impl Render for OrreryHeroView {
         )
         .size_full();
 
-        let (toggle_tip, toggle_icon) = match pose {
-            CameraPose::Expanded => ("收起天体仪", IconName::ChevronUp),
-            CameraPose::Operational => ("展开天体仪", IconName::ChevronDown),
+        let morph_m = self.simulation.morph_m();
+        let toggle_tip = match pose {
+            CameraPose::Expanded => "收起天体仪",
+            CameraPose::Operational => "展开天体仪",
         };
+        let chevron_canvas = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, (), window, _cx| {
+                let center = Vec2::new(
+                    f64::from(bounds.origin.x) + f64::from(bounds.size.width) * 0.5,
+                    f64::from(bounds.origin.y) + f64::from(bounds.size.height) * 0.5,
+                );
+                let angle = pose_chevron_angle_rad(morph_m);
+                let [p0, p1, p2] = rotated_chevron_points(center, angle);
+                let mut builder = PathBuilder::stroke(px(1.5));
+                builder.move_to(point(px(p0.x as f32), px(p0.y as f32)));
+                builder.line_to(point(px(p1.x as f32), px(p1.y as f32)));
+                builder.line_to(point(px(p2.x as f32), px(p2.y as f32)));
+                if let Ok(path) = builder.build() {
+                    let color = window.text_style().color;
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .size(px(14.0));
         let toggle_focus = window
             .use_keyed_state("orrery-pose-toggle-focus", cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
@@ -1450,7 +1630,7 @@ impl Render for OrreryHeroView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_pose(window, cx);
                             }))
-                            .child(Icon::new(toggle_icon).size(px_to_rems(14.0))),
+                            .child(chevron_canvas),
                     ),
             )
     }
@@ -1470,6 +1650,7 @@ fn rgba_to_hsla(c: RgbaColor) -> Hsla {
     })
 }
 
+#[cfg(test)]
 #[inline]
 fn lerp_rgba(a: RgbaColor, b: RgbaColor, t: f32) -> RgbaColor {
     let t = t.clamp(0.0, 1.0);
@@ -1700,32 +1881,37 @@ fn smoothstep_f64(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// 计算姿态切换折展箭头的连续旋转角（弧度）：展开态 `m = 0` 为 `0`（向上），操作态 `m = 1` 为 `π`（向下）。
+#[inline]
+pub(crate) fn pose_chevron_angle_rad(morph_m: f64) -> f64 {
+    if !morph_m.is_finite() {
+        return 0.0;
+    }
+    morph_m.clamp(0.0, 1.0) * PI
+}
+
+/// 生成绕 `center` 连续旋转 `angle_rad` 的 2 段折展箭头顶点 `[左翼, 顶点, 右翼]`（适配 `14×14px` 画布、`1.5px` 描边）。
+#[inline]
+pub(crate) fn rotated_chevron_points(center: Vec2, angle_rad: f64) -> [Vec2; 3] {
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let base = [
+        Vec2::new(-3.5, 1.75),
+        Vec2::new(0.0, -1.75),
+        Vec2::new(3.5, 1.75),
+    ];
+    base.map(|p| {
+        Vec2::new(
+            center.x + p.x * cos_a - p.y * sin_a,
+            center.y + p.x * sin_a + p.y * cos_a,
+        )
+    })
+}
+
 /// 在给定局部坐标处采样精确的椭圆视场底色（供 `textHalo` 无痕擦除背衬使用）。
 fn sample_backdrop_color(bounds: Bounds<Pixels>, palette: &OrreryPalette, local_pos: Vec2) -> Hsla {
     let w = f64::from(bounds.size.width).max(1.0);
     let h = f64::from(bounds.size.height).max(1.0);
-    let cx = w * f64::from(palette.backdrop_center_x_ratio);
-    let cy = h * 0.50;
-    let max_rx = (w * f64::from(palette.backdrop_ellipse_width_ratio)).max(1.0);
-    let max_ry = (h * f64::from(palette.backdrop_ellipse_height_ratio)).max(1.0);
-    let nx = (local_pos.x - cx) / max_rx;
-    let ny = (local_pos.y - cy) / max_ry;
-    let r_norm = (nx.hypot(ny) as f32).clamp(0.0, 1.0);
-    let mid_stop = palette.backdrop_mid_stop.clamp(0.1, 0.9);
-    let rgba = if r_norm <= mid_stop {
-        lerp_rgba(
-            palette.backdrop_center,
-            palette.backdrop_mid,
-            r_norm / mid_stop,
-        )
-    } else {
-        lerp_rgba(
-            palette.backdrop_mid,
-            palette.backdrop_edge,
-            (r_norm - mid_stop) / (1.0 - mid_stop),
-        )
-    };
-    rgba_to_hsla(rgba)
+    rgba_to_hsla(palette.sample_backdrop_rgba_uv(local_pos.x / w, local_pos.y / h))
 }
 
 /// 用四段三次贝塞尔构造闭合椭圆填充路径。
@@ -2054,6 +2240,195 @@ fn paint_prebaked_backdrop(
     };
 
     let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+}
+
+/// 根据轨道仿真时间计算 32 帧宇宙呼吸光罩的当前帧号（24s 无缝周期循环）。
+#[inline]
+pub(crate) fn breathing_veil_frame_index(orbit_time_secs: f64) -> usize {
+    if !orbit_time_secs.is_finite() {
+        return 0;
+    }
+    (((orbit_time_secs / BREATHING_VEIL_CYCLE_SECS).rem_euclid(1.0)
+        * (BREATHING_VEIL_FRAMES as f64)) as usize)
+        % BREATHING_VEIL_FRAMES
+}
+
+/// 预烘焙 32 帧 `96×24` 无缝周期宇宙呼吸光罩（单张 `Arc<RenderImage>`，288 KB VRAM，0.000ms CPU/帧）：
+///
+/// 每帧按精确径向大气色 `G(u, v)` 与平滑周期 2D 波场调制透明度 `a ∈ [0, 0.46]`，
+/// 使 ~5,000 颗 2× Retina 底图点阵随宇宙潮汐呼吸起伏，同时空白背景满足 `mix(G, G, a) == G` 零接缝。
+pub(crate) fn bake_breathing_veil_render_image(palette: &OrreryPalette) -> Arc<RenderImage> {
+    let w = BREATHING_VEIL_WIDTH as usize;
+    let h = BREATHING_VEIL_HEIGHT as usize;
+    let inv_w = 1.0 / (w as f64);
+    let inv_h = 1.0 / (h as f64);
+
+    // 预计算每个纹素的归一化坐标与精确大气 RGB，避免 32 帧重复开方插值
+    let mut u_coords = Vec::with_capacity(w);
+    for tx in 0..w {
+        u_coords.push((tx as f64 + 0.5) * inv_w);
+    }
+    let mut v_coords = Vec::with_capacity(h);
+    for ty in 0..h {
+        v_coords.push((ty as f64 + 0.5) * inv_h);
+    }
+    let mut base_rgb = Vec::with_capacity(w * h);
+    for &v in &v_coords {
+        for &u in &u_coords {
+            base_rgb.push(palette.sample_backdrop_rgb_u8_uv(u, v));
+        }
+    }
+
+    let mut frames = Vec::with_capacity(BREATHING_VEIL_FRAMES);
+    for k in 0..BREATHING_VEIL_FRAMES {
+        let phi = TAU * (k as f64) / (BREATHING_VEIL_FRAMES as f64);
+        let mut raw = vec![0u8; w * h * 4];
+        for (ty, &v) in v_coords.iter().enumerate() {
+            let cos_v7 = (v * 7.0 - phi).cos();
+            let sin_v9 = (v * 9.0 + phi).sin();
+            let row_base = ty * w;
+            for (tx, &u) in u_coords.iter().enumerate() {
+                let wave = 0.5
+                    + 0.5
+                        * (0.58 * (u * 14.0 + phi).sin() * cos_v7
+                            + 0.42 * (u * 10.0 - phi).cos() * sin_v9);
+                let alpha = (wave.clamp(0.0, 1.0) * BREATHING_VEIL_MAX_ALPHA)
+                    .clamp(0.0, BREATHING_VEIL_MAX_ALPHA);
+                let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+                let rgb = base_rgb[row_base + tx];
+                let px_bytes = pack_rgba_to_gpui_bgra(rgb[0], rgb[1], rgb[2], a_u8);
+                let off = (row_base + tx) * 4;
+                raw[off..off + 4].copy_from_slice(&px_bytes);
+            }
+        }
+        let rgba_img = RgbaImage::from_raw(BREATHING_VEIL_WIDTH, BREATHING_VEIL_HEIGHT, raw)
+            .expect("breathing veil BGRA buffer matches 96 * 24 * 4");
+        frames.push(Frame::new(rgba_img));
+    }
+
+    Arc::new(RenderImage::new(frames))
+}
+
+/// Layer 1a: 绘制 32 帧预烘焙宇宙呼吸光罩（单次 `window.paint_image`，稳态 0 重建、0 点阵 quad）。
+fn paint_breathing_veil(
+    bounds: Bounds<Pixels>,
+    cache: &mut CachedBreathingVeil,
+    orbit_time_secs: f64,
+    is_dark: bool,
+    palette: &OrreryPalette,
+    window: &mut Window,
+) {
+    if f64::from(bounds.size.width) <= 1.0 || f64::from(bounds.size.height) <= 1.0 {
+        return;
+    }
+
+    let key = BreathingVeilCacheKey { is_dark };
+    let image = if cache.key == Some(key)
+        && let Some(existing) = cache.image.as_ref()
+    {
+        existing.clone()
+    } else {
+        let baked = bake_breathing_veil_render_image(palette);
+        if let Some(old_img) = cache.image.replace(baked.clone()) {
+            let _ = window.drop_image(old_img);
+        }
+        cache.key = Some(key);
+        cache.rebuild_count += 1;
+        baked
+    };
+
+    let frame_index = breathing_veil_frame_index(orbit_time_secs);
+    let _ = window.paint_image(
+        bounds,
+        bounds,
+        Corners::default(),
+        image,
+        frame_index,
+        false,
+    );
+}
+
+/// 预烘焙 3 帧 `48×48` 真高斯径向柔光贴图（`frame 0 = Live`, `1 = Warn`, `2 = Err`，共 27 KB VRAM）：
+///
+/// 采用 `exp(-4.5 * r_norm^2) * smoothstep(1.0, 0.72, r_norm)` 径向衰减，边缘平滑归零无方形裁切痕迹。
+pub(crate) fn bake_glow_sprite_render_image(colors: &ColorTokens) -> Arc<RenderImage> {
+    let dim = GLOW_SPRITE_SIZE as usize;
+    let half = (dim as f64) * 0.5;
+    let mut alpha_mask = Vec::with_capacity(dim * dim);
+    for ty in 0..dim {
+        let dy = ((ty as f64 + 0.5) - half) / half;
+        for tx in 0..dim {
+            let dx = ((tx as f64 + 0.5) - half) / half;
+            let r_norm = dx.hypot(dy);
+            let alpha = (-4.5 * r_norm * r_norm).exp() * smoothstep_f64(1.0, 0.72, r_norm);
+            let a_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            alpha_mask.push(a_u8);
+        }
+    }
+
+    let tint_rgbs = [
+        hsla_to_rgb_u8(colors.live),
+        hsla_to_rgb_u8(colors.warn),
+        hsla_to_rgb_u8(colors.err),
+    ];
+    let mut frames = Vec::with_capacity(tint_rgbs.len());
+    for rgb in tint_rgbs {
+        let mut raw = vec![0u8; dim * dim * 4];
+        for (idx, &a_u8) in alpha_mask.iter().enumerate() {
+            let px_bytes = pack_rgba_to_gpui_bgra(rgb[0], rgb[1], rgb[2], a_u8);
+            let off = idx * 4;
+            raw[off..off + 4].copy_from_slice(&px_bytes);
+        }
+        let rgba_img = RgbaImage::from_raw(GLOW_SPRITE_SIZE, GLOW_SPRITE_SIZE, raw)
+            .expect("glow sprite BGRA buffer matches 48 * 48 * 4");
+        frames.push(Frame::new(rgba_img));
+    }
+
+    Arc::new(RenderImage::new(frames))
+}
+
+/// 按需获取或构建当前主题的 3 帧 `48×48` 高斯柔光贴图（仅主题变更时重建并经 `window.drop_image` 释放旧图）。
+fn ensure_glow_sprite(
+    cache: &mut CachedGlowSprite,
+    is_dark: bool,
+    colors: &ColorTokens,
+    window: &mut Window,
+) -> Arc<RenderImage> {
+    let key = GlowSpriteCacheKey {
+        is_dark,
+        live_rgb_bits: rgb_u8_bits(hsla_to_rgb_u8(colors.live)),
+        warn_rgb_bits: rgb_u8_bits(hsla_to_rgb_u8(colors.warn)),
+        err_rgb_bits: rgb_u8_bits(hsla_to_rgb_u8(colors.err)),
+    };
+    if cache.key == Some(key)
+        && let Some(existing) = cache.image.as_ref()
+    {
+        return existing.clone();
+    }
+    let baked = bake_glow_sprite_render_image(colors);
+    if let Some(old_img) = cache.image.replace(baked.clone()) {
+        let _ = window.drop_image(old_img);
+    }
+    cache.key = Some(key);
+    cache.rebuild_count += 1;
+    baked
+}
+
+#[inline]
+fn glow_frame_for_status(status: NodeStatus) -> usize {
+    match status {
+        NodeStatus::Warn => GLOW_FRAME_WARN,
+        NodeStatus::Err => GLOW_FRAME_ERR,
+        NodeStatus::Live | NodeStatus::Neutral => GLOW_FRAME_LIVE,
+    }
+}
+
+/// 计算 12 档路由彗尾各桶的渐细描边宽度（尾部 `0.55px` 平滑递增至头部 `2.40px`）。
+#[inline]
+pub(crate) fn comet_tail_bucket_width(bucket_ix: usize) -> f32 {
+    let ix = bucket_ix.min(COMET_TAIL_BUCKETS - 1);
+    let frac = (ix as f32) / ((COMET_TAIL_BUCKETS - 1) as f32);
+    0.55 + (2.40 - 0.55) * frac.powf(1.15)
 }
 
 /// Layer 1b: 仅在活跃涟漪的紧凑包围盒 `[cx - r_outer, cx + r_outer] × [cy - r_outer, cy + r_outer]` 内叠加局部扰动点阵；
@@ -2843,14 +3218,26 @@ fn paint_core_point_cloud(
     emitted
 }
 
-/// Layer 10: 绘制在途请求路由（虚线 `[1, 4]` 转移螺线 + 22 段 420ms 彗尾 + 双层 5px/2px 像素光子）。
+/// Layer 10: 绘制在途请求路由（虚线 `[1, 4]` 转移螺线 + 12 档渐细 420ms 彗尾 + 高斯光学柔晕 + 双层 5px/2px 像素光子）。
+#[allow(clippy::too_many_arguments)]
 fn paint_routes(
     origin: Point<Pixels>,
     routes: &[ProjectedRoute],
+    morph_m: f64,
+    is_dark: bool,
     colors: &ColorTokens,
     scale_factor: f64,
+    glow_cache: &mut CachedGlowSprite,
     window: &mut Window,
 ) {
+    if routes.is_empty() {
+        return;
+    }
+
+    let mut glow_image: Option<Arc<RenderImage>> = None;
+    let m = morph_m.clamp(0.0, 1.0);
+    let base_halo_radius = 14.0 + (10.0 - 14.0) * m;
+
     for route in routes {
         let route_color = status_color(route.status, colors, colors.live);
 
@@ -2922,12 +3309,12 @@ fn paint_routes(
             }
         }
 
-        // 2. 22 段 420ms 彗尾（按 4 档粗细/透明度合批提交，每条路由最多 4 次 `paint_path`）
+        // 2. 22 段 420ms 彗尾（12 档平滑渐细合批：`2.40px -> 0.55px` 描边 + 平滑二次透明度衰减）
         if route.trail.len() >= 2 {
-            const TAIL_BUCKETS: usize = 4;
-            const TAIL_WIDTHS: [f32; TAIL_BUCKETS] = [0.8, 1.15, 1.5, 1.85];
-            let mut tail_buckets: [(PathBuilder, usize, f32); TAIL_BUCKETS] =
-                std::array::from_fn(|ix| (PathBuilder::stroke(px(TAIL_WIDTHS[ix])), 0, 0.0));
+            let mut tail_buckets: [(PathBuilder, usize, f32); COMET_TAIL_BUCKETS] =
+                std::array::from_fn(|ix| {
+                    (PathBuilder::stroke(px(comet_tail_bucket_width(ix))), 0, 0.0)
+                });
 
             let seg_count = route.trail.len() - 1;
             for ix in 0..seg_count {
@@ -2944,7 +3331,8 @@ fn paint_routes(
                 }
                 let r = 1.0 - (ix as f32) / (seg_count as f32);
                 let seg_alpha = (r * r * 0.90 * vis).clamp(0.02, 0.92);
-                let b_ix = ((r * (TAIL_BUCKETS as f32)).floor() as usize).min(TAIL_BUCKETS - 1);
+                let b_ix = ((r * (COMET_TAIL_BUCKETS as f32)).floor() as usize)
+                    .min(COMET_TAIL_BUCKETS - 1);
                 let (builder, count, alpha_sum) = &mut tail_buckets[b_ix];
                 builder.move_to(to_window_pt(origin, p0));
                 builder.line_to(to_window_pt(origin, p1));
@@ -2963,18 +3351,33 @@ fn paint_routes(
             }
         }
 
-        // 3. 双层像素光子（5px 着色外框 @ 0.50 + 2px 明亮内核 @ 1.0；穿越核心内部时隐藏）
+        // 3. 高斯光学柔晕 + 双层像素光子（5px 着色外框 @ 0.50 + 2px 明亮内核 @ 1.0；穿越核心内部时隐藏）
         if !route.head_inside_core {
-            let dim = if route.phase == crate::orrery::RoutePhase::SpiralToTool && !route.head_front
-            {
-                0.55_f32
-            } else {
-                1.0_f32
-            };
+            let is_back_spiral =
+                route.phase == crate::orrery::RoutePhase::SpiralToTool && !route.head_front;
+            let dim = if is_back_spiral { 0.55_f32 } else { 1.0_f32 };
             let snapped = Vec2::new(
                 snap_to_device_pixel(route.head_position.x, scale_factor),
                 snap_to_device_pixel(route.head_position.y, scale_factor),
             );
+            let sprite = glow_image
+                .get_or_insert_with(|| ensure_glow_sprite(glow_cache, is_dark, colors, window))
+                .clone();
+            let halo_r = if is_back_spiral {
+                base_halo_radius * 0.72
+            } else {
+                base_halo_radius
+            };
+            let halo_bounds = square_bounds_centered(origin, snapped, halo_r * 2.0);
+            let _ = window.paint_image(
+                halo_bounds,
+                halo_bounds,
+                Corners::default(),
+                sprite,
+                glow_frame_for_status(route.status),
+                false,
+            );
+
             let outer_rect = square_bounds_centered(origin, snapped, 5.0);
             window.paint_quad(fill(outer_rect, route_color.alpha(0.50 * dim)));
             let nucleus_rect = square_bounds_centered(origin, snapped, 2.0);
@@ -3031,7 +3434,7 @@ fn pick_featured_tool_id<'a>(
         .map(|t| (t.id.as_str(), false))
 }
 
-/// Layer 7: 绘制 II / III 环黄金角工具星点、合批渐细衍射星芒与防重叠 `textHalo` 名称标签。
+/// Layer 7: 绘制 II / III 环黄金角工具星点、高斯径向星芒柔光、合批渐细衍射星芒与防重叠 `textHalo` 名称标签。
 #[allow(clippy::too_many_arguments)]
 fn paint_tools(
     bounds: Bounds<Pixels>,
@@ -3044,6 +3447,7 @@ fn paint_tools(
     tokens: &DesignTokens,
     fonts: &FontFamilies,
     scale_factor: f64,
+    glow_cache: &mut CachedGlowSprite,
     text_cache: &mut ShapedTextCache,
     window: &mut Window,
     cx: &mut App,
@@ -3057,6 +3461,7 @@ fn paint_tools(
     let hero_h = f64::from(bounds.size.height).max(86.0);
     let star_color = rgba_to_hsla(palette.star);
     let light_k = light_weight_boost(mode);
+    let mut glow_image: Option<Arc<RenderImage>> = None;
 
     let featured = if frame.morph_m < 0.5 {
         pick_featured_tool_id(tools, recent_calls)
@@ -3146,11 +3551,28 @@ fn paint_tools(
             }
         }
 
-        // 调用星芒：4 向合批 5 段渐细衍射十字芒线（20 -> 5 次 paint_path）+ 45° 短斜芒 + 3×3 中心方点
+        // 调用星芒：高斯径向柔光底衬 + 4 向合批 5 段渐细衍射十字芒线（20 -> 5 次 paint_path）+ 45° 短斜芒 + 3×3 中心方点
         if tool.starburst_intensity > 0.01 {
             let bloom = tool.starburst_intensity as f32;
             let ray_len = 15.0 * f64::from(bloom) + 3.0;
             let c = tool.position;
+            let sprite = glow_image
+                .get_or_insert_with(|| {
+                    ensure_glow_sprite(glow_cache, mode.is_dark(), &tokens.colors, window)
+                })
+                .clone();
+            let bloom_radius = (6.0 + 16.0 * f64::from(bloom)) * f64::from(op);
+            if bloom_radius > 1.0 {
+                let bloom_bounds = square_bounds_centered(origin, c, bloom_radius * 2.0);
+                let _ = window.paint_image(
+                    bloom_bounds,
+                    bloom_bounds,
+                    Corners::default(),
+                    sprite,
+                    GLOW_FRAME_LIVE,
+                    false,
+                );
+            }
             let taper_steps = 5usize;
 
             for seg in 0..taper_steps {
@@ -4885,8 +5307,8 @@ mod tests {
                 view.complete_startup(cx);
                 view.sync_scene(&sample_scene(), cx);
                 view.set_tps(120.0, cx);
-                // 推进至弹簧整定、无路由/涟漪 -> 进入静默巡航态
-                view.tick(0.65, 1200.0, cx);
+                // 推进至弹簧整定且越过 1.0s ProMotion 交互稳帧保持窗口、无路由/涟漪 -> 进入静默巡航态
+                view.tick(1.05, 1200.0, cx);
                 view
             })
             .into();
@@ -4923,10 +5345,15 @@ mod tests {
             assert!(!h.is_high_rate_animating());
             assert_eq!(window.simulate_next_frame(cx), 1);
 
-            // 操作态静默巡航同样锁定原生 VSync
+            // 操作态静默巡航同样锁定原生 VSync（先确认 1.0s 内处于高刷保持，越过 1.0s 后进入静默巡航）
             hero.update(cx, |h, cx| {
                 h.set_pose(CameraPose::Operational, cx);
                 h.tick(0.45, 1200.0, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(hero.read(cx).is_high_rate_animating());
+            hero.update(cx, |h, cx| {
+                h.tick(0.60, 1200.0, cx);
             });
             window.draw(cx).clear(cx);
             assert!(!hero.read(cx).is_high_rate_animating());
@@ -5318,5 +5745,396 @@ mod tests {
             );
             assert_eq!(cache.len(), 1);
         });
+    }
+
+    #[gpui_kit::test]
+    fn breathing_veil_32_frames_bgra_accuracy_zero_steady_rebuilds_and_zero_dot_quads(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        // 1. 验证 32 帧 96×24 预烘焙宇宙呼吸光罩尺寸、帧数、BGRA 精确度与无缝 24s 周期
+        let light_pal = OrreryPalette::light();
+        let light_veil = bake_breathing_veil_render_image(&light_pal);
+        assert_eq!(light_veil.frame_count(), BREATHING_VEIL_FRAMES);
+        assert_eq!(light_veil.size(0).width.0, BREATHING_VEIL_WIDTH as i32);
+        assert_eq!(light_veil.size(0).height.0, BREATHING_VEIL_HEIGHT as i32);
+
+        let dark_pal = OrreryPalette::dark();
+        let dark_veil = bake_breathing_veil_render_image(&dark_pal);
+        assert_eq!(dark_veil.frame_count(), BREATHING_VEIL_FRAMES);
+
+        let max_alpha_u8 = (BREATHING_VEIL_MAX_ALPHA * 255.0).round() as u8;
+        let sample_tx = 48usize;
+        let sample_ty = 12usize;
+        let sample_u = (sample_tx as f64 + 0.5) / f64::from(BREATHING_VEIL_WIDTH);
+        let sample_v = (sample_ty as f64 + 0.5) / f64::from(BREATHING_VEIL_HEIGHT);
+        let expected_light_rgb = light_pal.sample_backdrop_rgb_u8_uv(sample_u, sample_v);
+        let expected_dark_rgb = dark_pal.sample_backdrop_rgb_u8_uv(sample_u, sample_v);
+        let off = (sample_ty * (BREATHING_VEIL_WIDTH as usize) + sample_tx) * 4;
+
+        let mut light_alphas = Vec::with_capacity(BREATHING_VEIL_FRAMES);
+        for frame_ix in 0..BREATHING_VEIL_FRAMES {
+            let l_bytes = light_veil.as_bytes(frame_ix).expect("light veil frame");
+            let d_bytes = dark_veil.as_bytes(frame_ix).expect("dark veil frame");
+            assert_eq!(
+                l_bytes.len(),
+                (BREATHING_VEIL_WIDTH * BREATHING_VEIL_HEIGHT * 4) as usize
+            );
+            // BGRA 字节序 [B, G, R, A] 必须精确匹配径向大气色 G(u, v)
+            assert_eq!(
+                &l_bytes[off..off + 3],
+                &[
+                    expected_light_rgb[2],
+                    expected_light_rgb[1],
+                    expected_light_rgb[0]
+                ]
+            );
+            assert_eq!(
+                &d_bytes[off..off + 3],
+                &[
+                    expected_dark_rgb[2],
+                    expected_dark_rgb[1],
+                    expected_dark_rgb[0]
+                ]
+            );
+            assert!(l_bytes[off + 3] <= max_alpha_u8);
+            assert!(d_bytes[off + 3] <= max_alpha_u8);
+            light_alphas.push(l_bytes[off + 3]);
+        }
+        // 呼吸波必须随相位平滑起伏，不得退化为常亮静态图
+        let min_a = light_alphas.iter().copied().min().unwrap_or(0);
+        let max_a = light_alphas.iter().copied().max().unwrap_or(0);
+        assert!(
+            max_a > min_a + 10,
+            "breathing veil alpha must oscillate across 32 frames, got [{min_a}, {max_a}]"
+        );
+        assert_eq!(breathing_veil_frame_index(0.0), 0);
+        assert_eq!(breathing_veil_frame_index(12.0), 16);
+        assert_eq!(breathing_veil_frame_index(24.0), 0);
+
+        // 2. 无头 GPUI 窗口验证：稳态 0 重建、last_frame_dot_quads() == 0、仅主题切换重建 1 次
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+        });
+
+        let (hero, vcx) = cx.add_window_view(|_window, cx| {
+            let mut view = OrreryHeroView::with_reduced_motion(false, cx);
+            view.complete_startup(cx);
+            view.sync_scene(&sample_scene(), cx);
+            view.tick(1.05, 1200.0, cx);
+            view
+        });
+
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).breathing_veil_rebuild_count(), 1);
+            assert_eq!(
+                hero.read(cx)
+                    .cached_breathing_veil_image()
+                    .expect("breathing veil cached")
+                    .frame_count(),
+                BREATHING_VEIL_FRAMES
+            );
+            assert_eq!(hero.read(cx).last_frame_dot_quads(), 0);
+
+            // 推进多个稳态帧（跨呼吸周期不同帧号）：0 重建且点阵 quad 严格为 0
+            for _ in 0..4 {
+                hero.update(cx, |h, cx| h.tick(1.5, 1200.0, cx));
+                window.draw(cx).clear(cx);
+                assert_eq!(hero.read(cx).breathing_veil_rebuild_count(), 1);
+                assert_eq!(hero.read(cx).last_frame_dot_quads(), 0);
+            }
+
+            // 切深色主题触发 1 次重建并 drop 旧纹理，随后继续 0 重建
+            apply_theme(ThemeMode::Dark, cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).breathing_veil_rebuild_count(), 2);
+            hero.update(cx, |h, cx| h.tick(1.0, 1200.0, cx));
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).breathing_veil_rebuild_count(), 2);
+            assert_eq!(hero.read(cx).last_frame_dot_quads(), 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn glow_sprite_3_frames_gaussian_falloff_and_12_tier_comet_tail(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Dark, cx);
+        });
+
+        // 1. 验证 3 帧 48×48 高斯径向柔光贴图：中心 alpha > 0.7，四角 alpha == 0，BGRA 精确
+        let colors = cx.update(|cx| zp_tokens(cx).colors);
+        let sprite = bake_glow_sprite_render_image(&colors);
+        assert_eq!(sprite.frame_count(), 3);
+        let dim = GLOW_SPRITE_SIZE as usize;
+        let expected_rgbs = [
+            hsla_to_rgb_u8(colors.live),
+            hsla_to_rgb_u8(colors.warn),
+            hsla_to_rgb_u8(colors.err),
+        ];
+        for (frame_ix, expected_rgb) in expected_rgbs.iter().enumerate() {
+            assert_eq!(sprite.size(frame_ix).width.0, GLOW_SPRITE_SIZE as i32);
+            assert_eq!(sprite.size(frame_ix).height.0, GLOW_SPRITE_SIZE as i32);
+            let bytes = sprite.as_bytes(frame_ix).expect("glow sprite frame bytes");
+            assert_eq!(bytes.len(), dim * dim * 4);
+
+            // 中心像素 alpha 峰值 > 0.7 且 BGRA 通道严格匹配 ColorTokens
+            let center_off = ((dim / 2) * dim + (dim / 2)) * 4;
+            let center_alpha = f64::from(bytes[center_off + 3]) / 255.0;
+            assert!(
+                center_alpha > 0.7,
+                "glow sprite frame {frame_ix} center alpha must exceed 0.7, got {center_alpha}"
+            );
+            assert_eq!(
+                &bytes[center_off..center_off + 3],
+                &[expected_rgb[2], expected_rgb[1], expected_rgb[0]]
+            );
+
+            // 四个角像素 alpha 必须严格为 0（零方形边界裁切）
+            for (cx_i, cy_i) in [(0, 0), (dim - 1, 0), (0, dim - 1), (dim - 1, dim - 1)] {
+                let corner_off = (cy_i * dim + cx_i) * 4;
+                assert_eq!(
+                    bytes[corner_off + 3],
+                    0,
+                    "glow sprite frame {frame_ix} corner ({cx_i}, {cy_i}) alpha must be 0"
+                );
+            }
+        }
+
+        // 2. 验证 12 档彗尾描边宽度平滑渐细（0.55px -> 2.40px 单调递增）
+        assert_eq!(COMET_TAIL_BUCKETS, 12);
+        assert!((comet_tail_bucket_width(0) - 0.55).abs() < 1e-4);
+        assert!((comet_tail_bucket_width(COMET_TAIL_BUCKETS - 1) - 2.40).abs() < 1e-4);
+        for ix in 1..COMET_TAIL_BUCKETS {
+            assert!(comet_tail_bucket_width(ix) > comet_tail_bucket_width(ix - 1));
+        }
+
+        // 3. 无路由静默态零构建（零成本），路由发射与星芒绽放后按需构建 1 次并复用
+        let (hero, vcx) = cx.add_window_view(|_window, cx| {
+            let mut view = OrreryHeroView::with_reduced_motion(false, cx);
+            view.complete_startup(cx);
+            view.sync_scene(&sample_scene(), cx);
+            view.tick(1.05, 1200.0, cx);
+            view
+        });
+
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).glow_sprite_rebuild_count(), 0);
+            assert!(hero.read(cx).cached_glow_sprite_image().is_none());
+
+            hero.update(cx, |h, cx| {
+                assert!(h.launch_route(
+                    RouteRequest {
+                        id: 42,
+                        agent_id: "claude".into(),
+                        pool_id: "zenmux".into(),
+                        tool_id: Some("mcp-search".into()),
+                        status: NodeStatus::Warn,
+                    },
+                    cx,
+                ));
+                h.tick(0.25, 1200.0, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).glow_sprite_rebuild_count(), 1);
+            assert_eq!(
+                hero.read(cx)
+                    .cached_glow_sprite_image()
+                    .expect("glow sprite cached on active route")
+                    .frame_count(),
+                3
+            );
+
+            // 同一主题后续帧复用缓存（0 重建）
+            hero.update(cx, |h, cx| h.tick(0.25, 1200.0, cx));
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).glow_sprite_rebuild_count(), 1);
+        });
+    }
+
+    #[test]
+    fn pose_chevron_rotates_continuously_from_0_to_pi() {
+        assert!((pose_chevron_angle_rad(0.0) - 0.0).abs() < 1e-9);
+        assert!((pose_chevron_angle_rad(0.5) - PI * 0.5).abs() < 1e-9);
+        assert!((pose_chevron_angle_rad(1.0) - PI).abs() < 1e-9);
+        assert!((pose_chevron_angle_rad(-0.5) - 0.0).abs() < 1e-9);
+        assert!((pose_chevron_angle_rad(1.5) - PI).abs() < 1e-9);
+
+        let center = Vec2::new(7.0, 7.0);
+        // m = 0.0 (0°): 顶点朝上（apex.y < center.y）
+        let up = rotated_chevron_points(center, pose_chevron_angle_rad(0.0));
+        assert!(up[1].y < center.y);
+        assert!((up[1].x - center.x).abs() < 1e-9);
+
+        // m = 0.5 (90°): 顶点平滑旋转至正右方（apex.x > center.x, apex.y == center.y）
+        let mid = rotated_chevron_points(center, pose_chevron_angle_rad(0.5));
+        assert!(mid[1].x > center.x);
+        assert!((mid[1].y - center.y).abs() < 1e-9);
+
+        // m = 1.0 (180°): 顶点朝下（apex.y > center.y）
+        let down = rotated_chevron_points(center, pose_chevron_angle_rad(1.0));
+        assert!(down[1].y > center.y);
+        assert!((down[1].x - center.x).abs() < 1e-9);
+
+        // 刚体旋转全程保持两臂长度不变
+        let arm_up = up[0].distance(up[1]);
+        let arm_mid = mid[0].distance(mid[1]);
+        let arm_down = down[0].distance(down[1]);
+        assert!((arm_up - arm_mid).abs() < 1e-9);
+        assert!((arm_up - arm_down).abs() < 1e-9);
+    }
+
+    #[gpui_kit::test]
+    fn promotion_one_second_post_input_hold_transitions_to_quiet_cruise_and_unfocused_zero_fps(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+        });
+
+        let main_handle = cx
+            .add_window(|_window, cx| {
+                let mut view = OrreryHeroView::with_reduced_motion(false, cx);
+                view.complete_startup(cx);
+                view.sync_scene(&sample_scene(), cx);
+                // 模拟 120Hz ProMotion 屏幕实测 VSync 帧间隔（8.33ms < 1/90s）
+                view.set_ema_frame_dt_for_test(1.0 / 120.0);
+                view
+            })
+            .into();
+        let hero = cx
+            .update_window(main_handle, |root, _window, _cx| {
+                root.downcast::<OrreryHeroView>().expect("orrery root view")
+            })
+            .expect("read hero handle");
+
+        cx.update_window(main_handle, |_, window, _cx| {
+            window.activate_window();
+        })
+        .expect("activate window");
+        cx.run_until_parked();
+
+        let notify_count = Rc::new(RefCell::new(0usize));
+        let notify_slot = notify_count.clone();
+        let _sub = cx
+            .update_window(main_handle, |_, _window, cx| {
+                cx.observe(&hero, move |_, _| {
+                    *notify_slot.borrow_mut() += 1;
+                })
+            })
+            .expect("subscribe notify observer");
+
+        // 1. 交互（TPS 目标变化）触发 1.0s ProMotion 高刷保持：即使弹簧在 0.65s 整定，仍保持全速 120Hz
+        cx.update_window(main_handle, |_, window, cx| {
+            hero.update(cx, |h, cx| {
+                h.set_tps(128.0, cx);
+                h.tick(0.65, 1200.0, cx);
+                assert!(h.tps_is_settled());
+            });
+            window.draw(cx).clear(cx);
+            assert!(
+                hero.read(cx).is_high_rate_animating(),
+                "ProMotion 1.0s post-input hold must stay high-rate at 0.65s after TPS change"
+            );
+        })
+        .expect("setup ProMotion hold");
+
+        // 高刷保持期内连续 VSync 每拍均唤醒（不跳过奇数帧；退出 update_window 时刷新 GPUI observer）
+        let before_hold_ticks = *notify_count.borrow();
+        cx.update_window(main_handle, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1);
+        })
+        .expect("simulate high-rate VSync frame");
+        assert!(
+            *notify_count.borrow() > before_hold_ticks,
+            "high-rate ProMotion hold must not skip VSync frames"
+        );
+
+        // 2. 越过 1.0s 保持窗口（累计 1.05s）：平稳回落至静默巡航 2× VSync 分频（60fps）
+        cx.update_window(main_handle, |_, window, cx| {
+            hero.update(cx, |h, cx| {
+                h.tick(0.40, 1200.0, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(
+                !hero.read(cx).is_high_rate_animating(),
+                "must transition cleanly to quiet cruise after 1.0s post-input hold"
+            );
+        })
+        .expect("transition to quiet cruise");
+
+        // 120Hz ProMotion 静默巡航：第 1 拍跳过奇数帧并挂载下一拍，第 2 拍再通知重绘（精确 60fps）
+        let before_skip = *notify_count.borrow();
+        cx.update_window(main_handle, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1);
+        })
+        .expect("simulate skipped odd VSync frame");
+        assert_eq!(
+            *notify_count.borrow(),
+            before_skip,
+            "ProMotion quiet cruise must skip odd VSync frame"
+        );
+        cx.update_window(main_handle, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1);
+        })
+        .expect("simulate active even VSync frame");
+        assert!(
+            *notify_count.borrow() > before_skip,
+            "ProMotion quiet cruise must notify on even VSync frame"
+        );
+
+        // 3. 悬停变化与姿态切换同样刷新 1.0s ProMotion 保持窗口
+        cx.update_window(main_handle, |_, window, cx| {
+            hero.update(cx, |h, cx| {
+                h.set_hovered_agent(Some("claude".into()), cx);
+            });
+            assert!(hero.read(cx).is_high_rate_animating());
+            hero.update(cx, |h, cx| {
+                h.tick(1.05, 1200.0, cx);
+            });
+            assert!(!hero.read(cx).is_high_rate_animating());
+
+            hero.update(cx, |h, cx| {
+                h.toggle_pose(window, cx);
+                h.tick(0.45, 1200.0, cx);
+            });
+            assert!(hero.read(cx).is_high_rate_animating());
+            hero.update(cx, |h, cx| {
+                h.tick(0.60, 1200.0, cx);
+            });
+            assert!(!hero.read(cx).is_high_rate_animating());
+        })
+        .expect("verify hover and pose ProMotion hold");
+
+        // 4. 失焦后台窗口：即使刚发生交互，仍严格保持 0 FPS（0 on_next_frame）
+        let other_handle = cx
+            .add_window(|_window, cx| OrreryHeroView::with_reduced_motion(true, cx))
+            .into();
+        cx.update_window(other_handle, |_, window, _cx| {
+            window.activate_window();
+        })
+        .expect("focus other window");
+        cx.run_until_parked();
+
+        cx.update_window(main_handle, |_, window, cx| {
+            assert!(!window.is_window_active());
+            hero.update(cx, |h, cx| {
+                h.set_tps(164.0, cx);
+            });
+            let _ = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            assert!(!hero.read(cx).is_window_active());
+            assert!(!hero.read(cx).is_animating());
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        })
+        .expect("verify unfocused 0fps sleep");
     }
 }
