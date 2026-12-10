@@ -20,7 +20,7 @@
 | 光标与动作控件 | Web 指南习惯给所有按钮设手型光标、用链接触发操作；`gpui-kit-design-guides` 遵循原生桌面习惯 | 按钮统一用默认箭头光标，仅外部 URL/邮件链接用手型光标与 `Link`；应用内动作全部用 `Button`（含 `ghost`/`outline`）。 |
 | 导航与状态持久化 | Web 指南要求用 URL Query 承载 Tab/筛选状态；桌面端无地址栏 | 使用持久窗口、侧栏、标签页与菜单；跨重启界面偏好（主题、窗口几何、节点作用域）落盘至 `config/desktop.json`（见 `crates/desktop/src/prefs.rs`）。 |
 | 色彩克制与识别度 | Vercel 强调极简黑白单色；Impeccable `Operate` 反对“灰底加随机蓝”的敷衍方案 | 默认中性石墨色阶区分壳体层与内容画布；单一强调色只承担焦点、选中与核心签名结构；红/琥珀/绿语义色只表状态，且必须配图标或文字等非色彩线索；文字级状态文案使用满足 WCAG AA 的 `live-fg`/`warn-fg`/`err-fg`。 |
-| 品牌与能力图标 | 第三方图标库默认提供彩色品牌 Logo，临时占位容易退化为带框字母块 | AI 品牌图标（Agent、供应商、MCP、搜索）优先取自 LobeHub Icons（`@lobehub/icons-static-svg`，MIT 许可）单色 `currentColor` 变体；ZenPie 品牌标取自 `assets/brand/`（ADR-0008）；通用控件图标回退 `gpui-kit` Lucide；未收录品牌用 24×24 单色几何 SVG 兜底；禁止彩色品牌图标与 `[OC]`/`[CC]` 带框字母块。 |
+| 品牌与能力图标 | 第三方图标库默认提供彩色品牌 Logo，临时占位容易退化为手绘 SVG 或带框字母块；Vercel Geist Icons 为专有许可 | 采用零手绘三层图标栈：ZenPie 标志唯一自持于 `assets/brand/`（ADR-0008）；Tier 1A AI 品牌取自 LobeHub Icons（`@lobehub/icons-static-svg`，MIT）；Tier 1B 非 AI 开发工具品牌取自 Simple Icons（`simple-icons`，CC0-1.0），两者均由 `scripts/sync-icons.mjs` 归一化为 24×24 单色 `currentColor`；Tier 2 UI 控件与未知小众 MCP 分类兜底统一取自 `gpui-kit-assets` Lucide（ISC/MIT，经 `icon_assets!` 与 `Assets` 提供）。禁止手绘品牌/通用 SVG、彩色品牌图标与 `[OC]`/`[CC]` 带框字母块。 |
 | 表面分层与边框 | Web 卡片偏好大圆角加投影；Geist 与 GPUI 桌面端强调克制几何 | 普通内容区用背景色阶 + 单次 1px 细边框分层，禁止卡片套卡片，禁止叠加半透明边框；投影仅用于浮层（Popover、Menu、Dialog、Sheet）。 |
 | 动效决策与实现 | `emil-design-eng` / `animate` 示例基于 CSS 与 Framer Motion；桌面端运行在 GPUI GPU 管线 | 采纳 Emil 决策法则（高频键盘动作 0ms 无动画、普通 UI 过渡 `<= 280ms`、入场强 `ease-out`、退出快于入场、可中途打断）；代码实现只使用 `gpui_kit::component::theme::MotionTokens`、`Animation` 与 `Spring`，不照搬 CSS 属性。 |
 | 交互文案与多语言 | Web 指南默认英文 Title Case；ZenPie 桌面端以简体中文为主、术语保留英文 | 按钮用具体“动词+宾语”（如“应用配置变更”而非“确定”）；错误提示必须给出原因与下一步；加载态结尾用 `…`；品牌名固定写作 **ZenPie**；技术 ID/路径/命令用等宽字体，其余正文与数值用无衬线 + 等宽数字对齐。 |
@@ -47,7 +47,8 @@
 > **外部参考入口（不入库，按需检索）**：
 > - GPUI Kit 官方机器可读索引：`https://gpui-kit.com/llms.txt`（组件 API 支持 `/component/<name>.md`；Context7 ID 为 `/longbridge/gpui-kit`、`/websites/rs_gpui-component_gpui_component`、`/websites/rs_gpui-pre`；离线可选 stdio MCP `npx -y @dishuyl/gpui-kit-mcp`）。
 > - Vercel Geist 设计基础：`https://vercel.com/geist/colors.md`、`https://vercel.com/geist/typography.md`、`https://vercel.com/geist/materials.md`。
-> - LobeHub Icons（AI 品牌单色图标真源，MIT 许可）：目录 `https://icons.lobehub.com/`、机器可读技能索引 `https://icons.lobehub.com/skills.md`、静态包 `@lobehub/icons` / `@lobehub/icons-static-svg`（仅提取单色 `currentColor` SVG，内嵌于 `crates/desktop/assets/icons/` 并经 `crates/desktop/src/icons.rs` 暴露）。
+> - LobeHub Icons（Tier 1A AI 品牌单色图标，MIT 许可）：目录 `https://icons.lobehub.com/`、机器可读技能索引 `https://icons.lobehub.com/skills.md`、静态包 `@lobehub/icons-static-svg`。
+> - Simple Icons（Tier 1B 非 AI 开发工具品牌单色图标，CC0-1.0 许可）：目录 `https://simpleicons.org/`、静态包 `simple-icons`。以上两层由 `scripts/sync-icons.mjs` 按锁定版本同步并归一化至 `crates/desktop/assets/icons/`，经 `crates/desktop/src/icons.rs` 暴露；Tier 2 UI 控件与分类兜底由 `gpui-kit-assets` 内置 Lucide（ISC/MIT，经 `icon_assets!` 与 `Assets`）提供（Vercel Geist Icons 为专有许可，不引入）。
 
 ## 4. 标准研发与验收流程
 

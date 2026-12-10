@@ -407,8 +407,9 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 1. 位置固定的有：顶栏导航、页头的主读数和全局控制、列表的列、每行的操作位、抽屉的标题栏和底部操作，以及天体仪上可点击的对象。用户靠位置记住它们，位置一变就要重新找。
 2. 会变的内容放在预留的位置，包括抽屉内容、提示条、计数和状态读数。变化时用动效说明从哪里来、到哪里去。
-3. 时有时无的按钮、标签和行尾操作预留固定的宽度，用透明度显隐，不靠插入和移除来挤动相邻元素。按钮换文案时宽度不变。
+3. 时有时无的按钮、状态圆点、标签和行尾操作必须使用预留固定槽位，用透明度显隐，严禁在行内动态插入或移除 `待写入`、`1 待写入` 这类文案来挤动相邻元素。按钮与状态读数在切换状态或换文案时保持固定宽度。
 4. 状态变化不重排列表。停用、限流或待写入的对象留在原位，只改变它自身的形态；顺序只在用户主动调整或选择排序时改变。
+5. 浮层、弹出菜单与 Tooltip 定位在安全视口内自动翻转与钳制，避开顶栏与底部提示栏，不遮挡触发控件也不溢出窗口边缘。
 
 **The Comparison Test Rule.** 一条信息放在列表行还是抽屉，只看它需不需要跨行比较。
 
@@ -420,6 +421,13 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 列表行不放删除这类不可逆操作。一个对象如果没有列表放不下、且只属于它的信息或操作，就不为它做抽屉，直接在行内完成。
 
 **The Drawer Zone Rule.** 抽屉会盖住列表右侧 468px。浏览时需要横向比较的信息（如 Agent 条）放在名称列右侧，不放在行尾；行尾只放抽屉里也能看到的次要信息。
+
+**The Last-Resort Truncation Rule.** 省略号（`…`）是空间不足时的最后手段，不得作为默认布局策略。空间受限时严格按以下四步顺序处理：
+
+1. **先简化与符号化**：次要状态文字先降级为图标、状态圆点或紧凑计数，避免长句挤占名称与操作列。
+2. **先消除重复，永不截断精确数字**：相邻项或同列共享的前缀、目录路径和版本后缀按上下文动态省略；精确数值、延迟、配额和计数严禁截断（绝不出现 `3000…`），空间紧时改用紧凑单位（如 `>= 10_000ms` 记为 `12.5s`）或由次要文本让位。
+3. **可滚动处用边缘渐变渐隐遮罩**：横向或纵向可滚动区域使用边缘渐变渐隐遮罩（gradient fade mask）配合可选箭头提示溢出，且仅在仍有更多内容的一侧显示。
+4. **仅文本溢出时显示 Tooltip，同组 0ms 瞬切**：未截断的文本不弹重复 Tooltip；同组相邻控件共享悬浮状态，首次预热 500ms，300ms 切换宽限内移至相邻项以 0ms 无动画瞬切。
 
 原型里有一些偏离刻度的数值，实现时按下表归并：
 
@@ -493,12 +501,13 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 ## Iconography
 
-ZenPie 的图标体系只服务于快速识别对象和动作，服从 **The Status-Only Color Rule**：所有图标均为单色矢量，不允许彩色品牌标志破坏中性仪器界面。
+ZenPie 的图标体系只服务于快速识别对象和动作，服从 **The Status-Only Color Rule**，采用**零手绘三层图标栈**：所有图标均为单色矢量，不允许彩色品牌标志破坏中性仪器界面，也不允许在桌面端手绘品牌或通用能力 SVG。
 
-- **AI 品牌与生态图标**：本机 Agent、模型供应商、MCP 服务、联网搜索源与协议图标优先取自 **LobeHub Icons**（`@lobehub/icons-static-svg` / [icons.lobehub.com](https://icons.lobehub.com/)，MIT 许可），随包内嵌于 `crates/desktop/assets/icons/` 并由 `crates/desktop/src/icons.rs` 的 `DesktopAssets` 统一提供。
-- **严格单色变体**：只采用单色 `currentColor` 路径（显式数值 `viewBox`，移除硬编码 hex、`style` 与滤镜），由视图层按 `ink`、`ink-2`、`ink-3` 或状态色染色；绝不引入彩色品牌图标。
-- **ZenPie 自身品牌标**：继续以 `assets/brand/` 为唯一真源（[ADR-0008](docs/adr/0008-Generate-brand-assets-from-code-with-graphite-li.md)），桌面端内联图标使用归一化后的单色版 `icons/zenpie-mark.svg`。
-- **兜底与禁用形态**：LobeHub 未收录的品牌或通用能力（如 Zed、Pi、Dsh、Context7、PostgreSQL、Linear、Sentry、Skills）使用克制的 24×24 单色几何线性 SVG 兜底；常规操作与导航图标回退至 `gpui-kit` 内置 Lucide 集。**严禁用带边框的两字母方框（如 `[OC]`、`[CC]`）替代品牌图标**。
+- **项目唯一自持标志（Project Mark）**：ZenPie 自身品牌标以 `assets/brand/` 为唯一真源（[ADR-0008](docs/adr/0008-Generate-brand-assets-from-code-with-graphite-li.md)），桌面端内联图标使用归一化后的单色版 `icons/zenpie-mark.svg`。这是仓库内唯一项目自持绘制的图标。
+- **Tier 1A AI 品牌与生态图标**：本机 Agent、模型供应商、AI MCP 服务、联网搜索源与协议图标取自 **LobeHub Icons**（`@lobehub/icons-static-svg` / [icons.lobehub.com](https://icons.lobehub.com/)，MIT 许可），采用单色 `currentColor` 变体。
+- **Tier 1B 非 AI 开发工具品牌**：数据库、编辑器、问题追踪与可观测等非 AI 工具品牌（如 Zed、Linear、Sentry、PostgreSQL、Upstash / Context7）取自 **Simple Icons**（`simple-icons` / [simpleicons.org](https://simpleicons.org/)，CC0-1.0 许可），统一归一化为 24×24 实心单色 `currentColor`。
+- **Tier 2 UI 控件与通用兜底**：常规操作、导航与通用能力兜底图标统一来自 `gpui-kit-assets` 内置 **Lucide**（ISC/MIT 许可，通过 `icon_assets!` 与 `gpui_kit::assets::Assets` 随包嵌入）。说明：Vercel Geist Icons 为专有许可，不引入桌面端，Lucide 与 `gpui-component` 视觉语言一致，作为规范 UI 控件层。未知小众 MCP 与自定义工具按分类回退至标准图标（MCP 协议标 `mcp`、网络抓取 `globe`、搜索 `search`、技能 `book-open`、AI 能力 `sparkles`、终端/CLI `terminal`、通用供应商 `box`）。
+- **同步与严禁形态**：Tier 1A / 1B 品牌 SVG 及对应许可文本统一由 `scripts/sync-icons.mjs` 按锁定 npm 版本同步至 `crates/desktop/assets/icons/` 并归一化（显式 `width="24" height="24"`、数值 `viewBox`、`fill="currentColor"`，剥离硬编码 hex、`style` 与 `<filter>`），经 `crates/desktop/src/icons.rs` 的 `DesktopAssets` 统一提供。**严禁手绘品牌或通用 SVG，严禁用带边框的两字母方框（如 `[OC]`、`[CC]`）或彩色品牌图标替代**。
 
 ## Components
 
@@ -633,12 +642,13 @@ HarnessKit 的以下做法不采纳：信任评分和审计页（超出 ZenPie �
 
 - **Do** 让每个会动、会亮的元素对应一个真实的系统事件或状态。
 - **Do** 每个屏幕、组件和框架都问一遍能不能移除，能就移除。
-- **Do** 常驻的元素放在固定位置；时有时无的元素预留位置，用透明度显隐。
+- **Do** 常驻的元素放在固定位置；时有时无的状态圆点、标签和按钮预留固定槽位，用透明度显隐，状态变化时保持宽度不变，浮层在安全视口内自动翻转与钳制。
+- **Do** 空间受限时先简化与符号化、再消除共享前缀，精确数字改紧凑单位绝不截断；可滚动区用单侧渐隐遮罩，仅文本溢出时显示 Tooltip 且同组 0ms 瞬切。
 - **Do** 控件用对象名或“动词 + 对象”命名，同一个概念全应用只用一个名字。
 - **Do** 只从 frontmatter 的 token 取颜色、字号、圆角和间距，视图里不写原始色值和零散数值。
 - **Do** 把页面左右边距对齐到 24px，间距只取 2、4、8、12、16、24、32px。
 - **Do** 状态色配一个非色彩线索：文字、形状或位置。
-- **Do** AI 品牌与能力图标优先采用 LobeHub Icons 单色 `currentColor` 变体，按中性色或状态色染色。
+- **Do** 采用零手绘三层图标栈：ZenPie 品牌标取自 `assets/brand/`，AI 品牌取自 LobeHub Icons（`@lobehub/icons-static-svg`），非 AI 工具品牌取自 `simple-icons`，通用控件与兜底取自 `gpui-kit-assets` Lucide，统一单色 `currentColor` 染色。
 - **Do** 按“要不要跨行比较”决定信息放在列表行还是抽屉。
 - **Do** 写入 Agent 原生配置前先展示 Diff，不可逆操作点两次确认。
 - **Do** 键盘触发的高频操作不做动画，退场比进场快。
@@ -650,7 +660,8 @@ HarnessKit 的以下做法不采纳：信任评分和审计页（超出 ZenPie �
 - **Don't** 使用全屏星空壁纸、中央发光球、能量环。
 - **Don't** 卡片套卡片、框中框、毛玻璃、大圆角加彩色阴影。
 - **Don't** 用副标签、副标题或说明文字解释界面怎么用。
-- **Don't** 让一次操作挤动或重排其他元素。
+- **Don't** 让一次操作挤动或重排其他元素，或在行内动态插入/移除状态文字（如 `待写入` / `1 待写入`）顶开相邻控件。
+- **Don't** 截断精确数字、延迟、配额或计数（如 `3000…`），也不对未溢出文本滥用重复 Tooltip。
 - **Don't** 为每种资源类型（MCP、Skills、CLI）单开顶层页签。
 - **Don't** 在文案里用口语、网络用语、感叹号或表情符号。
 - **Don't** 用分隔符或并排的文字做视觉区分。
@@ -663,4 +674,4 @@ HarnessKit 的以下做法不采纳：信任评分和审计页（超出 ZenPie �
 - **Don't** 用“工具 × Agent”的勾选矩阵管理分配。
 - **Don't** 把列表和详情并排铺在同一页上。
 - **Don't** 用 `ease-in` 曲线，或让元素从 0 倍缩放出现。
-- **Don't** 用带边框的两字母方框（如 `[OC]`、`[CC]`）或彩色品牌图标替代单色品牌 SVG。
+- **Don't** 手绘品牌或通用能力 SVG，或用带边框的两字母方框（如 `[OC]`、`[CC]`）、彩色品牌图标替代单色矢量图标。

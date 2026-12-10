@@ -1,106 +1,93 @@
-//! ZenPie 桌面端单色品牌与能力图标资源及解析器。
+//! ZenPie 桌面端零手绘三层图标资源与解析器。
 //!
-//! 规范依据：根目录 `DESIGN.md` 的「Iconography / AI 品牌图标规范」与 `docs/guides/desktop-ui-workflow.md`。
-//! - AI 品牌图标（Agent、模型供应商、MCP / 搜索 / 协议）统一优先取自 **LobeHub Icons**
-//!   （`@lobehub/icons-static-svg` v1.107.0，MIT 许可，单色 `currentColor` 变体）。
-//! - ZenPie 品牌标取自 `assets/brand/`（ADR-0008），归一化为 `currentColor` 单色版。
-//! - 未被 LobeHub 收录的工具与通用兜底使用克制的 24×24 单色几何线性 SVG。
-//! - 所有 SVG 经 `include_bytes!` 随二进制分发，并通过 [`DesktopAssets`] 实现 [`AssetSource`]，
-//!   未命中自定义图标时自动回退至 [`gpui_kit::assets::Assets`]。
+//! 规范依据：根目录 `DESIGN.md` 的「Iconography」与 `docs/guides/desktop-ui-workflow.md`。
+//! - **项目唯一自持标志**：`icons/zenpie-mark.svg`（真源 `assets/brand/`，ADR-0008）。
+//! - **Tier 1A AI 品牌图标**：`@lobehub/icons-static-svg`（MIT 许可，单色 `currentColor`）。
+//! - **Tier 1B 非 AI 开发工具品牌**：`simple-icons`（CC0-1.0 许可，24×24 实心单色 `currentColor`）。
+//!   以上两层由 `scripts/sync-icons.mjs` 同步至 `crates/desktop/assets/icons/` 并经 `RustEmbed` 嵌入。
+//! - **Tier 2 UI 控件与通用兜底**：`gpui-kit-assets` 内置 Lucide（ISC/MIT 许可），通过
+//!   `gpui_kit::assets::icon_assets!` 与 [`gpui_kit::assets::Assets`] 统一提供，零手绘通用 SVG。
 
 use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
+use rust_embed::RustEmbed;
 
 /// 随包分发的 LobeHub Icons MIT 许可文本。
 pub const BUNDLED_LOBEHUB_ICONS_LICENSE: &str =
     include_str!("../assets/icons/LICENSE-lobehub-icons.txt");
 
+/// 随包分发的 Simple Icons CC0-1.0 许可文本。
+pub const BUNDLED_SIMPLE_ICONS_LICENSE: &str =
+    include_str!("../assets/icons/LICENSE-simple-icons.txt");
+
 /// ZenPie 官方单色品牌标路径（派生自 `assets/brand/svg/symbol/zenpie-symbol-mono-ink.svg`）。
 pub const ZENPIE_MARK_ICON: &str = "icons/zenpie-mark.svg";
 
-macro_rules! define_bundled_icons {
-    ($(($path:literal, $file:literal)),+ $(,)?) => {
-        /// 全部内置单色品牌与工具图标的资源路径列表。
-        pub const BUNDLED_ICON_PATHS: &[&str] = &[$($path),+];
+/// 内嵌品牌图标集（ZenPie 品牌标 + Tier 1A LobeHub + Tier 1B Simple Icons）。
+#[derive(RustEmbed)]
+#[folder = "assets/icons/"]
+#[include = "*.svg"]
+struct BrandIcons;
 
-        fn lookup_bundled_icon(path: &str) -> Option<&'static [u8]> {
-            match path {
-                $($path => Some(include_bytes!(concat!("../assets/icons/", $file))),)+
-                _ => None,
-            }
-        }
-    };
+// Tier 2：按需嵌入不在 `gpui_kit::assets::Assets` 默认子集内或由解析器直接引用的 Lucide 图标。
+gpui_kit::assets::icon_assets!(
+    LucideFallbackAssets,
+    [
+        Terminal, Box, Globe, Search, BookOpen, FileCode, Cpu, Sparkles, Plug, Wrench, Database,
+        Layers, Command,
+    ]
+);
+
+/// 透明兼容遗留通用路径别名，避免既有视图在迁移完成前出现空图标。
+fn resolve_legacy_alias(path: &str) -> &str {
+    match path {
+        "icons/dsh.svg" => "icons/terminal.svg",
+        "icons/provider.svg" => "icons/box.svg",
+        "icons/fetch.svg" => "icons/globe.svg",
+        "icons/skill.svg" => "icons/book-open.svg",
+        _ => path,
+    }
 }
 
-define_bundled_icons!(
-    // Brand
-    ("icons/zenpie-mark.svg", "zenpie-mark.svg"),
-    // Agents (LobeHub Icons + monochrome geometric)
-    ("icons/claude-code.svg", "claude-code.svg"),
-    ("icons/opencode.svg", "opencode.svg"),
-    ("icons/codex.svg", "codex.svg"),
-    ("icons/cursor.svg", "cursor.svg"),
-    ("icons/windsurf.svg", "windsurf.svg"),
-    ("icons/gemini-cli.svg", "gemini-cli.svg"),
-    ("icons/zed.svg", "zed.svg"),
-    ("icons/pi.svg", "pi.svg"),
-    ("icons/dsh.svg", "dsh.svg"),
-    // Model Providers (LobeHub Icons + neutral fallback)
-    ("icons/anthropic.svg", "anthropic.svg"),
-    ("icons/openai.svg", "openai.svg"),
-    ("icons/deepseek.svg", "deepseek.svg"),
-    ("icons/minimax.svg", "minimax.svg"),
-    ("icons/google.svg", "google.svg"),
-    ("icons/gemini.svg", "gemini.svg"),
-    ("icons/openrouter.svg", "openrouter.svg"),
-    ("icons/zenmux.svg", "zenmux.svg"),
-    ("icons/qwen.svg", "qwen.svg"),
-    ("icons/kimi.svg", "kimi.svg"),
-    ("icons/zhipu.svg", "zhipu.svg"),
-    ("icons/ollama.svg", "ollama.svg"),
-    ("icons/xai.svg", "xai.svg"),
-    ("icons/mistral.svg", "mistral.svg"),
-    ("icons/groq.svg", "groq.svg"),
-    ("icons/provider.svg", "provider.svg"),
-    // Capabilities / MCP / Search / Skills
-    ("icons/mcp.svg", "mcp.svg"),
-    ("icons/github.svg", "github.svg"),
-    ("icons/tavily.svg", "tavily.svg"),
-    ("icons/exa.svg", "exa.svg"),
-    ("icons/perplexity.svg", "perplexity.svg"),
-    ("icons/brave.svg", "brave.svg"),
-    ("icons/notion.svg", "notion.svg"),
-    ("icons/figma.svg", "figma.svg"),
-    ("icons/firecrawl.svg", "firecrawl.svg"),
-    ("icons/context7.svg", "context7.svg"),
-    ("icons/postgres.svg", "postgres.svg"),
-    ("icons/linear.svg", "linear.svg"),
-    ("icons/sentry.svg", "sentry.svg"),
-    ("icons/fetch.svg", "fetch.svg"),
-    ("icons/search.svg", "search.svg"),
-    ("icons/skill.svg", "skill.svg"),
-);
+/// 返回全部内嵌品牌 SVG 的规范资源路径（`icons/<file>.svg`）。
+pub fn bundled_brand_icon_paths() -> Vec<String> {
+    let mut paths: Vec<String> = BrandIcons::iter()
+        .map(|file| format!("icons/{file}"))
+        .collect();
+    paths.sort();
+    paths
+}
 
 /// ZenPie 桌面端统一资源源。
 ///
-/// 优先提供 `crates/desktop/assets/icons/` 下内嵌的单色品牌与能力 SVG，
-/// 其余路径（包括全部 `gpui-kit` / Lucide 图标）透明回退至 [`gpui_kit::assets::Assets`]。
+/// 查找顺位：
+/// 1. `crates/desktop/assets/icons/` 下经 `RustEmbed` 打包的单色品牌 SVG（优先覆盖同名图标，如 `github.svg`）；
+/// 2. 通过 `gpui_kit::assets::icon_assets!` 嵌入的 Lucide 分类兜底与控件图标；
+/// 3. [`gpui_kit::assets::Assets`] 默认内置组件图标集。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DesktopAssets;
 
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some(bytes) = lookup_bundled_icon(path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
+        let canonical = resolve_legacy_alias(path);
+        if let Some(file) = canonical.strip_prefix("icons/")
+            && let Some(embedded) = BrandIcons::get(file)
+        {
+            return Ok(Some(embedded.data));
         }
-        gpui_kit::assets::Assets.load(path)
+        if let Some(bytes) = LucideFallbackAssets.load(canonical)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(canonical)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(LucideFallbackAssets.list(path)?);
         let prefix = path.trim_end_matches('/');
-        for &icon_path in BUNDLED_ICON_PATHS {
+        for file in BrandIcons::iter() {
+            let icon_path = format!("icons/{file}");
             let matches = prefix.is_empty()
                 || icon_path == prefix
                 || icon_path
@@ -128,7 +115,7 @@ pub fn agent_icon_path(agent_id: &str) -> &'static str {
         "openai" => return "icons/openai.svg",
         "zed" => return "icons/zed.svg",
         "pi" => return "icons/pi.svg",
-        "dsh" => return "icons/dsh.svg",
+        "dsh" => return "icons/terminal.svg",
         "cursor" => return "icons/cursor.svg",
         "windsurf" => return "icons/windsurf.svg",
         "gemini" | "gemini-cli" | "geminicli" => return "icons/gemini-cli.svg",
@@ -152,7 +139,7 @@ pub fn agent_icon_path(agent_id: &str) -> &'static str {
     } else if norm.contains("zed") {
         "icons/zed.svg"
     } else {
-        "icons/dsh.svg"
+        "icons/terminal.svg"
     }
 }
 
@@ -192,19 +179,19 @@ pub fn provider_icon_path(provider_id: &str) -> &'static str {
     } else if norm.contains("groq") {
         "icons/groq.svg"
     } else {
-        "icons/provider.svg"
+        "icons/box.svg"
     }
 }
 
 /// 解析能力（MCP / 联网搜索 / Skills）对应的单色 SVG 路径。
 pub fn tool_icon_path(tool_id: &str, is_skill: bool, is_search: bool) -> &'static str {
     if is_skill {
-        return "icons/skill.svg";
+        return "icons/book-open.svg";
     }
 
     let norm = tool_id.trim().to_ascii_lowercase();
 
-    if norm.contains("context7") {
+    if norm.contains("context7") || norm.contains("upstash") {
         "icons/context7.svg"
     } else if norm.contains("github") {
         "icons/github.svg"
@@ -234,7 +221,7 @@ pub fn tool_icon_path(tool_id: &str, is_skill: bool, is_search: bool) -> &'stati
     } else if norm.contains("firecrawl") {
         "icons/firecrawl.svg"
     } else if norm.contains("fetch") {
-        "icons/fetch.svg"
+        "icons/globe.svg"
     } else if norm.contains("search") || is_search {
         "icons/search.svg"
     } else {
@@ -244,6 +231,8 @@ pub fn tool_icon_path(tool_id: &str, is_skill: bool, is_search: bool) -> &'stati
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use gpui_kit::component::{IconName, IconNamed as _};
 
     use super::*;
@@ -265,22 +254,31 @@ mod tests {
     }
 
     #[test]
-    fn bundled_lobehub_license_is_mit() {
+    fn bundled_licenses_cover_lobehub_and_simple_icons() {
         assert!(BUNDLED_LOBEHUB_ICONS_LICENSE.contains("MIT License"));
         assert!(BUNDLED_LOBEHUB_ICONS_LICENSE.contains("LobeHub"));
+        assert!(BUNDLED_SIMPLE_ICONS_LICENSE.contains("CC0 1.0"));
+        assert!(BUNDLED_SIMPLE_ICONS_LICENSE.contains("simple-icons"));
     }
 
     #[test]
     fn every_bundled_svg_is_valid_monochrome_and_loadable() {
+        let paths = bundled_brand_icon_paths();
+        assert_eq!(
+            paths.len(),
+            37,
+            "应仅包含 1 个自持标志 + 31 个 LobeHub + 5 个 Simple Icons 品牌 SVG"
+        );
         assert!(
-            BUNDLED_ICON_PATHS.contains(&ZENPIE_MARK_ICON),
+            paths.iter().any(|p| p == ZENPIE_MARK_ICON),
             "应包含 ZenPie 品牌标"
         );
-        for &path in BUNDLED_ICON_PATHS {
+
+        for path in &paths {
             let loaded = DesktopAssets
                 .load(path)
                 .expect("DesktopAssets::load 不应报错")
-                .expect("内置图标路径必须存在");
+                .expect("内置品牌图标路径必须存在");
             assert!(!loaded.is_empty(), "{path} 不得为空");
 
             let text = std::str::from_utf8(&loaded).expect("SVG 必须为合法 UTF-8");
@@ -311,22 +309,127 @@ mod tests {
     }
 
     #[test]
-    fn desktop_assets_falls_back_to_gpui_kit_icons_and_lists_both() {
-        let lucide_path = IconName::Search.path();
-        let lucide = DesktopAssets
-            .load(lucide_path.as_ref())
+    fn zero_hand_drawn_generic_svgs_remain_in_assets_dir() {
+        let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for forbidden in [
+            "search.svg",
+            "fetch.svg",
+            "provider.svg",
+            "dsh.svg",
+            "skill.svg",
+        ] {
+            assert!(
+                BrandIcons::get(forbidden).is_none(),
+                "不得在 BrandIcons 中保留手绘通用图标 {forbidden}"
+            );
+            assert!(
+                !assets_dir.join(forbidden).exists(),
+                "不得在 assets/icons/ 目录中保留手绘通用图标 {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn pi_and_devtools_brands_are_official_upstream_svgs() {
+        let pi_bytes = DesktopAssets
+            .load("icons/pi.svg")
+            .expect("load pi.svg")
+            .expect("pi.svg must exist");
+        let pi_svg = std::str::from_utf8(&pi_bytes).expect("pi.svg UTF-8");
+        assert!(
+            pi_svg.contains("<title>Pi</title>")
+                && pi_svg.contains("fill-rule=\"evenodd\"")
+                && pi_svg.contains("M1 1h16.5v11H12v5.5H6.5V23H1V1")
+                && !pi_svg.contains("stroke-width="),
+            "pi.svg 必须是 LobeHub 官方单色填充版"
+        );
+
+        for (file, title) in [
+            ("icons/zed.svg", "<title>Zed Industries</title>"),
+            ("icons/linear.svg", "<title>Linear</title>"),
+            ("icons/sentry.svg", "<title>Sentry</title>"),
+            ("icons/postgres.svg", "<title>PostgreSQL</title>"),
+            ("icons/context7.svg", "<title>Upstash</title>"),
+        ] {
+            let bytes = DesktopAssets
+                .load(file)
+                .expect("load devtools brand svg")
+                .expect("devtools brand svg must exist");
+            let svg = std::str::from_utf8(&bytes).expect("brand svg UTF-8");
+            assert!(svg.contains(title), "{file} 应来自 Simple Icons 官方源");
+            assert!(
+                svg.contains("fill=\"currentColor\"") && !svg.contains("stroke-width="),
+                "{file} 必须归一化为 24×24 实心单色 currentColor"
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_assets_serves_lucide_icon_assets_fallback_and_legacy_aliases() {
+        for lucide_path in [
+            "icons/terminal.svg",
+            "icons/box.svg",
+            "icons/globe.svg",
+            "icons/search.svg",
+            "icons/book-open.svg",
+            "icons/file-code.svg",
+            "icons/cpu.svg",
+            "icons/sparkles.svg",
+            "icons/plug.svg",
+        ] {
+            let loaded = DesktopAssets
+                .load(lucide_path)
+                .expect("加载 Lucide icon_assets! 图标不应报错")
+                .expect("Lucide 图标必须可加载");
+            assert!(!loaded.is_empty(), "{lucide_path} 字节不得为空");
+            let text = std::str::from_utf8(&loaded).expect("Lucide SVG UTF-8");
+            assert!(
+                text.trim().starts_with("<svg"),
+                "{lucide_path} 应为合法 SVG"
+            );
+        }
+
+        // 校验旧路径透明别名与目标 Lucide 图标字节完全一致
+        for (legacy, canonical) in [
+            ("icons/dsh.svg", "icons/terminal.svg"),
+            ("icons/provider.svg", "icons/box.svg"),
+            ("icons/fetch.svg", "icons/globe.svg"),
+            ("icons/skill.svg", "icons/book-open.svg"),
+        ] {
+            let legacy_bytes = DesktopAssets
+                .load(legacy)
+                .expect("load legacy alias")
+                .expect("legacy alias must resolve");
+            let canonical_bytes = DesktopAssets
+                .load(canonical)
+                .expect("load canonical target")
+                .expect("canonical target must resolve");
+            assert_eq!(
+                legacy_bytes.as_ref(),
+                canonical_bytes.as_ref(),
+                "{legacy} 应透明路由至 {canonical}"
+            );
+        }
+
+        let gpui_check = IconName::Check.path();
+        let fallback = DesktopAssets
+            .load(gpui_check.as_ref())
             .expect("回退加载 gpui-kit 图标不应报错");
-        assert!(lucide.is_some(), "应能回退加载 Lucide 图标 {lucide_path}");
+        assert!(fallback.is_some(), "应能回退加载 Lucide 图标 {gpui_check}");
 
         let listed = DesktopAssets
             .list("icons")
             .expect("list(\"icons\") 不应报错");
         assert!(
             listed.iter().any(|p| p.as_ref() == ZENPIE_MARK_ICON),
-            "list(\"icons\") 应包含内置自定义图标"
+            "list(\"icons\") 应包含内置品牌图标"
         );
         assert!(
-            listed.iter().any(|p| p.as_ref() == lucide_path.as_ref()),
+            listed.iter().any(|p| p.as_ref() == "icons/terminal.svg"),
+            "list(\"icons\") 应包含 icon_assets! 嵌入的 Lucide 图标"
+        );
+        assert!(
+            listed.iter().any(|p| p.as_ref() == gpui_check.as_ref()),
             "list(\"icons\") 应保留 gpui-kit 内置图标"
         );
     }
@@ -346,23 +449,21 @@ mod tests {
             ("agent-pi", "icons/pi.svg"),
             ("zed", "icons/zed.svg"),
             ("agent-zed", "icons/zed.svg"),
-            ("dsh", "icons/dsh.svg"),
-            ("agent-dsh", "icons/dsh.svg"),
+            ("dsh", "icons/terminal.svg"),
+            ("agent-dsh", "icons/terminal.svg"),
             ("cursor", "icons/cursor.svg"),
             ("windsurf", "icons/windsurf.svg"),
             ("gemini-cli", "icons/gemini-cli.svg"),
-            ("unknown-custom-agent", "icons/dsh.svg"),
+            ("unknown-custom-agent", "icons/terminal.svg"),
         ];
         for (id, expected) in agent_cases {
             let resolved = agent_icon_path(id);
             assert_eq!(resolved, expected, "agent_icon_path({id:?})");
-            assert!(
-                DesktopAssets
-                    .load(resolved)
-                    .expect("load agent icon")
-                    .is_some(),
-                "agent 图标必须可加载: {resolved}"
-            );
+            let loaded = DesktopAssets
+                .load(resolved)
+                .expect("load agent icon")
+                .expect("agent 图标必须可加载");
+            assert!(!loaded.is_empty(), "agent 图标不得为空: {resolved}");
         }
 
         let provider_cases = [
@@ -383,22 +484,21 @@ mod tests {
             ("xai", "icons/xai.svg"),
             ("mistral", "icons/mistral.svg"),
             ("groq", "icons/groq.svg"),
-            ("northwind-enterprise-gateway", "icons/provider.svg"),
+            ("northwind-enterprise-gateway", "icons/box.svg"),
         ];
         for (id, expected) in provider_cases {
             let resolved = provider_icon_path(id);
             assert_eq!(resolved, expected, "provider_icon_path({id:?})");
-            assert!(
-                DesktopAssets
-                    .load(resolved)
-                    .expect("load provider icon")
-                    .is_some(),
-                "provider 图标必须可加载: {resolved}"
-            );
+            let loaded = DesktopAssets
+                .load(resolved)
+                .expect("load provider icon")
+                .expect("provider 图标必须可加载");
+            assert!(!loaded.is_empty(), "provider 图标不得为空: {resolved}");
         }
 
         let tool_cases = [
             ("context7", false, false, "icons/context7.svg"),
+            ("upstash-redis", false, false, "icons/context7.svg"),
             ("github", false, false, "icons/github.svg"),
             ("postgres-ro", false, false, "icons/postgres.svg"),
             ("linear-docs", false, false, "icons/linear.svg"),
@@ -408,10 +508,10 @@ mod tests {
             ("perplexity", false, true, "icons/perplexity.svg"),
             ("brave", false, true, "icons/brave.svg"),
             ("web_search", false, true, "icons/search.svg"),
-            ("fetch", false, false, "icons/fetch.svg"),
+            ("fetch", false, false, "icons/globe.svg"),
             ("custom-search-engine", false, true, "icons/search.svg"),
-            ("rust-review", true, false, "icons/skill.svg"),
-            ("github-skill", true, false, "icons/skill.svg"),
+            ("rust-review", true, false, "icons/book-open.svg"),
+            ("github-skill", true, false, "icons/book-open.svg"),
             ("custom-internal-mcp", false, false, "icons/mcp.svg"),
         ];
         for (id, is_skill, is_search, expected) in tool_cases {
@@ -420,13 +520,11 @@ mod tests {
                 resolved, expected,
                 "tool_icon_path({id:?}, skill={is_skill}, search={is_search})"
             );
-            assert!(
-                DesktopAssets
-                    .load(resolved)
-                    .expect("load tool icon")
-                    .is_some(),
-                "tool 图标必须可加载: {resolved}"
-            );
+            let loaded = DesktopAssets
+                .load(resolved)
+                .expect("load tool icon")
+                .expect("tool 图标必须可加载");
+            assert!(!loaded.is_empty(), "tool 图标不得为空: {resolved}");
         }
     }
 }
