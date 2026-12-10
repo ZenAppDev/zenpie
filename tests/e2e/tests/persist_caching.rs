@@ -347,12 +347,8 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         }],
         digest: String::new(),
     };
-    let digest = format!(
-        "{:x}",
-        <sha2::Sha256 as sha2::Digest>::digest(
-            serde_json::to_vec(&preview.changes).expect("changes")
-        )
-    );
+    let digest =
+        zenpie_x::crypto::sha256_hex(&serde_json::to_vec(&preview.changes).expect("changes"));
     let preview = zenpie_agent::Preview {
         digest: digest.clone(),
         ..preview

@@ -34,7 +34,6 @@ zenpie-x.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
-sha2.workspace = true
 tar.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 zenpie-agent.workspace = true

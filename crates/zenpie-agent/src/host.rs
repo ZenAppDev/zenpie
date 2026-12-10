@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_decl::SyncPlan;
 use zenpie_host::bus::{CallContext, SlotBus};
@@ -30,6 +29,7 @@ use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, TrustLedger,
     TrustRecord, Version, digest_dir, digest_dir_cached, gate, scan_root,
 };
+use zenpie_x::crypto::sha256_hex;
 use zenpie_x::dirs::Dirs;
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
@@ -1714,7 +1714,7 @@ impl LocalHost {
         let mut managed_files_sha256 = BTreeMap::new();
         for ch in &preview.changes {
             if let Some(after) = &ch.after {
-                let hash = format!("{:x}", Sha256::digest(after.as_bytes()));
+                let hash = sha256_hex(after.as_bytes());
                 managed_files_sha256.insert(ch.path.clone(), hash);
             }
         }
@@ -2021,12 +2021,13 @@ cardinality = "{cardinality}"
         hashes.insert("SKILL.md".to_string(), remote_hash);
         let content_sha = crate::skills_discovery::directory_digest(&hashes);
 
-        // Legacy skills-lock.json WITHOUT `path` field must migrate/load losslessly.
-        let legacy_lock = json!({
+        // Locked remote skill in skills-lock.json with canonical relative `path`.
+        let remote_lock = json!({
             "schema_version": 1,
             "skills": {
                 "remote-docs": {
                     "plugin": "skills-hub",
+                    "path": "remote-docs",
                     "initial_assignment": {
                         "id": "remote-docs",
                         "label": "remote-docs",
@@ -2047,7 +2048,7 @@ cardinality = "{cardinality}"
         });
         std::fs::write(
             dirs.data.join("skills-lock.json"),
-            serde_json::to_vec_pretty(&legacy_lock).expect("lock json"),
+            serde_json::to_vec_pretty(&remote_lock).expect("lock json"),
         )
         .expect("write lock");
 

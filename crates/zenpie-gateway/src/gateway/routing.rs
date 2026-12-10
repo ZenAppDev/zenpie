@@ -5,10 +5,10 @@
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use zenpie_api::RouteDecisionTrace;
 use zenpie_host::bus::ErrorCode;
 use zenpie_host::wasm::{HostKeyPools, KeyPoolRegistry};
+use zenpie_x::crypto::{Sha256Hasher, hex_lower, sha256};
 
 /// 6 家 Agent 客户端的显式会话请求头（大小写不敏感，按提取优先级排序）。
 pub(crate) const SESSION_HEADERS: &[&str] = &[
@@ -104,23 +104,13 @@ pub(crate) fn should_break_affinity(status: Option<u16>, code: Option<ErrorCode>
     !matches!(code, Some(ErrorCode::InvalidInput))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
 /// 无碰撞确定性会话键：长度前缀规范编码 `(caller_key_id, requested_model, session_id)` → `sk_<32-hex>`。
 pub(crate) fn build_session_key(
     caller_key_id: &str,
     requested_model: &str,
     session_id: &str,
 ) -> String {
-    let mut h = Sha256::new();
+    let mut h = Sha256Hasher::new();
     for part in [caller_key_id, requested_model, session_id] {
         h.update(part.len().to_string().as_bytes());
         h.update(b":");
@@ -366,7 +356,7 @@ pub(crate) fn extract_route_features(
     let first_user_hash = if first_user_ref.is_empty() {
         String::new()
     } else {
-        let digest = Sha256::digest(first_user_ref.as_bytes());
+        let digest = sha256(first_user_ref.as_bytes());
         hex_lower(&digest[..8])
     };
 
@@ -406,7 +396,7 @@ pub(crate) fn extract_route_features(
     };
 
     let raw_session_id = explicit_body.or_else(explicit_header).unwrap_or_else(|| {
-        let mut h = Sha256::new();
+        let mut h = Sha256Hasher::new();
         h.update(system_first_segment.as_bytes());
         h.update([0u8]);
         h.update(first_user_ref.as_bytes());
@@ -786,7 +776,7 @@ mod tests {
         let f = extract_route_features(&anthropic_req, &headers, "anthropic", "k1", "m1");
         assert!(f.has_images);
         assert!(!f.is_compact);
-        let expected_hash = hex_lower(&Sha256::digest(b"fix bug in router")[..8]);
+        let expected_hash = hex_lower(&sha256(b"fix bug in router")[..8]);
         assert_eq!(f.first_user_hash, expected_hash);
 
         // OpenAI: 普通文本包含 "image_url" 字面量不误判 has_images；结构化 image_url 命中

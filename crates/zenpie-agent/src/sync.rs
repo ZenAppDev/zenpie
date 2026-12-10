@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
 use zenpie_edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
+use zenpie_x::crypto::sha256_hex;
 
 /// 受管 Skill 目录里的跟踪清单。
 pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
@@ -70,7 +70,7 @@ fn edit_err(path: &str, e: impl std::fmt::Display) -> SyncError {
 }
 
 fn sha_hex(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    sha256_hex(text.as_bytes())
 }
 
 fn safe_token(s: &str) -> bool {
@@ -146,10 +146,7 @@ impl Preview {
 }
 
 fn digest_of(changes: &[FileChange]) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(changes).unwrap_or_default())
-    )
+    sha256_hex(&serde_json::to_vec(changes).unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

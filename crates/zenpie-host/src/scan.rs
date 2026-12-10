@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use zenpie_x::crypto::Sha256Hasher;
 
 use crate::{HostPolicy, Manifest, ManifestError, ScanError};
 
@@ -65,14 +65,14 @@ fn parse_incompatible_plugin_dir(dir: &Path) -> Option<PluginDir> {
 /// 规则（§7 Stage 0/1）：按**相对路径的字节序**排序后依次喂入
 /// `相对路径长度 + 路径 + 文件长度 + 内容`，保证与文件系统遍历顺序无关。
 pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Hasher::new();
     for (path, bytes) in files {
         hasher.update((path.len() as u64).to_le_bytes());
         hasher.update(path.as_bytes());
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     }
-    format!("{:x}", hasher.finalize())
+    hasher.finalize_hex()
 }
 
 /// Stage 1：计算插件目录的确定性联合 SHA-256。
