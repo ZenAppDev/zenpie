@@ -15,7 +15,7 @@
 //!     接管方式 `SegmentedUnderline`（`合并接管` / `完全接管` / `不接管`）、单个固定宽度 `预览 Diff` 按钮；
 //!   - 48px 单行不换行路由条（4px 网格对齐）：锁定宽度的 `224×32px` 模型选择器触发器（展开 `392px` 悬浮 `base::Popover`，含自动聚焦搜索、
 //!     `42px` 供应商图标快筛轨、`224px` 滚动模型清单与真实延迟读数，支持 `↑/↓/Enter/Esc`，零纵向页面推挤）+ 固定 `112px` 密钥池 `MeterSegments` +
-//!     固定 `110px` 备用池槽位（无备用显示 `"无备用"`）+ 紧凑 `策略` 悬浮 `base::Popover`；
+//!     固定 `184px` 备用模型槽位（未显式指定且无额外备用池时显示 `"备用 自动"`）+ 紧凑 `策略` 悬浮 `base::Popover`；
 //!   - 工具勾选框网格：4 档无数字噪声分类页签（`全部` / `MCP` / `联网搜索` / `Skills`）+ 紧凑 `152px` `FilterInput` +
 //!     基于 `uniform_list` 虚拟化的 2 列 `48px` `CheckboxGridCell`（附 `Scrollbar::vertical` 与 `> 12px` 滚动收起 Hero 信号）+
 //!     底部无框安静 `保留本机` 行（横向可滚 + `ScrollEdgeFade`）；
@@ -3201,7 +3201,7 @@ impl WorkbenchView {
                                         .whitespace_nowrap()
                                         .text_color(c.ink_3)
                                         .zp_text(tokens.typography.label, &fonts)
-                                        .child("无备用"),
+                                        .child("自动"),
                                 )
                             }),
                     )
@@ -6456,7 +6456,7 @@ mod tests {
             );
             assert!(
                 window.try_find("wb-fallback-empty").is_some(),
-                "无备用池时应保留固定占位槽位显示「无备用」"
+                "未指定备用模型且无额外备用池时应保留固定占位槽位显示「备用 自动」"
             );
 
             // 3. 打开模型选择器 -> 发出 RequestCollapseHero
