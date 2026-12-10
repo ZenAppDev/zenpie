@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- **纯插件瘦身与多源黄页外置（ADR-0019）**：彻底移除宿主内置 `mcp_hub.rs`、`catalog_cache.rs`、旧版内置 MCP/Skills 开关与硬编码黄页抓取器，将多源 MCP 黄页（精选 / Official Registry / Glama / Smithery）与 `skills.sh`/GitHub 发现分别委托给外部 `mcp-hub`（`1.2.0`）与 `skills-hub`（`1.2.0`）插件；保留宿主 `HttpPolicy` 复检、有界预览摘要缓存与防篡改加密确认落盘原语，`LocalHost` 接入统一 HTTP 传输并保留固定提交拉取与 SHA-256 审计，旧配置启动时单向无损迁移至 `plugin_settings["mcp-hub"]["default"]`。
+- **推理期原生与插件模拟混合联网搜索（WebSearch）**：新增全局与按供应商的 `WebSearchMode`（`auto` / `native_only` / `emulate` / `off`）及 `GET/PUT /api/v1/web-search/policy`，在模型目录结构化声明原生搜索能力与协议怪癖；推理管线支持四协议原生直通、同协议合成历史清洗、`x-zenpie-searching` 防环门禁以及调用激活 `Slot::Mcp` 插件的有界多轮搜索模拟回环（附流式引用与追踪遥测），桌面端「常规设置」新增紧凑模式切换器。
+- **双向霓虹充能实时流向画布与界面精简**：用量与请求日志流向画布升级为四阶段双向霓虹充能动效（`Agent → 网关 → 模型` 去程青色充能与 `模型 → 网关 → Agent` 回程翠绿光脉，失败弹回珊瑚红，空闲零帧耗与零模拟流量）；全桌面端侧栏、总览、常规设置、托盘与快捷浮层清理冗余 `:3625` 端口状态标签，MCP 黄页抽屉新增多来源筛选标签与署名标注。
+
 ## [0.4.7] - 2026-12-10
 
 - **MCP 与 Skills 中枢解耦为独立插件并开放只读 `$ZENPIE_SKILLS/` 原语（ADR-0018）**：新增只读 `$ZENPIE_SKILLS/` 虚拟路径（仅限 `skills` 槽位）与 `Manifest.replaces` 迁移声明，Skills 设置改传元数据以按需读取正文与资产，MCP 精选目录改为从官方插件仓拉取并保留离线兜底；旧版内置 MCP/搜索配置启动时自动镜像迁移至 `plugin_settings["mcp-hub"]["default"]`，桌面端按槽位动态解析并在未安装插件时提供一键前往插件中心入口。
