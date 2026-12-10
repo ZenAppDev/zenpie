@@ -8,9 +8,10 @@
 //! 3. 向所有视图提供 `zp_colors(cx)` / `zp_tokens(cx)` / `ZpThemeExt`，杜绝视图层裸写 hex/rgb。
 
 use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::{ActiveTheme as _, Theme as GpuiTheme, ThemeMode as GpuiThemeMode};
-use gpui_kit::{App, Global, SharedString, Styled, px};
+use gpui_kit::{App, FontFeatures, Global, SharedString, Styled, px};
 
 use crate::tokens::{BASE_REM_PX, ColorTokens, DesignTokens, FontRole, ThemeMode, TypeRole};
 
@@ -194,7 +195,7 @@ pub fn apply_theme(mode: ThemeMode, cx: &mut App) {
         theme.colors.button_primary_active = c.ink.opacity(0.80);
 
         theme.colors.button_danger = c.err_soft;
-        theme.colors.button_danger_foreground = c.err;
+        theme.colors.button_danger_foreground = c.err_fg;
         theme.colors.button_danger_hover = c.err_soft;
         theme.colors.button_danger_active = c.err_line;
 
@@ -344,14 +345,32 @@ impl ZpThemeExt for App {
     }
 }
 
-/// 将 `TypeRole` 一键应用到任意 GPUI `Styled` 元素（统一字体家族、字号、字重与行高）。
+/// 返回启用 OpenType 等宽数字（`tnum`）的共享 [`FontFeatures`]。
+///
+/// 供读数、延迟、请求数与配额百分比等数字列使用，避免数值跳动引发水平抖动。
+#[inline]
+pub fn tabular_nums_features() -> FontFeatures {
+    static TNUM: LazyLock<Arc<Vec<(String, u32)>>> =
+        LazyLock::new(|| Arc::new(vec![("tnum".to_owned(), 1)]));
+    FontFeatures(Arc::clone(&TNUM))
+}
+
+/// 将 `TypeRole` 与 OpenType 数字对齐特征一键应用到任意 GPUI `Styled` 元素。
+///
+/// 说明：`TypeRole::letter_spacing_em` 与 `DESIGN.md` 保持一一对应，当前锁定的 `gpui-pre 0.3.16`
+/// `TextStyle` 尚未提供 `letter_spacing` 字段；待上游 GPUI 开放该能力后在此统一接入。
 pub trait ZpTextStyled: Styled + Sized {
-    /// 应用指定排版角色与已解析的字体家族。
+    /// 应用指定排版角色与已解析的字体家族（字体、字号、字重与行高）。
     fn zp_text(self, role: TypeRole, fonts: &FontFamilies) -> Self {
         self.font_family(fonts.for_role(role.font_role))
             .text_size(role.size)
             .font_weight(role.weight)
             .line_height(role.line_height_rems())
+    }
+
+    /// 启用 OpenType 等宽数字（`tnum`），适用于延迟、配额、计数与时间戳等数值展示。
+    fn zp_tabular_nums(self) -> Self {
+        self.font_features(tabular_nums_features())
     }
 }
 
@@ -423,8 +442,10 @@ mod tests {
             assert_eq!(cx.theme().primary, light.ink);
             assert_eq!(cx.theme().primary_foreground, light.ink_inv);
             assert_eq!(cx.theme().danger, light.err);
+            assert_eq!(cx.theme().button_danger_foreground, light.err_fg);
             assert_eq!(cx.theme().warning, light.warn);
             assert_eq!(cx.theme().success, light.live);
+            assert_eq!(cx.theme().overlay, light.scrim);
             assert_eq!(cx.theme().border, light.line);
             assert_eq!(cx.theme().muted_foreground, light.ink_4);
             assert_eq!(cx.theme().radius, px(6.0));
@@ -450,5 +471,11 @@ mod tests {
             assert_eq!(cx.zp_mode(), ThemeMode::Light);
             assert_eq!(cx.theme().background, light.bench);
         });
+    }
+
+    #[test]
+    fn tabular_nums_features_enables_tnum_opentype_tag() {
+        let features = tabular_nums_features();
+        assert_eq!(features.tag_value_list(), &[("tnum".to_owned(), 1)]);
     }
 }

@@ -109,18 +109,24 @@ pub struct ColorTokens {
     pub ink_4: Hsla,
     /// 反色文字（用于 `ink` 底上）。
     pub ink_inv: Hsla,
-    /// 运行状态色（正在路由 / 刚刚发生的事件）。
+    /// 运行状态色（图形点、指示器、游标尖端）。
     pub live: Hsla,
+    /// 运行状态文字色（满足浅/深双主题 WCAG AA >= 4.5:1 对比度）。
+    pub live_fg: Hsla,
     /// 运行状态柔和底色。
     pub live_soft: Hsla,
-    /// 警示状态色（待同步 / 限流 / 备援 / 配额偏低）。
+    /// 警示状态色（图形点、指示器、游标尖端）。
     pub warn: Hsla,
+    /// 警示状态文字色（满足浅/深双主题 WCAG AA >= 4.5:1 对比度）。
+    pub warn_fg: Hsla,
     /// 警示状态柔和底色。
     pub warn_soft: Hsla,
     /// 警示状态描边色。
     pub warn_line: Hsla,
-    /// 错误 / 不可逆操作状态色。
+    /// 错误状态色（图形点、指示器、描边）。
     pub err: Hsla,
+    /// 错误 / 不可逆操作文字色（满足浅/深双主题 WCAG AA >= 4.5:1 对比度）。
+    pub err_fg: Hsla,
     /// 错误状态柔和底色。
     pub err_soft: Hsla,
     /// 错误状态描边色。
@@ -144,7 +150,7 @@ impl ColorTokens {
             cosmos: hex_color(0xF4F4F5),
             hover: rgba_color(0, 0, 0, 0.036),
             pressed: rgba_color(0, 0, 0, 0.068),
-            scrim: rgba_color(0, 0, 0, 0.14),
+            scrim: rgba_color(0, 0, 0, 0.28),
             line: hex_color(0xEAEAEA),
             line_strong: hex_color(0xD4D4D4),
             ink: hex_color(0x171717),
@@ -153,11 +159,14 @@ impl ColorTokens {
             ink_4: hex_color(0xA3A3A3),
             ink_inv: hex_color(0xFFFFFF),
             live: hex_color(0x2F9E82),
+            live_fg: hex_color(0x1F6F5B),
             live_soft: rgba_color(47, 158, 130, 0.15),
             warn: hex_color(0xC5893B),
+            warn_fg: hex_color(0x946017),
             warn_soft: rgba_color(197, 137, 59, 0.10),
             warn_line: rgba_color(197, 137, 59, 0.28),
             err: hex_color(0xCF6666),
+            err_fg: hex_color(0x9A3F3F),
             err_soft: rgba_color(207, 102, 102, 0.09),
             err_line: rgba_color(207, 102, 102, 0.28),
             diff_add_fg: hex_color(0x1F6F5B),
@@ -184,11 +193,14 @@ impl ColorTokens {
             ink_4: hex_color(0x4A4A4F),
             ink_inv: hex_color(0x0A0A0B),
             live: hex_color(0x4CC3A2),
+            live_fg: hex_color(0x4CC3A2),
             live_soft: rgba_color(76, 195, 162, 0.16),
             warn: hex_color(0xDCA65C),
+            warn_fg: hex_color(0xDCA65C),
             warn_soft: rgba_color(220, 166, 92, 0.12),
             warn_line: rgba_color(220, 166, 92, 0.28),
             err: hex_color(0xDF7E7E),
+            err_fg: hex_color(0xDF7E7E),
             err_soft: rgba_color(223, 126, 126, 0.11),
             err_line: rgba_color(223, 126, 126, 0.28),
             diff_add_fg: hex_color(0x7DD8BE),
@@ -803,7 +815,7 @@ mod tests {
         assert_rgb_eq(c.cosmos, 0xF4, 0xF4, 0xF5, 1.0);
         assert_rgb_eq(c.hover, 0, 0, 0, 0.036);
         assert_rgb_eq(c.pressed, 0, 0, 0, 0.068);
-        assert_rgb_eq(c.scrim, 0, 0, 0, 0.14);
+        assert_rgb_eq(c.scrim, 0, 0, 0, 0.28);
         assert_rgb_eq(c.line, 0xEA, 0xEA, 0xEA, 1.0);
         assert_rgb_eq(c.line_strong, 0xD4, 0xD4, 0xD4, 1.0);
         assert_rgb_eq(c.ink, 0x17, 0x17, 0x17, 1.0);
@@ -812,11 +824,14 @@ mod tests {
         assert_rgb_eq(c.ink_4, 0xA3, 0xA3, 0xA3, 1.0);
         assert_rgb_eq(c.ink_inv, 0xFF, 0xFF, 0xFF, 1.0);
         assert_rgb_eq(c.live, 0x2F, 0x9E, 0x82, 1.0);
+        assert_rgb_eq(c.live_fg, 0x1F, 0x6F, 0x5B, 1.0);
         assert_rgb_eq(c.live_soft, 47, 158, 130, 0.15);
         assert_rgb_eq(c.warn, 0xC5, 0x89, 0x3B, 1.0);
+        assert_rgb_eq(c.warn_fg, 0x94, 0x60, 0x17, 1.0);
         assert_rgb_eq(c.warn_soft, 197, 137, 59, 0.10);
         assert_rgb_eq(c.warn_line, 197, 137, 59, 0.28);
         assert_rgb_eq(c.err, 0xCF, 0x66, 0x66, 1.0);
+        assert_rgb_eq(c.err_fg, 0x9A, 0x3F, 0x3F, 1.0);
         assert_rgb_eq(c.err_soft, 207, 102, 102, 0.09);
         assert_rgb_eq(c.err_line, 207, 102, 102, 0.28);
         assert_rgb_eq(c.diff_add_fg, 0x1F, 0x6F, 0x5B, 1.0);
@@ -842,17 +857,62 @@ mod tests {
         assert_rgb_eq(c.ink_4, 0x4A, 0x4A, 0x4F, 1.0);
         assert_rgb_eq(c.ink_inv, 0x0A, 0x0A, 0x0B, 1.0);
         assert_rgb_eq(c.live, 0x4C, 0xC3, 0xA2, 1.0);
+        assert_rgb_eq(c.live_fg, 0x4C, 0xC3, 0xA2, 1.0);
         assert_rgb_eq(c.live_soft, 76, 195, 162, 0.16);
         assert_rgb_eq(c.warn, 0xDC, 0xA6, 0x5C, 1.0);
+        assert_rgb_eq(c.warn_fg, 0xDC, 0xA6, 0x5C, 1.0);
         assert_rgb_eq(c.warn_soft, 220, 166, 92, 0.12);
         assert_rgb_eq(c.warn_line, 220, 166, 92, 0.28);
         assert_rgb_eq(c.err, 0xDF, 0x7E, 0x7E, 1.0);
+        assert_rgb_eq(c.err_fg, 0xDF, 0x7E, 0x7E, 1.0);
         assert_rgb_eq(c.err_soft, 223, 126, 126, 0.11);
         assert_rgb_eq(c.err_line, 223, 126, 126, 0.28);
         assert_rgb_eq(c.diff_add_fg, 0x7D, 0xD8, 0xBE, 1.0);
         assert_rgb_eq(c.diff_add_bg, 76, 195, 162, 0.075);
         assert_rgb_eq(c.diff_del_fg, 0xE9, 0x9D, 0x9D, 1.0);
         assert_rgb_eq(c.diff_del_bg, 223, 126, 126, 0.075);
+    }
+
+    fn relative_luminance(color: Hsla) -> f64 {
+        let rgb = color.to_rgb();
+        let linear = |c: f32| {
+            let v = f64::from(c);
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    }
+
+    fn contrast_ratio(fg: Hsla, bg: Hsla) -> f64 {
+        let l1 = relative_luminance(fg);
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn status_text_tokens_meet_wcag_aa_in_light_and_dark() {
+        for (mode_name, c) in [
+            ("light", ColorTokens::light()),
+            ("dark", ColorTokens::dark()),
+        ] {
+            for (bg_name, bg) in [("bench", c.bench), ("slab", c.slab)] {
+                for (fg_name, fg) in [
+                    ("live_fg", c.live_fg),
+                    ("warn_fg", c.warn_fg),
+                    ("err_fg", c.err_fg),
+                ] {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{mode_name} {fg_name} on {bg_name} contrast ratio {ratio:.2} < 4.5"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

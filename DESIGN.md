@@ -7,7 +7,7 @@ colors:
   cosmos: "#F4F4F5"
   hover: "rgba(0, 0, 0, 0.036)"
   pressed: "rgba(0, 0, 0, 0.068)"
-  scrim: "rgba(0, 0, 0, 0.14)"
+  scrim: "rgba(0, 0, 0, 0.28)"
   line: "#EAEAEA"
   line-strong: "#D4D4D4"
   ink: "#171717"
@@ -16,11 +16,14 @@ colors:
   ink-4: "#A3A3A3"
   ink-inv: "#FFFFFF"
   live: "#2F9E82"
+  live-fg: "#1F6F5B"
   live-soft: "rgba(47, 158, 130, 0.15)"
   warn: "#C5893B"
+  warn-fg: "#946017"
   warn-soft: "rgba(197, 137, 59, 0.10)"
   warn-line: "rgba(197, 137, 59, 0.28)"
   err: "#CF6666"
+  err-fg: "#9A3F3F"
   err-soft: "rgba(207, 102, 102, 0.09)"
   err-line: "rgba(207, 102, 102, 0.28)"
   diff-add-fg: "#1F6F5B"
@@ -41,11 +44,14 @@ colors:
   ink-4-dark: "#4A4A4F"
   ink-inv-dark: "#0A0A0B"
   live-dark: "#4CC3A2"
+  live-fg-dark: "#4CC3A2"
   live-soft-dark: "rgba(76, 195, 162, 0.16)"
   warn-dark: "#DCA65C"
+  warn-fg-dark: "#DCA65C"
   warn-soft-dark: "rgba(220, 166, 92, 0.12)"
   warn-line-dark: "rgba(220, 166, 92, 0.28)"
   err-dark: "#DF7E7E"
+  err-fg-dark: "#DF7E7E"
   err-soft-dark: "rgba(223, 126, 126, 0.11)"
   err-line-dark: "rgba(223, 126, 126, 0.28)"
   diff-add-fg-dark: "#7DD8BE"
@@ -144,7 +150,7 @@ components:
     height: "28px"
   button-danger:
     backgroundColor: "{colors.err-soft}"
-    textColor: "{colors.err}"
+    textColor: "{colors.err-fg}"
     typography: "{typography.control}"
     rounded: "{rounded.md}"
     padding: "0 12px"
@@ -327,15 +333,16 @@ ZenPie 没有品牌强调色。主色就是最深一级墨色 `ink`：主按钮�
 - **实面（`slab`）**：实材质表面，包括页头、选中的行、抽屉、浮层和操作态的仪表底板。比 `bench` 亮一级（深色主题下也是亮一级）。
 - **天体仪空间（`cosmos`）**：只用于 Hero 的背景空间。
 - **悬停和按下（`hover`、`pressed`）**：叠加在当前表面上的半透明层，不是独立的底色。
-- **遮罩（`scrim`）**：只用于确认类面板和命令面板。
+- **遮罩（`scrim`）**：只用于确认类面板和命令面板；浅色模式使用 `rgba(0, 0, 0, 0.28)` 保证与底层工作台清晰分离，深色模式使用 `rgba(0, 0, 0, 0.45)`。
 - **发丝线（`line`、`line-strong`）**：`line` 用于同层内的分隔，`line-strong` 用于控件描边和抽屉左边缘。
 - **墨色四级（`ink`、`ink-2`、`ink-3`、`ink-4`）**：`ink` 是主文字和选中态；`ink-2` 是次要文字和未选中的名称；`ink-3` 是键名、单位、未使用的对象；`ink-4` 是占位符和停用的图标。`ink-inv` 是深底上的文字。
 
 ### Status
 
-- **运行（`live`）**：只表示正在运行、正在路由的请求，以及刚刚发生的事件（亮起后 1.4 秒褪回）。
-- **警示（`warn`）**：待同步、限流、故障转移、配额偏低。
-- **错误（`err`）**：冲突、失败、不可逆操作的按钮。
+- **运行（`live` / `live-fg`）**：只表示正在运行、正在路由的请求，以及刚刚发生的事件（亮起后 1.4 秒褪回）。
+- **警示（`warn` / `warn-fg`）**：待同步、限流、故障转移、配额偏低。
+- **错误（`err` / `err-fg`）**：冲突、失败、不可逆操作的按钮。
+- `live`、`warn`、`err` 用于图形元素（状态圆点、计量竖条、游标尖端、指示器）；需要承载可读文字的状态标签与危险按钮文案统一使用 `live-fg`、`warn-fg`、`err-fg`，保证浅色与深色主题在 `bench` 与 `slab` 表面均达到 WCAG AA（`>= 4.5:1`）对比度。
 - 每种状态色配一个 `-soft` 底色和一个 `-line` 描边，用于状态底板和危险按钮。Diff 视图用 `diff-add-*` 和 `diff-del-*`。
 
 **The Status-Only Color Rule.** 有彩色只表示状态，饱和度保持在 token 的水平，不引入新的高饱和色。类型、分类、品牌都不用颜色区分。
@@ -484,6 +491,15 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 **The Finite Radius Rule.** 圆角只取上表的档位。大圆角、胶囊形按钮和卡片圆角不出现在工作台上。
 
+## Iconography
+
+ZenPie 的图标体系只服务于快速识别对象和动作，服从 **The Status-Only Color Rule**：所有图标均为单色矢量，不允许彩色品牌标志破坏中性仪器界面。
+
+- **AI 品牌与生态图标**：本机 Agent、模型供应商、MCP 服务、联网搜索源与协议图标优先取自 **LobeHub Icons**（`@lobehub/icons-static-svg` / [icons.lobehub.com](https://icons.lobehub.com/)，MIT 许可），随包内嵌于 `crates/desktop/assets/icons/` 并由 `crates/desktop/src/icons.rs` 的 `DesktopAssets` 统一提供。
+- **严格单色变体**：只采用单色 `currentColor` 路径（显式数值 `viewBox`，移除硬编码 hex、`style` 与滤镜），由视图层按 `ink`、`ink-2`、`ink-3` 或状态色染色；绝不引入彩色品牌图标。
+- **ZenPie 自身品牌标**：继续以 `assets/brand/` 为唯一真源（[ADR-0008](docs/adr/0008-Generate-brand-assets-from-code-with-graphite-li.md)），桌面端内联图标使用归一化后的单色版 `icons/zenpie-mark.svg`。
+- **兜底与禁用形态**：LobeHub 未收录的品牌或通用能力（如 Zed、Pi、Dsh、Context7、PostgreSQL、Linear、Sentry、Skills）使用克制的 24×24 单色几何线性 SVG 兜底；常规操作与导航图标回退至 `gpui-kit` 内置 Lucide 集。**严禁用带边框的两字母方框（如 `[OC]`、`[CC]`）替代品牌图标**。
+
 ## Components
 
 **The One Concept, One Component Rule.** 一个概念在所有页面只用一个组件：
@@ -506,7 +522,7 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 - **默认：** `slab` 底、`ink` 字、`line-strong` 描边。悬停时底色换成 `hover`。
 - **主按钮：** `ink` 底、`ink-inv` 字，每个区域最多一个。悬停时透明度降到 0.88，禁用时 0.30。
 - **幽灵按钮：** 无底无框，`ink-2` 字；悬停时出现 `hover` 底，文字变 `ink`。
-- **危险按钮：** `err-soft` 底、`err-line` 描边、`err` 字，只用于不可逆操作，并且需要点两次确认。
+- **危险按钮：** `err-soft` 底、`err-line` 描边、`err-fg` 字，只用于不可逆操作，并且需要点两次确认。
 - **小按钮：** 高 24px，左右内边距 8px，用在页头和行内。
 - **按下：** 所有按钮缩放到 0.97。
 - 按钮执行动作，链接只做跳转。按钮文案见 Copy。
@@ -515,7 +531,7 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 - **样式：** `slab` 底、`line` 描边、6px 圆角、12px 字；占位符用 `ink-4`。
 - **聚焦：** 描边换成 `line-strong`，不加光晕。
-- **筛选输入框：** 高 24px，放在页头或列表上方。命令面板和页面内输入条的输入框无边框，只靠下方一条 `line` 分隔。
+- **筛选输入框与页面内输入条：** 筛选输入框高 24px，放在页头或列表上方。模型页与能力页在页头正下方提供高 44px 的无边框页面内输入条（仅下方一条 `line` 发丝线），直接承接粘贴 API Key / `curl` / `.env` 或 `mcpServers` JSON 配置；命令面板输入框采用相同无边框语言。
 
 ### Navigation
 
@@ -525,7 +541,7 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 ### Page Head
 
-页头是实材质，高度 86px，与操作态 Hero 等高。左侧是一个主读数（Readout，24px）和两组键值（Label 键名加 Name 值）；右侧是这一页最常用的全局控制，例如路由策略和能力筛选。
+页头是实材质，高度 86px，与操作态 Hero 等高。左侧是一个主读数（分子采用 24px `Readout` 像素字，出现 429 等警示态时切换为 `warn`；分母与单位采用 11px `ink-3`，例如 `13` + `/ 16 可用密钥`）和两组键值（Label 键名加 Name 值）；右侧是这一页最常用的全局控制，例如路由策略和能力筛选。
 
 ### List Row
 
@@ -557,11 +573,11 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 
 ### Agent Strip
 
-能力页用 Agent 条表示一个工具分给了哪些 Agent。每个接管的 Agent 占一格（22px 见方，4px 圆角），按侧栏顺序排列。已写入为实色图标，未分配为淡色图标；待写入或待移除在右上角加一个 `warn` 方点；不支持的组合显示短横线，悬停说明原因。点一格切换分配。
+能力页用 Agent 条表示一个工具分给了哪些 Agent。每个接管的 Agent 占一格无边框命中区（22px 见方，4px 圆角），内嵌单色品牌 SVG 图标（禁止画 1px 外框或用两字母方框替代），按侧栏顺序排列。已写入为实色图标（`ink`），未分配为淡色图标（`ink-3` 叠加 0.45 透明度）；待写入或待移除在右上角加一个 `warn` 方点；不支持的组合显示无边框居中短横线（7×1px），悬停说明原因。交互态点一格切换分配；模型页等只读展示位只渲染被路由到的 Agent，且禁用悬停反馈。
 
 ### Vernier Scale
 
-游标刻度尺表示一个水平量。刻度是 1.5px 宽的竖线，间距 2.5px，主刻度高 7px，普通刻度高 4px。刻度点亮到读数（`ink-2`），尖端高 8px，标出读数。天体仪的 TPS 尖端用 `live`，因为它表示正在运行的请求；配额的尖端用 `ink`，配额低于 45% 时用 `warn`。
+游标刻度尺表示一个水平量。刻度是 1.5px 宽的竖线，间距 2.5px，主刻度高 7px，普通刻度高 4px，全部沿中轴垂直居中对齐（`align-items: center`）。未点亮刻度保持弱化（`0.55` 透明度），点亮刻度延伸至当前读数（`ink-2`），尖端高 8px 标出读数。天体仪的 TPS 尖端用 `live`，因为它表示正在运行的请求；配额的尖端用 `ink`，配额低于 45% 时用 `warn`。
 
 读数变化时，指针按动圈式电表的物理模型运动：一个二阶阻尼振子，满足 x'' = ω²(目标 − x) − 2ζωx'，其中 ω = 12 rad/s，ζ = 0.6。
 
@@ -572,6 +588,7 @@ ZenPie 是固定在一个原生窗口里的桌面应用，不做网页式的响�
 ### Overlays
 
 - **浮层：** 宽 280px，8px 圆角，内边距 12px，浮层阴影。从触发点所在的角缩放进入。
+- **同步 Diff 确认面板（Sync Diff Proof Sheet）：** 叠在抽屉上方并带 `scrim` 遮罩。顶部先呈现简洁的语义变更摘要（写清将写入、更新或移除的对象与路径），下方提供可折叠的原始 Diff（增删行左侧带 `2px` 语义色竖条，分别配 `diff-add-*` / `diff-del-*`），底部固定提供写入确认与回滚快照动作（`还原接入前快照`）。
 - **命令面板：** 宽 480px，8px 圆角，居中偏上，带 `scrim` 遮罩。输入框高 44px，条目高 36px。开关不做动画。
 - **提示条：** `ink` 底、`ink-inv` 字，高 28px，6px 圆角，出现在窗口底部居中，用于确认一次已完成的操作。
 
@@ -621,6 +638,7 @@ HarnessKit 的以下做法不采纳：信任评分和审计页（超出 ZenPie �
 - **Do** 只从 frontmatter 的 token 取颜色、字号、圆角和间距，视图里不写原始色值和零散数值。
 - **Do** 把页面左右边距对齐到 24px，间距只取 2、4、8、12、16、24、32px。
 - **Do** 状态色配一个非色彩线索：文字、形状或位置。
+- **Do** AI 品牌与能力图标优先采用 LobeHub Icons 单色 `currentColor` 变体，按中性色或状态色染色。
 - **Do** 按“要不要跨行比较”决定信息放在列表行还是抽屉。
 - **Do** 写入 Agent 原生配置前先展示 Diff，不可逆操作点两次确认。
 - **Do** 键盘触发的高频操作不做动画，退场比进场快。
@@ -645,3 +663,4 @@ HarnessKit 的以下做法不采纳：信任评分和审计页（超出 ZenPie �
 - **Don't** 用“工具 × Agent”的勾选矩阵管理分配。
 - **Don't** 把列表和详情并排铺在同一页上。
 - **Don't** 用 `ease-in` 曲线，或让元素从 0 倍缩放出现。
+- **Don't** 用带边框的两字母方框（如 `[OC]`、`[CC]`）或彩色品牌图标替代单色品牌 SVG。

@@ -511,7 +511,7 @@ fn main() -> ExitCode {
         }
     }
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(desktop::icons::DesktopAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             desktop::theme::register_fonts(cx);

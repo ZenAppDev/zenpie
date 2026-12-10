@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-09T23:40:00+08:00",
+  "generatedAt": "2026-12-10T09:50:00+08:00",
   "title": "Design System: ZenPie",
   "extensions": {
     "colorMeta": {
@@ -83,6 +83,8 @@
         "role": "status",
         "displayName": "运行",
         "canonical": "#2F9E82",
+        "textAccessibleLight": "#1F6F5B",
+        "textAccessibleDark": "#4CC3A2",
         "tonalRamp": [
           "#0F3A30",
           "#1F6F5B",
@@ -98,9 +100,11 @@
         "role": "status",
         "displayName": "警示",
         "canonical": "#C5893B",
+        "textAccessibleLight": "#946017",
+        "textAccessibleDark": "#DCA65C",
         "tonalRamp": [
           "#4A3212",
-          "#7A5320",
+          "#946017",
           "#C5893B",
           "#DCA65C",
           "#E8C08A",
@@ -113,6 +117,8 @@
         "role": "status",
         "displayName": "错误",
         "canonical": "#CF6666",
+        "textAccessibleLight": "#9A3F3F",
+        "textAccessibleDark": "#DF7E7E",
         "tonalRamp": [
           "#4D2121",
           "#9A3F3F",
@@ -124,6 +130,19 @@
           "#FDF3F3"
         ]
       }
+    },
+    "iconography": {
+      "aiBrandSource": "@lobehub/icons-static-svg",
+      "catalogUrl": "https://icons.lobehub.com/",
+      "skillsUrl": "https://icons.lobehub.com/skills.md",
+      "license": "MIT",
+      "variant": "monochrome-currentColor",
+      "zenpieBrandSource": "assets/brand/",
+      "uiFallbackSource": "gpui_kit::assets::Assets (Lucide)",
+      "rules": [
+        "仅使用单色 currentColor 变体，受中性色或状态色染色，禁止彩色品牌图标。",
+        "严禁用带边框的两字母方框（如 [OC]/[CC]）替代品牌图标。"
+      ]
     },
     "typographyMeta": {
       "readout-hero": {
@@ -275,7 +294,7 @@
       "refersTo": "button-danger",
       "description": "不可逆操作，需要点两次确认。",
       "html": "<button class=\"ds-btn-danger\">移除供应商</button>",
-      "css": ".ds-btn-danger { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid rgba(207, 102, 102, 0.28); background: rgba(207, 102, 102, 0.09); color: #CF6666; font: 500 12px/1.4 Geist, system-ui, sans-serif; cursor: pointer; transition: background-color 130ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-danger:hover { background: rgba(207, 102, 102, 0.15); } .ds-btn-danger:active { transform: scale(0.97); } .ds-btn-danger:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px #CF6666; }"
+      "css": ".ds-btn-danger { height: 28px; padding: 0 12px; border-radius: 6px; border: 1px solid rgba(207, 102, 102, 0.28); background: rgba(207, 102, 102, 0.09); color: #9A3F3F; font: 500 12px/1.4 Geist, system-ui, sans-serif; cursor: pointer; transition: background-color 130ms ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-danger:hover { background: rgba(207, 102, 102, 0.16); } .ds-btn-danger:active { transform: scale(0.97); } .ds-btn-danger:focus-visible { outline: none; box-shadow: inset 0 0 0 1.5px #9A3F3F; }"
     },
     {
       "name": "Filter Input",
@@ -464,6 +483,7 @@
       "Do 只从 frontmatter 的 token 取颜色、字号、圆角和间距，视图里不写原始色值和零散数值。",
       "Do 把页面左右边距对齐到 24px，间距只取 2、4、8、12、16、24、32px。",
       "Do 状态色配一个非色彩线索：文字、形状或位置。",
+      "Do AI 品牌与能力图标优先采用 LobeHub Icons 单色 `currentColor` 变体，按中性色或状态色染色。",
       "Do 按“要不要跨行比较”决定信息放在列表行还是抽屉。",
       "Do 写入 Agent 原生配置前先展示 Diff，不可逆操作点两次确认。",
       "Do 键盘触发的高频操作不做动画，退场比进场快。",
@@ -486,7 +506,8 @@
       "Don't 同一个概念在不同页面用不同的组件表示。",
       "Don't 用“工具 × Agent”的勾选矩阵管理分配。",
       "Don't 把列表和详情并排铺在同一页上。",
-      "Don't 用 `ease-in` 曲线，或让元素从 0 倍缩放出现。"
+      "Don't 用 `ease-in` 曲线，或让元素从 0 倍缩放出现。",
+      "Don't 用带边框的两字母方框（如 `[OC]`、`[CC]`）或彩色品牌图标替代单色品牌 SVG。"
     ]
   }
 }
