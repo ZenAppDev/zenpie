@@ -464,11 +464,13 @@ pub(super) async fn dispatch_provider_candidate(
             .translate_response(
                 lease,
                 ctx,
-                resp_ctx,
-                status,
-                upstream_headers_wire,
-                upstream,
-                DROP_RESPONSE_HEADERS,
+                crate::gateway::protocol::TranslateResponseInput {
+                    resp_ctx,
+                    status,
+                    headers: upstream_headers_wire,
+                    body: upstream,
+                    drop_headers: DROP_RESPONSE_HEADERS,
+                },
             )
             .await
         {

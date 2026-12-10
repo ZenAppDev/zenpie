@@ -85,7 +85,7 @@ pub(super) async fn dispatch_peer_candidate(
                 protocol,
                 StatusCode::LOOP_DETECTED,
                 "federation_hop_limit",
-                "联邦单跳非传递限制：禁止二次转发至其他对等节点",
+                "不支持多级跳转：不能经远程服务器再次转发到另一台服务器",
             ),
             DispatchMeta {
                 target_type: "peer",
@@ -123,13 +123,13 @@ pub(super) async fn dispatch_peer_candidate(
             peer_id,
             cand_model,
             "failed",
-            Some("对等节点不存在".into()),
+            Some("远程服务器不存在".into()),
         ));
         *last = Some(pipeline_error_for(
             protocol,
             StatusCode::SERVICE_UNAVAILABLE,
             "peer_unreachable",
-            format!("对等节点 {peer_id} 不存在"),
+            format!("远程服务器 {peer_id} 不存在"),
         ));
         return CandidateStep::Next;
     };
@@ -158,16 +158,14 @@ pub(super) async fn dispatch_peer_candidate(
             peer_id,
             cand_model,
             "blocked",
-            Some("未开启跨安全域回退，拦截从本机/内网回退到远端".into()),
+            Some("未允许切换到远程服务器备用".into()),
         ));
         return CandidateStep::done(
             pipeline_error_for(
                 protocol,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "peer_unreachable",
-                format!(
-                    "本地/内网节点不可达，且未开启跨安全域回退，已拦截发往远端节点 `{peer_id}` 的回退请求"
-                ),
+                format!("未允许切换到远程服务器备用，已停止转发至 `{peer_id}`"),
             ),
             DispatchMeta {
                 target_type: "peer",
@@ -330,12 +328,14 @@ pub(super) async fn dispatch_peer_candidate(
                 .translate_request(
                     s,
                     ctx,
-                    req_ctx,
-                    "POST",
-                    path,
-                    forward.clone(),
-                    body.clone(),
-                    fed.budget.as_millis() as u64,
+                    crate::gateway::protocol::TranslateRequestInput {
+                        req_ctx,
+                        method: "POST",
+                        url: path,
+                        headers: forward.clone(),
+                        body: body.clone(),
+                        timeout_ms: fed.budget.as_millis() as u64,
+                    },
                 )
                 .await
             {
@@ -660,11 +660,13 @@ pub(super) async fn dispatch_peer_candidate(
                     .translate_response(
                         lease,
                         ctx,
-                        resp_ctx,
-                        status.as_u16(),
-                        headers_map_to_wire(&out_headers),
-                        body_stream,
-                        DROP_RESPONSE_HEADERS,
+                        crate::gateway::protocol::TranslateResponseInput {
+                            resp_ctx,
+                            status: status.as_u16(),
+                            headers: headers_map_to_wire(&out_headers),
+                            body: body_stream,
+                            drop_headers: DROP_RESPONSE_HEADERS,
+                        },
                     )
                     .await
                 {
@@ -690,7 +692,7 @@ pub(super) async fn dispatch_peer_candidate(
                                 peer_id,
                                 cand_model,
                                 if tr.status < 400 { "ok" } else { "failed" },
-                                exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                                exhausted.then(|| "远程服务器暂无可用密钥".to_string()),
                             )
                         });
                         return CandidateStep::done(
@@ -744,7 +746,7 @@ pub(super) async fn dispatch_peer_candidate(
                     peer_id,
                     cand_model,
                     if status.is_success() { "ok" } else { "failed" },
-                    exhausted.then(|| "对端 KeyPool 已耗尽".to_string()),
+                    exhausted.then(|| "远程服务器暂无可用密钥".to_string()),
                 )
             });
             CandidateStep::done(
@@ -810,7 +812,7 @@ pub(super) async fn dispatch_peer_candidate(
                 protocol,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "peer_unreachable",
-                format!("对等节点 `{peer_id}` 不可达：{e}"),
+                format!("远程服务器 `{peer_id}` 不可达：{e}"),
             ));
             CandidateStep::Next
         }

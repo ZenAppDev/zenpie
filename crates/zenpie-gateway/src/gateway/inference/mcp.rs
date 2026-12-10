@@ -275,13 +275,15 @@ async fn call_tool(
     if let Some((peer_id, remote_name)) = &entry.peer {
         let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
             return text_result(
-                &json!(format!("[peer_unreachable] 对等节点 {peer_id} 不存在")),
+                &json!(format!("[peer_unreachable] 远程服务器 {peer_id} 不存在")),
                 true,
             );
         };
         if !rec.enabled || s.peers.runtime(peer_id).health == PeerHealth::Unreachable {
             return text_result(
-                &json!(format!("[peer_unreachable] 对等节点 {peer_id} 当前不可达")),
+                &json!(format!(
+                    "[peer_unreachable] 远程服务器 {peer_id} 当前不可达"
+                )),
                 true,
             );
         }

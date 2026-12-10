@@ -50,14 +50,14 @@ pub(crate) use self::routes_sync::{
     prune_unconfigured_pool_routes,
 };
 use self::routes_sync::{
-    classify_models_error, parse_provider_descriptors, sync_routes_for_entries,
-    sync_routes_with_config_for_plugins, unwrap_plugin_result,
+    classify_models_error, sync_routes_for_entries, sync_routes_with_config_for_plugins,
+    unwrap_plugin_result,
 };
 pub(crate) use self::store::{
     AUTO_REFRESH_POLL_INTERVAL, ProviderMeta, ProviderModelsStore, RefreshFilter,
 };
 use self::store::{PROVIDER_LIST_BUDGET, PROVIDER_MODELS_BUDGET};
-use super::admin::{AdminError, AdminResult};
+use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
 use super::pipeline::redact_observer_text;
 use super::{Shared, shutdown_signal};
 
@@ -141,6 +141,7 @@ pub(crate) async fn refresh_models(
             let plugin_id = plugin_id.clone();
             let plugin = Arc::clone(&plugin);
             tasks.push(async move {
+                let model_protocols = desc.model_protocols();
                 let flight_key = format!("{plugin_id}/{}", desc.id);
                 let _ = store
                     .flights
@@ -163,7 +164,7 @@ pub(crate) async fn refresh_models(
                         let outcome = match call_res {
                             Ok(out) => match unwrap_plugin_result(out.value.unwrap_or(Value::Null))
                             {
-                                Ok(val) => Ok(normalize_provider_models(&val, &desc.protocols)),
+                                Ok(val) => Ok(normalize_provider_models(&val, &model_protocols)),
                                 Err((code, msg)) => {
                                     let redacted = redact_observer_text(&s.keypools, &[], &msg);
                                     let status = classify_models_error(code.as_deref(), &redacted);
@@ -183,7 +184,7 @@ pub(crate) async fn refresh_models(
                                 provider_id: &desc.id,
                                 label: &desc.name,
                                 pool: &desc.pool,
-                                protocols: &desc.protocols,
+                                protocols: &model_protocols,
                             },
                             outcome,
                             latency_ms,

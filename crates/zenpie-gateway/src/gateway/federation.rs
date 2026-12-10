@@ -238,7 +238,7 @@ async fn fetch_peer_catalog(
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| (PeerHealth::Unreachable, format!("节点不可达：{e}")))?;
+        .map_err(|e| (PeerHealth::Unreachable, format!("远程服务器不可达：{e}")))?;
     let latency = t0.elapsed().as_millis() as u64;
     let status = resp.status();
     let bytes = resp
@@ -254,8 +254,12 @@ async fn fetch_peer_catalog(
         let msg = String::from_utf8_lossy(&bytes);
         return Err((health, format!("HTTP {}: {}", status.as_u16(), msg.trim())));
     }
-    let catalog: FederationCatalog = serde_json::from_slice(&bytes)
-        .map_err(|e| (PeerHealth::Degraded, format!("联邦目录格式错误：{e}")))?;
+    let catalog: FederationCatalog = serde_json::from_slice(&bytes).map_err(|e| {
+        (
+            PeerHealth::Degraded,
+            format!("远程服务器返回的模型与工具列表格式错误：{e}"),
+        )
+    })?;
     Ok((catalog, latency))
 }
 
@@ -283,7 +287,7 @@ impl Shared {
             .iter()
             .find(|p| p.id == peer_id)
             .cloned()
-            .ok_or_else(|| GatewayError::NotFound(format!("对等节点 {peer_id}")))?;
+            .ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {peer_id}")))?;
         let secret = cfg
             .peer_api_key(&self.key, peer_id)
             .map_err(|e| GatewayError::Config(e.to_string()))?;
@@ -295,14 +299,14 @@ impl Shared {
         let id = req.id.trim().to_string();
         if !valid_peer_id(&id) {
             return Err(GatewayError::Invalid(format!(
-                "节点 id `{id}` 不合法：仅允许小写字母、数字、'-'、'_' 且不能为 `local`"
+                "服务器标识 `{id}` 不合法：仅允许小写字母、数字、'-'、'_' 且不能为 `local`"
             )));
         }
         if self.config().peers.iter().any(|p| p.id == id) {
-            return Err(GatewayError::Invalid(format!("对等节点 `{id}` 已存在")));
+            return Err(GatewayError::Invalid(format!("远程服务器 `{id}` 已存在")));
         }
         if req.api_key.trim().is_empty() {
-            return Err(GatewayError::Invalid("缺少对端推理 API Key".into()));
+            return Err(GatewayError::Invalid("缺少远程服务器 AI 调用密钥".into()));
         }
         let inference_url = req.inference_url.trim().trim_end_matches('/').to_string();
         let zone = req
@@ -349,7 +353,7 @@ impl Shared {
                 Ok((catalog, latency)) => {
                     if catalog.instance_id == self.instance_id() {
                         return Err(GatewayError::Invalid(
-                            "federation_self_peer: 不可将本节点自身注册为对等节点".into(),
+                            "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
                         ));
                     }
                     rt.instance_id = Some(catalog.instance_id.clone());
@@ -361,7 +365,7 @@ impl Shared {
                 Err((health, err)) => {
                     if err.contains("federation_loop_detected") {
                         return Err(GatewayError::Invalid(
-                            "federation_self_peer: 不可将本节点自身注册为对等节点".into(),
+                            "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
                         ));
                     }
                     rt.health = health;
@@ -399,7 +403,7 @@ impl Shared {
                 .peers
                 .iter_mut()
                 .find(|p| p.id == id)
-                .ok_or_else(|| GatewayError::NotFound(format!("对等节点 {id}")))?;
+                .ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
             let next_url = req
                 .inference_url
                 .as_deref()
@@ -441,7 +445,8 @@ impl Shared {
             updated_record = Some(rec.clone());
             Ok(())
         })?;
-        let rec = updated_record.ok_or_else(|| GatewayError::NotFound(format!("对等节点 {id}")))?;
+        let rec =
+            updated_record.ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
         if rec.enabled {
             self.probe_peer(id).await
         } else {
@@ -461,7 +466,7 @@ impl Shared {
             let before = cfg.peers.len();
             cfg.peers.retain(|p| p.id != id);
             if cfg.peers.len() == before {
-                return Err(GatewayError::NotFound(format!("对等节点 {id}")));
+                return Err(GatewayError::NotFound(format!("远程服务器 {id}")));
             }
             Ok(())
         })?;
@@ -486,7 +491,7 @@ impl Shared {
             Ok((catalog, latency)) => {
                 if catalog.instance_id == self.instance_id() {
                     return Err(GatewayError::Invalid(
-                        "federation_self_peer: 对端 instance_id 与本节点相同".into(),
+                        "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
                     ));
                 }
                 let catalog_changed = next.catalog.as_ref().map(|c| c.revision)
