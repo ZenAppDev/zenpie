@@ -1,6 +1,6 @@
 name: Docker latest
 
-# 04-cicd-ota.md §3.6：ghcr.io/zenappdev/zenpie/zenpied:latest 始终跟随 GitHub 上标为 Latest 的 Release。
+# 04-cicd-ota.md §3.6：ghcr.io/zenappdev/zenpie/zenpie:latest 始终跟随 GitHub 上标为 Latest 的 Release。
 # - workflow_call：ci.yml 发版挂完 vX.Y.Z 后调用（GITHUB_TOKEN 创建的 Release 不会再触发 release 事件）；
 # - release：维护者在网页上把预发布转为正式、或手动勾选「Set as the latest release」时触发；
 # - workflow_dispatch：手动对齐。
@@ -16,11 +16,11 @@ permissions:
   packages: write
 
 env:
-  IMAGE: ghcr.io/zenappdev/zenpie/zenpied
+  IMAGE: ghcr.io/zenappdev/zenpie/zenpie
 
 jobs:
   sync-latest:
-    name: Sync zenpied:latest
+    name: Sync zenpie:latest
     runs-on: ubuntu-latest
     # 发版调用与网页手动转正可能同时到达：串行执行，每次都重新读取当前 Latest
     concurrency:
@@ -36,7 +36,7 @@ jobs:
           if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
             tag=$out
           elif [[ "$out" == *"HTTP 404"* ]]; then
-            echo "::notice::No release is marked Latest; zenpied:latest unchanged"
+            echo "::notice::No release is marked Latest; zenpie:latest unchanged"
             exit 0
           else
             echo "$out" >&2
@@ -54,20 +54,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - if: steps.latest.outputs.tag != ''
-        name: Point zenpied:latest at the latest release
+        name: Point zenpie:latest at the latest release
         env:
           TAG: ${{ steps.latest.outputs.tag }}
         run: |
           set -euo pipefail
           if ! want=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$TAG" 2>/dev/null); then
-            # 镜像接入发版流水线之前的 Release（<= v0.4.0）没有对应镜像
-            echo "::warning::$IMAGE:$TAG does not exist; zenpied:latest unchanged"
+            echo "::warning::$IMAGE:$TAG does not exist; zenpie:latest unchanged"
             exit 0
           fi
           have=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:latest" 2>/dev/null || true)
           if [[ "$have" == "$want" ]]; then
-            echo "zenpied:latest already points at $TAG ($want)"
+            echo "zenpie:latest already points at $TAG ($want)"
             exit 0
           fi
           docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$TAG"
-          echo "zenpied:latest -> $TAG ($want)"
+          echo "zenpie:latest -> $TAG ($want)"

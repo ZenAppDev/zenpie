@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：真实 `zenpied` + 真实官方 `router-core 1.2.0` + `provider-std` + 本地假上游，
+//! Layer B（`daemon`）：真实 `zenpie` 网关 + 真实官方 `router-core 1.2.0` + `provider-std` + 本地假上游，
 //! 完整端到端验收 `docs/specs/decision-routing-scope.md` 第 4 节全部场景 `E2E-DECISION-001` ~ `008`
 //! 及 `zenpie-plugin-test` 合规检查。
 
@@ -405,7 +405,7 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
     );
 
     // 2. 非决策路由组选路开销断言：对真实编译的 router-core.wasm 做热身后 5 次静态 select-candidates 调用
-    //    （剥离 provider-std 与 loopback HTTP 干扰），同时在真实 zenpied 上确认静态组零 decision 追踪、零假决策命中。
+    //    （剥离 provider-std 与 loopback HTTP 干扰），同时在真实 zenpie 网关上确认静态组零 decision 追踪、零假决策命中。
     let wasm_bytes = std::fs::read(plugins_repo().join("core/router-core/plugin.wasm"))
         .expect("read router-core plugin.wasm");
     let manifest_text =
@@ -495,7 +495,7 @@ async fn e2e_decision_001_static_zero_overhead_and_single_candidate_shortcut() {
         "未开启决策的静态路由组选路耗时异常偏高：samples={static_select_ms:?}ms"
     );
 
-    // 3. 真实 zenpied 静态路由组零 decision 追踪验证
+    // 3. 真实 zenpie 网关静态路由组零 decision 追踪验证
     for i in 0..3 {
         let (st, rid, _) = env
             .post_messages(

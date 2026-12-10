@@ -1143,7 +1143,7 @@ mod local {
         None
     }
 
-    /// 返回标准 `SyncPlan`：MCP 地址写进 TOML（或 `desktop::agent_sync` 传入 `gateway` 时写出模型目录），规则写进 `AGENTS.md` 受管区块。
+    /// 返回标准 `SyncPlan`：MCP 地址写进 TOML（或 `zenpie_desktop::agent_sync` 传入 `gateway` 时写出模型目录），规则写进 `AGENTS.md` 受管区块。
     fn plan_sync(args: Value) -> Option<Value> {
         let input = &args["input"];
         if let Some(gw) = input.get("gateway").filter(|v| v.is_object()) {

@@ -1,5 +1,5 @@
 ---
-sources: [crates/zenpie-host/src/discovery.rs, crates/zenpie-host/src/package.rs, crates/zenpied/src/gateway/discovery.rs]
+sources: [crates/zenpie-host/src/discovery.rs, crates/zenpie-host/src/package.rs, crates/zenpie-gateway/src/gateway/discovery.rs]
 recheck-when: plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
 created: 2026-12-09
 ---

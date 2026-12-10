@@ -112,7 +112,7 @@ def self_test() -> None:
     assert classify("\x1b[31merror\x1b[0m: failed to download from `https://static.crates.io/x`") == "network"
     assert classify("warning: spurious network error (2 tries remaining): [6] Could not resolve host") == "network"
     assert classify("error: download of config.json failed\nCaused by: [35] SSL connect error") == "network"
-    assert classify("error[E0308]: mismatched types\nerror: could not compile `zenpied`") == "compile"
+    assert classify("error[E0308]: mismatched types\nerror: could not compile `zenpie`") == "compile"
     assert classify("error: unused import: `PathBuf`") == "compile"
     assert classify("Connection reset by peer\nerror[E0425]: cannot find value") == "compile", "编译错误优先"
     assert classify("linker `cc` not found") == "other"
@@ -163,6 +163,8 @@ def main() -> int:
     ap.add_argument("--target")
     ap.add_argument("--profile", default="dist")
     ap.add_argument("-p", "--package", action="append", default=[])
+    ap.add_argument("--bin", default="")
+    ap.add_argument("--no-default-features", action="store_true")
     a = ap.parse_args()
     if a.self_test:
         self_test()
@@ -173,6 +175,10 @@ def main() -> int:
     cmd = ["cargo", "auditable", "build", "--profile", a.profile, "--locked", "--target", a.target]
     for p in a.package:
         cmd += ["-p", p]
+    if a.no_default_features:
+        cmd.append("--no-default-features")
+    if a.bin:
+        cmd += ["--bin", a.bin]
     os.environ.setdefault("CARGO_TERM_COLOR", "always")
     return run_with_retry(cmd, _real_runner, time.sleep)
 

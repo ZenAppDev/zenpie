@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ pub(crate) const HASH_CHUNK_BYTES: usize = STREAM_CHUNK_BYTES;
 /// 单个解压出的目标二进制文件及其 SHA-256。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedBinary {
-    /// 逻辑二进制名（如 `zenpie-desktop`、`zenpied.exe`）。
+    /// 逻辑二进制名（如 `zenpie`、`zenpie.exe`）。
     pub name: String,
     /// 解压落盘路径（临时目录内）。
     pub path: PathBuf,
@@ -145,7 +145,7 @@ pub fn extract_verified_binaries(
         extract_tar_gz(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     };
 
-    // 确认白名单内的全部目标二进制均已找到（桌面套件必须同时含 zenpie-desktop 与 zenpied）
+    // 确认白名单内的目标二进制已找到（单二进制 `zenpie`）
     let found_names: BTreeSet<&str> = extracted.iter().map(|e| e.name.as_str()).collect();
     for want in &expected {
         if !found_names.contains(want.as_str()) {
@@ -273,13 +273,7 @@ fn extract_zip(
 }
 
 /// 辅助：检查读取并哈希内存字节（仅用于内部校验与测试）。
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     hex_lower(&Sha256::digest(bytes))
-}
-
-/// 把 `io::Error` 映射为 `OtaError::Io`。
-#[allow(dead_code)]
-pub(crate) fn map_io(path: &Path, e: io::Error) -> OtaError {
-    OtaError::Io(format!("{}: {e}", path.display()))
 }

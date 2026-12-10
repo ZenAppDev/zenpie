@@ -12,17 +12,17 @@
 
 | 已落地能力 | 源码真源 |
 | --- | --- |
-| `/mcp` 门面、`zenpie_find_tools` / `zenpie_call_tool`、Peer MCP 与推理模拟搜索循环 | [inference.rs](../../crates/zenpied/src/gateway/inference.rs) |
-| Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与 `test-server` 插件委派 | [mcp_servers.rs](../../crates/zenpied/src/gateway/mcp_servers.rs) |
-| 4 源黄页（Curated/Official/Glama/Smithery）插件委派、安全二次校验与 `confirm` 提交 | [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
-| 桌面端 `MCP` 列表、多源黄页抽屉、空态一键安装引导与三维矩阵 | [hub_drawer.rs](../../crates/desktop/src/ui/hub_drawer.rs)、[hub.rs](../../crates/desktop/src/hub.rs)、[matrix.rs](../../crates/desktop/src/ui/matrix.rs) |
+| `/mcp` 门面、`zenpie_find_tools` / `zenpie_call_tool`、Peer MCP 与推理模拟搜索循环 | [inference.rs](../../crates/zenpie-gateway/src/gateway/inference.rs) |
+| Streamable HTTP CRUD、`KeyPool` 加密、`409 Conflict` 去重与 `test-server` 插件委派 | [mcp_servers.rs](../../crates/zenpie-gateway/src/gateway/mcp_servers.rs) |
+| 4 源黄页（Curated/Official/Glama/Smithery）插件委派、安全二次校验与 `confirm` 提交 | [mcp_registry.rs](../../crates/zenpie-gateway/src/gateway/mcp_registry.rs)、[mcp_registry.rs (api)](../../crates/zenpie-api/src/mcp_registry.rs) |
+| 桌面端 `MCP` 列表、多源黄页抽屉、空态一键安装引导与三维矩阵 | [hub_drawer.rs](../../crates/zenpie-desktop/src/ui/hub_drawer.rs)、[hub.rs](../../crates/zenpie-desktop/src/hub.rs)、[matrix.rs](../../crates/zenpie-desktop/src/ui/matrix.rs) |
 | 社区 Wasm MCP 插件发现与安装审核 | [03-plugin-abi.md](03-plugin-abi.md)、[discovery.rs](../../crates/zenpie-host/src/discovery.rs) |
 
 ---
 
 ## 2. 待落地契约一：本机 `stdio` MCP 子进程池
 
-当前 [mcp_registry.rs](../../crates/zenpied/src/gateway/mcp_registry.rs) 将 `stdio` 标为不可用，[process.rs](../../crates/zenpie-x/src/process.rs) 仅设置了 Windows `CREATE_NO_WINDOW`。落地时必须遵守：
+当前 [mcp_registry.rs](../../crates/zenpie-gateway/src/gateway/mcp_registry.rs) 将 `stdio` 标为不可用，[process.rs](../../crates/zenpie-x/src/process.rs) 仅设置了 Windows `CREATE_NO_WINDOW`。落地时必须遵守：
 
 1. **禁止 Shell 拼接**：只接受结构化 `(program, args[])` 直接 `exec`，严禁经 `sh -c` 或 `cmd /c` 执行。
 2. **只读运行时预检**：添加前只读检查 `PATH` 是否存在 `npx`、`uvx`、`docker` 等程序；缺失时提示用户自行安装或改用远程端点，不在后台下载。

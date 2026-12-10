@@ -1,4 +1,4 @@
-//! 三平台统一标准目录 `~/.zenpie/` 与历史目录平滑迁移（11-persistence-and-caching.md §2、§6.3）。
+//! 三平台统一标准目录 `~/.zenpie/`（11-persistence-and-caching.md §2）。
 //!
 //! | 平台 | 默认根目录 |
 //! | --- | --- |
@@ -12,8 +12,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
 
 /// 一个实例的全部标准目录（11-persistence-and-caching.md §2.1）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,19 +28,6 @@ pub struct Dirs {
     pub logs: PathBuf,
     /// 临时运行期（`run/`，IPC 套接字、单实例锁、PID）。
     pub runtime: PathBuf,
-}
-
-/// 历史目录迁移记录（`state/migrated-from.json`，11-persistence-and-caching.md §6.3）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MigrationReport {
-    /// 格式版本。
-    pub schema_version: u32,
-    /// 历史源数据目录。
-    pub legacy_data_dir: String,
-    /// 迁移完成时间（Unix 秒）。
-    pub migrated_at: u64,
-    /// 复制到新布局的顶层条目清单。
-    pub copied_entries: Vec<String>,
 }
 
 impl Dirs {
@@ -94,17 +79,6 @@ impl Dirs {
     /// 插件订阅源配置文件：`<config>/plugin-sources.toml`。
     pub fn plugin_sources_path(&self) -> PathBuf {
         self.config.join("plugin-sources.toml")
-    }
-
-    /// 读取订阅源配置时的兼容路径：优先 `<config>/plugin-sources.toml`，不存在时回退旧 `<data>/plugin-sources.toml`。
-    pub fn plugin_sources_read_path(&self) -> PathBuf {
-        let primary = self.plugin_sources_path();
-        if primary.is_file() {
-            primary
-        } else {
-            let legacy = self.data.join("plugin-sources.toml");
-            if legacy.is_file() { legacy } else { primary }
-        }
     }
 
     /// 桌面端 UI 持久化配置：`<config>/desktop.json`。
@@ -228,161 +202,6 @@ impl Dirs {
         restrict_dir(&self.logs)?;
         restrict_dir(&self.data)
     }
-
-    /// 若尚未设置 `ZENPIE_HOME` 且目标 `~/.zenpie/data/` 尚无真源，检测并无损复制旧平台分散目录（§6.3）。
-    ///
-    /// 绝不删除旧目录，迁移完成后写入 `state/migrated-from.json` 防止重复执行。
-    pub fn migrate_legacy_if_needed(
-        &self,
-        instance: Option<&str>,
-    ) -> io::Result<Option<MigrationReport>> {
-        if std::env::var_os("ZENPIE_HOME").is_some_and(|v| !v.is_empty()) {
-            return Ok(None);
-        }
-        let Some(legacy) = legacy_data_dir(instance) else {
-            return Ok(None);
-        };
-        migrate_legacy_from(&legacy, self)
-    }
-}
-
-/// 早期开发版本使用的平台分散数据目录（§6.3）。
-pub fn legacy_data_dir(instance: Option<&str>) -> Option<PathBuf> {
-    let home = home_dir()?;
-    let suffix = |base: PathBuf| match instance {
-        Some(i) => base.join(i),
-        None => base,
-    };
-    if cfg!(target_os = "macos") {
-        Some(suffix(home.join("Library/Application Support/ZenPie")))
-    } else if cfg!(windows) {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Local"))
-            .join("ZenPie");
-        Some(suffix(base).join("data"))
-    } else {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"))
-            .join("zenpie");
-        Some(suffix(base))
-    }
-}
-
-/// 无损一次性迁移：将 `legacy_data` 中的核心真源按新布局复制到 `target`（不删除 `legacy_data`）。
-pub fn migrate_legacy_from(
-    legacy_data: &Path,
-    target: &Dirs,
-) -> io::Result<Option<MigrationReport>> {
-    let marker = target.state.join("migrated-from.json");
-    if marker.is_file() {
-        return Ok(None);
-    }
-    // 目标已有有效数据则跳过迁移
-    if target.data.join("gateway.json").is_file() || target.plugins().is_dir() {
-        return Ok(None);
-    }
-    // 源目录必须存在有效 gateway.json 或 plugins/
-    let has_legacy =
-        legacy_data.join("gateway.json").is_file() || legacy_data.join("plugins").is_dir();
-    if !has_legacy || legacy_data == target.data {
-        return Ok(None);
-    }
-
-    target.ensure()?;
-    let mut copied = Vec::new();
-
-    // 迁入 config/ 的明文配置
-    for name in ["plugin-sources.toml", "update-prefs.json"] {
-        let src = legacy_data.join(name);
-        if src.is_file() {
-            let dst = target.config.join(name);
-            if !dst.exists() {
-                let bytes = fs::read(&src)?;
-                crate::atomic_write(&dst, &bytes)?;
-                copied.push(format!("config/{name}"));
-            }
-        }
-    }
-
-    // 迁入 data/ 的业务真源与敏感文件
-    const RESTRICTED_FILES: &[&str] = &[
-        "gateway.json",
-        "master.key",
-        "trust-ledger.toml",
-        "agent-trust-ledger.toml",
-    ];
-    const DATA_FILES: &[&str] = &[
-        "gateway.json",
-        "master.key",
-        "trust-ledger.toml",
-        "agent-trust-ledger.toml",
-        "agent-active.json",
-        "agent-settings.json",
-        "desktop-nodes.json",
-        "admin.key",
-    ];
-    for name in DATA_FILES {
-        let src = legacy_data.join(name);
-        if src.is_file() {
-            let dst = target.data.join(name);
-            if !dst.exists() {
-                let bytes = fs::read(&src)?;
-                if RESTRICTED_FILES.contains(name) {
-                    crate::atomic_write_restricted(&dst, &bytes)?;
-                } else {
-                    crate::atomic_write(&dst, &bytes)?;
-                }
-                copied.push(format!("data/{name}"));
-            }
-        }
-    }
-
-    for dir_name in ["plugin-state", "plugins", "agent-snapshots", "update"] {
-        let src = legacy_data.join(dir_name);
-        if src.is_dir() {
-            let dst = target.data.join(dir_name);
-            copy_dir_recursive(&src, &dst)?;
-            copied.push(format!("data/{dir_name}/"));
-        }
-    }
-
-    // 校验关键文件存在
-    if legacy_data.join("gateway.json").is_file() && !target.data.join("gateway.json").is_file() {
-        return Err(io::Error::other("迁移校验失败：目标缺少 gateway.json"));
-    }
-
-    let report = MigrationReport {
-        schema_version: 1,
-        legacy_data_dir: legacy_data.display().to_string(),
-        migrated_at: crate::now_unix_secs(),
-        copied_entries: copied,
-    };
-    let bytes = serde_json::to_vec_pretty(&report)
-        .map_err(|e| io::Error::other(format!("序列化迁移报告失败：{e}")))?;
-    crate::atomic_write(&marker, &bytes)?;
-    Ok(Some(report))
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ft = entry.file_type()?;
-        if ft.is_symlink() {
-            // 安全原则：绝不跟随或盲目复制符号链接，防止目录逃逸
-            continue;
-        }
-        let target_path = dst.join(entry.file_name());
-        if ft.is_dir() {
-            copy_dir_recursive(&entry.path(), &target_path)?;
-        } else if ft.is_file() && !target_path.exists() {
-            fs::copy(entry.path(), target_path)?;
-        }
-    }
-    Ok(())
 }
 
 /// 当前用户主目录（Windows 去掉 `\\?\` 前缀）。
@@ -458,31 +277,5 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o700);
             }
         }
-    }
-
-    #[test]
-    fn migrates_legacy_non_destructively_and_only_once() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy = tmp.path().join("legacy");
-        fs::create_dir_all(legacy.join("plugins/demo")).expect("mkdir");
-        fs::write(legacy.join("gateway.json"), b"{\"schema_version\":1}").expect("gw");
-        fs::write(legacy.join("plugin-sources.toml"), b"schema_version = 1\n").expect("src");
-        fs::write(legacy.join("plugins/demo/plugin.toml"), b"id = \"demo\"").expect("plg");
-
-        let target = Dirs::under(&tmp.path().join("new-home"));
-        let report = migrate_legacy_from(&legacy, &target)
-            .expect("migrate")
-            .expect("performed");
-        assert_eq!(report.schema_version, 1);
-        assert!(target.data.join("gateway.json").is_file());
-        assert!(target.config.join("plugin-sources.toml").is_file());
-        assert!(target.plugins().join("demo/plugin.toml").is_file());
-        assert!(target.state.join("migrated-from.json").is_file());
-        // 绝不删除旧目录
-        assert!(legacy.join("gateway.json").is_file());
-
-        // 二次执行幂等跳过
-        let second = migrate_legacy_from(&legacy, &target).expect("second");
-        assert!(second.is_none());
     }
 }

@@ -16,7 +16,7 @@
 | 插件发现结果校验、40 位 commit SHA 固定原始文件有界直连下载、frontmatter 与静态风险扫描 | [skills_discovery.rs](../../crates/zenpie-agent/src/skills_discovery.rs) |
 | `~/.zenpie/data/skills/`（远端 `<id>/` 与本地 `local/<id>/`）、POSIX 相对路径与 `skills-lock.json` 原子入库 | [skills_library.rs](../../crates/zenpie-agent/src/skills_library.rs) |
 | 拷贝模式 `SyncSkill`、`.zenpie-managed.json` 漂移检测与快照回滚 | [sync.rs](../../crates/zenpie-agent/src/sync.rs)、[sync_executor.rs](../../crates/zenpie-agent/tests/sync_executor.rs) |
-| 桌面端 `Skills` 列表、2-Tab 抽屉与端到端同步测试 | [hub_drawer.rs](../../crates/desktop/src/ui/hub_drawer.rs)、[inproc_agent.rs](../../tests/e2e/tests/inproc_agent.rs)、[desktop_agent_sync.rs](../../tests/e2e/tests/desktop_agent_sync.rs) |
+| 桌面端 `Skills` 列表、2-Tab 抽屉与端到端同步测试 | [hub_drawer.rs](../../crates/zenpie-desktop/src/ui/hub_drawer.rs)、[inproc_agent.rs](../../tests/e2e/tests/inproc_agent.rs)、[desktop_agent_sync.rs](../../tests/e2e/tests/desktop_agent_sync.rs) |
 
 ---
 

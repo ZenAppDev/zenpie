@@ -1719,31 +1719,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "desktop"
-version = "0.4.7"
-dependencies = [
- "embed-resource",
- "gpui-kit",
- "keyring",
- "mimalloc",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "vc-ltl",
- "windows 0.62.2",
- "zenpie-agent",
- "zenpie-api",
- "zenpie-client",
- "zenpie-decl",
- "zenpie-x",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10088,6 +10063,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
+name = "zenpie"
+version = "0.0.1"
+dependencies = [
+ "clap",
+ "embed-resource",
+ "gpui-kit",
+ "mimalloc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tray-icon",
+ "vc-ltl",
+ "windows 0.62.2",
+ "zenpie-api",
+ "zenpie-core",
+ "zenpie-desktop",
+ "zenpie-gateway",
+ "zenpie-host",
+ "zenpie-x",
+]
+
+[[package]]
 name = "zenpie-abi"
 version = "1.1.0"
 dependencies = [
@@ -10096,7 +10096,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-agent"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -10125,7 +10125,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-client"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "reqwest",
  "rustls",
@@ -10139,7 +10139,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -10171,19 +10171,37 @@ dependencies = [
 
 [[package]]
 name = "zenpie-deps-guard"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "cargo_metadata",
  "serde_json",
 ]
 
 [[package]]
+name = "zenpie-desktop"
+version = "0.0.1"
+dependencies = [
+ "gpui-kit",
+ "keyring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zenpie-agent",
+ "zenpie-api",
+ "zenpie-client",
+ "zenpie-decl",
+ "zenpie-x",
+]
+
+[[package]]
 name = "zenpie-e2e"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "axum",
  "bytes",
- "desktop",
  "dunce",
  "flate2",
  "futures-util",
@@ -10203,6 +10221,7 @@ dependencies = [
  "zenpie-client",
  "zenpie-core",
  "zenpie-decl",
+ "zenpie-desktop",
  "zenpie-host",
  "zenpie-plugin-test",
  "zenpie-x",
@@ -10211,7 +10230,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-edit"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "jsonc-parser",
  "serde_json",
@@ -10221,8 +10240,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenpie-gateway"
+version = "0.0.1"
+dependencies = [
+ "arc-swap",
+ "axum",
+ "base64 0.23.1",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zenpie-api",
+ "zenpie-core",
+ "zenpie-decl",
+ "zenpie-host",
+ "zenpie-x",
+]
+
+[[package]]
 name = "zenpie-host"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -10268,7 +10310,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-preview"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -10280,7 +10322,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.4.7"
+version = "0.0.1"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -10308,34 +10350,6 @@ dependencies = [
  "tracing-subscriber",
  "webpki-roots",
  "zip",
-]
-
-[[package]]
-name = "zenpied"
-version = "0.4.7"
-dependencies = [
- "arc-swap",
- "axum",
- "base64 0.23.1",
- "clap",
- "embed-resource",
- "futures-util",
- "mimalloc",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "vc-ltl",
- "zenpie-api",
- "zenpie-core",
- "zenpie-decl",
- "zenpie-host",
- "zenpie-x",
 ]
 
 [[package]]

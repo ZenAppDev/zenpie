@@ -24,40 +24,40 @@
 
 ## Get started
 
-### Install the desktop app
+### Install ZenPie
 
-Download the `zenpie-desktop` package for your platform. The app includes `zenpied` and starts the local gateway when opened. [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
+Download the single unified `zenpie` package for your platform. On macOS and Windows, the single `zenpie` binary provides both the CLI/gateway (default) and the desktop UI (`--gui`), automatically starting its local gateway when the UI opens. On Linux and Docker, `zenpie` ships as a pure headless CLI/gateway binary with zero GUI dependencies. [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
 
-| Platform | Asset suffix | Launch |
+| Platform | Package | Edition & Launch |
 | --- | --- | --- |
-| macOS (Apple silicon) | `aarch64-apple-darwin.dmg` | Drag `ZenPie.app` to Applications and open it. |
-| Windows (x64 or ARM64) | `pc-windows-msvc.zip` | Extract the ZIP and run `zenpie-desktop.exe`. First launch installs into `~/.zenpie/bin/` and creates Desktop and Start Menu shortcuts (set `ZENPIE_NO_INSTALL=1` for portable mode). |
-| Linux (x64 or ARM64) | `unknown-linux-gnu.tar.gz` | Extract the archive and run `./zenpie-desktop` from the extracted directory. |
+| macOS (Apple silicon) | `zenpie-v<ver>-aarch64-apple-darwin.dmg` | **Desktop + CLI/Gateway.** Drag `ZenPie.app` to Applications and open it (sets `ZENPIE_GUI=1` automatically). |
+| Windows (x64 or ARM64) | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **Desktop + CLI/Gateway.** Extract the ZIP and double-click `zenpie.exe` (or run `.\zenpie.exe --gui`). First GUI launch installs into `~/.zenpie/bin/` and creates Desktop and Start Menu shortcuts (`--gui`); set `ZENPIE_NO_INSTALL=1` for portable mode. |
+| Linux (x64 or ARM64) | `zenpie-v<ver>-*-unknown-linux-gnu.tar.gz` | **Headless CLI/Gateway only.** Extract and run `./zenpie serve` (or use Docker image `ghcr.io/zenappdev/zenpie/zenpie`). |
 
 ### Connect your first agent
 
 1. **Install an adapter.** In **Plugin Center** (插件中心), choose the adapter for a client you already use, such as `agent-codex`. Review the requested permissions and enable it.
 2. **Preview and apply the diff.** In **Agent Integration** (Agent 接入), select **Preview Diff** (预览 Diff) for that adapter. Review the changes to the agent’s native configuration before applying them. ZenPie creates a backup you can roll back to.
 
-### Try the standalone gateway
+### Try the standalone headless gateway
 
-`zenpied` runs headless on your machine or a server. Download its package for your platform, extract it, and run the following command from the extracted directory. [Gateway downloads](https://github.com/ZenAppDev/zenpie/releases)
+Run `zenpie` headless on your machine, Linux server, or Docker (`ghcr.io/zenappdev/zenpie/zenpie`). [Downloads](https://github.com/ZenAppDev/zenpie/releases)
 
 ```bash
-./zenpied serve
+./zenpie serve
 ```
 
-On Windows, run `.\zenpied.exe serve`. Open `http://127.0.0.1:3625/healthz` to check for `{"ok":true}`. The gateway listens on loopback by default and serves its management API on port `3626`.
+On Windows, run `.\zenpie.exe serve`. Open `http://127.0.0.1:3625/healthz` to check for `{"ok":true}`. The gateway listens on loopback by default and serves its management API on port `3626`.
 
 ## What you can do
 
 ### Share model connections
 
-Route model requests through `zenpied` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol (12-pair) fallback codec work out of the box. **Routing & Limits** uses a dedicated two-level navigation rail separating Context & Thinking Effort, custom Routes & Aliases (with auto-discovered provider routes kept in a searchable collapsible section), the live protocol translation matrix, and request middleware. Providers are organized into a two-level brand-family and plan/region view with `KeyPool` rotation, optional quota/management credential pools (with actionable prompts when a separate quota key is missing), full scrollable model lists across 100+ models, and end-to-end model enable/disable filtering.
+Route model requests through `zenpie serve` using OpenAI Chat, OpenAI Responses, Anthropic, and Gemini endpoints. The built-in router and four-protocol (12-pair) fallback codec work out of the box. **Routing & Limits** uses a dedicated two-level navigation rail separating Context & Thinking Effort, custom Routes & Aliases (with auto-discovered provider routes kept in a searchable collapsible section), the live protocol translation matrix, and request middleware. Providers are organized into a two-level brand-family and plan/region view with `KeyPool` rotation, optional quota/management credential pools (with actionable prompts when a separate quota key is missing), full scrollable model lists across 100+ models, and end-to-end model enable/disable filtering.
 
 ### Assign tools and Skills per agent
 
-The built-in MCP Hub manages remote MCP servers and web search tools without requiring external hub plugins. Expose full tool schemas directly or let agents look them up on demand through `zenpie_find_tools`. The built-in Skills Hub manages `SKILL.md` skills with POSIX relative paths separating remote locked skills from local user skills.
+Install the standalone `mcp-hub` plugin to manage remote MCP servers, 4-source yellow pages, and web search tools, and `skills-hub` to manage `SKILL.md` skills with POSIX relative paths separating remote locked skills from local user skills. Expose full tool schemas directly or let agents look them up on demand through `zenpie_find_tools`.
 
 ### Review changes to native agent files
 
@@ -65,11 +65,11 @@ Official adapters cover **OpenCode, Claude Code, Codex, Pi, DSH, and Zed**. **AI
 
 ### Connect nodes, proxy, and diagnostics
 
-Manage local and remote `zenpied` instances from the desktop app, with security zones governing single-hop peer access. Configure machine-local proxy settings in `~/.zenpie/config/network.toml` (excluded from Git sync), and inspect daily rolling runtime logs in `~/.zenpie/logs/` (7-file retention).
+Manage local and remote `zenpie` gateway instances from the desktop UI, with security zones governing single-hop peer access. Configure machine-local proxy settings in `~/.zenpie/config/network.toml` (excluded from Git sync), and inspect daily rolling runtime logs in `~/.zenpie/logs/` (7-file retention).
 
 ### Material 3 workspace and system tray
 
-The desktop app uses a Google Material 3 tonal shell with 12 themes (solid, frosted glass, and dual-polarity translucent gradients), 10 WCAG AA accents (160 contrast-verified combinations), 7 curated font schemes with live installed-font detection and on-demand open-source font downloads into `~/.zenpie/data/fonts/` (`90–125%` text scaling), auto-dismissing TopBar post-update notices, a collapsible 2-level sidebar (MCP and Skills stay hidden on fresh installs until enabled or installed), and a traffic-only `Agent -> ZenPie -> Provider` flow canvas in **Request Logs** (with a calm standby view when idle). On Windows and macOS, ZenPie runs in the system tray with an icon-anchored `440px` quick-status popover that dismisses cleanly on outside clicks, a `248px` GPUI right-click menu (separate UI-only and full quit actions), close-to-tray low-memory mode (destroying the main window and detaching GPU/VSync while idle), `--minimized` headless login autostart, reliable daemon drain/reopen recovery, and automatic local `zenpied` version alignment after OTA updates. [Layout and UI guide](docs/architecture/02-layout.md)
+The desktop UI uses a Google Material 3 tonal shell with 12 themes (solid, frosted glass, and dual-polarity translucent gradients), 10 WCAG AA accents (160 contrast-verified combinations), 7 curated font schemes with live installed-font detection and on-demand open-source font downloads into `~/.zenpie/data/fonts/` (`90–125%` text scaling), auto-dismissing TopBar post-update notices, a collapsible 2-level sidebar, and a traffic-only `Agent -> ZenPie -> Provider` flow canvas in **Request Logs** (with a calm standby view when idle). On Windows and macOS, ZenPie runs in the system tray with an icon-anchored `440px` quick-status popover that dismisses cleanly on outside clicks, a `248px` GPUI right-click menu (separate UI-only and full quit actions), close-to-tray low-memory mode (destroying the main window and detaching GPU/VSync while idle), `--gui --minimized` headless login autostart, reliable daemon drain/reopen recovery, and single-binary OTA updates. [Layout and UI guide](docs/architecture/02-layout.md)
 
 ## Architecture
 
@@ -82,10 +82,10 @@ The desktop app uses a Google Material 3 tonal shell with 12 themes (solid, fros
 
 [Interactive diagram](https://zenappdev.github.io/zenpie/zenpie-architecture.html) · [HTML source](docs/architecture/assets/zenpie-architecture.html) · [Architecture guide](docs/architecture/01-architecture.md)
 
-| Host | Responsibility |
+| Runtime mode | Responsibility |
 | --- | --- |
-| **ZenPie Desktop** | Embeds the local `zenpie-agent` host for `skills` and `agent.*` plugins (with `$ZENPIE_SKILLS/**` read-only lazy reads, tamper-proof skill auditing, and `SyncExecutor`), renders `zenpie-decl 1.1` plugin settings, and applies approved edits to local agent files. |
-| **`zenpied`** | Ships the built-in router, four-protocol fallback codec, and thin host security/emulation primitives (`KeyPool`, `HostGrants`, `/mcp` ACL, bounded WebSearch emulation loop), and runs `provider.*`, `middleware.*`, `observer.*`, and exclusive `router`/`mcp`/`protocol` plugins. Inference and MCP share one listener; the authenticated management API has its own listener. Core and host libraries (`zenpie-core`, `zenpie-host`, `wasmi`, TLS) stay strictly zero-C; binary entrypoints opt into audited `mimalloc` (and Windows MSVC `vc-ltl` CRT sharing), while desktop builds have platform-specific graphics dependencies. [Build dependency audit](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
+| **`zenpie --gui`** (`zenpie-desktop`) | Embeds the local `zenpie-agent` host for `skills` and `agent.*` plugins (with `$ZENPIE_SKILLS/**` read-only lazy reads, tamper-proof skill auditing, and `SyncExecutor`), renders `zenpie-decl 1.1` plugin settings, applies approved edits to local agent files, and spawns `zenpie serve` from the same executable. |
+| **`zenpie serve`** (`zenpie-gateway`) | Ships the built-in router, four-protocol fallback codec, and thin host security/emulation primitives (`KeyPool`, `HostGrants`, `/mcp` ACL, bounded WebSearch emulation loop), and runs `provider.*`, `middleware.*`, `observer.*`, and exclusive `router`/`mcp`/`protocol` plugins. Inference and MCP share one listener; the authenticated management API has its own listener. Core, host, and gateway libraries (`zenpie-core`, `zenpie-host`, `zenpie-gateway`, `wasmi`, TLS) stay strictly zero-C; the `zenpie` binary opts into audited `mimalloc` (and Windows MSVC `vc-ltl` CRT sharing) and supports `--no-default-features` headless builds without graphics dependencies. [Build dependency audit](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [Unified binary ADR](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 Core built-in router and four-protocol fallback work out of the box, while standalone `mcp-hub` (remote MCP, web search, and 4-source yellow pages) and `skills-hub` (`skills.sh`/GitHub discovery and progressive disclosure) run purely as exclusive plugins with zero built-in host fallback ([ADR-0019](docs/adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)). Multiple `provider`, `agent`, `middleware`, and `observer` plugins run side by side under the same permission gates.
 
@@ -104,14 +104,13 @@ Install Rust through `rustup`. The repository pins the `nightly` toolchain chann
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git
 cd zenpie
-cargo build --locked -p zenpied
-cargo run --locked -p desktop --bin zenpie-desktop
+cargo run --locked -p zenpie -- --gui
 ```
 
-The desktop app starts the `zenpied` binary beside it. For gateway-only work, run the following command from the repository root. It keeps development gateway data under `target/dev-gateway`. Check `http://127.0.0.1:3625/healthz` for `{"ok":true}`.
+The desktop UI spawns `serve` from the same `zenpie` executable. For gateway-only work (including headless builds without GUI dependencies via `--no-default-features`), run the following command from the repository root. It keeps development gateway data under `target/dev-gateway`. Check `http://127.0.0.1:3625/healthz` for `{"ok":true}`.
 
 ```bash
-cargo run --locked -p zenpied -- --home target/dev-gateway serve
+cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve
 ```
 
 <details>
@@ -145,8 +144,9 @@ The E2E suite builds official plugin fixtures from the plugin repository. The de
 
 | Area | Start here |
 | --- | --- |
-| Desktop UI and local agent integration | [Desktop](crates/desktop) · [Local plugin host](crates/zenpie-agent) |
-| Gateway, routing primitives, and plugin loading | [Gateway binary](crates/zenpied) · [Gateway core](crates/zenpie-core) · [Plugin host](crates/zenpie-host) |
+| Unified binary entrypoint (CLI default, `--gui` desktop) | [Binary entrypoint](crates/zenpie) |
+| Desktop UI and local agent integration | [Desktop library](crates/zenpie-desktop) · [Local plugin host](crates/zenpie-agent) |
+| Gateway, routing primitives, and plugin loading | [Gateway library](crates/zenpie-gateway) · [Gateway core](crates/zenpie-core) · [Plugin host](crates/zenpie-host) |
 | Plugin and management contracts | [ABI](crates/zenpie-abi) · [Declarative UI and sync plans](crates/zenpie-decl) · [Management API](crates/zenpie-api) |
 | Integration tests and dependency checks | [E2E tests](tests/e2e) · [Dependency checks](tests/deps) |
 

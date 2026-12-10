@@ -21,10 +21,10 @@ ADR-0004 曾要求整个网关依赖树（`zenpied` / `zenpie-host` / `zenpie-co
 
 ## 结论
 
-1. **核心与宿主库继续保持真·零 C、零豁免**：`zenpie-host` 与 `zenpie-core`（含 `wasmi` 插件运行时、`reqwest` + `rustls` + `rustls-graviola` 纯 Rust TLS、归档压缩与加密存储）严禁任何 C 源码或 `cc`/`cmake`/`bindgen` 使用者。CI `gateway-zero-c` 作业以 `CC=/bin/false CXX=/bin/false cargo build -p zenpie-host -p zenpie-core` 强制断言，`tests/deps` 通过 `CORE_ZERO_C_ROOTS` 与 `TreeScope::CoreZeroC` 零豁免守门。
-2. **仅可执行入口白名单引入 `mimalloc`**：`mimalloc`（默认 v3 特性，不开启 `override`）仅挂在 `crates/zenpied/src/main.rs` 与 `crates/desktop/src/main.rs` 的 `#[global_allocator]`，绝不进入 `zenpie-host` / `zenpie-core` 等库 crate。`tests/deps` 的 `GATEWAY_AUDITED_CC_CONSUMERS` 仅登记 `libmimalloc-sys` 一项；全仓硬封禁的 `BANNED_FFI_CRATES`（`ring`、`aws-lc-sys`、`aws-lc-rs`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`、`freetype-sys`）在网关侧依然零豁免。
-3. **仅 Windows MSVC 目标引入 `vc-ltl` 共享系统 CRT**：`zenpied` 与 `desktop` 在 `[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]` 挂载 `vc-ltl = "5.3.1"`（并在 `main.rs` 显式 `extern crate vc_ltl as _;`）。`vc-ltl` 内置 `x64`/`ARM64` 预编译导入库，零 `cc` 依赖、零构建期网络下载，不出现在 macOS / Linux 依赖树中；`deny.toml` 同步放行文件级弱著佐权许可 `EPL-2.0`。
-4. **桌面端 C 来源与 `cargo tree` 守门方式不变**：桌面端其余已审计来源（Linux `freetype-sys`/`wayland-backend`，Windows `embed-resource`/`vswhom-sys`）维持按平台守门；`tests/deps` 继续基于 `cargo tree --target <triple>`（resolver v2）而非 `cargo metadata` 执行零 C 判定。
+1. **核心、宿主与网关库继续保持真·零 C、零豁免**：`zenpie-gateway`、`zenpie-host` 与 `zenpie-core`（含 `wasmi` 插件运行时、`reqwest` + `rustls` + `rustls-graviola` 纯 Rust TLS、归档压缩与加密存储）严禁任何 C 源码或 `cc`/`cmake`/`bindgen` 使用者。CI `gateway-zero-c` 作业以 `CC=/bin/false CXX=/bin/false cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core` 强制断言，`tests/deps` 通过 `CORE_ZERO_C_ROOTS` 与 `TreeScope::CoreZeroC` 零豁免守门。
+2. **仅统一可执行入口白名单引入 `mimalloc`**：`mimalloc`（默认 v3 特性，不开启 `override`）仅挂在 `crates/zenpie/src/main.rs` 的 `#[global_allocator]`，绝不进入 `zenpie-gateway` / `zenpie-host` / `zenpie-core` 等库 crate（统一单二进制架构见 [ADR-0020](0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)）。`tests/deps` 的 `GATEWAY_AUDITED_CC_CONSUMERS` 登记无头 `zenpie --no-default-features` 入口允许的 `libmimalloc-sys`、`embed-resource` 与 `vswhom-sys`；全仓硬封禁的 `BANNED_FFI_CRATES`（`ring`、`aws-lc-sys`、`aws-lc-rs`、`openssl-sys`、`zstd-sys`、`libz-sys`、`bzip2-sys`、`libsqlite3-sys`、`freetype-sys`）在网关与无头入口侧依然零豁免。
+3. **仅 Windows MSVC 目标引入 `vc-ltl` 共享系统 CRT**：`crates/zenpie/Cargo.toml` 在 `[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]` 挂载 `vc-ltl = "5.3.1"`（并在 `crates/zenpie/src/main.rs` 显式 `extern crate vc_ltl as _;`）。`vc-ltl` 内置 `x64`/`ARM64` 预编译导入库，零 `cc` 依赖、零构建期网络下载，不出现在 macOS / Linux 依赖树中；`deny.toml` 同步放行文件级弱著佐权许可 `EPL-2.0`。
+4. **桌面端 C 来源与 `cargo tree` 守门方式不变**：桌面端库 `zenpie-desktop` 与启用 `gui` 特性的 `zenpie` 入口按平台守门（Linux `freetype-sys`/`wayland-backend`，Windows `embed-resource`/`vswhom-sys`）；`tests/deps` 继续基于 `cargo tree --target <triple>`（resolver v2）执行零 C 与无头判定。
 
 ## 否决的方案
 
@@ -43,22 +43,22 @@ ADR-0004 曾要求整个网关依赖树（`zenpied` / `zenpie-host` / `zenpie-co
 
 | crate | 作用域 | 平台 | 说明 |
 | --- | --- | --- | --- |
-| `libmimalloc-sys`（经 `mimalloc`） | 仅 `zenpied`、`desktop` 入口 | 全平台（macOS / Linux / Windows） | 编译 Microsoft mimalloc v3 `static.c`（MSVC 经 C++17 包装），MIT |
-| `vc-ltl` | 仅 `zenpied`、`desktop` 入口 | 仅 Windows MSVC（x64 / ARM64） | 预编译导入库链接系统 `msvcrt.dll`/`ucrtbase.dll`，无 `cc` 调用，EPL-2.0 |
-| `freetype-sys`（经 `zed-font-kit`） | 仅 `desktop` | 仅 Linux | `gpui` 字体栅格化（FreeType C 源码） |
-| `wayland-backend` | 仅 `desktop` | 仅 Linux | `gpui` 开启 `log` 特性编译 `log_shim.c` |
-| `embed-resource` | 仅 `desktop` | 仅 Windows 生效 | `rc.exe` 编译 `.rc` 应用清单（不编 C） |
-| `vswhom-sys` | 仅 `desktop` | 仅 Windows 构建主机 | 定位 Visual Studio 安装目录的 C++ 小文件 |
+| `libmimalloc-sys`（经 `mimalloc`） | 仅 `zenpie` 入口 | 全平台（macOS / Linux / Windows） | 编译 Microsoft mimalloc v3 `static.c`（MSVC 经 C++17 包装），MIT |
+| `vc-ltl` | 仅 `zenpie` 入口 | 仅 Windows MSVC（x64 / ARM64） | 预编译导入库链接系统 `msvcrt.dll`/`ucrtbase.dll`，无 `cc` 调用，EPL-2.0 |
+| `freetype-sys`（经 `zed-font-kit`） | 仅 `zenpie-desktop` / `zenpie/gui` | 仅 Linux | `gpui` 字体栅格化（FreeType C 源码） |
+| `wayland-backend` | 仅 `zenpie-desktop` / `zenpie/gui` | 仅 Linux | `gpui` 开启 `log` 特性编译 `log_shim.c` |
+| `embed-resource` | `zenpie` 入口与 `gpui-pre` | 仅 Windows 生效 | `rc.exe` 编译 `.rc` 应用图标清单（不编 C） |
+| `vswhom-sys` | 随 `embed-resource` | 仅 Windows 构建主机 | 定位 Visual Studio 安装目录的 C++ 小文件 |
 
 Windows 实测验证：`--release`（`opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`）产出 `zenpied.exe` 体积为 12,897,792 字节（12.30 MiB），`dumpbin /dependents zenpied.exe` 仅依赖系统内置 DLL（`KERNEL32.dll`、`bcryptprimitives.dll`、`api-ms-win-core-synch-l1-2-0.dll`、`ws2_32.dll`、`ntdll.dll`、`crypt32.dll`、`advapi32.dll`、`msvcrt.dll`），无 `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`；四目标（`aarch64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`）`zenpie-host` + `zenpie-core` 的 `cargo tree -i cc` 全为空，`zenpied` 的 `cargo tree -i cc` 仅有 `libmimalloc-sys`，且 `vc-ltl` 仅出现在 Windows MSVC 目标。
 
 复现命令：
 
 ```bash
-CC=/usr/bin/false CXX=/usr/bin/false cargo build -p zenpie-host -p zenpie-core
+CC=/usr/bin/false CXX=/usr/bin/false cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core
 for t in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
-  cargo tree -p zenpie-host -p zenpie-core --target $t -e normal,build -i cc
-  cargo tree -p zenpied --target $t -e normal,build -i cc --prefix none | sort -u
+  cargo tree -p zenpie-gateway -p zenpie-host -p zenpie-core --target $t -e normal,build -i cc
+  cargo tree -p zenpie --no-default-features --target $t -e normal,build -i cc --prefix none | sort -u
 done
 cargo test -p zenpie-deps-guard && cargo deny check bans licenses sources
 ```

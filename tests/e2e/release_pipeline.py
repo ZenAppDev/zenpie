@@ -43,15 +43,15 @@ def main():
             subprocess.run([sys.executable, SCRIPTS / (script + '.py'), '--self-test'], env=env, check=True)
         bins = root / 'bin'
         bins.mkdir()
-        for name in ('zenpie-desktop', 'zenpied', 'zenpie-desktop.exe', 'zenpied.exe'):
+        for name in ('zenpie', 'zenpie.exe'):
             (bins / name).write_bytes(name.encode('ascii'))
-        version = '0.1.0'
+        version = '0.0.1'
         dist = root / 'dist'
         for target in TARGETS:
             for family in FAMILIES:
                 package(family, version, target, bins, dist)
         expect_rejection(dist, version)
-        image = dist / f'zenpie-desktop-v{version}-aarch64-apple-darwin.dmg'
+        image = dist / f'zenpie-v{version}-aarch64-apple-darwin.dmg'
         image.write_bytes(b'dmg fixture for asset inventory')
         write_sidecar(str(image))
         verify(dist, version)

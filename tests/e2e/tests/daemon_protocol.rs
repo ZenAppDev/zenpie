@@ -1,7 +1,7 @@
 //! Layer B（`daemon`）：M×N 独占插件协议转换端到端验收（`docs/architecture/14-protocol-translation.md` §9，
 //! `E2E-PROTO-001`..`007`）。
 //!
-//! 全部使用真实 `zenpied` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 四协议上游 +
+//! 全部使用真实 `zenpie serve` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 四协议上游 +
 //! 仓内编译的真实 Core Wasm 插件（`GuestVariant::Gateway` ABI 1.0 + `GuestVariant::Protocol` ABI 1.1）：
 //! 零外网、零共享全局状态。若旁路插件仓已包含官方 `core/protocol-bridge`，额外执行官方插件实测冒烟。
 

@@ -1,7 +1,7 @@
 //! Layer B/C（`daemon` + `desktop`）：非对话推理协议（`embeddings`、`rerank`、`systemone`）
 //! 同协议透传端到端验收（`docs/specs/passthrough-protocols-scope.md` §6，`E2E-PASS-001`..`005`）。
 //!
-//! 全部基于真实 `zenpied` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游 +
+//! 全部基于真实 `zenpie serve` 进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游 +
 //! 仓内真实编译的 Core Wasm 夹具（`GuestVariant::Gateway` / `GuestVariant::Protocol` / `GuestVariant::Local`）：
 //! 零公网请求、零宿主真实用户目录污染。
 
@@ -12,8 +12,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use desktop::agent_sync::{AgentKeyStore, AgentSyncPolicy, plan_agent_sync_with_store_policy};
-use desktop::federation::MemorySecrets;
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
@@ -22,6 +20,10 @@ use zenpie_api::{
     federation_headers,
 };
 use zenpie_client::AdminClient;
+use zenpie_desktop::agent_sync::{
+    AgentKeyStore, AgentSyncPolicy, plan_agent_sync_with_store_policy,
+};
+use zenpie_desktop::federation::MemorySecrets;
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};

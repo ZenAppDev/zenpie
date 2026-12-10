@@ -339,9 +339,6 @@ struct IndexCache {
     fetched_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rate_limit_until: Option<u64>,
-    /// 历史兼容字段（旧版混在缓存里；新版已迁往 `state/discovery-seen.json`）。
-    #[serde(default)]
-    last_seen_ids: Vec<String>,
 }
 
 fn now_secs() -> u64 {
@@ -640,17 +637,12 @@ impl DiscoverySeen {
     }
 }
 
-/// 读取某个源已经看过的插件 id（优先读 `state/discovery-seen.json`，并自动兼容旧缓存里的 `last_seen_ids`）。
-pub fn last_seen_state(state_dir: &Path, cache_dir: &Path, source: &str) -> BTreeSet<String> {
-    let mut all = DiscoverySeen::load(state_dir)
+/// 读取某个源已经看过的插件 id（`state/discovery-seen.json`）。
+pub fn last_seen_state(state_dir: &Path, source: &str) -> BTreeSet<String> {
+    DiscoverySeen::load(state_dir)
         .sources
         .remove(source)
-        .unwrap_or_default();
-    if all.is_empty() {
-        let legacy = load_cache(cache_dir, source).last_seen_ids;
-        all.extend(legacy);
-    }
-    all
+        .unwrap_or_default()
 }
 
 /// 用户浏览过发现列表后在 `state/discovery-seen.json` 中标记为已读。
@@ -667,29 +659,12 @@ pub fn mark_seen_state(
     seen.save(state_dir)
 }
 
-/// 兼容旧接口：从缓存目录读取某个源已经看过的插件 id。
-pub fn last_seen(cache_dir: &Path, source: &str) -> BTreeSet<String> {
-    load_cache(cache_dir, source)
-        .last_seen_ids
-        .into_iter()
-        .collect()
-}
-
-/// 兼容旧接口：往缓存文件标记已读（新代码请使用 [`mark_seen_state`]）。
-pub fn mark_seen(cache_dir: &Path, source: &str, ids: &[String]) -> Result<(), DiscoveryError> {
-    let mut c = load_cache(cache_dir, source);
-    let mut all: BTreeSet<String> = c.last_seen_ids.into_iter().collect();
-    all.extend(ids.iter().cloned());
-    c.last_seen_ids = all.into_iter().collect();
-    save_cache(cache_dir, source, &c)
-}
-
 // ------------------------------------------------------------------ L2 更新比对快照缓存
 
 /// 双宿主更新比对汇总快照（`cache/discovery/update-summary.json`，11 规范 §4.2）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSummaryCache {
-    /// 格式版本（v2：纳入宿主版本/策略、安装来源/锁定态与完整索引内容，自动淘汰旧版 v1 缓存）。
+    /// 格式版本（`1`：纳入宿主版本/策略、安装来源/锁定态与完整索引内容）。
     #[serde(default = "seen_schema")]
     pub schema_version: u32,
     /// 输入指纹：`sha256(宿主版本/策略 + 已装插件清单/来源/锁定态 + 各源索引快照)`。
@@ -707,33 +682,7 @@ fn update_summary_path(cache_dir: &Path) -> PathBuf {
 
 impl UpdateSummaryCache {
     /// Current `update-summary.json` schema version.
-    ///
-    /// Bumping to `3` automatically invalidates stale v1/v2 caches written before
-    /// same-repository `repo_release` update checks and non-canonical folder resolution.
-    pub const SCHEMA_VERSION: u32 = 3;
-
-    /// 计算输入指纹（旧签名兼容入口）。
-    pub fn fingerprint(
-        installed: &BTreeMap<String, String>,
-        revisions: &BTreeMap<String, u64>,
-    ) -> String {
-        let mut h = Sha256::new();
-        for (id, ver) in installed {
-            h.update(b"i:");
-            h.update(id.as_bytes());
-            h.update(b"=");
-            h.update(ver.as_bytes());
-            h.update(b"\n");
-        }
-        for (src, rev) in revisions {
-            h.update(b"s:");
-            h.update(src.as_bytes());
-            h.update(b"=");
-            h.update(rev.to_le_bytes());
-            h.update(b"\n");
-        }
-        format!("{:x}", h.finalize())
-    }
+    pub const SCHEMA_VERSION: u32 = 1;
 
     /// Compute a complete deterministic fingerprint covering every input read by [`check_update`]:
     /// host version, host policy, each installed manifest (`id`, `version`, `repository`, slots),
@@ -2425,7 +2374,7 @@ mod tests {
         let cache = tmp.path().join("cache");
         mark_seen_state(&state, "official", &["a".into(), "b".into()]).expect("mark");
         let _ = std::fs::remove_dir_all(&cache);
-        let seen = last_seen_state(&state, &cache, "official");
+        let seen = last_seen_state(&state, "official");
         assert!(seen.contains("a") && seen.contains("b"));
     }
 
@@ -2762,20 +2711,20 @@ cardinality = "multi"
             &policy,
         );
 
-        // Stale v1 cache on disk must NOT hit even if fingerprint matches
-        let stale_v1 = UpdateSummaryCache {
-            schema_version: 1,
+        // Stale v0 cache on disk must NOT hit even if fingerprint matches
+        let stale_v0 = UpdateSummaryCache {
+            schema_version: 0,
             fingerprint: fp_legacy.clone(),
             computed_at: 1,
             updates: vec![UpdateStatus::LocalOnly {
                 id: "provider-zenmux".into(),
             }],
         };
-        stale_v1.save(&cache).expect("save v1");
+        stale_v0.save(&cache).expect("save v0");
         assert!(UpdateSummaryCache::load_matching(&cache, &fp_legacy).is_none());
 
-        // v2 cache hits when all inputs match
-        let fresh_v2 = UpdateSummaryCache {
+        // Current schema cache hits when all inputs match
+        let fresh = UpdateSummaryCache {
             schema_version: UpdateSummaryCache::SCHEMA_VERSION,
             fingerprint: fp_legacy.clone(),
             computed_at: 2,
@@ -2787,10 +2736,10 @@ cardinality = "multi"
                 changelog_url: None,
             }],
         };
-        fresh_v2.save(&cache).expect("save v2");
+        fresh.save(&cache).expect("save current");
         assert_eq!(
             UpdateSummaryCache::load_matching(&cache, &fp_legacy),
-            Some(fresh_v2)
+            Some(fresh)
         );
 
         // Changing host version, pinned flag, or entry version (with revision still 0!) changes fingerprint

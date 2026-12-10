@@ -4,7 +4,7 @@
 
 安装 Git 和 `rustup`。进入仓库后，`rustup` 会按根目录的 [`rust-toolchain.toml`](../../rust-toolchain.toml) 安装 `nightly` 渠道的 Rust、`rustfmt`、`clippy`，以及端到端测试用于编译夹具的 `wasm32-unknown-unknown` 目标。nightly 跟随渠道浮动，`rustup update` 会一并更新它。运行文档检查还需要 Node.js 18 或更高版本。[项目工具配置](../../package.json)
 
-核心与宿主库（`zenpie-core` / `zenpie-host`）可在没有 C/C++ 编译器的环境里构建；`zenpied` 与 `zenpie-desktop` 可执行入口经审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端使用 `gpui-kit` 需要对应平台的图形开发环境。[构建依赖审计](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)
+核心、宿主与网关库（`zenpie-core` / `zenpie-host` / `zenpie-gateway`）可在没有 C/C++ 编译器的环境里构建；统一入口 `zenpie` 经审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），默认启用的 `gui` 特性依赖 `gpui-kit` 并需要对应平台的图形开发环境，使用 `--no-default-features` 可跳过图形依赖构建无头 `zenpie`。[构建依赖审计](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [单二进制决策](../adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md)
 
 ### macOS
 
@@ -26,27 +26,26 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 
 使用 Rust 的 `*-pc-windows-msvc` 主机工具链。安装 Visual Studio 或 Visual Studio Build Tools 的「使用 C++ 的桌面开发」工作负载，包含 MSVC 工具集和 Windows SDK，以便链接程序并编译桌面资源。
 
-`zenpie-desktop` 在 Windows 上默认以 `WINDOWS_GUI` 子系统构建（开发期与发布期一致），并在后台拉起 `zenpied`、`git` 与 `reg.exe` 等子进程时统一附带 `CREATE_NO_WINDOW`，避免出现黑色控制台窗口。在终端中使用 `--version`、`--help` 或 `cargo run` 运行时会自动挂接父终端并保留已重定向的标准输出/错误句柄。
+`zenpie` 启用默认 `gui` 特性时在 Windows 上以 `WINDOWS_GUI` 子系统构建（无头 `--no-default-features` 构建使用 `WINDOWS_CUI` 控制台子系统），并在后台拉起自身 `serve`、`git` 与 `reg.exe` 等子进程时统一附带 `CREATE_NO_WINDOW`，避免出现黑色控制台窗口。在终端中使用 CLI 子命令或 `--help` 时会自动挂接父终端并保留已重定向的标准输出/错误句柄（`mcp` stdio 桥接不挂接控制台）。
 
 ## 本地运行
 
-在仓库根目录构建配套网关，再启动桌面端。桌面端会在自己的可执行文件旁查找 `zenpied`。
+在仓库根目录直接以 `--gui` 启动桌面端；桌面端会通过 `std::env::current_exe()` 自动拉起同份 `zenpie` 二进制的本地 `serve` 网关。
 
 ```bash
-cargo build --locked -p zenpied
-cargo run --locked -p desktop --bin zenpie-desktop
+cargo run --locked -p zenpie -- --gui
 ```
 
 只调试界面时，可用演示数据打开指定页面。`--demo` 模式无需启动网关或安装插件。
 
 ```bash
-cargo run --locked -p desktop --bin zenpie-desktop -- --demo --page capability:mcp-hub
+cargo run --locked -p zenpie -- --gui --demo --page capability:mcp-hub
 ```
 
-单独调试网关时，可以指定开发数据目录。以下命令会在终端前台运行。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已就绪。按 `Ctrl+C` 可退出。
+单独调试网关（或跳过图形依赖编译）时，可以指定开发数据目录。以下命令会在终端前台运行。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已就绪。按 `Ctrl+C` 可退出。
 
 ```bash
-cargo run --locked -p zenpied -- --home target/dev-gateway serve
+cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve
 ```
 
 若已有实例占用 `3625` 或 `3626`，可停止该实例，或用 `serve --inference-addr 127.0.0.1:3635 --admin-addr 127.0.0.1:3636` 为独立网关换一组端口，并访问 `http://127.0.0.1:3635/healthz`。桌面端联调使用默认端口。要隔离桌面联调的 ZenPie 数据，启动前将 `ZENPIE_HOME` 设为单独的开发目录。
@@ -100,9 +99,9 @@ npm run context:check
 
 | 目的 | 命令 |
 | --- | --- |
-| 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpied -- plugins list --plugins-dir path/to/plugins` |
+| 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpie --no-default-features -- plugins list --plugins-dir path/to/plugins` |
 | 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
-| 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpied -- safe-mode --state-dir path/to/state status` |
+| 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpie --no-default-features -- safe-mode --state-dir path/to/state status` |
 | 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
 | 运行 Wasm 代理性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench wasm_proxy_perf -- --quick` |
 

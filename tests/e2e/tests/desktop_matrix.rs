@@ -1,4 +1,4 @@
-//! Layer C（`desktop`，无头）：`daemonctl` 托管真实 `zenpied`，能力中心三维矩阵勾选后
+//! Layer C（`zenpie-desktop`，无头）：`daemonctl` 托管真实 `zenpie` 网关，能力中心三维矩阵勾选后
 //! 网关与内嵌 `zenpie-agent` 同步反映最新可见集（06-e2e-testing.md §2.4 `E2E-DESKTOP-002`）。
 //!
 //! 外部服务一律是本地 Fake 上游；`$HOME` 为沙箱目录。
@@ -8,20 +8,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use desktop::daemonctl::{ADMIN_KEY_FILE, DaemonCtl, DaemonOptions};
-use desktop::matrix::{Capability, Matrix};
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, NewKeyRequest, UpdateMcpServerRequest};
 use zenpie_client::AdminClient;
 use zenpie_decl::{LoadMode, Targets};
-use zenpie_e2e::daemon::{TEST_MASTER_KEY, http_client, zenpied_bin};
+use zenpie_desktop::daemonctl::{ADMIN_KEY_FILE, DaemonCtl, DaemonOptions};
+use zenpie_desktop::matrix::{Capability, Matrix};
+use zenpie_e2e::daemon::{TEST_MASTER_KEY, http_client, zenpie_bin};
 use zenpie_e2e::official::install_official;
 use zenpie_e2e::upstream::{Reply, Upstream};
 use zenpie_host::wasm::FsLocalProbe;
 
 fn options(home: &std::path::Path) -> DaemonOptions {
-    let mut o = DaemonOptions::new(zenpied_bin());
+    let mut o = DaemonOptions::new(zenpie_bin());
     o.home = Some(home.to_path_buf());
     o.inference_addr = "127.0.0.1:0".into();
     o.admin_addr = "127.0.0.1:0".into();
@@ -119,7 +119,7 @@ async fn skill_ids(host: &LocalHost, agent: &str) -> Vec<(String, bool)> {
 }
 
 /// E2E-DESKTOP-002：daemonctl 拉起 / 接管 / 排空网关；矩阵勾选 MCP（含内置 `web_search` / `fetch`）/ Skills 的「加载什么 × 给谁 × 静动态」
-/// 后，`zenpied` 广播 `plugin.settings_changed` 且 `/mcp` 按 Agent 立即反映，内嵌 `zenpie-agent` 的 Skills 索引同步更新。
+/// 后，`zenpie` 网关广播 `plugin.settings_changed` 且 `/mcp` 按 Agent 立即反映，内嵌 `zenpie-agent` 的 Skills 索引同步更新。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_desktop_002_capability_matrix_syncs_both_hosts() {
     let up = Upstream::start().await;

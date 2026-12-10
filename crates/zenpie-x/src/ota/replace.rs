@@ -1,4 +1,4 @@
-//! 三平台双进程 OTA 原子替换器（04-cicd-ota.md §5.5）。
+//! 三平台单二进制 OTA 原子替换器（04-cicd-ota.md §5.5）。
 //!
 //! - 跨进程排他锁（`<first-target>.zenpie-update-lock`，永不 unlink）串行化兄弟替换器；
 //! - 幂等校验：若目标文件已全部匹配预期 SHA-256，后到替换器跳过覆盖仅按自身 `relaunch` 决定重启；
@@ -169,7 +169,7 @@ pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
     Ok(())
 }
 
-/// 跨进程排他锁保护下的整组双二进制原子替换（含第 3、第 4 重 SHA-256 与全量回滚）。
+/// 跨进程排他锁保护下的原子替换（含第 3、第 4 重 SHA-256 与全量回滚）。
 pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(), OtaError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
@@ -867,7 +867,7 @@ fn wait_for_pid_exit(pid: u32) {
 }
 
 /// 探活指定 PID（纯安全实现，零 unsafe）。
-pub(crate) fn is_pid_alive(pid: u32) -> bool {
+pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }

@@ -16,7 +16,7 @@
 
 明确不做的事：
 
-1. **不做跨协议转换。** 向量嵌入、文档重排与结构化选项概率在语义上不能与对话生成互转。[crates/zenpied/src/gateway/protocol_codec.rs](../../crates/zenpied/src/gateway/protocol_codec.rs) 维持 4 套对话协议的 12 组有向互转，不将这三类载荷塞入 Canonical IR（对齐 [14-protocol-translation.md §1.3](../architecture/14-protocol-translation.md) 与 [PRODUCT.md](../../PRODUCT.md)）。
+1. **不做跨协议转换。** 向量嵌入、文档重排与结构化选项概率在语义上不能与对话生成互转。[crates/zenpie-gateway/src/gateway/protocol_codec.rs](../../crates/zenpie-gateway/src/gateway/protocol_codec.rs) 维持 4 套对话协议的 12 组有向互转，不将这三类载荷塞入 Canonical IR（对齐 [14-protocol-translation.md §1.3](../architecture/14-protocol-translation.md) 与 [PRODUCT.md](../../PRODUCT.md)）。
 2. **不改 WIT 与 Wasm ABI。** [wit/zenpie-plugin.wit](../../wit/zenpie-plugin.wit) 的 `provider.call` 已通过通用 `http-request`（`url` + `BodyHandle`）承载任意 HTTP 路径，`router.select-candidates` 通过 JSON 字符串扩展协议名，存量 `1.0` / `1.1` 插件无需重新编译（[ADR-0003](../adr/0003-Use-a-JSON-field-named-Core-Wasm-ABI-instead-of.md)、[ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md)）。
 3. **不新增第三方依赖或桌面端一级导航。** 核心与宿主保持纯 Rust 零 C 编译（[ADR-0012](../adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md)），主界面不增加新的侧边栏入口。
 4. **暂不单独支持 Gemini `:embedContent` / `:batchEmbedContents` 路径风格。** 首期统一收敛在 `/v1/embeddings` 标准 JSON 路径，待出现必须走 Google 原生嵌入路径的客户端需求时再单独评估。
@@ -41,7 +41,7 @@
 | `rerank` | `reranking`, `openai_rerank`, `cohere_rerank` | `POST /v1/rerank` | `Authorization: Bearer` / `x-api-key` | JSON Body `model` | 固定 `false` | OpenAI `{"error": {"message", "type", "code"}}` |
 | `systemone` | `system_one`, `system-one`, `decisions`, `decision`, `jev` | `POST /v1/systemone` | `Authorization: Bearer` / `x-api-key` | JSON Body `model` | 固定 `false` | OpenAI `{"error": {"message", "type", "code"}}` |
 
-[crates/zenpied/src/gateway/protocol.rs](../../crates/zenpied/src/gateway/protocol.rs) 与 [crates/desktop/src/ui/protocol.rs](../../crates/desktop/src/ui/protocol.rs) 的协议名归一化函数与上表保持完全一致（大小写不敏感，去除首尾空白）。
+[crates/zenpie-gateway/src/gateway/protocol.rs](../../crates/zenpie-gateway/src/gateway/protocol.rs) 与 [crates/zenpie-desktop/src/ui/protocol.rs](../../crates/zenpie-desktop/src/ui/protocol.rs) 的协议名归一化函数与上表保持完全一致（大小写不敏感，去除首尾空白）。
 
 ### 2.2 请求与响应载荷口径
 
@@ -62,7 +62,7 @@
 
 ## 3. 数据面执行不变量
 
-在 [crates/zenpied/src/gateway/inference.rs](../../crates/zenpied/src/gateway/inference.rs) 中，`InferenceProtocol` 扩展 `Embeddings`、`Rerank`、`SystemOne` 三个变体，复用 `proxy` → `proxy_inner` → `proxy_dispatch` 管线，并强制满足以下条件：
+在 [crates/zenpie-gateway/src/gateway/inference.rs](../../crates/zenpie-gateway/src/gateway/inference.rs) 中，`InferenceProtocol` 扩展 `Embeddings`、`Rerank`、`SystemOne` 三个变体，复用 `proxy` → `proxy_inner` → `proxy_dispatch` 管线，并强制满足以下条件：
 
 ### 3.1 强制同协议选路与零转换
 
@@ -76,7 +76,7 @@
 ### 3.2 禁止注入对话推理参数与禁止递归决策
 
 1. **禁止思考强度注入**：当 `protocol` 属于 `PASSTHROUGH_PROTOCOLS` 时，`proxy_dispatch` 不提取入站思考强度，不读取 `model_policy.reasoning_effort_for_agent` 注入 `reasoning_effort` / `thinking`，也不执行 Tier-4 思考强度降级重试，防止上游接口因未知字段返回 `400`。
-2. **禁止动态选模摘要重入**：当 `protocol` 属于 `PASSTHROUGH_PROTOCOLS` 时，宿主跳过 [crates/zenpied/src/gateway/routing.rs](../../crates/zenpied/src/gateway/routing.rs) 的聊天消息扫描与 `build_prompt_digest`；即便外部 `router` 插件返回 `{"need_prompt_digest": true}`，宿主也不构造摘要、不二次重入，避免把重排文档当聊天历史处理或让 `/v1/systemone` 触发递归决策外呼。
+2. **禁止动态选模摘要重入**：当 `protocol` 属于 `PASSTHROUGH_PROTOCOLS` 时，宿主跳过 [crates/zenpie-gateway/src/gateway/routing.rs](../../crates/zenpie-gateway/src/gateway/routing.rs) 的聊天消息扫描与 `build_prompt_digest`；即便外部 `router` 插件返回 `{"need_prompt_digest": true}`，宿主也不构造摘要、不二次重入，避免把重排文档当聊天历史处理或让 `/v1/systemone` 触发递归决策外呼。
 
 ### 3.3 请求体最小改写与响应直通
 
@@ -100,7 +100,7 @@
 
 ### 4.1 `supported_apis` 协议推导与存量路由自愈
 
-在 [crates/zenpied/src/gateway/provider_models.rs](../../crates/zenpied/src/gateway/provider_models.rs) 中，上游模型目录（如 ZenMux 或 OpenAI 兼容聚合网关）常在单条模型上返回 `supported_apis` 而不单独返回 `protocols`，或由插件填了通用默认 `protocols: ["openai"]`。归一化规则调整如下：
+在 [crates/zenpie-gateway/src/gateway/provider_models.rs](../../crates/zenpie-gateway/src/gateway/provider_models.rs) 中，上游模型目录（如 ZenMux 或 OpenAI 兼容聚合网关）常在单条模型上返回 `supported_apis` 而不单独返回 `protocols`，或由插件填了通用默认 `protocols: ["openai"]`。归一化规则调整如下：
 
 1. 从 `supported_apis`（大小写不敏感，剥离可选 `/v1/` 或 `/v1beta/` 前缀）识别标准协议：
    - `chat.completions` / `chat_completions` / `chat` / `openai_chat` → `openai_chat`
@@ -122,15 +122,15 @@
    - [crates/zenpie-api/src/lib.rs](../../crates/zenpie-api/src/lib.rs) 的 `InferenceModelItem` 按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 追加可选字段 `#[serde(default, skip_serializing_if = "Vec::is_empty")] pub protocols: Vec<String>`；
    - `GET /v1beta/models` 维持仅返回原生 `gemini` 或可从 `gemini` 转换到达的模型，天然不包含纯透传模型。
 2. **编程 Agent 配置同步隔离**：
-   - [crates/desktop/src/agent_sync.rs](../../crates/desktop/src/agent_sync.rs)（`available_agent_models_with_keypools`、`merge_live_or_fallback_models` 及实时 `/v1/models` 采集）在生成写入 6 家编程 Agent 原生配置文件的 `gateway.models` 与 `gateway.model_details` 时，过滤掉**仅支持非对话透传协议**的模型（判定条件：模型的有效 `protocols` 非空，且不存在任何属于 `CHAT_PROTOCOLS` 的协议）；
+   - [crates/zenpie-desktop/src/agent_sync.rs](../../crates/zenpie-desktop/src/agent_sync.rs)（`available_agent_models_with_keypools`、`merge_live_or_fallback_models` 及实时 `/v1/models` 采集）在生成写入 6 家编程 Agent 原生配置文件的 `gateway.models` 与 `gateway.model_details` 时，过滤掉**仅支持非对话透传协议**的模型（判定条件：模型的有效 `protocols` 非空，且不存在任何属于 `CHAT_PROTOCOLS` 的协议）；
    - 同时支持对话协议与透传协议的多能力模型，或未携带协议元数据的旧自定义路由，继续正常保留在编程 Agent 模型列表中。
 
 ### 4.3 桌面端界面归位
 
 遵守 [PRODUCT.md](../../PRODUCT.md) 克制扩展原则：
 
-- [crates/desktop/src/ui/key_sheet.rs](../../crates/desktop/src/ui/key_sheet.rs)：`format_protocol_name` 补齐 `Embeddings`、`Rerank`、`SystemOne` 展示名；路由候选编辑抽屉的协议输入框占位提示更新为包含新增协议标识。
-- [crates/desktop/src/ui/protocol.rs](../../crates/desktop/src/ui/protocol.rs)：`protocol_spec` 补齐三类协议的端点与说明；「协议转换」详情抽屉顶部的 4×4 跨协议转换矩阵保持只展示 4 套 `CHAT_PROTOCOLS`，在抽屉下方以紧凑只读说明列出 `/v1/embeddings`、`/v1/rerank`、`/v1/systemone` 三个同协议直通端点。
+- [crates/zenpie-desktop/src/ui/key_sheet.rs](../../crates/zenpie-desktop/src/ui/key_sheet.rs)：`format_protocol_name` 补齐 `Embeddings`、`Rerank`、`SystemOne` 展示名；路由候选编辑抽屉的协议输入框占位提示更新为包含新增协议标识。
+- [crates/zenpie-desktop/src/ui/protocol.rs](../../crates/zenpie-desktop/src/ui/protocol.rs)：`protocol_spec` 补齐三类协议的端点与说明；「协议转换」详情抽屉顶部的 4×4 跨协议转换矩阵保持只展示 4 套 `CHAT_PROTOCOLS`，在抽屉下方以紧凑只读说明列出 `/v1/embeddings`、`/v1/rerank`、`/v1/systemone` 三个同协议直通端点。
 
 ---
 
@@ -142,11 +142,11 @@
 | --- | --- |
 | [crates/zenpie-api/src/lib.rs](../../crates/zenpie-api/src/lib.rs) | `InferenceModelItem` 追加带 `#[serde(default)]` 的 `protocols: Vec<String>` |
 | [crates/zenpie-core/src/router.rs](../../crates/zenpie-core/src/router.rs) | 定义 `CHAT_PROTOCOLS`、`PASSTHROUGH_PROTOCOLS`、`STANDARD_PROTOCOLS` 与 `is_passthrough_only_protocol`；扩展 `normalize_protocol`；透传协议禁 Tier-2 转换 |
-| [crates/zenpied/src/gateway/protocol.rs](../../crates/zenpied/src/gateway/protocol.rs) | `normalize_protocol` 复用 `zenpie_core::router::normalize_protocol`，消除重复维护 |
-| [crates/zenpied/src/gateway/provider_models.rs](../../crates/zenpied/src/gateway/provider_models.rs) | 扩展 `supported_apis` 协议推导；纯透传模型替换默认 `"openai"` 并清空 `reasoning_efforts`；`auto_discovered` 路由 `protocols` 自愈更新 |
-| [crates/zenpied/src/gateway/inference.rs](../../crates/zenpied/src/gateway/inference.rs) | 注册 `/v1/embeddings`、`/v1/rerank`、`/v1/systemone`；实现同协议直通守门、禁注入 `reasoning_effort`、禁决策摘要重入、零重序列化快路径、`/v1/models` 输出 `protocols` 与非流式 JSON 遥测提取 |
-| [crates/desktop/src/agent_sync.rs](../../crates/desktop/src/agent_sync.rs) | 过滤纯透传模型，防止写入编程 Agent 原生配置 |
-| [crates/desktop/src/ui/protocol.rs](../../crates/desktop/src/ui/protocol.rs)、[key_sheet.rs](../../crates/desktop/src/ui/key_sheet.rs) | 补齐协议展示名、抽屉同协议直通说明与手动路由占位提示 |
+| [crates/zenpie-gateway/src/gateway/protocol.rs](../../crates/zenpie-gateway/src/gateway/protocol.rs) | `normalize_protocol` 复用 `zenpie_core::router::normalize_protocol`，消除重复维护 |
+| [crates/zenpie-gateway/src/gateway/provider_models.rs](../../crates/zenpie-gateway/src/gateway/provider_models.rs) | 扩展 `supported_apis` 协议推导；纯透传模型替换默认 `"openai"` 并清空 `reasoning_efforts`；`auto_discovered` 路由 `protocols` 自愈更新 |
+| [crates/zenpie-gateway/src/gateway/inference.rs](../../crates/zenpie-gateway/src/gateway/inference.rs) | 注册 `/v1/embeddings`、`/v1/rerank`、`/v1/systemone`；实现同协议直通守门、禁注入 `reasoning_effort`、禁决策摘要重入、零重序列化快路径、`/v1/models` 输出 `protocols` 与非流式 JSON 遥测提取 |
+| [crates/zenpie-desktop/src/agent_sync.rs](../../crates/zenpie-desktop/src/agent_sync.rs) | 过滤纯透传模型，防止写入编程 Agent 原生配置 |
+| [crates/zenpie-desktop/src/ui/protocol.rs](../../crates/zenpie-desktop/src/ui/protocol.rs)、[key_sheet.rs](../../crates/zenpie-desktop/src/ui/key_sheet.rs) | 补齐协议展示名、抽屉同协议直通说明与手动路由占位提示 |
 
 ### 5.2 插件仓 `ZenAppDev/zenpie-plugins` 协同核查项
 

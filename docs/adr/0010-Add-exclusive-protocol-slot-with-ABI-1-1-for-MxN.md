@@ -1,5 +1,5 @@
 ---
-sources: [docs/architecture/14-protocol-translation.md, "wit/**", "crates/zenpie-abi/**", crates/zenpie-host/src/slot.rs, crates/zenpied/src/gateway/inference.rs]
+sources: [docs/architecture/14-protocol-translation.md, "wit/**", "crates/zenpie-abi/**", crates/zenpie-host/src/slot.rs, crates/zenpie-gateway/src/gateway/inference.rs]
 recheck-when: "wasmi streaming SSE translation hits a throughput or fuel ceiling in Phase 0 spike, or the host ships ABI 2.0"
 created: 2026-12-09
 ---

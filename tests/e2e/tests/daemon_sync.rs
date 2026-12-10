@@ -1,7 +1,7 @@
 //! Layer B/C（`daemon` + `sync`）：私有 Git 仓库跨设备配置与四维 Profile 安全同步端到端验收
 //! （`docs/architecture/13-cross-device-sync.md` §9、`docs/architecture/06-e2e-testing.md` `E2E-ECO-002`）。
 //!
-//! 全部使用 `TempDir` 内 `git init --bare` 本地裸仓模拟私有远端 + 独立多台真实 `zenpied` 进程：
+//! 全部使用 `TempDir` 内 `git init --bare` 本地裸仓模拟私有远端 + 独立多台真实 `zenpie serve` 进程：
 //! 100% 离线、零公网依赖、零共享状态。
 
 #![forbid(unsafe_code)]
@@ -833,7 +833,7 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     assert!(daemon_b.stop());
 }
 
-/// E2E-SYNC-005：Git 钩子防 RCE 加固、原生 Agent `Plan-Only` 边界（不直接改 `~/.claude`/`~/.codex`）与 `zenpied sync` CLI。
+/// E2E-SYNC-005：Git 钩子防 RCE 加固、原生 Agent `Plan-Only` 边界（不直接改 `~/.claude`/`~/.codex`）与 `zenpie sync` CLI。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -870,7 +870,7 @@ async fn e2e_sync_005_git_hook_hardening_and_agent_plan_only_boundary() {
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());
     let admin_b = daemon_b.admin_client();
 
-    // 通过 CLI `zenpied sync init` 初始化设备 A 并推送
+    // 通过 CLI `zenpie sync init` 初始化设备 A 并推送
     let (ok, out) = daemon_a.cli(&[
         "sync",
         "init",

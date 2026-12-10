@@ -1,5 +1,5 @@
-//! Layer C（`desktop`，无头）：桌面端插件中心索引自发现、原生权限 Diff 审批弹窗、
-//! 网关 `zenpied` 与本机 `zenpie-agent` 双宿主不断流热更新与一键回退
+//! Layer C（`zenpie-desktop`，无头）：桌面端插件中心索引自发现、原生权限 Diff 审批弹窗、
+//! 网关 `zenpie` 与本机 `zenpie-agent` 双宿主不断流热更新与一键回退
 //! （05-plugin-discovery-update.md §6–§7、06-e2e-testing.md §2.4 `E2E-DISCOVERY-002`）。
 //!
 //! 全部对接本地 HTTPS Fake Registry（测试 CA 签发）：零公网、零宿主机真实目录触碰。
@@ -10,12 +10,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use desktop::daemonctl::{DaemonCtl, DaemonOptions};
-use desktop::plugins::{PluginCenter, PluginCenterError, PluginHost};
 use serde_json::{Value, json};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_core::config::GatewayConfig;
-use zenpie_e2e::daemon::{TEST_MASTER_KEY, zenpied_bin};
+use zenpie_desktop::daemonctl::{DaemonCtl, DaemonOptions};
+use zenpie_desktop::plugins::{PluginCenter, PluginCenterError, PluginHost};
+use zenpie_e2e::daemon::{TEST_MASTER_KEY, zenpie_bin};
 use zenpie_e2e::netfakes::test_ca_path;
 use zenpie_e2e::official::build_official;
 use zenpie_e2e::upstream::{Reply, Upstream};
@@ -180,7 +180,7 @@ impl FakeRegistry {
 
 /// E2E-DISCOVERY-002：插件中心素净展示 `新上架` 与双宿主更新计数；原生权限 Diff 确认模型
 /// 展示双 SHA-256 与逐项权限变化（权限扩张琥珀色独立确认，绝不混入一键批量更新）；
-/// 确认后 `zenpied` 与 `zenpie-agent` 双宿主保留 `data/` 不断流热更新并支持一键回退。
+/// 确认后 `zenpie` 网关与 `zenpie-agent` 双宿主保留 `data/` 不断流热更新并支持一键回退。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback() {
     let up = Upstream::start_tls().await;
@@ -199,7 +199,7 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
     cfg.net.extra_roots = vec![test_ca_path()];
     cfg.save(&home.join("data/gateway.json")).expect("cfg");
 
-    let mut opts = DaemonOptions::new(zenpied_bin());
+    let mut opts = DaemonOptions::new(zenpie_bin());
     opts.home = Some(home.to_path_buf());
     opts.inference_addr = "127.0.0.1:0".into();
     opts.admin_addr = "127.0.0.1:0".into();
@@ -212,7 +212,7 @@ async fn e2e_discovery_002_desktop_plugin_center_dual_host_update_and_rollback()
     ];
     opts.kill_on_drop = true;
 
-    let ctl = DaemonCtl::start(&opts).await.expect("start zenpied");
+    let ctl = DaemonCtl::start(&opts).await.expect("start zenpie serve");
     let admin = ctl.admin().clone();
 
     // 将默认官方源切换至本地 HTTPS Fake Registry
@@ -568,8 +568,10 @@ fn exclusive_slots_stay_in_sync_across_host_desktop_and_plugin_test() {
         .filter(|s| s.cardinality() == Cardinality::Exclusive)
         .map(Slot::as_str)
         .collect();
-    let desktop_exclusive: BTreeSet<&str> =
-        desktop::plugins::EXCLUSIVE_SLOTS.iter().copied().collect();
+    let desktop_exclusive: BTreeSet<&str> = zenpie_desktop::plugins::EXCLUSIVE_SLOTS
+        .iter()
+        .copied()
+        .collect();
     let test_kit_exclusive: BTreeSet<&str> = zenpie_plugin_test::EXCLUSIVE_SLOTS
         .iter()
         .copied()
@@ -577,7 +579,7 @@ fn exclusive_slots_stay_in_sync_across_host_desktop_and_plugin_test() {
 
     assert_eq!(
         desktop_exclusive, host_exclusive,
-        "desktop::plugins::EXCLUSIVE_SLOTS 与 zenpie_host::Slot 独占槽位定义漂移"
+        "zenpie_desktop::plugins::EXCLUSIVE_SLOTS 与 zenpie_host::Slot 独占槽位定义漂移"
     );
     assert_eq!(
         test_kit_exclusive, host_exclusive,

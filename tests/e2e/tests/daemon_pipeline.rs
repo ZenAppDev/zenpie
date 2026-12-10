@@ -930,7 +930,7 @@ async fn e2e_obs_001_async_non_blocking_drop_and_redaction() {
     assert!(daemon.stop());
 }
 
-/// E2E-OBS-002：故障观察者连续 Trap 触发熔断隔离不影响正常观察者与推理，热重载与 `zenpied stop` 自动排空并 `flush()` 零丢失。
+/// E2E-OBS-002：故障观察者连续 Trap 触发熔断隔离不影响正常观察者与推理，热重载与 `zenpie stop` 自动排空并 `flush()` 零丢失。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
     let home = tempfile::tempdir().expect("home");
@@ -1068,7 +1068,7 @@ async fn e2e_obs_002_circuit_breaker_and_graceful_flush() {
         "前 8 次请求事件应在热重载排空时完整落盘，实际 {flush_after_reload}"
     );
 
-    // 2) 再发 3 次请求后立即优雅停机（zenpied stop）：停机时排空队列并触发最后一次 flush()，总计 11 条零丢失
+    // 2) 再发 3 次请求后立即优雅停机（zenpie stop）：停机时排空队列并触发最后一次 flush()，总计 11 条零丢失
     for _ in 0..3 {
         let r = post_chat(&daemon.inference_url(), &api_key, "gpt-test", &[]).await;
         assert_eq!(r.status().as_u16(), 200);

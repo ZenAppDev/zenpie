@@ -1,4 +1,4 @@
-//! Layer B（`daemon`）：真实 `zenpied` 进程的双平面鉴权、加密存储与 IPC（06-e2e-testing.md §2.3）。
+//! Layer B（`daemon`）：真实 `zenpie serve` 进程的双平面鉴权、加密存储与 IPC（06-e2e-testing.md §2.3）。
 
 #![forbid(unsafe_code)]
 
@@ -148,7 +148,7 @@ async fn e2e_gateway_001_dual_plane_auth_encrypted_store_and_fail_closed() {
         .expect("second");
     assert!(!second.status.success());
     assert!(
-        String::from_utf8_lossy(&second.stderr).contains("已有 zenpied 实例"),
+        String::from_utf8_lossy(&second.stderr).contains("已有 zenpie 网关实例"),
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );

@@ -24,40 +24,40 @@
 
 ## 快速开始
 
-### 安装桌面端
+### 安装 ZenPie
 
-下载对应平台的 `zenpie-desktop` 安装包。桌面端自带 `zenpied`，打开应用时会启动本地网关。[GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
+下载对应平台的统一 `zenpie` 安装包。macOS 与 Windows 提供含桌面界面（`--gui`）和 CLI/网关（默认）的统一单二进制，打开桌面界面时自动拉起同份二进制的本地网关；Linux 与 Docker 统一提供零图形依赖的纯无头 CLI/网关版。[GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
 
-| 平台 | 文件名后缀 | 启动方式 |
+| 平台 | 文件名 | 形态与启动方式 |
 | --- | --- | --- |
-| macOS（Apple 芯片） | `aarch64-apple-darwin.dmg` | 将 `ZenPie.app` 拖入「应用程序」后打开。 |
-| Windows（x64 或 ARM64） | `pc-windows-msvc.zip` | 解压后运行 `zenpie-desktop.exe`。发布版首次启动会自动安装到 `~/.zenpie/bin/` 并创建桌面与开始菜单快捷方式（设 `ZENPIE_NO_INSTALL=1` 可保持便携模式）。 |
-| Linux（x64 或 ARM64） | `unknown-linux-gnu.tar.gz` | 解压后，在解压目录运行 `./zenpie-desktop`。 |
+| macOS（Apple 芯片） | `zenpie-v<ver>-aarch64-apple-darwin.dmg` | **桌面端 + CLI/网关**。将 `ZenPie.app` 拖入「应用程序」后打开（`Info.plist` 自动注入 `ZENPIE_GUI=1`）。 |
+| Windows（x64 或 ARM64） | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **桌面端 + CLI/网关**。解压后在资源管理器双击 `zenpie.exe`（或运行 `.\zenpie.exe --gui`）。发布版首次 GUI 启动会自动安装到 `~/.zenpie/bin/` 并创建携带 `--gui` 的桌面与开始菜单快捷方式（设 `ZENPIE_NO_INSTALL=1` 可保持便携模式）。 |
+| Linux（x64 或 ARM64） | `zenpie-v<ver>-*-unknown-linux-gnu.tar.gz` | **仅无头 CLI/网关**。解压后运行 `./zenpie serve`（或使用官方 Docker 镜像 `ghcr.io/zenappdev/zenpie/zenpie`）。 |
 
 ### 接入第一个 Agent
 
 1. **安装适配器。** 在「插件中心」选择你正在使用的 Agent 对应的适配器，例如 `agent-codex`。核对所需权限后启用插件。
 2. **预览并应用变更。** 在「Agent 接入」页为该适配器点击「预览 Diff」，检查 Agent 原生配置的改动，再确认应用。ZenPie 会创建可用于回滚的备份。
 
-### 试用独立网关
+### 试用独立无头网关
 
-`zenpied` 可在本机或服务器上独立运行。下载并解压对应平台的安装包，然后在解压目录中运行以下命令。[网关下载](https://github.com/ZenAppDev/zenpie/releases)
+在任意平台的 `zenpie` 二进制、Linux 服务器或 Docker（`ghcr.io/zenappdev/zenpie/zenpie`）上直接运行无头网关。[下载](https://github.com/ZenAppDev/zenpie/releases)
 
 ```bash
-./zenpied serve
+./zenpie serve
 ```
 
-Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已启动。网关默认监听本机回环地址，管理 API 使用 `3626` 端口。
+Windows 上运行 `.\zenpie.exe serve`。打开 `http://127.0.0.1:3625/healthz`，看到 `{"ok":true}` 即表示网关已启动。网关默认监听本机回环地址，管理 API 使用 `3626` 端口。
 
 ## 能做什么
 
 ### 共享模型连接
 
-通过 `zenpied` 的 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 端点转发模型请求。内置路由引擎与四协议（12 组）兜底转换开箱可用。「路由与限制」采用内部二级导航栏，清晰划分上下文与思考强度、自定义路线与别名（自动同步的模型路线收纳在可搜索的折叠区）、协议转换矩阵与请求处理链。供应商按品牌家族与区域/计费方案两级组织，支持 `KeyPool` 轮换与故障回退、独立配额/管理密钥池（缺配额密钥时主动引导填写）、百余模型无截断滚动选择，以及跨网关目录与 AI 工具选型器的端到端模型启用过滤。
+通过 `zenpie serve` 的 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 端点转发模型请求。内置路由引擎与四协议（12 组）兜底转换开箱可用。「路由与限制」采用内部二级导航栏，清晰划分上下文与思考强度、自定义路线与别名（自动同步的模型路线收纳在可搜索的折叠区）、协议转换矩阵与请求处理链。供应商按品牌家族与区域/计费方案两级组织，支持 `KeyPool` 轮换与故障回退、独立配额/管理密钥池（缺配额密钥时主动引导填写）、百余模型无截断滚动选择，以及跨网关目录与 AI 工具选型器的端到端模型启用过滤。
 
 ### 按 Agent 分配工具与 Skills
 
-内置 MCP Hub 无需安装外部总控插件即可管理远程 MCP 服务和联网搜索工具，支持完整 Schema 直出或经 `zenpie_find_tools` 按需查找。内置 Skills Hub 管理 `SKILL.md` 技能，并通过 POSIX 相对路径区分远端锁入技能与本机自建技能。
+按需安装独立插件 `mcp-hub` 管理远程 MCP 服务、四源黄页与联网搜索工具，安装 `skills-hub` 管理 `SKILL.md` 技能（通过 POSIX 相对路径区分远端锁入技能与本机自建技能），支持完整 Schema 直出或经 `zenpie_find_tools` 按需查找。
 
 ### 预览 Agent 原生配置变更
 
@@ -65,11 +65,11 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 ### 节点联邦、本机代理与诊断日志
 
-从桌面端管理本地或远端 `zenpied` 实例，按安全域控制单跳对等节点访问。本机网络代理统一配置在 `~/.zenpie/config/network.toml`（不进入 Git 同步），按日滚动运行日志落盘至 `~/.zenpie/logs/`（默认保留 7 个文件）。
+从桌面界面管理本地或远端 `zenpie` 网关实例，按安全域控制单跳对等节点访问。本机网络代理统一配置在 `~/.zenpie/config/network.toml`（不进入 Git 同步），按日滚动运行日志落盘至 `~/.zenpie/logs/`（默认保留 7 个文件）。
 
 ### Material 3 工作台与系统托盘
 
-桌面端采用 Google Material 3 色调框架与日常中文文案，内置 12 套主题（实体双色、原生磨砂与双极性半透明渐变）、10 种通过 WCAG AA 校验的强调色（160 组配色全覆盖）、7 套精选字体方案（实时检测本机已装字体，支持按需一键下载开源字体至 `~/.zenpie/data/fonts/` 并热加载生效）与 `90–125%` 文本缩放、顶栏更新完成提示自动收起、可折叠二级侧栏（全新安装默认隐藏 MCP 与技能库，启用或安装对应插件后显示），并在「用量与请求日志」提供仅展示真实调用路径的 `Agent -> ZenPie -> Provider` 流向画布（空闲时呈现待机罗盘）。Windows 与 macOS 常驻系统托盘，提供左对齐停靠托盘上方的 `440px` 紧凑快捷浮层（点击外部自动收起）、`248px` 自绘右键菜单（区分「仅退出界面」与「全部退出」）、关闭到托盘低内存回收（空闲销毁主窗口并脱离 GPU/VSync）、`--minimized` 无头静默自启、退出后快速重开的网关排空与自恢复机制，以及 OTA 更新后自动对齐重启本机 `zenpied`。[界面与布局指南](docs/architecture/02-layout.md)
+桌面端采用 Google Material 3 色调框架与日常中文文案，内置 12 套主题（实体双色、原生磨砂与双极性半透明渐变）、10 种通过 WCAG AA 校验的强调色（160 组配色全覆盖）、7 套精选字体方案（实时检测本机已装字体，支持按需一键下载开源字体至 `~/.zenpie/data/fonts/` 并热加载生效）与 `90–125%` 文本缩放、顶栏更新完成提示自动收起、可折叠二级侧栏，并在「用量与请求日志」提供仅展示真实调用路径的 `Agent -> ZenPie -> Provider` 流向画布（空闲时呈现待机罗盘）。Windows 与 macOS 常驻系统托盘，提供左对齐停靠托盘上方的 `440px` 紧凑快捷浮层（点击外部自动收起）、`248px` 自绘右键菜单（区分「仅退出界面」与「全部退出」）、关闭到托盘低内存回收（空闲销毁主窗口并脱离 GPU/VSync）、`--gui --minimized` 无头静默自启、退出后快速重开的网关排空与自恢复机制，以及单二进制纯 Rust OTA 更新。[界面与布局指南](docs/architecture/02-layout.md)
 
 ## 总体架构
 
@@ -82,10 +82,10 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 
 [在线交互版](https://zenappdev.github.io/zenpie/zenpie-architecture.html) · [HTML 源码](docs/architecture/assets/zenpie-architecture.html) · [架构指南](docs/architecture/01-architecture.md)
 
-| 宿主 | 职责 |
+| 运行模式 | 职责 |
 | --- | --- |
-| **ZenPie Desktop** | 内嵌 `zenpie-agent` 本机宿主运行 `skills` 与 `agent.*` 插件（提供只读 `$ZENPIE_SKILLS/**`、固定提交安全审阅与 `SyncExecutor`），渲染 `zenpie-decl 1.1` 声明式界面，应用经用户确认的本地 Agent 配置变更。 |
-| **`zenpied`** | 内置模型路由、四协议兜底转换与薄宿主安全/模拟原语（`KeyPool`、`HostGrants`、`/mcp` 隔离、有界 WebSearch 模拟循环），承载 `provider.*`、`middleware.*`、`observer.*` 及独占 `router`/`mcp`/`protocol` 插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。核心与宿主库（`zenpie-core` / `zenpie-host` / `wasmi` / TLS）保持严格零 C 编译；可执行入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
+| **`zenpie --gui`**（`zenpie-desktop`） | 内嵌 `zenpie-agent` 本机宿主运行 `skills` 与 `agent.*` 插件（提供只读 `$ZENPIE_SKILLS/**`、固定提交安全审阅与 `SyncExecutor`），渲染 `zenpie-decl 1.1` 声明式界面，应用经用户确认的本地 Agent 配置变更，并自动通过同份二进制拉起本地 `zenpie serve`。 |
+| **`zenpie serve`**（`zenpie-gateway`） | 内置模型路由、四协议兜底转换与薄宿主安全/模拟原语（`KeyPool`、`HostGrants`、`/mcp` 隔离、有界 WebSearch 模拟循环），承载 `provider.*`、`middleware.*`、`observer.*` 及独占 `router`/`mcp`/`protocol` 插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。核心、宿主与网关库（`zenpie-core` / `zenpie-host` / `zenpie-gateway` / `wasmi` / TLS）保持严格零 C 编译；统一入口 `zenpie` 按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），并支持 `--no-default-features` 无图形依赖的无头构建。[构建依赖审计](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) · [单二进制决策](docs/adr/0020-Unify-desktop-and-gateway-into-single-zenpie-binary.md) |
 
 内核内置路由与四协议兜底转换，并保留 MCP / Skills 的薄宿主安全原语；`mcp-hub`（远程 MCP、联网搜索与 4 源黄页）与 `skills-hub`（`skills.sh`/GitHub 发现与渐进披露）完全以独立独占插件运行，宿主不再保留内置回退（[ADR-0019](docs/adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）。多个 `provider`、`agent`、`middleware` 和 `observer` 插件可在同一权限门禁下并行运行。
 
@@ -104,14 +104,13 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 ```bash
 git clone https://github.com/ZenAppDev/zenpie.git
 cd zenpie
-cargo build --locked -p zenpied
-cargo run --locked -p desktop --bin zenpie-desktop
+cargo run --locked -p zenpie -- --gui
 ```
 
-桌面端会启动与它同目录的 `zenpied`。只开发网关时，在仓库根目录运行下面的命令，数据会写入 `target/dev-gateway`。打开 `http://127.0.0.1:3625/healthz`，可通过 `{"ok":true}` 确认网关已启动。
+桌面模式会自动以同份 `zenpie` 二进制拉起本地网关。只开发网关（或需要 `--no-default-features` 无图形依赖构建）时，在仓库根目录运行下面的命令，数据会写入 `target/dev-gateway`。打开 `http://127.0.0.1:3625/healthz`，可通过 `{"ok":true}` 确认网关已启动。
 
 ```bash
-cargo run --locked -p zenpied -- --home target/dev-gateway serve
+cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve
 ```
 
 <details>
@@ -145,8 +144,9 @@ cargo test --locked --workspace --exclude zenpie-e2e
 
 | 开发方向 | 代码入口 |
 | --- | --- |
-| 桌面界面和本地 Agent 接入 | [桌面端](crates/desktop) · [本地插件宿主](crates/zenpie-agent) |
-| 网关、路由原语和插件加载 | [网关程序](crates/zenpied) · [网关内核](crates/zenpie-core) · [插件加载器](crates/zenpie-host) |
+| 统一单二进制入口（默认 CLI，`--gui` 桌面） | [统一入口](crates/zenpie) |
+| 桌面界面和本地 Agent 接入 | [桌面端库](crates/zenpie-desktop) · [本地插件宿主](crates/zenpie-agent) |
+| 网关、路由原语和插件加载 | [网关库](crates/zenpie-gateway) · [网关内核](crates/zenpie-core) · [插件加载器](crates/zenpie-host) |
 | 插件和管理契约 | [ABI](crates/zenpie-abi) · [声明式 UI 与同步计划](crates/zenpie-decl) · [管理 API](crates/zenpie-api) |
 | 集成测试和依赖检查 | [端到端测试](tests/e2e) · [依赖检查](tests/deps) |
 

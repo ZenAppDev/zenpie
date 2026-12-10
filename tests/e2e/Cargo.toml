@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-desktop.workspace = true
+zenpie-desktop.workspace = true
 axum.workspace = true
 bytes.workspace = true
 dunce.workspace = true

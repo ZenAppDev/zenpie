@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """三平台归档打包（04-cicd-ota.md §4.1 / §4.2）。
 
-    package.py --family zenpie-desktop --version 0.1.0 --target aarch64-apple-darwin \
+    package.py --family zenpie --version 0.0.1 --target aarch64-apple-darwin \
                --bin-dir target/aarch64-apple-darwin/dist --out dist
 
-产出 `<family>-v<version>-<target>.<tar.gz|zip>` 与同名 `.sha256`（`<64 hex>  <filename>`）。
-归档内是一个 `<family>-v<version>-<target>/` 目录：
+产出 `zenpie-v<version>-<target>.<tar.gz|zip>` 与同名 `.sha256`（`<64 hex>  <filename>`）。
+归档内是一个 `zenpie-v<version>-<target>/` 目录：
 
-- `zenpie-desktop`：`zenpie-desktop[.exe]` + 同版本 `zenpied[.exe]`（消除管理 API 漂移）；
-- `zenpied`：只有 `zenpied[.exe]`；
-- 都附 `README.md`、`LICENSE`；Linux 桌面套件另附 `zenpie.desktop` 与 `zenpie.svg`。
+- 全平台统一单一产物家族 `zenpie`，仅包含 `zenpie[.exe]`、`README.md` 与 `LICENSE`；
+- macOS / Windows 发行版包含桌面 GUI 与 CLI/网关，Linux 发行版为无头 CLI/网关（`--no-default-features`）。
 
 只用标准库（`tarfile` / `zipfile` / `hashlib`），Windows Runner 不依赖 7z / tar。
 桌面图标资产统一读取 `assets/brand/`（由 `assets/brand/build.py` 生成，默认 `graphite-light`）。
@@ -42,21 +41,11 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": "tar.gz",
     "aarch64-unknown-linux-gnu": "tar.gz",
 }
-FAMILIES = {"zenpie-desktop": ["zenpie-desktop", "zenpied"], "zenpied": ["zenpied"]}
+FAMILIES = {"zenpie": ["zenpie"]}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 
 BRAND_ICON_SVG = os.path.join(ROOT, "assets", "brand", "svg", "icon", "zenpie-icon-graphite-light.svg")
 BRAND_ICON_PNG_DIR = os.path.join(ROOT, "assets", "brand", "png", "icon", "graphite")
-
-DESKTOP_ENTRY = """[Desktop Entry]
-Type=Application
-Name=ZenPie
-Comment=Plugin loader and agent hub
-Exec=zenpie-desktop
-Icon=zenpie
-Terminal=false
-Categories=Development;Utility;
-"""
 
 WINDOWS_DESKTOP_README_NOTE = """
 
@@ -64,14 +53,17 @@ WINDOWS_DESKTOP_README_NOTE = """
 
 ## Windows Installation
 
-Running `zenpie-desktop.exe` from this archive automatically installs `zenpie-desktop.exe`
-and `zenpied.exe` into `%USERPROFILE%\\.zenpie\\bin\\` and creates **Desktop** and
-**Start Menu** (`ZenPie.lnk`) shortcuts so future OTA updates run cleanly from a fixed
-user-writable location.
+Double-clicking `zenpie.exe` from Explorer (or running `zenpie.exe --gui`) automatically
+installs `zenpie.exe` into `%USERPROFILE%\\.zenpie\\bin\\` and creates **Desktop** and
+**Start Menu** (`ZenPie.lnk`, launching `zenpie.exe --gui`) shortcuts so future OTA
+updates run cleanly from a fixed user-writable location.
 
-To run directly from an extracted folder without installing or creating shortcuts
+Running `zenpie.exe` from a terminal defaults to CLI / headless gateway mode
+(`zenpie serve`, `zenpie status`, `zenpie --help`).
+
+To run GUI directly from an extracted folder without installing or creating shortcuts
 (portable mode), set the environment variable `ZENPIE_NO_INSTALL=1` before launching
-`zenpie-desktop.exe`.
+`zenpie.exe --gui`.
 """
 
 
@@ -117,12 +109,9 @@ def collect(family: str, target: str, bin_dir: str) -> List[Tuple[str, bytes, in
     for doc in ("README.md", "LICENSE"):
         with open(os.path.join(ROOT, doc), "rb") as f:
             data = f.read()
-        if doc == "README.md" and family == "zenpie-desktop" and "windows" in target:
+        if doc == "README.md" and family == "zenpie" and "windows" in target:
             data = data + WINDOWS_DESKTOP_README_NOTE.encode("utf-8")
         files.append((doc, data, 0o644))
-    if family == "zenpie-desktop" and "linux" in target:
-        files.append(("zenpie.desktop", DESKTOP_ENTRY.encode(), 0o644))
-        files.append(("zenpie.svg", icon_svg(), 0o644))
     return files
 
 
@@ -190,15 +179,15 @@ def self_test() -> None:
     try:
         bins = os.path.join(tmp, "bin")
         os.makedirs(bins)
-        for n in ("zenpie-desktop", "zenpied", "zenpie-desktop.exe", "zenpied.exe"):
+        for n in ("zenpie", "zenpie.exe"):
             with open(os.path.join(bins, n), "wb") as f:
                 f.write(f"fake {n}".encode())
         out = os.path.join(tmp, "dist")
         for target, ext in TARGETS.items():
             for family, binaries in FAMILIES.items():
                 print(f"  · {family} / {target}")
-                path, digest = package(family, "0.1.0", target, bins, out)
-                assert os.path.basename(path) == f"{family}-v0.1.0-{target}.{ext}", path
+                path, digest = package(family, "0.0.1", target, bins, out)
+                assert os.path.basename(path) == f"{family}-v0.0.1-{target}.{ext}", path
                 with open(path + ".sha256", encoding="ascii") as f:
                     line = f.read()
                 assert re.fullmatch(r"[0-9a-f]{64}  " + re.escape(os.path.basename(path)) + "\n", line), line
@@ -207,36 +196,34 @@ def self_test() -> None:
                 top = os.path.basename(path)[: -len(ext) - 1]
                 exe = ".exe" if "windows" in target else ""
                 expect = {f"{top}/{b}{exe}" for b in binaries} | {f"{top}/README.md", f"{top}/LICENSE"}
-                if family == "zenpie-desktop" and "linux" in target:
-                    expect |= {f"{top}/zenpie.desktop", f"{top}/zenpie.svg"}
                 assert set(members) == expect, (set(members) ^ expect)
                 readme_text = members[f"{top}/README.md"][0].decode("utf-8")
-                if family == "zenpie-desktop" and "windows" in target:
+                if "windows" in target:
                     assert WINDOWS_DESKTOP_README_NOTE in readme_text, "Windows zip README 缺少 Windows 安装附加说明"
                     assert "%USERPROFILE%\\.zenpie\\bin\\" in readme_text, "Windows zip README 缺少安装目录说明"
                     assert "ZENPIE_NO_INSTALL=1" in readme_text, "Windows zip README 缺少便携模式开关说明"
                 else:
-                    assert WINDOWS_DESKTOP_README_NOTE not in readme_text, "非 Windows 桌面归档不应附加 Windows 安装说明"
-                    assert "## Windows Installation" not in readme_text, "非 Windows 桌面归档不应附加 Windows 安装说明"
+                    assert WINDOWS_DESKTOP_README_NOTE not in readme_text, "非 Windows 归档不应附加 Windows 安装说明"
+                    assert "## Windows Installation" not in readme_text, "非 Windows 归档不应附加 Windows 安装说明"
                 for name, (_, mode) in members.items():
                     assert ".." not in name and not name.startswith("/") and "\\" not in name, name
                     if name.endswith(tuple(f"/{b}{exe}" for b in binaries)):
                         assert mode & 0o111, f"{name} 缺可执行位"
         print("  · 确定性：同输入同摘要")
-        a = package("zenpied", "0.1.0", "x86_64-unknown-linux-gnu", bins, os.path.join(tmp, "d1"))[1]
-        b = package("zenpied", "0.1.0", "x86_64-unknown-linux-gnu", bins, os.path.join(tmp, "d2"))[1]
+        a = package("zenpie", "0.0.1", "x86_64-unknown-linux-gnu", bins, os.path.join(tmp, "d1"))[1]
+        b = package("zenpie", "0.0.1", "x86_64-unknown-linux-gnu", bins, os.path.join(tmp, "d2"))[1]
         assert a == b
         print("  · 非法参数")
-        for args in (("x", "0.1.0", "x86_64-unknown-linux-gnu"), ("zenpied", "v0.1", "x86_64-unknown-linux-gnu"),
-                     ("zenpied", "0.1.0", "i686-unknown-linux-gnu")):
+        for args in (("x", "0.0.1", "x86_64-unknown-linux-gnu"), ("zenpie", "v0.1", "x86_64-unknown-linux-gnu"),
+                     ("zenpie", "0.0.1", "i686-unknown-linux-gnu")):
             try:
                 archive_name(*args)
                 raise AssertionError(args)
             except PackageError:
                 pass
-        os.remove(os.path.join(bins, "zenpied.exe"))
+        os.remove(os.path.join(bins, "zenpie.exe"))
         try:
-            package("zenpied", "0.1.0", "x86_64-pc-windows-msvc", bins, out)
+            package("zenpie", "0.0.1", "x86_64-pc-windows-msvc", bins, out)
             raise AssertionError("缺二进制必须失败")
         except PackageError:
             pass

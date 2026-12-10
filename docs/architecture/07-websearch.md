@@ -62,9 +62,9 @@ ZenPie 的定位是**路由与配置工作台**，不是 Agent 本身。它负�
 除外部 Agent 经 `/mcp` 显式调用 `web_search` 外，部分客户端会在模型推理请求中直接附带原生搜索工具声明（如 Anthropic / Claude Code 的 `web_search_20250305`、`web_search_20260209`，OpenAI Responses 的 `web_search` / `web_search_preview`，OpenAI Chat 的 `web_search_options`，以及 Gemini 的 `googleSearch`）。宿主与插件按四层职责协同处理（[ADR-0019](../adr/0019-Remove-built-in-hubs-and-yellow-pages-fetchers-w.md)）：
 
 1. **能力声明（`provider.*` 插件）**：各供应商插件在模型目录中声明结构化 `web_search` 元数据（支持的协议列表 `protocols`、`with_function_tools` 约束与上游 quirk；如 `provider-zenmux` 实时读取 `endpoints[].adapters[].builtin_tools`，Gemini 在存在函数工具时强制 `with_function_tools = false`）。
-2. **策略裁决（`crates/zenpie-core/src/config.rs`、`crates/zenpied/src/gateway/inference.rs`）**：支持全局与单供应商 `WebSearchMode`（`auto` 默认 / `native_only` / `emulate` / `off`）。`inference.rs` 先做零开销字节预扫；当请求携带原生搜索工具时结合目标协议、模型 `web_search` 能力、是否存在函数工具与 `Slot::Mcp` 激活状态裁决：原生支持则直通或跨协议互转；原生不支持（或策略设为 `emulate`）且 `Slot::Mcp` 已激活则走插件模拟；均不可用或设为 `off` 时平滑剥离搜索工具声明，避免上游报 `400`。
+2. **策略裁决（`crates/zenpie-core/src/config.rs`、`crates/zenpie-gateway/src/gateway/inference.rs`）**：支持全局与单供应商 `WebSearchMode`（`auto` 默认 / `native_only` / `emulate` / `off`）。`inference.rs` 先做零开销字节预扫；当请求携带原生搜索工具时结合目标协议、模型 `web_search` 能力、是否存在函数工具与 `Slot::Mcp` 激活状态裁决：原生支持则直通或跨协议互转；原生不支持（或策略设为 `emulate`）且 `Slot::Mcp` 已激活则走插件模拟；均不可用或设为 `off` 时平滑剥离搜索工具声明，避免上游报 `400`。
 3. **跨协议互转与历史回放清洗（`core/protocol-bridge`）**：通过 `CanonicalWebSearch` 双向互转 Anthropic / OpenAI Responses / OpenAI Chat / Gemini 原生搜索工具、结果块与引用（`citations_delta` / `url_citation` / `groundingMetadata`）。模拟模式统一生成带 `srvtoolu_zp_` 前缀的合成调用 ID，并在后续多轮回放前剥离合成搜索工具块，避免上游拒绝未知服务器工具 ID。
-4. **薄宿主有界模拟循环（`crates/zenpied/src/gateway/inference.rs`）**：网关本身不含任何搜索引擎实现，仅在模拟模式下运行有界多轮循环（上限 `min(max_uses, 6)` 轮，并带 `X-Zenpie-Searching` 递归防环头）：拦截替身函数调用，透传 `allowed_domains`/`blocked_domains` 并发调用 `Slot::Mcp::call-tool("web_search", ...)`，将结果合成为原生搜索事件与引用流回客户端，并累加各轮 `usage` 与 `web_search_requests` 遥测。
+4. **薄宿主有界模拟循环（`crates/zenpie-gateway/src/gateway/inference.rs`）**：网关本身不含任何搜索引擎实现，仅在模拟模式下运行有界多轮循环（上限 `min(max_uses, 6)` 轮，并带 `X-Zenpie-Searching` 递归防环头）：拦截替身函数调用，透传 `allowed_domains`/`blocked_domains` 并发调用 `Slot::Mcp::call-tool("web_search", ...)`，将结果合成为原生搜索事件与引用流回客户端，并累加各轮 `usage` 与 `web_search_requests` 遥测。
 
 ### 2.2 插件侧调用
 

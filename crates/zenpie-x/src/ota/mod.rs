@@ -1,6 +1,6 @@
-//! 双进程纯 Rust OTA 自更新核心（04-cicd-ota.md §5）。
+//! 单二进制纯 Rust OTA 自更新核心（04-cicd-ota.md §5）。
 //!
-//! 桌面端（`zenpie-desktop` + 伴随 `zenpied`）与独立无头端（`zenpied`）共用本模块：
+//! 统一单二进制 `zenpie`（macOS / Windows 含 GUI + CLI/网关，Linux 纯无头 CLI/网关）共用本模块：
 //! - 纯 Rust `reqwest` + `rustls-graviola` + `webpki-roots`（零 C 编译）；
 //! - 严格版本门禁优先于资产查找 + 下载 URL 绝对白名单；
 //! - 逐块空闲超时（30s）+ 有界通道背压写盘 + 四重流式 SHA-256 校验链；
@@ -142,32 +142,26 @@ impl fmt::Display for SemVer {
     }
 }
 
-/// 发布产物家族（04-cicd-ota.md §4）。
+/// 发布产物家族（04-cicd-ota.md §4：全平台统一单一 `zenpie` 家族）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AssetFamily {
-    /// 桌面完整套件：`zenpie-desktop` + 同版本 `zenpied`。
-    Desktop,
-    /// 独立无头守护进程：`zenpied`。
-    Daemon,
+    /// 统一单二进制 `zenpie`（macOS / Windows 含 GUI + CLI/网关；Linux 无头 CLI/网关）。
+    Zenpie,
 }
 
 impl AssetFamily {
     /// 归档名前缀。
     pub fn prefix(self) -> &'static str {
         match self {
-            Self::Desktop => "zenpie-desktop",
-            Self::Daemon => "zenpied",
+            Self::Zenpie => "zenpie",
         }
     }
 
     /// 精确文件名白名单（§5.3：绝不提取归档内其他任意可执行文件）。
     pub fn expected_binaries(self, os: &str) -> Vec<String> {
         let ext = if os == "windows" { ".exe" } else { "" };
-        match self {
-            Self::Desktop => vec![format!("zenpie-desktop{ext}"), format!("zenpied{ext}")],
-            Self::Daemon => vec![format!("zenpied{ext}")],
-        }
+        vec![format!("zenpie{ext}")]
     }
 }
 
@@ -262,7 +256,7 @@ pub struct ReleaseOffer {
 /// 暂存清单中的单个目标二进制条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingBinary {
-    /// 二进制逻辑名（如 `zenpie-desktop` / `zenpied`）。
+    /// 二进制逻辑名（如 `zenpie` / `zenpie.exe`）。
     pub name: String,
     /// `<data-dir>/update/` 内的 `.pending` 文件名。
     pub pending_file: String,
@@ -279,12 +273,12 @@ pub struct PendingManifest {
     pub version: String,
     /// 产物家族。
     pub family: AssetFamily,
-    /// 待替换的整组二进制。
+    /// 待替换的目标二进制列表（单二进制 `zenpie` 为 1 项）。
     pub entries: Vec<PendingBinary>,
     /// `relaunch = true` 时重新拉起的主程序路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
-    /// `relaunch = true` 时传给主程序的命令行参数（如 `zenpied` 的 `["serve"]` / `["--home", ..., "serve"]`）。
+    /// `relaunch = true` 时传给主程序的命令行参数（如桌面端 `["--gui"]` 或服务端 `["serve", ...]`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relaunch_args: Vec<String>,
 }
@@ -451,9 +445,8 @@ pub fn validate_download_url(
 
 /// OTA Release 检查默认 Fresh TTL：6 小时（11-persistence-and-caching.md §4.2）。
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
-/// OTA 缓存结构版本：v2 起支持 `/releases?per_page=20` 预发布列表回退；
-/// 低于此版本的旧缓存（含旧版 404 留下的 `not_found: true`）会在读取时自动失效。
-const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
+/// OTA 缓存结构版本（`1`：支持 `/releases?per_page=20` 预发布列表回退）。
+const OTA_CACHE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
@@ -660,7 +653,6 @@ pub async fn check_latest_cached(
     let now = crate::now_unix_secs();
     let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
     if cache.schema_version < OTA_CACHE_SCHEMA_VERSION {
-        // 旧版缓存（无 schema_version 或 < 2，常见为 0.x 阶段缓存的 404 not_found）立即自动失效
         cache = OtaLatestCache::default();
     }
 
@@ -803,7 +795,7 @@ pub async fn check_latest_cached(
 
 /// 流式下载归档与 `.sha256`、执行第 1/2/3 重校验，并持久化暂存至 `<data-dir>/update/`（§5.3 / §5.4）。
 ///
-/// `target_dir` 是当前安装二进制所在的目录（如 `zenpie-desktop` 与伴随 `zenpied` 所在目录）。
+/// `target_dir` 是当前安装 `zenpie` 二进制所在的目录。
 pub async fn download_and_stage(
     client: &reqwest::Client,
     cfg: &OtaConfig,
@@ -1289,7 +1281,7 @@ mod tests {
     fn download_url_whitelist_rejects_tampering() {
         let base = "https://github.com/ZenAppDev/zenpie";
         let tag = "v0.1.2";
-        let name = "zenpie-desktop-v0.1.2-aarch64-apple-darwin.tar.gz";
+        let name = "zenpie-v0.1.2-aarch64-apple-darwin.tar.gz";
         let ok = format!("{base}/releases/download/{tag}/{name}");
         validate_download_url(base, tag, name, &ok, false).expect("exact match");
 
@@ -1313,17 +1305,17 @@ mod tests {
         let hex = "a".repeat(64);
         assert_eq!(
             parse_checksum_sidecar(
-                format!("{hex}  zenpied.tar.gz\n").as_bytes(),
-                Some("zenpied.tar.gz")
+                format!("{hex}  zenpie.tar.gz\n").as_bytes(),
+                Some("zenpie.tar.gz")
             )
             .expect("valid"),
             hex
         );
-        assert!(parse_checksum_sidecar(b"not-hex  zenpied.tar.gz", None).is_err());
+        assert!(parse_checksum_sidecar(b"not-hex  zenpie.tar.gz", None).is_err());
         assert!(
             parse_checksum_sidecar(
                 format!("{hex}  other.tar.gz").as_bytes(),
-                Some("zenpied.tar.gz")
+                Some("zenpie.tar.gz")
             )
             .is_err()
         );
@@ -1338,10 +1330,7 @@ mod tests {
 
     #[test]
     fn apply_args_parsing() {
-        assert_eq!(
-            parse_apply_args(["zenpie-desktop", "--version"]).expect("ok"),
-            None
-        );
+        assert_eq!(parse_apply_args(["zenpie", "--version"]).expect("ok"), None);
         let parsed = parse_apply_args([
             "helper.exe",
             APPLY_ARG,
@@ -1374,7 +1363,7 @@ mod tests {
             header.set_size(4);
             header.set_cksum();
             let raw = header.as_gnu_mut().expect("gnu");
-            raw.name[..10].copy_from_slice(b"../zenpied");
+            raw.name[..9].copy_from_slice(b"../zenpie");
             header.set_cksum();
             tar.append(&header, &b"evil"[..]).expect("append");
             tar.finish().expect("finish");
@@ -1383,7 +1372,7 @@ mod tests {
             extract_verified_binaries(
                 &trav,
                 false,
-                AssetFamily::Daemon,
+                AssetFamily::Zenpie,
                 "linux",
                 &dir.path().join("out1"),
                 1024
@@ -1402,7 +1391,7 @@ mod tests {
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::Symlink);
             header.set_size(0);
-            tar.append_link(&mut header, "zenpied", "/etc/passwd")
+            tar.append_link(&mut header, "zenpie", "/etc/passwd")
                 .expect("link");
             tar.finish().expect("finish");
         }
@@ -1410,7 +1399,7 @@ mod tests {
             extract_verified_binaries(
                 &sym,
                 false,
-                AssetFamily::Daemon,
+                AssetFamily::Zenpie,
                 "linux",
                 &dir.path().join("out2"),
                 1024
@@ -1431,7 +1420,7 @@ mod tests {
             header.set_size(data.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
-            tar.append_data(&mut header, "pkg/zenpied", &data[..])
+            tar.append_data(&mut header, "pkg/zenpie", &data[..])
                 .expect("append");
             tar.finish().expect("finish");
         }
@@ -1439,7 +1428,7 @@ mod tests {
             extract_verified_binaries(
                 &bomb,
                 false,
-                AssetFamily::Daemon,
+                AssetFamily::Zenpie,
                 "linux",
                 &dir.path().join("out3"),
                 1024
@@ -1455,11 +1444,8 @@ mod tests {
         {
             let mut zw = zip::ZipWriter::new(File::create(&zip_path).expect("create"));
             let opts = zip::write::SimpleFileOptions::default();
-            zw.start_file("zenpie/zenpie-desktop.exe", opts)
-                .expect("start");
-            zw.write_all(b"desktop-v2").expect("write");
-            zw.start_file("zenpie/zenpied.exe", opts).expect("start");
-            zw.write_all(b"daemon-v2").expect("write");
+            zw.start_file("zenpie/zenpie.exe", opts).expect("start");
+            zw.write_all(b"zenpie-v2").expect("write");
             zw.start_file("zenpie/extra.exe", opts).expect("start");
             zw.write_all(b"ignored-extra").expect("write");
             zw.finish().expect("finish");
@@ -1468,15 +1454,14 @@ mod tests {
         let bins = extract_verified_binaries(
             &zip_path,
             true,
-            AssetFamily::Desktop,
+            AssetFamily::Zenpie,
             "windows",
             &out_dir,
             1024,
         )
         .expect("extract");
-        assert_eq!(bins.len(), 2);
-        assert_eq!(bins[0].name, "zenpie-desktop.exe");
-        assert_eq!(bins[1].name, "zenpied.exe");
+        assert_eq!(bins.len(), 1);
+        assert_eq!(bins[0].name, "zenpie.exe");
         assert!(!out_dir.join("extra.exe").exists(), "非白名单文件不得解压");
 
         // 超过体积上限立即拒绝，且 Windows 上句柄必须先释放才能删掉半成品文件
@@ -1485,7 +1470,7 @@ mod tests {
             extract_verified_binaries(
                 &zip_path,
                 true,
-                AssetFamily::Desktop,
+                AssetFamily::Zenpie,
                 "windows",
                 &bomb_out,
                 5
@@ -1493,7 +1478,7 @@ mod tests {
             Err(OtaError::SizeLimitExceeded { .. })
         ));
         assert!(
-            !bomb_out.join("zenpie-desktop.exe").exists(),
+            !bomb_out.join("zenpie.exe").exists(),
             "超限解压文件在 Windows 上也必须被删除，不得因句柄未关闭残留"
         );
     }
@@ -1519,7 +1504,7 @@ mod tests {
 
     #[test]
     fn tasklist_csv_matches_exact_pid_column_only() {
-        let running = "\"zenpie-desktop.exe\",\"26344\",\"Console\",\"1\",\"86,916 K\"\r\n";
+        let running = "\"zenpie.exe\",\"26344\",\"Console\",\"1\",\"86,916 K\"\r\n";
         assert!(replace::parse_tasklist_csv_has_pid(running, 26344));
         // 会话号 "1" 不得误匹配为 PID 1
         assert!(!replace::parse_tasklist_csv_has_pid(running, 1));
@@ -1535,59 +1520,55 @@ mod tests {
     }
 
     #[test]
-    fn atomic_replace_rolls_back_first_binary_when_second_fails() {
+    fn atomic_replace_rolls_back_when_target_fails() {
         let dir = tempfile::tempdir().expect("tempdir");
         let bin_dir = dir.path().join("bin");
         let update_dir = dir.path().join("data/update");
         fs::create_dir_all(&bin_dir).expect("bin");
         fs::create_dir_all(&update_dir).expect("upd");
 
-        let desktop = bin_dir.join("zenpie-desktop.exe");
-        let daemon = bin_dir.join("zenpied.exe");
-        fs::write(&desktop, b"desktop-v1").expect("w1");
-        fs::write(&daemon, b"daemon-v1").expect("w2");
+        let primary = bin_dir.join("zenpie.exe");
+        let blocked = bin_dir.join("blocked.exe");
+        fs::write(&primary, b"zenpie-v1").expect("w1");
+        fs::create_dir(&blocked).expect("dir blocker");
+        fs::write(blocked.join("occupied"), b"block").expect("occupied");
 
-        let d_new = b"desktop-v2";
-        let g_new = b"daemon-v2";
-        fs::write(update_dir.join("zenpie-desktop.exe.pending"), d_new).expect("p1");
-        fs::write(update_dir.join("zenpied.exe.pending"), g_new).expect("p2");
-
-        // 让第 2 个目标变成不可用目录占位，触发替换阶段第 2 步失败，验证第 1 个二进制整组回滚
-        fs::remove_file(&daemon).expect("rm daemon");
-        fs::create_dir(&daemon).expect("dir blocker");
-        fs::write(daemon.join("occupied"), b"block").expect("occupied");
+        let p_new = b"zenpie-v2";
+        let b_new = b"blocked-v2";
+        fs::write(update_dir.join("zenpie.exe.pending"), p_new).expect("p1");
+        fs::write(update_dir.join("blocked.exe.pending"), b_new).expect("p2");
 
         let manifest = PendingManifest {
-            version: "0.2.0".into(),
-            family: AssetFamily::Desktop,
+            version: "0.0.2".into(),
+            family: AssetFamily::Zenpie,
             entries: vec![
                 PendingBinary {
-                    name: "zenpie-desktop.exe".into(),
-                    pending_file: "zenpie-desktop.exe.pending".into(),
-                    target_path: desktop.clone(),
-                    sha256: sha256_bytes(d_new),
+                    name: "zenpie.exe".into(),
+                    pending_file: "zenpie.exe.pending".into(),
+                    target_path: primary.clone(),
+                    sha256: sha256_bytes(p_new),
                 },
                 PendingBinary {
-                    name: "zenpied.exe".into(),
-                    pending_file: "zenpied.exe.pending".into(),
-                    target_path: daemon.clone(),
-                    sha256: sha256_bytes(g_new),
+                    name: "blocked.exe".into(),
+                    pending_file: "blocked.exe.pending".into(),
+                    target_path: blocked.clone(),
+                    sha256: sha256_bytes(b_new),
                 },
             ],
-            relaunch_target: Some(desktop.clone()),
-            relaunch_args: Vec::new(),
+            relaunch_target: Some(primary.clone()),
+            relaunch_args: vec!["--gui".into()],
         };
         let mpath = update_dir.join("manifest.json");
         fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
 
         assert!(apply_manifest_atomic(&mpath, false).is_err());
         assert_eq!(
-            fs::read(&desktop).expect("rolled back"),
-            b"desktop-v1",
-            "第 2 个目标替换失败时第 1 个二进制必须回滚到旧版本"
+            fs::read(&primary).expect("rolled back"),
+            b"zenpie-v1",
+            "替换失败时目标二进制必须回滚到旧版本"
         );
         assert!(
-            !bin_dir.join("zenpie-desktop.exe.zenpie-incoming").exists(),
+            !bin_dir.join("zenpie.exe.zenpie-incoming").exists(),
             "回滚后应清理残留的 .zenpie-incoming"
         );
     }
@@ -1601,11 +1582,11 @@ mod tests {
         fs::create_dir_all(&bin_dir).expect("bin");
         fs::create_dir_all(&update_dir).expect("upd");
 
-        let target = bin_dir.join("zenpie-desktop.exe");
+        let target = bin_dir.join("zenpie.exe");
         fs::write(&target, b"cur").expect("cur");
-        let prev = bin_dir.join("zenpie-desktop.exe.zenpie-previous");
-        let prev_alt = bin_dir.join("zenpie-desktop.exe.zenpie-previous.123-456-0");
-        let inc = bin_dir.join("zenpie-desktop.exe.zenpie-incoming");
+        let prev = bin_dir.join("zenpie.exe.zenpie-previous");
+        let prev_alt = bin_dir.join("zenpie.exe.zenpie-previous.123-456-0");
+        let inc = bin_dir.join("zenpie.exe.zenpie-incoming");
         let helper = update_dir.join("zenpie-update-helper-123-456-0.exe");
         fs::write(&prev, b"old1").expect("p1");
         fs::write(&prev_alt, b"old2").expect("p2");
@@ -1635,41 +1616,29 @@ mod tests {
     }
 
     #[test]
-    fn atomic_replace_is_idempotent_and_rolls_back_on_corruption() {
+    fn atomic_replace_is_idempotent_and_renders_unix_script() {
         let dir = tempfile::tempdir().expect("tempdir");
         let bin_dir = dir.path().join("bin");
         let update_dir = dir.path().join("data/update");
         fs::create_dir_all(&bin_dir).expect("bin");
         fs::create_dir_all(&update_dir).expect("upd");
 
-        let desktop = bin_dir.join("zenpie-desktop");
-        let daemon = bin_dir.join("zenpied");
-        fs::write(&desktop, b"desktop-v1").expect("w1");
-        fs::write(&daemon, b"daemon-v1").expect("w2");
+        let binary = bin_dir.join("zenpie");
+        fs::write(&binary, b"zenpie-v1").expect("w1");
 
-        let d_new = b"desktop-v2";
-        let g_new = b"daemon-v2";
-        fs::write(update_dir.join("zenpie-desktop.pending"), d_new).expect("p1");
-        fs::write(update_dir.join("zenpied.pending"), g_new).expect("p2");
+        let b_new = b"zenpie-v2";
+        fs::write(update_dir.join("zenpie.pending"), b_new).expect("p1");
 
         let manifest = PendingManifest {
-            version: "0.2.0".into(),
-            family: AssetFamily::Desktop,
-            entries: vec![
-                PendingBinary {
-                    name: "zenpie-desktop".into(),
-                    pending_file: "zenpie-desktop.pending".into(),
-                    target_path: desktop.clone(),
-                    sha256: sha256_bytes(d_new),
-                },
-                PendingBinary {
-                    name: "zenpied".into(),
-                    pending_file: "zenpied.pending".into(),
-                    target_path: daemon.clone(),
-                    sha256: sha256_bytes(g_new),
-                },
-            ],
-            relaunch_target: Some(desktop.clone()),
+            version: "0.0.2".into(),
+            family: AssetFamily::Zenpie,
+            entries: vec![PendingBinary {
+                name: "zenpie".into(),
+                pending_file: "zenpie.pending".into(),
+                target_path: binary.clone(),
+                sha256: sha256_bytes(b_new),
+            }],
+            relaunch_target: Some(binary.clone()),
             relaunch_args: vec!["--home".into(), "/tmp/a b".into(), "serve".into()],
         };
         let mpath = update_dir.join("manifest.json");
@@ -1677,12 +1646,11 @@ mod tests {
 
         // 第 1 次替换成功
         apply_manifest_atomic(&mpath, false).expect("apply 1");
-        assert_eq!(fs::read(&desktop).expect("r1"), d_new);
-        assert_eq!(fs::read(&daemon).expect("r2"), g_new);
-        assert!(lock_path_for(&desktop).exists(), "排他锁文件永不 unlink");
+        assert_eq!(fs::read(&binary).expect("r1"), b_new);
+        assert!(lock_path_for(&binary).exists(), "排他锁文件永不 unlink");
 
         // 第 2 次（模拟兄弟替换器）：即使 pending 已删仍幂等成功
-        fs::remove_file(update_dir.join("zenpie-desktop.pending")).expect("rm");
+        fs::remove_file(update_dir.join("zenpie.pending")).expect("rm");
         apply_manifest_atomic(&mpath, false).expect("idempotent");
 
         // Unix 脚本生成校验：包含单引号转义、新 inode mv -f、relaunch_args 与回滚
@@ -1699,14 +1667,14 @@ mod tests {
         let update_dir = data_dir.join("update");
         fs::create_dir_all(&update_dir).expect("upd");
         let payload = b"new-bin";
-        fs::write(update_dir.join("zenpied.pending"), payload).expect("p");
+        fs::write(update_dir.join("zenpie.pending"), payload).expect("p");
         let manifest = PendingManifest {
-            version: "0.2.0".into(),
-            family: AssetFamily::Daemon,
+            version: "0.0.2".into(),
+            family: AssetFamily::Zenpie,
             entries: vec![PendingBinary {
-                name: "zenpied".into(),
-                pending_file: "zenpied.pending".into(),
-                target_path: dir.path().join("zenpied"),
+                name: "zenpie".into(),
+                pending_file: "zenpie.pending".into(),
+                target_path: dir.path().join("zenpie"),
                 sha256: sha256_bytes(payload),
             }],
             relaunch_target: None,
@@ -1720,15 +1688,15 @@ mod tests {
 
         // 连续 3 次重装弹成功
         for attempt in 1..=3 {
-            let r = reconcile_pending_update(&data_dir, "0.1.0", |_, _| Ok(()));
-            assert_eq!(r, PendingUpdate::Armed("0.2.0".into()));
+            let r = reconcile_pending_update(&data_dir, "0.0.1", |_, _| Ok(()));
+            assert_eq!(r, PendingUpdate::Armed("0.0.2".into()));
             assert_eq!(
                 fs::read_to_string(update_dir.join("attempts")).expect("att"),
                 attempt.to_string()
             );
         }
         // 第 4 次触发熔断：清理暂存并返回 None，保证应用永远可正常打开
-        let r = reconcile_pending_update(&data_dir, "0.1.0", |_, _| Ok(()));
+        let r = reconcile_pending_update(&data_dir, "0.0.1", |_, _| Ok(()));
         assert_eq!(r, PendingUpdate::None);
         assert!(!update_dir.join("manifest.json").exists());
     }
@@ -1740,8 +1708,8 @@ mod tests {
         let update_dir = data_dir.join("update");
         fs::create_dir_all(&update_dir).expect("upd");
         let manifest = PendingManifest {
-            version: "0.2.0".into(),
-            family: AssetFamily::Daemon,
+            version: "0.0.2".into(),
+            family: AssetFamily::Zenpie,
             entries: vec![],
             relaunch_target: None,
             relaunch_args: Vec::new(),
@@ -1752,8 +1720,8 @@ mod tests {
         )
         .expect("m");
         assert_eq!(
-            reconcile_pending_update(&data_dir, "0.2.0", |_, _| Ok(())),
-            PendingUpdate::Applied("0.2.0".into())
+            reconcile_pending_update(&data_dir, "0.0.2", |_, _| Ok(())),
+            PendingUpdate::Applied("0.0.2".into())
         );
         assert!(!update_dir.join("manifest.json").exists());
     }
@@ -1850,10 +1818,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn releases_latest_404_falls_back_to_list_and_picks_v041_skipping_draft() {
-        let asset_041 = "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip";
-        let asset_050 = "zenpie-desktop-v0.5.0-x86_64-pc-windows-msvc.zip";
-        let asset_040 = "zenpie-desktop-v0.4.0-x86_64-pc-windows-msvc.zip";
+    async fn releases_latest_404_falls_back_to_list_and_picks_v002_skipping_draft() {
+        let asset_002 = "zenpie-v0.0.2-x86_64-pc-windows-msvc.zip";
+        let asset_010 = "zenpie-v0.1.0-x86_64-pc-windows-msvc.zip";
+        let asset_001 = "zenpie-v0.0.1-x86_64-pc-windows-msvc.zip";
         let (base, _) = spawn_mock_http_server(move |path, _| {
             if path.ends_with("/releases/latest") {
                 return (404, None, r#"{"message":"Not Found"}"#.into());
@@ -1861,10 +1829,10 @@ mod tests {
             if path.ends_with("/releases?per_page=20") {
                 let dl_base = "http://downloads.local/ZenAppDev/zenpie";
                 let payload = serde_json::json!([
-                    make_release_json(dl_base, "v0.5.0", true, true, asset_050),
-                    make_release_json(dl_base, "v0.4.2-rc.1", false, true, asset_041),
-                    make_release_json(dl_base, "v0.4.0", false, true, asset_040),
-                    make_release_json(dl_base, "v0.4.1", false, true, asset_041),
+                    make_release_json(dl_base, "v0.1.0", true, true, asset_010),
+                    make_release_json(dl_base, "v0.0.3-rc.1", false, true, asset_002),
+                    make_release_json(dl_base, "v0.0.1", false, true, asset_001),
+                    make_release_json(dl_base, "v0.0.2", false, true, asset_002),
                 ]);
                 return (200, None, payload.to_string());
             }
@@ -1872,7 +1840,7 @@ mod tests {
         })
         .await;
 
-        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.0");
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
         assert!(cfg.include_prereleases, "0.x 默认开启预发布探测");
         cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
         cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
@@ -1883,29 +1851,29 @@ mod tests {
         let offer = check_latest(&direct_ota_client(), &cfg)
             .await
             .expect("check ok")
-            .expect("must detect v0.4.1");
-        assert_eq!(offer.version, "0.4.1");
-        assert_eq!(offer.tag, "v0.4.1");
-        assert_eq!(offer.asset_name, asset_041);
+            .expect("must detect v0.0.2");
+        assert_eq!(offer.version, "0.0.2");
+        assert_eq!(offer.tag, "v0.0.2");
+        assert_eq!(offer.asset_name, asset_002);
     }
 
     #[tokio::test]
     async fn releases_latest_equal_to_current_falls_back_to_prerelease_list_for_0x() {
-        let asset_040 = "zenpie-desktop-v0.4.0-x86_64-pc-windows-msvc.zip";
-        let asset_041 = "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip";
+        let asset_001 = "zenpie-v0.0.1-x86_64-pc-windows-msvc.zip";
+        let asset_002 = "zenpie-v0.0.2-x86_64-pc-windows-msvc.zip";
         let (base, _) = spawn_mock_http_server(move |path, _| {
             let dl_base = "http://downloads.local/ZenAppDev/zenpie";
             if path.ends_with("/releases/latest") {
                 return (
                     200,
                     None,
-                    make_release_json(dl_base, "v0.4.0", false, false, asset_040).to_string(),
+                    make_release_json(dl_base, "v0.0.1", false, false, asset_001).to_string(),
                 );
             }
             if path.ends_with("/releases?per_page=20") {
                 let payload = serde_json::json!([
-                    make_release_json(dl_base, "v0.4.1", false, true, asset_041),
-                    make_release_json(dl_base, "v0.4.0", false, false, asset_040),
+                    make_release_json(dl_base, "v0.0.2", false, true, asset_002),
+                    make_release_json(dl_base, "v0.0.1", false, false, asset_001),
                 ]);
                 return (200, None, payload.to_string());
             }
@@ -1913,7 +1881,7 @@ mod tests {
         })
         .await;
 
-        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.0");
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
         cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
         cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
         cfg.os = "windows".into();
@@ -1923,13 +1891,13 @@ mod tests {
         let offer = check_latest(&direct_ota_client(), &cfg)
             .await
             .expect("check ok")
-            .expect("must fall back and pick v0.4.1");
-        assert_eq!(offer.version, "0.4.1");
+            .expect("must fall back and pick v0.0.2");
+        assert_eq!(offer.version, "0.0.2");
     }
 
     #[tokio::test]
     async fn stable_1x_ignores_prereleases_by_default_and_honors_opt_in() {
-        let asset_101 = "zenpie-desktop-v1.0.1-x86_64-pc-windows-msvc.zip";
+        let asset_101 = "zenpie-v1.0.1-x86_64-pc-windows-msvc.zip";
         let (base, _) = spawn_mock_http_server(move |path, _| {
             if path.ends_with("/releases/latest") {
                 return (404, None, r#"{"message":"Not Found"}"#.into());
@@ -1945,7 +1913,7 @@ mod tests {
         })
         .await;
 
-        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "1.0.0");
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "1.0.0");
         assert!(!cfg.include_prereleases, "1.0+ 默认忽略预发布");
         cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
         cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
@@ -1969,21 +1937,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_not_found_cache_auto_invalidates_and_revalidates_with_etag() {
-        let asset_041 = "zenpie-desktop-v0.4.1-x86_64-pc-windows-msvc.zip";
+    async fn cached_check_respects_ttl_and_revalidates_with_etag() {
+        let asset_002 = "zenpie-v0.0.2-x86_64-pc-windows-msvc.zip";
         let (base, hits) = spawn_mock_http_server(move |path, if_none_match| {
             if path.ends_with("/releases/latest") {
                 return (404, None, r#"{"message":"Not Found"}"#.into());
             }
             if path.ends_with("/releases?per_page=20") {
-                if if_none_match == Some("\"etag-v041\"") {
-                    return (304, Some("\"etag-v041\""), String::new());
+                if if_none_match == Some("\"etag-v002\"") {
+                    return (304, Some("\"etag-v002\""), String::new());
                 }
                 let dl_base = "http://downloads.local/ZenAppDev/zenpie";
                 let payload = serde_json::json!([make_release_json(
-                    dl_base, "v0.4.1", false, true, asset_041
+                    dl_base, "v0.0.2", false, true, asset_002
                 )]);
-                return (200, Some("\"etag-v041\""), payload.to_string());
+                return (200, Some("\"etag-v002\""), payload.to_string());
             }
             (404, None, "{}".into())
         })
@@ -1991,16 +1959,8 @@ mod tests {
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let cache_path = tmp.path().join("ota-latest.json");
-        // 写入旧版 0.4.0 留下的无 schema_version 的 not_found 缓存（TTL 未过期）
-        let legacy_json = serde_json::json!({
-            "etag": null,
-            "fetched_at": crate::now_unix_secs(),
-            "body": "",
-            "not_found": true
-        });
-        fs::write(&cache_path, legacy_json.to_string()).expect("write legacy cache");
 
-        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.0");
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.0.1");
         cfg.api_base = format!("{base}/repos/ZenAppDev/zenpie");
         cfg.download_base = "http://downloads.local/ZenAppDev/zenpie".into();
         cfg.os = "windows".into();
@@ -2008,17 +1968,15 @@ mod tests {
         cfg.allow_http_for_tests = true;
 
         let client = direct_ota_client();
-        // 即使 force = false，旧版缓存也必须自动失效并检出 v0.4.1
         let offer = check_latest_cached(&client, &cfg, &cache_path, false)
             .await
             .expect("cached check")
-            .expect("must invalidate legacy cache and detect v0.4.1");
-        assert_eq!(offer.version, "0.4.1");
+            .expect("must detect v0.0.2");
+        assert_eq!(offer.version, "0.0.2");
         let hits_after_first = hits.load(Ordering::SeqCst);
         assert_eq!(hits_after_first, 2);
 
-        // 验证已升级为 schema_version = 2 且 is_list = true
-        let saved: OtaLatestCache = crate::load_cache_json(&cache_path).expect("v2 cache written");
+        let saved: OtaLatestCache = crate::load_cache_json(&cache_path).expect("cache written");
         assert_eq!(saved.schema_version, OTA_CACHE_SCHEMA_VERSION);
         assert!(saved.is_list);
         assert!(!saved.not_found);
@@ -2028,15 +1986,15 @@ mod tests {
             .await
             .expect("fresh hit")
             .expect("offer from cache");
-        assert_eq!(cached_again.version, "0.4.1");
+        assert_eq!(cached_again.version, "0.0.2");
         assert_eq!(hits.load(Ordering::SeqCst), hits_after_first);
 
-        // 强制检查携带 If-None-Match 收到 304 后仍能返回 v0.4.1
+        // 强制检查携带 If-None-Match 收到 304 后仍能返回 v0.0.2
         let revalidated = check_latest_cached(&client, &cfg, &cache_path, true)
             .await
             .expect("304 revalidate")
             .expect("offer after 304");
-        assert_eq!(revalidated.version, "0.4.1");
+        assert_eq!(revalidated.version, "0.0.2");
         assert_eq!(hits.load(Ordering::SeqCst), hits_after_first + 2);
     }
 }

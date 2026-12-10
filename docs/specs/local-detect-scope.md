@@ -120,7 +120,7 @@ world middleware-plugin { include gateway-base; import host-detect; export middl
 
 ### 5.1 决策摘要只含脱敏后的内容
 
-决策路由发给决策后端的 `prompt_digest`，必须从中间件请求链改写之后的请求体生成。现在的代码已经满足：`crates/zenpied/src/gateway/inference.rs` 的 `proxy_inner` 先运行 `run_on_request`，再把改写后的请求体交给 `proxy_dispatch`，后者调用 `resolve_route_candidates`，摘要由 `crates/zenpied/src/gateway/routing.rs` 的 `build_prompt_digest` 生成。`first_user_hash` 同样取自改写后的请求体。
+决策路由发给决策后端的 `prompt_digest`，必须从中间件请求链改写之后的请求体生成。现在的代码已经满足：`crates/zenpie-gateway/src/gateway/inference.rs` 的 `proxy_inner` 先运行 `run_on_request`，再把改写后的请求体交给 `proxy_dispatch`，后者调用 `resolve_route_candidates`，摘要由 `crates/zenpie-gateway/src/gateway/routing.rs` 的 `build_prompt_digest` 生成。`first_user_hash` 同样取自改写后的请求体。
 
 这个顺序是硬性要求，由 `E2E-DETECT-001` 守住（§7）。以后调整选路或中间件位置的改动，这条测试失败就不能合入。
 

@@ -515,50 +515,6 @@ impl WebSearchMode {
     }
 }
 
-/// One-way read-only migration shim for legacy `gateway.json` top-level `mcp` block.
-///
-/// Only deserialized on [`GatewayConfig::load`] and migrated once into
-/// `plugin_settings["mcp-hub"]["default"]`; never serialized back out.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-struct LegacyMcpConfig {
-    #[serde(default)]
-    servers: Vec<Value>,
-    #[serde(default)]
-    assignments: Vec<Value>,
-}
-
-impl LegacyMcpConfig {
-    fn is_empty(&self) -> bool {
-        self.servers.is_empty() && self.assignments.is_empty()
-    }
-}
-
-/// One-way read-only migration shim for legacy `gateway.json` top-level `search` block.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-struct LegacySearchSource {
-    id: String,
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    base_url: Option<String>,
-    #[serde(default)]
-    pool: Option<String>,
-    #[serde(default = "yes")]
-    enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-struct LegacySearchConfig {
-    #[serde(default)]
-    sources: Vec<LegacySearchSource>,
-}
-
-impl LegacySearchConfig {
-    fn is_empty(&self) -> bool {
-        self.sources.is_empty()
-    }
-}
-
 /// Per-provider model visibility selection mode (`GatewayConfig::model_visibility`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -784,12 +740,6 @@ pub struct GatewayConfig {
     /// Optional per-provider WebSearch mode overrides (`"{plugin_id}/{provider_id}"` or `"{provider_id}"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_web_search_modes: BTreeMap<String, WebSearchMode>,
-    /// One-way read-only migration shim for legacy top-level `mcp` config (never serialized).
-    #[serde(default, skip_serializing, rename = "mcp")]
-    legacy_mcp: LegacyMcpConfig,
-    /// One-way read-only migration shim for legacy top-level `search` config (never serialized).
-    #[serde(default, skip_serializing, rename = "search")]
-    legacy_search: LegacySearchConfig,
     /// Per-provider model visibility (`"{plugin_id}/{provider_id}" -> selection`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_visibility: BTreeMap<String, ProviderModelSelection>,
@@ -821,8 +771,6 @@ impl Default for GatewayConfig {
             router: RouterConfig::default(),
             web_search_mode: WebSearchMode::default(),
             provider_web_search_modes: BTreeMap::new(),
-            legacy_mcp: LegacyMcpConfig::default(),
-            legacy_search: LegacySearchConfig::default(),
             model_visibility: BTreeMap::new(),
             model_policy: ModelPolicyConfig::default(),
             net: NetSettings::default(),
@@ -939,7 +887,7 @@ impl GatewayConfig {
                 });
             }
         };
-        let mut cfg: Self = serde_json::from_str(&text).map_err(|e| ConfigError::Parse {
+        let cfg: Self = serde_json::from_str(&text).map_err(|e| ConfigError::Parse {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;
@@ -947,7 +895,6 @@ impl GatewayConfig {
             return Err(ConfigError::Schema(cfg.schema_version));
         }
         cfg.decrypt_all(key)?;
-        cfg.migrate_legacy_hubs();
         Ok(cfg)
     }
 
@@ -1203,86 +1150,8 @@ impl GatewayConfig {
         }
     }
 
-    /// One-time lossless migration on load:
-    /// - Legacy `plugin_settings["router-core"]["default"]` -> first-class `router`.
-    /// - Legacy ADR-0014 top-level `mcp` / `search` blocks -> `plugin_settings["mcp-hub"]["default"]`
-    ///   (one-way read-only migration; legacy blocks are cleared and never written back).
-    ///
-    /// Returns `true` if any field was migrated.
-    pub fn migrate_legacy_hubs(&mut self) -> bool {
-        let mut migrated = false;
-        if self.router.is_empty() {
-            let legacy = self.settings("router-core", "default");
-            let parsed = RouterConfig::from_legacy_value(&legacy);
-            if !parsed.is_empty() {
-                self.router = parsed;
-                migrated = true;
-            }
-        }
-        if !self.legacy_mcp.is_empty() || !self.legacy_search.is_empty() {
-            let mut base = match self.settings("mcp-hub", "default") {
-                Value::Object(m) => m,
-                _ => serde_json::Map::new(),
-            };
-            let mut changed = false;
-            if !self.legacy_mcp.servers.is_empty()
-                && base
-                    .get("servers")
-                    .and_then(Value::as_array)
-                    .is_none_or(Vec::is_empty)
-            {
-                base.insert(
-                    "servers".into(),
-                    Value::Array(std::mem::take(&mut self.legacy_mcp.servers)),
-                );
-                changed = true;
-            }
-            if !self.legacy_mcp.assignments.is_empty()
-                && base
-                    .get("assignments")
-                    .and_then(Value::as_array)
-                    .is_none_or(Vec::is_empty)
-            {
-                base.insert(
-                    "assignments".into(),
-                    Value::Array(std::mem::take(&mut self.legacy_mcp.assignments)),
-                );
-                changed = true;
-            }
-            if !self.legacy_search.sources.is_empty()
-                && base
-                    .get("search")
-                    .and_then(|s| s.get("sources"))
-                    .and_then(Value::as_array)
-                    .is_none_or(Vec::is_empty)
-            {
-                let mut search_obj = base
-                    .get("search")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                search_obj.insert(
-                    "sources".into(),
-                    Value::Array(legacy_search_sources_to_json(&self.legacy_search.sources)),
-                );
-                base.insert("search".into(), Value::Object(search_obj));
-                changed = true;
-            }
-            self.legacy_mcp = LegacyMcpConfig::default();
-            self.legacy_search = LegacySearchConfig::default();
-            if changed {
-                self.plugin_settings
-                    .entry("mcp-hub".to_string())
-                    .or_default()
-                    .insert("default".to_string(), Value::Object(base));
-                migrated = true;
-            }
-        }
-        migrated
-    }
-
-    /// Mirror first-class `router` config back into legacy `plugin_settings["router-core"]["default"]`
-    /// so legacy callers remain consistent while migrating.
+    /// Mirror first-class `router` config back into `plugin_settings["router-core"]["default"]`
+    /// so `router-core` 1.x plugins continue reading synchronized route rules.
     pub fn sync_router_legacy_mirror(&mut self) {
         let mut base = match self.settings("router-core", "default") {
             Value::Object(m) => m,
@@ -1301,37 +1170,6 @@ impl GatewayConfig {
             .or_default()
             .insert("default".to_string(), Value::Object(base));
     }
-}
-
-/// Serialize migrated legacy search sources with explicit `"pool": null` when `pool` is `None`,
-/// so `core/mcp-hub` respects explicit anonymous mode (e.g. AnySearch/SearXNG without a key pool).
-fn legacy_search_sources_to_json(sources: &[LegacySearchSource]) -> Vec<Value> {
-    sources
-        .iter()
-        .filter(|src| !src.id.trim().is_empty())
-        .map(|src| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("id".into(), Value::String(src.id.trim().to_string()));
-            let kind = if src.kind.trim().is_empty() {
-                src.id.trim().to_ascii_lowercase()
-            } else {
-                src.kind.trim().to_ascii_lowercase()
-            };
-            obj.insert("kind".into(), Value::String(kind));
-            if let Some(base_url) = &src.base_url {
-                obj.insert("base_url".into(), Value::String(base_url.clone()));
-            }
-            obj.insert(
-                "pool".into(),
-                src.pool
-                    .as_ref()
-                    .map(|p| Value::String(p.clone()))
-                    .unwrap_or(Value::Null),
-            );
-            obj.insert("enabled".into(), Value::Bool(src.enabled));
-            Value::Object(obj)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -1554,83 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_router_core_and_one_way_mcp_search_blocks_on_load() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("gateway.json");
-        let key = MasterKey::generate().expect("key");
-        let legacy = serde_json::json!({
-            "schema_version": CONFIG_SCHEMA_VERSION,
-            "mcp": {
-                "enabled": true,
-                "servers": [{
-                    "id": "context7",
-                    "label": "Context7",
-                    "url": "https://mcp.context7.com/mcp",
-                    "auth_headers": [{"name": "context7_api_key", "pool": "mcp-context7-0", "bearer": false}]
-                }],
-                "assignments": [
-                    {"id": "context7", "enabled": true, "targets": {"mode": "specific", "agents": ["claude"]}, "load_mode": "dynamic"}
-                ]
-            },
-            "search": {
-                "sources": [
-                    {"id": "anysearch", "kind": "anysearch", "pool": null, "enabled": true},
-                    {"id": "tavily", "kind": "tavily", "pool": "tavily", "enabled": true}
-                ]
-            },
-            "skills": {"enabled": true},
-            "plugin_settings": {
-                "router-core": {
-                    "default": {
-                        "routes": [{
-                            "name": "gpt-4o",
-                            "strategy": "failover",
-                            "candidates": [{"plugin": "provider-std", "provider": "openai", "model": "gpt-4o", "protocol": "openai"}]
-                        }],
-                        "aliases": {"fast": "gpt-4o"},
-                        "default_route": "gpt-4o"
-                    }
-                }
-            }
-        });
-        std::fs::write(&path, serde_json::to_vec_pretty(&legacy).expect("json")).expect("write");
-
-        let loaded = GatewayConfig::load(&path, &key).expect("load with migration");
-        assert_eq!(loaded.router.routes.len(), 1);
-        assert_eq!(loaded.router.routes[0].name, "gpt-4o");
-        assert_eq!(loaded.router.default_route.as_deref(), Some("gpt-4o"));
-        assert_eq!(
-            loaded.router.aliases.get("fast").map(String::as_str),
-            Some("gpt-4o")
-        );
-
-        let migrated = loaded.settings("mcp-hub", "default");
-        assert_eq!(migrated["servers"][0]["id"], "context7");
-        assert_eq!(migrated["assignments"][0]["load_mode"], "dynamic");
-        assert_eq!(migrated["search"]["sources"][0]["id"], "anysearch");
-        assert!(
-            migrated["search"]["sources"][0]
-                .get("pool")
-                .is_some_and(Value::is_null),
-            "anonymous pool: null must be preserved explicitly"
-        );
-        assert_eq!(migrated["search"]["sources"][1]["pool"], "tavily");
-        assert_eq!(loaded.protocol.lossy_mode, "best_effort");
-
-        // Saving back must omit retired top-level mcp/search/skills blocks.
-        loaded.save(&path).expect("save");
-        let saved: Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
-        assert!(saved.get("mcp").is_none());
-        assert!(saved.get("search").is_none());
-        assert!(saved.get("skills").is_none());
-    }
-
-    #[test]
     fn sync_router_legacy_mirror_preserves_decision_and_candidate_metadata() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("gateway.json");
-        let key = MasterKey::generate().expect("key");
         let decision_cfg = serde_json::json!({
             "enabled": true,
             "kind": "openai_chat",
@@ -1639,49 +1401,44 @@ mod tests {
             "pool": "judge-pool",
             "min_confidence": 0.72
         });
-        let initial = serde_json::json!({
-            "schema_version": CONFIG_SCHEMA_VERSION,
-            "plugin_settings": {
-                "router-core": {
-                    "default": {
-                        "routes": [
-                            {
-                                "name": "smart-coding",
-                                "strategy": "failover",
-                                "decision": decision_cfg,
-                                "candidates": [
-                                    {
-                                        "id": "fast-tier",
-                                        "description": "Simple lookups",
-                                        "supports_images": false,
-                                        "plugin": "provider-std",
-                                        "provider": "openai",
-                                        "model": "gpt-4o-mini",
-                                        "protocol": "openai"
-                                    }
-                                ]
-                            },
-                            {
-                                "name": "plain-model",
-                                "strategy": "failover",
-                                "auto_discovered": true,
-                                "candidates": [
-                                    {
-                                        "plugin": "provider-std",
-                                        "provider": "openai",
-                                        "model": "gpt-4o",
-                                        "protocol": "openai"
-                                    }
-                                ]
-                            }
-                        ]
-                    }
+        let router_val = serde_json::json!({
+            "routes": [
+                {
+                    "name": "smart-coding",
+                    "strategy": "failover",
+                    "decision": decision_cfg,
+                    "candidates": [
+                        {
+                            "id": "fast-tier",
+                            "description": "Simple lookups",
+                            "supports_images": false,
+                            "plugin": "provider-std",
+                            "provider": "openai",
+                            "model": "gpt-4o-mini",
+                            "protocol": "openai"
+                        }
+                    ]
+                },
+                {
+                    "name": "plain-model",
+                    "strategy": "failover",
+                    "auto_discovered": true,
+                    "candidates": [
+                        {
+                            "plugin": "provider-std",
+                            "provider": "openai",
+                            "model": "gpt-4o",
+                            "protocol": "openai"
+                        }
+                    ]
                 }
-            }
+            ]
         });
-        std::fs::write(&path, serde_json::to_vec_pretty(&initial).expect("json")).expect("write");
 
-        let mut cfg = GatewayConfig::load(&path, &key).expect("load");
+        let mut cfg = GatewayConfig {
+            router: RouterConfig::from_legacy_value(&router_val),
+            ..GatewayConfig::default()
+        };
         cfg.sync_router_legacy_mirror();
 
         let mirrored = cfg.settings("router-core", "default");
@@ -1841,34 +1598,5 @@ mod tests {
         );
         assert_eq!(policy.reasoning_effort_for_agent(Some("pi")), None);
         assert_eq!(policy.reasoning_effort_for_agent(None), None);
-    }
-
-    #[test]
-    fn load_migration_preserves_existing_plugin_settings_without_overwriting() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("gateway.json");
-        let key = MasterKey::generate().expect("key");
-        let raw = serde_json::json!({
-            "schema_version": CONFIG_SCHEMA_VERSION,
-            "mcp": {
-                "servers": [{"id": "old-srv", "label": "Old", "url": "https://old.example.com/mcp"}]
-            },
-            "search": {
-                "sources": [{"id": "anysearch", "kind": "anysearch", "pool": null, "enabled": true}]
-            },
-            "plugin_settings": {
-                "mcp-hub": {
-                    "default": {
-                        "servers": [{"id": "new-srv", "label": "New", "url": "https://new.example.com/mcp"}]
-                    }
-                }
-            }
-        });
-        std::fs::write(&path, serde_json::to_vec_pretty(&raw).expect("json")).expect("write");
-
-        let loaded = GatewayConfig::load(&path, &key).expect("load");
-        let s = loaded.settings("mcp-hub", "default");
-        assert_eq!(s["servers"][0]["id"], "new-srv");
-        assert_eq!(s["search"]["sources"][0]["id"], "anysearch");
     }
 }

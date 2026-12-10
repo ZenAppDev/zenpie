@@ -1,6 +1,6 @@
 //! Layer B/C（`daemon` + `desktop`）：多实例对等联邦全链路端到端验收（06-e2e-testing.md §2.5 `E2E-GATEWAY-006` / `E2E-FED-001`..`005`）。
 //!
-//! 全部拉起真实 `zenpied` 多节点进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：零外网、零共享全局状态。
+//! 全部拉起真实 `zenpie serve` 多节点进程 + 随机 `127.0.0.1:0` 双端口 + 本地 `axum` Fake 上游：零外网、零共享全局状态。
 
 #![forbid(unsafe_code)]
 
@@ -8,16 +8,16 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use desktop::federation::{
-    AdminKeyStorage, DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
-    MemorySecrets, trace_row,
-};
 use serde_json::{Value, json};
 use zenpie_api::{
     AddPeerRequest, AddPoolKeyRequest, NetworkZone, NewKeyRequest, PeerHealth, ZoneProfile,
     federation_headers,
 };
 use zenpie_client::{AdminClient, InstanceConfig, NodeAccessMode};
+use zenpie_desktop::federation::{
+    AdminKeyStorage, DesktopNodeRecord, DesktopNodeStore, FederationWorkspace, InstanceScope,
+    MemorySecrets, trace_row,
+};
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::official::install_official;
 use zenpie_e2e::upstream::{Reply, Upstream};

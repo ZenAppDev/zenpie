@@ -1056,7 +1056,7 @@ impl LocalHost {
 
     /// 纯本地只读检查本机插件更新：直接读取与 `zenpied` 共享的 `cache/discovery/<src>.json`，**零外网请求**（11 规范 §4.3）。
     pub fn check_updates_from_cache_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let now = zenpie_x::now_unix_secs();
         let mut indexes = BTreeMap::new();
         for src in sources.sources.into_iter().filter(|s| s.enabled) {
@@ -1093,7 +1093,7 @@ impl LocalHost {
     /// - `switchable_source_id`：`LocalOnly` 插件若声明仓库严格匹配已启用订阅源且包含该 id，返回可切换源 id；
     /// - `replacement_*`：旧插件已更名或被取代（如 `protocol-hub` -> `protocol-bridge`）时返回替代插件元数据。
     pub fn plugin_update_diagnostics_json(&self, cache_dir: &Path, ids: &[String]) -> Value {
-        let Ok(sources) = Sources::load(&self.dirs.plugin_sources_read_path()) else {
+        let Ok(sources) = Sources::load(&self.dirs.plugin_sources_path()) else {
             return Value::Object(serde_json::Map::new());
         };
         let now = zenpie_x::now_unix_secs();
@@ -1152,7 +1152,7 @@ impl LocalHost {
     /// 显式把本地安装插件（`dev_dir` / `local_archive` / 历史无记录）切换回同仓库的已启用订阅源
     /// （严格校验规范化 `repository` 一致，符合 ADR-0013，绝不跨仓库劫持），返回绑定的订阅源 id。
     pub fn rebind_plugin_to_registry_source(&self, id: &str) -> Result<String, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let st = discovery::rebind_installed_to_registry(
             &self.plugins_dir(),
             &self.data_dir,
@@ -1167,7 +1167,7 @@ impl LocalHost {
 
     /// 按订阅源清单检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
     pub async fn check_updates_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let http = self.http_client();
         let mut indexes = BTreeMap::new();
         for src in sources.sources.into_iter().filter(|s| s.enabled) {
@@ -1211,7 +1211,7 @@ impl LocalHost {
             None => (self.plugins_dir().join(id), None),
         };
         let state = InstallState::load(&self.data_dir, id);
-        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
         let source_id = match &current {
             Some(manifest) => {
                 discovery::resolve_installed_source_id(manifest, state.as_ref(), &sources)
@@ -1467,7 +1467,7 @@ impl LocalHost {
             None => {
                 let (dir, manifest) = discovery::find_installed_plugin_dir(&self.plugins_dir(), id)
                     .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
-                let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+                let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
                 let source_id = discovery::resolve_installed_source_id(&manifest, None, &sources)
                     .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
                 let src = sources
@@ -2101,7 +2101,7 @@ name = "{id}"
 version = "{version}"
 abi_version = "1.0"
 decl_version = "1.0"
-min_host_version = "0.3.0"
+min_host_version = "0.0.1"
 kind = "declarative"
 activation = "lazy"
 repository = "{repository}"
@@ -2181,7 +2181,7 @@ cardinality = "multi"
                 "tag": "agent-opencode-v1.0.1",
                 "abi_version": "1.0",
                 "decl_version": "1.0",
-                "min_host_version": "0.3.0",
+                "min_host_version": "0.0.1",
                 "kind": "declarative",
                 "targets": ["*"],
                 "slots": [{"slot": "agent", "cardinality": "multi"}],

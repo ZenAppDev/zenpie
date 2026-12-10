@@ -1,0 +1,359 @@
+//! 本机 IPC 命令（01-architecture.md §2.1：本机 CLI 经平台安全 IPC 委托运行中的 `zenpie serve`，保证数据目录唯一写入者）。
+//!
+//! IPC 端点只有同一用户能连（Unix `0600` 套接字 / 本机命名管道），因此它是本机的信任根：
+//! 首次启动没有任何管理 Key 时，桌面端 daemonctl 与 CLI 经 IPC 签发第一把。
+//!
+//! 请求：`{"cmd": "...", ...}`；响应：`{"ok": <结果>}` 或 `{"err": "<原因>"}`。
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use zenpie_api::Status;
+
+use super::{Shared, admin, lock};
+
+fn ok(v: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "ok": v })).unwrap_or_default()
+}
+
+fn err(msg: impl std::fmt::Display) -> Vec<u8> {
+    serde_json::to_vec(&json!({ "err": msg.to_string() })).unwrap_or_default()
+}
+
+fn str_arg<'a>(req: &'a Value, name: &str) -> Result<&'a str, String> {
+    req.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("缺少参数 {name}"))
+}
+
+pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
+    let req: Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(e) => return err(format!("请求不是合法 JSON：{e}")),
+    };
+    let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default();
+    let result: Result<Value, String> = async {
+        match cmd {
+            "status" => {
+                let cfg = s.config();
+                let mut val = serde_json::to_value(Status {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    instance_id: s.instance_id().to_string(),
+                    zone: zenpie_api::NetworkZone::parse_lossy(&cfg.zone),
+                    federation_protocol_version: zenpie_api::FEDERATION_PROTOCOL_VERSION,
+                    inference_addr: lock(&s.inference_addr).clone(),
+                    admin_addr: lock(&s.admin_addr).clone(),
+                    uptime_secs: s.started.elapsed().as_secs(),
+                    safe_mode: s.safe_mode,
+                    revision: s.revision(),
+                    mcp_enabled: s.mcp_enabled(),
+                    skills_enabled: false,
+                    web_search_mode: super::admin::api_web_search_mode(cfg.web_search_mode),
+                })
+                .unwrap_or(Value::Null);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("pid".into(), json!(std::process::id()));
+                }
+                Ok(val)
+            }
+            "stop" => {
+                s.request_shutdown();
+                Ok(json!("stopping"))
+            }
+            "admin-key.add" => {
+                let label = req.get("label").and_then(Value::as_str).unwrap_or("cli");
+                admin::create_admin_key(&s, label)
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "admin-key.list" => Ok(json!(
+                s.config()
+                    .admin_keys
+                    .iter()
+                    .map(|k| json!({"id": k.id, "label": k.label, "created_at": k.created_at}))
+                    .collect::<Vec<_>>()
+            )),
+            "admin-key.remove" => admin::delete_admin_key(&s, str_arg(&req, "id")?, true)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "admin-key.rotate" => {
+                let id = str_arg(&req, "id")?;
+                let label = s
+                    .config()
+                    .admin_keys
+                    .iter()
+                    .find(|k| k.id == id)
+                    .map(|k| k.label.clone())
+                    .ok_or_else(|| format!("管理 Key {id} 不存在"))?;
+                let fresh = admin::create_admin_key(&s, &label).map_err(|e| e.to_string())?;
+                admin::delete_admin_key(&s, id, true).map_err(|e| e.to_string())?;
+                Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
+            }
+            "api-key.add" => {
+                let label = req
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("cli")
+                    .to_string();
+                let agent = req.get("agent").and_then(Value::as_str).map(str::to_string);
+                let models = req
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                admin::create_api_key(
+                    &s,
+                    admin::ApiKeySpec {
+                        label,
+                        agent,
+                        models,
+                        profile: req
+                            .get("profile")
+                            .and_then(Value::as_str)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string),
+                        ..admin::ApiKeySpec::default()
+                    },
+                )
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string())
+            }
+            "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "plugins.list" => Ok(serde_json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
+            "plugins.confirm" => s
+                .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .await
+                .map(|()| json!("confirmed"))
+                .map_err(|e| e.to_string()),
+            "plugins.enable" | "plugins.disable" => s
+                .set_enabled(str_arg(&req, "id")?, cmd == "plugins.enable")
+                .await
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            "plugins.reload" => s
+                .reload_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|()| json!("reloaded"))
+                .map_err(|e| e.to_string()),
+            "plugins.refresh" => s
+                .refresh_plugins()
+                .await
+                .map(|()| json!("refreshed"))
+                .map_err(|e| e.to_string()),
+            "plugins.remove" => s
+                .remove_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "sources.list" => s.sources().map(|v| json!(v)).map_err(|e| e.to_string()),
+            "sources.add" => s
+                .add_source(
+                    str_arg(&req, "id")?,
+                    str_arg(&req, "repository")?,
+                    req.get("index_url").and_then(Value::as_str),
+                )
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "sources.remove" => s
+                .remove_source(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "plugins.discover" => s
+                .discover(
+                    req.get("source").and_then(Value::as_str),
+                    req.get("mark_seen")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.check-updates" => s
+                .check_updates()
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.preview" => s
+                .preview(
+                    str_arg(&req, "id")?,
+                    req.get("source").and_then(Value::as_str),
+                )
+                .await
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.preview-dev" => s
+                .preview_dev(std::path::Path::new(str_arg(&req, "dir")?))
+                .map(|v| json!(v))
+                .map_err(|e| e.to_string()),
+            "plugins.apply" => s
+                .apply_staged(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
+                .await
+                .map_err(|e| e.to_string()),
+            "plugins.update-unchanged" => {
+                s.update_unchanged_perms().await.map_err(|e| e.to_string())
+            }
+            "plugins.rollback" => s
+                .rollback_plugin(str_arg(&req, "id")?)
+                .await
+                .map(|v| json!({"version": v}))
+                .map_err(|e| e.to_string()),
+            "plugins.pin" | "plugins.unpin" => s
+                .set_pinned(str_arg(&req, "id")?, cmd == "plugins.pin")
+                .map(|()| json!("ok"))
+                .map_err(|e| e.to_string()),
+            "plugins.switch" => s
+                .activate_exclusive(str_arg(&req, "id")?)
+                .await
+                .map_err(|e| e.to_string()),
+            "peers.list" => Ok(serde_json::to_value(s.list_peers()).unwrap_or(Value::Null)),
+            "peers.add" => {
+                let add: zenpie_api::AddPeerRequest =
+                    serde_json::from_value(req.get("peer").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| format!("参数 peer 不合法：{e}"))?;
+                s.add_peer(add)
+                    .await
+                    .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "peers.remove" => s
+                .remove_peer(str_arg(&req, "id")?)
+                .map(|()| json!("removed"))
+                .map_err(|e| e.to_string()),
+            "peers.probe" => s
+                .probe_peer(str_arg(&req, "id")?)
+                .await
+                .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.status" => super::sync::sync_status(&s)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.config" => {
+                let cfg: zenpie_api::SyncConfigDto =
+                    serde_json::from_value(req.get("config").cloned().unwrap_or(Value::Null))
+                        .map_err(|e| format!("参数 config 不合法：{e}"))?;
+                super::sync::update_sync_config(&s, cfg)
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.fetch" => super::sync::sync_fetch(&s)
+                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "sync.pull" => {
+                let apply = req.get("apply").and_then(Value::as_bool).unwrap_or(false);
+                super::sync::sync_pull(&s, apply)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.push" => {
+                let message = req.get("message").and_then(Value::as_str);
+                super::sync::sync_push(&s, message)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "sync.resolve" => {
+                let path = str_arg(&req, "path")?;
+                let choice = match str_arg(&req, "choice")? {
+                    "accept_remote" => zenpie_api::SyncResolutionChoice::AcceptRemote,
+                    "keep_local" => zenpie_api::SyncResolutionChoice::KeepLocal,
+                    other => {
+                        return Err(format!(
+                            "未知裁决选项 {other}（仅支持 keep_local / accept_remote）"
+                        ));
+                    }
+                };
+                super::sync::sync_resolve(&s, path, choice)
+                    .await
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map_err(|e| e.to_string())
+            }
+            "dev.advance-clock" => {
+                if !s.dev_network {
+                    Err("仅开发测试模式（--dev-allow-private-network）允许推进时钟".to_string())
+                } else {
+                    let delta = req
+                        .get("ms")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "缺少非负整数参数 ms".to_string())?;
+                    let now_ms = s.clock.advance_ms(delta);
+                    Ok(json!({ "now_ms": now_ms }))
+                }
+            }
+            other => Err(format!("未知命令 {other}")),
+        }
+    }
+    .await;
+    match result {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_core::config::GatewayConfig;
+    use zenpie_core::crypto::MasterKey;
+    use zenpie_host::HostPolicy;
+    use zenpie_host::probe::CrashGuard;
+    use zenpie_host::wasm::HttpPolicy;
+    use zenpie_x::dirs::Dirs;
+
+    fn make_shared(http_policy: HttpPolicy) -> (tempfile::TempDir, Arc<Shared>) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("ensure dirs");
+        let key = MasterKey::from_bytes([0x42; 32]);
+        let guard = Arc::new(CrashGuard::open(dirs.state.clone()).expect("guard"));
+        let shared = Shared::new(
+            dirs,
+            "inst_test".into(),
+            key,
+            GatewayConfig::default(),
+            HostPolicy::default(),
+            http_policy,
+            guard,
+            false,
+        )
+        .expect("shared");
+        (tmp, shared)
+    }
+
+    #[tokio::test]
+    async fn production_config_rejects_clock_advance_and_keeps_zero_offset() {
+        let (_tmp, shared) = make_shared(HttpPolicy::default());
+        assert!(!shared.dev_network);
+        assert_eq!(shared.clock.offset_ms(), 0);
+
+        let raw =
+            serde_json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000})).expect("json");
+        let resp: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
+        assert!(
+            resp.get("err").is_some(),
+            "生产配置必须拒绝时钟推进：{resp}"
+        );
+        assert_eq!(shared.clock.offset_ms(), 0, "生产配置下时钟偏移必须恒为 0");
+    }
+
+    #[tokio::test]
+    async fn dev_mode_advances_clock_via_local_ipc() {
+        let (_tmp, shared) = make_shared(HttpPolicy::permissive_for_tests());
+        assert!(shared.dev_network);
+        let before = shared.now_ms();
+        let raw =
+            serde_json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000})).expect("json");
+        let resp: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
+        let now_ms = resp["ok"]["now_ms"].as_u64().expect("now_ms");
+        assert!(now_ms >= before + 30_000);
+        assert_eq!(shared.clock.offset_ms(), 30_000);
+    }
+}
