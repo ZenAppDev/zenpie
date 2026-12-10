@@ -39,7 +39,7 @@ def main():
             'APPLE_KEYCHAIN_PATH',
         ):
             env.pop(key, None)
-        for script in ('release_plan', 'advance_main', 'release_notes', 'cargo_release_build', 'package', 'macos_sign'):
+        for script in ('release_plan', 'publish_tag', 'advance_main', 'release_notes', 'cargo_release_build', 'package', 'macos_sign'):
             subprocess.run([sys.executable, SCRIPTS / (script + '.py'), '--self-test'], env=env, check=True)
         bins = root / 'bin'
         bins.mkdir()

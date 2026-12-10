@@ -445,7 +445,8 @@ jobs:
           python3 -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
           python3 scripts/release/verify_assets.py dist "$VERSION"
           python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
-          gh release create "$TAG" dist/* --target "$SHA" --prerelease --title "ZenPie $TAG" --notes-file release-notes.md
+          python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
+          gh release create "$TAG" dist/* --verify-tag --prerelease --title "ZenPie $TAG" --notes-file release-notes.md
           python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
 
   release-image-tags:
