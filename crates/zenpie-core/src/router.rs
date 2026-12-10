@@ -13,18 +13,50 @@ use serde_json::{Map, Value, json};
 /// Consecutive failures before a candidate is demoted to the tail of its tier.
 pub const BREAKER_THRESHOLD: u64 = 3;
 
-/// Canonical inference protocols supported natively by the gateway.
-pub const STANDARD_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
+/// Canonical chat/generation inference protocols eligible for cross-protocol translation via `Slot::Protocol`.
+pub const CHAT_PROTOCOLS: &[&str] = &["openai_chat", "openai_responses", "anthropic", "gemini"];
 
-/// Normalize protocol names into canonical IDs (`openai` -> `openai_chat`, `responses` -> `openai_responses`).
+/// Canonical non-chat inference protocols restricted strictly to same-protocol passthrough.
+pub const PASSTHROUGH_PROTOCOLS: &[&str] = &["embeddings", "rerank", "systemone"];
+
+/// All canonical inference protocols supported natively by the gateway (`CHAT_PROTOCOLS` + `PASSTHROUGH_PROTOCOLS`).
+pub const STANDARD_PROTOCOLS: &[&str] = &[
+    "openai_chat",
+    "openai_responses",
+    "anthropic",
+    "gemini",
+    "embeddings",
+    "rerank",
+    "systemone",
+];
+
+/// Normalize protocol names into canonical IDs (trimmed, case-insensitive).
 pub fn normalize_protocol(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
         "openai" | "openai_chat" | "openai-chat" | "chat" => "openai_chat".to_string(),
         "responses" | "openai_responses" | "openai-responses" => "openai_responses".to_string(),
         "anthropic" | "claude" => "anthropic".to_string(),
         "gemini" | "google" => "gemini".to_string(),
-        other => other.to_string(),
+        "embeddings" | "embedding" | "openai_embeddings" | "openai-embeddings" => {
+            "embeddings".to_string()
+        }
+        "rerank" | "reranking" | "openai_rerank" | "cohere_rerank" => "rerank".to_string(),
+        "systemone" | "system_one" | "system-one" | "decisions" | "decision" | "jev" => {
+            "systemone".to_string()
+        }
+        _ => lower,
     }
+}
+
+/// Whether `raw` normalizes to a non-chat passthrough-only protocol (`embeddings`, `rerank`, `systemone`).
+pub fn is_passthrough_only_protocol(raw: &str) -> bool {
+    PASSTHROUGH_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
+}
+
+/// Whether `raw` normalizes to one of the 4 chat/generation protocols (`CHAT_PROTOCOLS`).
+pub fn is_chat_protocol(raw: &str) -> bool {
+    CHAT_PROTOCOLS.contains(&normalize_protocol(raw).as_str())
 }
 
 /// Convert canonical protocol ID to legacy short protocol label (`openai_chat` -> `openai`) when needed.
@@ -542,10 +574,14 @@ impl RouterEngine {
             }
             seen.push(r.name.clone());
             let (origins, has_peer_candidates) = origins_for(r);
+            let protocols = r.native_protocols();
+            let allow_protocol_translation = r.allow_protocol_translation
+                && (protocols.is_empty()
+                    || protocols.iter().any(|p| !is_passthrough_only_protocol(p)));
             items.push(RoutedModel {
                 id: r.name.clone(),
-                protocols: r.native_protocols(),
-                allow_protocol_translation: r.allow_protocol_translation,
+                protocols,
+                allow_protocol_translation,
                 origins,
                 has_peer_candidates,
             });
@@ -558,12 +594,11 @@ impl RouterEngine {
             let (protocols, allow_translation, origins, has_peer_candidates) =
                 if let Some(r) = config.find_route(target) {
                     let (origins, has_peer) = origins_for(r);
-                    (
-                        r.native_protocols(),
-                        r.allow_protocol_translation,
-                        origins,
-                        has_peer,
-                    )
+                    let protocols = r.native_protocols();
+                    let allow_translation = r.allow_protocol_translation
+                        && (protocols.is_empty()
+                            || protocols.iter().any(|p| !is_passthrough_only_protocol(p)));
+                    (protocols, allow_translation, origins, has_peer)
                 } else if let Some((peer, remote)) = target.split_once('/')
                     && !peer.is_empty()
                     && !remote.is_empty()
@@ -644,11 +679,16 @@ impl RouterEngine {
         translatable_protocols: &[String],
     ) -> Vec<SelectedCandidate> {
         let inbound = normalize_protocol(inbound_protocol);
-        let translatable: Vec<String> = translatable_protocols
-            .iter()
-            .map(|p| normalize_protocol(p))
-            .filter(|p| !p.is_empty() && *p != inbound)
-            .collect();
+        let passthrough_inbound = is_passthrough_only_protocol(&inbound);
+        let translatable: Vec<String> = if passthrough_inbound {
+            Vec::new()
+        } else {
+            translatable_protocols
+                .iter()
+                .map(|p| normalize_protocol(p))
+                .filter(|p| !p.is_empty() && *p != inbound && !is_passthrough_only_protocol(p))
+                .collect()
+        };
 
         let mut tier1: Vec<(&RouteCandidateConfig, String)> = Vec::new();
         let mut tier2: Vec<(&RouteCandidateConfig, String)> = Vec::new();
@@ -660,7 +700,9 @@ impl RouterEngine {
             let protos = c.effective_protocols();
             if protos.iter().any(|p| p == &inbound) {
                 tier1.push((c, inbound.clone()));
-            } else {
+            } else if !passthrough_inbound
+                && protos.iter().any(|p| !is_passthrough_only_protocol(p))
+            {
                 let allow_trans = c
                     .allow_protocol_translation
                     .unwrap_or(route.allow_protocol_translation);
@@ -1093,5 +1135,396 @@ mod tests {
 
         let reparsed = RouterConfig::from_legacy_value(&serialized);
         assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn protocol_constants_and_normalization_aliases() {
+        assert_eq!(
+            CHAT_PROTOCOLS,
+            &["openai_chat", "openai_responses", "anthropic", "gemini"]
+        );
+        assert_eq!(
+            PASSTHROUGH_PROTOCOLS,
+            &["embeddings", "rerank", "systemone"]
+        );
+        assert_eq!(
+            STANDARD_PROTOCOLS,
+            &[
+                "openai_chat",
+                "openai_responses",
+                "anthropic",
+                "gemini",
+                "embeddings",
+                "rerank",
+                "systemone",
+            ]
+        );
+
+        for alias in [
+            "openai",
+            "openai_chat",
+            "openai-chat",
+            "chat",
+            "  OpenAI-Chat ",
+        ] {
+            assert_eq!(normalize_protocol(alias), "openai_chat");
+            assert!(is_chat_protocol(alias));
+            assert!(!is_passthrough_only_protocol(alias));
+        }
+        for alias in [
+            "responses",
+            "openai_responses",
+            "openai-responses",
+            " RESPONSES ",
+        ] {
+            assert_eq!(normalize_protocol(alias), "openai_responses");
+            assert!(is_chat_protocol(alias));
+            assert!(!is_passthrough_only_protocol(alias));
+        }
+        for alias in ["anthropic", "claude", " Claude "] {
+            assert_eq!(normalize_protocol(alias), "anthropic");
+            assert!(is_chat_protocol(alias));
+            assert!(!is_passthrough_only_protocol(alias));
+        }
+        for alias in ["gemini", "google", " GOOGLE "] {
+            assert_eq!(normalize_protocol(alias), "gemini");
+            assert!(is_chat_protocol(alias));
+            assert!(!is_passthrough_only_protocol(alias));
+        }
+        for alias in [
+            "embeddings",
+            "embedding",
+            "openai_embeddings",
+            "openai-embeddings",
+            " OpenAI-Embeddings ",
+        ] {
+            assert_eq!(normalize_protocol(alias), "embeddings");
+            assert!(is_passthrough_only_protocol(alias));
+            assert!(!is_chat_protocol(alias));
+        }
+        for alias in [
+            "rerank",
+            "reranking",
+            "openai_rerank",
+            "cohere_rerank",
+            " Cohere_Rerank ",
+        ] {
+            assert_eq!(normalize_protocol(alias), "rerank");
+            assert!(is_passthrough_only_protocol(alias));
+            assert!(!is_chat_protocol(alias));
+        }
+        for alias in [
+            "systemone",
+            "system_one",
+            "system-one",
+            "decisions",
+            "decision",
+            "jev",
+            " JEV ",
+        ] {
+            assert_eq!(normalize_protocol(alias), "systemone");
+            assert!(is_passthrough_only_protocol(alias));
+            assert!(!is_chat_protocol(alias));
+        }
+
+        assert_eq!(normalize_protocol("  Custom_Proto  "), "custom_proto");
+        assert!(!is_chat_protocol("Custom_Proto"));
+        assert!(!is_passthrough_only_protocol("Custom_Proto"));
+        assert_eq!(normalize_protocol("   "), "");
+        assert!(!is_chat_protocol("   "));
+        assert!(!is_passthrough_only_protocol("   "));
+    }
+
+    #[test]
+    fn effective_protocols_provider_vs_peer_defaults() {
+        let untagged_provider = RouteCandidateConfig {
+            plugin: Some("provider-std".into()),
+            provider: Some("openai".into()),
+            model: "gpt-4o".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            untagged_provider.effective_protocols(),
+            vec!["openai_chat".to_string()]
+        );
+
+        let tagged_provider = RouteCandidateConfig {
+            plugin: Some("provider-std".into()),
+            provider: Some("jina".into()),
+            model: "jina-embeddings-v3".into(),
+            protocols: vec!["openai-embeddings".into(), "embedding".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            tagged_provider.effective_protocols(),
+            vec!["embeddings".to_string()]
+        );
+
+        let untagged_peer = RouteCandidateConfig {
+            target: Some("peer".into()),
+            peer_id: Some("corp-gpu".into()),
+            model: "bge-m3".into(),
+            ..Default::default()
+        };
+        let expected_standard: Vec<String> = STANDARD_PROTOCOLS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(untagged_peer.effective_protocols(), expected_standard);
+        assert_eq!(untagged_peer.effective_protocols().len(), 7);
+
+        let legacy_peer = RouteCandidateConfig {
+            plugin: Some("peer".into()),
+            provider: Some("corp-gpu".into()),
+            model: "bge-reranker-v2-m3".into(),
+            ..Default::default()
+        };
+        assert_eq!(legacy_peer.effective_protocols(), expected_standard);
+
+        let explicit_peer = RouteCandidateConfig {
+            target: Some("peer".into()),
+            peer_id: Some("corp-gpu".into()),
+            model: "bge-m3".into(),
+            protocols: vec!["embeddings".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            explicit_peer.effective_protocols(),
+            vec!["embeddings".to_string()]
+        );
+    }
+
+    #[test]
+    fn passthrough_tier1_only_and_tier2_isolation() {
+        let cfg = RouterConfig::from_legacy_value(&json!({
+            "routes": [
+                {
+                    "name": "mixed-hub",
+                    "strategy": "failover",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {
+                            "plugin": "provider-std",
+                            "provider": "openai",
+                            "model": "gpt-4o",
+                            "protocol": "openai",
+                            "allow_protocol_translation": true
+                        },
+                        {
+                            "plugin": "provider-std",
+                            "provider": "anthropic",
+                            "model": "claude-sonnet-4",
+                            "protocol": "anthropic",
+                            "allow_protocol_translation": true
+                        },
+                        {
+                            "plugin": "provider-std",
+                            "provider": "openai-embed",
+                            "model": "text-embedding-3-small",
+                            "protocol": "openai-embeddings",
+                            "allow_protocol_translation": true
+                        },
+                        {
+                            "plugin": "provider-std",
+                            "provider": "cohere",
+                            "model": "rerank-v3.5",
+                            "protocol": "cohere_rerank",
+                            "allow_protocol_translation": true
+                        },
+                        {
+                            "plugin": "provider-std",
+                            "provider": "typesafe",
+                            "model": "jev-latest",
+                            "protocol": "jev",
+                            "allow_protocol_translation": true
+                        },
+                        {
+                            "plugin": "provider-zenmux",
+                            "provider": "zenmux",
+                            "model": "multi-cap",
+                            "protocols": ["anthropic", "embeddings"],
+                            "allow_protocol_translation": true
+                        }
+                    ]
+                },
+                {
+                    "name": "pure-embed",
+                    "strategy": "failover",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {
+                            "plugin": "provider-std",
+                            "provider": "voyage",
+                            "model": "voyage-code-3",
+                            "protocol": "embeddings"
+                        }
+                    ]
+                }
+            ],
+            "aliases": {
+                "embed-alias": "pure-embed"
+            }
+        }));
+
+        let all_protos: Vec<String> = STANDARD_PROTOCOLS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let mut engine = RouterEngine::new();
+
+        // Passthrough inbound ignores `allow_protocol_translation` and `translatable_protocols`:
+        // ONLY Tier-1 same-protocol candidates are emitted, never Tier-2.
+        let emb = engine.select_candidates(&cfg, "mixed-hub", "embedding", &all_protos);
+        assert_eq!(emb.len(), 2);
+        assert_eq!(emb[0].provider.as_deref(), Some("openai-embed"));
+        assert_eq!(emb[0].protocol.as_deref(), Some("embeddings"));
+        assert!(!emb[0].translated);
+        assert_eq!(emb[1].provider.as_deref(), Some("zenmux"));
+        assert_eq!(emb[1].protocol.as_deref(), Some("embeddings"));
+        assert!(!emb[1].translated);
+
+        let rerank = engine.select_candidates(&cfg, "mixed-hub", "reranking", &all_protos);
+        assert_eq!(rerank.len(), 1);
+        assert_eq!(rerank[0].provider.as_deref(), Some("cohere"));
+        assert_eq!(rerank[0].protocol.as_deref(), Some("rerank"));
+        assert!(!rerank[0].translated);
+
+        let s1 = engine.select_candidates(&cfg, "mixed-hub", "decisions", &all_protos);
+        assert_eq!(s1.len(), 1);
+        assert_eq!(s1[0].provider.as_deref(), Some("typesafe"));
+        assert_eq!(s1[0].protocol.as_deref(), Some("systemone"));
+        assert!(!s1[0].translated);
+
+        // Chat inbound never selects pure passthrough candidates in Tier-2, even if caller
+        // passes passthrough protocols in `translatable_protocols`. Multi-capability candidate
+        // (`["anthropic", "embeddings"]`) may only be selected via its chat protocol (`anthropic`).
+        let chat = engine.select_candidates(&cfg, "mixed-hub", "openai_chat", &all_protos);
+        assert_eq!(chat.len(), 3);
+        assert_eq!(chat[0].provider.as_deref(), Some("openai"));
+        assert!(!chat[0].translated);
+        assert_eq!(chat[1].provider.as_deref(), Some("anthropic"));
+        assert_eq!(chat[1].protocol.as_deref(), Some("anthropic"));
+        assert!(chat[1].translated);
+        assert_eq!(chat[2].provider.as_deref(), Some("zenmux"));
+        assert_eq!(chat[2].protocol.as_deref(), Some("anthropic"));
+        assert!(chat[2].translated);
+
+        // Pure passthrough route refuses all chat protocols and provider-qualified chat calls.
+        for chat_proto in CHAT_PROTOCOLS {
+            assert!(
+                engine
+                    .select_candidates(&cfg, "pure-embed", chat_proto, &all_protos)
+                    .is_empty()
+            );
+            assert!(
+                engine
+                    .select_candidates_exact(&cfg, "voyage/voyage-code-3", chat_proto, &all_protos)
+                    .is_empty()
+            );
+        }
+
+        // `list_models` disables `allow_protocol_translation` for pure passthrough routes/aliases.
+        let listed = RouterEngine::list_models(&cfg);
+        let pure = listed
+            .iter()
+            .find(|m| m.id == "pure-embed")
+            .expect("pure-embed");
+        assert_eq!(pure.protocols, vec!["embeddings"]);
+        assert!(!pure.allow_protocol_translation);
+        let pure_alias = listed
+            .iter()
+            .find(|m| m.id == "embed-alias")
+            .expect("embed-alias");
+        assert_eq!(pure_alias.protocols, vec!["embeddings"]);
+        assert!(!pure_alias.allow_protocol_translation);
+    }
+
+    #[test]
+    fn default_route_anti_crosstalk_and_peer_passthrough_matching() {
+        let all_protos: Vec<String> = STANDARD_PROTOCOLS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        // Legacy untagged default_route + explicit chat route must NEVER catch passthrough requests.
+        let chat_default_cfg = RouterConfig::from_legacy_value(&json!({
+            "routes": [
+                {
+                    "name": "legacy-chat",
+                    "strategy": "failover",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "openai", "model": "gpt-4o-mini"},
+                        {"plugin": "provider-std", "provider": "anthropic", "model": "claude-haiku-4-5", "protocol": "anthropic"}
+                    ]
+                }
+            ],
+            "aliases": {
+                "peer-embed": "node-b/bge-m3"
+            },
+            "default_route": "legacy-chat"
+        }));
+        let mut engine = RouterEngine::new();
+        for passthrough in ["embeddings", "rerank", "systemone", "jev", "cohere_rerank"] {
+            assert!(
+                engine
+                    .select_candidates(&chat_default_cfg, "legacy-chat", passthrough, &all_protos)
+                    .is_empty()
+            );
+            assert!(
+                engine
+                    .select_candidates(
+                        &chat_default_cfg,
+                        "unregistered-model",
+                        passthrough,
+                        &all_protos,
+                    )
+                    .is_empty()
+            );
+            assert!(
+                engine
+                    .select_default_candidates(&chat_default_cfg, passthrough, &all_protos)
+                    .is_empty()
+            );
+        }
+
+        // Peer alias without explicit protocols matches all 7 standard protocols in Tier-1.
+        for passthrough in PASSTHROUGH_PROTOCOLS {
+            let peer_sel =
+                engine.select_candidates_exact(&chat_default_cfg, "peer-embed", passthrough, &[]);
+            assert_eq!(peer_sel.len(), 1);
+            assert_eq!(peer_sel[0].target, "peer");
+            assert_eq!(peer_sel[0].peer_id.as_deref(), Some("node-b"));
+            assert_eq!(peer_sel[0].model, "bge-m3");
+            assert_eq!(peer_sel[0].protocol.as_deref(), Some(*passthrough));
+            assert!(!peer_sel[0].translated);
+        }
+
+        // Conversely, if default_route points to a pure passthrough route, chat requests never match it.
+        let embed_default_cfg = RouterConfig::from_legacy_value(&json!({
+            "routes": [
+                {
+                    "name": "only-embed",
+                    "strategy": "failover",
+                    "allow_protocol_translation": true,
+                    "candidates": [
+                        {"plugin": "provider-std", "provider": "openai", "model": "text-embedding-3-large", "protocols": ["embeddings"]}
+                    ]
+                }
+            ],
+            "default_route": "only-embed"
+        }));
+        for chat_proto in CHAT_PROTOCOLS {
+            assert!(
+                engine
+                    .select_candidates(&embed_default_cfg, "unknown-chat", chat_proto, &all_protos)
+                    .is_empty()
+            );
+            assert!(
+                engine
+                    .select_default_candidates(&embed_default_cfg, chat_proto, &all_protos)
+                    .is_empty()
+            );
+        }
     }
 }

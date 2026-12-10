@@ -570,9 +570,30 @@ mod gateway {
     zenpie_plugin::export!("provider", "authorize", unsupported);
     zenpie_plugin::export!("provider", "finish", unsupported);
     zenpie_plugin::export!("provider", "refresh", unsupported);
-    zenpie_plugin::export!("provider", "models", unsupported);
+    zenpie_plugin::export!("provider", "models", provider_models);
     zenpie_plugin::export!("provider", "call", provider_call);
     zenpie_plugin::export!("provider", "quota", provider_quota);
+
+    #[cfg(target_arch = "wasm32")]
+    fn provider_models(args: Value) -> Option<Value> {
+        let cfg = host::settings("default", None).unwrap_or(Value::Null);
+        let provider_id = str_of(&args, "provider-id");
+        if let Some(list) = cfg
+            .get("models_by_provider")
+            .and_then(|m| m.get(provider_id))
+        {
+            return result(Ok(list.clone()));
+        }
+        if let Some(list) = cfg.get("models") {
+            return result(Ok(list.clone()));
+        }
+        unsupported(args)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn provider_models(args: Value) -> Option<Value> {
+        unsupported(args)
+    }
 
     #[cfg(target_arch = "wasm32")]
     fn list_providers(_: Value) -> Option<Value> {
@@ -666,10 +687,10 @@ mod gateway {
     fn provider_call(args: Value) -> Option<Value> {
         let mut req = args["req"].clone();
         let provider_id = str_of(&args, "provider-id");
+        let cfg = host::settings("default", None).unwrap_or(Value::Null);
         // 支持通过 settings.providers_map[provider_id]、settings.base_url 或 settings.provider_base 补全相对路径
         let url_str = str_of(&req, "url");
         if url_str.starts_with('/') {
-            let cfg = host::settings("default", None).unwrap_or(Value::Null);
             let mapped = cfg
                 .get("providers_map")
                 .and_then(|m| m.get(provider_id))
@@ -688,10 +709,50 @@ mod gateway {
                 req["url"] = Value::String(full);
             }
         }
+        let use_keypool = cfg["use_keypool"].as_bool().unwrap_or(false);
+        let acquired = if use_keypool {
+            let pool = args
+                .get("cred")
+                .and_then(|c| c.get("pool"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(provider_id);
+            let (key_id, secret) = match host::keypool_acquire(pool) {
+                Ok(pair) => pair,
+                Err(e) => return result(Err(e)),
+            };
+            let mut headers = req["headers"].as_array().cloned().unwrap_or_default();
+            upsert_header(&mut headers, "authorization", &format!("Bearer {secret}"));
+            req["headers"] = Value::Array(headers);
+            Some((pool.to_string(), key_id))
+        } else {
+            None
+        };
         let resp = match host::http_send(&req) {
             Ok(r) => r,
-            Err(e) => return result(Err(e)),
+            Err(e) => {
+                if let Some((pool, key_id)) = &acquired {
+                    host::keypool_report(pool, key_id, "transient-error", None);
+                }
+                return result(Err(e));
+            }
         };
+        if let Some((pool, key_id)) = &acquired {
+            let status = resp["status"].as_u64().unwrap_or(0);
+            match status {
+                200..=299 => host::keypool_report(pool, key_id, "ok", None),
+                401 | 403 => host::keypool_report(pool, key_id, "unauthorized", None),
+                429 => {
+                    let retry_ms = header_str(&resp["headers"], "retry-after")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .map(|s| s.saturating_mul(1000))
+                        .or(Some(30_000));
+                    host::keypool_report(pool, key_id, "rate-limited", retry_ms);
+                }
+                500..=599 => host::keypool_report(pool, key_id, "transient-error", None),
+                _ => {}
+            }
+        }
         if provider_id != "rewrite" {
             // 直通：上游响应体句柄原样交回，字节不进 Wasm 内存（§3.2）
             return result(Ok(resp));
@@ -1082,9 +1143,32 @@ mod local {
         None
     }
 
-    /// 返回标准 `SyncPlan`：MCP 地址写进 TOML，规则写进 `AGENTS.md` 受管区块。
+    /// 返回标准 `SyncPlan`：MCP 地址写进 TOML（或 `desktop::agent_sync` 传入 `gateway` 时写出模型目录），规则写进 `AGENTS.md` 受管区块。
     fn plan_sync(args: Value) -> Option<Value> {
         let input = &args["input"];
+        if let Some(gw) = input.get("gateway").filter(|v| v.is_object()) {
+            let mut ops = vec![json!({
+                "kind": "edit_structured",
+                "path": "$HOME/.codex/zenpie-gateway.json",
+                "format": "jsonc",
+                "edits": [
+                    {"keys": ["base_url"], "value": gw["base_url"]},
+                    {"keys": ["models"], "value": gw["models"]},
+                    {"keys": ["model_details"], "value": gw.get("model_details").cloned().unwrap_or_else(|| json!([]))}
+                ]
+            })];
+            if let Some(rules) = input.get("rules").filter(|r| !r.is_null()) {
+                ops.push(json!({
+                    "kind": "edit_managed_markdown",
+                    "path": "$HOME/.codex/AGENTS.md",
+                    "body": rules
+                }));
+            }
+            return result(Ok(json!({
+                "agent": "agent-codex",
+                "operations": ops
+            })));
+        }
         result(Ok(json!({
             "agent": "agent-codex",
             "operations": [

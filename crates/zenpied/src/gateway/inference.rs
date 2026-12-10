@@ -59,7 +59,7 @@ use super::provider_models::{
 };
 use super::routing::{
     RouteFeatures, RouterStepReply, build_prompt_digest, extract_route_features,
-    parse_router_reply, should_break_affinity,
+    parse_router_reply, passthrough_route_features, should_break_affinity,
 };
 use super::trace::{TraceBuilder, TraceTelemetry, hop};
 
@@ -68,23 +68,29 @@ pub(crate) const REQUEST_BUDGET: Duration = Duration::from_secs(600);
 /// 控制面（路由、目录、工具调用）预算。
 const CONTROL_BUDGET: Duration = Duration::from_secs(60);
 
-/// 推理面支持的原生模型协议（同协议零拷贝直通；异协议经独占 `protocol` 槽位按需转换，14 规范）。
+/// 推理面支持的原生模型协议（对话生成协议支持经独占 `protocol` 槽位按需互转；非对话透传协议严格同协议直通）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InferenceProtocol {
     OpenAiChat,
     OpenAiResponses,
     Anthropic,
     Gemini,
+    Embeddings,
+    Rerank,
+    SystemOne,
 }
 
 impl InferenceProtocol {
-    /// 规范协议标识（14 规范 §2.1）。
+    /// 规范协议标识（14 规范 §2.1、passthrough-protocols-scope.md §2.1）。
     fn as_str(self) -> &'static str {
         match self {
             Self::OpenAiChat => "openai_chat",
             Self::OpenAiResponses => "openai_responses",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
+            Self::Embeddings => "embeddings",
+            Self::Rerank => "rerank",
+            Self::SystemOne => "systemone",
         }
     }
 
@@ -95,7 +101,15 @@ impl InferenceProtocol {
             Self::OpenAiResponses => "openai_responses",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
+            Self::Embeddings => "embeddings",
+            Self::Rerank => "rerank",
+            Self::SystemOne => "systemone",
         }
+    }
+
+    /// 是否属于严格限制同协议直通的非对话协议（`PASSTHROUGH_PROTOCOLS`）。
+    fn is_passthrough(self) -> bool {
+        matches!(self, Self::Embeddings | Self::Rerank | Self::SystemOne)
     }
 }
 
@@ -278,6 +292,9 @@ async fn inference_root() -> Json<Value> {
             "/v1/chat/completions",
             "/v1/responses",
             "/v1/messages",
+            "/v1/embeddings",
+            "/v1/rerank",
+            "/v1/systemone",
             "/v1beta/models/{model}:generateContent",
             "/v1beta/models/{model}:streamGenerateContent",
             "/mcp"
@@ -295,6 +312,9 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/responses", post(responses))
         .route("/v1/messages", post(messages))
+        .route("/v1/embeddings", post(embeddings))
+        .route("/v1/rerank", post(rerank))
+        .route("/v1/systemone", post(systemone))
         .route("/v1beta/models/{*rest}", post(gemini_models_action))
         .route("/v1/models/{*rest}", post(gemini_models_action))
         .route(
@@ -483,7 +503,10 @@ fn error_payload(
         }),
         InferenceProtocol::OpenAiChat
         | InferenceProtocol::OpenAiResponses
-        | InferenceProtocol::Anthropic => {
+        | InferenceProtocol::Anthropic
+        | InferenceProtocol::Embeddings
+        | InferenceProtocol::Rerank
+        | InferenceProtocol::SystemOne => {
             json!({"error": {"type": code, "code": code, "message": message}})
         }
     }
@@ -727,11 +750,12 @@ async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginError> {
         && let Some((peer_id, remote_model)) = target.split_once('/')
         && cfg.peers.iter().any(|p| p.id == peer_id)
     {
+        let allow_tx = !zenpie_core::router::is_passthrough_only_protocol(proto);
         return Ok(json!([{
             "target": "peer",
             "peer_id": peer_id,
             "model": remote_model,
-            "allow_protocol_translation": true,
+            "allow_protocol_translation": allow_tx,
             "allow_cross_zone_fallback": false,
         }]));
     }
@@ -769,6 +793,7 @@ fn resolve_provider_qualified_candidates(
         norm_protos.push("openai_chat".to_string());
     }
     let inbound = normalize_protocol(inbound_protocol);
+    let allow_tx = !zenpie_core::router::is_passthrough_only_protocol(&inbound);
     let chosen_proto = if norm_protos.iter().any(|p| p == &inbound) {
         Some(inbound)
     } else {
@@ -789,7 +814,7 @@ fn resolve_provider_qualified_candidates(
         model: Some(item.id),
         pool: (!entry.pool.is_empty()).then_some(entry.pool),
         protocol: Some(target_proto),
-        allow_protocol_translation: true,
+        allow_protocol_translation: allow_tx,
         allow_cross_zone_fallback: false,
     }]
 }
@@ -836,6 +861,14 @@ async fn resolve_route_candidates(
             decision,
         } => (candidates, decision),
         RouterStepReply::NeedPromptDigest => {
+            if protocol.is_passthrough() {
+                tracing::debug!(
+                    %model,
+                    protocol = %protocol_str,
+                    "透传协议禁止构造 prompt_digest 与二次选路重入，已忽略 need_prompt_digest"
+                );
+                return (Vec::new(), None);
+            }
             let digest = build_prompt_digest(request, protocol_str, &s.keypools);
             route_ctx["prompt_digest"] = serde_json::to_value(&digest).unwrap_or(Value::Null);
             let Ok(step2) = ask_router(s, route_ctx).await else {
@@ -1006,19 +1039,14 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let protocols: Vec<String> = m
                 .get("protocols")
                 .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(normalize_protocol)
-                        .filter(|p| !p.is_empty())
-                        .collect()
-                })
+                .map(|arr| normalize_protocol_list(arr.iter().filter_map(Value::as_str)))
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .unwrap_or_else(default_protocols);
-            let allow_protocol_translation = m
-                .get("allow_protocol_translation")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let pure_passthrough = is_pure_passthrough_slice(&protocols);
+            let allow_protocol_translation = !pure_passthrough
+                && m.get("allow_protocol_translation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
             let exact_route = router_cfg.resolve_route_exact(id);
             let route_auto_discovered = exact_route.as_ref().is_some_and(|r| r.auto_discovered);
             let mut raw_origins: Vec<(String, String, String, String)> = m
@@ -1201,6 +1229,10 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 }
             }
 
+            if pure_passthrough {
+                merged_efforts.clear();
+                default_effort = None;
+            }
             if seen_ids.insert(id.to_string()) {
                 out.push(LocalModelEntry {
                     id: id.to_string(),
@@ -1261,35 +1293,34 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             if !seen_ids.insert(qualified.clone()) {
                 continue;
             }
-            let mut protocols: Vec<String> = item
-                .protocols
-                .iter()
-                .map(|p| normalize_protocol(p))
-                .filter(|p| !p.is_empty())
-                .collect();
+            let mut protocols = normalize_protocol_list(item.protocols.iter().map(String::as_str));
             if protocols.is_empty() {
-                protocols = entry
-                    .protocols
-                    .iter()
-                    .map(|p| normalize_protocol(p))
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                protocols = normalize_protocol_list(entry.protocols.iter().map(String::as_str));
             }
             if protocols.is_empty() {
                 protocols.push("openai_chat".to_string());
             }
+            let pure_passthrough = is_pure_passthrough_slice(&protocols);
             out.push(LocalModelEntry {
                 id: qualified,
                 protocols,
-                allow_protocol_translation: true,
+                allow_protocol_translation: !pure_passthrough,
                 providers: vec![ModelProviderOrigin {
                     plugin: entry.plugin_id.clone(),
                     provider: entry.provider_id.clone(),
                     label: label.clone(),
                 }],
                 limit: item.limit.clone(),
-                reasoning_efforts: item.reasoning_efforts.clone(),
-                default_reasoning_effort: item.default_reasoning_effort.clone(),
+                reasoning_efforts: if pure_passthrough {
+                    Vec::new()
+                } else {
+                    item.reasoning_efforts.clone()
+                },
+                default_reasoning_effort: if pure_passthrough {
+                    None
+                } else {
+                    item.default_reasoning_effort.clone()
+                },
             });
         }
     }
@@ -1297,6 +1328,23 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     out
 }
 
+fn normalize_protocol_list<'a>(iter: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in iter {
+        let norm = normalize_protocol(raw);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn is_pure_passthrough_slice(protocols: &[String]) -> bool {
+    !protocols.is_empty()
+        && protocols
+            .iter()
+            .all(|p| zenpie_core::router::is_passthrough_only_protocol(p))
+}
 fn supports_any(declared: &[String], targets: &[&str]) -> bool {
     declared
         .iter()
@@ -1310,6 +1358,7 @@ fn reachable_via_translation(
 ) -> bool {
     allow_translation
         && !translatable.is_empty()
+        && !is_pure_passthrough_slice(declared)
         && declared
             .iter()
             .any(|p| translatable.iter().any(|t| same_protocol(p, t)))
@@ -1417,6 +1466,9 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                 "owned_by": owned_by,
                 "zone": local_zone.as_str(),
             });
+            if !m.protocols.is_empty() {
+                item["protocols"] = json!(m.protocols);
+            }
             if !m.providers.is_empty() {
                 item["providers"] =
                     serde_json::to_value(&m.providers).unwrap_or(Value::Array(vec![]));
@@ -1460,10 +1512,11 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                 continue;
             }
             for m in &cat.models {
-                let native = m.protocols.is_empty()
-                    || supports_any(&m.protocols, &["openai_chat", "openai_responses"]);
+                let norm_protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
+                let native = norm_protos.is_empty()
+                    || supports_any(&norm_protos, &["openai_chat", "openai_responses"]);
                 let translated =
-                    !native && reachable_via_translation(&m.protocols, true, &openai_targets);
+                    !native && reachable_via_translation(&norm_protos, true, &openai_targets);
                 let qualified = format!("{}/{}", peer.id, m.id);
                 if !caller.models.is_empty()
                     && !caller
@@ -1480,6 +1533,9 @@ async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
                     "zone": pzone.as_str(),
                     "env": peer.env,
                 });
+                if !norm_protos.is_empty() {
+                    item["protocols"] = json!(norm_protos);
+                }
                 if translated {
                     item["translated"] = Value::Bool(true);
                 }
@@ -1555,9 +1611,10 @@ async fn gemini_models(
                 continue;
             }
             for m in &cat.models {
-                let native = m.protocols.is_empty() || supports_any(&m.protocols, &["gemini"]);
+                let norm_protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
+                let native = norm_protos.is_empty() || supports_any(&norm_protos, &["gemini"]);
                 let translated =
-                    !native && reachable_via_translation(&m.protocols, true, &gemini_targets);
+                    !native && reachable_via_translation(&norm_protos, true, &gemini_targets);
                 if !native && !translated {
                     continue;
                 }
@@ -1652,6 +1709,42 @@ async fn messages(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes)
         body,
         InferenceProtocol::Anthropic,
         "/v1/messages",
+        None,
+    )
+    .await
+}
+
+async fn embeddings(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::Embeddings,
+        "/v1/embeddings",
+        None,
+    )
+    .await
+}
+
+async fn rerank(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::Rerank,
+        "/v1/rerank",
+        None,
+    )
+    .await
+}
+
+async fn systemone(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
+    proxy(
+        s,
+        headers,
+        body,
+        InferenceProtocol::SystemOne,
+        "/v1/systemone",
         None,
     )
     .await
@@ -2020,7 +2113,9 @@ impl StreamTelemetryTracker {
     fn new(protocol: InferenceProtocol, hint_sse: bool, req_t0: Instant) -> Self {
         Self {
             protocol,
-            mode: if hint_sse {
+            mode: if protocol.is_passthrough() {
+                TelemetryMode::Json
+            } else if hint_sse {
                 TelemetryMode::Sse
             } else {
                 TelemetryMode::Auto
@@ -2142,8 +2237,53 @@ impl StreamTelemetryTracker {
             InferenceProtocol::OpenAiChat | InferenceProtocol::OpenAiResponses => {
                 self.inspect_openai(val, now_ms, detect_ttft)
             }
+            InferenceProtocol::Embeddings | InferenceProtocol::SystemOne => {
+                self.inspect_passthrough_openai(val, now_ms, detect_ttft)
+            }
+            InferenceProtocol::Rerank => self.inspect_rerank(val, now_ms, detect_ttft),
             InferenceProtocol::Anthropic => self.inspect_anthropic(val, now_ms, detect_ttft),
             InferenceProtocol::Gemini => self.inspect_gemini(val, now_ms, detect_ttft),
+        }
+    }
+
+    fn inspect_passthrough_openai(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        self.inspect_openai(val, now_ms, detect_ttft);
+        if self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && let Some(total) = val
+                .get("usage")
+                .or_else(|| val.pointer("/response/usage"))
+                .and_then(|u| u.get("total_tokens"))
+                .and_then(Value::as_u64)
+        {
+            self.input_tokens = Some(total);
+        }
+    }
+
+    fn inspect_rerank(&mut self, val: &Value, now_ms: u64, detect_ttft: bool) {
+        self.inspect_openai(val, now_ms, detect_ttft);
+        if let Some(tokens) = val.pointer("/meta/tokens").filter(|v| v.is_object()) {
+            if self.input_tokens.is_none()
+                && let Some(v) = tokens.get("input_tokens").and_then(Value::as_u64)
+            {
+                self.input_tokens = Some(v);
+            }
+            if self.output_tokens.is_none()
+                && let Some(v) = tokens.get("output_tokens").and_then(Value::as_u64)
+            {
+                self.output_tokens = Some(v);
+            }
+        }
+        if self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && let Some(total) = val
+                .get("usage")
+                .or_else(|| val.pointer("/response/usage"))
+                .or_else(|| val.pointer("/meta/tokens"))
+                .and_then(|u| u.get("total_tokens"))
+                .and_then(Value::as_u64)
+        {
+            self.input_tokens = Some(total);
         }
     }
 
@@ -2413,7 +2553,10 @@ impl StreamTelemetryTracker {
             }
             InferenceProtocol::OpenAiChat
             | InferenceProtocol::OpenAiResponses
-            | InferenceProtocol::Gemini => self.input_tokens,
+            | InferenceProtocol::Gemini
+            | InferenceProtocol::Embeddings
+            | InferenceProtocol::Rerank
+            | InferenceProtocol::SystemOne => self.input_tokens,
         }
     }
 
@@ -2605,6 +2748,9 @@ fn extract_inbound_reasoning_effort(protocol: InferenceProtocol, req: &Value) ->
                 .and_then(Value::as_i64)
                 .and_then(format_budget)
         }
+        InferenceProtocol::Embeddings
+        | InferenceProtocol::Rerank
+        | InferenceProtocol::SystemOne => None,
     }
 }
 
@@ -3613,6 +3759,55 @@ fn resolve_peer_target_protocol(
     inbound.to_string()
 }
 
+/// 核对联邦 Peer 的 `FederationCatalog` 是否允许以非对话透传协议 `inbound` 单跳转发 `remote_model`
+/// （passthrough-protocols-scope.md §3.1.2）：
+/// - 对端尚未缓存目录、对端目录未列出该限定名，或对端该模型条目 `protocols` 为空（未限制协议）时放行单跳；
+/// - 对端目录明确声明了该模型的 `protocols` 列表时，必须包含相同入站协议 `inbound`。
+fn peer_catalog_supports_passthrough(
+    s: &Shared,
+    peer_id: &str,
+    remote_model: &str,
+    inbound: &str,
+) -> bool {
+    let catalogs = s.peers.catalogs();
+    let Some((_, cat)) = catalogs.get(peer_id) else {
+        return true;
+    };
+    let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
+        return true;
+    };
+    entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound])
+}
+
+fn is_passthrough_candidate_compatible(
+    s: &Shared,
+    candidate: &RouteCandidate,
+    inbound_model: &str,
+    inbound_protocol: &str,
+) -> bool {
+    if let Some(p) = candidate
+        .protocol
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        && !same_protocol(p, inbound_protocol)
+    {
+        return false;
+    }
+    if candidate.is_peer()
+        && let Some(peer_id) = candidate.resolved_peer_id()
+    {
+        let eff_model = candidate
+            .model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .unwrap_or(inbound_model);
+        if !peer_catalog_supports_passthrough(s, peer_id, eff_model, inbound_protocol) {
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn proxy_dispatch(
     s: Arc<Shared>,
@@ -3631,6 +3826,7 @@ async fn proxy_dispatch(
     let cfg_snapshot = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg_snapshot.zone);
     let proto_cfg = cfg_snapshot.protocol.clone();
+    let is_passthrough = protocol.is_passthrough();
     let default_meta = DispatchMeta {
         target_type: "provider",
         target_id: None,
@@ -3655,17 +3851,27 @@ async fn proxy_dispatch(
             );
         }
     };
+    let raw_body_model = request.get("model").and_then(Value::as_str);
+    if is_passthrough && raw_body_model.is_none_or(|m| m.trim().is_empty()) {
+        return (
+            pipeline_error_for(
+                protocol,
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求体必须包含非空字符串字段 model",
+            ),
+            default_meta,
+        );
+    }
     let model = match gemini {
         Some(g) => g.model.clone(),
-        None => request
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        None if is_passthrough => raw_body_model.unwrap_or_default().trim().to_string(),
+        None => raw_body_model.unwrap_or_default().to_string(),
     };
     tb.trace.model = Some(model.clone()).filter(|m| !m.is_empty());
+    let mw_changed_model = mw_rewrote_request && orig_model.map(str::trim) != Some(model.trim());
     if !caller.models.is_empty() && !caller.models.iter().any(|m| m == &model) {
-        let code = if mw_rewrote_request && orig_model != Some(model.as_str()) {
+        let code = if mw_changed_model {
             "scope_violation"
         } else {
             "model_not_allowed"
@@ -3681,8 +3887,7 @@ async fn proxy_dispatch(
         );
     }
     // 中间件改写为越界安全域的 Peer 模型时，立即以 scope_violation 拦截（12 规范 §3.5）
-    if mw_rewrote_request
-        && orig_model != Some(model.as_str())
+    if mw_changed_model
         && let Some((peer_id, _)) = model.split_once('/')
         && let Some(peer) = cfg_snapshot.peers.iter().find(|p| p.id == peer_id)
     {
@@ -3700,17 +3905,29 @@ async fn proxy_dispatch(
             );
         }
     }
-    let stream = match gemini {
-        Some(g) => g.is_stream(),
-        None => request
-            .get("stream")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+    let stream = if is_passthrough {
+        false
+    } else {
+        match gemini {
+            Some(g) => g.is_stream(),
+            None => request
+                .get("stream")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
     };
-    let inbound_effort = extract_inbound_reasoning_effort(protocol, &request);
+    let inbound_effort = if is_passthrough {
+        None
+    } else {
+        extract_inbound_reasoning_effort(protocol, &request)
+    };
     tb.trace.reasoning_effort = inbound_effort.clone();
     let protocol_str = protocol.as_str();
-    let translatable_protocols = s.protocol.translatable_targets(&s, protocol_str).await;
+    let translatable_protocols = if is_passthrough {
+        Vec::new()
+    } else {
+        s.protocol.translatable_targets(&s, protocol_str).await
+    };
     tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
     // Resolution priority:
@@ -3720,7 +3937,11 @@ async fn proxy_dispatch(
     // 4. Built-in `default_route` fallback
     let has_external_router = s.bus.active(Slot::Router).is_some();
     let route_now_ms = s.now_ms();
-    let features = extract_route_features(&request, headers, protocol_str, &caller.key_id, &model);
+    let features = if is_passthrough {
+        passthrough_route_features(headers, &caller.key_id, &model)
+    } else {
+        extract_route_features(&request, headers, protocol_str, &caller.key_id, &model)
+    };
     let (mut candidates, decision_trace) = resolve_route_candidates(
         &s,
         &request,
@@ -3757,23 +3978,46 @@ async fn proxy_dispatch(
             model: Some(remote_model.to_string()),
             pool: None,
             protocol: None,
-            allow_protocol_translation: true,
+            allow_protocol_translation: !is_passthrough,
             allow_cross_zone_fallback: false,
         });
     }
     if candidates.is_empty() && !has_external_router {
-        let default_ctx = json!({
-            "op": "route",
-            "model": model,
-            "protocol": protocol.router_compat_str(),
-            "canonical_protocol": protocol_str,
-            "translatable_protocols": translatable_protocols,
-            "agent": effective_agent,
-            "stream": stream,
-            "default_only": true,
-        });
-        if let Ok(v) = ask_router(&s, default_ctx).await {
-            candidates = serde_json::from_value(v).unwrap_or_default();
+        let router_cfg_for_exact = if !cfg_snapshot.router.is_empty() {
+            cfg_snapshot.router.clone()
+        } else {
+            zenpie_core::router::RouterConfig::from_legacy_value(
+                &cfg_snapshot.settings("router-core", "default"),
+            )
+        };
+        let active_plugins = active_provider_plugins(&s);
+        let matched_known_model = router_cfg_for_exact.resolve_route_exact(&model).is_some()
+            || s.provider_models
+                .find_by_provider_qualified_for_active_plugins(
+                    &cfg_snapshot,
+                    &active_plugins,
+                    &model,
+                )
+                .is_some()
+            || s.provider_models
+                .snapshot_for_active_plugins(super::now_secs(), &cfg_snapshot, &active_plugins)
+                .providers
+                .iter()
+                .any(|e| e.models.iter().any(|m| m.enabled && m.id == model));
+        if !matched_known_model {
+            let default_ctx = json!({
+                "op": "route",
+                "model": model,
+                "protocol": protocol.router_compat_str(),
+                "canonical_protocol": protocol_str,
+                "translatable_protocols": translatable_protocols,
+                "agent": effective_agent,
+                "stream": stream,
+                "default_only": true,
+            });
+            if let Ok(v) = ask_router(&s, default_ctx).await {
+                candidates = serde_json::from_value(v).unwrap_or_default();
+            }
         }
     }
     if candidates.is_empty() {
@@ -3805,9 +4049,16 @@ async fn proxy_dispatch(
     let mut had_target_failure = false;
     let mut had_affinity_breaking_failure = false;
     let mut cleared_affinity = false;
+    let mut attempted_any_candidate = false;
 
     for (i, candidate) in candidates.iter().enumerate() {
-        let has_next = i + 1 < total;
+        let has_next = if is_passthrough {
+            candidates[i + 1..]
+                .iter()
+                .any(|next_c| is_passthrough_candidate_compatible(&s, next_c, &model, protocol_str))
+        } else {
+            i + 1 < total
+        };
         if candidate.is_peer() {
             // 单跳非传递硬门禁（08 规范 §3.1）：收到 X-Zenpie-Hops-Remaining: 0 严禁再次转发给其他 Peer
             if fed.no_peer_forward {
@@ -3942,15 +4193,88 @@ async fn proxy_dispatch(
                 ));
                 continue;
             }
-            let eff_model = candidate.model.as_deref().unwrap_or(&model);
-            let peer_target_protocol = resolve_peer_target_protocol(
-                &s,
-                peer_id,
-                eff_model,
-                candidate.protocol.as_deref(),
-                protocol_str,
-                &translatable_protocols,
-            );
+            let eff_model = candidate
+                .model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or(&model);
+            if is_passthrough {
+                if let Some(p) = candidate
+                    .protocol
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty())
+                    && !same_protocol(p, protocol_str)
+                {
+                    tb.hop(peer_hop(
+                        peer_id,
+                        cand_model,
+                        "skipped",
+                        Some(format!(
+                            "透传协议 `{protocol_str}` 仅允许同协议直通，跳过 `{}` 候选",
+                            normalize_protocol(p)
+                        )),
+                    ));
+                    continue;
+                }
+                if !peer_catalog_supports_passthrough(&s, peer_id, eff_model, protocol_str) {
+                    tb.hop(peer_hop(
+                        peer_id,
+                        cand_model,
+                        "skipped",
+                        Some(format!(
+                            "对端目录模型 `{eff_model}` 不支持透传协议 `{protocol_str}`"
+                        )),
+                    ));
+                    continue;
+                }
+            } else {
+                if let Some(p) = candidate
+                    .protocol
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty())
+                    && zenpie_core::router::is_passthrough_only_protocol(p)
+                {
+                    tb.hop(peer_hop(
+                        peer_id,
+                        cand_model,
+                        "skipped",
+                        Some(format!(
+                            "对话协议 `{protocol_str}` 不能转换至透传协议 `{}`",
+                            normalize_protocol(p)
+                        )),
+                    ));
+                    continue;
+                }
+                if let Some((_, cat)) = s.peers.catalogs().get(peer_id)
+                    && let Some(entry) = cat.models.iter().find(|m| m.id == eff_model)
+                    && is_pure_passthrough_slice(&normalize_protocol_list(
+                        entry.protocols.iter().map(String::as_str),
+                    ))
+                {
+                    tb.hop(peer_hop(
+                        peer_id,
+                        cand_model,
+                        "skipped",
+                        Some(format!(
+                            "对端模型 `{eff_model}` 为纯透传模型，不支持对话协议 `{protocol_str}`"
+                        )),
+                    ));
+                    continue;
+                }
+            }
+            attempted_any_candidate = true;
+            let peer_target_protocol = if is_passthrough {
+                protocol_str.to_string()
+            } else {
+                resolve_peer_target_protocol(
+                    &s,
+                    peer_id,
+                    eff_model,
+                    candidate.protocol.as_deref(),
+                    protocol_str,
+                    &translatable_protocols,
+                )
+            };
             let needs_peer_translation = !same_protocol(protocol_str, &peer_target_protocol);
             if needs_peer_translation && !candidate.allow_protocol_translation {
                 if is_private_peer {
@@ -4073,7 +4397,7 @@ async fn proxy_dispatch(
                             "{}{translated_path}",
                             rec.inference_url.trim_end_matches('/')
                         ),
-                        body_bytes,
+                        Bytes::from(body_bytes),
                         Some(translated_headers),
                         Some((lease, req_meta, req_warnings)),
                     )
@@ -4101,17 +4425,20 @@ async fn proxy_dispatch(
                             let peer_path = g.canonical_path(eff_model);
                             (
                                 format!("{}{peer_path}", rec.inference_url.trim_end_matches('/')),
-                                body.to_vec(),
+                                body.clone(),
                             )
                         }
                         None => {
-                            let mut peer_req = request.clone();
-                            if let Some(m) = &candidate.model {
-                                peer_req["model"] = Value::String(m.clone());
-                            }
+                            let payload = if raw_body_model == Some(eff_model) {
+                                body.clone()
+                            } else {
+                                let mut peer_req = request.clone();
+                                peer_req["model"] = Value::String(eff_model.to_string());
+                                Bytes::from(serde_json::to_vec(&peer_req).unwrap_or_default())
+                            };
                             (
                                 format!("{}{path}", rec.inference_url.trim_end_matches('/')),
-                                serde_json::to_vec(&peer_req).unwrap_or_default(),
+                                payload,
                             )
                         }
                     };
@@ -4477,6 +4804,31 @@ async fn proxy_dispatch(
         }
 
         // 本节点自有 provider 候选
+        let eff_model = candidate
+            .model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .unwrap_or(&model);
+        let target_protocol = candidate
+            .protocol
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(normalize_protocol)
+            .unwrap_or_else(|| protocol_str.to_string());
+        let needs_translation = !same_protocol(protocol_str, &target_protocol);
+        if (is_passthrough && needs_translation)
+            || (!is_passthrough
+                && zenpie_core::router::is_passthrough_only_protocol(&target_protocol))
+        {
+            tb.hop(provider_hop(
+                candidate,
+                "skipped",
+                Some(format!(
+                    "协议 `{protocol_str}` 与 `{target_protocol}` 严禁跨类转换，已跳过候选"
+                )),
+            ));
+            continue;
+        }
         if !caller.allows_zone_env(local_zone, cfg_snapshot.env.as_deref()) {
             tb.hop(provider_hop(
                 candidate,
@@ -4492,7 +4844,6 @@ async fn proxy_dispatch(
             continue;
         }
         let is_private_local = matches!(local_zone, NetworkZone::Local | NetworkZone::Intranet);
-        let eff_model = candidate.model.as_deref().unwrap_or(&model);
         let eff_plugin = if !candidate.plugin.is_empty() {
             candidate.plugin.clone()
         } else {
@@ -4520,13 +4871,7 @@ async fn proxy_dispatch(
             ));
             continue;
         }
-        let target_protocol = candidate
-            .protocol
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .map(normalize_protocol)
-            .unwrap_or_else(|| protocol_str.to_string());
-        let needs_translation = !same_protocol(protocol_str, &target_protocol);
+        attempted_any_candidate = true;
         if needs_translation && !candidate.allow_protocol_translation {
             if is_private_local {
                 attempted_private_zone = true;
@@ -4545,44 +4890,50 @@ async fn proxy_dispatch(
             continue;
         }
         // Determine effective reasoning effort to inject (per-agent policy + Tier 4 clamp cache).
-        let model_meta = s
-            .provider_models
-            .find_model(&candidate.plugin, &candidate.provider, eff_model)
-            .map(|(_, item)| item);
-        let model_efforts = model_meta
-            .as_ref()
-            .map(|m| m.reasoning_efforts.clone())
-            .unwrap_or_default();
-        let model_max_output = model_meta
-            .as_ref()
-            .and_then(|m| m.limit.as_ref())
-            .and_then(|l| l.output);
-        let cached_clamp = effort_clamp_get(&s, &candidate.provider, eff_model);
-        let (inject_effort, mut sent_effort) = match inbound_effort.as_deref() {
-            None => {
-                let desired = cfg_snapshot
-                    .model_policy
-                    .reasoning_effort_for_agent(effective_agent);
-                let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
-                if let Some(desired) = desired
-                    && let Some(clamped) = clamp_effort(desired, supported_pool)
-                {
-                    (Some(clamped.clone()), Some(clamped))
-                } else {
-                    (None, None)
+        // Non-chat passthrough protocols strictly skip reasoning effort lookup, injection, and Tier 4 retries.
+        let (model_max_output, inject_effort, mut sent_effort) = if is_passthrough {
+            (None, None, None)
+        } else {
+            let model_meta = s
+                .provider_models
+                .find_model(&candidate.plugin, &candidate.provider, eff_model)
+                .map(|(_, item)| item);
+            let model_efforts = model_meta
+                .as_ref()
+                .map(|m| m.reasoning_efforts.clone())
+                .unwrap_or_default();
+            let max_output = model_meta
+                .as_ref()
+                .and_then(|m| m.limit.as_ref())
+                .and_then(|l| l.output);
+            let cached_clamp = effort_clamp_get(&s, &candidate.provider, eff_model);
+            let (inject, sent) = match inbound_effort.as_deref() {
+                None => {
+                    let desired = cfg_snapshot
+                        .model_policy
+                        .reasoning_effort_for_agent(effective_agent);
+                    let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
+                    if let Some(desired) = desired
+                        && let Some(clamped) = clamp_effort(desired, supported_pool)
+                    {
+                        (Some(clamped.clone()), Some(clamped))
+                    } else {
+                        (None, None)
+                    }
                 }
-            }
-            Some(inb) => {
-                let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
-                if !supported_pool.is_empty()
-                    && let Some(clamped) = clamp_effort(inb, supported_pool)
-                    && clamped != inb
-                {
-                    (Some(clamped.clone()), Some(clamped))
-                } else {
-                    (None, Some(inb.to_string()))
+                Some(inb) => {
+                    let supported_pool = cached_clamp.as_deref().unwrap_or(&model_efforts);
+                    if !supported_pool.is_empty()
+                        && let Some(clamped) = clamp_effort(inb, supported_pool)
+                        && clamped != inb
+                    {
+                        (Some(clamped.clone()), Some(clamped))
+                    } else {
+                        (None, Some(inb.to_string()))
+                    }
                 }
-            }
+            };
+            (max_output, inject, sent)
         };
         if let Some(ref eff) = sent_effort {
             tb.trace.reasoning_effort = Some(eff.clone());
@@ -4642,6 +4993,7 @@ async fn proxy_dispatch(
                                             bytes = rewritten;
                                         }
                                     }
+                                    let bytes = Bytes::from(bytes);
                                     let retry_buf = sent_effort.as_ref().map(|_| bytes.clone());
                                     (
                                         t.url,
@@ -4750,33 +5102,43 @@ async fn proxy_dispatch(
                                 model_max_output,
                                 eff,
                             );
-                            serde_json::to_vec(&candidate_req).unwrap_or_else(|_| body.to_vec())
+                            Bytes::from(
+                                serde_json::to_vec(&candidate_req)
+                                    .unwrap_or_else(|_| body.to_vec()),
+                            )
                         } else {
-                            body.to_vec()
+                            body.clone()
                         };
                         (g.canonical_path(eff_model), raw_bytes)
                     }
                     None => {
-                        let mut candidate_req = request.clone();
-                        if let Some(upstream_model) = &candidate.model {
-                            candidate_req["model"] = Value::String(upstream_model.clone());
-                        }
-                        if let Some(ref eff) = inject_effort {
-                            inject_reasoning_effort(
-                                &mut candidate_req,
-                                &target_protocol,
-                                eff_model,
-                                model_max_output,
-                                eff,
-                            );
-                        }
-                        (
-                            path.to_string(),
-                            serde_json::to_vec(&candidate_req).unwrap_or_default(),
-                        )
+                        let raw_bytes =
+                            if inject_effort.is_none() && raw_body_model == Some(eff_model) {
+                                body.clone()
+                            } else {
+                                let mut candidate_req = request.clone();
+                                if raw_body_model != Some(eff_model) {
+                                    candidate_req["model"] = Value::String(eff_model.to_string());
+                                }
+                                if let Some(ref eff) = inject_effort {
+                                    inject_reasoning_effort(
+                                        &mut candidate_req,
+                                        &target_protocol,
+                                        eff_model,
+                                        model_max_output,
+                                        eff,
+                                    );
+                                }
+                                Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_default())
+                            };
+                        (path.to_string(), raw_bytes)
                     }
                 };
-                let retry_buf = sent_effort.as_ref().map(|_| bytes.clone());
+                let retry_buf = if is_passthrough {
+                    None
+                } else {
+                    sent_effort.as_ref().map(|_| bytes.clone())
+                };
                 (p, forward.clone(), Body::from_bytes(bytes), retry_buf, None)
             };
         let plugin = match s.loader.plugin(&candidate.plugin).await {
@@ -4941,7 +5303,8 @@ async fn proxy_dispatch(
             .cloned()
             .unwrap_or_default();
         // Tier 4: HTTP 400 effort-refusal clamp cache & single retry (Magpie effort_clamp pattern).
-        if status == 400
+        if !is_passthrough
+            && status == 400
             && let Some(sent) = sent_effort.clone()
             && let Some(orig_bytes) = wire_body_for_retry
         {
@@ -5307,6 +5670,18 @@ async fn proxy_dispatch(
     }
     if had_affinity_breaking_failure && !cleared_affinity {
         report_clear_affinity(&s, &outcome_session, "all_candidates_failed").await;
+    }
+    if !attempted_any_candidate && last.is_none() {
+        tb.trace.error_summary = Some(format!("没有可用路由：{model}"));
+        return (
+            pipeline_error_for(
+                protocol,
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                format!("没有可用路由：{model}"),
+            ),
+            default_meta,
+        );
     }
     let failed = last.unwrap_or_else(|| {
         pipeline_error_for(
@@ -7526,5 +7901,690 @@ mod decision_host_tests {
                 .and_then(|v| v.to_str().ok()),
             Some("claude-cli/2.1.0")
         );
+    }
+
+    #[test]
+    fn telemetry_passthrough_extracts_served_model_usage_cohere_meta_and_overflow_cleanup() {
+        // 1) Embeddings: OpenAI prompt_tokens + total_tokens fallback + >4MiB overflow cleanup
+        let mut emb =
+            StreamTelemetryTracker::new(InferenceProtocol::Embeddings, false, Instant::now());
+        assert_eq!(emb.mode, TelemetryMode::Json);
+        emb.feed_at(
+            br#"{"object":"list","model":"text-embedding-3-large","data":[{"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":64,"total_tokens":64}}"#,
+            110,
+        );
+        let etel = emb.finish_at(120);
+        assert_eq!(etel.served_model.as_deref(), Some("text-embedding-3-large"));
+        assert_eq!(etel.input_tokens, Some(64));
+        assert_eq!(etel.output_tokens, None);
+
+        let mut emb_total_only =
+            StreamTelemetryTracker::new(InferenceProtocol::Embeddings, false, Instant::now());
+        emb_total_only.feed_at(
+            br#"{"object":"list","model":"voyage-3","data":[],"usage":{"total_tokens":128}}"#,
+            90,
+        );
+        let etel2 = emb_total_only.finish_at(95);
+        assert_eq!(etel2.served_model.as_deref(), Some("voyage-3"));
+        assert_eq!(etel2.input_tokens, Some(128));
+        assert_eq!(etel2.output_tokens, None);
+
+        let mut emb_overflow =
+            StreamTelemetryTracker::new(InferenceProtocol::Embeddings, false, Instant::now());
+        let big_chunk = vec![b' '; MAX_JSON_TELEMETRY_BYTES + 16];
+        emb_overflow.feed_at(&big_chunk, 50);
+        assert!(emb_overflow.json_overflow);
+        assert!(emb_overflow.json_buf.is_empty());
+        let etel_over = emb_overflow.finish_at(60);
+        assert_eq!(etel_over.input_tokens, None);
+
+        // 2) SystemOne: input_tokens/output_tokens and total_tokens fallback
+        let mut sys1 =
+            StreamTelemetryTracker::new(InferenceProtocol::SystemOne, false, Instant::now());
+        sys1.feed_at(
+            br#"{"model":"jev-v1","answers":[{"id":"q1"}],"usage":{"input_tokens":45,"output_tokens":5}}"#,
+            150,
+        );
+        let stel = sys1.finish_at(160);
+        assert_eq!(stel.served_model.as_deref(), Some("jev-v1"));
+        assert_eq!(stel.input_tokens, Some(45));
+        assert_eq!(stel.output_tokens, Some(5));
+
+        let mut sys1_total =
+            StreamTelemetryTracker::new(InferenceProtocol::SystemOne, false, Instant::now());
+        sys1_total.feed_at(
+            br#"{"model":"jev-v1","answers":[],"usage":{"total_tokens":50}}"#,
+            80,
+        );
+        assert_eq!(sys1_total.finish_at(85).input_tokens, Some(50));
+
+        // 3) Rerank: OpenAI usage and Cohere meta.tokens.{input_tokens, output_tokens}
+        let mut rr_oai =
+            StreamTelemetryTracker::new(InferenceProtocol::Rerank, false, Instant::now());
+        rr_oai.feed_at(
+            br#"{"model":"jina-reranker-v2","results":[{"index":0,"relevance_score":0.95}],"usage":{"prompt_tokens":310,"total_tokens":310}}"#,
+            70,
+        );
+        let rrtel1 = rr_oai.finish_at(75);
+        assert_eq!(rrtel1.served_model.as_deref(), Some("jina-reranker-v2"));
+        assert_eq!(rrtel1.input_tokens, Some(310));
+        assert_eq!(rrtel1.output_tokens, None);
+
+        let mut rr_cohere =
+            StreamTelemetryTracker::new(InferenceProtocol::Rerank, false, Instant::now());
+        rr_cohere.feed_at(
+            br#"{"id":"rerank-1","model":"rerank-v3.5","results":[{"index":0,"relevance_score":0.99}],"meta":{"tokens":{"input_tokens":420,"output_tokens":12}}}"#,
+            90,
+        );
+        let rrtel2 = rr_cohere.finish_at(100);
+        assert_eq!(rrtel2.served_model.as_deref(), Some("rerank-v3.5"));
+        assert_eq!(rrtel2.input_tokens, Some(420));
+        assert_eq!(rrtel2.output_tokens, Some(12));
+    }
+
+    #[tokio::test]
+    async fn passthrough_router_ignores_need_prompt_digest_without_reentry() {
+        let (_tmp, shared) = make_shared();
+        let calls = Arc::new(AtomicUsize::new(0));
+        shared
+            .bus
+            .activate(
+                Slot::Router,
+                "loop-router",
+                Arc::new(LoopingRouter(Arc::clone(&calls))),
+            )
+            .expect("activate");
+
+        let req = json!({
+            "model": "jev-v1",
+            "state": {"task": "classify"},
+            "questions": [{"id": "q1", "options": ["a", "b"]}]
+        });
+        let headers = HeaderMap::new();
+        for proto in [
+            InferenceProtocol::Embeddings,
+            InferenceProtocol::Rerank,
+            InferenceProtocol::SystemOne,
+        ] {
+            calls.store(0, Ordering::SeqCst);
+            let features = passthrough_route_features(&headers, "k1", "jev-v1");
+            let (cands, decision) = resolve_route_candidates(
+                &shared,
+                &req,
+                proto,
+                &[],
+                "jev-v1",
+                None,
+                false,
+                false,
+                1000,
+                &features,
+            )
+            .await;
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "{proto:?} must ignore need_prompt_digest without re-entering router"
+            );
+            assert!(cands.is_empty());
+            assert!(decision.is_none());
+        }
+    }
+
+    struct MismatchedProtocolRouter;
+
+    impl SlotHandler for MismatchedProtocolRouter {
+        fn invoke<'a>(
+            &'a self,
+            _ctx: &'a CallContext,
+            _method: &'a str,
+            _payload: &'a [u8],
+        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+            Box::pin(async move {
+                Ok(serde_json::to_vec(&json!([{
+                    "target": "provider",
+                    "plugin": "provider-std",
+                    "provider": "openai",
+                    "model": "gpt-4o",
+                    "protocol": "openai_chat"
+                }]))
+                .unwrap_or_default())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn passthrough_external_router_mismatched_candidate_skips_without_protocol_translation() {
+        let (_tmp, shared) = make_shared();
+        shared
+            .bus
+            .activate(
+                Slot::Router,
+                "mismatched-router",
+                Arc::new(MismatchedProtocolRouter),
+            )
+            .expect("activate");
+        let caller = Caller {
+            key_id: "k1".into(),
+            agent: None,
+            models: Vec::new(),
+            allowed_zones: Vec::new(),
+            allowed_envs: Vec::new(),
+            profile: None,
+        };
+        let fed =
+            check_federation_headers_for(&shared, &HeaderMap::new(), InferenceProtocol::Embeddings)
+                .expect("fed");
+        let req_bytes = Bytes::from_static(br#"{"model":"bge-m3","input":"hello"}"#);
+        let mut tb = TraceBuilder::new_at(shared.instance_id(), "inference", 1_000);
+        let (resp, dmeta) = proxy_dispatch(
+            Arc::clone(&shared),
+            &caller,
+            &fed,
+            None,
+            &HeaderMap::new(),
+            &req_bytes,
+            InferenceProtocol::Embeddings,
+            "/v1/embeddings",
+            None,
+            false,
+            Some("bge-m3"),
+            &mut tb,
+        )
+        .await;
+        assert_eq!(resp.status, StatusCode::NOT_FOUND);
+        assert!(!dmeta.translated);
+        let proto_status = shared.protocol.status(&shared).await;
+        assert_eq!(proto_status.translations_ok, 0);
+        assert_eq!(proto_status.translations_failed, 0);
+        assert_eq!(tb.trace.hops.len(), 1);
+        assert_eq!(tb.trace.hops[0].outcome, "skipped");
+    }
+
+    fn post_json_body(req: reqwest::RequestBuilder, payload: &Value) -> reqwest::RequestBuilder {
+        req.header("content-type", "application/json")
+            .body(serde_json::to_vec(payload).expect("serialize json"))
+    }
+
+    async fn read_resp_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
+        let bytes = resp.bytes().await.expect("resp bytes");
+        serde_json::from_slice(&bytes).expect("parse resp json")
+    }
+
+    #[tokio::test]
+    async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_peer_forwarding() {
+        let (_tmp, shared) = make_shared();
+        let api_secret = "zpk_passthrough_test_secret";
+        shared
+            .mutate_config("test.setup", |cfg| {
+                cfg.api_keys.push(zenpie_core::config::ApiKeyRecord {
+                    id: "k_test".into(),
+                    label: "test".into(),
+                    sha256: zenpie_core::crypto::hash_secret(api_secret),
+                    created_at: 1_000,
+                    agent: Some("codex".into()),
+                    models: Vec::new(),
+                    allowed_zones: Vec::new(),
+                    allowed_envs: Vec::new(),
+                    profile: None,
+                });
+                cfg.model_policy
+                    .per_agent_reasoning_effort
+                    .insert("codex".into(), "high".into());
+                cfg.model_policy
+                    .per_agent_reasoning_effort
+                    .insert("*".into(), "high".into());
+                cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&json!({
+                    "default_route": "claude-chat",
+                    "aliases": {
+                        "embed-alias": "peer1/peer-embed"
+                    },
+                    "routes": [
+                        {
+                            "name": "claude-chat",
+                            "candidates": [{
+                                "plugin": "provider-std",
+                                "provider": "anthropic",
+                                "model": "claude-sonnet-4-6",
+                                "protocol": "anthropic"
+                            }]
+                        },
+                        {
+                            "name": "local-embed",
+                            "candidates": [{
+                                "plugin": "provider-std",
+                                "provider": "openai",
+                                "model": "text-embedding-3-large",
+                                "protocols": ["embeddings"]
+                            }]
+                        },
+                        {
+                            "name": "local-rerank",
+                            "candidates": [{
+                                "plugin": "provider-std",
+                                "provider": "cohere",
+                                "model": "rerank-v3.5",
+                                "protocols": ["rerank"]
+                            }]
+                        },
+                        {
+                            "name": "local-jev",
+                            "candidates": [{
+                                "plugin": "provider-std",
+                                "provider": "jev",
+                                "model": "jev-v1",
+                                "protocols": ["systemone"]
+                            }]
+                        },
+                        {
+                            "name": "same-name-embed",
+                            "candidates": [{
+                                "target": "peer",
+                                "peer_id": "peer1",
+                                "model": "same-name-embed"
+                            }]
+                        }
+                    ]
+                }));
+                cfg.sync_router_legacy_mirror();
+                Ok(())
+            })
+            .expect("mutate_config");
+
+        let captured_embed_bodies: Arc<std::sync::Mutex<Vec<(HeaderMap, Bytes)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured_embed_route = Arc::clone(&captured_embed_bodies);
+        let peer_chat_hits = Arc::new(AtomicUsize::new(0));
+        let peer_chat_hits_route = Arc::clone(&peer_chat_hits);
+
+        let peer_app = Router::new()
+            .route(
+                paths::FEDERATION_CATALOG,
+                get(|| async {
+                    Json(FederationCatalog {
+                        protocol_version: FEDERATION_PROTOCOL_VERSION,
+                        instance_id: "inst_peer_pass".into(),
+                        name: "peer-pass".into(),
+                        zone: NetworkZone::Local,
+                        env: None,
+                        revision: 1,
+                        capabilities: vec!["inference".into(), "catalog".into()],
+                        models: vec![
+                            FederationModel {
+                                id: "same-name-embed".into(),
+                                protocols: vec!["embeddings".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                            FederationModel {
+                                id: "peer-embed".into(),
+                                protocols: vec!["embeddings".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                            FederationModel {
+                                id: "peer-rerank".into(),
+                                protocols: vec!["rerank".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                            FederationModel {
+                                id: "peer-jev".into(),
+                                protocols: vec!["systemone".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                            FederationModel {
+                                id: "peer-chat".into(),
+                                protocols: vec!["openai_chat".into()],
+                                health: "healthy".into(),
+                                upstream_summary: None,
+                            },
+                        ],
+                        mcp_tools: Vec::new(),
+                    })
+                }),
+            )
+            .route(
+                "/v1/embeddings",
+                post(move |hdrs: HeaderMap, raw: Bytes| {
+                    let captured_embed_route = Arc::clone(&captured_embed_route);
+                    let peer_chat_hits_route = Arc::clone(&peer_chat_hits_route);
+                    async move {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&raw)
+                            && v.get("model").and_then(Value::as_str) == Some("peer-chat")
+                        {
+                            peer_chat_hits_route.fetch_add(1, Ordering::SeqCst);
+                        }
+                        captured_embed_route.lock().expect("lock").push((hdrs, raw));
+                        Json(json!({
+                            "object": "list",
+                            "model": "peer-embed-served",
+                            "data": [{"object": "embedding", "index": 0, "embedding": [0.25, -0.5]}],
+                            "usage": {"total_tokens": 33}
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/rerank",
+                post(|| async {
+                    Json(json!({
+                        "model": "peer-rerank-served",
+                        "results": [{"index": 0, "relevance_score": 0.91}],
+                        "meta": {"tokens": {"input_tokens": 77}}
+                    }))
+                }),
+            )
+            .route(
+                "/v1/systemone",
+                post(|| async {
+                    Json(json!({
+                        "model": "peer-jev-served",
+                        "answers": [{"id": "q1", "choice": "A"}],
+                        "usage": {"prompt_tokens": 19}
+                    }))
+                }),
+            );
+
+        let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind peer");
+        let peer_addr = peer_listener.local_addr().expect("peer addr");
+        let peer_task = tokio::spawn(async move {
+            let _ = axum::serve(peer_listener, peer_app).await;
+        });
+
+        shared
+            .add_peer(zenpie_api::AddPeerRequest {
+                id: "peer1".into(),
+                name: "Peer 1".into(),
+                zone: Some(NetworkZone::Local),
+                env: None,
+                inference_url: format!("http://{peer_addr}"),
+                admin_url: None,
+                api_key: "zpk_peer_key".into(),
+                proxy: Some("direct".into()),
+                extra_roots: Vec::new(),
+                allow_insecure_http: true,
+                enabled: true,
+            })
+            .await
+            .expect("add_peer");
+
+        let inf_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind inf");
+        let inf_addr = inf_listener.local_addr().expect("inf addr");
+        let inf_app = router(Arc::clone(&shared));
+        let inf_task = tokio::spawn(async move {
+            let _ = axum::serve(inf_listener, inf_app).await;
+        });
+        let base = format!("http://{inf_addr}");
+        let client = zenpie_core::net::http_client(&zenpie_core::net::NetConfig {
+            no_proxy: true,
+            ..zenpie_core::net::NetConfig::default()
+        })
+        .expect("http client");
+
+        // 1) Unauthorized returns 401 OpenAI error envelope
+        let unauth = client
+            .post(format!("{base}/v1/embeddings"))
+            .body(r#"{"model":"same-name-embed","input":"hi"}"#)
+            .send()
+            .await
+            .expect("unauth");
+        assert_eq!(unauth.status(), 401);
+        let unauth_json: Value = read_resp_json(unauth).await;
+        assert_eq!(unauth_json["error"]["code"], "unauthorized");
+        assert_eq!(unauth_json["error"]["type"], "unauthorized");
+
+        // 2) Non-object / missing / empty `model` returns 400 invalid_request across all 3 endpoints
+        for ep in ["/v1/embeddings", "/v1/rerank", "/v1/systemone"] {
+            for bad_body in [
+                "not-json",
+                "[1,2,3]",
+                r#"{"input":"missing model"}"#,
+                r#"{"model":"   ","input":"blank"}"#,
+                r#"{"model":123,"input":"numeric"}"#,
+            ] {
+                let r = client
+                    .post(format!("{base}{ep}"))
+                    .header("x-api-key", api_secret)
+                    .header("content-type", "application/json")
+                    .body(bad_body)
+                    .send()
+                    .await
+                    .expect("bad req");
+                assert_eq!(r.status(), 400, "{ep} with `{bad_body}` should return 400");
+                let err_v: Value = read_resp_json(r).await;
+                assert_eq!(err_v["error"]["code"], "invalid_request");
+            }
+        }
+
+        // 3) Cross-protocol & default_route isolation:
+        //    - passthrough endpoint -> chat model or unknown model => 404 model_not_found
+        //    - passthrough endpoint -> peer chat-only model => 404 model_not_found (peer never hit)
+        //    - chat endpoint -> pure passthrough model => 404 model_not_found
+        for target_model in ["claude-chat", "unregistered-model", "peer1/peer-chat"] {
+            let r = post_json_body(
+                client
+                    .post(format!("{base}/v1/embeddings"))
+                    .header("authorization", format!("Bearer {api_secret}")),
+                &json!({"model": target_model, "input": "hello"}),
+            )
+            .send()
+            .await
+            .expect("send");
+            assert_eq!(
+                r.status(),
+                404,
+                "/v1/embeddings to `{target_model}` must 404"
+            );
+            let err_v: Value = read_resp_json(r).await;
+            assert_eq!(err_v["error"]["code"], "model_not_found");
+        }
+        assert_eq!(
+            peer_chat_hits.load(Ordering::SeqCst),
+            0,
+            "FederationCatalog protocol gate must skip peer-chat without hitting peer"
+        );
+
+        for pure_pass_model in [
+            "local-embed",
+            "local-rerank",
+            "local-jev",
+            "peer1/peer-embed",
+        ] {
+            let chat_to_pass = post_json_body(
+                client
+                    .post(format!("{base}/v1/chat/completions"))
+                    .header("authorization", format!("Bearer {api_secret}")),
+                &json!({
+                    "model": pure_pass_model,
+                    "messages": [{"role": "user", "content": "hi"}]
+                }),
+            )
+            .send()
+            .await
+            .expect("chat to passthrough");
+            assert_eq!(
+                chat_to_pass.status(),
+                404,
+                "/v1/chat/completions to pure passthrough `{pure_pass_model}` must 404 even when default_route is set"
+            );
+            let err_v: Value = read_resp_json(chat_to_pass).await;
+            assert_eq!(err_v["error"]["code"], "model_not_found");
+        }
+
+        // 4) Zero-reserialization fast path (`eff_model == model`) & model-only rewrite (`eff_model != model`)
+        let raw_exact = Bytes::from_static(
+            b"{  \"model\" : \"same-name-embed\" , \"input\" : [\"alpha\"] , \"dimensions\" : 1024 , \"precision_probe\" : 1.0000000000000002e-5  }",
+        );
+        let ok_same = client
+            .post(format!("{base}/v1/embeddings"))
+            .header("authorization", format!("Bearer {api_secret}"))
+            .header("content-type", "application/json")
+            .body(raw_exact.clone())
+            .send()
+            .await
+            .expect("same-name-embed");
+        assert_eq!(ok_same.status(), 200);
+
+        let ok_alias = post_json_body(
+            client
+                .post(format!("{base}/v1/embeddings"))
+                .header("x-api-key", api_secret),
+            &json!({
+                "model": "embed-alias",
+                "input": "hello world",
+                "dimensions": 512,
+                "encoding_format": "float"
+            }),
+        )
+        .send()
+        .await
+        .expect("embed-alias");
+        assert_eq!(ok_alias.status(), 200);
+
+        let ok_rerank = post_json_body(
+            client
+                .post(format!("{base}/v1/rerank"))
+                .header("authorization", format!("Bearer {api_secret}")),
+            &json!({
+                "model": "peer1/peer-rerank",
+                "query": "rust wasm",
+                "documents": ["doc a", "doc b"],
+                "top_n": 1
+            }),
+        )
+        .send()
+        .await
+        .expect("rerank");
+        assert_eq!(ok_rerank.status(), 200);
+
+        let ok_sys1 = post_json_body(
+            client
+                .post(format!("{base}/v1/systemone"))
+                .header("authorization", format!("Bearer {api_secret}")),
+            &json!({
+                "model": "peer1/peer-jev",
+                "state": {"ctx": 1},
+                "questions": [{"id": "q1"}]
+            }),
+        )
+        .send()
+        .await
+        .expect("systemone");
+        assert_eq!(ok_sys1.status(), 200);
+
+        {
+            let captured = captured_embed_bodies.lock().expect("lock");
+            assert_eq!(captured.len(), 2);
+            // Fast path: byte-for-byte identical (preserves custom whitespace & float representation, zero reasoning_effort)
+            assert_eq!(captured[0].1, raw_exact);
+            assert_eq!(
+                captured[0]
+                    .0
+                    .get(federation_headers::HOPS_REMAINING)
+                    .and_then(|v| v.to_str().ok()),
+                Some("0")
+            );
+            // Alias rewrite path: mutates ONLY top-level `model`, no `reasoning_effort` injected
+            let rewritten: Value = serde_json::from_slice(&captured[1].1).expect("json");
+            assert_eq!(rewritten["model"], "peer-embed");
+            assert_eq!(rewritten["dimensions"], 512);
+            assert_eq!(rewritten["encoding_format"], "float");
+            assert!(rewritten.get("reasoning_effort").is_none());
+            assert!(rewritten.get("thinking").is_none());
+        }
+
+        // 5) GET /v1/models, GET /v1beta/models, and GET /v1/federation/catalog
+        let v1_models: Value = read_resp_json(
+            client
+                .get(format!("{base}/v1/models"))
+                .header("authorization", format!("Bearer {api_secret}"))
+                .send()
+                .await
+                .expect("/v1/models"),
+        )
+        .await;
+        let data = v1_models["data"].as_array().expect("data array");
+        let by_id: BTreeMap<&str, &Value> = data
+            .iter()
+            .filter_map(|m| Some((m.get("id")?.as_str()?, m)))
+            .collect();
+        assert_eq!(by_id["claude-chat"]["protocols"], json!(["anthropic"]));
+        assert_eq!(by_id["claude-chat"]["translated"], json!(true));
+        for (id, expected_proto) in [
+            ("local-embed", "embeddings"),
+            ("local-rerank", "rerank"),
+            ("local-jev", "systemone"),
+            ("peer1/peer-embed", "embeddings"),
+            ("peer1/peer-rerank", "rerank"),
+            ("peer1/peer-jev", "systemone"),
+        ] {
+            assert_eq!(
+                by_id[id]["protocols"],
+                json!([expected_proto]),
+                "model {id}"
+            );
+            assert!(
+                by_id[id].get("translated").is_none(),
+                "pure passthrough model `{id}` must never be marked translated: true"
+            );
+        }
+
+        let gemini_list: Value = read_resp_json(
+            client
+                .get(format!("{base}/v1beta/models"))
+                .header("x-goog-api-key", api_secret)
+                .send()
+                .await
+                .expect("/v1beta/models"),
+        )
+        .await;
+        let gem_ids: Vec<&str> = gemini_list["models"]
+            .as_array()
+            .expect("models")
+            .iter()
+            .filter_map(|m| m.get("baseModelId").and_then(Value::as_str))
+            .collect();
+        assert!(gem_ids.contains(&"claude-chat"));
+        assert!(gem_ids.contains(&"peer1/peer-chat"));
+        for forbidden in [
+            "local-embed",
+            "local-rerank",
+            "local-jev",
+            "peer1/peer-embed",
+            "peer1/peer-rerank",
+            "peer1/peer-jev",
+        ] {
+            assert!(
+                !gem_ids.contains(&forbidden),
+                "GET /v1beta/models must exclude pure passthrough model `{forbidden}`"
+            );
+        }
+
+        let fed_cat: FederationCatalog = read_resp_json(
+            client
+                .get(format!("{base}{}", paths::FEDERATION_CATALOG))
+                .header("authorization", format!("Bearer {api_secret}"))
+                .send()
+                .await
+                .expect("federation catalog"),
+        )
+        .await;
+        let cat_by_id: BTreeMap<&str, &[String]> = fed_cat
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.protocols.as_slice()))
+            .collect();
+        assert_eq!(cat_by_id["local-embed"], &["embeddings".to_string()]);
+        assert_eq!(cat_by_id["local-rerank"], &["rerank".to_string()]);
+        assert_eq!(cat_by_id["local-jev"], &["systemone".to_string()]);
+
+        inf_task.abort();
+        peer_task.abort();
     }
 }

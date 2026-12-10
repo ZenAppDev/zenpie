@@ -608,12 +608,13 @@ fn synthesize_detailed_models(
     router_settings: &serde_json::Value,
     model_policy: &ModelPolicyDto,
 ) -> Vec<InferenceModelItem> {
-    let mut pm_by_provider_model: BTreeMap<
-        (&str, &str),
-        (&str, &str, &str, &zenpie_api::ProviderModelItem),
-    > = BTreeMap::new();
-    let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &str, &zenpie_api::ProviderModelItem)>> =
-        BTreeMap::new();
+    type PmRef<'a> = (
+        &'a zenpie_api::ProviderModelsEntry,
+        &'a str,
+        &'a zenpie_api::ProviderModelItem,
+    );
+    let mut pm_by_provider_model: BTreeMap<(&str, &str), PmRef<'_>> = BTreeMap::new();
+    let mut pm_by_bare: BTreeMap<&str, Vec<PmRef<'_>>> = BTreeMap::new();
     let mut enabled_provider_count: BTreeMap<&str, usize> = BTreeMap::new();
     let has_catalog = !provider_models.providers.is_empty();
 
@@ -629,26 +630,16 @@ fn synthesize_detailed_models(
             entry.label.as_str()
         };
         for item in &entry.models {
-            if !item.enabled || item.id.trim().is_empty() {
+            if !item.enabled
+                || item.id.trim().is_empty()
+                || crate::agent_sync::provider_item_is_pure_passthrough(entry, item)
+            {
                 continue;
             }
             let mid = item.id.as_str();
             *enabled_provider_count.entry(mid).or_insert(0) += 1;
-            pm_by_provider_model.insert(
-                (entry.provider_id.as_str(), mid),
-                (
-                    entry.plugin_id.as_str(),
-                    entry.provider_id.as_str(),
-                    lbl,
-                    item,
-                ),
-            );
-            pm_by_bare.entry(mid).or_default().push((
-                entry.plugin_id.as_str(),
-                entry.provider_id.as_str(),
-                lbl,
-                item,
-            ));
+            pm_by_provider_model.insert((entry.provider_id.as_str(), mid), (entry, lbl, item));
+            pm_by_bare.entry(mid).or_default().push((entry, lbl, item));
         }
     }
 
@@ -725,38 +716,49 @@ fn synthesize_detailed_models(
             continue;
         }
         let mut providers = Vec::new();
+        let mut protocols = Vec::new();
         let mut efforts = Vec::new();
         let mut default_effort: Option<String> = None;
         let mut limit: Option<ProviderModelLimit> = None;
+        let mut push_protos = |entry: &zenpie_api::ProviderModelsEntry,
+                               item: &zenpie_api::ProviderModelItem| {
+            for proto in crate::agent_sync::provider_item_effective_protocols(entry, item) {
+                if !protocols.contains(&proto) {
+                    protocols.push(proto);
+                }
+            }
+        };
 
         if let Some((prefix, rest)) = id.split_once('/')
-            && let Some((plugin, prov, lbl, item)) = pm_by_provider_model.get(&(prefix, rest))
+            && let Some((pm_entry, lbl, item)) = pm_by_provider_model.get(&(prefix, rest))
         {
             providers.push(ModelProviderOrigin {
-                plugin: (*plugin).to_string(),
-                provider: (*prov).to_string(),
+                plugin: pm_entry.plugin_id.clone(),
+                provider: pm_entry.provider_id.clone(),
                 label: (*lbl).to_string(),
             });
+            push_protos(pm_entry, item);
             efforts.extend(item.reasoning_efforts.iter().cloned());
             default_effort = item.default_reasoning_effort.clone();
             limit = cap_limit(item.limit.as_ref());
         } else if let Some(cands) = route_candidates.get(&id) {
             for (plugin, prov, up_model) in cands {
-                if let Some((pm_plugin, pm_prov, lbl, item)) =
+                if let Some((pm_entry, lbl, item)) =
                     pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
                 {
                     let origin = ModelProviderOrigin {
                         plugin: if plugin.is_empty() {
-                            (*pm_plugin).to_string()
+                            pm_entry.plugin_id.clone()
                         } else {
                             plugin.clone()
                         },
-                        provider: (*pm_prov).to_string(),
+                        provider: pm_entry.provider_id.clone(),
                         label: (*lbl).to_string(),
                     };
                     if !providers.contains(&origin) {
                         providers.push(origin);
                     }
+                    push_protos(pm_entry, item);
                     if limit.is_none() {
                         limit = cap_limit(item.limit.as_ref());
                     }
@@ -779,15 +781,16 @@ fn synthesize_detailed_models(
                 continue;
             }
         } else if let Some(matches) = pm_by_bare.get(id.as_str()) {
-            for (plugin, prov, lbl, item) in matches {
+            for (pm_entry, lbl, item) in matches {
                 let origin = ModelProviderOrigin {
-                    plugin: (*plugin).to_string(),
-                    provider: (*prov).to_string(),
+                    plugin: pm_entry.plugin_id.clone(),
+                    provider: pm_entry.provider_id.clone(),
                     label: (*lbl).to_string(),
                 };
                 if !providers.contains(&origin) {
                     providers.push(origin);
                 }
+                push_protos(pm_entry, item);
                 if limit.is_none() {
                     limit = cap_limit(item.limit.as_ref());
                 }
@@ -814,6 +817,7 @@ fn synthesize_detailed_models(
             zone: None,
             env: None,
             translated: false,
+            protocols,
             providers,
             reasoning_efforts: normalize_effort_list(&efforts),
             default_reasoning_effort: default_effort,
@@ -834,7 +838,10 @@ fn synthesize_detailed_models(
             entry.label.clone()
         };
         for item in &entry.models {
-            if !item.enabled || item.id.trim().is_empty() {
+            if !item.enabled
+                || item.id.trim().is_empty()
+                || crate::agent_sync::provider_item_is_pure_passthrough(entry, item)
+            {
                 continue;
             }
             if enabled_provider_count
@@ -855,6 +862,7 @@ fn synthesize_detailed_models(
                 zone: None,
                 env: None,
                 translated: false,
+                protocols: crate::agent_sync::provider_item_effective_protocols(entry, item),
                 providers: vec![ModelProviderOrigin {
                     plugin: entry.plugin_id.clone(),
                     provider: entry.provider_id.clone(),

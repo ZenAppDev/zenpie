@@ -37,15 +37,9 @@ const MAX_WARNING_BYTES: usize = 256;
 /// `X-Zenpie-Translation-Warnings` 响应头长度上限（1 KiB，14 规范 §6.2）。
 const MAX_WARNING_HEADER_BYTES: usize = 1024;
 
-/// 规范化协议名称：兼容旧配置里的 `"openai"`（→ `"openai_chat"`）与 `"responses"`（→ `"openai_responses"`）。
+/// 规范化协议名称：统一复用 [`zenpie_core::router::normalize_protocol`]（大小写不敏感，去除首尾空白）。
 pub(crate) fn normalize_protocol(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "openai" | "openai_chat" => "openai_chat".into(),
-        "responses" | "openai_responses" => "openai_responses".into(),
-        "anthropic" => "anthropic".into(),
-        "gemini" => "gemini".into(),
-        other => other.to_string(),
-    }
+    zenpie_core::router::normalize_protocol(raw)
 }
 
 /// 两个协议标识在规范化后是否一致。
@@ -306,15 +300,25 @@ impl ProtocolManager {
     }
 
     /// 返回当前激活插件可从入站 `from` 协议转换到达的全部目标协议（保持插件声明顺序）。
+    ///
+    /// 非对话透传协议（`PASSTHROUGH_PROTOCOLS`）严格限制同协议直通：入站为透传协议时直接返回空集且不查询
+    /// `Slot::Protocol`，同时也绝不把透传协议作为跨协议转换目标。
     pub(crate) async fn translatable_targets(&self, s: &Shared, from: &str) -> Vec<String> {
         let norm_from = normalize_protocol(from);
+        if zenpie_core::router::is_passthrough_only_protocol(&norm_from) {
+            return Vec::new();
+        }
         let Some((_, _, caps)) = self.capabilities(s).await else {
             return Vec::new();
         };
         let mut seen = BTreeSet::new();
         let mut targets = Vec::new();
         for pair in &caps.pairs {
-            if pair.from == norm_from && pair.to != norm_from && seen.insert(pair.to.clone()) {
+            if pair.from == norm_from
+                && pair.to != norm_from
+                && !zenpie_core::router::is_passthrough_only_protocol(&pair.to)
+                && seen.insert(pair.to.clone())
+            {
                 targets.push(pair.to.clone());
             }
         }
@@ -594,6 +598,68 @@ impl ProtocolManager {
             max_instances,
             translations_ok: self.translations_ok.load(Ordering::Relaxed),
             translations_failed: self.translations_failed.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_protocol_reuses_core_canonical_aliases() {
+        for (raw, expected) in [
+            ("openai", "openai_chat"),
+            ("OpenAI_Chat", "openai_chat"),
+            ("openai-chat", "openai_chat"),
+            ("chat", "openai_chat"),
+            ("responses", "openai_responses"),
+            ("OPENAI_RESPONSES", "openai_responses"),
+            ("anthropic", "anthropic"),
+            ("Claude", "anthropic"),
+            ("gemini", "gemini"),
+            ("google", "gemini"),
+            ("embeddings", "embeddings"),
+            (" Embedding ", "embeddings"),
+            ("openai_embeddings", "embeddings"),
+            ("OPENAI-EMBEDDINGS", "embeddings"),
+            ("rerank", "rerank"),
+            ("reranking", "rerank"),
+            ("openai_rerank", "rerank"),
+            ("cohere_rerank", "rerank"),
+            ("systemone", "systemone"),
+            ("system_one", "systemone"),
+            ("system-one", "systemone"),
+            ("decisions", "systemone"),
+            ("decision", "systemone"),
+            ("JEV", "systemone"),
+        ] {
+            assert_eq!(normalize_protocol(raw), expected, "alias `{raw}`");
+        }
+        assert!(same_protocol("OPENAI-EMBEDDINGS", "embedding"));
+        assert!(same_protocol("cohere_rerank", "reranking"));
+        assert!(same_protocol("JEV", "decisions"));
+        assert!(!same_protocol("embeddings", "openai_chat"));
+    }
+
+    #[test]
+    fn builtin_codec_capabilities_stay_strictly_4x4_chat_protocols() {
+        let caps = super::super::protocol_codec::builtin_capabilities();
+        assert_eq!(
+            caps.protocols,
+            zenpie_core::router::CHAT_PROTOCOLS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(caps.pairs.len(), 12);
+        for pair in &caps.pairs {
+            assert!(zenpie_core::router::is_chat_protocol(&pair.from));
+            assert!(zenpie_core::router::is_chat_protocol(&pair.to));
+            assert!(!zenpie_core::router::is_passthrough_only_protocol(
+                &pair.from
+            ));
+            assert!(!zenpie_core::router::is_passthrough_only_protocol(&pair.to));
         }
     }
 }

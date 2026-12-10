@@ -23,7 +23,9 @@ mod strategy;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use pool::{AcquireError, Health, KeyId, KeyPool, KeyReport, KeySlot, PoolConfig};
 pub use router::{
-    BREAKER_THRESHOLD, RouteCandidateConfig, RouteGroupConfig, RouteOutcome, RoutedModel,
-    RoutedModelOrigin, RouterConfig, RouterEngine, STANDARD_PROTOCOLS, SelectedCandidate,
+    BREAKER_THRESHOLD, CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, RouteCandidateConfig,
+    RouteGroupConfig, RouteOutcome, RoutedModel, RoutedModelOrigin, RouterConfig, RouterEngine,
+    STANDARD_PROTOCOLS, SelectedCandidate, is_chat_protocol, is_passthrough_only_protocol,
+    normalize_protocol,
 };
 pub use strategy::{Report, Strategy};

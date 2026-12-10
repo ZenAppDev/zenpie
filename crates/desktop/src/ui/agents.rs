@@ -304,6 +304,10 @@ fn build_model_picker_entries_with_keypools(
     agent_id: &str,
     keypools: Option<&[PoolStatus]>,
 ) -> Vec<ModelPickerEntry> {
+    let passthrough_ids = crate::agent_sync::collect_known_pure_passthrough_ids(
+        Some(router_settings),
+        Some(provider_models),
+    );
     let has_catalog = !provider_models.providers.is_empty();
     let mut configured_provider_labels: BTreeMap<String, String> = BTreeMap::new();
     let mut configured_provider_entries: BTreeMap<String, &zenpie_api::ProviderModelsEntry> =
@@ -333,7 +337,9 @@ fn build_model_picker_entries_with_keypools(
             if mid.is_empty() {
                 continue;
             }
-            let active = configured && m.enabled;
+            let active = configured
+                && m.enabled
+                && !crate::agent_sync::provider_item_is_pure_passthrough(prov, m);
             let slot = known_model_enabled.entry(mid.clone()).or_insert(false);
             if active {
                 *slot = true;
@@ -358,9 +364,11 @@ fn build_model_picker_entries_with_keypools(
             return false;
         };
         if let Some(item) = prov.models.iter().find(|m| m.id.trim() == model_id) {
-            return item.enabled;
+            return item.enabled
+                && !crate::agent_sync::provider_item_is_pure_passthrough(prov, item);
         }
         !prov.selection_mode.eq_ignore_ascii_case("allowlist")
+            && !crate::agent_sync::is_pure_passthrough_protocols(&prov.protocols)
     };
 
     let mut entries = Vec::new();
@@ -375,7 +383,9 @@ fn build_model_picker_entries_with_keypools(
 
     for item in detailed_models {
         let raw_id = item.id.trim().to_string();
-        if raw_id.is_empty() {
+        if raw_id.is_empty()
+            || crate::agent_sync::is_inference_model_pure_passthrough(item, &passthrough_ids)
+        {
             continue;
         }
 
@@ -560,7 +570,10 @@ fn build_model_picker_entries_with_keypools(
             prov.label.clone()
         };
         for m in &prov.models {
-            if !m.enabled || m.id.trim().is_empty() {
+            if !m.enabled
+                || m.id.trim().is_empty()
+                || crate::agent_sync::provider_item_is_pure_passthrough(prov, m)
+            {
                 continue;
             }
             let bare = m.id.trim().to_string();
@@ -3761,6 +3774,87 @@ mod tests {
             zenmux.reasoning_efforts.is_empty(),
             "provider with empty reasoning_efforts must not borrow efforts from another provider"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn model_picker_excludes_pure_passthrough_models_while_preserving_mixed_chat_models() {
+        let pm = ProviderModelsResponse {
+            providers: vec![ProviderModelsEntry {
+                plugin_id: "provider-zenmux".into(),
+                provider_id: "zenmux".into(),
+                label: "ZenMux".into(),
+                models: vec![
+                    ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        protocols: vec!["anthropic".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "omni-chat-embed".into(),
+                        protocols: vec!["openai_chat".into(), "embeddings".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                    ProviderModelItem {
+                        id: "text-embedding-3-large".into(),
+                        protocols: vec!["embeddings".into()],
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    },
+                ],
+                ..ProviderModelsEntry::default()
+            }],
+            ..ProviderModelsResponse::default()
+        };
+        let detailed = vec![
+            InferenceModelItem {
+                id: "claude-sonnet-4".into(),
+                protocols: vec!["anthropic".into()],
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux".into(),
+                    label: "ZenMux".into(),
+                }],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "omni-chat-embed".into(),
+                protocols: vec!["openai_chat".into(), "embeddings".into()],
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux".into(),
+                    label: "ZenMux".into(),
+                }],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "text-embedding-3-large".into(),
+                protocols: vec!["embeddings".into()],
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux".into(),
+                    label: "ZenMux".into(),
+                }],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "peer-gpu/bge-reranker-v2".into(),
+                owned_by: "peer:peer-gpu".into(),
+                protocols: vec!["rerank".into()],
+                ..InferenceModelItem::default()
+            },
+        ];
+
+        let entries = build_model_picker_entries(
+            &detailed,
+            &pm,
+            &serde_json::json!({}),
+            &ModelPolicyDto::default(),
+            "opencode",
+        );
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude-sonnet-4", "omni-chat-embed"]);
     }
 
     #[core::prelude::v1::test]

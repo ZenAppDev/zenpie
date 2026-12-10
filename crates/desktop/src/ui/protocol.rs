@@ -31,18 +31,15 @@ use crate::session::Command;
 /// Built-in native codec identifier returned by `GET /api/v1/protocol` (`ADR-0014`).
 const BUILTIN_PROTOCOL_ID: &str = "builtin";
 
-/// Canonical ordering of the four gateway-native inference protocols (`14-protocol-translation.md`).
+/// Canonical ordering of the four gateway-native chat inference protocols (`14-protocol-translation.md`).
 const GATEWAY_PROTOCOLS: [&str; 4] = ["openai_chat", "openai_responses", "anthropic", "gemini"];
 
-/// Normalize a protocol identifier to its canonical gateway form.
+/// Canonical ordering of the three non-chat same-protocol passthrough protocols (`passthrough-protocols-scope.md`).
+const PASSTHROUGH_GATEWAY_PROTOCOLS: [&str; 3] = ["embeddings", "rerank", "systemone"];
+
+/// Normalize a protocol identifier to its canonical gateway form (aligned with `zenpie_core::router::normalize_protocol`).
 pub(super) fn normalize_protocol_id(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "openai" | "openai_chat" | "openai-chat" => "openai_chat".into(),
-        "responses" | "openai_responses" | "openai-responses" => "openai_responses".into(),
-        "anthropic" | "claude" => "anthropic".into(),
-        "gemini" | "google" => "gemini".into(),
-        other => other.to_string(),
-    }
+    crate::agent_sync::normalize_protocol(raw)
 }
 
 /// Normalize a gateway inference address into a clean `http(s)://host:port` base URL without trailing `/`.
@@ -109,6 +106,36 @@ pub(super) fn protocol_spec(raw: &str) -> ProtocolSpec {
             method_path: "POST /v1beta/models/{model}:generateContent".into(),
             typical_clients: "Gemini SDK（流式用 :streamGenerateContent）".into(),
             usage_note: "同时兼容 /v1/models 与 publishers 路径别名".into(),
+        },
+        "embeddings" => ProtocolSpec {
+            id,
+            label: "Embeddings".into(),
+            short_label: "Embeddings".into(),
+            endpoint_path: Some("/v1/embeddings".into()),
+            method_path: "POST /v1/embeddings".into(),
+            typical_clients: "代码索引、本地 RAG、OpenAI / Voyage / Jina / vLLM 嵌入客户端".into(),
+            usage_note:
+                "同协议直通（保留 input / dimensions / encoding_format 等全部字段，不做跨协议转换）"
+                    .into(),
+        },
+        "rerank" => ProtocolSpec {
+            id,
+            label: "Rerank".into(),
+            short_label: "Rerank".into(),
+            endpoint_path: Some("/v1/rerank".into()),
+            method_path: "POST /v1/rerank".into(),
+            typical_clients: "检索重排客户端（兼容 Cohere / Jina / Voyage / vLLM 格式）".into(),
+            usage_note: "同协议直通（保留 query / documents / top_n 等全部字段，不做跨协议转换）"
+                .into(),
+        },
+        "systemone" => ProtocolSpec {
+            id,
+            label: "SystemOne".into(),
+            short_label: "SystemOne".into(),
+            endpoint_path: Some("/v1/systemone".into()),
+            method_path: "POST /v1/systemone".into(),
+            typical_clients: "TypeSafe Jev 结构化判定客户端与本机脚本".into(),
+            usage_note: "同协议直通（保留 state / questions 等全部字段，不做跨协议转换）".into(),
         },
         other => {
             let label = if other.is_empty() {
@@ -288,7 +315,7 @@ impl ProtocolMatrixModel {
         let mut raw_protocols = BTreeSet::new();
         for proto in &caps.protocols {
             let norm = normalize_protocol_id(proto);
-            if !norm.is_empty() {
+            if !norm.is_empty() && !PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&norm.as_str()) {
                 raw_protocols.insert(norm);
             }
         }
@@ -298,7 +325,12 @@ impl ProtocolMatrixModel {
         for pair in &caps.pairs {
             let from = normalize_protocol_id(&pair.from);
             let to = normalize_protocol_id(&pair.to);
-            if from.is_empty() || to.is_empty() || from == to {
+            if from.is_empty()
+                || to.is_empty()
+                || from == to
+                || PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&from.as_str())
+                || PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&to.as_str())
+            {
                 continue;
             }
             raw_protocols.insert(from.clone());
@@ -460,7 +492,10 @@ pub(super) fn summarize_configured_provider_protocols(
         }
         for raw in raw_protos {
             let norm = normalize_protocol_id(raw);
-            if !norm.is_empty() && seen.insert(norm.clone()) {
+            if !norm.is_empty()
+                && !PASSTHROUGH_GATEWAY_PROTOCOLS.contains(&norm.as_str())
+                && seen.insert(norm.clone())
+            {
                 configured_protocols.push(norm);
             }
         }
@@ -771,6 +806,89 @@ impl ProtocolDetailSheetView {
         section
     }
 
+    fn render_passthrough_section(
+        &self,
+        p: &Palette,
+        base_url: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut rows = tonal_section(p).overflow_hidden();
+        for (idx, proto_id) in PASSTHROUGH_GATEWAY_PROTOCOLS.iter().enumerate() {
+            let spec = protocol_spec(proto_id);
+            let full_url = build_gateway_endpoint_url(base_url, proto_id);
+            let copy_label = format!("{} 接口地址", spec.label);
+            let mut row = div()
+                .px(px(12.))
+                .py(px(9.))
+                .when(idx > 0, |d| {
+                    d.border_t_1().border_color(c(p.outline_variant()))
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .child(
+                                    text(type_scale::BODY, p.text_primary, spec.label.clone())
+                                        .font_weight(weight(600)),
+                                )
+                                .child(mono_chip(p, spec.method_path.clone(), cx))
+                                .child(subtle_pill(p, "仅同协议直通")),
+                        )
+                        .child(text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("{} · {}", spec.typical_clients, spec.usage_note),
+                        )),
+                );
+
+            if let Some(url) = full_url {
+                row = row.child(
+                    Button::new(SharedString::from(format!(
+                        "proto-sheet-copy-pass-{proto_id}"
+                    )))
+                    .label("复制")
+                    .icon(IconName::Copy)
+                    .ghost()
+                    .compact()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_text(url.clone(), &copy_label, cx);
+                    })),
+                );
+            }
+            rows = rows.child(row);
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_heading(
+                p,
+                IconName::Network,
+                "非对话推理协议 · 同协议直通端点（不参与跨协议互转）",
+                None,
+            ))
+            .child(rows)
+            .child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "复用同一把本地访问密钥、多密钥池切换、跨候选故障切换与单跳联邦转发；同步编程 AI 工具配置时自动剔除纯透传模型。",
+            ))
+    }
+
     fn render_endpoints_and_examples(
         &self,
         p: &Palette,
@@ -838,7 +956,7 @@ impl ProtocolDetailSheetView {
 
         // Model discovery endpoints note
         let models_line = format!(
-            "模型目录查询：GET {base_url}/v1/models（OpenAI/Responses，跨协议可达模型附带 translated: true） · GET {base_url}/v1beta/models（Gemini）"
+            "模型目录查询：GET {base_url}/v1/models（列出全部启用模型及 protocols，跨对话协议可达模型附带 translated: true） · GET {base_url}/v1beta/models（Gemini）"
         );
 
         // Example snippet switcher
@@ -1289,8 +1407,10 @@ impl Render for ProtocolDetailSheetView {
                             )),
                     ),
             )
-            // 2. Real M -> N matrix
+            // 2. Real M -> N matrix (4x4 CHAT_PROTOCOLS)
             .child(self.render_matrix_section(&p, &state, &matrix))
+            // 2b. Compact read-only same-protocol passthrough endpoints (/v1/embeddings, /v1/rerank, /v1/systemone)
+            .child(self.render_passthrough_section(&p, &base_url, cx))
             // 3. Copyable endpoints & curl snippets
             .child(self.render_endpoints_and_examples(&p, &base_url, &matrix, cx))
             // 4. What is translated & degradation rules
@@ -1947,9 +2067,26 @@ mod tests {
     fn normalizes_protocol_aliases_and_gateway_urls() {
         assert_eq!(normalize_protocol_id("openai"), "openai_chat");
         assert_eq!(normalize_protocol_id("OpenAI-Chat"), "openai_chat");
+        assert_eq!(normalize_protocol_id(" chat "), "openai_chat");
         assert_eq!(normalize_protocol_id("responses"), "openai_responses");
+        assert_eq!(
+            normalize_protocol_id("OpenAI-Responses"),
+            "openai_responses"
+        );
         assert_eq!(normalize_protocol_id("ANTHROPIC"), "anthropic");
+        assert_eq!(normalize_protocol_id("Claude"), "anthropic");
         assert_eq!(normalize_protocol_id("google"), "gemini");
+        assert_eq!(normalize_protocol_id("embedding"), "embeddings");
+        assert_eq!(normalize_protocol_id("OpenAI-Embeddings"), "embeddings");
+        assert_eq!(normalize_protocol_id("openai_embeddings"), "embeddings");
+        assert_eq!(normalize_protocol_id("reranking"), "rerank");
+        assert_eq!(normalize_protocol_id("Cohere_Rerank"), "rerank");
+        assert_eq!(normalize_protocol_id("openai_rerank"), "rerank");
+        assert_eq!(normalize_protocol_id("system_one"), "systemone");
+        assert_eq!(normalize_protocol_id("System-One"), "systemone");
+        assert_eq!(normalize_protocol_id("decisions"), "systemone");
+        assert_eq!(normalize_protocol_id("decision"), "systemone");
+        assert_eq!(normalize_protocol_id("JEV"), "systemone");
         assert_eq!(normalize_protocol_id("custom_proto"), "custom_proto");
 
         assert_eq!(
@@ -1977,8 +2114,50 @@ mod tests {
             Some("http://127.0.0.1:3625/v1beta/models/{model}:generateContent")
         );
         assert_eq!(
+            build_gateway_endpoint_url("127.0.0.1:3625", "embeddings").as_deref(),
+            Some("http://127.0.0.1:3625/v1/embeddings")
+        );
+        assert_eq!(
+            build_gateway_endpoint_url("127.0.0.1:3625", "cohere_rerank").as_deref(),
+            Some("http://127.0.0.1:3625/v1/rerank")
+        );
+        assert_eq!(
+            build_gateway_endpoint_url("127.0.0.1:3625", "decisions").as_deref(),
+            Some("http://127.0.0.1:3625/v1/systemone")
+        );
+        assert_eq!(
             build_gateway_endpoint_url("127.0.0.1:3625", "custom_proto"),
             None
+        );
+
+        let emb = protocol_spec("openai_embeddings");
+        assert_eq!(emb.id, "embeddings");
+        assert_eq!(emb.label, "Embeddings");
+        assert_eq!(emb.method_path, "POST /v1/embeddings");
+
+        let rrk = protocol_spec("reranking");
+        assert_eq!(rrk.id, "rerank");
+        assert_eq!(rrk.label, "Rerank");
+        assert_eq!(rrk.method_path, "POST /v1/rerank");
+
+        let sys1 = protocol_spec("jev");
+        assert_eq!(sys1.id, "systemone");
+        assert_eq!(sys1.label, "SystemOne");
+        assert_eq!(sys1.method_path, "POST /v1/systemone");
+
+        // Top 4x4 matrix stays strictly 4 CHAT_PROTOCOLS even if capabilities carry passthrough names.
+        let mut caps_with_pass = builtin_caps();
+        caps_with_pass.protocols.push("embeddings".into());
+        caps_with_pass.protocols.push("rerank".into());
+        caps_with_pass.protocols.push("systemone".into());
+        let matrix = ProtocolMatrixModel::from_capabilities(Some(&caps_with_pass));
+        assert_eq!(
+            matrix.protocols,
+            vec!["openai_chat", "openai_responses", "anthropic", "gemini"]
+        );
+        assert_eq!(
+            PASSTHROUGH_GATEWAY_PROTOCOLS,
+            ["embeddings", "rerank", "systemone"]
         );
     }
 
