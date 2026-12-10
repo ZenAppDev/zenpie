@@ -11,21 +11,26 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::{ElementExt as _, Transition, transition};
+use gpui_kit::base::{
+    Button as BaseButton, Checkbox as BaseCheckbox, CheckboxIndicator as BaseCheckboxIndicator,
+    ElementExt as _, Keyframe, Keyframes, Presence, StyledExt as _, Timing, TooltipDefaults,
+    Transition, animate_keyframes, transition,
+};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId,
-    Entity, Focusable as _, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px, svg,
+    Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId,
+    Entity, Focusable as _, Font, FontFeatures, FontStyle, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Toggled,
+    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, svg,
 };
 
-use crate::theme::{ZpTextStyled as _, zp_fonts, zp_tokens};
-use crate::tokens::px_to_rems;
+use crate::theme::{ZpTextStyled as _, tabular_nums_features, zp_fonts, zp_tokens};
+use crate::tokens::{TypeRole, px_to_rems};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -76,6 +81,758 @@ pub enum StatusTone {
 }
 
 // ============================================================================
+// 0. 空间约束与智能文本工具（The Last-Resort Truncation Rule）
+// ============================================================================
+
+/// 常见模型供应商与聚合路由路径前缀（`/` 或 Bedrock `.` 形式），用于消除重复展示噪声。
+const KNOWN_VENDOR_PATH_PREFIXES: &[&str] = &[
+    "anthropic",
+    "openai",
+    "google",
+    "deepseek",
+    "minimax",
+    "openrouter",
+    "zenmux",
+    "zenpie",
+    "mistral",
+    "mistralai",
+    "xai",
+    "x-ai",
+    "groq",
+    "qwen",
+    "moonshot",
+    "moonshotai",
+    "zhipu",
+    "zhipuai",
+    "ollama",
+    "meta",
+    "meta-llama",
+    "bedrock",
+    "vertex",
+    "vertex-ai",
+    "azure",
+    "together",
+    "fireworks",
+    "perplexity",
+    "cohere",
+    "accounts",
+    "models",
+];
+
+fn normalize_vendor_ctx(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    trimmed
+        .strip_prefix("provider-")
+        .unwrap_or(&trimmed)
+        .to_owned()
+}
+
+fn segment_matches_vendor(segment: &str, ctx_vendor: Option<&str>) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    if KNOWN_VENDOR_PATH_PREFIXES.contains(&lower.as_str()) {
+        return true;
+    }
+    if let Some(ctx) = ctx_vendor {
+        if lower == ctx {
+            return true;
+        }
+        if let Some(first) = ctx.split('-').next()
+            && !first.is_empty()
+            && lower == first
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() > prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn is_valid_calendar_date(year: &[u8], month: &[u8], day: &[u8]) -> bool {
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return false;
+    }
+    if !year.iter().all(u8::is_ascii_digit)
+        || !month.iter().all(u8::is_ascii_digit)
+        || !day.iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let y = (u16::from(year[0] - b'0') * 1000)
+        + (u16::from(year[1] - b'0') * 100)
+        + (u16::from(year[2] - b'0') * 10)
+        + u16::from(year[3] - b'0');
+    let m = u16::from(month[0] - b'0') * 10 + u16::from(month[1] - b'0');
+    let d = u16::from(day[0] - b'0') * 10 + u16::from(day[1] - b'0');
+    (2000..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d)
+}
+
+fn strip_trailing_model_date(mut s: &str) -> &str {
+    loop {
+        let bytes = s.as_bytes();
+        // `-YYYY-MM-DD` / `@YYYY-MM-DD` (11 bytes)
+        if bytes.len() > 11 {
+            let split = bytes.len() - 11;
+            let tail = &bytes[split..];
+            if (tail[0] == b'-' || tail[0] == b'@')
+                && tail[5] == b'-'
+                && tail[8] == b'-'
+                && is_valid_calendar_date(&tail[1..5], &tail[6..8], &tail[9..11])
+                && s.is_char_boundary(split)
+            {
+                s = &s[..split];
+                continue;
+            }
+        }
+        // `-YYYYMMDD` / `@YYYYMMDD` (9 bytes)
+        if bytes.len() > 9 {
+            let split = bytes.len() - 9;
+            let tail = &bytes[split..];
+            if (tail[0] == b'-' || tail[0] == b'@')
+                && is_valid_calendar_date(&tail[1..5], &tail[5..7], &tail[7..9])
+                && s.is_char_boundary(split)
+            {
+                s = &s[..split];
+                continue;
+            }
+        }
+        break;
+    }
+    s
+}
+
+/// 精简模型标识展示噪声（`The Last-Resort Truncation Rule`）：
+///
+/// 1. 剥离共享供应商路径前缀（如 `anthropic/`、`openai/`、聚合路由段或匹配的池前缀）及 Bedrock 点分前缀；
+/// 2. 当 `shared_vendor_prefix` 表明上下文已展示供应商图标时，剥离冗余家族前缀（如 `anthropic` 下的 `claude-`）；
+/// 3. 剥离尾部日期后缀（`-20250929`、`-2025-05-14`、`@20250101`）；
+/// 4. 完整保留可区分的模型核心名与版本号。
+#[must_use]
+pub fn strip_model_display_noise(model_id: &str, shared_vendor_prefix: Option<&str>) -> String {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let ctx_vendor = shared_vendor_prefix
+        .map(normalize_vendor_ctx)
+        .filter(|v| !v.is_empty());
+    let ctx_ref = ctx_vendor.as_deref();
+
+    let mut s = trimmed;
+
+    // 1. 剥离匹配上下文或已知供应商/网关的路径前缀（支持多层如 `openrouter/anthropic/...`）
+    while let Some((head, tail)) = s.split_once('/') {
+        if !tail.is_empty() && segment_matches_vendor(head, ctx_ref) {
+            s = tail;
+        } else {
+            break;
+        }
+    }
+
+    // 剥离 Bedrock 风格点分供应商前缀（如 `anthropic.claude-opus-4-6`）
+    if let Some((head, tail)) = s.split_once('.')
+        && !tail.is_empty()
+        && segment_matches_vendor(head, ctx_ref)
+    {
+        s = tail;
+    }
+
+    // 2. 当上下文已显示供应商图标时，剥离冗余家族前缀（保留 `gpt-` 等不可省略核心）
+    if let Some(ctx) = ctx_ref {
+        let mut stripped_family = false;
+        let family_prefixes: &[&str] = if ctx.contains("anthropic") || ctx.contains("claude") {
+            &["claude-", "anthropic-"]
+        } else if ctx.contains("deepseek") {
+            &["deepseek-"]
+        } else if ctx.contains("minimax") {
+            &["minimax-"]
+        } else if ctx.contains("mistral") {
+            &["mistral-"]
+        } else if ctx.contains("qwen") {
+            &["qwen-"]
+        } else if ctx.contains("kimi") {
+            &["kimi-"]
+        } else if ctx.contains("gemini") {
+            &["gemini-"]
+        } else if ctx.contains("openai") {
+            &["openai-"]
+        } else if ctx.contains("google") {
+            &["google-"]
+        } else if ctx.contains("zhipu") {
+            &["zhipu-"]
+        } else if ctx.contains("xai") {
+            &["xai-"]
+        } else {
+            &[]
+        };
+
+        for prefix in family_prefixes {
+            if let Some(rest) = strip_ascii_prefix_ignore_case(s, prefix)
+                && !rest.is_empty()
+            {
+                s = rest;
+                stripped_family = true;
+                break;
+            }
+        }
+
+        if !stripped_family {
+            let direct = format!("{ctx}-");
+            if let Some(rest) = strip_ascii_prefix_ignore_case(s, &direct)
+                && !rest.is_empty()
+            {
+                s = rest;
+            }
+        }
+    }
+
+    // 3. 剥离尾部日期后缀（`-20250929`、`-2025-05-14`、`@20250101`）
+    s = strip_trailing_model_date(s);
+
+    if s.is_empty() {
+        trimmed.to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+fn middle_truncate_preserving_tail(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let budget = max_chars - 1;
+    // 优先保护文件名后缀与扩展名（至少分配约 2/3 预算给尾部）
+    let head_len = if budget >= 4 { budget / 3 } else { 0 };
+    let tail_len = budget - head_len;
+    let mut out = String::with_capacity(text.len());
+    for &ch in &chars[..head_len] {
+        out.push(ch);
+    }
+    out.push('…');
+    for &ch in &chars[chars.len() - tail_len..] {
+        out.push(ch);
+    }
+    out
+}
+
+/// 头部 / 中部智能路径截断：优先保留 `~/` 或 `…/` 与末两级目录和完整文件名（如 `…/opencode/opencode.json`），
+/// 绝不在末尾硬切文件名。
+#[must_use]
+pub fn smart_truncate_path(path: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if path.chars().count() <= max_chars {
+        return path.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+
+    let sep = if path.contains('\\') && !path.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let (home_anchor, rest) = if let Some(stripped) = path.strip_prefix("~/") {
+        (Some(format!("~{sep}")), stripped)
+    } else if let Some(stripped) = path.strip_prefix("~\\") {
+        (Some(format!("~{sep}")), stripped)
+    } else {
+        (None, path)
+    };
+
+    let segs: Vec<&str> = rest.split(sep).filter(|s| !s.is_empty()).collect();
+    if segs.is_empty() {
+        return middle_truncate_preserving_tail(path, max_chars);
+    }
+    if segs.len() == 1 {
+        return middle_truncate_preserving_tail(segs[0], max_chars);
+    }
+
+    let file = segs[segs.len() - 1];
+    let parent = segs[segs.len() - 2];
+
+    // 1. 优先保留 `~/…/` + 尽量多（至少末两级）路径段与完整文件名
+    if let Some(ref home) = home_anchor {
+        for take in (2..segs.len()).rev() {
+            let joined = segs[segs.len() - take..].join(&sep.to_string());
+            let candidate = format!("{home}…{sep}{joined}");
+            if candidate.chars().count() <= max_chars {
+                return candidate;
+            }
+        }
+    }
+
+    // 2. 退一步保留 `…/` + 尽量多（至少末两级）路径段与完整文件名
+    for take in (2..=segs.len().saturating_sub(1)).rev() {
+        let joined = segs[segs.len() - take..].join(&sep.to_string());
+        let candidate = format!("…{sep}{joined}");
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+    }
+    // 两段路径（如 `dir/file.json`）在 `…/dir/file.json` 场景的兜底校验
+    if segs.len() == 2 {
+        let candidate = format!("…{sep}{parent}{sep}{file}");
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+    }
+
+    // 3. 空间更紧时压缩父目录首部，但保持完整文件名不被切碎（如 `…/long-skill…/SKILL.md`）
+    let file_chars = file.chars().count();
+    let fixed_with_parent = 2 + 1 + file_chars; // `…/` + `/` + file
+    if max_chars >= fixed_with_parent + 4 {
+        let parent_keep = max_chars - fixed_with_parent - 1; // 预留 1 字符给 `…`
+        let parent_head: String = parent.chars().take(parent_keep).collect();
+        return format!("…{sep}{parent_head}…{sep}{file}");
+    }
+
+    // 4. 仅保留 `~/…/<file>` 或 `…/<file>`，完整保护文件名
+    if let Some(ref home) = home_anchor {
+        let candidate = format!("{home}…{sep}{file}");
+        if candidate.chars().count() <= max_chars {
+            return candidate;
+        }
+    }
+    let ellipsis_file = format!("…{sep}{file}");
+    if ellipsis_file.chars().count() <= max_chars {
+        return ellipsis_file;
+    }
+    if file_chars <= max_chars {
+        return file.to_owned();
+    }
+
+    // 5. 极端窄宽下仍保护文件名扩展名与尾部
+    middle_truncate_preserving_tail(file, max_chars)
+}
+
+/// 紧凑格式化毫秒延迟：`< 10_000` 显示 `"{ms}ms"`，`>= 10_000` 转为 `"{:.1}s"`，永不截断精确数字。
+#[must_use]
+pub fn compact_latency_ms(ms: u32) -> String {
+    if ms >= 10_000 {
+        format!("{:.1}s", f64::from(ms) / 1000.0)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+/// 根据当前滚动偏移与最大可滚距离，判定首尾渐隐遮罩是否应显示。
+///
+/// GPUI `ScrollHandle::offset()` 向右/向下滚动时为负值，`max_offset()` 为非负值。
+#[inline]
+#[must_use]
+pub fn scroll_edge_fade_visibility(offset: Pixels, max_offset: Pixels) -> (bool, bool) {
+    let scrollable = max_offset > px(1.0);
+    let show_start = scrollable && offset < px(-1.0);
+    let show_end = scrollable && offset > px(1.0) - max_offset;
+    (show_start, show_end)
+}
+
+#[derive(Default)]
+struct OverflowMeasureState {
+    cached_text: SharedString,
+    cached_family: SharedString,
+    cached_size_bits: u32,
+    cached_weight_bits: u32,
+    cached_tabular: bool,
+    measured_width: Pixels,
+    has_bounds: bool,
+    overflows: bool,
+}
+
+/// 溢出感知提示文本（`The Last-Resort Truncation Rule` #4）：
+///
+/// 使用 `window.text_system().shape_line(...)` 缓存测量文本自然宽度，并在 `on_prepaint` 与实际可用宽度比对；
+/// **仅当文本真正被截断或已被提前精简（`full_text != text`）时才挂载 Tooltip**，杜绝对完整展示文本弹出重复提示。
+#[derive(IntoElement)]
+pub struct OverflowTooltipText {
+    id: ElementId,
+    text: SharedString,
+    full_text: Option<SharedString>,
+    role: Option<TypeRole>,
+    text_color: Option<Hsla>,
+    group_hover_color: Option<(SharedString, Hsla)>,
+    tabular_nums: bool,
+    available_width_hint: Option<Pixels>,
+    style: StyleRefinement,
+}
+
+impl OverflowTooltipText {
+    /// 创建单行截断且仅在溢出时显示 Tooltip 的文本元素。
+    pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            full_text: None,
+            role: None,
+            text_color: None,
+            group_hover_color: None,
+            tabular_nums: false,
+            available_width_hint: None,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    /// 指定完整原文（当展示文案已由 `strip_model_display_noise` 或 `smart_truncate_path` 精简时，
+    /// 即使展示文案未在容器内继续截断，也会在悬停时展示完整原文）。
+    pub fn full_text(mut self, full: impl Into<SharedString>) -> Self {
+        self.full_text = Some(full.into());
+        self
+    }
+
+    /// 设置排版角色（默认 `tokens.typography.body`）。
+    pub fn role(mut self, role: TypeRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// 设置文字颜色（默认 `tokens.colors.ink`）。
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.text_color = Some(color);
+        self
+    }
+
+    /// 设置所属悬停组激活时的文字提亮色（如 `ListRow` 的 `"row"` 或 `CheckboxGridCell` 的 `"grid-cell"`）。
+    pub fn group_hover_color(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.group_hover_color = Some((group.into(), color));
+        self
+    }
+
+    /// 启用 OpenType 等宽数字对齐（`tnum`）。
+    pub fn tabular_nums(mut self, enabled: bool) -> Self {
+        self.tabular_nums = enabled;
+        self
+    }
+
+    /// 提供可选的初始可用宽度提示（供首帧 `prepaint` 前预先判定是否溢出，后续由实际布局宽度精确覆盖）。
+    pub fn available_width_hint(mut self, width: Pixels) -> Self {
+        self.available_width_hint = Some(width);
+        self
+    }
+}
+
+impl Styled for OverflowTooltipText {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl fmt::Debug for OverflowTooltipText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverflowTooltipText")
+            .field("id", &self.id)
+            .field("text", &self.text)
+            .field("full_text", &self.full_text)
+            .finish()
+    }
+}
+
+impl RenderOnce for OverflowTooltipText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let c = tokens.colors;
+        let fonts = zp_fonts(cx);
+
+        let role = self.role.unwrap_or(tokens.typography.body);
+        let color = self.text_color.unwrap_or(c.ink);
+        let family = fonts.for_role(role.font_role);
+        let font_size_px = role.size.to_pixels(window.rem_size());
+        let size_bits = f32::from(font_size_px).to_bits();
+        let weight_bits = role.weight.0.to_bits();
+
+        let state_rc = window
+            .use_keyed_state((self.id.clone(), "overflow-measure"), cx, |_, _| {
+                Rc::new(RefCell::new(OverflowMeasureState::default()))
+            })
+            .read(cx)
+            .clone();
+
+        let measured_width = {
+            let mut st = state_rc.borrow_mut();
+            let needs_measure = st.cached_text != self.text
+                || st.cached_family != family
+                || st.cached_size_bits != size_bits
+                || st.cached_weight_bits != weight_bits
+                || st.cached_tabular != self.tabular_nums;
+            if needs_measure {
+                let width = if self.text.is_empty() {
+                    px(0.0)
+                } else {
+                    let features = if self.tabular_nums {
+                        tabular_nums_features()
+                    } else {
+                        FontFeatures::default()
+                    };
+                    let run = TextRun {
+                        len: self.text.len(),
+                        font: Font {
+                            family: family.clone(),
+                            features,
+                            fallbacks: None,
+                            weight: role.weight,
+                            style: FontStyle::Normal,
+                        },
+                        color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window
+                        .text_system()
+                        .shape_line(self.text.clone(), font_size_px, &[run], None)
+                        .width
+                };
+                st.cached_text = self.text.clone();
+                st.cached_family = family;
+                st.cached_size_bits = size_bits;
+                st.cached_weight_bits = weight_bits;
+                st.cached_tabular = self.tabular_nums;
+                st.measured_width = width;
+                if !st.has_bounds
+                    && let Some(hint) = self.available_width_hint
+                {
+                    st.overflows = width > hint + px(0.5);
+                }
+            }
+            st.measured_width
+        };
+
+        let already_shortened = self
+            .full_text
+            .as_ref()
+            .is_some_and(|full| full != &self.text);
+        let tip_text = self.full_text.unwrap_or_else(|| self.text.clone());
+        let show_tooltip =
+            !tip_text.is_empty() && (already_shortened || state_rc.borrow().overflows);
+        let show_delay = TooltipDefaults::global(cx).show_delay();
+        let prepaint_state = state_rc;
+
+        div()
+            .id(self.id)
+            .min_w_0()
+            .truncate()
+            .text_color(color)
+            .zp_text(role, &fonts)
+            .when(self.tabular_nums, |this| this.zp_tabular_nums())
+            .when_some(self.group_hover_color, |this, (group, hover_color)| {
+                this.group_hover(group, move |s| s.text_color(hover_color))
+            })
+            .refine_style(&self.style)
+            .on_prepaint(move |bounds, window, _cx| {
+                let mut st = prepaint_state.borrow_mut();
+                let clipped =
+                    bounds.size.width > px(0.0) && measured_width > bounds.size.width + px(0.5);
+                st.has_bounds = true;
+                if st.overflows != clipped {
+                    st.overflows = clipped;
+                    window.request_animation_frame();
+                }
+            })
+            .when(show_tooltip, |this| {
+                this.tooltip_show_delay(show_delay)
+                    .tooltip(move |window, cx| Tooltip::new(tip_text.clone()).build(window, cx))
+            })
+            .child(self.text)
+    }
+}
+
+/// 便捷构造 [`OverflowTooltipText`]（供视图层快速替换无条件 `.truncate().tooltip(...)`）。
+#[inline]
+pub fn render_overflow_tooltip_text(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    role: TypeRole,
+    color: Hsla,
+) -> OverflowTooltipText {
+    OverflowTooltipText::new(id, text).role(role).color(color)
+}
+
+/// 非交互式滚动边缘渐隐遮罩（`The Last-Resort Truncation Rule` #3）。
+///
+/// 作为 `relative()` 滚动容器的兄弟叠层挂载，无 hitbox（鼠标点击与滚轮完全穿透），
+/// 仅在仍有更多内容的一侧渲染 `16–20px` 的 `surface -> transparent` 线性渐变。
+#[derive(IntoElement)]
+pub struct ScrollEdgeFade {
+    id: Option<ElementId>,
+    axis: Axis,
+    surface: Hsla,
+    fade_size: Pixels,
+    show_start: bool,
+    show_end: bool,
+}
+
+impl ScrollEdgeFade {
+    /// 创建水平滚动区左右渐隐遮罩（默认宽 `20px`）。
+    pub fn horizontal(surface: Hsla) -> Self {
+        Self {
+            id: None,
+            axis: Axis::Horizontal,
+            surface,
+            fade_size: px(20.0),
+            show_start: false,
+            show_end: false,
+        }
+    }
+
+    /// 创建垂直滚动区上下渐隐遮罩（默认高 `20px`）。
+    pub fn vertical(surface: Hsla) -> Self {
+        Self {
+            id: None,
+            axis: Axis::Vertical,
+            surface,
+            fade_size: px(20.0),
+            show_start: false,
+            show_end: false,
+        }
+    }
+
+    /// 绑定稳定 `ElementId` 以启用 `120ms` 透明度平滑显隐过渡（不传时立即显隐）。
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// 设置渐隐带宽度（水平）或高度（垂直），规范建议 `16–20px`。
+    pub fn fade_size(mut self, size: Pixels) -> Self {
+        self.fade_size = size;
+        self
+    }
+
+    /// 是否显示起点侧（左 / 上）渐隐遮罩。
+    pub fn show_start(mut self, show: bool) -> Self {
+        self.show_start = show;
+        self
+    }
+
+    /// 是否显示终点侧（右 / 下）渐隐遮罩。
+    pub fn show_end(mut self, show: bool) -> Self {
+        self.show_end = show;
+        self
+    }
+
+    /// 直接从 GPUI `ScrollHandle` 派生首尾渐隐显隐状态。
+    pub fn from_scroll_handle(mut self, handle: &ScrollHandle) -> Self {
+        let offset = handle.offset();
+        let max_offset = handle.max_offset();
+        let (show_start, show_end) = match self.axis {
+            Axis::Horizontal => scroll_edge_fade_visibility(offset.x, max_offset.x),
+            Axis::Vertical => scroll_edge_fade_visibility(offset.y, max_offset.y),
+        };
+        self.show_start = show_start;
+        self.show_end = show_end;
+        self
+    }
+}
+
+impl fmt::Debug for ScrollEdgeFade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScrollEdgeFade")
+            .field("axis", &self.axis)
+            .field("fade_size", &self.fade_size)
+            .field("show_start", &self.show_start)
+            .field("show_end", &self.show_end)
+            .finish()
+    }
+}
+
+impl RenderOnce for ScrollEdgeFade {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let (start_opacity, end_opacity) = if let Some(id) = self.id {
+            let policy = Transition::new(tokens.motion.hover).easing(tokens.motion.gpui_ease_out());
+            let start = transition(
+                (id.clone(), "fade-start"),
+                if self.show_start { 1.0_f32 } else { 0.0_f32 },
+                policy.clone(),
+                window,
+                cx,
+            );
+            let end = transition(
+                (id, "fade-end"),
+                if self.show_end { 1.0_f32 } else { 0.0_f32 },
+                policy,
+                window,
+                cx,
+            );
+            (start, end)
+        } else {
+            (
+                if self.show_start { 1.0_f32 } else { 0.0_f32 },
+                if self.show_end { 1.0_f32 } else { 0.0_f32 },
+            )
+        };
+
+        let surface = self.surface;
+        let transparent = surface.opacity(0.0);
+        let angle = match self.axis {
+            Axis::Horizontal => 90.0,
+            Axis::Vertical => 180.0,
+        };
+        let fade_size = self.fade_size;
+        let axis = self.axis;
+
+        div()
+            .absolute()
+            .inset_0()
+            .when(start_opacity > 0.005, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .map(|el| match axis {
+                            Axis::Horizontal => el.top_0().bottom_0().left_0().w(fade_size),
+                            Axis::Vertical => el.left_0().right_0().top_0().h(fade_size),
+                        })
+                        .opacity(start_opacity)
+                        .bg(linear_gradient(
+                            angle,
+                            linear_color_stop(surface, 0.0),
+                            linear_color_stop(transparent, 1.0),
+                        )),
+                )
+            })
+            .when(end_opacity > 0.005, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .map(|el| match axis {
+                            Axis::Horizontal => el.top_0().bottom_0().right_0().w(fade_size),
+                            Axis::Vertical => el.left_0().right_0().bottom_0().h(fade_size),
+                        })
+                        .opacity(end_opacity)
+                        .bg(linear_gradient(
+                            angle,
+                            linear_color_stop(transparent, 0.0),
+                            linear_color_stop(surface, 1.0),
+                        )),
+                )
+            })
+    }
+}
+
+// ============================================================================
 // 1. ZpButton
 // ============================================================================
 
@@ -89,7 +846,7 @@ pub enum ZpButtonVariant {
     Primary,
     /// 幽灵按钮：无底无框、`ink-2` 字。
     Ghost,
-    /// 危险按钮：`err-soft` 底、`err-line` 描边、`err` 字（不可逆操作二次确认）。
+    /// 危险按钮：`err-soft` 底、`err-line` 描边、`err-fg` 字（WCAG AA，不可逆操作二次确认）。
     Danger,
 }
 
@@ -105,19 +862,22 @@ pub enum ZpButtonSize {
     Icon,
 }
 
-/// ZenPie 按钮组件（`DESIGN.md` Buttons 规范）。
+/// ZenPie 按钮组件（`DESIGN.md` Buttons 规范，底层复基 `gpui_kit::base::Button`）。
 #[derive(IntoElement)]
 pub struct ZpButton {
     id: ElementId,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     icon: Option<IconName>,
     icon_path: Option<SharedString>,
     variant: ZpButtonVariant,
     size: ZpButtonSize,
     fixed_width: Option<Pixels>,
     disabled: bool,
+    selected: bool,
     confirm_pending: bool,
     tooltip_text: Option<SharedString>,
+    tooltip_show_delay: Option<Duration>,
     on_click: Option<ClickHandler>,
 }
 
@@ -127,14 +887,17 @@ impl ZpButton {
         Self {
             id: id.into(),
             label: None,
+            accessibility_label: None,
             icon: None,
             icon_path: None,
             variant: ZpButtonVariant::Default,
             size: ZpButtonSize::Normal,
             fixed_width: None,
             disabled: false,
+            selected: false,
             confirm_pending: false,
             tooltip_text: None,
+            tooltip_show_delay: None,
             on_click: None,
         }
     }
@@ -142,6 +905,12 @@ impl ZpButton {
     /// 设置按钮文案（按 Copy 规范采用“对象名”或“动词 + 对象”）。
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// 设置无障碍朗读名称（图标按钮未传时自动回退至 `tooltip`）。
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -160,6 +929,12 @@ impl ZpButton {
     /// 切换为主按钮变体。
     pub fn primary(mut self) -> Self {
         self.variant = ZpButtonVariant::Primary;
+        self
+    }
+
+    /// 切换为次级默认按钮变体（`slab` 底 + `line-strong` 描边）。
+    pub fn secondary(mut self) -> Self {
+        self.variant = ZpButtonVariant::Default;
         self
     }
 
@@ -206,19 +981,31 @@ impl ZpButton {
         self
     }
 
+    /// 设置持久选中态（例如对应浮层或菜单展开时的触发按钮）。
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
     /// 危险按钮第二次点击确认待命态（实心 `err` 底色提示即将执行不可逆操作）。
     pub fn confirm_pending(mut self, pending: bool) -> Self {
         self.confirm_pending = pending;
         self
     }
 
-    /// 设置悬停提示。
+    /// 设置悬停提示（遵循全局 `TooltipDefaults` 预热延迟）。
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip_text = Some(text.into());
         self
     }
 
-    /// 注册点击回调（禁用态下不触发）。
+    /// 覆盖该按钮的 Tooltip 显示延迟（默认读取 `TooltipDefaults::global(cx)`）。
+    pub fn tooltip_show_delay(mut self, delay: Duration) -> Self {
+        self.tooltip_show_delay = Some(delay);
+        self
+    }
+
+    /// 注册点击回调（禁用态下不触发；支持鼠标点击与键盘 Enter/Space）。
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -234,12 +1021,6 @@ impl RenderOnce for ZpButton {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        let focus_handle = window
-            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
         let pressed_state = window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| false);
         let is_pressed = !self.disabled && *pressed_state.read(cx);
 
@@ -252,13 +1033,15 @@ impl RenderOnce for ZpButton {
             cx,
         );
 
-        let (bg, fg, border_color, hover_bg, hover_fg, active_bg) = match self.variant {
+        let (bg, fg, border_color, hover_bg, hover_fg, active_bg, selected_bg) = match self.variant
+        {
             ZpButtonVariant::Default => (
                 c.slab,
                 c.ink,
                 Some(c.line_strong),
                 c.hover_on(c.slab),
                 c.ink,
+                c.pressed_on(c.slab),
                 c.pressed_on(c.slab),
             ),
             ZpButtonVariant::Primary => (
@@ -268,6 +1051,7 @@ impl RenderOnce for ZpButton {
                 c.ink.opacity(0.88),
                 c.ink_inv,
                 c.ink.opacity(0.80),
+                c.ink.opacity(0.84),
             ),
             ZpButtonVariant::Ghost => (
                 c.bench.opacity(0.0),
@@ -275,6 +1059,7 @@ impl RenderOnce for ZpButton {
                 None,
                 c.hover,
                 c.ink,
+                c.pressed,
                 c.pressed,
             ),
             ZpButtonVariant::Danger => (
@@ -286,7 +1071,7 @@ impl RenderOnce for ZpButton {
                 if self.confirm_pending {
                     c.ink_inv
                 } else {
-                    c.err
+                    c.err_fg
                 },
                 Some(if self.confirm_pending {
                     c.err
@@ -301,13 +1086,19 @@ impl RenderOnce for ZpButton {
                 if self.confirm_pending {
                     c.ink_inv
                 } else {
-                    c.err
+                    c.err_fg
+                },
+                if self.confirm_pending {
+                    c.err.opacity(0.80)
+                } else {
+                    c.err_line
                 },
                 c.err_line,
             ),
         };
 
         let disabled = self.disabled;
+        let selected = self.selected && !disabled;
         let icon_size = match self.size {
             ZpButtonSize::Small => px_to_rems(13.0),
             ZpButtonSize::Normal | ZpButtonSize::Icon => px_to_rems(14.0),
@@ -326,7 +1117,24 @@ impl RenderOnce for ZpButton {
             c.ink
         };
         let focus_stroke_width = tokens.layout.focus_stroke_width;
-        let surface_bg = if press_t > 0.01 { active_bg } else { bg };
+        let resting_bg = if selected { selected_bg } else { bg };
+        let surface_bg = if is_pressed || press_t > 0.01 {
+            active_bg
+        } else {
+            resting_bg
+        };
+        let effective_fg = if selected { hover_fg } else { fg };
+        let disabled_opacity = match self.variant {
+            ZpButtonVariant::Primary => 0.30,
+            _ => 0.45,
+        };
+        let tooltip_delay = self
+            .tooltip_show_delay
+            .unwrap_or_else(|| TooltipDefaults::global(cx).show_delay());
+        let a11y_label = self
+            .accessibility_label
+            .or_else(|| self.label.clone())
+            .or_else(|| self.tooltip_text.clone());
 
         let press_down = pressed_state.clone();
         let press_up = pressed_state.clone();
@@ -341,41 +1149,43 @@ impl RenderOnce for ZpButton {
             .rounded(tokens.radius.md)
             .bg(surface_bg)
             .when_some(border_color, |this, bc| this.border_1().border_color(bc))
-            .when(!disabled && press_t <= 0.01, |this| {
-                this.group_hover("zp-btn", move |s| s.bg(hover_bg))
-            });
+            .when(
+                !disabled && !selected && !is_pressed && press_t <= 0.01,
+                |this| this.group_hover("zp-btn", move |s| s.bg(hover_bg)),
+            );
 
         let mut content = h_flex()
             .relative()
             .items_center()
             .justify_center()
             .gap(tokens.spacing.xs)
-            .top(px(press_t * 0.5));
+            .top(px(press_t));
 
         if let Some(path) = self.icon_path {
             content = content.child(
                 svg()
                     .path(path)
                     .size(icon_size)
-                    .text_color(fg)
+                    .text_color(effective_fg)
                     .flex_shrink_0(),
             );
         } else if let Some(icon) = self.icon {
-            content = content.child(Icon::new(icon).size(icon_size).text_color(fg));
+            content = content.child(Icon::new(icon).size(icon_size).text_color(effective_fg));
         }
         if let Some(label) = self.label {
             content = content.child(label);
         }
 
-        h_flex()
-            .id(self.id)
+        BaseButton::new(self.id)
+            .disabled(disabled)
+            .selected(selected)
+            .when_some(a11y_label, |this, label| this.accessibility_label(label))
+            .styles(move |styles| styles.disabled(move |style| style.opacity(disabled_opacity)))
             .group("zp-btn")
             .relative()
             .flex_shrink_0()
-            .items_center()
-            .justify_center()
             .rounded(tokens.radius.md)
-            .text_color(fg)
+            .text_color(effective_fg)
             .zp_text(tokens.typography.control, &fonts)
             .whitespace_nowrap()
             .map(|this| match self.size {
@@ -384,57 +1194,48 @@ impl RenderOnce for ZpButton {
                 ZpButtonSize::Icon => this.size(tokens.height.control),
             })
             .when_some(self.fixed_width, |this, w| this.w(w).overflow_hidden())
+            .hover(move |s| s.text_color(hover_fg))
+            .active(move |s| s.text_color(hover_fg))
             .when(!disabled, |this| {
-                this.track_focus(&focus_handle)
-                    .hover(move |s| s.text_color(hover_fg))
-                    .focus_visible(move |s| {
-                        s.shadow(inset_focus_shadow(focus_ring_color, focus_stroke_width))
-                    })
-            })
-            .when(disabled, |this| {
-                this.opacity(match self.variant {
-                    ZpButtonVariant::Primary => 0.30,
-                    _ => 0.45,
+                this.focus_visible(move |s| {
+                    s.shadow(inset_focus_shadow(focus_ring_color, focus_stroke_width))
                 })
-            })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                // 防止标题栏内点击按钮触发窗口拖动
-                window.prevent_default();
-                if !disabled {
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    // 防止标题栏内点击按钮触发窗口拖动
+                    window.prevent_default();
                     press_down.update(cx, |v, cx| {
                         if !*v {
                             *v = true;
                             cx.notify();
                         }
                     });
-                }
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    press_up.update(cx, |v, cx| {
+                        if *v {
+                            *v = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                    press_up_out.update(cx, |v, cx| {
+                        if *v {
+                            *v = false;
+                            cx.notify();
+                        }
+                    });
+                })
             })
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                press_up.update(cx, |v, cx| {
-                    if *v {
-                        *v = false;
-                        cx.notify();
-                    }
-                });
+            .when_some(self.on_click, |this, handler| {
+                this.on_click(move |ev, window, cx| {
+                    handler(ev, window, cx);
+                })
             })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                press_up_out.update(cx, |v, cx| {
-                    if *v {
-                        *v = false;
-                        cx.notify();
-                    }
-                });
-            })
-            .when_some(
-                if disabled { None } else { self.on_click },
-                |this, handler| {
-                    this.on_click(move |ev, window, cx| {
-                        handler(ev, window, cx);
-                    })
-                },
-            )
             .when_some(self.tooltip_text, |this, tip| {
-                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                this.tooltip_show_delay(tooltip_delay)
+                    .tooltip_show_delay(TooltipDefaults::global(cx).show_delay())
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .child(surface_layer)
             .child(content)
@@ -764,15 +1565,21 @@ impl RenderOnce for SegmentedUnderline {
             rendered_items.push(
                 div()
                     .id((group_id.clone(), item.id.clone()))
+                    .when(cfg!(test), {
+                        let tab_id = item.id.clone();
+                        move |this| this.debug_selector(move || format!("zp-seg-tab-{tab_id}"))
+                    })
+                    .role(Role::Tab)
+                    .aria_selected(active)
                     .relative()
                     .h(tokens.height.control)
-                    .px(tokens.spacing.xs)
-                    .min_w(px(28.0))
+                    .px_0()
                     .rounded(tokens.radius.sm)
                     .flex()
                     .items_center()
                     .justify_center()
                     .gap(tokens.spacing.xs)
+                    .whitespace_nowrap()
                     .text_color(text_color)
                     .zp_text(tokens.typography.control, &fonts)
                     .track_focus(&focus_handle)
@@ -793,17 +1600,21 @@ impl RenderOnce for SegmentedUnderline {
                             div()
                                 .text_color(c.ink_3)
                                 .zp_text(tokens.typography.label, &fonts)
+                                .zp_tabular_nums()
                                 .child(n.to_string()),
                         )
                     })
-                    .when_some(dot_color, |this, dc| {
-                        this.child(
-                            div()
-                                .size(tokens.layout.status_dot_size)
-                                .rounded(tokens.radius.full)
-                                .bg(dc),
-                        )
-                    })
+                    // 绝对定位固定槽位 + 透明度显隐：状态点显隐绝不挤动右侧兄弟页签（The Fixed Position Rule）
+                    .child(
+                        div()
+                            .absolute()
+                            .top_1()
+                            .right(px_to_rems(-6.0))
+                            .size(tokens.layout.status_dot_size)
+                            .rounded(tokens.radius.full)
+                            .bg(dot_color.unwrap_or(c.warn))
+                            .opacity(if dot_color.is_some() { 1.0 } else { 0.0 }),
+                    )
                     // 首帧尚未量测 bounds 时先以静态底线兜底，确保无头首帧即完整呈现
                     .when(active && !has_sliding, |this| {
                         this.child(
@@ -821,9 +1632,10 @@ impl RenderOnce for SegmentedUnderline {
 
         h_flex()
             .id(self.id)
+            .role(Role::TabList)
             .relative()
             .items_center()
-            .gap(tokens.spacing.md)
+            .gap(tokens.spacing.lg)
             .on_prepaint(move |bounds, window, cx| {
                 let mut b = container_bounds.borrow_mut();
                 let was_measured = b.measured;
@@ -941,9 +1753,9 @@ impl RenderOnce for PageHead {
 
         let readout_color = match self.readout_tone {
             StatusTone::Neutral => c.ink,
-            StatusTone::Live => c.live,
-            StatusTone::Warn => c.warn,
-            StatusTone::Err => c.err,
+            StatusTone::Live => c.live_fg,
+            StatusTone::Warn => c.warn_fg,
+            StatusTone::Err => c.err_fg,
         };
         let formatted_denom = self.readout_denominator.map(|denom| {
             let trimmed = denom.trim();
@@ -971,25 +1783,34 @@ impl RenderOnce for PageHead {
                     .gap(tokens.spacing.xl)
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .items_baseline()
                             .gap(tokens.spacing.xs)
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(readout_color)
                                     .zp_text(tokens.typography.readout, &fonts)
+                                    .zp_tabular_nums()
                                     .child(self.readout),
                             )
                             .when_some(formatted_denom, |this, denom| {
                                 this.child(
                                     div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_color(c.ink_3)
                                         .zp_text(tokens.typography.label, &fonts)
+                                        .zp_tabular_nums()
                                         .child(denom),
                                 )
                             })
                             .when_some(self.readout_unit, |this, unit| {
                                 this.child(
                                     div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_color(c.ink_3)
                                         .zp_text(tokens.typography.label, &fonts)
                                         .child(unit),
@@ -999,22 +1820,26 @@ impl RenderOnce for PageHead {
                     .children(self.kvs.into_iter().map(|kv| {
                         let val_color = match kv.tone {
                             StatusTone::Neutral => c.ink,
-                            StatusTone::Live => c.live,
-                            StatusTone::Warn => c.warn,
-                            StatusTone::Err => c.err,
+                            StatusTone::Live => c.live_fg,
+                            StatusTone::Warn => c.warn_fg,
+                            StatusTone::Err => c.err_fg,
                         };
                         v_flex()
+                            .flex_shrink_0()
                             .gap(tokens.spacing.xxs)
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.label, &fonts)
                                     .child(kv.key),
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(val_color)
                                     .zp_text(tokens.typography.name, &fonts)
+                                    .zp_tabular_nums()
                                     .child(kv.value),
                             )
                     })),
@@ -1052,6 +1877,7 @@ pub struct ListRow {
     leading_icon_path: Option<SharedString>,
     middle: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    stop_propagation: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -1070,6 +1896,7 @@ impl ListRow {
             leading_icon_path: None,
             middle: None,
             trailing: None,
+            stop_propagation: true,
             on_click: None,
         }
     }
@@ -1130,6 +1957,12 @@ impl ListRow {
         self
     }
 
+    /// 控制点击行时是否阻止事件向父级空白区域冒泡（默认 `true`，避免点击列表行误触发父级空白处关闭抽屉）。
+    pub fn stop_propagation(mut self, stop: bool) -> Self {
+        self.stop_propagation = stop;
+        self
+    }
+
     /// 注册点击事件。
     pub fn on_click(
         mut self,
@@ -1156,8 +1989,8 @@ impl RenderOnce for ListRow {
         };
         let icon_color = if self.unused { c.ink_3 } else { c.ink };
         let selected = self.selected;
+        let stop_propagation = self.stop_propagation;
         let row_id = self.id.clone();
-        let title_tip = self.title.clone();
         let subtitle_role = if self.subtitle_is_sans {
             tokens.typography.label
         } else {
@@ -1182,7 +2015,12 @@ impl RenderOnce for ListRow {
                     .active(move |s| s.bg(c.pressed_on(bg)))
             })
             .when_some(self.on_click, |this, cb| {
-                this.on_click(move |ev, window, cx| cb(ev, window, cx))
+                this.on_click(move |ev, window, cx| {
+                    if stop_propagation {
+                        cx.stop_propagation();
+                    }
+                    cb(ev, window, cx);
+                })
             })
             .child(
                 h_flex()
@@ -1212,17 +2050,13 @@ impl RenderOnce for ListRow {
                                     .items_center()
                                     .gap(tokens.spacing.sm)
                                     .child(
-                                        div()
-                                            .id((row_id.clone(), "title"))
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(title_color)
-                                            .group_hover("row", move |s| s.text_color(c.ink))
-                                            .zp_text(tokens.typography.name, &fonts)
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(title_tip.clone()).build(window, cx)
-                                            })
-                                            .child(self.title),
+                                        OverflowTooltipText::new(
+                                            (row_id.clone(), "title"),
+                                            self.title,
+                                        )
+                                        .role(tokens.typography.name)
+                                        .color(title_color)
+                                        .group_hover_color("row", c.ink),
                                     )
                                     .when(self.unused && self.unused_tag, |this| {
                                         this.child(
@@ -1235,17 +2069,11 @@ impl RenderOnce for ListRow {
                                     }),
                             )
                             .when_some(self.subtitle, |this, sub| {
-                                let sub_tip = sub.clone();
                                 this.child(
-                                    div()
-                                        .id((row_id, "subtitle"))
-                                        .truncate()
-                                        .text_color(c.ink_3)
-                                        .zp_text(subtitle_role, &fonts)
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(sub_tip.clone()).build(window, cx)
-                                        })
-                                        .child(sub),
+                                    OverflowTooltipText::new((row_id, "subtitle"), sub)
+                                        .role(subtitle_role)
+                                        .color(c.ink_3)
+                                        .w_full(),
                                 )
                             }),
                     )
@@ -1359,9 +2187,9 @@ impl RenderOnce for DetailDrawer {
         let m = tokens.motion;
 
         let drawer_id = self.id.clone();
-        let title_tip = self.title.clone();
         let drawer_w_px = tokens.layout.drawer_width.to_pixels(window.rem_size());
         let closing = self.closing;
+        let has_subtitle = self.subtitle.is_some();
 
         let close_btn = ZpButton::new((drawer_id.clone(), "close"))
             .icon_only()
@@ -1371,35 +2199,76 @@ impl RenderOnce for DetailDrawer {
                 btn.on_click(move |ev, window, cx| cb(ev, window, cx))
             });
 
-        let body_content: AnyElement = match self.content_key {
-            Some(key) => v_flex()
-                .w_full()
-                .children(self.body)
-                .with_animation(
-                    (drawer_id.clone(), key),
-                    Animation::new(m.drawer_switch).with_easing(easing_fn(m.gpui_ease_out())),
-                    |this, delta| this.opacity(delta),
-                )
-                .into_any_element(),
-            None => v_flex().w_full().children(self.body).into_any_element(),
+        // 抽屉保持打开状态下切换对象时，通过 Keyframes 执行 160ms 原地轻滑 + 0.35->1.0 淡入（零白闪）
+        let (content_opacity, content_offset_x) = match self.content_key {
+            Some(key) => {
+                let swap_state = window.use_keyed_state(
+                    (drawer_id.clone(), "content-swap-state"),
+                    cx,
+                    |_, _| (key.clone(), 0u64),
+                );
+                let epoch = {
+                    let needs_bump = swap_state.read(cx).0 != key;
+                    if needs_bump {
+                        swap_state.update(cx, |(last_key, epoch), _| {
+                            *last_key = key.clone();
+                            *epoch = epoch.wrapping_add(1);
+                        });
+                    }
+                    swap_state.read(cx).1
+                };
+                if epoch == 0 {
+                    (1.0_f32, px(0.0))
+                } else if let Ok(frames) =
+                    Keyframes::try_new([Keyframe::new(0.0, 0.0_f32), Keyframe::new(1.0, 1.0_f32)])
+                {
+                    let sampled = animate_keyframes(
+                        (
+                            drawer_id.clone(),
+                            SharedString::from(format!("swap-{epoch}")),
+                        ),
+                        &frames,
+                        Timing::new(m.drawer_switch).ease(m.gpui_ease_out()),
+                        window,
+                        cx,
+                    );
+                    let t = sampled.value.clamp(0.0, 1.0);
+                    (0.35 + 0.65 * t, px(8.0 * (1.0 - t)))
+                } else {
+                    (1.0_f32, px(0.0))
+                }
+            }
+            None => (1.0_f32, px(0.0)),
         };
 
-        let slide_anim_id = (
-            drawer_id.clone(),
-            if closing { "slide-exit" } else { "slide-enter" },
-        );
+        let body_content = v_flex()
+            .relative()
+            .left(content_offset_x)
+            .opacity(content_opacity)
+            .w_full()
+            .children(self.body);
+
+        // 基于 gpui_kit::base::Presence 的可打断抽屉进出场（64px 滑程，240ms 进 / 180ms 出，ease-drawer）
         let slide_duration = if closing {
             m.drawer_exit
         } else {
             m.drawer_enter
         };
+        let presence = Presence::new((drawer_id.clone(), "presence"), !closing)
+            .transition(Transition::new(slide_duration).easing(m.gpui_ease_drawer()))
+            .sample(window, cx);
+        let p = presence.progress.clamp(0.0, 1.0);
         let drawer_shadows = tokens.shadow.drawer_shadows();
-        // 16px 右缘精密滑移距离：兼顾 240ms/180ms ease-drawer 空间连贯感与首帧立即可交互
-        let slide_travel = px(16.0).min(drawer_w_px);
+        let slide_travel = px(64.0).min(drawer_w_px);
+        let slide_offset = slide_travel * (1.0 - p);
+        let drawer_opacity = if closing { p } else { 0.15 + 0.85 * p };
 
         v_flex()
             .id(self.id)
             .relative()
+            .left(slide_offset)
+            .opacity(drawer_opacity)
+            .shadow(scale_shadows(&drawer_shadows, drawer_opacity.powi(3)))
             .w(tokens.layout.drawer_width)
             .h_full()
             .flex_shrink_0()
@@ -1410,17 +2279,21 @@ impl RenderOnce for DetailDrawer {
                 // 避免点击抽屉内部冒泡到列表空白处误关抽屉
                 cx.stop_propagation();
             })
-            // 自适应高度标题栏（min_h 50px，15px Headline + 可选 17px 品牌图标 + 自动换行 mono 副标题）
+            // 标题栏（min_h 56px 对齐 4px 网格与 SyncDiffModal，Title 18px/600 + 可选 17px 品牌图标 + 自动换行 mono 副标题）
             .child(
                 h_flex()
+                    .when(cfg!(test), |this| {
+                        this.debug_selector(|| "zp-drawer-header".to_owned())
+                    })
                     .w_full()
-                    .min_h(px_to_rems(50.0))
+                    .min_h(tokens.height.list_row)
                     .flex_shrink_0()
                     .px(tokens.spacing.xl)
                     .py(tokens.spacing.md)
                     .border_b_1()
                     .border_color(c.line)
-                    .items_start()
+                    .when(has_subtitle, |this| this.items_start())
+                    .when(!has_subtitle, |this| this.items_center())
                     .justify_between()
                     .gap(tokens.spacing.md)
                     .child(
@@ -1443,17 +2316,13 @@ impl RenderOnce for DetailDrawer {
                                         )
                                     })
                                     .child(
-                                        div()
-                                            .id((drawer_id.clone(), "title"))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(c.ink)
-                                            .zp_text(tokens.typography.headline, &fonts)
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(title_tip.clone()).build(window, cx)
-                                            })
-                                            .child(self.title),
+                                        OverflowTooltipText::new(
+                                            (drawer_id.clone(), "title"),
+                                            self.title,
+                                        )
+                                        .role(tokens.typography.title)
+                                        .color(c.ink)
+                                        .flex_1(),
                                     ),
                             )
                             .when_some(self.subtitle, |this, sub| {
@@ -1495,20 +2364,6 @@ impl RenderOnce for DetailDrawer {
                         .child(footer),
                 )
             })
-            .with_animation(
-                slide_anim_id,
-                Animation::new(slide_duration).with_easing(easing_fn(m.gpui_ease_drawer())),
-                move |this, delta| {
-                    let (offset, opacity) = if closing {
-                        (slide_travel * delta, 1.0 - delta)
-                    } else {
-                        (slide_travel * (1.0 - delta), 0.12 + 0.88 * delta)
-                    };
-                    this.left(offset)
-                        .opacity(opacity)
-                        .shadow(scale_shadows(&drawer_shadows, opacity.powi(3)))
-                },
-            )
     }
 }
 
@@ -1586,10 +2441,12 @@ impl RenderOnce for MeterSegments {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        let ((w, h), radius, solid_color) = match self.size {
-            MeterSize::Small => (tokens.layout.meter_small, tokens.radius.px, c.ink_2),
-            MeterSize::Large => (tokens.layout.meter_large, tokens.radius.xs, c.ink),
+        // 健康竖条统一采用更克制的 c.ink_2（对齐 HTML Demo 与 DESIGN.md:225），悬停时温和提亮并纵向强调 +2px
+        let ((w, h), radius) = match self.size {
+            MeterSize::Small => (tokens.layout.meter_small, tokens.radius.px),
+            MeterSize::Large => (tokens.layout.meter_large, tokens.radius.xs),
         };
+        let hover_h = h + px(2.0);
         let has_warn = self
             .segments
             .iter()
@@ -1599,39 +2456,55 @@ impl RenderOnce for MeterSegments {
             .iter()
             .any(|s| matches!(s, KeySegmentState::Error));
         let summary_color = if has_err {
-            c.err
+            c.err_fg
         } else if has_warn {
-            c.warn
+            c.warn_fg
         } else {
             c.ink_3
         };
 
         h_flex()
             .id(self.id.clone())
+            .group("meter")
+            .flex_shrink_0()
             .items_center()
             .gap(tokens.spacing.sm)
             .child(
                 h_flex()
+                    .flex_shrink_0()
+                    .h(hover_h)
                     .items_center()
                     .gap(tokens.layout.meter_gap)
                     .children(self.segments.into_iter().map(|state| {
-                        let base = div().w(w).h(h).rounded(radius);
+                        let base = div().w(w).h(h).rounded(radius).flex_shrink_0();
                         match state {
-                            KeySegmentState::Active => base.bg(solid_color),
-                            KeySegmentState::Standby => base.bg(solid_color).opacity(0.28),
+                            KeySegmentState::Active => base
+                                .bg(c.ink_2)
+                                .group_hover("meter", move |s| s.h(hover_h).bg(c.ink)),
+                            KeySegmentState::Standby => base
+                                .bg(c.ink_2)
+                                .opacity(0.28)
+                                .group_hover("meter", |s| s.opacity(0.45)),
                             KeySegmentState::Disabled => {
                                 base.border_1().border_color(c.line_strong)
                             }
-                            KeySegmentState::RateLimited => base.bg(c.warn),
-                            KeySegmentState::Error => base.bg(c.err),
+                            KeySegmentState::RateLimited => {
+                                base.bg(c.warn).group_hover("meter", move |s| s.h(hover_h))
+                            }
+                            KeySegmentState::Error => {
+                                base.bg(c.err).group_hover("meter", move |s| s.h(hover_h))
+                            }
                         }
                     })),
             )
             .when_some(self.summary_text, |this, text| {
                 this.child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(summary_color)
                         .zp_text(tokens.typography.mono, &fonts)
+                        .zp_tabular_nums()
                         .child(text),
                 )
             })
@@ -1642,16 +2515,17 @@ impl RenderOnce for MeterSegments {
 // 8. ZpCheckbox & CheckboxGridCell
 // ============================================================================
 
-/// 共享方形勾选框（`DESIGN.md` Checkbox 规范：12×12px、4px 圆角、按下居中收缩至 ~0.84 比例）。
+/// 共享方形勾选框（`DESIGN.md` Checkbox 规范：12×12px、4px 圆角、按下居中收缩至 ~0.84 比例、140ms 对勾过渡）。
 ///
-/// 可独立用于模型可见性勾选（带键盘 `tab_stop` + 内描边聚焦环 + Space/Enter 切换），
-/// 也可由 `CheckboxGridCell` 复用以避免重复造轮子（`The One Concept, One Component Rule`）。
+/// 可独立用于模型可见性勾选（复基 `gpui_kit::base::Checkbox`，带 `Role::CheckBox`、键盘 `tab_stop`、
+/// 内描边聚焦环与 Space/Enter 切换），也可由 `CheckboxGridCell` 以 `focusable(false)` 复用。
 #[derive(IntoElement)]
 pub struct ZpCheckbox {
     id: ElementId,
     checked: bool,
     disabled: bool,
     focusable: bool,
+    accessibility_label: Option<SharedString>,
     pressed_override: Option<bool>,
     on_toggle: Option<ClickHandler>,
 }
@@ -1664,6 +2538,7 @@ impl ZpCheckbox {
             checked,
             disabled: false,
             focusable: true,
+            accessibility_label: None,
             pressed_override: None,
             on_toggle: None,
         }
@@ -1678,6 +2553,12 @@ impl ZpCheckbox {
     /// 控制是否独立参与键盘 Tab 焦点（嵌入在可聚焦整行控件中时可设为 `false` 避免重复焦点）。
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
+        self
+    }
+
+    /// 设置无障碍朗读名称。
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -1703,15 +2584,6 @@ impl RenderOnce for ZpCheckbox {
         let c = tokens.colors;
 
         let disabled = self.disabled;
-        let focusable = self.focusable && !disabled;
-        let focus_handle = focusable.then(|| {
-            window
-                .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| {
-                    cx.focus_handle().tab_stop(true)
-                })
-                .read(cx)
-                .clone()
-        });
         let pressed_state = window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| false);
         let is_pressed = !disabled
             && self
@@ -1726,17 +2598,33 @@ impl RenderOnce for ZpCheckbox {
             window,
             cx,
         );
+        // 140ms ease-out 对勾进出过渡（无 0ms 突兀跳显；reduced_motion 下自动直切）
+        let check_t = transition(
+            (self.id.clone(), "check-mark"),
+            if !disabled && self.checked {
+                1.0_f32
+            } else {
+                0.0_f32
+            },
+            Transition::new(Duration::from_millis(140)).easing(tokens.motion.gpui_ease_out()),
+            window,
+            cx,
+        );
+
         let base_px = tokens.layout.checkbox_size.to_pixels(window.rem_size());
         let scale = 1.0 - (1.0 - tokens.motion.checkbox_press_scale) * press_t;
         let box_size = base_px * scale;
-        let check_size = px(9.0 * scale);
+        let check_size = px(9.0 * scale * (0.65 + 0.35 * check_t));
         let focus_stroke_width = tokens.layout.focus_stroke_width;
 
         let press_down = pressed_state.clone();
         let press_up = pressed_state.clone();
         let press_up_out = pressed_state;
 
-        let inner_box = div()
+        let inner_box = BaseCheckboxIndicator::new()
+            .checked(self.checked)
+            .disabled(disabled)
+            .relative()
             .size(box_size)
             .flex_shrink_0()
             .rounded(tokens.radius.sm)
@@ -1746,59 +2634,110 @@ impl RenderOnce for ZpCheckbox {
             .map(|this| {
                 if disabled {
                     this.border_1().border_color(c.line)
-                } else if self.checked {
-                    this.bg(c.ink).child(
-                        Icon::new(IconName::Check)
-                            .size(check_size)
-                            .text_color(c.ink_inv),
-                    )
                 } else {
-                    this.border_1().border_color(c.line_strong)
+                    this.border_1()
+                        .border_color(if check_t > 0.5 { c.ink } else { c.line_strong })
+                        .when(check_t > 0.01, |this| {
+                            this.bg(c.ink.opacity(check_t)).child(
+                                Icon::new(IconName::Check)
+                                    .size(check_size)
+                                    .text_color(c.ink_inv)
+                                    .opacity(check_t),
+                            )
+                        })
                 }
             });
 
-        div()
-            .id(self.id)
-            .size(tokens.layout.checkbox_size)
-            .flex_shrink_0()
-            .rounded(tokens.radius.sm)
-            .flex()
-            .items_center()
-            .justify_center()
-            .when_some(focus_handle, |this, fh| {
-                this.track_focus(&fh)
-                    .focus_visible(move |s| s.shadow(inset_focus_shadow(c.ink, focus_stroke_width)))
-            })
-            .when(!disabled && self.pressed_override.is_none(), |this| {
-                this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    press_down.update(cx, |v, cx| {
-                        if !*v {
-                            *v = true;
-                            cx.notify();
-                        }
-                    });
+        if self.focusable {
+            BaseCheckbox::new(self.id)
+                .checked(self.checked)
+                .disabled(disabled)
+                .when_some(self.accessibility_label, |this, label| {
+                    this.accessibility_label(label)
                 })
-                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                    press_up.update(cx, |v, cx| {
-                        if *v {
-                            *v = false;
-                            cx.notify();
-                        }
-                    });
+                .size(tokens.layout.checkbox_size)
+                .flex_shrink_0()
+                .rounded(tokens.radius.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!disabled, |this| {
+                    this.focus_visible(move |s| {
+                        s.shadow(inset_focus_shadow(c.ink, focus_stroke_width))
+                    })
                 })
-                .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                    press_up_out.update(cx, |v, cx| {
-                        if *v {
-                            *v = false;
-                            cx.notify();
-                        }
-                    });
+                .when(!disabled && self.pressed_override.is_none(), |this| {
+                    this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        press_down.update(cx, |v, cx| {
+                            if !*v {
+                                *v = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        press_up.update(cx, |v, cx| {
+                            if *v {
+                                *v = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        press_up_out.update(cx, |v, cx| {
+                            if *v {
+                                *v = false;
+                                cx.notify();
+                            }
+                        });
+                    })
                 })
-            })
-            .when_some(if disabled { None } else { self.on_toggle }, |this, cb| {
-                this.on_click(move |ev, window, cx| cb(ev, window, cx))
-            })
-            .child(inner_box)
+                .when_some(self.on_toggle, |this, cb| {
+                    this.on_change(move |_next, ev, window, cx| cb(ev, window, cx))
+                })
+                .child(inner_box)
+                .into_any_element()
+        } else {
+            div()
+                .id(self.id)
+                .size(tokens.layout.checkbox_size)
+                .flex_shrink_0()
+                .rounded(tokens.radius.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!disabled && self.pressed_override.is_none(), |this| {
+                    this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        press_down.update(cx, |v, cx| {
+                            if !*v {
+                                *v = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        press_up.update(cx, |v, cx| {
+                            if *v {
+                                *v = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                        press_up_out.update(cx, |v, cx| {
+                            if *v {
+                                *v = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                })
+                .when_some(if disabled { None } else { self.on_toggle }, |this, cb| {
+                    this.on_click(move |ev, window, cx| cb(ev, window, cx))
+                })
+                .child(inner_box)
+                .into_any_element()
+        }
     }
 }
 
@@ -1834,7 +2773,7 @@ impl CheckboxGridCell {
         }
     }
 
-    /// 标记为待写入（右侧出现 `warn` 方点与文字线索）。
+    /// 标记为待写入（右上角出现绝对定位 `4×4px` `warn` 方点，零布局偏移）。
     pub fn pending_sync(mut self, pending: bool) -> Self {
         self.pending_sync = pending;
         self
@@ -1858,7 +2797,7 @@ impl CheckboxGridCell {
         self
     }
 
-    /// 设置行尾安静元信息（如基线延迟 `"14ms"` 或 `"Skill"`）。
+    /// 设置行尾安静元信息（如基线延迟 `"14ms"` 或 `"Skill"`，固定 `40px` 右对齐槽位）。
     pub fn trailing_meta(mut self, meta: impl Into<SharedString>) -> Self {
         self.trailing_meta = Some(meta.into());
         self
@@ -1908,15 +2847,16 @@ impl RenderOnce for CheckboxGridCell {
             label_color
         };
 
+        let cell_id = self.id.clone();
         let focus_handle = (!unsupported).then(|| {
             window
-                .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| {
+                .use_keyed_state((cell_id.clone(), "focus"), cx, |_, cx| {
                     cx.focus_handle().tab_stop(true)
                 })
                 .read(cx)
                 .clone()
         });
-        let pressed_state = window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| false);
+        let pressed_state = window.use_keyed_state((cell_id.clone(), "pressed"), cx, |_, _| false);
         let is_pressed = !unsupported && *pressed_state.read(cx);
         let focus_stroke_width = tokens.layout.focus_stroke_width;
 
@@ -1924,15 +2864,11 @@ impl RenderOnce for CheckboxGridCell {
         let press_up = pressed_state.clone();
         let press_up_out = pressed_state;
 
-        let checkbox = ZpCheckbox::new((self.id.clone(), "cb"), self.checked)
+        let checkbox = ZpCheckbox::new((cell_id.clone(), "cb"), self.checked)
             .disabled(unsupported)
             .focusable(false)
             .pressed(is_pressed);
 
-        let cell_tip = self
-            .unsupported_reason
-            .clone()
-            .unwrap_or_else(|| self.label.clone());
         let icon_el: Option<AnyElement> = if let Some(path) = self.icon_path {
             Some(
                 svg()
@@ -1951,9 +2887,25 @@ impl RenderOnce for CheckboxGridCell {
             })
         };
 
+        let mut label_el = OverflowTooltipText::new((cell_id.clone(), "label"), self.label.clone())
+            .role(tokens.typography.name)
+            .color(label_color)
+            .flex_1();
+        if !unsupported && !self.checked {
+            label_el = label_el.group_hover_color("grid-cell", c.ink_2);
+        }
+
         h_flex()
             .id(self.id)
+            .role(Role::CheckBox)
+            .aria_toggled(if self.checked && !unsupported {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .aria_label(self.label)
             .group("grid-cell")
+            .relative()
             .w_full()
             .h(tokens.height.grid_cell)
             .px(tokens.spacing.xl)
@@ -1998,7 +2950,6 @@ impl RenderOnce for CheckboxGridCell {
                         this.on_click(move |ev, window, cx| cb(ev, window, cx))
                     })
             })
-            .tooltip(move |window, cx| Tooltip::new(cell_tip.clone()).build(window, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -2007,16 +2958,7 @@ impl RenderOnce for CheckboxGridCell {
                     .gap(tokens.spacing.sm)
                     .child(checkbox)
                     .when_some(icon_el, |this, el| this.child(el))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(label_color)
-                            .when(!unsupported && !self.checked, |this| {
-                                this.group_hover("grid-cell", move |s| s.text_color(c.ink_2))
-                            })
-                            .zp_text(tokens.typography.name, &fonts)
-                            .child(self.label),
-                    ),
+                    .child(label_el),
             )
             .child(
                 h_flex()
@@ -2038,38 +2980,41 @@ impl RenderOnce for CheckboxGridCell {
                         .when_some(self.trailing_meta, |this, meta| {
                             this.child(
                                 div()
+                                    .when(cfg!(test), |this| {
+                                        this.debug_selector(|| "zp-cell-trailing-meta".to_owned())
+                                    })
+                                    .w(px_to_rems(40.0))
                                     .flex_shrink_0()
+                                    .flex()
+                                    .justify_end()
+                                    .whitespace_nowrap()
                                     .text_color(c.ink_3)
                                     .zp_text(tokens.typography.mono, &fonts)
+                                    .zp_tabular_nums()
                                     .child(meta),
-                            )
-                        })
-                        .when(self.pending_sync, |this| {
-                            this.child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap(tokens.spacing.xs)
-                                    .child(div().size(px(4.0)).bg(c.warn))
-                                    .child(
-                                        div()
-                                            .text_color(c.warn)
-                                            .zp_text(tokens.typography.label, &fonts)
-                                            .child("待写入"),
-                                    ),
                             )
                         })
                     })
                     .when_some(self.unsupported_reason, |this, reason| {
                         this.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(c.ink_3)
-                                .zp_text(tokens.typography.label, &fonts)
-                                .child(reason),
+                            OverflowTooltipText::new((cell_id, "unsupported"), reason)
+                                .role(tokens.typography.label)
+                                .color(c.ink_3)
+                                .max_w(px_to_rems(160.0)),
                         )
                     }),
             )
+            // 待写入以右上角绝对定位 4×4px warn 方点表达（对齐 AgentStrip 视觉语言，零布局偏移）
+            .when(!unsupported && self.pending_sync, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(tokens.spacing.sm)
+                        .right(tokens.spacing.sm)
+                        .size(px(4.0))
+                        .bg(c.warn),
+                )
+            })
     }
 }
 
@@ -2162,6 +3107,18 @@ impl AgentStrip {
     }
 }
 
+/// 生成 `AgentStrip` 单格悬停提示文案（统一采用全角冒号，禁止 `·` 中点拼接）。
+#[inline]
+pub(crate) fn agent_chip_tooltip(full_name: &str, state: &AgentChipState) -> SharedString {
+    match state {
+        AgentChipState::Assigned => SharedString::from(format!("{full_name}：已写入")),
+        AgentChipState::Unassigned => SharedString::from(format!("{full_name}：未分配")),
+        AgentChipState::PendingWrite => SharedString::from(format!("{full_name}：待写入")),
+        AgentChipState::PendingRemove => SharedString::from(format!("{full_name}：待移除")),
+        AgentChipState::Unsupported(reason) => SharedString::from(format!("{full_name}：{reason}")),
+    }
+}
+
 impl RenderOnce for AgentStrip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -2178,33 +3135,14 @@ impl RenderOnce for AgentStrip {
             let is_unsupported = matches!(chip.state, AgentChipState::Unsupported(_));
             let interactive = !is_unsupported && handler.is_some();
 
-            let (fg, has_warn_dot, tip) = match &chip.state {
-                AgentChipState::Assigned => (
-                    c.ink,
-                    false,
-                    SharedString::from(format!("{} · 已写入", chip.full_name)),
-                ),
-                AgentChipState::Unassigned => (
-                    c.ink_3.opacity(0.45),
-                    false,
-                    SharedString::from(format!("{} · 未分配", chip.full_name)),
-                ),
-                AgentChipState::PendingWrite => (
-                    c.ink,
-                    true,
-                    SharedString::from(format!("{} · 待写入", chip.full_name)),
-                ),
-                AgentChipState::PendingRemove => (
-                    c.ink_3.opacity(0.45),
-                    true,
-                    SharedString::from(format!("{} · 待移除", chip.full_name)),
-                ),
-                AgentChipState::Unsupported(reason) => (
-                    c.ink_3.opacity(0.55),
-                    false,
-                    SharedString::from(format!("{}：{reason}", chip.full_name)),
-                ),
+            let (fg, has_warn_dot) = match &chip.state {
+                AgentChipState::Assigned => (c.ink, false),
+                AgentChipState::Unassigned => (c.ink_3.opacity(0.45), false),
+                AgentChipState::PendingWrite => (c.ink, true),
+                AgentChipState::PendingRemove => (c.ink_3.opacity(0.45), true),
+                AgentChipState::Unsupported(_) => (c.ink_3.opacity(0.55), false),
             };
+            let tip = agent_chip_tooltip(chip.full_name.as_ref(), &chip.state);
 
             let focus_handle = interactive.then(|| {
                 window
@@ -2255,6 +3193,7 @@ impl RenderOnce for AgentStrip {
                                 this.on_click(move |_, window, cx| cb(&chip_id, window, cx))
                             })
                     })
+                    .tooltip_show_delay(TooltipDefaults::global(cx).show_delay())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .child(glyph)
                     .when(has_warn_dot, |this| {
@@ -2295,15 +3234,28 @@ pub enum VernierTone {
     Warn,
 }
 
+/// 根据归一化读数与刻度总数计算尖端刻度索引；`None` 或非有限值时返回 `None`（0 格点亮）。
+#[inline]
+pub(crate) fn vernier_scale_tip_index(value: Option<f32>, tick_count: usize) -> Option<usize> {
+    let val = value?;
+    if !val.is_finite() || tick_count == 0 {
+        return None;
+    }
+    let max_ix = tick_count.saturating_sub(1);
+    let clamped = val.clamp(0.0, 1.0);
+    Some(((clamped * max_ix as f32).round() as usize).min(max_ix))
+}
+
 /// 游标刻度尺视图（`DESIGN.md` Vernier Scale 节）。
 ///
-/// 刻度宽 `1.5px`、间距 `2.5px`、方角（`0px` 圆角）、垂直居中对称游标样式（`.items_center()`）：
+/// 使用单一轻量 `canvas` 元素直接绘制全部刻度（将每行 20 个 Taffy 布局节点压缩为 1 个）：
+/// 刻度宽 `1.5px`、间距 `2.5px`、方角（`0px` 圆角）、垂直居中对称游标样式：
 /// 普通刻度 `4px`、主刻度 `7px`、尖端指针 `8px`、未点亮刻度 `0.55` 透明度。
-/// 阻尼振子物理积分由 `orrery::spring` 驱动，本视图接收当前归一化位置 `0.0..=1.0`。
+/// 阻尼振子物理积分由 `orrery::spring` 驱动，本视图接收当前归一化位置 `0.0..=1.0` 或 `None`（非活跃 0 点亮）。
 #[derive(IntoElement)]
 pub struct VernierScaleView {
     id: ElementId,
-    value: f32,
+    value: Option<f32>,
     tick_count: usize,
     major_every: usize,
     tone: VernierTone,
@@ -2315,12 +3267,29 @@ impl VernierScaleView {
     pub fn new(id: impl Into<ElementId>, value: f32) -> Self {
         Self {
             id: id.into(),
-            value: value.clamp(0.0, 1.0),
+            value: value.is_finite().then(|| value.clamp(0.0, 1.0)),
             tick_count: 20,
             major_every: 5,
             tone: VernierTone::Quota,
             readout_text: None,
         }
+    }
+
+    /// 创建可空读数的游标刻度尺：`None` 表示无读数 / 非活跃（0 格点亮，全部呈中性弱化刻度）。
+    pub fn optional(id: impl Into<ElementId>, value: Option<f32>) -> Self {
+        Self {
+            id: id.into(),
+            value: value.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0)),
+            tick_count: 20,
+            major_every: 5,
+            tone: VernierTone::Quota,
+            readout_text: None,
+        }
+    }
+
+    /// 创建非活跃态游标刻度尺（0 格点亮，适用于未接管 Agent 或 0 流量态）。
+    pub fn inactive(id: impl Into<ElementId>) -> Self {
+        Self::optional(id, None)
     }
 
     /// 设置总刻度数（至少 2 格）。
@@ -2341,7 +3310,7 @@ impl VernierScaleView {
         self
     }
 
-    /// 附加右侧数值读数（等宽数字对齐）。
+    /// 附加右侧数值读数（等宽数字对齐，永不截断）。
     pub fn readout(mut self, text: impl Into<SharedString>) -> Self {
         self.readout_text = Some(text.into());
         self
@@ -2354,14 +3323,16 @@ impl RenderOnce for VernierScaleView {
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        let max_ix = self.tick_count.saturating_sub(1);
-        let tip_ix = ((self.value * max_ix as f32).round() as usize).min(max_ix);
+        let tick_count = self.tick_count;
+        let major_every = self.major_every;
+        let max_ix = tick_count.saturating_sub(1);
+        let tip_ix = vernier_scale_tip_index(self.value, tick_count);
 
         let tip_color = match self.tone {
             VernierTone::Live => c.live,
             VernierTone::Warn => c.warn,
             VernierTone::Quota => {
-                if self.value < 0.45 {
+                if self.value.is_some_and(|v| v < 0.45) {
                     c.warn
                 } else {
                     c.ink
@@ -2374,47 +3345,77 @@ impl RenderOnce for VernierScaleView {
         let minor_h = tokens.layout.vernier_minor_height;
         let major_h = tokens.layout.vernier_major_height;
         let tip_h = tokens.layout.vernier_tip_height;
+        let lit_color = c.ink_2;
         let unlit_color = c.line_strong.opacity(0.55);
 
-        h_flex()
-            .id(self.id.clone())
-            .items_center()
-            .gap(tokens.spacing.sm)
-            .child(h_flex().items_center().h(tip_h).gap(tick_gap).children(
-                (0..self.tick_count).map(|ix| {
-                    let is_tip = ix == tip_ix;
-                    let is_major = ix % self.major_every == 0 || ix == max_ix;
-                    let is_lit = ix <= tip_ix;
+        let total_w = tick_w * (tick_count as f32) + tick_gap * (max_ix as f32);
+        let tick_w_f = f32::from(tick_w);
+        let pitch = tick_w_f + f32::from(tick_gap);
+        let minor_h_f = f32::from(minor_h);
+        let major_h_f = f32::from(major_h);
+        let tip_h_f = f32::from(tip_h);
+
+        let ticks_canvas = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let scale = window.scale_factor().max(1.0);
+                let snap = |v: f32| (v * scale).round() / scale;
+                let origin_x = f32::from(bounds.origin.x);
+                let center_y = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+
+                for ix in 0..tick_count {
+                    let is_tip = tip_ix == Some(ix);
+                    let is_major = ix % major_every == 0 || ix == max_ix;
+                    let is_lit = tip_ix.is_some_and(|tip| ix < tip);
 
                     let h = if is_tip {
-                        tip_h
+                        tip_h_f
                     } else if is_major {
-                        major_h
+                        major_h_f
                     } else {
-                        minor_h
+                        minor_h_f
                     };
                     let color = if is_tip {
                         tip_color
                     } else if is_lit {
-                        c.ink_2
+                        lit_color
                     } else {
                         unlit_color
                     };
 
-                    div().w(tick_w).h(h).bg(color)
-                }),
-            ))
+                    let x = snap(origin_x + (ix as f32) * pitch);
+                    let y = snap(center_y - h * 0.5);
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x), px(y)), size(px(tick_w_f), px(h))),
+                        color,
+                    ));
+                }
+            },
+        )
+        .w(total_w)
+        .h(tip_h)
+        .flex_shrink_0();
+
+        h_flex()
+            .id(self.id.clone())
+            .flex_shrink_0()
+            .items_center()
+            .gap(tokens.spacing.sm)
+            .child(ticks_canvas)
             .when_some(self.readout_text, |this, text| {
-                // 配额态由 warn 尖端承担警示，读数保持安静的 ink-3；仅显式 Warn/Live 染色读数
+                // 配额态由 warn 尖端承担警示，读数保持安静的 ink-3；显式 Warn/Live 使用 WCAG AA *_fg 染色
                 let text_color = match self.tone {
-                    VernierTone::Warn => c.warn,
-                    VernierTone::Live => c.live,
+                    VernierTone::Warn => c.warn_fg,
+                    VernierTone::Live => c.live_fg,
                     VernierTone::Quota => c.ink_3,
                 };
                 this.child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_color(text_color)
                         .zp_text(tokens.typography.mono, &fonts)
+                        .zp_tabular_nums()
                         .child(text),
                 )
             })
@@ -3252,5 +4253,624 @@ mod tests {
             assert_eq!(view.read(cx).last_agent.as_deref(), Some("cc"));
         })
         .expect("update interactive harness window");
+    }
+
+    #[test]
+    fn strip_model_display_noise_handles_vendor_prefixes_family_and_dates() {
+        // 含供应商上下文时：剥离路径前缀、冗余家族前缀和日期后缀
+        assert_eq!(
+            strip_model_display_noise("anthropic/claude-sonnet-4-6-20250929", Some("anthropic")),
+            "sonnet-4-6"
+        );
+        assert_eq!(
+            strip_model_display_noise("claude-opus-4-6-20260901", Some("provider-anthropic")),
+            "opus-4-6"
+        );
+        assert_eq!(
+            strip_model_display_noise("deepseek/deepseek-reasoner-20250120", Some("deepseek")),
+            "reasoner"
+        );
+        // OpenAI 保留 `gpt-` 作为区分核心
+        assert_eq!(
+            strip_model_display_noise("openai/gpt-5.4-2025-05-14", Some("openai")),
+            "gpt-5.4"
+        );
+        // 无供应商上下文时：剥离已知路径/点分前缀和日期后缀，保留家族名
+        assert_eq!(
+            strip_model_display_noise("anthropic/claude-sonnet-4-6-20250929", None),
+            "claude-sonnet-4-6"
+        );
+        assert_eq!(
+            strip_model_display_noise("openrouter/anthropic/claude-opus-4-6@20250101", None),
+            "claude-opus-4-6"
+        );
+        assert_eq!(
+            strip_model_display_noise(
+                "enterprise-gateway-eu-central-1/anthropic.claude-opus-4-6-20260901",
+                Some("enterprise-gateway-eu-central-1"),
+            ),
+            "claude-opus-4-6"
+        );
+        // 非日期数字版本号绝不误删
+        assert_eq!(
+            strip_model_display_noise("gpt-4o-mini", None),
+            "gpt-4o-mini"
+        );
+        assert_eq!(strip_model_display_noise("   ", None), "");
+    }
+
+    #[test]
+    fn smart_truncate_path_preserves_anchor_last_segments_and_filename() {
+        let p = "~/.config/opencode/opencode.json";
+        assert_eq!(smart_truncate_path(p, 40), p);
+        assert_eq!(smart_truncate_path(p, 28), "~/…/opencode/opencode.json");
+        assert_eq!(smart_truncate_path(p, 24), "…/opencode/opencode.json");
+        assert_eq!(smart_truncate_path(p, 16), "…/opencode.json");
+
+        // 超长父目录压缩时仍完整保留文件名 `SKILL.md`
+        let skill = "~/.zenpie/data/skills/very-long-skill-name/SKILL.md";
+        let truncated = smart_truncate_path(skill, 26);
+        assert!(truncated.chars().count() <= 26, "got: {truncated}");
+        assert!(truncated.ends_with("/SKILL.md"), "got: {truncated}");
+
+        // 绝对路径保留末两级
+        let abs = "/Users/demo/.config/opencode/opencode.json";
+        assert_eq!(smart_truncate_path(abs, 26), "…/opencode/opencode.json");
+
+        // 极端边界
+        assert_eq!(smart_truncate_path(p, 0), "");
+        assert_eq!(smart_truncate_path(p, 1), "…");
+        let tiny = smart_truncate_path("superlongfilename.json", 12);
+        assert!(tiny.chars().count() <= 12);
+        assert!(tiny.ends_with(".json"), "应保留扩展名: {tiny}");
+    }
+
+    #[test]
+    fn compact_latency_and_scroll_fade_visibility_match_spec() {
+        assert_eq!(compact_latency_ms(0), "0ms");
+        assert_eq!(compact_latency_ms(38), "38ms");
+        assert_eq!(compact_latency_ms(9_999), "9999ms");
+        assert_eq!(compact_latency_ms(10_000), "10.0s");
+        assert_eq!(compact_latency_ms(12_500), "12.5s");
+        assert_eq!(compact_latency_ms(30_000), "30.0s");
+
+        assert_eq!(
+            scroll_edge_fade_visibility(px(0.0), px(0.0)),
+            (false, false)
+        );
+        assert_eq!(
+            scroll_edge_fade_visibility(px(0.0), px(120.0)),
+            (false, true)
+        );
+        assert_eq!(
+            scroll_edge_fade_visibility(px(-40.0), px(120.0)),
+            (true, true)
+        );
+        assert_eq!(
+            scroll_edge_fade_visibility(px(-120.0), px(120.0)),
+            (true, false)
+        );
+
+        // AgentStrip 提示文案统一使用全角冒号，杜绝中点 `·`
+        for state in [
+            AgentChipState::Assigned,
+            AgentChipState::Unassigned,
+            AgentChipState::PendingWrite,
+            AgentChipState::PendingRemove,
+            AgentChipState::Unsupported(SharedString::from("Zed 没有 Skills 机制")),
+        ] {
+            let tip = agent_chip_tooltip("Claude Code", &state);
+            assert!(!tip.contains('·'), "不得含中点: {tip}");
+            assert!(tip.starts_with("Claude Code："), "应以全角冒号连接: {tip}");
+        }
+
+        // Vernier tip index 边界与非活跃态（0 点亮）
+        assert_eq!(vernier_scale_tip_index(None, 20), None);
+        assert_eq!(vernier_scale_tip_index(Some(f32::NAN), 20), None);
+        assert_eq!(vernier_scale_tip_index(Some(0.0), 20), Some(0));
+        assert_eq!(vernier_scale_tip_index(Some(0.5), 20), Some(10));
+        assert_eq!(vernier_scale_tip_index(Some(1.0), 20), Some(19));
+    }
+
+    #[gpui_kit::test]
+    fn segmented_underline_aligns_flush_and_status_dot_causes_zero_shift(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(true);
+        });
+
+        struct SegHarness {
+            show_dot: bool,
+        }
+
+        impl Render for SegHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let mut second = SegmentItem::new("skills", "Skills").count(4);
+                if self.show_dot {
+                    second = second.status_dot(StatusTone::Warn);
+                }
+                let items = vec![
+                    SegmentItem::new("all", "全部").count(12),
+                    second,
+                    SegmentItem::new("cli", "CLI").count(2),
+                ];
+                div()
+                    .w(px(600.0))
+                    .pl(px(24.0))
+                    .child(SegmentedUnderline::new("seg-align", items, "all"))
+            }
+        }
+
+        let (view, vcx) = cx.add_window_view(|_, _| SegHarness { show_dot: false });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let tab_all_before = vcx
+            .debug_bounds("zp-seg-tab-all")
+            .expect("first tab bounds");
+        let tab_skills_before = vcx
+            .debug_bounds("zp-seg-tab-skills")
+            .expect("second tab bounds");
+        let tab_cli_before = vcx
+            .debug_bounds("zp-seg-tab-cli")
+            .expect("third tab bounds");
+
+        assert_eq!(
+            tab_all_before.origin.x,
+            px(24.0),
+            "首项必须与 24px 页边距齐平，不得再偏右 4px"
+        );
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.show_dot = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let tab_skills_after = vcx
+            .debug_bounds("zp-seg-tab-skills")
+            .expect("second tab bounds after dot");
+        let tab_cli_after = vcx
+            .debug_bounds("zp-seg-tab-cli")
+            .expect("third tab bounds after dot");
+
+        assert_eq!(
+            tab_skills_before.size.width, tab_skills_after.size.width,
+            "显示状态圆点不得改变当前页签宽度"
+        );
+        assert_eq!(
+            tab_cli_before.origin.x, tab_cli_after.origin.x,
+            "显示状态圆点不得挤动右侧兄弟页签"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn checkbox_grid_cell_pending_dot_causes_zero_shift_and_paints_warn_square(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(true);
+        });
+
+        struct CellHarness {
+            pending: bool,
+        }
+
+        impl Render for CellHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(360.0)).child(
+                    CheckboxGridCell::new("cell-pos", "context7", true)
+                        .trailing_meta("14ms")
+                        .pending_sync(self.pending),
+                )
+            }
+        }
+
+        let (view, vcx) = cx.add_window_view(|_, _| CellHarness { pending: false });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let warn_bg: gpui_kit::Background = crate::tokens::DesignTokens::for_mode(ThemeMode::Light)
+            .colors
+            .warn
+            .into();
+        let count_warn_4px_dots = |vcx: &mut gpui_kit::VisualTestContext| {
+            vcx.update(|window, _| {
+                let expected = px(4.0).scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|q| {
+                        q.background == warn_bg
+                            && q.bounds.size.width == expected
+                            && q.bounds.size.height == expected
+                    })
+                    .count()
+            })
+        };
+
+        assert_eq!(count_warn_4px_dots(vcx), 0);
+        let meta_before = vcx
+            .debug_bounds("zp-cell-trailing-meta")
+            .expect("trailing_meta bounds before pending");
+        assert_eq!(
+            meta_before.size.width,
+            px(40.0),
+            "trailing_meta 应为 40px 固定槽位"
+        );
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.pending = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let meta_after = vcx
+            .debug_bounds("zp-cell-trailing-meta")
+            .expect("trailing_meta bounds after pending");
+        assert_eq!(
+            count_warn_4px_dots(vcx),
+            1,
+            "pending_sync 应绘制 1 个右上角 4×4px warn 方点"
+        );
+        assert_eq!(
+            meta_before, meta_after,
+            "开启 pending_sync 不得移动或挤压 trailing_meta 槽位"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn list_row_stops_click_propagation_by_default_and_allows_opt_out(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(true);
+        });
+
+        struct RowBubbleHarness {
+            stop_prop: bool,
+            row_clicks: Rc<Cell<usize>>,
+            parent_clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for RowBubbleHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let row_clicks = self.row_clicks.clone();
+                let parent_clicks = self.parent_clicks.clone();
+                div()
+                    .id("row-parent-zone")
+                    .w(px(400.0))
+                    .h(px(120.0))
+                    .on_click(move |_, _, _| {
+                        parent_clicks.set(parent_clicks.get() + 1);
+                    })
+                    .child(
+                        ListRow::new("row-bubble-test", "Anthropic")
+                            .stop_propagation(self.stop_prop)
+                            .on_click(move |_, _, _| {
+                                row_clicks.set(row_clicks.get() + 1);
+                            }),
+                    )
+            }
+        }
+
+        let row_clicks = Rc::new(Cell::new(0));
+        let parent_clicks = Rc::new(Cell::new(0));
+        let (view, vcx) = cx.add_window_view({
+            let row_clicks = row_clicks.clone();
+            let parent_clicks = parent_clicks.clone();
+            move |_, _| RowBubbleHarness {
+                stop_prop: true,
+                row_clicks,
+                parent_clicks,
+            }
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 默认 stop_propagation(true)：点击 ListRow 不得冒泡到父级空白关闭处理器
+        vcx.simulate_click(point(px(80.0), px(24.0)), gpui_kit::Modifiers::default());
+        assert_eq!(row_clicks.get(), 1);
+        assert_eq!(parent_clicks.get(), 0);
+
+        // 显式 stop_propagation(false) 时允许冒泡
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.stop_prop = false;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        vcx.simulate_click(point(px(80.0), px(24.0)), gpui_kit::Modifiers::default());
+        assert_eq!(row_clicks.get(), 2);
+        assert_eq!(parent_clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn vernier_canvas_renders_single_node_and_zero_lit_ticks_when_inactive(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(true);
+        });
+
+        struct VernierHarness {
+            value: Option<f32>,
+        }
+
+        impl Render for VernierHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(240.0)).h(px(40.0)).child(
+                    VernierScaleView::optional("v-canvas", self.value)
+                        .tone(VernierTone::Live)
+                        .readout("44 TPS"),
+                )
+            }
+        }
+
+        let light = crate::tokens::DesignTokens::for_mode(ThemeMode::Light).colors;
+        let live_bg: gpui_kit::Background = light.live.into();
+        let lit_bg: gpui_kit::Background = light.ink_2.into();
+        let unlit_bg: gpui_kit::Background = light.line_strong.opacity(0.55).into();
+
+        // 活跃态（0.5 -> tip = 10，10 格点亮 + 1 格 live 尖端 + 9 格未点亮）
+        let (view, vcx) = cx.add_window_view(|_, _| VernierHarness { value: Some(0.5) });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let (tips, lits, unlits) = vcx.update(|window, _| {
+            let quads = window.painted_quads();
+            let tips = quads.iter().filter(|q| q.background == live_bg).count();
+            let lits = quads.iter().filter(|q| q.background == lit_bg).count();
+            let unlits = quads.iter().filter(|q| q.background == unlit_bg).count();
+            (tips, lits, unlits)
+        });
+        assert_eq!(tips, 1, "活跃游标应绘制 1 根尖端指针");
+        assert_eq!(lits, 10, "value=0.5 对应 10 格已点亮刻度");
+        assert_eq!(unlits, 9, "其余 9 格保持未点亮弱化态");
+
+        // 非活跃态（None -> 0 格点亮，全部 20 格未点亮）
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.value = None;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let (tips_idle, lits_idle, unlits_idle) = vcx.update(|window, _| {
+            let quads = window.painted_quads();
+            let tips = quads.iter().filter(|q| q.background == live_bg).count();
+            let lits = quads.iter().filter(|q| q.background == lit_bg).count();
+            let unlits = quads.iter().filter(|q| q.background == unlit_bg).count();
+            (tips, lits, unlits)
+        });
+        assert_eq!(tips_idle, 0, "非活跃态不得点亮尖端");
+        assert_eq!(lits_idle, 0, "非活跃态不得点亮任何刻度");
+        assert_eq!(unlits_idle, 20, "非活跃态应绘制全部 20 格未点亮刻度");
+    }
+
+    #[gpui_kit::test]
+    fn overflow_tooltip_text_detects_truncation_without_false_positives(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(true);
+            TooltipDefaults::new()
+                .with_show_delay(Duration::from_millis(50))
+                .install(cx);
+        });
+
+        struct OverflowHarness;
+
+        impl Render for OverflowHarness {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let tokens = zp_tokens(cx);
+                let c = tokens.colors;
+                v_flex()
+                    .w(px(120.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(24.0))
+                            .child(render_overflow_tooltip_text(
+                                "ov-short",
+                                "OK",
+                                tokens.typography.name,
+                                c.ink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(24.0))
+                            .child(render_overflow_tooltip_text(
+                                "ov-long",
+                                "enterprise-gateway-eu-central-1/anthropic.claude-opus-4-6-20260901",
+                                tokens.typography.name,
+                                c.ink,
+                            )),
+                    )
+                    .child(
+                        div().w_full().h(px(24.0)).child(
+                            OverflowTooltipText::new("ov-preshortened", "sonnet-4-6")
+                                .full_text("anthropic/claude-sonnet-4-6-20250929")
+                                .role(tokens.typography.mono)
+                                .color(c.ink),
+                        ),
+                    )
+            }
+        }
+
+        let (_view, vcx) = cx.add_window_view(|_, _| OverflowHarness);
+        // 第 1 帧 prepaint 完成实际宽度量测，第 2 帧按量测结果决定是否挂载 Tooltip
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let tooltip_quad_count = |vcx: &mut gpui_kit::VisualTestContext| {
+            let slab_bg: gpui_kit::Background =
+                crate::tokens::DesignTokens::for_mode(ThemeMode::Light)
+                    .colors
+                    .slab
+                    .into();
+            vcx.update(|window, _| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|q| q.background == slab_bg)
+                    .count()
+            })
+        };
+
+        // 1. 悬停完整放得下的短文本 `OK`：不得弹出 Tooltip
+        vcx.simulate_mouse_move(
+            point(px(20.0), px(12.0)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            tooltip_quad_count(vcx),
+            0,
+            "未截断的短文本不得弹出冗余 Tooltip"
+        );
+
+        // 2. 悬停被截断的超长文本：必须弹出 Tooltip
+        vcx.simulate_mouse_move(
+            point(px(20.0), px(36.0)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            tooltip_quad_count(vcx) > 0,
+            "真正被截断的超长文本悬停时必须弹出 Tooltip"
+        );
+
+        // 3. 移出清场后，悬停已预精简文本（full_text != text）：必须弹出完整原文 Tooltip
+        vcx.simulate_mouse_move(
+            point(px(300.0), px(300.0)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        vcx.simulate_mouse_move(
+            point(px(20.0), px(60.0)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.executor().advance_clock(Duration::from_secs(1));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            tooltip_quad_count(vcx) > 0,
+            "已通过智能去噪精简的文本悬停时必须弹出完整原文 Tooltip"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn detail_drawer_header_is_56px_and_scroll_edge_fade_is_click_through(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(true);
+        });
+
+        struct DrawerAndFadeHarness {
+            clicks: Rc<Cell<usize>>,
+        }
+
+        impl Render for DrawerAndFadeHarness {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let c = zp_tokens(cx).colors;
+                let clicks = self.clicks.clone();
+                h_flex()
+                    .items_start()
+                    .w(px(800.0))
+                    .h(px(400.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(200.0))
+                            .h(px(40.0))
+                            .child(
+                                div()
+                                    .id("under-fade-btn")
+                                    .size_full()
+                                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                            )
+                            .child(
+                                ScrollEdgeFade::horizontal(c.slab)
+                                    .id("test-edge-fade")
+                                    .show_start(true)
+                                    .show_end(true),
+                            ),
+                    )
+                    .child(
+                        DetailDrawer::new("drawer-56", "Anthropic")
+                            .content_key("pool-a")
+                            .child(div().h(px(40.0)).child("body")),
+                    )
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let (_view, vcx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| DrawerAndFadeHarness { clicks }
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let header = vcx
+            .debug_bounds("zp-drawer-header")
+            .expect("drawer header bounds");
+        assert!(
+            header.size.height >= px(56.0),
+            "DetailDrawer 标题栏高度必须 >= 56px（4px 网格），实测 {:?}",
+            header.size.height
+        );
+
+        // 点击被 ScrollEdgeFade 覆盖的左缘与右缘，必须完全穿透到底层按钮
+        vcx.simulate_click(point(px(8.0), px(20.0)), gpui_kit::Modifiers::default());
+        vcx.simulate_click(point(px(192.0), px(20.0)), gpui_kit::Modifiers::default());
+        assert_eq!(clicks.get(), 2, "ScrollEdgeFade 必须完全非交互且点击穿透");
     }
 }

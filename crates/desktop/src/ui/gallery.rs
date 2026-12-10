@@ -7,20 +7,24 @@ use std::fmt;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{IconName, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled, Window, div, px,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
+use crate::icons;
 use crate::theme::{ZpTextStyled as _, apply_theme, zp_fonts, zp_mode, zp_tokens};
 use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, CheckboxGridCell, CommandPalette, CommandPaletteItem,
-    DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, PageHead, PageHeadKv,
-    SegmentItem, SegmentedUnderline, StatusTone, Toast, VernierScaleView, VernierTone, ZpButton,
-    ZpCheckbox, ZpInput,
+    DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, OverflowTooltipText,
+    PageHead, PageHeadKv, ScrollEdgeFade, SegmentItem, SegmentedUnderline, StatusTone, Toast,
+    VernierScaleView, VernierTone, ZpButton, ZpCheckbox, ZpInput, compact_latency_ms,
+    smart_truncate_path, strip_model_display_noise,
 };
 use crate::ui::shell::{DismissOverlay, ToggleCommandPalette};
 
@@ -34,6 +38,8 @@ pub struct GalleryView {
     selected_row: Option<SharedString>,
     checked_tools: [bool; 3],
     standalone_checked: bool,
+    switch_enabled: bool,
+    edge_fade_scroll: ScrollHandle,
     pagehead_rate_limited: bool,
     danger_confirm_pending: bool,
     drawer_open: bool,
@@ -74,6 +80,8 @@ impl GalleryView {
             selected_row: Some(SharedString::from("row-selected")),
             checked_tools: [true, false, true],
             standalone_checked: true,
+            switch_enabled: true,
+            edge_fade_scroll: ScrollHandle::new(),
             pagehead_rate_limited: false,
             danger_confirm_pending: false,
             drawer_open: false,
@@ -266,25 +274,32 @@ impl Render for GalleryView {
         ];
 
         let agent_strip_items = vec![
-            AgentChip::new("claude-code", "CC", "Claude Code", AgentChipState::Assigned),
-            AgentChip::new("codex", "CX", "Codex", AgentChipState::PendingWrite),
-            AgentChip::new("cursor", "CR", "Cursor", AgentChipState::Unassigned),
+            AgentChip::new("claude-code", "CC", "Claude Code", AgentChipState::Assigned)
+                .icon_path(icons::agent_icon_path("claude-code")),
+            AgentChip::new("codex", "CX", "Codex", AgentChipState::PendingWrite)
+                .icon_path(icons::agent_icon_path("codex")),
+            AgentChip::new("cursor", "CR", "Cursor", AgentChipState::Unassigned)
+                .icon_path(icons::agent_icon_path("cursor")),
             AgentChip::new(
                 "gemini-cli",
                 "GC",
                 "Gemini CLI",
                 AgentChipState::PendingRemove,
-            ),
+            )
+            .icon_path(icons::agent_icon_path("gemini-cli")),
             AgentChip::new(
                 "zed",
                 "ZD",
                 "Zed",
                 AgentChipState::Unsupported(SharedString::from("Zed 没有 Skills 机制")),
-            ),
+            )
+            .icon_path(icons::agent_icon_path("zed")),
         ];
         let readonly_agents = vec![
-            AgentChip::new("claude-code", "CC", "Claude Code", AgentChipState::Assigned),
-            AgentChip::new("codex", "CX", "Codex", AgentChipState::Assigned),
+            AgentChip::new("claude-code", "CC", "Claude Code", AgentChipState::Assigned)
+                .icon_path(icons::agent_icon_path("claude-code")),
+            AgentChip::new("codex", "CX", "Codex", AgentChipState::Assigned)
+                .icon_path(icons::agent_icon_path("codex")),
         ];
 
         let main_scroll = v_flex()
@@ -362,10 +377,13 @@ impl Render for GalleryView {
                                     .child(Self::render_swatch("ink-3", c.ink_3, None, cx))
                                     .child(Self::render_swatch("ink-4", c.ink_4, None, cx))
                                     .child(Self::render_swatch("live", c.live, None, cx))
+                                    .child(Self::render_swatch("live-fg", c.live_fg, None, cx))
                                     .child(Self::render_swatch("live-soft", c.live_soft, Some(c.live), cx))
                                     .child(Self::render_swatch("warn", c.warn, None, cx))
+                                    .child(Self::render_swatch("warn-fg", c.warn_fg, None, cx))
                                     .child(Self::render_swatch("warn-soft", c.warn_soft, Some(c.warn_line), cx))
                                     .child(Self::render_swatch("err", c.err, None, cx))
+                                    .child(Self::render_swatch("err-fg", c.err_fg, None, cx))
                                     .child(Self::render_swatch("err-soft", c.err_soft, Some(c.err_line), cx)),
                             ),
                     )
@@ -575,7 +593,7 @@ impl Render for GalleryView {
                                                 cx.notify();
                                             })),
                                     )
-                                    .child(ZpButton::new("btn-small").small().label("测活"))
+                                    .child(ZpButton::new("btn-small").small().label("测试连通"))
                                     .child(ZpButton::new("btn-icon").icon_only().icon(IconName::Settings))
                                     .child(
                                         ZpButton::new("btn-primary-disabled")
@@ -638,6 +656,7 @@ impl Render for GalleryView {
                                     .border_color(c.line)
                                     .child(
                                         ListRow::new("row-normal", "Anthropic 官方池")
+                                            .leading_icon_path(icons::provider_icon_path("anthropic"))
                                             .subtitle("api.anthropic.com")
                                             .selected(self.selected_row.as_deref() == Some("row-normal"))
                                             .middle(
@@ -674,6 +693,7 @@ impl Render for GalleryView {
                                     )
                                     .child(
                                         ListRow::new("row-selected", "ZenMux 备援池")
+                                            .leading_icon_path(icons::provider_icon_path("zenmux"))
                                             .subtitle("zenmux.ai/api/v1")
                                             .selected(self.selected_row.as_deref() == Some("row-selected"))
                                             .middle(
@@ -700,6 +720,7 @@ impl Render for GalleryView {
                                     )
                                     .child(
                                         ListRow::new("row-unused", "OpenRouter 归档池")
+                                            .leading_icon_path(icons::provider_icon_path("openrouter"))
                                             .subtitle_sans("未分配任何激活 Agent")
                                             .unused(true)
                                             .show_unused_tag(true)
@@ -723,6 +744,7 @@ impl Render for GalleryView {
                                     )
                                     .child(
                                         ListRow::new("row-capability", "github-mcp")
+                                            .leading_icon_path(icons::tool_icon_path("github", false, false))
                                             .subtitle("https://api.githubcopilot.com/mcp/")
                                             .middle(
                                                 AgentStrip::new(
@@ -739,7 +761,7 @@ impl Render for GalleryView {
                                             )
                                             .trailing(
                                                 div()
-                                                    .text_color(c.warn)
+                                                    .text_color(c.warn_fg)
                                                     .zp_text(tokens.typography.label, &fonts)
                                                     .child("2 处"),
                                             ),
@@ -780,7 +802,11 @@ impl Render for GalleryView {
                                                     "postgres-mcp",
                                                     self.checked_tools[1],
                                                 )
-                                                .icon(IconName::HardDrive)
+                                                .icon_path(icons::tool_icon_path(
+                                                    "postgres-mcp",
+                                                    false,
+                                                    false,
+                                                ))
                                                 .load_mode("按需")
                                                 .trailing_meta("9ms")
                                                 .pending_sync(true)
@@ -795,6 +821,11 @@ impl Render for GalleryView {
                                                     "code-review-skill",
                                                     false,
                                                 )
+                                                .icon_path(icons::tool_icon_path(
+                                                    "code-review-skill",
+                                                    true,
+                                                    false,
+                                                ))
                                                 .trailing_meta("Skill")
                                                 .unsupported_reason("Zed 没有 Skills 机制"),
                                             )
@@ -875,6 +906,21 @@ impl Render for GalleryView {
                                                             .readout("28%"),
                                                     ),
                                             )
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .text_color(c.ink_3)
+                                                            .zp_text(tokens.typography.label, &fonts)
+                                                            .child("未接管 / 0 流量（0 点亮）"),
+                                                    )
+                                                    .child(
+                                                        VernierScaleView::inactive("vernier-idle")
+                                                            .readout("—"),
+                                                    ),
+                                            )
                                             // Diff 行样例
                                             .child(
                                                 v_flex()
@@ -906,6 +952,125 @@ impl Render for GalleryView {
                                                     h_flex().child(Toast::new("gallery-toast", msg).tone(tone)),
                                                 )
                                             }),
+                                    ),
+                            ),
+                    )
+                    // F. 溢出感知提示、边缘渐隐与开关原语
+                    .child(
+                        v_flex()
+                            .gap(tokens.spacing.md)
+                            .child(Self::render_section_title(
+                                "06 · 溢出感知提示、边缘渐隐与开关（OVERFLOW TOOLTIP / SCROLL EDGE FADE / SWITCH）",
+                                cx,
+                            ))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(tokens.spacing.lg)
+                                    .bg(c.slab)
+                                    .border_1()
+                                    .border_color(c.line)
+                                    .rounded(tokens.radius.md)
+                                    .px(tokens.spacing.lg)
+                                    .py(tokens.spacing.md)
+                                    .child(
+                                        v_flex()
+                                            .w(px_to_rems(220.0))
+                                            .flex_shrink_0()
+                                            .gap(tokens.spacing.xs)
+                                            .child(
+                                                OverflowTooltipText::new(
+                                                    "gallery-overflow-short",
+                                                    strip_model_display_noise(
+                                                        "anthropic/claude-sonnet-4-6-20250929",
+                                                        Some("anthropic"),
+                                                    ),
+                                                )
+                                                .full_text("anthropic/claude-sonnet-4-6-20250929")
+                                                .role(tokens.typography.mono)
+                                                .color(c.ink),
+                                            )
+                                            .child(
+                                                OverflowTooltipText::new(
+                                                    "gallery-overflow-path",
+                                                    smart_truncate_path(
+                                                        "~/.config/opencode/opencode.json",
+                                                        24,
+                                                    ),
+                                                )
+                                                .full_text("~/.config/opencode/opencode.json")
+                                                .role(tokens.typography.mono)
+                                                .color(c.ink_3),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(c.ink_3)
+                                                    .zp_text(tokens.typography.mono, &fonts)
+                                                    .zp_tabular_nums()
+                                                    .child(format!(
+                                                        "{} / {}",
+                                                        compact_latency_ms(38),
+                                                        compact_latency_ms(12_500),
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(tokens.height.control)
+                                            .child(
+                                                h_flex()
+                                                    .id("gallery-edge-fade-strip")
+                                                    .size_full()
+                                                    .items_center()
+                                                    .gap(tokens.spacing.sm)
+                                                    .overflow_x_scroll()
+                                                    .track_scroll(&self.edge_fade_scroll)
+                                                    .children(
+                                                        [
+                                                            "opencode.json",
+                                                            "claude/settings.json",
+                                                            "codex/config.toml",
+                                                            "zed/settings.json",
+                                                            "skills/rust-review",
+                                                            "skills/verify-test",
+                                                            "skills/docstrata",
+                                                        ]
+                                                        .into_iter()
+                                                        .map(|label| {
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .px(tokens.spacing.sm)
+                                                                .py(tokens.spacing.xxs)
+                                                                .rounded(tokens.radius.sm)
+                                                                .bg(c.bench)
+                                                                .border_1()
+                                                                .border_color(c.line)
+                                                                .text_color(c.ink_2)
+                                                                .zp_text(tokens.typography.mono, &fonts)
+                                                                .child(label)
+                                                        }),
+                                                    ),
+                                            )
+                                            .child(
+                                                ScrollEdgeFade::horizontal(c.slab)
+                                                    .id("gallery-edge-fade-overlay")
+                                                    .from_scroll_handle(&self.edge_fade_scroll)
+                                                    .show_end(true),
+                                            ),
+                                    )
+                                    .child(
+                                        Switch::new("gallery-kit-switch")
+                                            .small()
+                                            .checked(self.switch_enabled)
+                                            .label("自动故障转移")
+                                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                                this.switch_enabled = *checked;
+                                                cx.notify();
+                                            })),
                                     ),
                             ),
                     ),
@@ -1027,7 +1192,7 @@ impl Render for GalleryView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_color(c.warn)
+                                                        .text_color(c.warn_fg)
                                                         .zp_text(tokens.typography.body, &fonts)
                                                         .child("key-01 返回 429，请求已自动切换至 key-02。"),
                                                 ),
@@ -1036,7 +1201,7 @@ impl Render for GalleryView {
                                             h_flex()
                                                 .w_full()
                                                 .justify_between()
-                                                .child(ZpButton::new("drawer-test").label("测活"))
+                                                .child(ZpButton::new("drawer-test").label("测试连通"))
                                                 .child(
                                                     ZpButton::new("drawer-save")
                                                         .primary()

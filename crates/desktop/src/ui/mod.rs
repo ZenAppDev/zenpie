@@ -14,9 +14,11 @@ pub mod workbench;
 pub use capabilities::{CapabilitiesView, CapabilityFilter, bind_capabilities_keys};
 pub use components::{
     AgentChip, AgentChipState, AgentStrip, CheckboxGridCell, CommandPalette, CommandPaletteItem,
-    DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, MeterSize, PageHead,
-    PageHeadKv, SegmentItem, SegmentedUnderline, StatusTone, Toast, VernierScaleView, VernierTone,
-    ZpButton, ZpButtonSize, ZpButtonVariant, ZpCheckbox, ZpInput, ZpInputVariant,
+    DetailDrawer, FilterInput, KeySegmentState, ListRow, MeterSegments, MeterSize,
+    OverflowTooltipText, PageHead, PageHeadKv, ScrollEdgeFade, SegmentItem, SegmentedUnderline,
+    StatusTone, Toast, VernierScaleView, VernierTone, ZpButton, ZpButtonSize, ZpButtonVariant,
+    ZpCheckbox, ZpInput, ZpInputVariant, compact_latency_ms, render_overflow_tooltip_text,
+    scroll_edge_fade_visibility, smart_truncate_path, strip_model_display_noise,
 };
 pub use gallery::GalleryView;
 pub use models::{ModelsView, bind_models_keys};
