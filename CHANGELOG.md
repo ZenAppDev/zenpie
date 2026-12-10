@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-10
+
 - **纯插件瘦身与多源黄页外置（ADR-0019）**：彻底移除宿主内置 `mcp_hub.rs`、`catalog_cache.rs`、旧版内置 MCP/Skills 开关与硬编码黄页抓取器，将多源 MCP 黄页（精选 / Official Registry / Glama / Smithery）与 `skills.sh`/GitHub 发现分别委托给外部 `mcp-hub`（`1.2.0`）与 `skills-hub`（`1.2.0`）插件；保留宿主 `HttpPolicy` 复检、有界预览摘要缓存与防篡改加密确认落盘原语，`LocalHost` 接入统一 HTTP 传输并保留固定提交拉取与 SHA-256 审计，旧配置启动时单向无损迁移至 `plugin_settings["mcp-hub"]["default"]`。
 - **推理期原生与插件模拟混合联网搜索（WebSearch）**：新增全局与按供应商的 `WebSearchMode`（`auto` / `native_only` / `emulate` / `off`）及 `GET/PUT /api/v1/web-search/policy`，在模型目录结构化声明原生搜索能力与协议怪癖；推理管线支持四协议原生直通、同协议合成历史清洗、`x-zenpie-searching` 防环门禁以及调用激活 `Slot::Mcp` 插件的有界多轮搜索模拟回环（附流式引用与追踪遥测），桌面端「常规设置」新增紧凑模式切换器。
 - **双向霓虹充能实时流向画布与界面精简**：用量与请求日志流向画布升级为四阶段双向霓虹充能动效（`Agent → 网关 → 模型` 去程青色充能与 `模型 → 网关 → Agent` 回程翠绿光脉，失败弹回珊瑚红，空闲零帧耗与零模拟流量）；全桌面端侧栏、总览、常规设置、托盘与快捷浮层清理冗余 `:3625` 端口状态标签，MCP 黄页抽屉新增多来源筛选标签与署名标注。
@@ -108,7 +110,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.8...HEAD
+[0.4.8]: https://github.com/ZenAppDev/zenpie/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/ZenAppDev/zenpie/compare/v0.4.6...v0.4.7
 [0.4.4]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...v0.4.4
 [0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
