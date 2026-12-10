@@ -11,11 +11,15 @@ use std::io;
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 /// 单条消息上限：1 MiB。
 pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// Windows 命名管道返回 `ERROR_PIPE_BUSY (231)` 时的默认连接等待上限，防止对未服务/卡死管道无限自旋。
+pub const DEFAULT_PIPE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// IPC 端点。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +111,19 @@ async fn write_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &[u8]) -> io::Result<
     w.flush().await
 }
 
+#[cfg(unix)]
+fn is_transient_accept_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+    )
+}
+
 /// 已绑定的 IPC 服务端（持有单实例）。
 #[derive(Debug)]
 pub struct IpcServer {
@@ -189,7 +206,14 @@ impl IpcServer {
                 tokio::select! {
                     () = &mut shutdown => break,
                     accepted = self.listener.accept() => {
-                        let (stream, _) = accepted?;
+                        let (stream, _) = match accepted {
+                            Ok(pair) => pair,
+                            Err(e) if is_transient_accept_error(&e) => {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
                         let handler = handler.clone();
                         tokio::spawn(async move {
                             let (r, mut w) = stream.into_split();
@@ -212,7 +236,17 @@ impl IpcServer {
                 tokio::select! {
                     () = &mut shutdown => break,
                     connected = server.connect() => {
-                        connected?;
+                        if let Err(_err) = connected {
+                            // Windows 命名管道上若客户端在 ConnectNamedPipe 完成前断开
+                            // （如探测超时或进程退出，触发 ERROR_NO_DATA=232 / ERROR_BROKEN_PIPE=109），
+                            // 绝不能终止整个 IPC 服务循环；复位或替换实例并保持单实例占用后继续监听。
+                            if server.disconnect().is_err() {
+                                server = ServerOptions::new()
+                                    .reject_remote_clients(true)
+                                    .create(&self.endpoint.name)?;
+                            }
+                            continue;
+                        }
                         let client = server;
                         server = ServerOptions::new()
                             .reject_remote_clients(true)
@@ -233,10 +267,14 @@ impl IpcServer {
     }
 }
 
-/// 发送一个请求并等待响应。没有实例在监听时返回 `NotFound` / `ConnectionRefused`。
-pub async fn call(endpoint: &Endpoint, request: &[u8]) -> io::Result<Vec<u8>> {
+async fn call_inner(
+    endpoint: &Endpoint,
+    request: &[u8],
+    open_timeout: Duration,
+) -> io::Result<Vec<u8>> {
     #[cfg(unix)]
     {
+        let _ = open_timeout;
         let stream = tokio::net::UnixStream::connect(&endpoint.path).await?;
         let (r, mut w) = stream.into_split();
         write_line(&mut w, request).await?;
@@ -245,12 +283,16 @@ pub async fn call(endpoint: &Endpoint, request: &[u8]) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ClientOptions;
+        let started = tokio::time::Instant::now();
         let client = loop {
             match ClientOptions::new().open(&endpoint.name) {
                 Ok(c) => break c,
                 // ERROR_PIPE_BUSY：服务端正在为上一个连接创建新实例
                 Err(e) if e.raw_os_error() == Some(231) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    if started.elapsed() >= open_timeout {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "IPC 管道繁忙超时"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -258,6 +300,23 @@ pub async fn call(endpoint: &Endpoint, request: &[u8]) -> io::Result<Vec<u8>> {
         let (r, mut w) = tokio::io::split(client);
         write_line(&mut w, request).await?;
         read_line(r).await
+    }
+}
+
+/// 发送一个请求并等待响应。没有实例在监听时返回 `NotFound` / `ConnectionRefused`。
+pub async fn call(endpoint: &Endpoint, request: &[u8]) -> io::Result<Vec<u8>> {
+    call_inner(endpoint, request, DEFAULT_PIPE_OPEN_TIMEOUT).await
+}
+
+/// 发送一个请求并在指定时限内等待响应；超时时返回 `io::ErrorKind::TimedOut`。
+pub async fn call_with_timeout(
+    endpoint: &Endpoint,
+    request: &[u8],
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
+    match tokio::time::timeout(timeout, call_inner(endpoint, request, timeout)).await {
+        Ok(res) => res,
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "IPC 调用超时")),
     }
 }
 
@@ -310,5 +369,90 @@ mod tests {
             .await
             .expect_err("desktop single instance");
         assert_eq!(dup.kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[tokio::test]
+    async fn call_with_timeout_bounds_unserved_and_busy_endpoints() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ep = Endpoint::for_runtime(&tmp.path().join("run"));
+        // Bound but intentionally not serving yet (simulates daemon mid-startup or stalled).
+        let _server = IpcServer::bind(&ep).await.expect("bind");
+
+        let ep1 = ep.clone();
+        let ep2 = ep.clone();
+        let (r1, r2) = tokio::join!(
+            call_with_timeout(&ep1, br#"{"cmd":"status"}"#, Duration::from_millis(180)),
+            call_with_timeout(&ep2, br#"{"cmd":"status"}"#, Duration::from_millis(180)),
+        );
+        let e1 = r1.expect_err("first call on unserved endpoint must time out");
+        let e2 = r2.expect_err("second concurrent call on busy endpoint must time out");
+        assert_eq!(e1.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(e2.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn transient_client_disconnect_never_kills_ipc_server() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ep = Endpoint::for_runtime(&tmp.path().join("run"));
+        let server = IpcServer::bind(&ep).await.expect("bind");
+
+        // Simulate a client probing and disconnecting before `serve()` begins accepting
+        // (on Windows this triggers ERROR_NO_DATA=232 on the first ConnectNamedPipe).
+        #[cfg(windows)]
+        {
+            if let Ok(early_client) =
+                tokio::net::windows::named_pipe::ClientOptions::new().open(&ep.name)
+            {
+                drop(early_client);
+            }
+        }
+        #[cfg(unix)]
+        {
+            if let Ok(early_client) = tokio::net::UnixStream::connect(&ep.path).await {
+                drop(early_client);
+            }
+        }
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(server.serve(
+            |req: Vec<u8>| async move {
+                let mut out = b"alive:".to_vec();
+                out.extend(req);
+                out
+            },
+            async {
+                let _ = rx.await;
+            },
+        ));
+
+        // First real request after early disconnect must succeed.
+        let resp1 = call_with_timeout(&ep, b"ping1", Duration::from_secs(2))
+            .await
+            .expect("server must survive pre-serve disconnect");
+        assert_eq!(resp1, b"alive:ping1");
+
+        // Another client connects and immediately drops mid-serve without sending a line.
+        #[cfg(windows)]
+        {
+            if let Ok(mid_client) =
+                tokio::net::windows::named_pipe::ClientOptions::new().open(&ep.name)
+            {
+                drop(mid_client);
+            }
+        }
+        #[cfg(unix)]
+        {
+            if let Ok(mid_client) = tokio::net::UnixStream::connect(&ep.path).await {
+                drop(mid_client);
+            }
+        }
+
+        let resp2 = call_with_timeout(&ep, b"ping2", Duration::from_secs(2))
+            .await
+            .expect("server must survive mid-serve disconnect");
+        assert_eq!(resp2, b"alive:ping2");
+
+        let _ = tx.send(());
+        task.await.expect("join").expect("serve");
     }
 }

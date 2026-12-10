@@ -37,9 +37,9 @@ use desktop::tokens::{ThemeMode, size};
 use desktop::tray::{CloseAction, CloseDecisionInput, decide_window_close};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::tray::{
-    QuitScope, RectF, TrayAnchor, TrayEvent, TraySnapshot, TrayStore, TraySyncHandle,
-    compute_popover_placement, compute_quick_menu_placement, infer_anchor_edge, resolve_anchor,
-    spawn_tray_sync_worker_with_options,
+    POPUP_TOGGLE_DEBOUNCE, QuitScope, RectF, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
+    TraySyncHandle, compute_popover_placement, compute_quick_menu_placement, infer_anchor_edge,
+    normalize_scale_factor, resolve_anchor, spawn_tray_sync_worker_with_options,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::tray_memory::{
@@ -48,8 +48,8 @@ use desktop::tray_memory::{
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::tray_popover::{
-    PopoverTab, TrayMenuView, TrayPopoverView, desired_popover_height, desired_quick_menu_height,
-    popover_backdrop,
+    PopoverTab, TrayMenuView, TrayPopoverView, desired_popover_height_scaled,
+    desired_quick_menu_height, popover_backdrop,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::ui::window_background_appearance;
@@ -843,12 +843,16 @@ mod win_shell {
 #[cfg(windows)]
 #[allow(
     unsafe_code,
-    reason = "Windows 托盘弹窗锚点定位与无边框 WS_POPUP 样式需调用 user32/gdi/shcore 的 GetCursorPos、MonitorFromPoint、GetMonitorInfoW、GetDpiForMonitor 及 EnumWindows/SetWindowLongW/SetWindowPos"
+    reason = "Windows 托盘弹窗锚点定位、无边框 WS_POPUP 样式、前景激活与失焦/外部点击采样需调用 user32/gdi/shcore Win32 API"
 )]
 mod win_tray_anchor {
+    use std::ffi::c_void;
+
     use desktop::tray::{
-        RectF, TrayAnchor, infer_anchor_edge, is_gpui_popup_ex_style, popup_client_screen_rect,
-        strip_popup_frame_style,
+        PopupFocusSample, PopupPlatformHooks, TrayAnchor, infer_anchor_edge,
+        is_gpui_popup_ex_style, is_gpui_window_class, physical_rect_to_logical,
+        popup_client_screen_rect, reconcile_tray_icon_rect, strip_popup_frame_style,
+        strip_popup_noactivate_ex_style,
     };
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
@@ -856,29 +860,54 @@ mod win_tray_anchor {
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect, GetCursorPos,
-        GetWindowLongW, GetWindowThreadProcessId, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongW, SetWindowPos,
+        AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE, GWL_STYLE,
+        GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongW,
+        GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, SW_HIDE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
     };
     use windows::core::BOOL;
 
-    /// Strip the implicit `WS_CAPTION` non-client frame from GPUI `WindowKind::PopUp` HWNDs
-    /// (`Zed::Window` + `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) and convert them into borderless
-    /// `WS_POPUP` windows at the exact same screen-space client rect.
-    ///
-    /// Without this, Win32 promotes `dwstyle = 0` (`WS_OVERLAPPED`) to `WS_CAPTION`, causing
-    /// Windows DWM to paint an 8px/square non-client frame shadow behind GPUI's `16px`/`14px`
-    /// rounded DirectComposition surfaces.
-    fn configure_popup_windows() {
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    const VK_MBUTTON: i32 = 0x04;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+        fn SetActiveWindow(hwnd: *mut c_void) -> *mut c_void;
+        fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
+    }
+
+    /// Grant our own process permission to call `SetForegroundWindow` right when a tray icon click
+    /// arrives in `tray_proc`, while Windows' shell click privilege is active.
+    pub(super) fn allow_foreground_for_self() {
+        let _ = unsafe { AllowSetForegroundWindow(std::process::id()) };
+    }
+
+    /// Strip the implicit `WS_CAPTION` non-client frame and any `WS_EX_NOACTIVATE` bit from the
+    /// visible GPUI `WindowKind::PopUp` HWND, snap it to `target_physical_rect` if provided (for
+    /// pixel-accurate HiDPI / multi-monitor placement), and optionally bring it into the OS
+    /// foreground so `WM_ACTIVATE(WA_INACTIVE)` and `Esc` work reliably.
+    fn configure_and_place_popup(
+        target_physical_rect: Option<(i32, i32, i32, i32)>,
+        activate: bool,
+    ) -> isize {
         struct EnumState {
             pid: u32,
+            target_rect: Option<(i32, i32, i32, i32)>,
+            activate: bool,
+            found_hwnd: isize,
         }
 
         unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let state = unsafe { &*(lparam.0 as *const EnumState) };
+            let state = unsafe { &mut *(lparam.0 as *mut EnumState) };
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
             if pid != state.pid {
+                return BOOL(1);
+            }
+            if !unsafe { IsWindowVisible(hwnd).as_bool() } {
                 return BOOL(1);
             }
             let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
@@ -887,15 +916,20 @@ mod win_tray_anchor {
             }
             let mut class_buf = [0u16; 64];
             let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-            if len <= 0 || String::from_utf16_lossy(&class_buf[..len as usize]) != "Zed::Window" {
+            if len <= 0 {
+                return BOOL(1);
+            }
+            let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+            if !is_gpui_window_class(&class_name) {
                 return BOOL(1);
             }
 
             let cur_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
             let next_style = strip_popup_frame_style(cur_style);
-            if next_style == cur_style {
-                return BOOL(1);
-            }
+            let style_changed = next_style != cur_style;
+
+            let next_ex_style = strip_popup_noactivate_ex_style(ex_style);
+            let ex_style_changed = next_ex_style != ex_style;
 
             let mut client = RECT::default();
             let has_client = unsafe { GetClientRect(hwnd, &mut client) }.is_ok();
@@ -905,73 +939,151 @@ mod win_tray_anchor {
             };
             let mapped = has_client && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool();
 
-            unsafe {
-                let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+            if style_changed {
+                unsafe {
+                    let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+                }
             }
-            if mapped
-                && let Some((x, y, w, h)) = popup_client_screen_rect(
-                    (origin.x, origin.y),
-                    (client.right - client.left, client.bottom - client.top),
-                )
+            if ex_style_changed {
+                unsafe {
+                    let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex_style as i32);
+                }
+            }
+
+            if let Some((x, y, w, h)) = state.target_rect {
+                let (insert_after, flags) = if state.activate {
+                    (Some(HWND_TOPMOST), SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+                } else {
+                    (None, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED)
+                };
+                let _ =
+                    unsafe { SetWindowPos(hwnd, insert_after, x, y, w.max(1), h.max(1), flags) };
+            } else if style_changed || ex_style_changed {
+                let flags = if state.activate {
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW
+                } else {
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+                };
+                if mapped
+                    && let Some((x, y, w, h)) = popup_client_screen_rect(
+                        (origin.x, origin.y),
+                        (client.right - client.left, client.bottom - client.top),
+                    )
+                {
+                    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, flags) };
+                } else {
+                    let _ = unsafe {
+                        SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | flags)
+                    };
+                }
+            }
+
+            if state.activate {
+                allow_foreground_for_self();
+                unsafe {
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetActiveWindow(hwnd.0);
+                    let _ = SetFocus(hwnd.0);
+                }
+            }
+
+            state.found_hwnd = hwnd.0 as isize;
+            BOOL(0)
+        }
+
+        let mut state = EnumState {
+            pid: std::process::id(),
+            target_rect: target_physical_rect,
+            activate,
+            found_hwnd: 0,
+        };
+        let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&raw mut state) as isize)) };
+        state.found_hwnd
+    }
+
+    fn configure_popup_windows_legacy() {
+        let _ = configure_and_place_popup(None, false);
+    }
+
+    fn hide_popup_hwnd(popup_hwnd: isize) {
+        if popup_hwnd == 0 {
+            return;
+        }
+        let hwnd = HWND(popup_hwnd as *mut c_void);
+        if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+    }
+
+    /// Synchronously hide all currently visible GPUI popup HWNDs belonging to this process so
+    /// switching between left-click popover and right-click quick menu never overlaps or lets
+    /// `EnumWindows` match the retiring HWND before GPUI's async `DestroyWindow` completes.
+    pub(super) fn hide_visible_popups() {
+        unsafe extern "system" fn hide_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let target_pid = lparam.0 as u32;
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != target_pid || !unsafe { IsWindowVisible(hwnd).as_bool() } {
+                return BOOL(1);
+            }
+            let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if !is_gpui_popup_ex_style(ex_style) {
+                return BOOL(1);
+            }
+            let mut class_buf = [0u16; 64];
+            let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+            if len > 0
+                && is_gpui_window_class(&String::from_utf16_lossy(&class_buf[..len as usize]))
             {
-                let _ = unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        None,
-                        x,
-                        y,
-                        w,
-                        h,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    )
-                };
-            } else {
-                let _ = unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    )
-                };
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             }
             BOOL(1)
         }
-
-        let state = EnumState {
-            pid: std::process::id(),
-        };
-        let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&raw const state) as isize)) };
+        let _ = unsafe { EnumWindows(Some(hide_cb), LPARAM(std::process::id() as isize)) };
     }
 
-    pub(super) fn probe_anchor(
-        raw_physical_rect: Option<(f64, f64, f64, f64)>,
-    ) -> Option<TrayAnchor> {
-        let mut cursor = POINT::default();
-        let has_cursor = unsafe { GetCursorPos(&mut cursor) }.is_ok();
-
-        let (pt, has_rect) = match raw_physical_rect {
-            Some((rx, ry, rw, rh)) if rw > 0.0 && rh > 0.0 && rx.is_finite() && ry.is_finite() => (
-                POINT {
-                    x: (rx + rw * 0.5).round() as i32,
-                    y: (ry + rh * 0.5).round() as i32,
-                },
-                true,
-            ),
-            Some((rx, ry, _, _)) if rx.is_finite() && ry.is_finite() => (
-                POINT {
-                    x: rx.round() as i32,
-                    y: ry.round() as i32,
-                },
-                false,
-            ),
-            _ if has_cursor => (cursor, false),
-            _ => return None,
+    fn sample_popup_focus(popup_hwnd: isize) -> PopupFocusSample {
+        let foreground_hwnd = unsafe { GetForegroundWindow() }.0 as isize;
+        let hwnd = HWND(popup_hwnd as *mut c_void);
+        let popup_rect = if popup_hwnd != 0 && unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if w > 0 && h > 0 {
+                    Some((rect.left, rect.top, w, h))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
         };
+        let mut cursor = POINT::default();
+        let cursor_pos = if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+            Some((cursor.x, cursor.y))
+        } else {
+            None
+        };
+        let any_mouse_down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+            .into_iter()
+            .any(|vk| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0);
 
+        PopupFocusSample {
+            foreground_hwnd,
+            popup_hwnd,
+            popup_rect,
+            cursor_pos,
+            any_mouse_down,
+        }
+    }
+
+    fn monitor_scale_for_point(
+        pt: POINT,
+    ) -> Option<(windows::Win32::Graphics::Gdi::HMONITOR, MONITORINFO, f32)> {
         let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
         if hmon.is_invalid() {
             return None;
@@ -983,7 +1095,6 @@ mod win_tray_anchor {
         if !unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
             return None;
         }
-
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;
         let scale = if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
@@ -994,40 +1105,68 @@ mod win_tray_anchor {
         } else {
             1.0
         };
+        Some((hmon, info, scale))
+    }
+
+    pub(super) fn probe_anchor(
+        raw_physical_rect: Option<(f64, f64, f64, f64)>,
+    ) -> Option<TrayAnchor> {
+        let mut cursor = POINT::default();
+        let cursor_opt = if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+            Some((f64::from(cursor.x), f64::from(cursor.y)))
+        } else {
+            None
+        };
+
+        let seed_pt = match (cursor_opt, raw_physical_rect) {
+            (Some((cx, cy)), _) => POINT {
+                x: cx.round() as i32,
+                y: cy.round() as i32,
+            },
+            (None, Some((rx, ry, rw, rh))) if rx.is_finite() && ry.is_finite() => POINT {
+                x: (rx + rw.max(0.0) * 0.5).round() as i32,
+                y: (ry + rh.max(0.0) * 0.5).round() as i32,
+            },
+            _ => return None,
+        };
+
+        let (_, _, seed_scale) = monitor_scale_for_point(seed_pt)?;
+        let reconciled = reconcile_tray_icon_rect(raw_physical_rect, cursor_opt, seed_scale)?;
+        let final_pt = POINT {
+            x: (reconciled.0 + reconciled.2 * 0.5).round() as i32,
+            y: (reconciled.1 + reconciled.3 * 0.5).round() as i32,
+        };
+        let (hmon, info, scale) = monitor_scale_for_point(final_pt)?;
 
         let work = info.rcWork;
-        let work_area = RectF::new(
-            work.left as f32 / scale,
-            work.top as f32 / scale,
-            (work.right - work.left) as f32 / scale,
-            (work.bottom - work.top) as f32 / scale,
+        let work_area = physical_rect_to_logical(
+            (
+                f64::from(work.left),
+                f64::from(work.top),
+                f64::from(work.right - work.left),
+                f64::from(work.bottom - work.top),
+            ),
+            scale,
         );
-        let anchor_rect = match raw_physical_rect {
-            Some((rx, ry, rw, rh)) if has_rect => RectF::new(
-                rx as f32 / scale,
-                ry as f32 / scale,
-                rw as f32 / scale,
-                rh as f32 / scale,
-            ),
-            _ => RectF::new(
-                pt.x as f32 / scale - 12.0,
-                pt.y as f32 / scale - 12.0,
-                24.0,
-                24.0,
-            ),
-        };
+        let anchor_rect = physical_rect_to_logical(reconciled, scale);
         let edge = infer_anchor_edge(anchor_rect, work_area, false);
         Some(TrayAnchor {
             anchor_rect,
             work_area,
             edge,
+            scale_factor: scale,
             display_id_raw: Some(hmon.0 as usize as u64),
         })
     }
 
     pub(super) fn register_probe() {
         desktop::tray::register_anchor_probe(probe_anchor);
-        desktop::tray::register_popup_window_configurator(configure_popup_windows);
+        desktop::tray::register_popup_window_configurator(configure_popup_windows_legacy);
+        desktop::tray::register_popup_platform_hooks(PopupPlatformHooks {
+            configure_and_place: configure_and_place_popup,
+            hide_hwnd: hide_popup_hwnd,
+            sample_focus: sample_popup_focus,
+        });
     }
 }
 
@@ -1068,6 +1207,8 @@ mod native_tray {
 
     #[derive(Debug, Clone)]
     pub(super) enum RawTraySignal {
+        LeftDown,
+        RightDown,
         LeftClick(Option<(f64, f64, f64, f64)>),
         RightClick(Option<(f64, f64, f64, f64)>),
         DoubleClick,
@@ -1123,16 +1264,15 @@ mod native_tray {
         rect: tray_icon::Rect,
         position: tray_icon::dpi::PhysicalPosition<f64>,
     ) -> Option<(f64, f64, f64, f64)> {
-        if rect.size.width > 0 && rect.size.height > 0 {
-            Some((
-                rect.position.x,
-                rect.position.y,
-                f64::from(rect.size.width),
-                f64::from(rect.size.height),
-            ))
-        } else {
-            Some((position.x, position.y, 0.0, 0.0))
-        }
+        let icon = (rect.size.width > 0 && rect.size.height > 0).then_some((
+            rect.position.x,
+            rect.position.y,
+            f64::from(rect.size.width),
+            f64::from(rect.size.height),
+        ));
+        // Use a conservative 2.0x physical tolerance at raw capture time so authentic icon rects
+        // are preserved verbatim while stale `(0, 0)` overflow rects fall back to exact click pos.
+        desktop::tray::reconcile_tray_icon_rect(icon, Some((position.x, position.y)), 2.0)
     }
 
     impl NativeTray {
@@ -1146,8 +1286,24 @@ mod native_tray {
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if matches!(&event, TrayIconEvent::Click { .. }) {
                     note_tray_click();
+                    #[cfg(windows)]
+                    super::win_tray_anchor::allow_foreground_for_self();
                 }
                 match event {
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Down,
+                        ..
+                    } => {
+                        let _ = tx.send(RawTraySignal::LeftDown);
+                    }
+                    TrayIconEvent::Click {
+                        button: MouseButton::Right,
+                        button_state: MouseButtonState::Down,
+                        ..
+                    } => {
+                        let _ = tx.send(RawTraySignal::RightDown);
+                    }
                     TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -1595,16 +1751,37 @@ where
     Ok(CliAction::Run(args))
 }
 
+#[derive(Clone, Default)]
+struct SingleInstanceRelease {
+    shutdown: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+}
+
+impl SingleInstanceRelease {
+    /// Release the single-instance IPC endpoint early during graceful quit so a relaunched
+    /// `zenpie-desktop` binds cleanly instead of signaling a dying process.
+    fn release(&self) {
+        if let Ok(mut guard) = self.shutdown.lock()
+            && let Some(tx) = guard.take()
+        {
+            let _ = tx.send(());
+        }
+    }
+}
+
 struct DesktopSingleInstance {
-    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    release: SingleInstanceRelease,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DesktopSingleInstance {
+    fn release_handle(&self) -> SingleInstanceRelease {
+        self.release.clone()
+    }
 }
 
 impl Drop for DesktopSingleInstance {
     fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
+        self.release.release();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1699,7 +1876,9 @@ fn acquire_desktop_instance(
         })?;
     match ready_rx.recv() {
         Ok(Ok(true)) => Ok(Some(DesktopSingleInstance {
-            shutdown: Some(stop_tx),
+            release: SingleInstanceRelease {
+                shutdown: Arc::new(std::sync::Mutex::new(Some(stop_tx))),
+            },
             thread: Some(thread),
         })),
         Ok(Ok(false)) => {
@@ -1727,39 +1906,24 @@ fn probe_daemon_preexisting(runtime: &std::path::Path) -> bool {
         return true;
     };
     rt.block_on(async move {
-        zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#)
-            .await
-            .is_ok()
+        matches!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#),
+            )
+            .await,
+            Ok(Ok(_))
+        )
     })
 }
 
 /// Best-effort graceful stop of a locally owned `zenpied` instance during explicit desktop exit.
 fn stop_owned_daemon_blocking(runtime: &std::path::Path) {
-    let ep = zenpie_x::ipc::Endpoint::for_runtime(runtime);
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return;
-    };
-    rt.block_on(async move {
-        if zenpie_x::ipc::call(&ep, br#"{"cmd":"stop"}"#)
-            .await
-            .is_err()
-        {
-            return;
-        }
-        let started = tokio::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(4) {
-            if zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#)
-                .await
-                .is_err()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    });
+    let _ = desktop::daemonctl::stop_local_daemon_blocking(
+        runtime,
+        desktop::daemonctl::DaemonCtl::sibling_binary().as_deref(),
+        Duration::from_secs(6),
+    );
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1771,11 +1935,7 @@ fn resolve_popover_anchor(
     if let Some(anchor) = resolve_anchor(raw_physical) {
         return anchor;
     }
-    let scale = if scale_hint.is_finite() && scale_hint >= 1.0 {
-        scale_hint
-    } else {
-        1.0
-    };
+    let scale = normalize_scale_factor(scale_hint);
     let default_top = cfg!(target_os = "macos");
     let logical_raw = raw_physical.and_then(|(x, y, w, h)| {
         if x.is_finite() && y.is_finite() {
@@ -1835,6 +1995,7 @@ fn resolve_popover_anchor(
         anchor_rect,
         work_area,
         edge,
+        scale_factor: scale,
         display_id_raw,
     }
 }
@@ -1858,6 +2019,7 @@ struct MainWindowLauncher {
     main_window_opening: Rc<Cell<bool>>,
     main_scale_hint: Rc<Cell<f32>>,
     explicit_quit: Arc<AtomicBool>,
+    single_instance_release: SingleInstanceRelease,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     main_shell: Rc<RefCell<Option<WeakEntity<ShellView>>>>,
 }
@@ -2017,6 +2179,7 @@ impl MainWindowLauncher {
         let main_opening_done = self.main_window_opening.clone();
         let scale_for_open = self.main_scale_hint.clone();
         let close_explicit_quit = self.explicit_quit.clone();
+        let close_single_instance = self.single_instance_release.clone();
         let close_dirs = self.dirs.clone();
         let demo = self.demo;
         let has_exit_after = self.has_exit_after;
@@ -2102,6 +2265,7 @@ impl MainWindowLauncher {
                         if (!daemon_preexisting || pending_ota)
                             && let Some(dirs) = close_dirs.clone()
                         {
+                            close_single_instance.release();
                             let _ = win_install::hide_main_window();
                             let runtime = dirs.runtime;
                             let daemon_bin = desktop::daemonctl::DaemonCtl::sibling_binary();
@@ -2200,6 +2364,7 @@ struct TrayCoordinator {
     event_tx: tokio::sync::mpsc::UnboundedSender<TrayEvent>,
     active_popup: Rc<Cell<Option<(TrayPopupKind, AnyWindowHandle)>>>,
     popup_dismissed: Rc<Cell<Option<(TrayPopupKind, Instant)>>>,
+    suppress_next_up: Rc<Cell<Option<(TrayPopupKind, Instant)>>>,
     popup_dismiss_flag: Arc<AtomicBool>,
     popup_epoch: Rc<Cell<u64>>,
     native_tray: Rc<RefCell<Option<native_tray::NativeTray>>>,
@@ -2207,6 +2372,7 @@ struct TrayCoordinator {
     launcher: MainWindowLauncher,
     lifecycle: Rc<RefCell<TrayWindowLifecycle>>,
     explicit_quit: Arc<AtomicBool>,
+    single_instance_release: SingleInstanceRelease,
     quit_started: Rc<Cell<bool>>,
 }
 
@@ -2296,6 +2462,8 @@ impl TrayCoordinator {
         if let Some((kind, h)) = self.active_popup.take() {
             self.popup_dismissed.set(Some((kind, Instant::now())));
             self.lifecycle.borrow_mut().on_popup_closed();
+            #[cfg(windows)]
+            win_tray_anchor::hide_visible_popups();
             let _ = h.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -2330,9 +2498,35 @@ impl TrayCoordinator {
             })
     }
 
+    fn on_tray_button_down(&self, kind: TrayPopupKind, cx: &mut App) {
+        if let Some((existing_kind, _)) = self.active_popup.get() {
+            if existing_kind == kind {
+                self.close_popup(cx);
+                self.suppress_next_up.set(Some((kind, Instant::now())));
+                self.schedule_idle_cleanup_if_needed(cx);
+            }
+        } else if let Some((dismissed_kind, at)) = self.popup_dismissed.get()
+            && dismissed_kind == kind
+            && at.elapsed() < POPUP_TOGGLE_DEBOUNCE
+        {
+            // Blur/outside-click dismissed the popup right as the user pressed down on the tray
+            // icon; suppress the matching mouse-up so the click toggles closed instead of reopening.
+            self.suppress_next_up.set(Some((kind, Instant::now())));
+        }
+    }
+
     fn toggle_popup(&self, kind: TrayPopupKind, anchor: TrayAnchor, cx: &mut App) {
+        if let Some((suppressed_kind, at)) = self.suppress_next_up.take()
+            && suppressed_kind == kind
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            self.popup_dismissed.set(None);
+            return;
+        }
         if let Some((existing_kind, handle)) = self.active_popup.take() {
             self.lifecycle.borrow_mut().on_popup_closed();
+            #[cfg(windows)]
+            win_tray_anchor::hide_visible_popups();
             let _ = handle.update(cx, |_, window, _| window.remove_window());
             if existing_kind == kind {
                 self.popup_dismissed
@@ -2344,7 +2538,7 @@ impl TrayCoordinator {
             self.popup_dismissed.set(None);
         } else if let Some((dismissed_kind, at)) = self.popup_dismissed.get()
             && dismissed_kind == kind
-            && at.elapsed() < Duration::from_millis(240)
+            && at.elapsed() < POPUP_TOGGLE_DEBOUNCE
         {
             // Debounce blur-then-tray-click of the same popup kind so clicking the tray icon
             // cleanly toggles it closed rather than immediately reopening.
@@ -2360,7 +2554,8 @@ impl TrayCoordinator {
         let snap = self.store.snapshot();
         let placed = match kind {
             TrayPopupKind::MiniPopover => {
-                let desired_h = desired_popover_height(&snap, PopoverTab::Agents);
+                let desired_h =
+                    desired_popover_height_scaled(&snap, PopoverTab::Agents, prefs.text_scale);
                 compute_popover_placement(&anchor, desired_h)
             }
             TrayPopupKind::QuickMenu => {
@@ -2418,7 +2613,8 @@ impl TrayCoordinator {
                     cx.new(|cx| {
                         let mut view = TrayPopoverView::new(
                             store, prefs, edge, epoch, on_event, on_dismiss, cx,
-                        );
+                        )
+                        .with_anchor(anchor);
                         view.observe_window(window, cx);
                         view
                     })
@@ -2445,7 +2641,8 @@ impl TrayCoordinator {
                     });
                     cx.new(|cx| {
                         let mut view =
-                            TrayMenuView::new(store, prefs, epoch, on_event, on_dismiss, cx);
+                            TrayMenuView::new(store, prefs, epoch, on_event, on_dismiss, cx)
+                                .with_anchor(anchor);
                         view.observe_window(window, cx);
                         view
                     })
@@ -2469,7 +2666,13 @@ impl TrayCoordinator {
             return;
         }
         self.explicit_quit.store(true, Ordering::SeqCst);
+        // Release single-instance IPC immediately so a quick reopen never collides with this
+        // exiting process while `zenpied` finishes draining in the background.
+        self.single_instance_release.release();
         self.close_popup(cx);
+        // Close the main GPUI window cleanly so `ShellView` drops and tears down its SSE stream
+        // before stopping local `zenpied`.
+        self.hide_main_window_to_tray(cx);
         let _ = win_install::hide_main_window();
         // Drop native tray immediately so Windows removes the notification icon cleanly.
         let _ = self.native_tray.borrow_mut().take();
@@ -2744,6 +2947,10 @@ fn main() -> ExitCode {
             }
         }
     }
+    let single_instance_release = _single_instance
+        .as_ref()
+        .map(DesktopSingleInstance::release_handle)
+        .unwrap_or_default();
     let daemon_preexisting = if !args.demo
         && args.exit_after.is_none()
         && let Some(dirs) = resolved_dirs.as_ref()
@@ -2836,6 +3043,7 @@ fn main() -> ExitCode {
             main_window_opening: Rc::new(Cell::new(false)),
             main_scale_hint: main_scale_hint.clone(),
             explicit_quit: explicit_quit.clone(),
+            single_instance_release: single_instance_release.clone(),
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             main_shell: main_shell_entity.clone(),
         };
@@ -2879,6 +3087,7 @@ fn main() -> ExitCode {
                             event_tx,
                             active_popup: Rc::new(Cell::new(None)),
                             popup_dismissed: Rc::new(Cell::new(None)),
+                            suppress_next_up: Rc::new(Cell::new(None)),
                             popup_dismiss_flag: Arc::new(AtomicBool::new(false)),
                             popup_epoch: Rc::new(Cell::new(0)),
                             native_tray: Rc::new(RefCell::new(Some(native))),
@@ -2886,6 +3095,7 @@ fn main() -> ExitCode {
                             launcher: launcher.clone(),
                             lifecycle,
                             explicit_quit: explicit_quit.clone(),
+                            single_instance_release: single_instance_release.clone(),
                             quit_started: Rc::new(Cell::new(false)),
                         };
                         // Register a single global window-closed observer to clear popup/main handles
@@ -2933,6 +3143,12 @@ fn main() -> ExitCode {
                                 let c = coord_raw.clone();
                                 let scale = scale_for_raw.get();
                                 cx.update(|cx| match sig {
+                                    native_tray::RawTraySignal::LeftDown => {
+                                        c.on_tray_button_down(TrayPopupKind::MiniPopover, cx);
+                                    }
+                                    native_tray::RawTraySignal::RightDown => {
+                                        c.on_tray_button_down(TrayPopupKind::QuickMenu, cx);
+                                    }
                                     native_tray::RawTraySignal::LeftClick(raw_rect) => {
                                         let anchor = resolve_popover_anchor(raw_rect, scale, cx);
                                         c.toggle_popup(TrayPopupKind::MiniPopover, anchor, cx);
@@ -2973,7 +3189,9 @@ fn main() -> ExitCode {
                         cx.on_app_quit(move |cx| {
                             let already = coord_quit.quit_started.replace(true);
                             coord_quit.explicit_quit.store(true, Ordering::SeqCst);
+                            coord_quit.single_instance_release.release();
                             coord_quit.close_popup(cx);
+                            coord_quit.hide_main_window_to_tray(cx);
                             let _ = coord_quit.native_tray.borrow_mut().take();
                             let sync = coord_quit.sync.clone();
                             let dirs = coord_quit.dirs.clone();
@@ -3188,6 +3406,32 @@ mod tests {
             super::macos_login_item::register_for_test(),
             desktop::autostart::MacOsLoginItemRegisterResult::FallbackToLaunchAgent(_)
         ));
+    }
+
+    #[test]
+    fn single_instance_release_frees_ipc_endpoint_before_drop() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let first = super::acquire_desktop_instance(tmp.path())
+            .expect("bind first single-instance server")
+            .expect("first instance must acquire lock");
+        let release = first.release_handle();
+        release.release();
+
+        // Wait briefly for the background IPC thread to drop the bound server/pipe.
+        let mut second = None;
+        for _ in 0..40 {
+            if let Ok(Some(guard)) = super::acquire_desktop_instance(tmp.path()) {
+                second = Some(guard);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            second.is_some(),
+            "releasing single-instance handle must free endpoint for immediate relaunch"
+        );
+        drop(second);
+        drop(first);
     }
 
     #[cfg(windows)]

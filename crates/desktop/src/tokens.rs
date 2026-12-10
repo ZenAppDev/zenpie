@@ -37,7 +37,7 @@ pub struct GradientSpec {
     pub end_alpha: f32,
 }
 
-/// Six curated Google-crafted theme presets (solid, frosted glass, and translucent gradient).
+/// Twelve curated theme presets (solid neutral/editorial/nordic, frosted glass, and ambient gradient).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
@@ -46,6 +46,14 @@ pub enum ThemePreset {
     GoogleLight,
     /// 炭墨深色 · Google Carbon Dark.
     GoogleDark,
+    /// 暖纸书卷 · Warm Paper (opaque light).
+    WarmPaper,
+    /// 暮咖暖黑 · Warm Espresso (opaque dark).
+    EspressoDark,
+    /// 北欧冰蓝 · Nordic Frost (opaque light).
+    NordicFrost,
+    /// 午夜深蓝 · Midnight Fjord (opaque dark).
+    MidnightNord,
     /// 磨砂冰白 · Frosted Glass Light.
     FrostedLight,
     /// 磨砂黑曜 · Frosted Obsidian.
@@ -54,17 +62,27 @@ pub enum ThemePreset {
     AuroraGlass,
     /// 晨雾渐变 · Morning Mist.
     MistGradient,
+    /// 晚霞渐变 · Warm Sunset.
+    SunsetGlass,
+    /// 樱雾渐变 · Sakura Silk.
+    SakuraGlass,
 }
 
 impl ThemePreset {
-    /// Ordered list of all curated theme presets for UI pickers and exhaustive tests.
+    /// Ordered list of all 12 curated theme presets for UI pickers and exhaustive tests.
     pub const ALL: &'static [Self] = &[
         Self::GoogleLight,
         Self::GoogleDark,
+        Self::WarmPaper,
+        Self::EspressoDark,
+        Self::NordicFrost,
+        Self::MidnightNord,
         Self::FrostedLight,
         Self::FrostedObsidian,
         Self::AuroraGlass,
         Self::MistGradient,
+        Self::SunsetGlass,
+        Self::SakuraGlass,
     ];
 
     /// Stable persistence / CLI key.
@@ -72,10 +90,16 @@ impl ThemePreset {
         match self {
             Self::GoogleLight => "google_light",
             Self::GoogleDark => "google_dark",
+            Self::WarmPaper => "warm_paper",
+            Self::EspressoDark => "espresso_dark",
+            Self::NordicFrost => "nordic_frost",
+            Self::MidnightNord => "midnight_nord",
             Self::FrostedLight => "frosted_light",
             Self::FrostedObsidian => "frosted_obsidian",
             Self::AuroraGlass => "aurora_glass",
             Self::MistGradient => "mist_gradient",
+            Self::SunsetGlass => "sunset_glass",
+            Self::SakuraGlass => "sakura_glass",
         }
     }
 
@@ -84,10 +108,16 @@ impl ThemePreset {
         match key {
             "google_light" | "light" => Some(Self::GoogleLight),
             "google_dark" | "dark" => Some(Self::GoogleDark),
+            "warm_paper" => Some(Self::WarmPaper),
+            "espresso_dark" => Some(Self::EspressoDark),
+            "nordic_frost" => Some(Self::NordicFrost),
+            "midnight_nord" => Some(Self::MidnightNord),
             "frosted_light" => Some(Self::FrostedLight),
             "frosted_obsidian" => Some(Self::FrostedObsidian),
             "aurora_glass" => Some(Self::AuroraGlass),
             "mist_gradient" => Some(Self::MistGradient),
+            "sunset_glass" => Some(Self::SunsetGlass),
+            "sakura_glass" => Some(Self::SakuraGlass),
             _ => None,
         }
     }
@@ -97,10 +127,16 @@ impl ThemePreset {
         match self {
             Self::GoogleLight => "纯净浅色",
             Self::GoogleDark => "炭墨深色",
+            Self::WarmPaper => "暖纸书卷",
+            Self::EspressoDark => "暮咖暖黑",
+            Self::NordicFrost => "北欧冰蓝",
+            Self::MidnightNord => "午夜深蓝",
             Self::FrostedLight => "磨砂冰白",
             Self::FrostedObsidian => "磨砂黑曜",
             Self::AuroraGlass => "极光渐变",
             Self::MistGradient => "晨雾渐变",
+            Self::SunsetGlass => "晚霞渐变",
+            Self::SakuraGlass => "樱雾渐变",
         }
     }
 
@@ -109,21 +145,46 @@ impl ThemePreset {
         match self {
             Self::GoogleLight => "Google Clean Light",
             Self::GoogleDark => "Google Carbon Dark",
+            Self::WarmPaper => "Warm Paper",
+            Self::EspressoDark => "Warm Espresso",
+            Self::NordicFrost => "Nordic Frost",
+            Self::MidnightNord => "Midnight Fjord",
             Self::FrostedLight => "Frosted Glass Light",
             Self::FrostedObsidian => "Frosted Obsidian",
             Self::AuroraGlass => "Gemini Aurora",
             Self::MistGradient => "Morning Mist",
+            Self::SunsetGlass => "Warm Sunset",
+            Self::SakuraGlass => "Sakura Silk",
         }
     }
 
     /// Default polarity of this preset when not overridden by `AppearanceMode`.
     pub const fn is_dark(self) -> bool {
-        matches!(self, Self::GoogleDark | Self::FrostedObsidian)
+        matches!(
+            self,
+            Self::GoogleDark | Self::EspressoDark | Self::MidnightNord | Self::FrostedObsidian
+        )
     }
 
     /// Whether this preset uses native translucency / vibrancy backdrop.
     pub const fn is_translucent(self) -> bool {
-        !matches!(self, Self::GoogleLight | Self::GoogleDark)
+        matches!(
+            self,
+            Self::FrostedLight
+                | Self::FrostedObsidian
+                | Self::AuroraGlass
+                | Self::MistGradient
+                | Self::SunsetGlass
+                | Self::SakuraGlass
+        )
+    }
+
+    /// Whether this preset renders a dual-polarity ambient linear gradient shell.
+    pub const fn is_gradient(self) -> bool {
+        matches!(
+            self,
+            Self::AuroraGlass | Self::MistGradient | Self::SunsetGlass | Self::SakuraGlass
+        )
     }
 
     /// Adapt preset family to a requested light/dark polarity.
@@ -131,10 +192,16 @@ impl ThemePreset {
         match (self, dark) {
             (Self::GoogleLight | Self::GoogleDark, true) => Self::GoogleDark,
             (Self::GoogleLight | Self::GoogleDark, false) => Self::GoogleLight,
+            (Self::WarmPaper | Self::EspressoDark, true) => Self::EspressoDark,
+            (Self::WarmPaper | Self::EspressoDark, false) => Self::WarmPaper,
+            (Self::NordicFrost | Self::MidnightNord, true) => Self::MidnightNord,
+            (Self::NordicFrost | Self::MidnightNord, false) => Self::NordicFrost,
             (Self::FrostedLight | Self::FrostedObsidian, true) => Self::FrostedObsidian,
             (Self::FrostedLight | Self::FrostedObsidian, false) => Self::FrostedLight,
             (Self::AuroraGlass, _) => Self::AuroraGlass,
             (Self::MistGradient, _) => Self::MistGradient,
+            (Self::SunsetGlass, _) => Self::SunsetGlass,
+            (Self::SakuraGlass, _) => Self::SakuraGlass,
         }
     }
 
@@ -143,6 +210,10 @@ impl ThemePreset {
         match self {
             Self::GoogleLight => (0xF0F4F9, 0xFFFFFF, 0xD3E3FD),
             Self::GoogleDark => (0x13161C, 0x1B1F27, 0x004A77),
+            Self::WarmPaper => (0xEFECE4, 0xFBF9F4, 0xE6DFD1),
+            Self::EspressoDark => (0x181512, 0x211D19, 0x45392F),
+            Self::NordicFrost => (0xE6EDF5, 0xF9FBFD, 0xCFE0F5),
+            Self::MidnightNord => (0x0E1522, 0x151E2E, 0x213657),
             Self::FrostedLight => (0xE5EEF8, 0xFFFFFF, 0xD3E3FD),
             Self::FrostedObsidian => (0x0F1218, 0x161A22, 0x004A77),
             Self::AuroraGlass => {
@@ -159,7 +230,31 @@ impl ThemePreset {
                     (0xDCEBE4, 0xFCFEFD, 0xE2EAF2)
                 }
             }
+            Self::SunsetGlass => {
+                if dark_override {
+                    (0x2E1A22, 0x201820, 0x542B3E)
+                } else {
+                    (0xFCE7D8, 0xFFFDFB, 0xF7DFEA)
+                }
+            }
+            Self::SakuraGlass => {
+                if dark_override {
+                    (0x2A1725, 0x1E1622, 0x4F2747)
+                } else {
+                    (0xF8E3EB, 0xFFFDFE, 0xEAE2F8)
+                }
+            }
         }
+    }
+
+    /// Optional ambient gradient spec for rendering real linear-gradient theme preview swatches.
+    pub const fn preview_gradient(self, dark_override: bool) -> Option<GradientSpec> {
+        let dark = if self.is_gradient() {
+            dark_override
+        } else {
+            self.is_dark()
+        };
+        Palette::resolve(self, AccentPreset::GoogleBlue, dark).shell_gradient
     }
 }
 
@@ -211,21 +306,27 @@ impl AppearanceMode {
     }
 }
 
-/// Seven Google Material 3 dynamic accent presets with WCAG AA contrast-guaranteed tonal roles.
+/// Ten Google Material 3 dynamic accent presets with WCAG AA contrast-guaranteed tonal roles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccentPreset {
     /// Google Blue (`#1A73E8`, default).
     #[default]
     GoogleBlue,
+    /// Ocean (`#0369A1`).
+    Ocean,
     /// Indigo (`#4F46E5`).
     Indigo,
+    /// Violet (`#7C3AED`).
+    Violet,
     /// Teal (`#00897B`).
     Teal,
     /// Emerald (`#1E8E3E`).
     Emerald,
     /// Amber (`#D97706`).
     Amber,
+    /// Terracotta (`#C2410C`).
+    Terracotta,
     /// Rose (`#D93025`).
     Rose,
     /// Graphite (`#5F6368`).
@@ -252,13 +353,16 @@ pub struct AccentRoles {
 }
 
 impl AccentPreset {
-    /// Ordered list of all 7 curated Material accents.
+    /// Ordered list of all 10 curated Material accents.
     pub const ALL: &'static [Self] = &[
         Self::GoogleBlue,
+        Self::Ocean,
         Self::Indigo,
+        Self::Violet,
         Self::Teal,
         Self::Emerald,
         Self::Amber,
+        Self::Terracotta,
         Self::Rose,
         Self::Graphite,
     ];
@@ -267,10 +371,13 @@ impl AccentPreset {
     pub const fn as_key(self) -> &'static str {
         match self {
             Self::GoogleBlue => "google_blue",
+            Self::Ocean => "ocean",
             Self::Indigo => "indigo",
+            Self::Violet => "violet",
             Self::Teal => "teal",
             Self::Emerald => "emerald",
             Self::Amber => "amber",
+            Self::Terracotta => "terracotta",
             Self::Rose => "rose",
             Self::Graphite => "graphite",
         }
@@ -280,10 +387,13 @@ impl AccentPreset {
     pub const fn label(self) -> &'static str {
         match self {
             Self::GoogleBlue => "Google 蓝",
+            Self::Ocean => "晴空蓝",
             Self::Indigo => "靛青",
+            Self::Violet => "紫罗兰",
             Self::Teal => "青碧",
             Self::Emerald => "翠绿",
             Self::Amber => "琥珀",
+            Self::Terracotta => "陶土橙",
             Self::Rose => "绯红",
             Self::Graphite => "石墨",
         }
@@ -293,10 +403,13 @@ impl AccentPreset {
     pub const fn swatch(self) -> u32 {
         match self {
             Self::GoogleBlue => 0x1A73E8,
+            Self::Ocean => 0x0284C7,
             Self::Indigo => 0x4F46E5,
+            Self::Violet => 0x7C3AED,
             Self::Teal => 0x00897B,
             Self::Emerald => 0x1E8E3E,
             Self::Amber => 0xD97706,
+            Self::Terracotta => 0xC2410C,
             Self::Rose => 0xD93025,
             Self::Graphite => 0x5F6368,
         }
@@ -323,6 +436,24 @@ impl AccentPreset {
                 on_primary_container: 0xC2E7FF,
                 accent_text: 0x8AB4F8,
             },
+            (Self::Ocean, false) => AccentRoles {
+                primary: 0x0369A1,
+                primary_hover: 0x075985,
+                primary_active: 0x0C4A6E,
+                on_primary: 0xFFFFFF,
+                primary_container: 0xE0F2FE,
+                on_primary_container: 0x082F49,
+                accent_text: 0x0369A1,
+            },
+            (Self::Ocean, true) => AccentRoles {
+                primary: 0x0369A1,
+                primary_hover: 0x0284C7,
+                primary_active: 0x075985,
+                on_primary: 0xFFFFFF,
+                primary_container: 0x0C4A6E,
+                on_primary_container: 0xBAE6FD,
+                accent_text: 0x7DD3FC,
+            },
             (Self::Indigo, false) => AccentRoles {
                 primary: 0x4F46E5,
                 primary_hover: 0x4338CA,
@@ -340,6 +471,24 @@ impl AccentPreset {
                 primary_container: 0x2E2A6E,
                 on_primary_container: 0xE0E7FF,
                 accent_text: 0xA5B4FC,
+            },
+            (Self::Violet, false) => AccentRoles {
+                primary: 0x7C3AED,
+                primary_hover: 0x6D28D9,
+                primary_active: 0x5B21B6,
+                on_primary: 0xFFFFFF,
+                primary_container: 0xEDE9FE,
+                on_primary_container: 0x2E1065,
+                accent_text: 0x6D28D9,
+            },
+            (Self::Violet, true) => AccentRoles {
+                primary: 0x7C3AED,
+                primary_hover: 0x8B5CF6,
+                primary_active: 0x6D28D9,
+                on_primary: 0xFFFFFF,
+                primary_container: 0x3B1D7A,
+                on_primary_container: 0xEDE9FE,
+                accent_text: 0xC4B5FD,
             },
             (Self::Teal, false) => AccentRoles {
                 primary: 0x00796B,
@@ -394,6 +543,24 @@ impl AccentPreset {
                 primary_container: 0x4E2E06,
                 on_primary_container: 0xFDE68A,
                 accent_text: 0xFBBF24,
+            },
+            (Self::Terracotta, false) => AccentRoles {
+                primary: 0xC2410C,
+                primary_hover: 0x9A3412,
+                primary_active: 0x7C2D12,
+                on_primary: 0xFFFFFF,
+                primary_container: 0xFFEDD5,
+                on_primary_container: 0x431407,
+                accent_text: 0x9A3412,
+            },
+            (Self::Terracotta, true) => AccentRoles {
+                primary: 0xC2410C,
+                primary_hover: 0xD94E14,
+                primary_active: 0x9A3412,
+                on_primary: 0xFFFFFF,
+                primary_container: 0x5C220B,
+                on_primary_container: 0xFED7AA,
+                accent_text: 0xFDBA74,
             },
             (Self::Rose, false) => AccentRoles {
                 primary: 0xD93025,
@@ -726,6 +893,214 @@ const SURFACE_MIST_DARK: SurfaceSpec = SurfaceSpec {
     }),
 };
 
+const SURFACE_WARM_PAPER: SurfaceSpec = SurfaceSpec {
+    canvas: 0xFBF9F4,
+    sidebar: 0xEFECE4,
+    elevated: 0xFFFDF9,
+    surface_container: 0xF4F1EA,
+    surface_container_high: 0xEAE5DB,
+    hover: 0xE3DDD1,
+    hairline: 0xDDD6C8,
+    border_strong: 0xC2B9A7,
+    text_primary: 0x1D1A16,
+    text_secondary: 0x4E4840,
+    text_tertiary: 0x6B6359,
+    ok: 0x137333,
+    warn: 0xB06000,
+    error: 0xC5221F,
+    dark: false,
+    backdrop: WindowBackdrop::Opaque,
+    shell_alpha: 1.0,
+    canvas_alpha: 1.0,
+    elevated_alpha: 1.0,
+    shell_gradient: None,
+};
+
+const SURFACE_ESPRESSO_DARK: SurfaceSpec = SurfaceSpec {
+    canvas: 0x211D19,
+    sidebar: 0x181512,
+    elevated: 0x26211D,
+    surface_container: 0x2A2520,
+    surface_container_high: 0x332D27,
+    hover: 0x312B25,
+    hairline: 0x3A332C,
+    border_strong: 0x52483F,
+    text_primary: 0xF0EAE2,
+    text_secondary: 0xBEB4A8,
+    text_tertiary: 0x978C80,
+    ok: 0x81C995,
+    warn: 0xFDD663,
+    error: 0xF28B82,
+    dark: true,
+    backdrop: WindowBackdrop::Opaque,
+    shell_alpha: 1.0,
+    canvas_alpha: 1.0,
+    elevated_alpha: 1.0,
+    shell_gradient: None,
+};
+
+const SURFACE_NORDIC_FROST: SurfaceSpec = SurfaceSpec {
+    canvas: 0xF9FBFD,
+    sidebar: 0xE6EDF5,
+    elevated: 0xFFFFFF,
+    surface_container: 0xEFF4FA,
+    surface_container_high: 0xE2EBF4,
+    hover: 0xD8E4F0,
+    hairline: 0xCFDCEB,
+    border_strong: 0xB3C5DA,
+    text_primary: 0x141C26,
+    text_secondary: 0x3E4C5E,
+    text_tertiary: 0x5A6A7E,
+    ok: 0x137333,
+    warn: 0xB06000,
+    error: 0xC5221F,
+    dark: false,
+    backdrop: WindowBackdrop::Opaque,
+    shell_alpha: 1.0,
+    canvas_alpha: 1.0,
+    elevated_alpha: 1.0,
+    shell_gradient: None,
+};
+
+const SURFACE_MIDNIGHT_NORD: SurfaceSpec = SurfaceSpec {
+    canvas: 0x151E2E,
+    sidebar: 0x0E1522,
+    elevated: 0x1A2538,
+    surface_container: 0x1D283B,
+    surface_container_high: 0x253249,
+    hover: 0x223047,
+    hairline: 0x2B3A54,
+    border_strong: 0x3F5275,
+    text_primary: 0xE8EFFA,
+    text_secondary: 0xADBCD4,
+    text_tertiary: 0x8295B3,
+    ok: 0x81C995,
+    warn: 0xFDD663,
+    error: 0xF28B82,
+    dark: true,
+    backdrop: WindowBackdrop::Opaque,
+    shell_alpha: 1.0,
+    canvas_alpha: 1.0,
+    elevated_alpha: 1.0,
+    shell_gradient: None,
+};
+
+const SURFACE_SUNSET_LIGHT: SurfaceSpec = SurfaceSpec {
+    canvas: 0xFFFDFB,
+    sidebar: 0xF9EAE3,
+    elevated: 0xFFFFFF,
+    surface_container: 0xFBF3EE,
+    surface_container_high: 0xF4E7DF,
+    hover: 0xEFE0D8,
+    hairline: 0xE6D3C9,
+    border_strong: 0xCEB5A8,
+    text_primary: 0x211815,
+    text_secondary: 0x52423C,
+    text_tertiary: 0x705D56,
+    ok: 0x137333,
+    warn: 0xB06000,
+    error: 0xC5221F,
+    dark: false,
+    backdrop: WindowBackdrop::Blurred,
+    shell_alpha: 0.64,
+    canvas_alpha: 0.85,
+    elevated_alpha: 0.92,
+    shell_gradient: Some(GradientSpec {
+        angle_deg: 135.0,
+        start_rgb: 0xFCE7D8,
+        start_alpha: 0.86,
+        end_rgb: 0xF7DFEA,
+        end_alpha: 0.86,
+    }),
+};
+
+const SURFACE_SUNSET_DARK: SurfaceSpec = SurfaceSpec {
+    canvas: 0x201820,
+    sidebar: 0x171118,
+    elevated: 0x251C26,
+    surface_container: 0x291F2A,
+    surface_container_high: 0x332735,
+    hover: 0x312533,
+    hairline: 0x423346,
+    border_strong: 0x5B4761,
+    text_primary: 0xF5EBF0,
+    text_secondary: 0xC4B3BD,
+    text_tertiary: 0x9C8994,
+    ok: 0x81C995,
+    warn: 0xFDD663,
+    error: 0xF28B82,
+    dark: true,
+    backdrop: WindowBackdrop::Blurred,
+    shell_alpha: 0.68,
+    canvas_alpha: 0.84,
+    elevated_alpha: 0.92,
+    shell_gradient: Some(GradientSpec {
+        angle_deg: 135.0,
+        start_rgb: 0x2E1A22,
+        start_alpha: 0.88,
+        end_rgb: 0x241C32,
+        end_alpha: 0.88,
+    }),
+};
+
+const SURFACE_SAKURA_LIGHT: SurfaceSpec = SurfaceSpec {
+    canvas: 0xFFFDFE,
+    sidebar: 0xF4E6F0,
+    elevated: 0xFFFFFF,
+    surface_container: 0xFAF1F7,
+    surface_container_high: 0xF2E5F0,
+    hover: 0xEADCE9,
+    hairline: 0xE2CFE0,
+    border_strong: 0xC9B2C7,
+    text_primary: 0x1F1722,
+    text_secondary: 0x4E4054,
+    text_tertiary: 0x6B5A73,
+    ok: 0x137333,
+    warn: 0xB06000,
+    error: 0xC5221F,
+    dark: false,
+    backdrop: WindowBackdrop::Blurred,
+    shell_alpha: 0.64,
+    canvas_alpha: 0.85,
+    elevated_alpha: 0.92,
+    shell_gradient: Some(GradientSpec {
+        angle_deg: 135.0,
+        start_rgb: 0xF8E3EB,
+        start_alpha: 0.86,
+        end_rgb: 0xEAE2F8,
+        end_alpha: 0.86,
+    }),
+};
+
+const SURFACE_SAKURA_DARK: SurfaceSpec = SurfaceSpec {
+    canvas: 0x1E1622,
+    sidebar: 0x16101B,
+    elevated: 0x241B29,
+    surface_container: 0x281E2E,
+    surface_container_high: 0x32263A,
+    hover: 0x302438,
+    hairline: 0x41324B,
+    border_strong: 0x5A4668,
+    text_primary: 0xF3EBF7,
+    text_secondary: 0xC2B3CA,
+    text_tertiary: 0x9988A3,
+    ok: 0x81C995,
+    warn: 0xFDD663,
+    error: 0xF28B82,
+    dark: true,
+    backdrop: WindowBackdrop::Blurred,
+    shell_alpha: 0.68,
+    canvas_alpha: 0.84,
+    elevated_alpha: 0.92,
+    shell_gradient: Some(GradientSpec {
+        angle_deg: 135.0,
+        start_rgb: 0x2A1725,
+        start_alpha: 0.88,
+        end_rgb: 0x1E1832,
+        end_alpha: 0.88,
+    }),
+};
+
 const fn compose_palette(surface: SurfaceSpec, accent: AccentPreset) -> Palette {
     let roles = accent.roles(surface.dark);
     Palette {
@@ -776,6 +1151,10 @@ impl Palette {
         let surface = match (preset, dark) {
             (ThemePreset::GoogleLight | ThemePreset::GoogleDark, false) => SURFACE_GOOGLE_LIGHT,
             (ThemePreset::GoogleLight | ThemePreset::GoogleDark, true) => SURFACE_GOOGLE_DARK,
+            (ThemePreset::WarmPaper | ThemePreset::EspressoDark, false) => SURFACE_WARM_PAPER,
+            (ThemePreset::WarmPaper | ThemePreset::EspressoDark, true) => SURFACE_ESPRESSO_DARK,
+            (ThemePreset::NordicFrost | ThemePreset::MidnightNord, false) => SURFACE_NORDIC_FROST,
+            (ThemePreset::NordicFrost | ThemePreset::MidnightNord, true) => SURFACE_MIDNIGHT_NORD,
             (ThemePreset::FrostedLight | ThemePreset::FrostedObsidian, false) => {
                 SURFACE_FROSTED_LIGHT
             }
@@ -786,6 +1165,10 @@ impl Palette {
             (ThemePreset::AuroraGlass, true) => SURFACE_AURORA_DARK,
             (ThemePreset::MistGradient, false) => SURFACE_MIST_LIGHT,
             (ThemePreset::MistGradient, true) => SURFACE_MIST_DARK,
+            (ThemePreset::SunsetGlass, false) => SURFACE_SUNSET_LIGHT,
+            (ThemePreset::SunsetGlass, true) => SURFACE_SUNSET_DARK,
+            (ThemePreset::SakuraGlass, false) => SURFACE_SAKURA_LIGHT,
+            (ThemePreset::SakuraGlass, true) => SURFACE_SAKURA_DARK,
         };
         compose_palette(surface, accent)
     }
@@ -965,17 +1348,329 @@ pub fn format_text_scale(scale: f32) -> String {
     format!("{}%", (clamp_text_scale(scale) * 100.0).round() as u32)
 }
 
-/// Platform-smart UI & Mono font presets and resolution helpers (at most 2 font families).
+/// Platform-smart UI & Mono font presets, curated font schemes, and resolution helpers.
 pub mod fonts {
+    /// Seven curated UI + Mono font pairings: 5 built-in OS schemes (zero download required)
+    /// plus 2 curated open-source schemes (`Developer` and `WenKai`) downloadable on demand.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum FontScheme {
+        /// 现代清晰 · Platform default UI + Mono (pre-installed).
+        SystemModern,
+        /// 中文雅致 · Refined OS CJK sans + pre-installed mono.
+        CjkRefined,
+        /// 几何极简 · Clean OS geometric sans + pre-installed mono.
+        Geometric,
+        /// 硬朗工程 · Crisp OS technical/engineering sans + pre-installed mono.
+        Technical,
+        /// 书卷人文 · OS editorial serif + pre-installed mono.
+        Editorial,
+        /// 极客代码 · Inter + JetBrains Mono (open-source, downloadable on demand).
+        Developer,
+        /// 霞鹜文楷 · LXGW WenKai + JetBrains Mono (open-source CJK, downloadable on demand).
+        WenKai,
+    }
+
+    impl FontScheme {
+        /// Ordered list of all 7 curated font schemes.
+        pub const ALL: &'static [Self] = &[
+            Self::SystemModern,
+            Self::CjkRefined,
+            Self::Geometric,
+            Self::Technical,
+            Self::Editorial,
+            Self::Developer,
+            Self::WenKai,
+        ];
+
+        /// Stable UI element / key identifier.
+        pub const fn as_key(self) -> &'static str {
+            match self {
+                Self::SystemModern => "system_modern",
+                Self::CjkRefined => "cjk_refined",
+                Self::Geometric => "geometric",
+                Self::Technical => "technical",
+                Self::Editorial => "editorial",
+                Self::Developer => "developer",
+                Self::WenKai => "wenkai",
+            }
+        }
+
+        /// Concise Chinese display label.
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::SystemModern => "现代清晰",
+                Self::CjkRefined => "中文雅致",
+                Self::Geometric => "几何极简",
+                Self::Technical => "硬朗工程",
+                Self::Editorial => "书卷人文",
+                Self::Developer => "极客代码",
+                Self::WenKai => "霞鹜文楷",
+            }
+        }
+
+        /// Whether this scheme uses downloadable open-source fonts (`Developer` / `WenKai`)
+        /// rather than OS pre-installed fonts.
+        pub const fn is_downloadable_scheme(self) -> bool {
+            matches!(self, Self::Developer | Self::WenKai)
+        }
+
+        /// Concise pairing subtitle showing the active platform's UI + Mono families.
+        pub const fn subtitle(self) -> &'static str {
+            match self {
+                Self::SystemModern => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        "Segoe UI Variable · Cascadia Mono"
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        "SF Pro Text · SF Mono"
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        "Noto Sans · JetBrains Mono"
+                    }
+                }
+                Self::CjkRefined => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        "微软雅黑 UI · Consolas"
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        "苹方 · Menlo"
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        "Noto Sans CJK SC · DejaVu Sans Mono"
+                    }
+                }
+                Self::Geometric => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        "等线 DengXian · Consolas"
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        "Avenir Next · SF Mono"
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        "Ubuntu · Ubuntu Mono"
+                    }
+                }
+                Self::Technical => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        "Bahnschrift · Consolas"
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        "Helvetica Neue · Menlo"
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        "DejaVu Sans · Liberation Mono"
+                    }
+                }
+                Self::Editorial => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        "Sitka Text · Consolas"
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        "Georgia · Menlo"
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        "Noto Serif · DejaVu Sans Mono"
+                    }
+                }
+                Self::Developer => "Inter · JetBrains Mono",
+                Self::WenKai => "霞鹜文楷 · JetBrains Mono",
+            }
+        }
+
+        /// Optional UI sans font override (`None` = platform default).
+        pub const fn ui_font(self) -> Option<&'static str> {
+            match self {
+                Self::SystemModern => None,
+                Self::CjkRefined => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Microsoft YaHei UI")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("PingFang SC")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("Noto Sans CJK SC")
+                    }
+                }
+                Self::Geometric => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("DengXian")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("Avenir Next")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("Ubuntu")
+                    }
+                }
+                Self::Technical => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Bahnschrift")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("Helvetica Neue")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("DejaVu Sans")
+                    }
+                }
+                Self::Editorial => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Sitka Text")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("Georgia")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("Noto Serif")
+                    }
+                }
+                Self::Developer => Some("Inter"),
+                Self::WenKai => Some("LXGW WenKai"),
+            }
+        }
+
+        /// Optional monospace font override (`None` = platform default).
+        pub const fn mono_font(self) -> Option<&'static str> {
+            match self {
+                Self::SystemModern => None,
+                Self::CjkRefined => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Consolas")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("Menlo")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("DejaVu Sans Mono")
+                    }
+                }
+                Self::Geometric => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Consolas")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("SF Mono")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("Ubuntu Mono")
+                    }
+                }
+                Self::Technical => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Consolas")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("Menlo")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("Liberation Mono")
+                    }
+                }
+                Self::Editorial => {
+                    #[cfg(target_os = "windows")]
+                    {
+                        Some("Consolas")
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some("Menlo")
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    {
+                        Some("DejaVu Sans Mono")
+                    }
+                }
+                Self::Developer | Self::WenKai => Some("JetBrains Mono"),
+            }
+        }
+
+        /// Concrete UI font family for live preview rendering.
+        pub const fn resolved_ui_font(self) -> &'static str {
+            match self.ui_font() {
+                Some(f) => f,
+                None => default_ui_font(),
+            }
+        }
+
+        /// Concrete monospace font family for live preview rendering.
+        pub const fn resolved_mono_font(self) -> &'static str {
+            match self.mono_font() {
+                Some(f) => f,
+                None => default_mono_font(),
+            }
+        }
+
+        /// Returns `true` if the active `(ui_font, mono_font)` pair matches this scheme.
+        pub fn matches(self, ui_font: Option<&str>, mono_font: Option<&str>) -> bool {
+            fn norm(opt: Option<&str>) -> Option<&str> {
+                opt.map(str::trim).filter(|s| !s.is_empty())
+            }
+            let cur_ui = norm(ui_font);
+            let cur_mono = norm(mono_font);
+            let same_family = |cur: Option<&str>, target: Option<&str>, default_fam: &str| {
+                cur.unwrap_or(default_fam) == target.unwrap_or(default_fam)
+            };
+            same_family(cur_ui, self.ui_font(), default_ui_font())
+                && same_family(cur_mono, self.mono_font(), default_mono_font())
+        }
+    }
+
     /// Curated UI sans font options: `(family_value_or_empty_for_default, display_label)`.
     #[cfg(target_os = "windows")]
     pub const UI_PRESETS: &[(&str, &str)] = &[
         ("", "系统默认（Segoe UI Variable）"),
         ("Segoe UI Variable Text", "Segoe UI Variable Text"),
         ("Microsoft YaHei UI", "微软雅黑 UI"),
+        ("DengXian", "等线（DengXian）"),
+        ("Bahnschrift", "Bahnschrift"),
+        ("Sitka Text", "Sitka Text"),
+        ("Georgia", "Georgia"),
+        ("KaiTi", "楷体（KaiTi）"),
         ("Segoe UI", "Segoe UI"),
         ("Inter", "Inter"),
+        ("IBM Plex Sans", "IBM Plex Sans"),
+        ("LXGW WenKai", "霞鹜文楷（LXGW WenKai）"),
         ("Noto Sans SC", "Noto Sans SC"),
+        ("Noto Serif SC", "思源宋体（Noto Serif SC）"),
+        ("HarmonyOS Sans SC", "鸿蒙黑体（HarmonyOS Sans）"),
+        ("MiSans", "小米兰亭（MiSans）"),
     ];
 
     /// Curated UI sans font options for macOS.
@@ -984,8 +1679,17 @@ pub mod fonts {
         ("", "系统默认（SF Pro Text）"),
         ("SF Pro Text", "SF Pro Text"),
         ("PingFang SC", "苹方（PingFang SC）"),
-        ("Inter", "Inter"),
+        ("Avenir Next", "Avenir Next"),
         ("Helvetica Neue", "Helvetica Neue"),
+        ("Georgia", "Georgia"),
+        ("Songti SC", "宋体（Songti SC）"),
+        ("Kaiti SC", "楷体（Kaiti SC）"),
+        ("Inter", "Inter"),
+        ("IBM Plex Sans", "IBM Plex Sans"),
+        ("LXGW WenKai", "霞鹜文楷（LXGW WenKai）"),
+        ("Noto Sans SC", "Noto Sans SC"),
+        ("Noto Serif SC", "思源宋体（Noto Serif SC）"),
+        ("MiSans", "小米兰亭（MiSans）"),
     ];
 
     /// Curated UI sans font options for Linux / other Unix platforms.
@@ -993,9 +1697,16 @@ pub mod fonts {
     pub const UI_PRESETS: &[(&str, &str)] = &[
         ("", "系统默认（Noto Sans）"),
         ("Noto Sans", "Noto Sans"),
-        ("Inter", "Inter"),
+        ("Noto Sans CJK SC", "思源黑体（Noto Sans CJK SC）"),
+        ("Noto Serif", "Noto Serif"),
+        ("Noto Serif CJK SC", "思源宋体（Noto Serif CJK SC）"),
         ("Ubuntu", "Ubuntu"),
+        ("IBM Plex Sans", "IBM Plex Sans"),
+        ("Inter", "Inter"),
+        ("LXGW WenKai", "霞鹜文楷（LXGW WenKai）"),
         ("DejaVu Sans", "DejaVu Sans"),
+        ("HarmonyOS Sans SC", "鸿蒙黑体（HarmonyOS Sans）"),
+        ("MiSans", "小米兰亭（MiSans）"),
     ];
 
     /// Curated monospace font options (strictly for IDs, keys, endpoints, and logs).
@@ -1003,9 +1714,13 @@ pub mod fonts {
     pub const MONO_PRESETS: &[(&str, &str)] = &[
         ("", "系统默认（Cascadia Mono）"),
         ("Cascadia Mono", "Cascadia Mono"),
+        ("Cascadia Code", "Cascadia Code"),
         ("Consolas", "Consolas"),
         ("JetBrains Mono", "JetBrains Mono"),
-        ("Sarasa Mono SC", "Sarasa Mono SC"),
+        ("Fira Code", "Fira Code"),
+        ("IBM Plex Mono", "IBM Plex Mono"),
+        ("Maple Mono", "Maple Mono"),
+        ("Sarasa Mono SC", "更纱黑体（Sarasa Mono SC）"),
     ];
 
     /// Curated monospace font options for macOS.
@@ -1014,7 +1729,12 @@ pub mod fonts {
         ("", "系统默认（SF Mono）"),
         ("SF Mono", "SF Mono"),
         ("Menlo", "Menlo"),
+        ("Monaco", "Monaco"),
         ("JetBrains Mono", "JetBrains Mono"),
+        ("Fira Code", "Fira Code"),
+        ("IBM Plex Mono", "IBM Plex Mono"),
+        ("Maple Mono", "Maple Mono"),
+        ("Sarasa Mono SC", "更纱黑体（Sarasa Mono SC）"),
     ];
 
     /// Curated monospace font options for Linux / other Unix platforms.
@@ -1022,8 +1742,13 @@ pub mod fonts {
     pub const MONO_PRESETS: &[(&str, &str)] = &[
         ("", "系统默认（JetBrains Mono）"),
         ("JetBrains Mono", "JetBrains Mono"),
+        ("Fira Code", "Fira Code"),
+        ("IBM Plex Mono", "IBM Plex Mono"),
+        ("Ubuntu Mono", "Ubuntu Mono"),
         ("DejaVu Sans Mono", "DejaVu Sans Mono"),
         ("Liberation Mono", "Liberation Mono"),
+        ("Maple Mono", "Maple Mono"),
+        ("Sarasa Mono SC", "更纱黑体（Sarasa Mono SC）"),
     ];
 
     /// Platform-smart default UI sans font family.

@@ -4,29 +4,29 @@
 //!   rail + Level 2 region/billing plan rows with unified M3 button hierarchy and dedicated
 //!   optional quota/extra-credential management), 520px per-provider model enable/disable selector,
 //!   custom interfaces, remote peers, and inactive provider activation;
-//! - `路由与限制` (`PageId::Routing`, `models_tab == 1`): global & per-AI-tool context window cap
-//!   and default reasoning effort policy (`Command::SaveModelPolicy`), built-in default model /
-//!   routes / aliases (`Command::SaveRouterConfig`), automatic protocol conversion status & mode
-//!   (`Command::SaveProtocol`), and optional request middleware ordering (`Command::SavePipeline`).
+//! - `路由与限制` (`PageId::Routing`, `models_tab == 1`): Material 3 two-level sub-navigation
+//!   workspace (`上下文与思考强度`, `路线与别名` with custom vs. collapsed auto-discovered routes,
+//!   `协议转换`, and conditional `请求处理`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::Scrollable;
 use gpui_kit::component::{Icon, IconName};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     KeyPoolSpec, MiddlewareErrorPolicy, ModelPolicyDto, NetworkZone, PeerHealth, PeerInfo,
-    PipelineSurface, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProviderCapabilityInfo,
-    ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelsEntry, ProviderQuotaResponse,
-    RouterCandidateDto, RouterConfigDto, RouterRouteDto,
+    PipelineSurface, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProtocolLossyMode,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelFetchStatus, ProviderModelsEntry,
+    ProviderQuotaResponse, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
 
 use super::components::{
-    c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar, scaled_rem,
-    scroll_column, section_divider, section_heading, status_color, status_pill, subtle_pill, text,
-    tonal_section, weight,
+    bounded_scroll_box, c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar,
+    scaled_rem, scroll_column, section_divider, section_heading, status_color, status_pill,
+    subtle_pill, text, tonal_section, weight,
 };
 use super::key_sheet::{
     KeyPoolOption, RouteCatalog, RouteModelOption, RoutePeerOption, RouteProviderOption,
@@ -41,11 +41,46 @@ use super::state::{LiveMatrix, pipeline_status_to_config};
 use super::*;
 use crate::hub::{router_aliases_from_settings, router_routes_from_settings};
 use crate::plugins::InstalledPluginRow;
-use crate::session::Command;
+use crate::session::{Command, LiveAgentRow};
 
 // =========================================================================
 // Pure data helpers & global UI view cache (keeps ShellView untouched)
 // =========================================================================
+
+/// 2nd-level sub-navigation sections inside `PageId::Routing` (`路由与限制`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RoutingSection {
+    #[default]
+    ModelPolicy,
+    Routes,
+    Protocol,
+    Pipeline,
+}
+
+impl RoutingSection {
+    fn as_key(self) -> &'static str {
+        match self {
+            Self::ModelPolicy => "policy",
+            Self::Routes => "routes",
+            Self::Protocol => "protocol",
+            Self::Pipeline => "pipeline",
+        }
+    }
+}
+
+fn resolve_routing_section(selected: RoutingSection, has_middlewares: bool) -> RoutingSection {
+    if selected == RoutingSection::Pipeline && !has_middlewares {
+        RoutingSection::ModelPolicy
+    } else {
+        selected
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoutingSearchTarget {
+    DefaultModel,
+    AutoRoutes,
+}
 
 #[derive(Default)]
 struct ModelsUiGlobal {
@@ -55,9 +90,116 @@ struct ModelsUiGlobal {
     selected_provider_group: Option<String>,
     selected_region_filter: BTreeMap<String, usize>,
     requested_plugin_uis: BTreeSet<String>,
+    selected_routing_section: RoutingSection,
+    show_auto_routes: bool,
+    auto_routes_search_query: String,
+    auto_routes_search_view: Option<Entity<RoutingSearchBarView>>,
+    default_route_picker_open: bool,
+    default_route_search_query: String,
+    default_route_search_view: Option<Entity<RoutingSearchBarView>>,
 }
 
 impl Global for ModelsUiGlobal {}
+
+struct RoutingSearchBarView {
+    shell: WeakEntity<ShellView>,
+    target: RoutingSearchTarget,
+    placeholder: &'static str,
+    clear_id: &'static str,
+    input: Option<Entity<InputState>>,
+    _sub: Option<Subscription>,
+}
+
+impl Render for RoutingSearchBarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let target = self.target;
+        if self.input.is_none() {
+            let existing = cx
+                .try_global::<ModelsUiGlobal>()
+                .map(|g| match target {
+                    RoutingSearchTarget::DefaultModel => g.default_route_search_query.clone(),
+                    RoutingSearchTarget::AutoRoutes => g.auto_routes_search_query.clone(),
+                })
+                .unwrap_or_default();
+            let placeholder = self.placeholder;
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(existing)
+            });
+            let sub = cx.subscribe_in(
+                &input,
+                window,
+                move |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let val = state.read(cx).value().to_string();
+                        if !cx.has_global::<ModelsUiGlobal>() {
+                            cx.set_global(ModelsUiGlobal::default());
+                        }
+                        let global = cx.global_mut::<ModelsUiGlobal>();
+                        match target {
+                            RoutingSearchTarget::DefaultModel => {
+                                global.default_route_search_query = val;
+                            }
+                            RoutingSearchTarget::AutoRoutes => {
+                                global.auto_routes_search_query = val;
+                            }
+                        }
+                        if let Some(shell) = this.shell.upgrade() {
+                            shell.update(cx, |_, cx| cx.notify());
+                        }
+                    }
+                },
+            );
+            self.input = Some(input);
+            self._sub = Some(sub);
+        }
+
+        let has_query = self
+            .input
+            .as_ref()
+            .is_some_and(|i| !i.read(cx).value().trim().is_empty());
+
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when_some(self.input.as_ref(), |d, input| {
+                d.child(div().flex_1().min_w_0().child(Input::new(input)))
+            })
+            .when(has_query, |d| {
+                d.child(
+                    Button::new(self.clear_id)
+                        .icon(IconName::Close)
+                        .ghost()
+                        .compact()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(input) = &this.input {
+                                input.update(cx, |s, cx| {
+                                    s.set_value(String::new(), window, cx);
+                                });
+                            }
+                            if cx.has_global::<ModelsUiGlobal>() {
+                                let global = cx.global_mut::<ModelsUiGlobal>();
+                                match target {
+                                    RoutingSearchTarget::DefaultModel => {
+                                        global.default_route_search_query.clear();
+                                    }
+                                    RoutingSearchTarget::AutoRoutes => {
+                                        global.auto_routes_search_query.clear();
+                                    }
+                                }
+                            }
+                            if let Some(shell) = this.shell.upgrade() {
+                                shell.update(cx, |_, cx| cx.notify());
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+}
 
 struct ProviderSearchBarView {
     shell: WeakEntity<ShellView>,
@@ -133,22 +275,13 @@ impl Render for ProviderSearchBarView {
     }
 }
 
-/// Canonical AI tool definition for per-tool context cap & reasoning effort overrides.
+/// Installed/overridden AI tool row for per-tool context cap & reasoning effort overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PolicyToolRow {
     id: String,
     label: String,
     detected: bool,
 }
-
-const CANONICAL_TOOLS: [(&str, &str); 6] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("opencode", "OpenCode"),
-    ("zed", "Zed"),
-    ("pi", "Pi"),
-    ("dsh", "DSH"),
-];
 
 const GLOBAL_CTX_PRESETS: [(&str, Option<u64>); 5] = [
     ("不限制", None),
@@ -169,10 +302,10 @@ const TOOL_CTX_PRESETS: [(&str, Option<u64>); 5] = [
 const REASONING_EFFORT_OPTIONS: [(&str, Option<&str>); 7] = [
     ("跟随默认", None),
     ("关闭", Some("off")),
-    ("浅", Some("low")),
+    ("低", Some("low")),
     ("中", Some("medium")),
-    ("深", Some("high")),
-    ("极深", Some("xhigh")),
+    ("高", Some("high")),
+    ("极高", Some("xhigh")),
     ("最高", Some("max")),
 ];
 
@@ -272,65 +405,98 @@ fn normalize_policy_dto(dto: &ModelPolicyDto) -> ModelPolicyDto {
     }
 }
 
-fn collect_policy_tools(live: &LiveMatrix) -> Vec<PolicyToolRow> {
-    let mut detected_map: BTreeMap<String, String> = BTreeMap::new();
-    for row in &live.agent_rows {
+/// Format an installed or saved-override AI tool label cleanly without `" Adapter"` suffixes.
+fn friendly_policy_tool_label(id: &str, raw_name: &str) -> String {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "claude" => return "Claude Code".to_string(),
+        "codex" => return "Codex".to_string(),
+        "opencode" => return "OpenCode".to_string(),
+        "zed" => return "Zed".to_string(),
+        "pi" => return "Pi".to_string(),
+        "dsh" => return "DSH".to_string(),
+        _ => {}
+    }
+    let mut cleaned = raw_name.trim().to_string();
+    for suffix in [" Adapter", " adapter", " 适配器"] {
+        if let Some(stripped) = strip_suffix_ci(&cleaned, suffix) {
+            cleaned = stripped.trim().to_string();
+            break;
+        }
+    }
+    if cleaned.is_empty() {
+        id.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn collect_policy_tools_from_parts(
+    agent_rows: &[LiveAgentRow],
+    agents: &[String],
+    policy: &ModelPolicyDto,
+) -> Vec<PolicyToolRow> {
+    let mut active_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut inactive_ids: BTreeSet<String> = BTreeSet::new();
+    for row in agent_rows {
         let short = row
             .plugin_id
             .strip_prefix("agent-")
             .unwrap_or(&row.plugin_id)
+            .trim()
             .to_ascii_lowercase();
-        let label = if row.name.trim().is_empty() {
-            short.clone()
+        if short.is_empty() {
+            continue;
+        }
+        if row.active {
+            active_map.insert(short.clone(), friendly_policy_tool_label(&short, &row.name));
         } else {
-            row.name.clone()
-        };
-        detected_map.insert(short, label);
+            inactive_ids.insert(short);
+        }
     }
-    for agent_id in &live.agents {
+    for agent_id in agents {
         let short = agent_id
             .strip_prefix("agent-")
             .unwrap_or(agent_id)
+            .trim()
             .to_ascii_lowercase();
-        detected_map.entry(short.clone()).or_insert(short);
+        if short.is_empty() || inactive_ids.contains(&short) {
+            continue;
+        }
+        active_map
+            .entry(short.clone())
+            .or_insert_with(|| friendly_policy_tool_label(&short, &short));
     }
 
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for (id, canonical_label) in CANONICAL_TOOLS {
-        seen.insert(id.to_string());
-        let detected = detected_map.contains_key(id);
+    for (id, label) in active_map {
+        seen.insert(id.clone());
         out.push(PolicyToolRow {
-            id: id.to_string(),
-            label: canonical_label.to_string(),
-            detected,
+            id,
+            label,
+            detected: true,
         });
     }
-    for (id, label) in detected_map {
-        if seen.insert(id.clone()) {
-            out.push(PolicyToolRow {
-                id,
-                label,
-                detected: true,
-            });
-        }
-    }
-    for k in live
-        .model_policy
+    for k in policy
         .per_agent_max_context_tokens
         .keys()
-        .chain(live.model_policy.per_agent_reasoning_effort.keys())
+        .chain(policy.per_agent_reasoning_effort.keys())
     {
         let norm = k.trim().to_ascii_lowercase();
         if !norm.is_empty() && seen.insert(norm.clone()) {
+            let label = friendly_policy_tool_label(&norm, &norm);
             out.push(PolicyToolRow {
-                id: norm.clone(),
-                label: norm,
+                id: norm,
+                label,
                 detected: false,
             });
         }
     }
     out
+}
+
+fn collect_policy_tools(live: &LiveMatrix) -> Vec<PolicyToolRow> {
+    collect_policy_tools_from_parts(&live.agent_rows, &live.agents, &live.model_policy)
 }
 
 struct ModelPolicyPanelView {
@@ -693,6 +859,7 @@ impl Render for ModelPolicyPanelView {
 
             let tid_apply = tool.id.clone();
             let mut row = div()
+                .flex_shrink_0()
                 .px(px(16.))
                 .py(px(12.))
                 .when(idx > 0, |d| {
@@ -717,9 +884,15 @@ impl Render for ModelPolicyPanelView {
                                     text(type_scale::BODY, p.text_primary, tool.label.clone())
                                         .font_weight(weight(600)),
                                 )
-                                .when(tool.detected, |d| {
-                                    d.child(text(type_scale::SUB, p.text_tertiary(), "已检测"))
-                                }),
+                                .child(text(
+                                    type_scale::SUB,
+                                    p.text_tertiary(),
+                                    if tool.detected {
+                                        "已安装"
+                                    } else {
+                                        "已保存覆盖"
+                                    },
+                                )),
                         )
                         .child(text(type_scale::SUB, p.text_secondary, effective_cap_label)),
                 )
@@ -783,12 +956,22 @@ impl Render for ModelPolicyPanelView {
                     .justify_between()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(text(type_scale::SUB, p.text_secondary, "默认思考深度"))
+                    .child(text(type_scale::SUB, p.text_secondary, "默认思考强度"))
                     .child(effort_track),
             );
 
             tools_box = tools_box.child(row);
         }
+
+        let per_tool_content = if self.tools.is_empty() {
+            tonal_section(&p).p(px(16.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "尚未安装 AI 工具插件；安装后可在此按工具单独设置上下文上限与默认思考强度",
+            ))
+        } else {
+            tools_box
+        };
 
         let mut wrap = div()
             .flex()
@@ -797,7 +980,7 @@ impl Render for ModelPolicyPanelView {
             .child(section_heading(
                 &p,
                 IconName::Settings2,
-                "最大上下文长度与默认思考深度",
+                "最大上下文长度与默认思考强度",
                 None,
             ))
             .child(global_block)
@@ -811,7 +994,7 @@ impl Render for ModelPolicyPanelView {
                         p.text_secondary,
                         "按 AI 工具单独设置",
                     ))
-                    .child(tools_box),
+                    .child(per_tool_content),
             );
 
         if let Some(err) = &self.error {
@@ -1240,7 +1423,7 @@ fn effective_router_config(
             strategy: r.strategy,
             allow_cross_zone_fallback: r.allow_cross_zone_fallback,
             allow_protocol_translation: true,
-            auto_discovered: false,
+            auto_discovered: r.auto_discovered,
             decision: r.decision,
             candidates: r
                 .candidates
@@ -1961,6 +2144,81 @@ fn resolve_provider_display_name(
         .to_string()
 }
 
+/// Split router routes cleanly into user-managed custom routes and auto-discovered provider routes.
+fn partition_router_routes(
+    routes: &[RouterRouteDto],
+) -> (Vec<&RouterRouteDto>, Vec<&RouterRouteDto>) {
+    let mut custom = Vec::new();
+    let mut auto = Vec::new();
+    for route in routes {
+        if route.auto_discovered {
+            auto.push(route);
+        } else {
+            custom.push(route);
+        }
+    }
+    (custom, auto)
+}
+
+/// Order default-model selector candidates with custom routes first, then auto-discovered routes,
+/// optionally filtered live by `query` (no hardcoded `.take(12)` truncation).
+fn ordered_default_route_candidates<'a>(
+    custom: &[&'a RouterRouteDto],
+    auto: &[&'a RouterRouteDto],
+    query: &str,
+) -> Vec<(&'a RouterRouteDto, bool)> {
+    let q = query.trim().to_ascii_lowercase();
+    custom
+        .iter()
+        .map(|&r| (r, false))
+        .chain(auto.iter().map(|&r| (r, true)))
+        .filter(|(r, _)| {
+            if q.is_empty() {
+                return true;
+            }
+            r.name.to_ascii_lowercase().contains(&q)
+                || r.candidates.iter().any(|c| {
+                    c.model.to_ascii_lowercase().contains(&q)
+                        || c.provider
+                            .as_deref()
+                            .is_some_and(|pr| pr.to_ascii_lowercase().contains(&q))
+                })
+        })
+        .collect()
+}
+
+/// Filter auto-discovered routes by route name, upstream model ID, or provider display name.
+fn filter_auto_routes<'a>(
+    auto_routes: &[&'a RouterRouteDto],
+    caps: &[ProviderCapabilityInfo],
+    query: &str,
+) -> Vec<&'a RouterRouteDto> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return auto_routes.to_vec();
+    }
+    auto_routes
+        .iter()
+        .copied()
+        .filter(|r| {
+            r.name.to_ascii_lowercase().contains(&q)
+                || r.candidates.iter().any(|c| {
+                    c.model.to_ascii_lowercase().contains(&q)
+                        || c.provider
+                            .as_deref()
+                            .is_some_and(|pr| pr.to_ascii_lowercase().contains(&q))
+                        || resolve_provider_display_name(
+                            caps,
+                            c.plugin.as_deref(),
+                            c.provider.as_deref(),
+                        )
+                        .to_ascii_lowercase()
+                        .contains(&q)
+                })
+        })
+        .collect()
+}
+
 // =========================================================================
 // ShellView rendering (`PageId::Providers` & `PageId::Routing`)
 // =========================================================================
@@ -1981,6 +2239,48 @@ impl ShellView {
             _sub: None,
         });
         cx.global_mut::<ModelsUiGlobal>().provider_search_view = Some(created.clone());
+        created
+    }
+
+    /// Return a persistent live search bar entity for the routing page (default model / auto routes).
+    fn routing_search_bar(
+        &self,
+        target: RoutingSearchTarget,
+        placeholder: &'static str,
+        clear_id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Entity<RoutingSearchBarView> {
+        if !cx.has_global::<ModelsUiGlobal>() {
+            cx.set_global(ModelsUiGlobal::default());
+        }
+        let existing = {
+            let g = cx.global::<ModelsUiGlobal>();
+            match target {
+                RoutingSearchTarget::DefaultModel => g.default_route_search_view.clone(),
+                RoutingSearchTarget::AutoRoutes => g.auto_routes_search_view.clone(),
+            }
+        };
+        if let Some(view) = existing {
+            return view;
+        }
+        let shell = cx.entity().downgrade();
+        let created = cx.new(|_| RoutingSearchBarView {
+            shell,
+            target,
+            placeholder,
+            clear_id,
+            input: None,
+            _sub: None,
+        });
+        let g = cx.global_mut::<ModelsUiGlobal>();
+        match target {
+            RoutingSearchTarget::DefaultModel => {
+                g.default_route_search_view = Some(created.clone());
+            }
+            RoutingSearchTarget::AutoRoutes => {
+                g.auto_routes_search_view = Some(created.clone());
+            }
+        }
         created
     }
 
@@ -2174,7 +2474,7 @@ impl ShellView {
         custom_plugin: Option<&str>,
         search_query: &str,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Scrollable<Div> {
         let p = self.palette();
         let selected_zone = match self.zone_filter {
             1 => Some(NetworkZone::Local),
@@ -3916,46 +4216,259 @@ impl ShellView {
 
     // ------------------------------------------------------------------ Page 2: 路由与限制
 
+    /// 2nd-level Material 3 left menu rail (`224px`) inside `PageId::Routing` matching
+    /// `模型供应商`'s Master-Detail craft.
+    fn routing_subnav_rail(
+        &self,
+        live: &LiveMatrix,
+        router_cfg: &RouterConfigDto,
+        active: RoutingSection,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let hover_bg = state_layer_hover(p, false);
+        let (custom_routes, auto_routes) = partition_router_routes(&router_cfg.routes);
+
+        // Live summary subtitles for each 2nd-level routing category
+        let policy_overrides = {
+            let mut ids: BTreeSet<&str> = BTreeSet::new();
+            for k in live.model_policy.per_agent_max_context_tokens.keys() {
+                ids.insert(k.as_str());
+            }
+            for k in live.model_policy.per_agent_reasoning_effort.keys() {
+                ids.insert(k.as_str());
+            }
+            ids.len()
+        };
+        let policy_cap_str = match live.model_policy.global_max_context_tokens {
+            Some(v) if v > 0 => format!("全局 {}", format_context_tokens(v)),
+            _ => "全局不限制".to_string(),
+        };
+        let policy_sub = if policy_overrides > 0 {
+            format!("{policy_cap_str} · {policy_overrides} 项工具覆盖")
+        } else {
+            format!("{policy_cap_str} · 跟随默认")
+        };
+
+        let custom_count = custom_routes.len();
+        let auto_count = auto_routes.len();
+        let alias_count = router_cfg.aliases.len();
+        let routes_sub = match (custom_count > 0, auto_count > 0) {
+            (true, true) => format!("{custom_count} 自定义 · {auto_count} 自动"),
+            (true, false) => format!("{custom_count} 自定义 · {alias_count} 别名"),
+            (false, true) => format!("{auto_count} 自动同步 · {alias_count} 别名"),
+            (false, false) => format!("{alias_count} 别名 · 按模型直连"),
+        };
+
+        let lossy_label = if live.protocol.config.lossy_mode == ProtocolLossyMode::Strict {
+            "严格模式"
+        } else {
+            "兼容模式"
+        };
+        let protocol_sub = match live.protocol.active_plugin.as_deref() {
+            Some(pid) if !pid.trim().is_empty() => format!("{pid} · {lossy_label}"),
+            _ => format!("内置 4 协议 · {lossy_label}"),
+        };
+
+        let mut items: Vec<(RoutingSection, IconName, &'static str, String)> = vec![
+            (
+                RoutingSection::ModelPolicy,
+                IconName::Settings2,
+                "上下文与思考强度",
+                policy_sub,
+            ),
+            (
+                RoutingSection::Routes,
+                IconName::Replace,
+                "路线与别名",
+                routes_sub,
+            ),
+            (
+                RoutingSection::Protocol,
+                IconName::Network,
+                "协议转换",
+                protocol_sub,
+            ),
+        ];
+
+        if !live.pipeline.middlewares.is_empty() {
+            let total_mw = live.pipeline.middlewares.len();
+            let enabled_mw = live
+                .pipeline
+                .middlewares
+                .iter()
+                .filter(|m| m.enabled)
+                .count();
+            items.push((
+                RoutingSection::Pipeline,
+                IconName::GalleryVerticalEnd,
+                "请求处理",
+                format!("已启用 {enabled_mw} / {total_mw} 个插件"),
+            ));
+        }
+
+        let mut rail_box = tonal_section(p).p(px(6.)).gap(px(4.));
+        for (section, icon, title, subtitle) in items {
+            let selected = section == active;
+            let title_fg = if selected {
+                p.on_primary_container()
+            } else {
+                p.text_primary
+            };
+            let sub_fg = if selected {
+                p.on_primary_container()
+            } else {
+                p.text_secondary
+            };
+            let icon_fg = if selected {
+                p.on_primary_container()
+            } else {
+                p.text_secondary
+            };
+
+            rail_box = rail_box.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "routing-subnav-{}",
+                        section.as_key()
+                    )))
+                    .flex_shrink_0()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(c(p.primary_container())))
+                    .when(!selected, move |d| d.hover(move |h| h.bg(hover_bg)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(Icon::new(icon).size(px(15.)).text_color(c(icon_fg)))
+                                    .child(
+                                        text(type_scale::BODY, title_fg, title)
+                                            .font_weight(weight(if selected { 600 } else { 500 }))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
+                                    ),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(px(13.))
+                                    .text_color(c(if selected {
+                                        p.on_primary_container()
+                                    } else {
+                                        p.text_tertiary()
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div().pl(px(23.)).child(
+                            text(type_scale::SUB, sub_fg, subtitle)
+                                .when(selected, |d| d.opacity(0.86))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis(),
+                        ),
+                    )
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        if !cx.has_global::<ModelsUiGlobal>() {
+                            cx.set_global(ModelsUiGlobal::default());
+                        }
+                        cx.global_mut::<ModelsUiGlobal>().selected_routing_section = section;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        div()
+            .w(px(224.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().px(px(4.)).child(
+                text(type_scale::SUB, p.text_secondary, "路由与策略分组").font_weight(weight(500)),
+            ))
+            .child(rail_box)
+    }
+
     fn live_routing_page(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let caps = effective_provider_capabilities(live);
         let router_cfg = effective_router_config(&live.router_config, &live.router_settings);
-        let policy_panel = self.model_policy_panel(live, cx);
+        let has_middlewares = !live.pipeline.middlewares.is_empty();
+        let saved_section = cx
+            .try_global::<ModelsUiGlobal>()
+            .map(|g| g.selected_routing_section)
+            .unwrap_or_default();
+        let active_section = resolve_routing_section(saved_section, has_middlewares);
 
         let header = page_header_bar(
             p,
             "路由与限制",
-            Some("设置上下文长度限制、AI 工具默认思考深度、默认模型、备用路线与跨协议转换".into()),
+            Some(
+                "设置上下文长度上限、AI 工具默认思考强度、自定义路线与别名、跨协议转换与请求处理"
+                    .into(),
+            ),
             None,
         );
 
-        let mut single_col = div()
+        let left_rail = self.routing_subnav_rail(live, &router_cfg, active_section, cx);
+        let detail_inner = match active_section {
+            RoutingSection::ModelPolicy => self.model_policy_panel(live, cx).into_any_element(),
+            RoutingSection::Routes => self
+                .routing_routes_section(live, &caps, &router_cfg, cx)
+                .into_any_element(),
+            RoutingSection::Protocol => self
+                .protocol_translation_section(live, cx)
+                .into_any_element(),
+            RoutingSection::Pipeline => self.middleware_order_section(live, cx).into_any_element(),
+        };
+        let detail_wrap = div()
             .w_full()
-            .max_w(px(940.))
-            .mx_auto()
+            .max_w(px(860.))
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(20.))
-            // 1. 最大上下文长度与默认思考深度
-            .child(policy_panel)
-            .child(section_divider(p))
-            // 2. 默认模型、别名与备用路线 (built-in RouterConfigDto -> Command::SaveRouterConfig)
-            .child(self.routing_routes_section(live, &caps, &router_cfg, cx))
-            .child(section_divider(p))
-            // 3. 协议转换 (4-protocol built-in fallback / optional exclusive protocol plugin)
-            .child(self.protocol_translation_section(live, cx));
+            .gap(px(16.))
+            .child(detail_inner);
 
-        // 4. 请求拦截顺序 (only shown when middleware plugins are installed)
-        if !live.pipeline.middlewares.is_empty() {
-            single_col = single_col
-                .child(section_divider(p))
-                .child(self.middleware_order_section(live, cx));
-        }
+        let split_body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .items_stretch()
+            .gap(px(20.))
+            .child(left_rail)
+            .child(
+                scroll_column(SharedString::from(format!(
+                    "live-router-scroll-{}",
+                    active_section.as_key()
+                )))
+                .flex_1()
+                .min_w_0()
+                .child(detail_wrap),
+            );
 
         self.padded()
             .gap(px(14.))
             .child(header)
-            .child(scroll_column("live-router-scroll").child(single_col))
+            .child(split_body)
             .into_any_element()
     }
 
@@ -3976,7 +4489,24 @@ impl ShellView {
             &live.provider_models.providers,
             &live.peers,
         );
-        let route_names: Vec<String> = router_cfg.routes.iter().map(|r| r.name.clone()).collect();
+        let (custom_routes, auto_routes) = partition_router_routes(&router_cfg.routes);
+        let route_names: Vec<String> = custom_routes
+            .iter()
+            .chain(auto_routes.iter())
+            .map(|r| r.name.clone())
+            .collect();
+
+        let (show_auto_routes, auto_query, default_picker_open, default_query) = cx
+            .try_global::<ModelsUiGlobal>()
+            .map(|g| {
+                (
+                    g.show_auto_routes,
+                    g.auto_routes_search_query.clone(),
+                    g.default_route_picker_open,
+                    g.default_route_search_query.clone(),
+                )
+            })
+            .unwrap_or_default();
 
         let tx_alias = live.tx.clone();
         let cfg_alias = router_cfg.clone();
@@ -3992,7 +4522,7 @@ impl ShellView {
         let header = section_heading(
             p,
             IconName::Replace,
-            "默认模型、别名与备用路线",
+            "默认模型、自定义路线与别名",
             Some(
                 div()
                     .flex()
@@ -4021,7 +4551,7 @@ impl ShellView {
                         Button::new("rt-add-route-btn")
                             .label("添加路线")
                             .icon(IconName::Plus)
-                            .outline()
+                            .primary()
                             .compact()
                             .on_click(move |_, window, cx| {
                                 open_router_route_sheet(
@@ -4042,19 +4572,24 @@ impl ShellView {
             ),
         );
 
-        // Default model summary bar
-        let mut default_bar = tonal_section(p).px(px(16.)).py(px(12.)).gap(px(8.)).child(
+        // 1. Default model selector card (custom routes first + searchable bounded scroll picker, NO `.take(12)` cap)
+        let total_routes = router_cfg.routes.len();
+        let mut default_bar = tonal_section(p).px(px(16.)).py(px(12.)).gap(px(10.)).child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
                 .gap(px(12.))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(text(type_scale::SUB, p.text_secondary, "默认模型"))
+                        .child(
+                            text(type_scale::BODY, p.text_primary, "默认模型")
+                                .font_weight(weight(600)),
+                        )
                         .child(match &router_cfg.default_route {
                             Some(name) => {
                                 mono(p.accent_text(), name.clone(), cx).font_weight(weight(600))
@@ -4066,127 +4601,308 @@ impl ShellView {
                             ),
                         }),
                 )
-                .when(router_cfg.default_route.is_some(), |d| {
-                    let mut cleared = router_cfg.clone();
-                    cleared.default_route = None;
-                    d.child(
-                        Button::new("rt-clear-default")
-                            .label("清除默认")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(total_routes > 0, |d| {
+                            d.child(
+                                Button::new("rt-toggle-default-picker")
+                                    .label(if default_picker_open {
+                                        "收起选择器".to_string()
+                                    } else {
+                                        format!("选择默认模型（{total_routes}）")
+                                    })
+                                    .outline()
+                                    .compact()
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        if !cx.has_global::<ModelsUiGlobal>() {
+                                            cx.set_global(ModelsUiGlobal::default());
+                                        }
+                                        let g = cx.global_mut::<ModelsUiGlobal>();
+                                        g.default_route_picker_open = !g.default_route_picker_open;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(router_cfg.default_route.is_some(), |d| {
+                            let mut cleared = router_cfg.clone();
+                            cleared.default_route = None;
+                            d.child(
+                                Button::new("rt-clear-default")
+                                    .label("清除默认")
+                                    .ghost()
+                                    .compact()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(live) = &this.live {
+                                            dispatch_router_save(live, cleared.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
+        );
+
+        // Quick 1-click pills: custom routes first (and all routes directly when total <= 8)
+        if !default_picker_open && total_routes > 0 {
+            let quick_list: Vec<&RouterRouteDto> = if total_routes <= 8 {
+                custom_routes
+                    .iter()
+                    .chain(auto_routes.iter())
+                    .copied()
+                    .collect()
+            } else {
+                custom_routes.clone()
+            };
+            if !quick_list.is_empty() {
+                let mut quick_picks = div().flex_shrink_0().flex().flex_wrap().gap(px(6.));
+                for (idx, r) in quick_list.iter().enumerate() {
+                    let is_def = router_cfg.default_route.as_deref() == Some(r.name.as_str());
+                    let mut next_cfg = router_cfg.clone();
+                    next_cfg.default_route = Some(r.name.clone());
+                    quick_picks =
+                        quick_picks.child(
+                            div()
+                                .id(SharedString::from(format!("rt-quick-def-{idx}")))
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(if is_def {
+                                    c(p.primary_container())
+                                } else {
+                                    c(p.surface_container_high())
+                                })
+                                .hover(move |d| d.bg(hover_bg))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    text(
+                                        type_scale::SUB,
+                                        if is_def {
+                                            p.on_primary_container()
+                                        } else {
+                                            p.text_secondary
+                                        },
+                                        r.name.clone(),
+                                    )
+                                    .font_weight(weight(if is_def { 600 } else { 400 })),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if let Some(live) = &this.live {
+                                        dispatch_router_save(live, next_cfg.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                }
+                if quick_list.len() > 12 {
+                    default_bar = default_bar
+                        .child(bounded_scroll_box("rt-quick-def-scroll", 120.).child(quick_picks));
+                } else {
+                    default_bar = default_bar.child(quick_picks);
+                }
+            }
+            if total_routes > 8 && !auto_routes.is_empty() {
+                default_bar = default_bar.child(text(
+                    type_scale::SUB,
+                    p.text_tertiary(),
+                    format!(
+                        "点击「选择默认模型（{total_routes}）」可搜索并滚动选择任意自定义或已自动同步的模型。"
+                    ),
+                ));
+            }
+        }
+
+        if default_picker_open && total_routes > 0 {
+            let search_view = self.routing_search_bar(
+                RoutingSearchTarget::DefaultModel,
+                "搜索模型或路线名称…",
+                "rt-clear-default-search",
+                cx,
+            );
+            let candidates =
+                ordered_default_route_candidates(&custom_routes, &auto_routes, &default_query);
+            default_bar = default_bar.child(search_view);
+            if candidates.is_empty() {
+                default_bar = default_bar.child(text(
+                    type_scale::SUB,
+                    p.text_tertiary(),
+                    "没有符合当前搜索条件的路线或模型。",
+                ));
+            } else {
+                let mut rows = div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .rounded(px(8.))
+                    .bg(c(p.surface_container_high()))
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                for (idx, (r, is_auto)) in candidates.into_iter().enumerate() {
+                    let is_def = router_cfg.default_route.as_deref() == Some(r.name.as_str());
+                    let mut next_cfg = router_cfg.clone();
+                    next_cfg.default_route = Some(r.name.clone());
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("rt-def-pick-row-{idx}")))
+                            .flex_shrink_0()
+                            .min_h(px(32.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(is_def, |d| d.bg(c(p.primary_container())))
+                            .when(!is_def, move |d| d.hover(move |h| h.bg(hover_bg)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        mono(
+                                            if is_def {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.text_primary
+                                            },
+                                            r.name.clone(),
+                                            cx,
+                                        )
+                                        .font_weight(weight(if is_def { 600 } else { 400 }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                    )
+                                    .child(subtle_pill(
+                                        p,
+                                        if is_auto { "自动同步" } else { "自定义" },
+                                    )),
+                            )
+                            .when(is_def, |d| {
+                                d.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(13.))
+                                        .text_color(c(p.on_primary_container())),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(live) = &this.live {
-                                    dispatch_router_save(live, cleared.clone());
+                                    dispatch_router_save(live, next_cfg.clone());
+                                }
+                                if cx.has_global::<ModelsUiGlobal>() {
+                                    cx.global_mut::<ModelsUiGlobal>().default_route_picker_open =
+                                        false;
                                 }
                                 cx.notify();
                             })),
-                    )
-                }),
-        );
-
-        if !router_cfg.routes.is_empty() {
-            let mut quick_picks = div().flex().flex_wrap().gap(px(6.));
-            for (idx, r) in router_cfg.routes.iter().take(12).enumerate() {
-                let is_def = router_cfg.default_route.as_deref() == Some(r.name.as_str());
-                let mut next_cfg = router_cfg.clone();
-                next_cfg.default_route = Some(r.name.clone());
-                quick_picks = quick_picks.child(
-                    div()
-                        .id(SharedString::from(format!("rt-quick-def-{idx}")))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(if is_def {
-                            c(p.primary_container())
-                        } else {
-                            c(p.surface_container_high())
-                        })
-                        .hover(move |d| d.bg(hover_bg))
-                        .flex()
-                        .items_center()
-                        .child(
-                            text(
-                                type_scale::SUB,
-                                if is_def {
-                                    p.on_primary_container()
-                                } else {
-                                    p.text_secondary
-                                },
-                                r.name.clone(),
-                            )
-                            .font_weight(weight(if is_def {
-                                600
-                            } else {
-                                400
-                            })),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(live) = &this.live {
-                                dispatch_router_save(live, next_cfg.clone());
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-            default_bar = default_bar.child(quick_picks);
-        }
-
-        // Stacked routes list
-        let routes_list = if router_cfg.routes.is_empty() {
-            tonal_section(p).p(px(16.)).child(text(
-                type_scale::SUB,
-                p.text_secondary,
-                "尚未自定义路线。你已开启的模型会自动可用；如需为同一模型配置多家供应商备用或轮询，可点击右上角「添加路线」。",
-            ))
-        } else {
-            let mut box_div = tonal_section(p).overflow_hidden();
-            for (idx, route) in router_cfg.routes.iter().enumerate() {
-                let is_def = router_cfg.default_route.as_deref() == Some(route.name.as_str());
-                let strat = route_strategy_label(&route.strategy);
-                let mut cand_row = div().flex().items_center().flex_wrap().gap(px(6.));
-                for (ci, cand) in route.candidates.iter().enumerate() {
-                    if ci > 0 {
-                        cand_row = cand_row.child(text(type_scale::SUB, p.text_tertiary(), "→"));
-                    }
-                    let is_peer = cand.target.as_deref() == Some("peer")
-                        || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
-                    let prov_badge = if is_peer {
-                        format!(
-                            "共享节点 {}",
-                            cand.peer_id
-                                .as_deref()
-                                .or(cand.provider.as_deref())
-                                .unwrap_or("remote")
-                        )
-                    } else {
-                        resolve_provider_display_name(
-                            caps,
-                            cand.plugin.as_deref(),
-                            cand.provider.as_deref(),
-                        )
-                    };
-                    let model_part = if cand.model.trim().is_empty() {
-                        route.name.clone()
-                    } else {
-                        cand.model.clone()
-                    };
-                    cand_row = cand_row.child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(6.))
-                            .bg(c(p.surface_container_high()))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .child(
-                                text(type_scale::SUB, p.text_primary, prov_badge)
-                                    .font_weight(weight(500)),
-                            )
-                            .child(mono(p.text_secondary, model_part, cx)),
                     );
                 }
+                default_bar = default_bar
+                    .child(bounded_scroll_box("rt-default-picker-scroll", 200.).child(rows));
+            }
+        }
+
+        // 2. Custom routes front and center (`!route.auto_discovered`)
+        let render_candidates_row = |route: &RouterRouteDto, cx: &App| {
+            let mut cand_row = div().flex().items_center().flex_wrap().gap(px(6.));
+            for (ci, cand) in route.candidates.iter().enumerate() {
+                if ci > 0 {
+                    cand_row = cand_row.child(text(type_scale::SUB, p.text_tertiary(), "→"));
+                }
+                let is_peer = cand.target.as_deref() == Some("peer")
+                    || cand.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+                let prov_badge = if is_peer {
+                    format!(
+                        "共享节点 {}",
+                        cand.peer_id
+                            .as_deref()
+                            .or(cand.provider.as_deref())
+                            .unwrap_or("remote")
+                    )
+                } else {
+                    resolve_provider_display_name(
+                        caps,
+                        cand.plugin.as_deref(),
+                        cand.provider.as_deref(),
+                    )
+                };
+                let model_part = if cand.model.trim().is_empty() {
+                    route.name.clone()
+                } else {
+                    cand.model.clone()
+                };
+                cand_row = cand_row.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .bg(c(p.surface_container_high()))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(
+                            text(type_scale::SUB, p.text_primary, prov_badge)
+                                .font_weight(weight(500)),
+                        )
+                        .child(mono(p.text_secondary, model_part, cx)),
+                );
+            }
+            cand_row
+        };
+
+        let custom_routes_list = if custom_routes.is_empty() {
+            let tx_empty_add = live.tx.clone();
+            let cfg_empty_add = router_cfg.clone();
+            let legacy_empty_add = legacy_opt.clone();
+            let catalog_empty_add = catalog.clone();
+            tonal_section(p)
+                .p(px(16.))
+                .gap(px(10.))
+                .child(text(
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "尚未添加自定义路线。你已启用的供应商模型会自动可用；仅在需要多供应商顺次备用、轮询或自定义对外模型名时，才需要手动创建路线。",
+                ))
+                .child(
+                    div().flex().child(
+                        Button::new("rt-empty-add-custom")
+                            .label("添加自定义路线")
+                            .icon(IconName::Plus)
+                            .outline()
+                            .compact()
+                            .on_click(move |_, window, cx| {
+                                open_router_route_sheet(
+                                    window,
+                                    cx,
+                                    tx_empty_add.clone(),
+                                    palette_copy,
+                                    reduce_motion,
+                                    cfg_empty_add.clone(),
+                                    legacy_empty_add.clone(),
+                                    None,
+                                    None,
+                                    catalog_empty_add.clone(),
+                                );
+                            }),
+                    ),
+                )
+        } else {
+            let mut box_div = tonal_section(p).overflow_hidden();
+            for (idx, route) in custom_routes.iter().enumerate() {
+                let is_def = router_cfg.default_route.as_deref() == Some(route.name.as_str());
+                let strat = route_strategy_label(&route.strategy);
+                let cand_row = render_candidates_row(route, cx);
 
                 let tx_edit = live.tx.clone();
                 let cfg_edit = router_cfg.clone();
@@ -4195,7 +4911,7 @@ impl ShellView {
                 let catalog_edit = catalog.clone();
 
                 let mut after_del = router_cfg.clone();
-                after_del.routes.remove(idx);
+                after_del.routes.retain(|r| r.name != route.name);
                 if after_del.default_route.as_deref() == Some(route.name.as_str()) {
                     after_del.default_route = None;
                 }
@@ -4210,6 +4926,7 @@ impl ShellView {
 
                 box_div = box_div.child(
                     div()
+                        .flex_shrink_0()
                         .min_h(px(60.))
                         .px(px(16.))
                         .py(px(12.))
@@ -4322,9 +5039,35 @@ impl ShellView {
             box_div
         };
 
-        // Aliases sub-list
-        let aliases_block = if router_cfg.aliases.is_empty() {
-            None
+        let custom_section = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!("自定义路线（{}）", custom_routes.len()),
+                        )
+                        .font_weight(weight(600)),
+                    ),
+            )
+            .child(custom_routes_list);
+
+        // 3. Aliases sub-list
+        let aliases_content = if router_cfg.aliases.is_empty() {
+            tonal_section(p).p(px(14.)).child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                "尚未设置模型别名。可为常用模型设置简短名称（如 smart、fast），便于在 AI 工具中快速切换。",
+            ))
         } else {
             let mut alias_box = tonal_section(p).overflow_hidden();
             for (idx, (alias, target)) in router_cfg.aliases.iter().enumerate() {
@@ -4337,6 +5080,7 @@ impl ShellView {
                 after_del.aliases.remove(alias);
                 alias_box = alias_box.child(
                     div()
+                        .flex_shrink_0()
                         .min_h(px(48.))
                         .px(px(16.))
                         .py(px(8.))
@@ -4401,28 +5145,289 @@ impl ShellView {
                         ),
                 );
             }
-            Some(
+            alias_box
+        };
+
+        let aliases_section = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                text(
+                    type_scale::SUB,
+                    p.text_secondary,
+                    format!("模型别名（{}）", router_cfg.aliases.len()),
+                )
+                .font_weight(weight(600)),
+            )
+            .child(aliases_content);
+
+        // 4. Collapsed-by-default tonal disclosure section for auto-discovered routes
+        let auto_section = if auto_routes.is_empty() {
+            None
+        } else {
+            let mut disclosure = tonal_section(p).overflow_hidden().child(
                 div()
+                    .id("rt-auto-routes-toggle")
+                    .flex_shrink_0()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Icon::new(if show_auto_routes {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(15.))
+                                .text_color(c(p.text_secondary)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        text(
+                                            type_scale::BODY,
+                                            p.text_primary,
+                                            format!(
+                                                "已自动同步的模型路线（{}）",
+                                                auto_routes.len()
+                                            ),
+                                        )
+                                        .font_weight(weight(600)),
+                                    )
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "由已启用的供应商模型自动生成，可直接调用；仅需多供应商备用或自定义规则时才需转为自定义路线。",
+                                    )),
+                            ),
+                    )
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            p.accent_text(),
+                            if show_auto_routes {
+                                "收起"
+                            } else {
+                                "展开查看"
+                            },
+                        )
+                        .font_weight(weight(500))
+                        .whitespace_nowrap(),
+                    )
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        if !cx.has_global::<ModelsUiGlobal>() {
+                            cx.set_global(ModelsUiGlobal::default());
+                        }
+                        let g = cx.global_mut::<ModelsUiGlobal>();
+                        g.show_auto_routes = !g.show_auto_routes;
+                        cx.notify();
+                    })),
+            );
+
+            if show_auto_routes {
+                let search_view = self.routing_search_bar(
+                    RoutingSearchTarget::AutoRoutes,
+                    "搜索已自动同步的模型或供应商…",
+                    "rt-clear-auto-search",
+                    cx,
+                );
+                let filtered_auto = filter_auto_routes(&auto_routes, caps, &auto_query);
+                let mut expanded_body = div()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .px(px(16.))
+                    .py(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .child(text(
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(div().flex_1().min_w_0().child(search_view))
+                            .child(
+                                text(
+                                    type_scale::SUB,
+                                    p.text_tertiary(),
+                                    format!(
+                                        "显示 {} / {} 条",
+                                        filtered_auto.len(),
+                                        auto_routes.len()
+                                    ),
+                                )
+                                .whitespace_nowrap(),
+                            ),
+                    );
+
+                if filtered_auto.is_empty() {
+                    expanded_body = expanded_body.child(text(
                         type_scale::SUB,
                         p.text_secondary,
-                        format!("模型别名（{}）", router_cfg.aliases.len()),
-                    ))
-                    .child(alias_box),
-            )
+                        "没有符合当前搜索条件的自动同步路线。",
+                    ));
+                } else {
+                    let mut rows_wrap = div()
+                        .flex_shrink_0()
+                        .w_full()
+                        .rounded(px(8.))
+                        .bg(c(p.surface_container_high()))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col();
+                    for (idx, route) in filtered_auto.into_iter().enumerate() {
+                        let is_def =
+                            router_cfg.default_route.as_deref() == Some(route.name.as_str());
+                        let cand_row = render_candidates_row(route, cx);
+                        let mut as_default = router_cfg.clone();
+                        as_default.default_route = Some(route.name.clone());
+
+                        let tx_edit = live.tx.clone();
+                        let cfg_edit = router_cfg.clone();
+                        let legacy_edit_route = legacy_opt.clone();
+                        let rname = route.name.clone();
+                        let catalog_edit = catalog.clone();
+
+                        rows_wrap = rows_wrap.child(
+                            div()
+                                .flex_shrink_0()
+                                .min_h(px(54.))
+                                .px(px(12.))
+                                .py(px(8.))
+                                .when(idx > 0, |d| {
+                                    d.border_t_1().border_color(c(p.outline_variant()))
+                                })
+                                .hover(move |d| d.bg(hover_bg))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .flex_wrap()
+                                                .gap(px(6.))
+                                                .child(
+                                                    mono(p.text_primary, route.name.clone(), cx)
+                                                        .font_weight(weight(500)),
+                                                )
+                                                .when(is_def, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px(px(7.))
+                                                            .py(px(1.))
+                                                            .rounded_full()
+                                                            .bg(c(p.primary_container()))
+                                                            .child(
+                                                                text(
+                                                                    type_scale::SUB,
+                                                                    p.on_primary_container(),
+                                                                    "默认",
+                                                                )
+                                                                .font_weight(weight(600)),
+                                                            ),
+                                                    )
+                                                }),
+                                        )
+                                        .child(cand_row),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .when(!is_def, |d| {
+                                            d.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "rt-auto-def-{idx}"
+                                                )))
+                                                .label("设为默认")
+                                                .ghost()
+                                                .compact()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(live) = &this.live {
+                                                        dispatch_router_save(
+                                                            live,
+                                                            as_default.clone(),
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "rt-auto-custom-{idx}"
+                                            )))
+                                            .label("自定义")
+                                            .outline()
+                                            .compact()
+                                            .on_click(move |_, window, cx| {
+                                                open_router_route_sheet(
+                                                    window,
+                                                    cx,
+                                                    tx_edit.clone(),
+                                                    palette_copy,
+                                                    reduce_motion,
+                                                    cfg_edit.clone(),
+                                                    legacy_edit_route.clone(),
+                                                    Some(rname.clone()),
+                                                    None,
+                                                    catalog_edit.clone(),
+                                                );
+                                            }),
+                                        ),
+                                ),
+                        );
+                    }
+                    expanded_body = expanded_body
+                        .child(bounded_scroll_box("rt-auto-routes-scroll", 340.).child(rows_wrap));
+                }
+                disclosure = disclosure.child(expanded_body);
+            }
+            Some(disclosure)
         };
 
         div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(14.))
             .child(header)
             .child(default_bar)
-            .child(routes_list)
-            .when_some(aliases_block, |d, block| d.child(block))
+            .child(custom_section)
+            .child(aliases_section)
+            .when_some(auto_section, |d, section| d.child(section))
     }
 
     fn middleware_order_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> Div {
@@ -4886,18 +5891,30 @@ mod tests {
             "model": "jev-latest"
         });
         let legacy = serde_json::json!({
-            "routes": [{
-                "name": "old",
-                "strategy": "failover",
-                "decision": decision_cfg,
-                "candidates": [{
-                    "id": "old-cand",
-                    "description": "Legacy candidate",
-                    "plugin": "provider-std",
-                    "provider": "openai",
-                    "model": "gpt-4o"
-                }]
-            }],
+            "routes": [
+                {
+                    "name": "old",
+                    "strategy": "failover",
+                    "decision": decision_cfg,
+                    "candidates": [{
+                        "id": "old-cand",
+                        "description": "Legacy candidate",
+                        "plugin": "provider-std",
+                        "provider": "openai",
+                        "model": "gpt-4o"
+                    }]
+                },
+                {
+                    "name": "baidu/ernie-5.5-flash-preview",
+                    "strategy": "failover",
+                    "auto_discovered": true,
+                    "candidates": [{
+                        "plugin": "provider-zenmux",
+                        "provider": "zenmux-builder",
+                        "model": "baidu/ernie-5.5-flash-preview"
+                    }]
+                }
+            ],
             "default_route": "old"
         });
         assert_eq!(
@@ -4908,7 +5925,9 @@ mod tests {
         );
         let fallback = effective_router_config(&RouterConfigDto::default(), &legacy);
         assert_eq!(fallback.default_route.as_deref(), Some("old"));
-        assert_eq!(fallback.routes.len(), 1);
+        assert_eq!(fallback.routes.len(), 2);
+        assert!(!fallback.routes[0].auto_discovered);
+        assert!(fallback.routes[1].auto_discovered);
         assert_eq!(fallback.routes[0].decision.as_ref(), Some(&decision_cfg));
         assert_eq!(
             fallback.routes[0].candidates[0].id.as_deref(),
@@ -4917,6 +5936,107 @@ mod tests {
         assert_eq!(
             fallback.routes[0].candidates[0].description.as_deref(),
             Some("Legacy candidate")
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn collect_policy_tools_excludes_uninstalled_canonical_tools_and_preserves_overrides() {
+        use crate::agent_sync::{AgentPrivateState, AgentRulesSupport, AgentSyncPolicy};
+
+        // Empty installation + empty overrides -> NO hardcoded Claude Code / Codex / Pi / DSH.
+        let empty = collect_policy_tools_from_parts(&[], &[], &ModelPolicyDto::default());
+        assert!(empty.is_empty());
+
+        let rows = vec![
+            LiveAgentRow {
+                plugin_id: "agent-opencode".into(),
+                name: "OpenCode Adapter".into(),
+                version: "0.1.0".into(),
+                active: true,
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+            LiveAgentRow {
+                plugin_id: "agent-codex".into(),
+                name: "Codex Adapter".into(),
+                version: "0.1.0".into(),
+                active: false,
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+            LiveAgentRow {
+                plugin_id: "agent-mytool".into(),
+                name: "MyTool Adapter".into(),
+                version: "0.1.0".into(),
+                active: true,
+                last_snapshot: None,
+                rules_support: AgentRulesSupport::default(),
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy::default(),
+            },
+        ];
+        let mut policy = ModelPolicyDto::default();
+        policy
+            .per_agent_reasoning_effort
+            .insert("zed".into(), "high".into());
+
+        let tools = collect_policy_tools_from_parts(&rows, &["codex".into()], &policy);
+        let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["mytool", "opencode", "zed"]);
+        assert_eq!(tools[0].label, "MyTool");
+        assert!(tools[0].detected);
+        assert_eq!(tools[1].label, "OpenCode");
+        assert!(tools[1].detected);
+        assert_eq!(tools[2].label, "Zed");
+        assert!(!tools[2].detected);
+    }
+
+    #[core::prelude::v1::test]
+    fn routing_partition_default_order_and_reasoning_labels_are_clean() {
+        let mut routes = vec![RouterRouteDto {
+            name: "smart-custom".into(),
+            auto_discovered: false,
+            ..RouterRouteDto::default()
+        }];
+        for i in 0..200 {
+            routes.push(RouterRouteDto {
+                name: format!("zenmux/auto-{i:03}"),
+                auto_discovered: true,
+                ..RouterRouteDto::default()
+            });
+        }
+        let (custom, auto) = partition_router_routes(&routes);
+        assert_eq!(custom.len(), 1);
+        assert_eq!(auto.len(), 200);
+
+        let ordered = ordered_default_route_candidates(&custom, &auto, "");
+        assert_eq!(ordered.len(), 201);
+        assert_eq!(ordered[0].0.name, "smart-custom");
+        assert!(!ordered[0].1);
+        assert_eq!(ordered[200].0.name, "zenmux/auto-199");
+        assert!(ordered[200].1);
+
+        let filtered = ordered_default_route_candidates(&custom, &auto, "auto-199");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0.name, "zenmux/auto-199");
+
+        assert_eq!(
+            resolve_routing_section(RoutingSection::Pipeline, false),
+            RoutingSection::ModelPolicy
+        );
+        assert_eq!(
+            resolve_routing_section(RoutingSection::Pipeline, true),
+            RoutingSection::Pipeline
+        );
+
+        let effort_labels: Vec<&str> = REASONING_EFFORT_OPTIONS.iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            effort_labels,
+            vec!["跟随默认", "关闭", "低", "中", "高", "极高", "最高"]
         );
     }
 

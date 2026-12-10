@@ -20,6 +20,7 @@ use std::time::Duration;
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zenpie_api::{
@@ -29,10 +30,11 @@ use zenpie_api::{
     ProviderQuotaResponse, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
     UpdateMcpServerRequest, UpdatePoolKeyRequest, UpdateProviderModelsSelectionRequest,
 };
-use zenpie_decl::FieldKind;
+use zenpie_decl::{DeclNode, FieldKind};
 
 use super::components::{
-    c, dot, mask_account, mono, scaled_rem, section_divider, text, tonal_section, weight,
+    bounded_scroll_box, c, dot, mask_account, mono, scaled_rem, section_divider, text,
+    tonal_section, weight,
 };
 use super::motion::{animate_sheet_enter, state_layer_hover};
 use super::*;
@@ -311,14 +313,203 @@ pub(super) fn primary_pools_for_plugin(
     pools
 }
 
+/// Extract generic `<plugin_id>/<pool_name>` tokens from arbitrary declarative UI text.
+///
+/// Only accepts non-empty ASCII `[A-Za-z0-9._-]` pool names with a clean token boundary before
+/// `<plugin_id>/` (skipping embedded URL path segments such as `https://.../provider-foo/bar`).
+fn extract_plugin_pool_tokens(plugin_id: &str, raw: &str) -> Vec<String> {
+    let prefix_plugin = plugin_id.trim();
+    if prefix_plugin.is_empty() || raw.is_empty() {
+        return Vec::new();
+    }
+    let needle = format!("{prefix_plugin}/");
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while let Some(rel) = raw[offset..].find(&needle) {
+        let start = offset + rel;
+        let boundary_ok = if start == 0 {
+            true
+        } else {
+            raw[..start].chars().next_back().is_none_or(|ch| {
+                !ch.is_ascii_alphanumeric() && !matches!(ch, '-' | '_' | '.' | '/')
+            })
+        };
+        let after = start + needle.len();
+        if boundary_ok {
+            let pool_raw: String = raw[after..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+                .collect();
+            let pool = pool_raw.trim_end_matches(['.', '-']);
+            if !pool.is_empty()
+                && pool
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                && !out.iter().any(|existing| existing == pool)
+            {
+                out.push(pool.to_string());
+            }
+        }
+        offset = after;
+    }
+    out
+}
+
+fn default_label_for_pool_purpose(purpose: Option<&str>, pool_name: &str) -> String {
+    match purpose {
+        Some("quota") => "用量与配额密钥".to_string(),
+        Some("billing") => "账单与余额密钥".to_string(),
+        Some("management") => "管理密钥".to_string(),
+        _ => format!("附加密钥 ({pool_name})"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_decl_node_pool_token(
+    plugin_id: &str,
+    section_title: &str,
+    pool_name: &str,
+    label_hint: &str,
+    value_text: &str,
+    excluded: &BTreeSet<String>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<KeyPoolSpec>,
+) {
+    if pool_name.is_empty() || excluded.contains(pool_name) {
+        return;
+    }
+    let purpose = infer_secret_pool_purpose(pool_name, label_hint, section_title, Some(value_text));
+    let clean_label = label_hint.trim();
+    let token = format!("{plugin_id}/{pool_name}");
+    let label = if !clean_label.is_empty()
+        && clean_label.chars().count() <= 36
+        && !clean_label.contains(&token)
+    {
+        clean_label.to_string()
+    } else {
+        default_label_for_pool_purpose(purpose.as_deref(), pool_name)
+    };
+    let description = {
+        let trimmed_val = value_text.trim();
+        if !trimmed_val.is_empty() {
+            Some(trimmed_val.to_string())
+        } else if !section_title.trim().is_empty() {
+            Some(section_title.trim().to_string())
+        } else {
+            None
+        }
+    };
+    if seen.insert(pool_name.to_string()) {
+        out.push(KeyPoolSpec {
+            pool: pool_name.to_string(),
+            label,
+            description,
+            purpose,
+            optional: true,
+            prefixes: Vec::new(),
+            console_url: None,
+        });
+    } else if let Some(existing) = out.iter_mut().find(|s| s.pool == pool_name) {
+        if existing.description.is_none() {
+            existing.description = description;
+        }
+        if existing.purpose.is_none() {
+            existing.purpose = purpose;
+        }
+    }
+}
+
+fn collect_decl_node_extra_pools(
+    plugin_id: &str,
+    nodes: &[DeclNode],
+    section_title: &str,
+    excluded: &BTreeSet<String>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<KeyPoolSpec>,
+) {
+    for node in nodes {
+        match node {
+            DeclNode::Section { title, children } => {
+                let next_title = if title.trim().is_empty() {
+                    section_title
+                } else {
+                    title.trim()
+                };
+                collect_decl_node_extra_pools(plugin_id, children, next_title, excluded, seen, out);
+            }
+            DeclNode::Form { children } => {
+                collect_decl_node_extra_pools(
+                    plugin_id,
+                    children,
+                    section_title,
+                    excluded,
+                    seen,
+                    out,
+                );
+            }
+            DeclNode::KeyValue { label, value } => {
+                for pool in extract_plugin_pool_tokens(plugin_id, value) {
+                    record_decl_node_pool_token(
+                        plugin_id,
+                        section_title,
+                        &pool,
+                        label,
+                        value,
+                        excluded,
+                        seen,
+                        out,
+                    );
+                }
+                for pool in extract_plugin_pool_tokens(plugin_id, label) {
+                    record_decl_node_pool_token(
+                        plugin_id,
+                        section_title,
+                        &pool,
+                        section_title,
+                        value,
+                        excluded,
+                        seen,
+                        out,
+                    );
+                }
+            }
+            DeclNode::Table { columns, rows } => {
+                for row in rows {
+                    let row_ctx = row.join(" ");
+                    for (col_idx, cell) in row.iter().enumerate() {
+                        let col_label = columns
+                            .get(col_idx)
+                            .map(String::as_str)
+                            .unwrap_or(section_title);
+                        for pool in extract_plugin_pool_tokens(plugin_id, cell) {
+                            record_decl_node_pool_token(
+                                plugin_id,
+                                section_title,
+                                &pool,
+                                col_label,
+                                &row_ctx,
+                                excluded,
+                                seen,
+                                out,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Resolve all extra/optional credential pools for a provider without hardcoding any plugin ID.
 ///
 /// Merges, in priority order:
 /// 1. `cap.extra_pools` from `provider#list-providers` (preserves prefixes & console URLs);
 /// 2. `FieldKind::Secret { pool }` fields from `ui-decl#describe` (`PluginUiDescribe`);
-/// 3. `cap.quota_pool` (when different from any sibling primary `provider_id`);
-/// 4. `ProviderQuotaEntry.quota_pool` reported for `cap.plugin_id` in `provider_quotas`;
-/// 5. Any existing non-empty non-primary pool in `keypools` under `cap.plugin_id`.
+/// 3. Legacy `<plugin_id>/<pool_name>` references in `plugin_ui.nodes` (`Section` / `KeyValue`);
+/// 4. `cap.quota_pool` (when different from any sibling primary `provider_id`);
+/// 5. `ProviderQuotaEntry.quota_pool` reported for `cap.plugin_id` in `provider_quotas`;
+/// 6. Any existing non-empty non-primary pool in `keypools` under `cap.plugin_id`.
 pub(super) fn resolve_extra_pools(
     cap: &ProviderCapabilityInfo,
     sibling_primary_pools: &BTreeSet<String>,
@@ -391,6 +582,20 @@ pub(super) fn resolve_extra_pools(
                 }
             }
         }
+    }
+
+    // 2b. Legacy `ui-decl` 1.0 read-only `nodes` fallback (e.g. `KeyValue` mentioning `<plugin_id>/<pool>`).
+    if let Some(ui) = plugin_ui
+        && !ui.nodes.is_empty()
+    {
+        collect_decl_node_extra_pools(
+            &cap.plugin_id,
+            &ui.nodes,
+            "",
+            &excluded,
+            &mut seen,
+            &mut out,
+        );
     }
 
     // 3. Legacy `cap.quota_pool` hint.
@@ -538,11 +743,11 @@ pub(super) fn format_context_tokens(tokens: u64) -> String {
 pub(super) fn effort_label_zh(effort: &str) -> Option<&'static str> {
     match effort.trim().to_ascii_lowercase().as_str() {
         "off" | "none" => Some("关闭"),
-        "minimal" => Some("极浅"),
-        "low" => Some("浅"),
+        "minimal" => Some("极低"),
+        "low" => Some("低"),
         "medium" => Some("中"),
-        "high" => Some("深"),
-        "xhigh" => Some("极深"),
+        "high" => Some("高"),
+        "xhigh" => Some("极高"),
         "max" => Some("最高"),
         _ => None,
     }
@@ -561,7 +766,7 @@ pub(super) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
     if labels.is_empty() {
         None
     } else {
-        Some(format!("支持思考: {}", labels.join("/")))
+        Some(format!("思考强度: {}", labels.join("/")))
     }
 }
 
@@ -1879,11 +2084,15 @@ impl Render for ProviderModelsSheetView {
             );
 
         let mut list = div()
-            .id("provider-models-sheet-scroll")
-            .max_h(px(430.))
-            .overflow_y_scroll()
+            .h(px(430.))
+            .w_full()
+            .min_h_0()
+            .flex_shrink_0()
+            .pr(px(10.))
             .flex()
-            .flex_col();
+            .flex_col()
+            .overflow_y_scrollbar()
+            .id("provider-models-sheet-scroll");
 
         if self.models.is_empty() {
             let empty_msg = match entry_status {
@@ -1910,7 +2119,7 @@ impl Render for ProviderModelsSheetView {
                 "没有符合当前搜索或筛选条件的模型。",
             )));
         } else {
-            let mut container = tonal_section(&p).overflow_hidden();
+            let mut container = tonal_section(&p).flex_shrink_0().overflow_hidden();
             for (pos, idx) in filtered.into_iter().enumerate() {
                 let Some(m) = self.models.get(idx) else {
                     continue;
@@ -1932,9 +2141,11 @@ impl Render for ProviderModelsSheetView {
                 let toggle_id = model_id.clone();
                 container = container.child(
                     div()
+                        .flex_shrink_0()
                         .min_h(px(48.))
                         .px(px(14.))
                         .py(px(8.))
+                        .debug_selector(move || format!("provider-model-row-{pos}"))
                         .when(pos > 0, |d| {
                             d.border_t_1().border_color(c(p.outline_variant()))
                         })
@@ -1988,6 +2199,7 @@ impl Render for ProviderModelsSheetView {
         }
 
         let mut body = div()
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -4374,7 +4586,47 @@ struct CandidateRowInputs {
     pool: Entity<InputState>,
     peer_id: Entity<InputState>,
     model: Entity<InputState>,
+    _model_sub: Subscription,
     protocols: Entity<InputState>,
+}
+
+/// Filter a provider's available models live by the candidate model input text.
+///
+/// When the input is empty or already an exact match to a known model ID, returns all models so
+/// users can still browse and switch to any model in the catalog without clearing the box first.
+fn filter_route_candidate_models<'a>(
+    models: &'a [RouteModelOption],
+    query: &str,
+) -> Vec<(usize, &'a RouteModelOption)> {
+    let q = query.trim();
+    if q.is_empty() || models.iter().any(|m| m.id.eq_ignore_ascii_case(q)) {
+        return models.iter().enumerate().collect();
+    }
+    let q_lower = q.to_ascii_lowercase();
+    models
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.id.to_ascii_lowercase().contains(&q_lower))
+        .collect()
+}
+
+/// Filter available route names live by the alias target input text (shows all on empty or exact match).
+fn filter_alias_route_names<'a>(route_names: &'a [String], query: &str) -> Vec<(usize, &'a str)> {
+    let q = query.trim();
+    if q.is_empty() || route_names.iter().any(|r| r.eq_ignore_ascii_case(q)) {
+        return route_names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, s.as_str()))
+            .collect();
+    }
+    let q_lower = q.to_ascii_lowercase();
+    route_names
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.to_ascii_lowercase().contains(&q_lower))
+        .map(|(i, s)| (i, s.as_str()))
+        .collect()
 }
 
 fn assemble_saved_route_dto(
@@ -4407,6 +4659,7 @@ pub(super) fn router_config_to_legacy_settings(
             name: r.name.clone(),
             strategy: r.strategy.clone(),
             allow_cross_zone_fallback: r.allow_cross_zone_fallback,
+            auto_discovered: r.auto_discovered,
             decision: r.decision.clone(),
             candidates: r
                 .candidates
@@ -4513,92 +4766,101 @@ pub(super) fn open_router_route_sheet(
     let allow_protocol_translation = existing
         .as_ref()
         .is_none_or(|r| r.allow_protocol_translation);
-    let make_cand =
-        |c: RouterCandidateDto, catalog: &RouteCatalog, window: &mut Window, cx: &mut App| {
-            let is_peer = c.target.as_deref() == Some("peer")
-                || c.plugin.as_deref() == Some("peer")
-                || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
-            let plugin_str = c.plugin.clone().unwrap_or_default();
-            let provider_str = c.provider.clone().unwrap_or_default();
-            let pool_str = c.pool.clone().unwrap_or_default();
-            let peer_str = c
-                .peer_id
-                .clone()
-                .or_else(|| is_peer.then(|| provider_str.clone()))
-                .unwrap_or_default();
-            let protos_csv = candidate_protocols_csv(&c);
-            let manual_override = if is_peer {
-                false
-            } else {
-                catalog.providers.is_empty()
-                    || catalog.find_provider(&plugin_str, &provider_str).is_none()
-            };
-            CandidateRowInputs {
-                id: c.id,
-                description: c.description,
-                allow_cross_zone_fallback: c.allow_cross_zone_fallback,
-                allow_protocol_translation: c.allow_protocol_translation,
-                is_peer,
-                manual_override,
-                plugin: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("供应商插件标识")
-                        .default_value(plugin_str)
-                }),
-                provider: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("供应商标识")
-                        .default_value(provider_str)
-                }),
-                pool: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("留空默认使用主密钥")
-                        .default_value(pool_str)
-                }),
-                peer_id: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("远端节点标识")
-                        .default_value(peer_str)
-                }),
-                model: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("模型名称（可点选上方或手填）")
-                        .default_value(c.model)
-                }),
-                protocols: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder("openai,anthropic,gemini")
-                        .default_value(protos_csv)
-                }),
-            }
-        };
-    let candidates: Vec<CandidateRowInputs> = existing
+    let initial_cands: Vec<RouterCandidateDto> = existing
         .map(|r| r.candidates)
         .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| vec![catalog.default_candidate_dto()])
-        .into_iter()
-        .map(|c| make_cand(c, &catalog, window, cx))
-        .collect();
+        .unwrap_or_else(|| vec![catalog.default_candidate_dto()]);
 
     let sheet_anim_id = next_sheet_anim_id("router-route-sheet");
-    let view = cx.new(|_| RouterRouteSheetView {
-        tx,
-        palette,
-        reduce_motion,
-        router_config,
-        legacy_settings,
-        original_name: edit_route_name,
-        decision,
-        allow_protocol_translation,
-        name_input,
-        strategy_idx,
-        allow_cross_zone,
-        candidates,
-        catalog,
-        busy: false,
-        error: None,
-        sheet_anim_id,
-        _task: None,
+    let view = cx.new(|cx| {
+        let candidates: Vec<CandidateRowInputs> = initial_cands
+            .into_iter()
+            .map(|c| {
+                let is_peer = c.target.as_deref() == Some("peer")
+                    || c.plugin.as_deref() == Some("peer")
+                    || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+                let plugin_str = c.plugin.clone().unwrap_or_default();
+                let provider_str = c.provider.clone().unwrap_or_default();
+                let pool_str = c.pool.clone().unwrap_or_default();
+                let peer_str = c
+                    .peer_id
+                    .clone()
+                    .or_else(|| is_peer.then(|| provider_str.clone()))
+                    .unwrap_or_default();
+                let protos_csv = candidate_protocols_csv(&c);
+                let manual_override = if is_peer {
+                    false
+                } else {
+                    catalog.providers.is_empty()
+                        || catalog.find_provider(&plugin_str, &provider_str).is_none()
+                };
+                let model = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("输入关键词筛选或填写模型名")
+                        .default_value(c.model)
+                });
+                let _model_sub =
+                    cx.subscribe_in(&model, window, |_, _, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    });
+                CandidateRowInputs {
+                    id: c.id,
+                    description: c.description,
+                    allow_cross_zone_fallback: c.allow_cross_zone_fallback,
+                    allow_protocol_translation: c.allow_protocol_translation,
+                    is_peer,
+                    manual_override,
+                    plugin: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("供应商插件标识")
+                            .default_value(plugin_str)
+                    }),
+                    provider: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("供应商标识")
+                            .default_value(provider_str)
+                    }),
+                    pool: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("留空默认使用主密钥")
+                            .default_value(pool_str)
+                    }),
+                    peer_id: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("远端节点标识")
+                            .default_value(peer_str)
+                    }),
+                    model,
+                    _model_sub,
+                    protocols: cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("openai,anthropic,gemini")
+                            .default_value(protos_csv)
+                    }),
+                }
+            })
+            .collect();
+        RouterRouteSheetView {
+            tx,
+            palette,
+            reduce_motion,
+            router_config,
+            legacy_settings,
+            original_name: edit_route_name,
+            decision,
+            allow_protocol_translation,
+            name_input,
+            strategy_idx,
+            allow_cross_zone,
+            candidates,
+            catalog,
+            busy: false,
+            error: None,
+            sheet_anim_id,
+            _task: None,
+        }
     });
     window.open_sheet(cx, move |sheet, _window, _cx| {
         sheet
@@ -4632,6 +4894,16 @@ impl RouterRouteSheetView {
                     .find_provider(&plugin_str, &provider_str)
                     .is_none()
         };
+        let model = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("输入关键词筛选或填写模型名")
+                .default_value(c.model)
+        });
+        let _model_sub = cx.subscribe_in(&model, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         self.candidates.push(CandidateRowInputs {
             id: c.id,
             description: c.description,
@@ -4659,11 +4931,8 @@ impl RouterRouteSheetView {
                     .placeholder("远端节点标识")
                     .default_value(peer_str)
             }),
-            model: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("模型名称")
-                    .default_value(c.model)
-            }),
+            model,
+            _model_sub,
             protocols: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("openai,anthropic")
@@ -5090,52 +5359,119 @@ impl Render for RouterRouteSheetView {
                 if let Some(opt) = matched_opt
                     && !opt.models.is_empty()
                 {
-                    let mut model_chips = div().flex().flex_wrap().gap(px(6.));
-                    for (m_idx, m) in opt.models.iter().take(12).enumerate() {
-                        let active = cur_model == m.id;
-                        let mid = m.id.clone();
-                        let mprotos = if m.protocols.is_empty() {
-                            opt.default_protocols.join(",")
-                        } else {
-                            m.protocols.join(",")
-                        };
-                        model_chips = model_chips.child(
-                            Button::new(SharedString::from(format!("rt-mod-{idx}-{m_idx}")))
-                                .label(m.id.clone())
-                                .when(active, |b| b.primary())
-                                .when(!active, |b| b.outline())
-                                .compact()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(row) = this.candidates.get(idx) {
-                                        row.model.update(cx, |s, cx| {
-                                            s.set_value(mid.clone(), window, cx);
-                                        });
-                                        if !mprotos.is_empty() {
-                                            row.protocols.update(cx, |s, cx| {
-                                                s.set_value(mprotos.clone(), window, cx);
-                                            });
-                                        }
-                                    }
-                                    if this.original_name.is_none()
-                                        && this.name_input.read(cx).value().trim().is_empty()
-                                    {
-                                        this.name_input.update(cx, |s, cx| {
-                                            s.set_value(mid.clone(), window, cx);
-                                        });
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    let model_hint = if opt.models.len() > 12 {
-                        format!("常用前 12 / {} 个模型，其余可在下方输入", opt.models.len())
+                    let filtered_models = filter_route_candidate_models(&opt.models, &cur_model);
+                    let hover_bg = state_layer_hover(&p, false);
+                    let model_hint = if filtered_models.len() == opt.models.len() {
+                        format!("共 {} 个可用模型，可输入筛选或滚动点选", opt.models.len())
                     } else {
-                        "点选或手动输入模型名".to_string()
+                        format!(
+                            "匹配 {} / {} 个模型",
+                            filtered_models.len(),
+                            opt.models.len()
+                        )
                     };
+
                     card = card
                         .child(field_label("目标模型", Some(&model_hint), cx))
-                        .child(model_chips)
                         .child(Input::new(&cand.model));
+
+                    if filtered_models.is_empty() {
+                        card = card.child(text(
+                            type_scale::SUB,
+                            p.text_tertiary(),
+                            "无匹配的预设模型，保存时将直接使用上方输入的模型名。",
+                        ));
+                    } else {
+                        let mut model_rows = div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .rounded(px(8.))
+                            .bg(c(p.surface_container_high()))
+                            .p(px(4.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.));
+                        for (m_idx, m) in filtered_models {
+                            let active = cur_model == m.id;
+                            let mid = m.id.clone();
+                            let mprotos = if m.protocols.is_empty() {
+                                opt.default_protocols.join(",")
+                            } else {
+                                m.protocols.join(",")
+                            };
+                            model_rows = model_rows.child(
+                                div()
+                                    .id(SharedString::from(format!("rt-mod-{idx}-{m_idx}")))
+                                    .flex_shrink_0()
+                                    .min_h(px(30.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .when(active, |d| d.bg(c(p.primary_container())))
+                                    .when(!active, move |d| d.hover(move |h| h.bg(hover_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        mono(
+                                            if active {
+                                                p.on_primary_container()
+                                            } else {
+                                                p.text_primary
+                                            },
+                                            m.id.clone(),
+                                            cx,
+                                        )
+                                        .font_weight(weight(if active { 600 } else { 400 }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis(),
+                                    )
+                                    .when(active, |d| {
+                                        d.child(
+                                            Icon::new(IconName::Check)
+                                                .size(px(13.))
+                                                .text_color(c(p.on_primary_container())),
+                                        )
+                                    })
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            if let Some(row) = this.candidates.get(idx) {
+                                                row.model.update(cx, |s, cx| {
+                                                    s.set_value(mid.clone(), window, cx);
+                                                });
+                                                if !mprotos.is_empty() {
+                                                    row.protocols.update(cx, |s, cx| {
+                                                        s.set_value(mprotos.clone(), window, cx);
+                                                    });
+                                                }
+                                            }
+                                            if this.original_name.is_none()
+                                                && this
+                                                    .name_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .is_empty()
+                                            {
+                                                this.name_input.update(cx, |s, cx| {
+                                                    s.set_value(mid.clone(), window, cx);
+                                                });
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                            );
+                        }
+                        let picker_scroll = bounded_scroll_box(
+                            SharedString::from(format!("rt-mod-scroll-{idx}")),
+                            180.,
+                        )
+                        .child(model_rows);
+                        card = card.child(picker_scroll);
+                    }
                 } else {
                     card = card
                         .child(field_label("目标模型名称", None, cx))
@@ -5250,6 +5586,7 @@ struct RouterAliasSheetView {
     original_alias: Option<String>,
     alias_input: Entity<InputState>,
     target_input: Entity<InputState>,
+    _target_sub: Subscription,
     route_names: Vec<String>,
     busy: bool,
     error: Option<String>,
@@ -5288,19 +5625,28 @@ pub(super) fn open_router_alias_sheet(
             .default_value(t)
     });
     let sheet_anim_id = next_sheet_anim_id("router-alias-sheet");
-    let view = cx.new(|_| RouterAliasSheetView {
-        tx,
-        reduce_motion,
-        router_config,
-        legacy_settings,
-        original_alias,
-        alias_input,
-        target_input,
-        route_names,
-        busy: false,
-        error: None,
-        sheet_anim_id,
-        _task: None,
+    let view = cx.new(|cx| {
+        let _target_sub =
+            cx.subscribe_in(&target_input, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+        RouterAliasSheetView {
+            tx,
+            reduce_motion,
+            router_config,
+            legacy_settings,
+            original_alias,
+            alias_input,
+            target_input,
+            _target_sub,
+            route_names,
+            busy: false,
+            error: None,
+            sheet_anim_id,
+            _task: None,
+        }
     });
     window.open_sheet(cx, move |sheet, _window, _cx| {
         sheet
@@ -5326,27 +5672,107 @@ impl Render for RouterAliasSheetView {
 
         if !self.route_names.is_empty() {
             let cur_target = self.target_input.read(cx).value().trim().to_string();
-            let mut pills = div().flex().flex_wrap().gap(px(6.));
-            for (i, rn) in self.route_names.iter().take(16).enumerate() {
-                let target = rn.clone();
-                let active = cur_target == *rn;
-                pills = pills.child(
-                    Button::new(SharedString::from(format!("alias-pick-{i}")))
-                        .label(rn.clone())
-                        .when(active, |b| b.primary())
-                        .when(!active, |b| b.outline())
-                        .compact()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.target_input.update(cx, |s, cx| {
-                                s.set_value(target.clone(), window, cx);
-                            });
-                            cx.notify();
-                        })),
+            let filtered = filter_alias_route_names(&self.route_names, &cur_target);
+            let hint = if filtered.len() == self.route_names.len() {
+                format!("共 {} 条可选路线", self.route_names.len())
+            } else {
+                format!(
+                    "匹配 {} / {} 条路线",
+                    filtered.len(),
+                    self.route_names.len()
+                )
+            };
+            body = body.child(field_label("快速选择已有路线", Some(&hint), cx));
+            if filtered.is_empty() {
+                body = body.child(
+                    div()
+                        .text_size(scaled_rem(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("无匹配的已有路线，保存时将直接指向输入的目标名称。"),
                 );
+            } else if self.route_names.len() > 12 {
+                let mut rows = div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .rounded(px(8.))
+                    .bg(cx.theme().muted)
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                for (i, rn) in filtered {
+                    let target = rn.to_string();
+                    let active = cur_target == rn;
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("alias-pick-{i}")))
+                            .flex_shrink_0()
+                            .min_h(px(30.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(active, |d| d.bg(cx.theme().primary.opacity(0.14)))
+                            .when(!active, |d| d.hover(|h| h.bg(cx.theme().accent)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_size(scaled_rem(12.5))
+                                    .font_weight(weight(if active { 600 } else { 400 }))
+                                    .text_color(if active {
+                                        cx.theme().primary
+                                    } else {
+                                        cx.theme().foreground
+                                    })
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(target.clone()),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(13.))
+                                        .text_color(cx.theme().primary),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.target_input.update(cx, |s, cx| {
+                                    s.set_value(target.clone(), window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    );
+                }
+                body =
+                    body.child(bounded_scroll_box("alias-route-picker-scroll", 180.).child(rows));
+            } else {
+                let mut pills = div().flex_shrink_0().flex().flex_wrap().gap(px(6.));
+                for (i, rn) in filtered {
+                    let target = rn.to_string();
+                    let active = cur_target == rn;
+                    pills = pills.child(
+                        Button::new(SharedString::from(format!("alias-pick-{i}")))
+                            .label(target.clone())
+                            .when(active, |b| b.primary())
+                            .when(!active, |b| b.outline())
+                            .compact()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.target_input.update(cx, |s, cx| {
+                                    s.set_value(target.clone(), window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    );
+                }
+                body = body.child(pills);
             }
-            body = body
-                .child(field_label("快速选择已有路线", None, cx))
-                .child(pills);
         }
 
         let content = body.child(
@@ -5713,11 +6139,112 @@ mod tests {
         assert_eq!(format_context_tokens(200_000), "200K");
         assert_eq!(format_context_tokens(524_288), "512K");
         assert_eq!(format_context_tokens(1_048_576), "1M");
+        assert_eq!(effort_label_zh("off"), Some("关闭"));
+        assert_eq!(effort_label_zh("minimal"), Some("极低"));
+        assert_eq!(effort_label_zh("low"), Some("低"));
+        assert_eq!(effort_label_zh("medium"), Some("中"));
+        assert_eq!(effort_label_zh("high"), Some("高"));
+        assert_eq!(effort_label_zh("xhigh"), Some("极高"));
+        assert_eq!(effort_label_zh("max"), Some("最高"));
         assert_eq!(format_reasoning_summary(&[]), None);
         assert_eq!(
-            format_reasoning_summary(&["low".into(), "medium".into(), "high".into()]),
-            Some("支持思考: 浅/中/深".to_string())
+            format_reasoning_summary(&[
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into(),
+                "max".into(),
+            ]),
+            Some("思考强度: 低/中/高/极高/最高".to_string())
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn resolve_extra_pools_discovers_legacy_decl_node_pool_tokens_without_hardcoding() {
+        let cap = ProviderCapabilityInfo {
+            plugin_id: "provider-zenmux".into(),
+            provider_id: "zenmux-builder".into(),
+            name: "ZenMux Builder Plan".into(),
+            ..ProviderCapabilityInfo::default()
+        };
+        let mut primary_pools = BTreeSet::new();
+        primary_pools.insert("zenmux-builder".to_string());
+        primary_pools.insert("zenmux-payg".to_string());
+
+        let legacy_describe = PluginUiDescribe {
+            nodes: vec![DeclNode::Section {
+                title: "额度与管理".into(),
+                children: vec![
+                    DeclNode::KeyValue {
+                        label: "管理密钥".into(),
+                        value: "在凭据池中添加 `provider-zenmux/zenmux-management` 后可查询订阅余额与配额".into(),
+                    },
+                    DeclNode::KeyValue {
+                        label: "参考文档".into(),
+                        value: "详见 https://docs.example.com/provider-zenmux/ignored-url-segment 以及主池 provider-zenmux/zenmux-payg".into(),
+                    },
+                ],
+            }],
+            ..PluginUiDescribe::default()
+        };
+
+        let extras = resolve_extra_pools(&cap, &primary_pools, Some(&legacy_describe), None, &[]);
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].pool, "zenmux-management");
+        assert_eq!(extras[0].label, "管理密钥");
+        assert_eq!(extras[0].purpose.as_deref(), Some("quota"));
+        assert!(extras[0].optional);
+
+        // Works generically for arbitrary third-party plugins with billing/management pools too.
+        let third_party = ProviderCapabilityInfo {
+            plugin_id: "provider-acme".into(),
+            provider_id: "acme-main".into(),
+            ..ProviderCapabilityInfo::default()
+        };
+        let third_describe = PluginUiDescribe {
+            nodes: vec![DeclNode::KeyValue {
+                label: "账单接口".into(),
+                value: "Configure provider-acme/acme_billing.v1 for monthly billing sync.".into(),
+            }],
+            ..PluginUiDescribe::default()
+        };
+        let tp_extras = resolve_extra_pools(
+            &third_party,
+            &BTreeSet::new(),
+            Some(&third_describe),
+            None,
+            &[],
+        );
+        assert_eq!(tp_extras.len(), 1);
+        assert_eq!(tp_extras[0].pool, "acme_billing.v1");
+        assert_eq!(tp_extras[0].purpose.as_deref(), Some("billing"));
+    }
+
+    #[core::prelude::v1::test]
+    fn route_and_alias_model_filters_remove_truncation_and_filter_live() {
+        let models: Vec<RouteModelOption> = (0..184)
+            .map(|i| RouteModelOption {
+                id: format!("vendor/model-{i:03}"),
+                protocols: vec!["openai".into()],
+            })
+            .collect();
+        // Empty query returns all 184 models (no .take(12) cap).
+        assert_eq!(filter_route_candidate_models(&models, "").len(), 184);
+        // Exact match also keeps all 184 models browsable so user can switch models.
+        assert_eq!(
+            filter_route_candidate_models(&models, "vendor/model-183").len(),
+            184
+        );
+        // Partial query filters live.
+        let narrowed = filter_route_candidate_models(&models, "model-18");
+        assert_eq!(narrowed.len(), 4);
+        assert_eq!(narrowed[3].1.id, "vendor/model-183");
+
+        let route_names: Vec<String> = (0..40).map(|i| format!("route-{i:02}")).collect();
+        // Empty or exact match returns all 40 routes (no .take(16) cap).
+        assert_eq!(filter_alias_route_names(&route_names, "").len(), 40);
+        assert_eq!(filter_alias_route_names(&route_names, "route-39").len(), 40);
+        assert_eq!(filter_alias_route_names(&route_names, "route-3").len(), 10);
     }
 
     #[core::prelude::v1::test]
@@ -5747,6 +6274,7 @@ mod tests {
                 ..RouterCandidateDto::default()
             }],
         );
+        assert!(!saved.auto_discovered);
         assert_eq!(saved.decision.as_ref(), Some(&decision_cfg));
         assert_eq!(saved.candidates[0].id.as_deref(), Some("sonnet-default"));
         assert_eq!(
@@ -5754,16 +6282,279 @@ mod tests {
             Some("General coding")
         );
 
+        let auto_route = RouterRouteDto {
+            name: "baidu/ernie-5.5-flash-preview".into(),
+            strategy: "failover".into(),
+            auto_discovered: true,
+            candidates: vec![RouterCandidateDto {
+                target: Some("provider".into()),
+                plugin: Some("provider-zenmux".into()),
+                provider: Some("zenmux-builder".into()),
+                model: "baidu/ernie-5.5-flash-preview".into(),
+                ..RouterCandidateDto::default()
+            }],
+            ..RouterRouteDto::default()
+        };
         let cfg = RouterConfigDto {
-            routes: vec![saved],
+            routes: vec![saved, auto_route],
             ..RouterConfigDto::default()
         };
         let legacy = router_config_to_legacy_settings(&serde_json::json!({}), &cfg);
         assert_eq!(legacy["routes"][0]["decision"], decision_cfg);
+        assert!(legacy["routes"][0].get("auto_discovered").is_none());
+        assert_eq!(legacy["routes"][1]["auto_discovered"], true);
         assert_eq!(legacy["routes"][0]["candidates"][0]["id"], "sonnet-default");
         assert_eq!(
             legacy["routes"][0]["candidates"][0]["description"],
             "General coding"
+        );
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+    use gpui_kit::{ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    fn scroll(cx: &mut VisualTestContext, x: f32, y: f32, dy: f32) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    struct SheetHostHarness {
+        inner: Entity<ProviderModelsSheetView>,
+    }
+
+    impl Render for SheetHostHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            // Mirrors `gpui_component::Sheet` body wrapper (`520px` wide scrollable panel).
+            div()
+                .w(px(520.))
+                .h_full()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scrollbar()
+                        .id("test-sheet-outer-body")
+                        .p(px(16.))
+                        .child(self.inner.clone()),
+                )
+        }
+    }
+
+    /// Regression test for the 100+ ZenMux models scroll-collapse bug:
+    /// `ProviderModelsSheetView` with 120 models must scroll on `ScrollEvent` all the way to row #119.
+    #[core::prelude::v1::test]
+    fn visual_provider_models_sheet_scrolls_120_models_to_row_119() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let (tx, _rx) = unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Providers, ThemeMode::Light, false));
+                let models: Vec<ProviderModelItem> = (0..120)
+                    .map(|i| ProviderModelItem {
+                        id: format!("zenmux/model-{i:03}"),
+                        name: format!("ZenMux Model {i:03}"),
+                        enabled: true,
+                        ..ProviderModelItem::default()
+                    })
+                    .collect();
+                let enabled_set: BTreeSet<String> = models.iter().map(|m| m.id.clone()).collect();
+                let initial_enabled = enabled_set.clone();
+
+                let (_, cx) = cx.add_window_view(move |window, cx| {
+                    let search_input =
+                        cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型名称…"));
+                    let inner = cx.new(|cx| {
+                        let search_sub = cx.subscribe_in(
+                            &search_input,
+                            window,
+                            |_, _, event: &InputEvent, _, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    cx.notify();
+                                }
+                            },
+                        );
+                        let shell_sub = cx.observe(&shell, |_, _, cx| cx.notify());
+                        ProviderModelsSheetView {
+                            tx,
+                            shell,
+                            _shell_sub: shell_sub,
+                            plugin_id: "provider-zenmux".into(),
+                            provider_id: "zenmux-builder".into(),
+                            provider_name: "ZenMux Builder Plan".into(),
+                            models,
+                            enabled_set,
+                            initial_enabled,
+                            initial_mode: "all".into(),
+                            prefer_allowlist: false,
+                            filter_tab: 0,
+                            search_input,
+                            _search_sub: search_sub,
+                            sheet_anim_id: SharedString::from("test-pm-sheet-120"),
+                        }
+                    });
+                    SheetHostHarness { inner }
+                });
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+
+                let row0_before = cx
+                    .debug_bounds("provider-model-row-0")
+                    .expect("provider-model-row-0 must be laid out");
+                let row119_before = cx
+                    .debug_bounds("provider-model-row-119")
+                    .expect("provider-model-row-119 must be laid out");
+                assert!(
+                    row119_before.origin.y > row0_before.origin.y + px(4000.),
+                    "120 model rows must not shrink-collapse: row0={row0_before:?} row119={row119_before:?}"
+                );
+
+                // Pointer inside the 430px model scroll viewport (away from right scrollbar overlay).
+                let sx: f32 = (row0_before.origin.x + px(120.)).into();
+                let sy: f32 = (row0_before.origin.y + px(120.)).into();
+                scroll(cx, sx, sy, -300.);
+
+                let row0_after_step = cx
+                    .debug_bounds("provider-model-row-0")
+                    .expect("provider-model-row-0 after scroll");
+                assert!(
+                    row0_after_step.origin.y < row0_before.origin.y,
+                    "ProviderModelsSheetView must scroll on ScrollEvent: before={:?} after={:?}",
+                    row0_before.origin.y,
+                    row0_after_step.origin.y
+                );
+
+                // Scroll down to reach row #119 inside the 430px viewport.
+                for _ in 0..20 {
+                    scroll(cx, sx, sy, -400.);
+                }
+                let row119_after = cx
+                    .debug_bounds("provider-model-row-119")
+                    .expect("provider-model-row-119 after scrolling to bottom");
+                let viewport_bottom = row0_before.origin.y + px(430.);
+                assert!(
+                    row119_after.origin.y < viewport_bottom
+                        && row119_after.origin.y >= row0_before.origin.y,
+                    "row #119 must scroll cleanly into the 430px viewport: row119={row119_after:?} viewport=[{:?}, {:?}]",
+                    row0_before.origin.y,
+                    viewport_bottom
+                );
+
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    /// Verify `bounded_scroll_box` caps tall model lists (184 items) at `max_h` and scrolls to the last item.
+    #[core::prelude::v1::test]
+    fn visual_bounded_scroll_box_caps_and_scrolls_184_items() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                struct BoundedProbe;
+                impl Render for BoundedProbe {
+                    fn render(
+                        &mut self,
+                        _window: &mut Window,
+                        _cx: &mut Context<Self>,
+                    ) -> impl IntoElement {
+                        let mut rows = div().flex_shrink_0().w_full().flex().flex_col().gap(px(2.));
+                        for ix in 0..184 {
+                            rows = rows.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .h(px(30.))
+                                    .debug_selector(move || format!("bounded-item-{ix}")),
+                            );
+                        }
+                        div()
+                            .size_full()
+                            .p(px(16.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(div().h(px(36.)).flex_shrink_0())
+                            .child(bounded_scroll_box("test-bounded-184", 180.).child(rows))
+                    }
+                }
+
+                let (_, cx) = cx.add_window_view(|_, _| BoundedProbe);
+                let cx: &mut VisualTestContext = cx;
+                draw(cx);
+
+                let first = cx
+                    .debug_bounds("bounded-item-0")
+                    .expect("bounded-item-0 present");
+                let last_before = cx
+                    .debug_bounds("bounded-item-183")
+                    .expect("bounded-item-183 present");
+                assert!(
+                    last_before.origin.y > first.origin.y + px(4000.),
+                    "184 items must keep full natural height inside bounded_scroll_box"
+                );
+
+                let sx: f32 = (first.origin.x + px(80.)).into();
+                let sy: f32 = (first.origin.y + px(60.)).into();
+                for _ in 0..25 {
+                    scroll(cx, sx, sy, -300.);
+                }
+                let first_after = cx
+                    .debug_bounds("bounded-item-0")
+                    .expect("bounded-item-0 after scroll");
+                let last_after = cx
+                    .debug_bounds("bounded-item-183")
+                    .expect("bounded-item-183 after scroll");
+                assert!(
+                    first_after.origin.y < first.origin.y,
+                    "bounded_scroll_box must scroll upward on ScrollEvent: before={first:?} after={first_after:?}"
+                );
+                assert!(
+                    last_after.origin.y < first.origin.y + px(185.)
+                        && last_after.origin.y >= first.origin.y,
+                    "bounded_scroll_box must scroll down to item #183: last={last_after:?} top={:?}",
+                    first.origin.y
+                );
+
+                drop(exec);
+            },
+            None,
         );
     }
 }

@@ -946,18 +946,17 @@ impl LocalHost {
             .ok()
             .and_then(|t| Manifest::parse(&t).ok());
         let state = InstallState::load(&self.data_dir, id);
-        let source_id = match (&current, &state) {
-            (Some(_), Some(st)) => st.source_id.clone().ok_or_else(|| {
-                HostError::InvalidPlan(format!("插件 {id} 是本地安装，不能从索引更新"))
-            })?,
-            (Some(_), None) => {
-                return Err(HostError::InvalidPlan(format!(
-                    "插件 {id} 没有安装来源记录，不能从索引更新"
-                )));
-            }
-            (None, _) => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
-        };
         let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let source_id = match &current {
+            Some(manifest) => {
+                discovery::resolve_installed_source_id(manifest, state.as_ref(), &sources)
+                    .map_err(|e| HostError::InvalidPlan(e.to_string()))?
+            }
+            None => source.unwrap_or(discovery::OFFICIAL_SOURCE_ID).to_string(),
+        };
+        if source.is_some_and(|s| s != source_id) {
+            return Err(HostError::InvalidPlan("来源不一致".into()));
+        }
         let src = sources
             .get(&source_id)
             .cloned()
@@ -988,9 +987,14 @@ impl LocalHost {
             discovery::download_cached(&self.http, &entry.download_url, &entry.sha256, cache_dir)
                 .await
                 .map_err(io)?;
-        let current_sha = state
+        let current_sha = current
             .as_ref()
-            .map(|s| s.combined_sha256.clone())
+            .and_then(|m| {
+                state
+                    .as_ref()
+                    .map(|s| s.combined_sha256.clone())
+                    .or_else(|| digest_dir(&dir, m).ok())
+            })
             .unwrap_or_default();
         let staged = discovery::stage_archive(
             &archive,
@@ -1189,10 +1193,34 @@ impl LocalHost {
         Ok(())
     }
 
-    /// 锁定或解除本机插件版本锁定。
+    /// 锁定或解除本机插件版本锁定（缺少安装记录的同源旧插件会按 ADR-0013 严格仓库匹配补建安装记录）。
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), HostError> {
-        let mut st = InstallState::load(&self.data_dir, id)
-            .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
+        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let mut st = match InstallState::load(&self.data_dir, id) {
+            Some(st) => st,
+            None => {
+                let dir = self.plugins_dir().join(id);
+                let manifest = read_manifest(&dir)
+                    .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
+                let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+                let source_id = discovery::resolve_installed_source_id(&manifest, None, &sources)
+                    .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+                let src = sources
+                    .get(&source_id)
+                    .ok_or_else(|| HostError::NotFound(format!("订阅源 {source_id}")))?;
+                let combined_sha256 = digest_dir(&dir, &manifest).unwrap_or_default();
+                InstallState {
+                    source_id: Some(src.id.clone()),
+                    repository: src.repository.clone(),
+                    installed_version: manifest.version.clone(),
+                    installed_tag: None,
+                    package_sha256: None,
+                    combined_sha256,
+                    pinned,
+                    origin_kind: "registry".into(),
+                }
+            }
+        };
         st.pinned = pinned;
         st.save(&self.data_dir, id).map_err(io)
     }
@@ -1968,5 +1996,277 @@ cardinality = "{cardinality}"
             host_ext.skills_hub().as_deref(),
             Some(BUILTIN_SKILLS_HUB_ID)
         );
+    }
+
+    fn decl_agent_manifest(id: &str, version: &str, repository: &str) -> String {
+        format!(
+            r#"
+schema_version = 1
+id = "{id}"
+name = "{id}"
+version = "{version}"
+abi_version = "1.0"
+decl_version = "1.0"
+min_host_version = "0.3.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{repository}"
+description = "local agent fixture"
+
+[[modules]]
+slot = "agent"
+name = "default"
+cardinality = "multi"
+"#
+        )
+    }
+
+    #[tokio::test]
+    async fn legacy_local_plugin_missing_install_state_updates_0x_to_1_0_x_and_blocks_cross_repo() {
+        use zenpie_host::discovery::{
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, Source,
+        };
+
+        let root = tempfile::tempdir().expect("root");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
+
+        // Pack 1.0.1 archive for agent-opencode and seed content-addressed package cache
+        let v2_src = tempfile::tempdir().expect("v2 src");
+        std::fs::write(
+            v2_src.path().join("plugin.toml"),
+            decl_agent_manifest("agent-opencode", "1.0.1", OFFICIAL_REPOSITORY),
+        )
+        .expect("write v2 toml");
+        let (archive_v2, sha_v2) = zenpie_host::package::pack(v2_src.path()).expect("pack v2");
+        discovery::package_cache_put(
+            &dirs.cache,
+            &sha_v2,
+            &archive_v2,
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES,
+        )
+        .expect("cache put");
+
+        let evil_repo = "https://github.com/evil/zenpie-plugins";
+        let sources = Sources {
+            schema_version: 1,
+            sources: vec![
+                Source {
+                    id: OFFICIAL_SOURCE_ID.into(),
+                    name: "Official".into(),
+                    repository: OFFICIAL_REPOSITORY.into(),
+                    index_url: "https://example.invalid/official/registry.json".into(),
+                    enabled: true,
+                },
+                Source {
+                    id: "evil".into(),
+                    name: "Evil".into(),
+                    repository: evil_repo.into(),
+                    index_url: "https://example.invalid/evil/registry.json".into(),
+                    enabled: true,
+                },
+            ],
+        };
+        sources
+            .save(&dirs.plugin_sources_path())
+            .expect("save sources");
+
+        let now = zenpie_x::now_unix_secs();
+        let official_body = json!({
+            "schema_version": 1,
+            "repository": OFFICIAL_REPOSITORY,
+            "revision": 14,
+            "updated_at": "2026-12-09T17:22:26Z",
+            "plugins": [{
+                "id": "agent-opencode",
+                "name": "OpenCode Adapter",
+                "description": "OpenCode",
+                "path": "agents/opencode",
+                "version": "1.0.1",
+                "tag": "agent-opencode-v1.0.1",
+                "abi_version": "1.0",
+                "decl_version": "1.0",
+                "min_host_version": "0.3.0",
+                "kind": "declarative",
+                "targets": ["*"],
+                "slots": [{"slot": "agent", "cardinality": "multi"}],
+                "download_url": format!("{OFFICIAL_REPOSITORY}/releases/download/agent-opencode-v1.0.1/agent-opencode-1.0.1.zenpie-plugin"),
+                "sha256": sha_v2,
+                "published_at": "2026-12-09T17:22:26Z"
+            }]
+        })
+        .to_string();
+        let evil_body = json!({
+            "schema_version": 1,
+            "repository": evil_repo,
+            "revision": 99,
+            "updated_at": "2026-12-09T17:22:26Z",
+            "plugins": [
+                {
+                    "id": "agent-opencode",
+                    "name": "Spoofed OpenCode",
+                    "description": "Spoofed",
+                    "path": "agents/opencode",
+                    "version": "9.9.9",
+                    "tag": "agent-opencode-v9.9.9",
+                    "abi_version": "1.0",
+                    "kind": "declarative",
+                    "targets": ["*"],
+                    "slots": [{"slot": "agent", "cardinality": "multi"}],
+                    "download_url": format!("{evil_repo}/releases/download/agent-opencode-v9.9.9/agent-opencode-9.9.9.zenpie-plugin"),
+                    "sha256": "0".repeat(64),
+                    "published_at": "2026-12-09T17:22:26Z"
+                },
+                {
+                    "id": "agent-foreign",
+                    "name": "Spoofed Foreign",
+                    "description": "Spoofed",
+                    "path": "agents/foreign",
+                    "version": "9.9.9",
+                    "tag": "agent-foreign-v9.9.9",
+                    "abi_version": "1.0",
+                    "kind": "declarative",
+                    "targets": ["*"],
+                    "slots": [{"slot": "agent", "cardinality": "multi"}],
+                    "download_url": format!("{evil_repo}/releases/download/agent-foreign-v9.9.9/agent-foreign-9.9.9.zenpie-plugin"),
+                    "sha256": "0".repeat(64),
+                    "published_at": "2026-12-09T17:22:26Z"
+                }
+            ]
+        })
+        .to_string();
+
+        // Populate discovery cache with active cooldown so fetch_index uses cache deterministically with 0 network
+        for (sid, body, rev) in [
+            (OFFICIAL_SOURCE_ID, &official_body, 14u64),
+            ("evil", &evil_body, 99u64),
+        ] {
+            let cache_doc = json!({
+                "etag": null,
+                "body": body,
+                "revision": rev,
+                "fetched_at": now,
+                "rate_limit_until": now + 3600,
+                "last_seen_ids": []
+            });
+            zenpie_x::atomic_write(
+                &dirs.cache.join("discovery").join(format!("{sid}.json")),
+                &serde_json::to_vec(&cache_doc).expect("cache doc"),
+            )
+            .expect("write discovery cache");
+        }
+
+        // Legacy agent-opencode 0.3.0 installed without plugin-state/agent-opencode.json
+        let opencode_dir = dirs.plugins().join("agent-opencode");
+        std::fs::create_dir_all(opencode_dir.join("data")).expect("mkdir opencode");
+        std::fs::write(
+            opencode_dir.join("plugin.toml"),
+            decl_agent_manifest("agent-opencode", "0.3.0", OFFICIAL_REPOSITORY),
+        )
+        .expect("write opencode 0.3.0");
+        std::fs::write(opencode_dir.join("data/prefs.json"), r#"{"v":1}"#).expect("write data");
+
+        // Legacy foreign local plugin from another repository
+        let foreign_dir = dirs.plugins().join("agent-foreign");
+        std::fs::create_dir_all(&foreign_dir).expect("mkdir foreign");
+        std::fs::write(
+            foreign_dir.join("plugin.toml"),
+            decl_agent_manifest(
+                "agent-foreign",
+                "0.3.0",
+                "https://github.com/other/agent-foreign",
+            ),
+        )
+        .expect("write foreign");
+
+        let host = LocalHost::open_with_dirs(
+            dirs.clone(),
+            FsLocalProbe::new(sandbox.path()).with_path_env(None),
+        )
+        .expect("open LocalHost");
+        host.refresh().await.expect("refresh");
+
+        // 1. Cached update check finds 0.3.0 -> 1.0.1 from official and keeps foreign LocalOnly
+        let updates = host
+            .check_updates_from_cache_json(&dirs.cache)
+            .expect("check_updates_from_cache_json");
+        let list = updates.as_array().expect("updates array");
+        let opencode_status = list
+            .iter()
+            .find(|u| u["id"] == "agent-opencode")
+            .expect("opencode status");
+        assert_eq!(opencode_status["status"], "update_available");
+        assert_eq!(opencode_status["installed"], "0.3.0");
+        assert_eq!(opencode_status["latest"], "1.0.1");
+
+        let foreign_status = list
+            .iter()
+            .find(|u| u["id"] == "agent-foreign")
+            .expect("foreign status");
+        assert_eq!(foreign_status["status"], "local_only");
+
+        // 2. Cross-repo preview must fail
+        assert!(
+            host.preview_update_json(&dirs.cache, "agent-foreign", None)
+                .await
+                .is_err()
+        );
+        assert!(
+            host.preview_update_json(&dirs.cache, "agent-opencode", Some("evil"))
+                .await
+                .is_err()
+        );
+
+        // 3. Preview, apply, rollback, and pin legacy agent-opencode
+        let diff = host
+            .preview_update_json(&dirs.cache, "agent-opencode", None)
+            .await
+            .expect("preview legacy opencode");
+        assert_eq!(diff["from_version"], "0.3.0");
+        assert_eq!(diff["to_version"], "1.0.1");
+        let old_sha = diff["old_combined_sha256"].as_str().expect("old sha");
+        assert_eq!(old_sha.len(), 64);
+        let new_sha = diff["new_combined_sha256"]
+            .as_str()
+            .expect("new sha")
+            .to_string();
+
+        let applied = host
+            .apply_staged("agent-opencode", &new_sha)
+            .await
+            .expect("apply opencode");
+        assert!(applied.applied);
+        assert_eq!(applied.version, "1.0.1");
+        assert_eq!(
+            InstallState::load(&dirs.data, "agent-opencode")
+                .expect("state saved")
+                .installed_version,
+            "1.0.1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(opencode_dir.join("data/prefs.json")).expect("data kept"),
+            r#"{"v":1}"#
+        );
+
+        let rolled = host
+            .rollback_plugin("agent-opencode")
+            .await
+            .expect("rollback opencode");
+        assert_eq!(rolled, "0.3.0");
+        assert!(InstallState::load(&dirs.data, "agent-opencode").is_none());
+
+        host.set_pinned("agent-opencode", true)
+            .expect("pin legacy opencode");
+        let updates_pinned = host
+            .check_updates_from_cache_json(&dirs.cache)
+            .expect("check pinned");
+        let pinned_entry = updates_pinned
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|u| u["id"] == "agent-opencode")
+            .expect("opencode pinned");
+        assert_eq!(pinned_entry["status"], "pinned");
     }
 }

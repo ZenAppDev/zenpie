@@ -92,6 +92,7 @@ fn plugins_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
         .flex_1()
         .min_h_0()
         .w_full()
+        .min_w_0()
         .pb(px(32.))
         .pr(px(10.))
         .flex()
@@ -154,6 +155,32 @@ fn inspector_section_order(has_schema_fields: bool) -> &'static [InspectorSectio
 /// automatic minimum size for `overflow: hidden` items).
 fn plugin_list_section(p: &Palette) -> Div {
     tonal_section(p).flex_shrink_0().overflow_hidden()
+}
+
+/// Read-only `DeclNode::KeyValue` row bounded to its parent drawer width so long Chinese values
+/// wrap cleanly onto multiple lines instead of overflowing past the 520px inspector edge.
+fn decl_key_value_row(p: &Palette, label: String, value: String) -> Div {
+    with_test_selector(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .child(div().w(px(108.)).flex_none().child(text(
+                type_scale::SUB,
+                p.text_secondary,
+                label,
+            )))
+            .child(with_test_selector(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text(type_scale::BODY, p.text_primary, value)),
+                || "inspector-decl-kv-value".to_string(),
+            )),
+        || "inspector-decl-kv-row".to_string(),
+    )
 }
 
 fn exclusive_slot_of(slots: &[String]) -> Option<&str> {
@@ -623,6 +650,56 @@ impl ShellView {
             self.plugin_inspector.borrow_mut().take();
         }
 
+        let auto_update_plugins = live
+            .ota
+            .as_ref()
+            .is_some_and(|o| o.prefs.auto_update_plugins);
+
+        let auto_update_toggle = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(text(type_scale::SUB, p.text_primary, "自动更新安全插件"))
+                    .child(text(
+                        (11., 400, 14.),
+                        p.text_tertiary(),
+                        "权限变更仍需手动确认",
+                    )),
+            )
+            .child(
+                Switch::new("plugins-auto-update-safe")
+                    .checked(auto_update_plugins)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        if let Some(live) = &mut this.live {
+                            let mut next = live
+                                .ota
+                                .as_ref()
+                                .map(|o| o.prefs.clone())
+                                .unwrap_or_default();
+                            next.auto_update_plugins = *checked;
+                            let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        let tabs_bar = div()
+            .flex_shrink_0()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(tabs)
+            .child(auto_update_toggle);
+
         let update_banner = live
             .local_plugins
             .as_ref()
@@ -636,20 +713,45 @@ impl ShellView {
                     .bg(c(p.primary_container()))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .justify_between()
+                    .gap(px(12.))
                     .child(
-                        Icon::new(IconName::Info)
-                            .size(px(15.))
-                            .text_color(c(p.on_primary_container())),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Icon::new(IconName::Info)
+                                    .size(px(15.))
+                                    .text_color(c(p.on_primary_container())),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(text(
+                                    type_scale::SUB,
+                                    p.on_primary_container(),
+                                    format!(
+                                        "发现 {} 个插件有可用更新；无权限扩张的补丁可直接升级，涉及权限变更或原生扩展升格时会弹出确认框。",
+                                        local.update_count
+                                    ),
+                                )),
+                            ),
                     )
-                    .child(text(
-                        type_scale::SUB,
-                        p.on_primary_container(),
-                        format!(
-                            "发现 {} 个插件有可用更新，点击对应项的「更新」按钮确认权限变化后即可升级。",
-                            local.update_count
-                        ),
-                    ))
+                    .child(
+                        Button::new("plugins-apply-safe-updates")
+                            .label("更新安全插件")
+                            .icon(IconName::RefreshCw)
+                            .primary()
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let _ = live.tx.send(Command::ApplySafePluginUpdates);
+                                    live.message = Some("正在检查并更新安全插件…".into());
+                                }
+                                cx.notify();
+                            })),
+                    )
             });
 
         let list_content: AnyElement = if active_tab == PluginTab::Catalog {
@@ -665,7 +767,7 @@ impl ShellView {
             .min_h_0()
             .gap(px(14.))
             .child(header.flex_shrink_0())
-            .child(tabs.flex_shrink_0())
+            .child(tabs_bar)
             .when_some(update_banner, |col, b| col.child(b))
             .child(plugins_scroll_column(plugin_tab_scroll_id(active_tab)).child(list_content));
 
@@ -1100,6 +1202,7 @@ impl ShellView {
                                 id: id_upd.clone(),
                                 host,
                             });
+                            live.message = Some(format!("正在检查并更新 {id_upd}…"));
                         }
                         cx.notify();
                     })),
@@ -2349,18 +2452,27 @@ impl PluginInspectorView {
     fn render_status_view(&self, sv: &StatusView, cx: &App) -> AnyElement {
         let p = &self.palette;
         let overall = status_tone_to_status(sv.tone);
-        let mut box_el = tonal_section(p).flex_shrink_0().p(px(14.)).gap(px(8.));
+        let mut box_el = tonal_section(p)
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .p(px(14.))
+            .gap(px(8.));
 
         if let Some(summary) = sv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
             box_el = box_el.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .child(dot(p, overall))
                     .child(
-                        text(type_scale::BODY, p.text_primary, summary.to_string())
-                            .font_weight(weight(600)),
+                        div().flex_1().min_w_0().child(
+                            text(type_scale::BODY, p.text_primary, summary.to_string())
+                                .font_weight(weight(600)),
+                        ),
                     ),
             );
         }
@@ -2371,27 +2483,35 @@ impl PluginInspectorView {
             let val_text = mask_account(&item.value, self.hide_accounts);
             box_el = box_el.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .when(idx > 0 || sv.summary.is_some(), |d| {
                         d.pt(px(6.))
                             .border_t_1()
                             .border_color(c(p.outline_variant()))
                     })
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .items_start()
                     .gap(px(12.))
-                    .child(text(type_scale::SUB, p.text_secondary, item.label.clone()))
+                    .child(div().max_w(px(136.)).flex_none().child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        item.label.clone(),
+                    )))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
+                            .items_start()
+                            .justify_end()
                             .gap(px(6.))
-                            .when(show_dot, |d| d.child(dot(p, st)))
-                            .child(if item.mono {
+                            .when(show_dot, |d| d.child(div().pt(px(5.)).child(dot(p, st))))
+                            .child(div().flex_1().min_w_0().child(if item.mono {
                                 mono(p.text_primary, val_text, cx)
                             } else {
                                 text(type_scale::SUB, p.text_primary, val_text)
-                            }),
+                            })),
                     ),
             );
         }
@@ -2838,26 +2958,22 @@ impl PluginInspectorView {
         let p = &self.palette;
         match node {
             DeclNode::Section { title, children } => tonal_section(p)
+                .w_full()
+                .min_w_0()
                 .flex_shrink_0()
                 .p(px(14.))
                 .gap(px(8.))
                 .child(text(type_scale::GROUP, p.text_primary, title.clone()))
                 .children(children.iter().map(|ch| self.render_decl_node(ch, cx)))
                 .into_any_element(),
-            DeclNode::KeyValue { label, value } => div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(text(type_scale::SUB, p.text_secondary, label.clone()))
-                .child(text(
-                    type_scale::BODY,
-                    p.text_primary,
-                    mask_account(value, self.hide_accounts),
-                ))
-                .into_any_element(),
+            DeclNode::KeyValue { label, value } => {
+                decl_key_value_row(p, label.clone(), mask_account(value, self.hide_accounts))
+                    .into_any_element()
+            }
             DeclNode::Table { columns, rows } => {
                 let mut table = div()
+                    .w_full()
+                    .min_w_0()
                     .flex_shrink_0()
                     .rounded(px(8.))
                     .bg(c(p.surface_container_high()))
@@ -2866,6 +2982,8 @@ impl PluginInspectorView {
                     .flex_col();
                 table = table.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex_shrink_0()
                         .px(px(10.))
                         .py(px(7.))
@@ -2886,6 +3004,8 @@ impl PluginInspectorView {
                 for (r_idx, row) in rows.iter().take(40).enumerate() {
                     let row_el = with_test_selector(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex_shrink_0()
                             .px(px(10.))
                             .py(px(6.))
@@ -2920,16 +3040,28 @@ impl PluginInspectorView {
                     p.primary()
                 };
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(5.))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(text(type_scale::SUB, p.text_secondary, label.clone()))
-                            .child(text(type_scale::SUB, p.text_primary, format!("{pct}%"))),
+                            .gap(px(8.))
+                            .child(div().flex_1().min_w_0().child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                label.clone(),
+                            )))
+                            .child(
+                                text(type_scale::SUB, p.text_primary, format!("{pct}%"))
+                                    .flex_none(),
+                            ),
                     )
                     .child(
                         div()
@@ -2945,6 +3077,8 @@ impl PluginInspectorView {
             DeclNode::Chart { title, points } => {
                 let max = points.iter().copied().fold(f64::MIN, f64::max).max(1.0);
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -2958,6 +3092,8 @@ impl PluginInspectorView {
                     .into_any_element()
             }
             DeclNode::Form { children } => div()
+                .w_full()
+                .min_w_0()
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
@@ -2968,24 +3104,34 @@ impl PluginInspectorView {
                 let lbl = label.clone();
                 let u = url.clone();
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(10.))
-                    .child(text(type_scale::SUB, p.text_primary, label.clone()))
+                    .child(div().flex_1().min_w_0().child(text(
+                        type_scale::SUB,
+                        p.text_primary,
+                        label.clone(),
+                    )))
                     .child(
-                        Button::new(SharedString::from(format!("decl-link-{label}")))
-                            .label("查看链接")
-                            .ghost()
-                            .compact()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pending_link = Some((lbl.clone(), u.clone()));
-                                cx.notify();
-                            })),
+                        div().flex_none().child(
+                            Button::new(SharedString::from(format!("decl-link-{label}")))
+                                .label("查看链接")
+                                .ghost()
+                                .compact()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pending_link = Some((lbl.clone(), u.clone()));
+                                    cx.notify();
+                                })),
+                        ),
                     )
                     .into_any_element()
             }
             DeclNode::Unknown | _ => div()
+                .w_full()
+                .min_w_0()
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(8.))
@@ -3450,7 +3596,12 @@ impl Render for PluginInspectorView {
 
         // 4. Read-only DeclNode views (KeyValue / Table / Meter / Link).
         let mut decl_nodes_block = if !decl_nodes.is_empty() {
-            let mut nodes_box = tonal_section(&p).flex_shrink_0().p(px(14.)).gap(px(10.));
+            let mut nodes_box = tonal_section(&p)
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .p(px(14.))
+                .gap(px(10.));
             for node in &decl_nodes {
                 nodes_box = nodes_box.child(self.render_decl_node(node, cx));
             }
@@ -4670,19 +4821,22 @@ mod visual_tests {
                         Vec::new(),
                     );
                 });
-                let panel = div()
-                    .occlude()
-                    .w(px(520.))
-                    .flex_none()
-                    .h_full()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .bg(c(p.elevated).opacity(p.elevated_alpha))
-                    .border_l_1()
-                    .border_color(c(p.outline_variant()))
-                    .flex()
-                    .flex_col()
-                    .child(inspector);
+                let panel = with_test_selector(
+                    div()
+                        .occlude()
+                        .w(px(520.))
+                        .flex_none()
+                        .h_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .bg(c(p.elevated).opacity(p.elevated_alpha))
+                        .border_l_1()
+                        .border_color(c(p.outline_variant()))
+                        .flex()
+                        .flex_col()
+                        .child(inspector),
+                    || "inspector-panel".to_string(),
+                );
                 Some(animate_sheet_enter(
                     panel,
                     SharedString::from(format!("harness-inspector-{plugin_id}")),
@@ -5117,6 +5271,91 @@ mod visual_tests {
                         && s.plugin_inspector.borrow().is_none()
                 }));
                 assert!(weak_2.upgrade().is_none());
+                drop(exec);
+            },
+            None,
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn decl_key_value_row_style_prevents_horizontal_overflow() {
+        let mut row = decl_key_value_row(
+            &crate::tokens::LIGHT,
+            "管理密钥".into(),
+            "sk-mgmt- 开头，加进 KeyPool provider-zenmux/zenmux-management；只用于查额度，不参与推理"
+                .into(),
+        );
+        let style = row.style();
+        assert_eq!(style.size.width, Some(Length::Definite(relative(1.0))));
+        assert_eq!(style.min_size.width, Some(Length::Definite(px(0.).into())));
+        assert_eq!(style.align_items, Some(AlignItems::FlexStart));
+    }
+
+    #[core::prelude::v1::test]
+    fn visual_inspector_decl_key_value_wraps_within_520px_drawer() {
+        gpui_kit::run_test(
+            1,
+            &[],
+            0,
+            &mut |dispatcher, _seed| {
+                use std::sync::Arc;
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let palette =
+                    Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let shell = cx.new(|_| ShellView::new(PageId::Plugins, ThemeMode::Light, false));
+                shell.update(cx, |s, _| s.open_plugin_inspector("provider-zenmux".into()));
+
+                let describe = PluginUiDescribe {
+                    nodes: vec![DeclNode::Section {
+                        title: "使用说明".into(),
+                        children: vec![DeclNode::KeyValue {
+                            label: "管理密钥".into(),
+                            value: "sk-mgmt- 开头，加进 KeyPool provider-zenmux/zenmux-management；只用于查额度，不参与推理".into(),
+                        }],
+                    }],
+                    ..Default::default()
+                };
+
+                let shell_for_host = shell.clone();
+                let (_host, cx) = cx.add_window_view(move |_, _| InspectorHostHarness {
+                    shell: shell_for_host,
+                    palette,
+                    tx,
+                    row: router_test_row("provider-zenmux"),
+                    describe: Some(describe),
+                });
+                let cx: &mut VisualTestContext = cx;
+
+                draw(cx);
+                cx.run_until_parked();
+
+                let panel = cx
+                    .debug_bounds("inspector-panel")
+                    .expect("inspector-panel bounds");
+                let kv_row = cx
+                    .debug_bounds("inspector-decl-kv-row")
+                    .expect("inspector-decl-kv-row bounds");
+                let kv_val = cx
+                    .debug_bounds("inspector-decl-kv-value")
+                    .expect("inspector-decl-kv-value bounds");
+
+                assert!(
+                    kv_row.right() <= panel.right(),
+                    "DeclNode::KeyValue row must stay inside 520px drawer: row={kv_row:?} panel={panel:?}"
+                );
+                assert!(
+                    kv_val.right() <= kv_row.right() && kv_val.right() <= panel.right(),
+                    "DeclNode::KeyValue long text must not overflow horizontally: val={kv_val:?} row={kv_row:?} panel={panel:?}"
+                );
+                assert!(
+                    kv_val.size.height > px(24.),
+                    "long Chinese value should wrap onto multiple lines inside 520px drawer: val={kv_val:?}"
+                );
                 drop(exec);
             },
             None,

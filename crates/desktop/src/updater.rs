@@ -32,6 +32,9 @@ pub struct UpdatePreferences {
     /// 自动后台下载已校验更新包（默认关闭，遵循「默认不越界」）。
     #[serde(default)]
     pub auto_download: bool,
+    /// 自动更新未锁定且无权限扩张的安全插件补丁（默认关闭；遵循 ADR-0013，高风险权限变更与 rust-dylib 升格绝不自动应用）。
+    #[serde(default)]
+    pub auto_update_plugins: bool,
 }
 
 fn yes() -> bool {
@@ -43,6 +46,7 @@ impl Default for UpdatePreferences {
         Self {
             auto_check: true,
             auto_download: false,
+            auto_update_plugins: false,
         }
     }
 }
@@ -831,5 +835,29 @@ mod tests {
             .expect("TCP port must already be released when restart_to_apply returns");
         drop(rebound);
         let _ = server_task.await;
+    }
+
+    #[test]
+    fn update_preferences_serde_roundtrip_and_legacy_defaults() {
+        // Legacy update-prefs.json without `auto_update_plugins` must default to false.
+        let legacy_json = r#"{ "auto_check": true, "auto_download": true }"#;
+        let parsed: UpdatePreferences =
+            serde_json::from_str(legacy_json).expect("deserialize legacy prefs");
+        assert!(parsed.auto_check);
+        assert!(parsed.auto_download);
+        assert!(!parsed.auto_update_plugins);
+
+        // Full roundtrip preserves all three fields on disk.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+        let custom = UpdatePreferences {
+            auto_check: false,
+            auto_download: true,
+            auto_update_plugins: true,
+        };
+        custom.save(&dirs.config).expect("save prefs");
+        let reloaded = UpdatePreferences::load_from_dirs(&dirs);
+        assert_eq!(reloaded, custom);
     }
 }

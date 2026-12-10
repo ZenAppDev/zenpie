@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use gpui_kit::base::Disableable;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelsResponse};
@@ -22,7 +23,8 @@ use super::state::{LiveMatrix, format_bytes, unified_diff_lines};
 use super::*;
 use crate::agent_sync::{
     AgentOwnershipMode, AgentSyncPolicy, available_agent_models_with_keypools,
-    is_provider_entry_configured,
+    highest_supported_effort, is_provider_entry_configured, reconcile_effort_for_model,
+    resolve_effective_agent_effort,
 };
 use crate::plugins::PluginHost;
 use crate::session::{Command, LiveAgentRow};
@@ -38,19 +40,9 @@ const AGENTS_MD_TEMPLATE: &str = "\
 - Preserve unrelated local changes in the workspace.
 ";
 
-/// Canonical desktop AI tools shown cleanly in the main list or folded into the undetected section.
-const KNOWN_TOOLS: [(&str, &str); 6] = [
-    ("agent-claude", "Claude Code"),
-    ("agent-codex", "Codex"),
-    ("agent-opencode", "OpenCode"),
-    ("agent-zed", "Zed"),
-    ("agent-pi", "Pi"),
-    ("agent-dsh", "DSH"),
-];
-
 #[derive(Default)]
 struct AgentsUiState {
-    show_undetected: bool,
+    show_inactive: bool,
     expanded_agent: Option<String>,
     effort_picker_agent: Option<String>,
 }
@@ -65,6 +57,25 @@ fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
     f(&mut guard)
 }
 
+fn strip_adapter_suffix(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        if s.eq_ignore_ascii_case("adapter") {
+            return "";
+        }
+        let suffix_len = " adapter".len();
+        if s.len() >= suffix_len
+            && s.is_char_boundary(s.len() - suffix_len)
+            && s[s.len() - suffix_len..].eq_ignore_ascii_case(" adapter")
+        {
+            s = s[..s.len() - suffix_len].trim_end();
+            continue;
+        }
+        break;
+    }
+    s
+}
+
 fn canonical_agent_id(plugin_id: &str) -> String {
     plugin_id
         .strip_prefix("agent-")
@@ -73,17 +84,31 @@ fn canonical_agent_id(plugin_id: &str) -> String {
 }
 
 fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String {
-    for (known_id, display) in KNOWN_TOOLS {
-        if plugin_id.eq_ignore_ascii_case(known_id) {
-            return display.to_string();
-        }
+    match plugin_id.trim().to_ascii_lowercase().as_str() {
+        "agent-claude" => return "Claude Code".to_string(),
+        "agent-codex" => return "Codex".to_string(),
+        "agent-opencode" => return "OpenCode".to_string(),
+        "agent-zed" => return "Zed".to_string(),
+        "agent-pi" => return "Pi".to_string(),
+        "agent-dsh" => return "DSH".to_string(),
+        _ => {}
     }
-    let trimmed = fallback_name.trim();
-    if trimmed.is_empty() {
-        canonical_agent_id(plugin_id)
+    let cleaned = strip_adapter_suffix(fallback_name);
+    if cleaned.is_empty() {
+        strip_adapter_suffix(&canonical_agent_id(plugin_id)).to_string()
     } else {
-        trimmed.to_string()
+        cleaned.to_string()
     }
+}
+
+/// Split installed agent plugins into `(active_rows, inactive_rows)` without ever synthesizing
+/// uninstalled tools.
+fn partition_installed_agent_rows(
+    rows: &[LiveAgentRow],
+) -> (Vec<&LiveAgentRow>, Vec<&LiveAgentRow>) {
+    let active = rows.iter().filter(|r| r.active).collect();
+    let inactive = rows.iter().filter(|r| !r.active).collect();
+    (active, inactive)
 }
 
 /// Format token counts compactly (`524288 -> 512K`, `200000 -> 200K`, `1048576 -> 1M`).
@@ -116,11 +141,11 @@ fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
                 "关闭".into()
             }
         }
-        "minimal" => "极浅".into(),
-        "low" => "浅".into(),
+        "minimal" => "极低".into(),
+        "low" => "低".into(),
         "medium" => "中".into(),
-        "high" => "深".into(),
-        "xhigh" => "极深".into(),
+        "high" => "高".into(),
+        "xhigh" => "极高".into(),
         "max" => "最高".into(),
         other => other.to_string(),
     }
@@ -451,29 +476,29 @@ fn build_model_picker_entries_with_keypools(
             continue;
         }
 
-        let mut native_ctx = pm_by_pair
-            .get(&(provider_id.clone(), display_model.clone()))
+        let exact_pm = pm_by_pair.get(&(provider_id.clone(), display_model.clone()));
+        let mut native_ctx = exact_pm
             .and_then(|(_, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
             .or_else(|| {
-                pm_by_bare
-                    .get(&display_model)
-                    .and_then(|matches| matches.first())
-                    .and_then(|(_, _, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
+                if exact_pm.is_none() {
+                    pm_by_bare
+                        .get(&display_model)
+                        .and_then(|matches| matches.first())
+                        .and_then(|(_, _, pm_item)| pm_item.limit.as_ref().and_then(|l| l.context))
+                } else {
+                    None
+                }
             })
             .or_else(|| item.limit.as_ref().and_then(|l| l.context));
         let mut efforts = item.reasoning_efforts.clone();
-        if (native_ctx.is_none() || efforts.is_empty())
-            && let Some((_, pm_item)) =
-                pm_by_pair.get(&(provider_id.clone(), display_model.clone()))
-        {
+        if let Some((_, pm_item)) = exact_pm {
             if native_ctx.is_none() {
                 native_ctx = pm_item.limit.as_ref().and_then(|l| l.context);
             }
             if efforts.is_empty() {
                 efforts = pm_item.reasoning_efforts.clone();
             }
-        }
-        if (native_ctx.is_none() || efforts.is_empty())
+        } else if (native_ctx.is_none() || efforts.is_empty())
             && let Some(matches) = pm_by_bare.get(&display_model)
             && let Some((_, _, pm_item)) = matches.first()
         {
@@ -597,9 +622,61 @@ fn resolve_model_entry<'a>(
         .or_else(|| entries.iter().find(|e| e.display_model == trimmed))
 }
 
+/// Compute updated `(AgentSyncPolicy, ModelPolicyDto)` when switching an agent's default model.
+///
+/// Reconciles `reasoning_effort` against the target model's real `reasoning_efforts`:
+/// - Non-reasoning model (`reasoning_efforts.is_empty()`): clears effort to `None`.
+/// - Reasoning model supporting the prior effort: preserves the matched level.
+/// - Reasoning model when prior effort is unset or unsupported: adapts to the model's highest
+///   supported effort level.
+fn apply_agent_model_choice(
+    plugin_id: &str,
+    current_policy: &AgentSyncPolicy,
+    current_model_policy: &ModelPolicyDto,
+    gateway_default: Option<&str>,
+    entries: &[ModelPickerEntry],
+    choice: Option<String>,
+) -> (AgentSyncPolicy, ModelPolicyDto) {
+    let mut next_policy = current_policy.clone();
+    next_policy.default_model = choice
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let agent_id = canonical_agent_id(plugin_id);
+    let effective_model = next_policy
+        .default_model
+        .as_deref()
+        .or_else(|| gateway_default.map(str::trim).filter(|s| !s.is_empty()));
+    let target_efforts: &[String] = effective_model
+        .and_then(|mid| resolve_model_entry(mid, entries))
+        .map(|entry| entry.reasoning_efforts.as_slice())
+        .unwrap_or(&[]);
+
+    let prior_effort = current_policy
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| current_model_policy.reasoning_effort_for_agent(Some(&agent_id)));
+
+    let reconciled = reconcile_effort_for_model(prior_effort, target_efforts);
+    next_policy.reasoning_effort = reconciled.clone();
+
+    let mut next_mp = current_model_policy.clone();
+    match reconciled {
+        Some(val) => {
+            next_mp.per_agent_reasoning_effort.insert(agent_id, val);
+        }
+        None => {
+            next_mp.per_agent_reasoning_effort.remove(&agent_id);
+        }
+    }
+    (next_policy, next_mp)
+}
+
 impl ShellView {
-    /// Live `AI 工具` page: compact Google Workspace stacked 52px tool rows, collapsible
-    /// undetected tools section, clean `AGENTS.md` global rules underneath, and 520px
+    /// Live `AI 工具` page: compact Google Workspace stacked 52px tool rows, optional collapsible
+    /// disabled-tools section, clean `AGENTS.md` global rules underneath, and 520px
     /// `animate_sheet_enter` diff & rollback drawer.
     pub(super) fn live_agents(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
@@ -608,7 +685,7 @@ impl ShellView {
         let header = page_header_bar(
             p,
             "AI 工具",
-            Some("统一同步各编程工具的模型、思考深度、工具集与全局规则，每次改动都会先预览并自动备份".into()),
+            Some("统一同步各编程工具的模型、思考强度、工具集与全局规则，每次改动都会先预览并自动备份".into()),
             None,
         );
 
@@ -619,25 +696,11 @@ impl ShellView {
         );
         let drawer_open = live.agent_preview.is_some();
 
-        let detected_rows: Vec<&LiveAgentRow> =
-            live.agent_rows.iter().filter(|r| r.active).collect();
-        let inactive_rows: Vec<&LiveAgentRow> =
-            live.agent_rows.iter().filter(|r| !r.active).collect();
-        let uninstalled_tools: Vec<(&'static str, &'static str)> = KNOWN_TOOLS
-            .iter()
-            .copied()
-            .filter(|(known_id, _)| {
-                !live
-                    .agent_rows
-                    .iter()
-                    .any(|r| r.plugin_id.eq_ignore_ascii_case(known_id))
-            })
-            .collect();
-        let undetected_total = inactive_rows.len() + uninstalled_tools.len();
+        let (detected_rows, inactive_rows) = partition_installed_agent_rows(&live.agent_rows);
 
-        let (show_undetected, expanded_agent, effort_picker_agent) = with_agents_ui(|s| {
+        let (show_inactive, expanded_agent, effort_picker_agent) = with_agents_ui(|s| {
             (
-                s.show_undetected,
+                s.show_inactive,
                 s.expanded_agent.clone(),
                 s.effort_picker_agent.clone(),
             )
@@ -674,7 +737,7 @@ impl ShellView {
                 p,
                 IconName::Bot,
                 "还没有已启用的 AI 工具",
-                "前往插件管理安装 Claude Code、Codex、OpenCode、Zed、Pi 或 DSH 接入插件，即可一键同步配置。",
+                "前往插件管理安装所需 AI 工具接入插件，即可一键同步配置。",
                 Some(
                     Button::new("agents-go-plugins")
                         .label("前往插件管理")
@@ -740,12 +803,12 @@ impl ShellView {
             list = list.child(tools_section);
         }
 
-        // ------------------------------------------------------------ Collapsible 未检测到其他工具
-        if undetected_total > 0 {
+        // ------------------------------------------------------------ Collapsible 已停用工具 (installed only)
+        if !inactive_rows.is_empty() {
             let hover_bg = state_layer_hover(p, false);
             let mut folded = tonal_section(p).flex_shrink_0().overflow_hidden().child(
                 div()
-                    .id("agents-toggle-undetected")
+                    .id("agents-toggle-inactive")
                     .h(px(46.))
                     .px(px(18.))
                     .cursor_pointer()
@@ -760,7 +823,7 @@ impl ShellView {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                Icon::new(if show_undetected {
+                                Icon::new(if show_inactive {
                                     IconName::ChevronDown
                                 } else {
                                     IconName::ChevronRight
@@ -771,21 +834,21 @@ impl ShellView {
                             .child(text(
                                 type_scale::SUB,
                                 p.text_secondary,
-                                format!("未检测到其他工具（{undetected_total}）"),
+                                format!("已停用工具（{}）", inactive_rows.len()),
                             )),
                     )
                     .child(text(
                         type_scale::SUB,
                         p.text_tertiary(),
-                        if show_undetected { "收起" } else { "展开" },
+                        if show_inactive { "收起" } else { "展开" },
                     ))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                        with_agents_ui(|s| s.show_undetected = !s.show_undetected);
+                        with_agents_ui(|s| s.show_inactive = !s.show_inactive);
                         cx.notify();
                     })),
             );
 
-            if show_undetected {
+            if show_inactive {
                 for row in inactive_rows {
                     let pid = row.plugin_id.clone();
                     let display = friendly_tool_name(&row.plugin_id, &row.name);
@@ -828,45 +891,6 @@ impl ShellView {
                                     })),
                             ),
                     );
-                }
-
-                for (known_id, display) in uninstalled_tools {
-                    folded =
-                        folded.child(hairline_h(p)).child(
-                            div()
-                                .h(px(52.))
-                                .px(px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(16.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(10.))
-                                        .child(dot(p, Status::Idle))
-                                        .child(text(type_scale::BODY, p.text_secondary, display))
-                                        .child(text(
-                                            type_scale::SUB,
-                                            p.text_tertiary(),
-                                            "尚未安装接入扩展",
-                                        )),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "agent-install-{known_id}"
-                                    )))
-                                    .label("去安装")
-                                    .ghost()
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_plugin_tab(PluginTab::Agent, cx);
-                                        this.goto(PageId::Plugins);
-                                        cx.notify();
-                                    })),
-                                ),
-                        );
                 }
             }
 
@@ -947,18 +971,25 @@ impl ShellView {
             && reasoning_efforts
                 .iter()
                 .any(|e| e.eq_ignore_ascii_case("none"));
-        let current_effort = live
+        let gateway_effort = live
             .model_policy
-            .reasoning_effort_for_agent(Some(&agent_id))
-            .map(str::to_string)
-            .or_else(|| {
-                policy
-                    .reasoning_effort
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
+            .reasoning_effort_for_agent(Some(&agent_id));
+        let explicit_effort: Option<String> = [policy.reasoning_effort.as_deref(), gateway_effort]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+            .find_map(|cur| {
+                reasoning_efforts
+                    .iter()
+                    .find(|e| e.trim().eq_ignore_ascii_case(cur))
+                    .map(|m| m.trim().to_string())
             });
+        let effective_effort = resolve_effective_agent_effort(
+            policy.reasoning_effort.as_deref(),
+            gateway_effort,
+            &reasoning_efforts,
+        );
 
         let context_cap = live.model_policy.effective_context_cap(Some(&agent_id));
 
@@ -979,6 +1010,7 @@ impl ShellView {
         let pid_model = pid.clone();
         let name_model = display_name.clone();
         let pol_model = policy.clone();
+        let mp_model = live.model_policy.clone();
         let gw_model = gateway_default_model.map(ToString::to_string);
         let entries_sheet = entries.clone();
         let reduce_motion = self.reduce_motion();
@@ -1021,6 +1053,7 @@ impl ShellView {
                     pid_model.clone(),
                     name_model.clone(),
                     pol_model.clone(),
+                    mp_model.clone(),
                     gw_model.clone(),
                     entries_sheet.clone(),
                     reduce_motion,
@@ -1030,11 +1063,11 @@ impl ShellView {
         // Optional Thinking Effort tonal pill (strictly hidden when reasoning_efforts is empty!)
         let effort_pill = (!reasoning_efforts.is_empty()).then(|| {
             let pid_eff = pid.clone();
-            let eff_label = match current_effort.as_deref() {
-                Some(lv) => format!("思考深度: {}", effort_display_label(lv, has_both_off_none)),
-                None => "思考深度: 默认".to_string(),
+            let eff_label = match effective_effort.as_deref() {
+                Some(lv) => format!("思考强度: {}", effort_display_label(lv, has_both_off_none)),
+                None => "思考强度: 默认".to_string(),
             };
-            let active_eff = is_effort_open || current_effort.is_some();
+            let active_eff = is_effort_open || explicit_effort.is_some();
             div()
                 .id(SharedString::from(format!("agent-effort-pill-{pid}")))
                 .w_full()
@@ -1271,10 +1304,14 @@ impl ShellView {
 
         let mut container = div().flex().flex_col().child(top_row);
 
-        // Discrete Thinking Effort selector strip (opens cleanly when clicking `思考深度` pill)
+        // Discrete Thinking Effort selector strip (opens cleanly when clicking `思考强度` pill)
         if is_effort_open && !reasoning_efforts.is_empty() {
             let mut choices = div().flex().flex_wrap().items_center().gap(px(6.));
-            let is_default = current_effort.is_none();
+            let is_default = explicit_effort.is_none();
+            let default_chip_label = match highest_supported_effort(&reasoning_efforts) {
+                Some(top) => format!("默认 ({})", effort_display_label(top, has_both_off_none)),
+                None => "默认".to_string(),
+            };
             let pid_def = pid.clone();
             let aid_def = agent_id.clone();
             let pol_def = policy.clone();
@@ -1303,7 +1340,7 @@ impl ShellView {
                             } else {
                                 p.text_primary
                             },
-                            "默认",
+                            default_chip_label,
                         )
                         .font_weight(weight(if is_default { 600 } else { 500 }))
                         .whitespace_nowrap(),
@@ -1317,7 +1354,7 @@ impl ShellView {
             );
 
             for (idx, level) in reasoning_efforts.iter().enumerate() {
-                let selected = current_effort
+                let selected = explicit_effort
                     .as_deref()
                     .is_some_and(|cur| cur.eq_ignore_ascii_case(level));
                 let pid_lv = pid.clone();
@@ -1392,7 +1429,7 @@ impl ShellView {
                             .flex_wrap()
                             .items_center()
                             .gap(px(10.))
-                            .child(text(type_scale::SUB, p.text_secondary, "选择思考深度"))
+                            .child(text(type_scale::SUB, p.text_secondary, "选择思考强度"))
                             .child(choices),
                     )
                     .child(
@@ -2190,6 +2227,7 @@ struct AgentDefaultModelSheet {
     plugin_id: String,
     agent_name: String,
     policy: AgentSyncPolicy,
+    model_policy: ModelPolicyDto,
     gateway_default: Option<String>,
     entries: Vec<ModelPickerEntry>,
     selected_provider: Option<String>,
@@ -2207,6 +2245,7 @@ fn open_agent_model_sheet(
     plugin_id: String,
     agent_name: String,
     policy: AgentSyncPolicy,
+    model_policy: ModelPolicyDto,
     gateway_default: Option<String>,
     entries: Vec<ModelPickerEntry>,
     reduce_motion: bool,
@@ -2232,6 +2271,7 @@ fn open_agent_model_sheet(
             plugin_id,
             agent_name,
             policy,
+            model_policy,
             gateway_default,
             entries,
             selected_provider: None,
@@ -2256,13 +2296,20 @@ fn open_agent_model_sheet(
 
 impl AgentDefaultModelSheet {
     fn save_choice(&self, choice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut next = self.policy.clone();
-        next.default_model = choice
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let (next_policy, next_mp) = apply_agent_model_choice(
+            &self.plugin_id,
+            &self.policy,
+            &self.model_policy,
+            self.gateway_default.as_deref(),
+            &self.entries,
+            choice,
+        );
+        if next_mp != self.model_policy {
+            let _ = self.tx.send(Command::SaveModelPolicy(next_mp));
+        }
         let _ = self.tx.send(Command::SaveAgentSyncPolicy {
             plugin_id: self.plugin_id.clone(),
-            policy: next,
+            policy: next_policy,
         });
         window.close_sheet(cx);
     }
@@ -2399,58 +2446,54 @@ impl Render for AgentDefaultModelSheet {
         };
 
         let follow_selected = current.is_none();
-        let mut list = div()
-            .id("agent-model-sheet-list")
-            .max_h(px(330.))
-            .overflow_y_scroll()
-            .rounded(px(12.))
-            .bg(subtle_bg)
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("agent-model-sheet-follow")
-                    .px(px(14.))
-                    .py(px(11.))
-                    .cursor_pointer()
-                    .bg(if follow_selected {
-                        active_bg
-                    } else {
-                        Hsla::transparent_black()
-                    })
-                    .hover(move |d| d.bg(if follow_selected { active_bg } else { hover_bg }))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(weight(if follow_selected { 600 } else { 500 }))
-                            .text_color(if follow_selected { active_fg } else { fg })
-                            .child(follow_label),
+        let mut list_items = div().w_full().flex().flex_col().child(
+            div()
+                .id("agent-model-sheet-follow")
+                .flex_shrink_0()
+                .px(px(14.))
+                .py(px(11.))
+                .cursor_pointer()
+                .bg(if follow_selected {
+                    active_bg
+                } else {
+                    Hsla::transparent_black()
+                })
+                .hover(move |d| d.bg(if follow_selected { active_bg } else { hover_bg }))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(weight(if follow_selected { 600 } else { 500 }))
+                        .text_color(if follow_selected { active_fg } else { fg })
+                        .child(follow_label),
+                )
+                .when(follow_selected, |d| {
+                    d.child(
+                        Icon::new(IconName::Check)
+                            .size(px(14.))
+                            .text_color(active_fg),
                     )
-                    .when(follow_selected, |d| {
-                        d.child(
-                            Icon::new(IconName::Check)
-                                .size(px(14.))
-                                .text_color(active_fg),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.save_choice(None, window, cx);
-                    })),
-            );
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.save_choice(None, window, cx);
+                })),
+        );
 
         if filtered.is_empty() {
-            list = list.child(div().h(px(1.)).bg(border)).child(
-                div()
-                    .px(px(14.))
-                    .py(px(16.))
-                    .text_sm()
-                    .text_color(muted)
-                    .child("没有找到匹配的模型，可更换关键词或在下方手动填写模型 ID。"),
-            );
+            list_items = list_items
+                .child(div().flex_shrink_0().h(px(1.)).bg(border))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(14.))
+                        .py(px(16.))
+                        .text_sm()
+                        .text_color(muted)
+                        .child("没有找到匹配的模型，可更换关键词或在下方手动填写模型 ID。"),
+                );
         } else {
             for (idx, entry) in filtered.into_iter().enumerate() {
                 let is_selected = current.is_some_and(|cur| entry.matches_model_id(cur));
@@ -2472,72 +2515,102 @@ impl Render for AgentDefaultModelSheet {
                     }
                 }
                 if !entry.reasoning_efforts.is_empty() {
-                    meta_parts.push(format!("{} 档思考深度", entry.reasoning_efforts.len()));
+                    meta_parts.push(format!("{} 档思考强度", entry.reasoning_efforts.len()));
                 }
                 if is_gw {
                     meta_parts.push("当前默认".to_string());
                 }
                 let meta_line = meta_parts.join(" · ");
 
-                list = list.child(div().h(px(1.)).bg(border)).child(
-                    div()
-                        .id(SharedString::from(format!("agent-model-opt-{idx}")))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .cursor_pointer()
-                        .bg(if is_selected {
-                            active_bg
-                        } else {
-                            Hsla::transparent_black()
-                        })
-                        .hover(move |d| d.bg(if is_selected { active_bg } else { hover_bg }))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_family(mono_family.clone())
-                                        .font_weight(weight(if is_selected { 600 } else { 500 }))
-                                        .text_color(if is_selected { active_fg } else { fg })
-                                        .whitespace_nowrap()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .child(entry.id.clone()),
-                                )
-                                .when(!meta_line.is_empty(), |d| {
-                                    d.child(
+                list_items = list_items
+                    .child(div().flex_shrink_0().h(px(1.)).bg(border))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("agent-model-opt-{idx}")))
+                            .debug_selector(move || format!("agent-model-opt-{idx}"))
+                            .flex_shrink_0()
+                            .px(px(14.))
+                            .py(px(10.))
+                            .cursor_pointer()
+                            .bg(if is_selected {
+                                active_bg
+                            } else {
+                                Hsla::transparent_black()
+                            })
+                            .hover(move |d| d.bg(if is_selected { active_bg } else { hover_bg }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
                                         div()
                                             .text_sm()
-                                            .text_color(if is_selected { active_fg } else { muted })
+                                            .font_family(mono_family.clone())
+                                            .font_weight(weight(if is_selected {
+                                                600
+                                            } else {
+                                                500
+                                            }))
+                                            .text_color(if is_selected { active_fg } else { fg })
                                             .whitespace_nowrap()
                                             .overflow_hidden()
                                             .text_ellipsis()
-                                            .child(meta_line),
+                                            .child(entry.id.clone()),
                                     )
-                                }),
-                        )
-                        .when(is_selected, |d| {
-                            d.child(
-                                Icon::new(IconName::Check)
-                                    .size(px(14.))
-                                    .text_color(active_fg),
+                                    .when(!meta_line.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(if is_selected {
+                                                    active_fg
+                                                } else {
+                                                    muted
+                                                })
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(meta_line),
+                                        )
+                                    }),
                             )
-                        })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.save_choice(Some(picked.clone()), window, cx);
-                        })),
-                );
+                            .when(is_selected, |d| {
+                                d.child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(14.))
+                                        .text_color(active_fg),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.save_choice(Some(picked.clone()), window, cx);
+                            })),
+                    );
             }
         }
+
+        let list = div()
+            .w_full()
+            .max_h(px(330.))
+            .rounded(px(12.))
+            .bg(subtle_bg)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                list_items
+                    .flex_1()
+                    .min_h_0()
+                    .max_h(px(330.))
+                    .pr(px(10.))
+                    .overflow_y_scrollbar()
+                    .id("agent-model-sheet-list"),
+            );
 
         let body = div()
             .flex()
@@ -2600,12 +2673,194 @@ mod tests {
     fn effort_labels_map_exact_plugin_levels() {
         assert_eq!(effort_display_label("off", false), "关闭");
         assert_eq!(effort_display_label("none", false), "关闭");
-        assert_eq!(effort_display_label("minimal", false), "极浅");
-        assert_eq!(effort_display_label("low", false), "浅");
+        assert_eq!(effort_display_label("none", true), "无");
+        assert_eq!(effort_display_label("minimal", false), "极低");
+        assert_eq!(effort_display_label("low", false), "低");
         assert_eq!(effort_display_label("medium", false), "中");
-        assert_eq!(effort_display_label("high", false), "深");
-        assert_eq!(effort_display_label("xhigh", false), "极深");
+        assert_eq!(effort_display_label("high", false), "高");
+        assert_eq!(effort_display_label("xhigh", false), "极高");
         assert_eq!(effort_display_label("max", false), "最高");
+    }
+
+    #[core::prelude::v1::test]
+    fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
+        use crate::agent_sync::{AgentPrivateState, AgentRulesSupport};
+
+        assert_eq!(
+            friendly_tool_name("agent-opencode", "OpenCode Adapter"),
+            "OpenCode"
+        );
+        assert_eq!(friendly_tool_name("agent-zed", "Zed adapter"), "Zed");
+        assert_eq!(
+            friendly_tool_name("agent-claude", "Claude Code Adapter"),
+            "Claude Code"
+        );
+        assert_eq!(
+            friendly_tool_name("agent-custom", "Cursor Adapter"),
+            "Cursor"
+        );
+        assert_eq!(
+            friendly_tool_name("agent-custom", "My Tool adapter"),
+            "My Tool"
+        );
+        assert_eq!(friendly_tool_name("agent-custom", " Adapter"), "custom");
+
+        let make_row = |id: &str, name: &str, active: bool| LiveAgentRow {
+            plugin_id: id.into(),
+            name: name.into(),
+            version: "1.0.0".into(),
+            active,
+            last_snapshot: None,
+            rules_support: AgentRulesSupport::default(),
+            private_state: AgentPrivateState::default(),
+            policy: AgentSyncPolicy::default(),
+        };
+
+        // Only OpenCode & Zed installed and active -> NO inactive section, NO uninstalled synthesis!
+        let only_two = vec![
+            make_row("agent-opencode", "OpenCode Adapter", true),
+            make_row("agent-zed", "Zed Adapter", true),
+        ];
+        let (active, inactive) = partition_installed_agent_rows(&only_two);
+        assert_eq!(active.len(), 2);
+        assert!(inactive.is_empty());
+
+        // 1 active + 1 disabled installed -> cleanly partitioned without synthesizing other tools.
+        let mixed = vec![
+            make_row("agent-opencode", "OpenCode Adapter", true),
+            make_row("agent-zed", "Zed Adapter", false),
+        ];
+        let (active2, inactive2) = partition_installed_agent_rows(&mixed);
+        assert_eq!(active2.len(), 1);
+        assert_eq!(active2[0].plugin_id, "agent-opencode");
+        assert_eq!(inactive2.len(), 1);
+        assert_eq!(inactive2[0].plugin_id, "agent-zed");
+
+        // Zero installed -> both empty.
+        let (active0, inactive0) = partition_installed_agent_rows(&[]);
+        assert!(active0.is_empty());
+        assert!(inactive0.is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn switching_models_reconciles_thinking_effort_adaptively_and_clears_non_reasoning() {
+        let entries = vec![
+            ModelPickerEntry {
+                id: "gpt-4o".into(),
+                display_model: "gpt-4o".into(),
+                provider_id: "openai".into(),
+                provider_label: "OpenAI".into(),
+                native_context: Some(128_000),
+                effective_context: Some(128_000),
+                context_capped: false,
+                reasoning_efforts: vec![],
+            },
+            ModelPickerEntry {
+                id: "claude-sonnet-4-6".into(),
+                display_model: "claude-sonnet-4-6".into(),
+                provider_id: "anthropic".into(),
+                provider_label: "Anthropic".into(),
+                native_context: Some(1_000_000),
+                effective_context: Some(1_000_000),
+                context_capped: false,
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into(), "max".into()],
+            },
+            ModelPickerEntry {
+                id: "gpt-5".into(),
+                display_model: "gpt-5".into(),
+                provider_id: "openai".into(),
+                provider_label: "OpenAI".into(),
+                native_context: Some(400_000),
+                effective_context: Some(400_000),
+                context_capped: false,
+                reasoning_efforts: vec![
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                    "xhigh".into(),
+                ],
+            },
+        ];
+
+        // 1. From unset effort -> Claude 4.6 defaults automatically to highest supported (`max`).
+        let (pol1, mp1) = apply_agent_model_choice(
+            "agent-opencode",
+            &AgentSyncPolicy::default(),
+            &ModelPolicyDto::default(),
+            None,
+            &entries,
+            Some("claude-sonnet-4-6".into()),
+        );
+        assert_eq!(pol1.default_model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(pol1.reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(
+            mp1.per_agent_reasoning_effort
+                .get("opencode")
+                .map(String::as_str),
+            Some("max")
+        );
+
+        // 2. From Claude 4.6 (`max`) -> GPT-5 (`low..xhigh`): adapts automatically to `xhigh`.
+        let (pol2, mp2) = apply_agent_model_choice(
+            "agent-opencode",
+            &pol1,
+            &mp1,
+            None,
+            &entries,
+            Some("gpt-5".into()),
+        );
+        assert_eq!(pol2.default_model.as_deref(), Some("gpt-5"));
+        assert_eq!(pol2.reasoning_effort.as_deref(), Some("xhigh"));
+        assert_eq!(
+            mp2.per_agent_reasoning_effort
+                .get("opencode")
+                .map(String::as_str),
+            Some("xhigh")
+        );
+
+        // 3. Supported explicit effort (`medium`) is preserved when switching between reasoning models.
+        let mut pol_med = pol2.clone();
+        pol_med.reasoning_effort = Some("medium".into());
+        let (pol3, mp3) = apply_agent_model_choice(
+            "agent-opencode",
+            &pol_med,
+            &mp2,
+            None,
+            &entries,
+            Some("claude-sonnet-4-6".into()),
+        );
+        assert_eq!(pol3.reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(
+            mp3.per_agent_reasoning_effort
+                .get("opencode")
+                .map(String::as_str),
+            Some("medium")
+        );
+
+        // 4. Switching to non-reasoning model (`gpt-4o`) clears effort completely on both policies.
+        let (pol4, mp4) = apply_agent_model_choice(
+            "agent-opencode",
+            &pol3,
+            &mp3,
+            None,
+            &entries,
+            Some("gpt-4o".into()),
+        );
+        assert_eq!(pol4.default_model.as_deref(), Some("gpt-4o"));
+        assert_eq!(pol4.reasoning_effort, None);
+        assert!(!mp4.per_agent_reasoning_effort.contains_key("opencode"));
+
+        // 5. Following gateway default (`None`) reconciles against the gateway default model's efforts.
+        let (pol5, mp5) =
+            apply_agent_model_choice("agent-opencode", &pol4, &mp4, Some("gpt-5"), &entries, None);
+        assert_eq!(pol5.default_model, None);
+        assert_eq!(pol5.reasoning_effort.as_deref(), Some("xhigh"));
+        assert_eq!(
+            mp5.per_agent_reasoning_effort
+                .get("opencode")
+                .map(String::as_str),
+            Some("xhigh")
+        );
     }
 
     #[core::prelude::v1::test]
@@ -2946,5 +3201,170 @@ mod tests {
         assert!(drawer.show_effort_col);
         assert!(drawer.model_w < normal.model_w);
         assert!(drawer.effort_col_x() < normal.effort_col_x());
+    }
+
+    #[core::prelude::v1::test]
+    fn model_picker_never_steals_reasoning_efforts_across_providers() {
+        let pm = ProviderModelsResponse {
+            providers: vec![
+                ProviderModelsEntry {
+                    plugin_id: "provider-std".into(),
+                    provider_id: "anthropic".into(),
+                    label: "Anthropic".into(),
+                    models: vec![ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        enabled: true,
+                        reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                },
+                ProviderModelsEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux".into(),
+                    label: "ZenMux".into(),
+                    models: vec![ProviderModelItem {
+                        id: "claude-sonnet-4".into(),
+                        enabled: true,
+                        reasoning_efforts: vec![],
+                        ..ProviderModelItem::default()
+                    }],
+                    ..ProviderModelsEntry::default()
+                },
+            ],
+            ..ProviderModelsResponse::default()
+        };
+        let detailed = vec![
+            InferenceModelItem {
+                id: "anthropic/claude-sonnet-4".into(),
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-std".into(),
+                    provider: "anthropic".into(),
+                    label: "Anthropic".into(),
+                }],
+                reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                ..InferenceModelItem::default()
+            },
+            InferenceModelItem {
+                id: "zenmux/claude-sonnet-4".into(),
+                providers: vec![ModelProviderOrigin {
+                    plugin: "provider-zenmux".into(),
+                    provider: "zenmux".into(),
+                    label: "ZenMux".into(),
+                }],
+                reasoning_efforts: vec![],
+                ..InferenceModelItem::default()
+            },
+        ];
+
+        let entries = build_model_picker_entries(
+            &detailed,
+            &pm,
+            &serde_json::json!({}),
+            &ModelPolicyDto::default(),
+            "opencode",
+        );
+        let zenmux = entries
+            .iter()
+            .find(|e| e.id == "zenmux/claude-sonnet-4")
+            .expect("zenmux entry");
+        assert!(
+            zenmux.reasoning_efforts.is_empty(),
+            "provider with empty reasoning_efforts must not borrow efforts from another provider"
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn agent_model_sheet_scrolls_smoothly_with_200_models() {
+        gpui_kit::run_test(
+            1,
+            &[0],
+            1,
+            &mut |dispatcher, _seed| {
+                let exec = Arc::new(dispatcher.clone());
+                let mut cx = TestAppContext::build(dispatcher.clone(), None);
+                let cx = &mut cx;
+                cx.update(gpui_kit::component::init);
+
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let entries: Vec<ModelPickerEntry> = (0..200)
+                    .map(|idx| ModelPickerEntry {
+                        id: format!("zenmux/model-{idx:03}"),
+                        display_model: format!("model-{idx:03}"),
+                        provider_id: "zenmux-builder".into(),
+                        provider_label: "ZenMux Builder".into(),
+                        native_context: Some(200_000),
+                        effective_context: Some(200_000),
+                        context_capped: false,
+                        reasoning_efforts: if idx % 2 == 0 {
+                            vec!["low".into(), "medium".into(), "high".into()]
+                        } else {
+                            vec![]
+                        },
+                    })
+                    .collect();
+
+                let (_, cx) = cx.add_window_view(|window, cx| {
+                    let filter = cx.new(|cx| InputState::new(window, cx));
+                    let custom_model = cx.new(|cx| InputState::new(window, cx));
+                    let filter_sub =
+                        cx.subscribe_in(&filter, window, |_, _, event: &InputEvent, _, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                cx.notify();
+                            }
+                        });
+                    AgentDefaultModelSheet {
+                        tx,
+                        plugin_id: "agent-opencode".into(),
+                        agent_name: "OpenCode".into(),
+                        policy: AgentSyncPolicy::default(),
+                        model_policy: ModelPolicyDto::default(),
+                        gateway_default: Some("zenmux/model-000".into()),
+                        entries,
+                        selected_provider: None,
+                        filter,
+                        custom_model,
+                        reduce_motion: true,
+                        _filter_sub: filter_sub,
+                    }
+                });
+                let cx: &mut VisualTestContext = cx;
+                let draw = |cx: &mut VisualTestContext| {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| {
+                        _ = window.draw(cx);
+                    });
+                };
+                draw(cx);
+
+                let first = cx
+                    .debug_bounds("agent-model-opt-0")
+                    .expect("agent-model-opt-0 rendered");
+                assert!(
+                    f32::from(first.size.height) >= 24.0,
+                    "row height must not collapse under flex shrink: {:?}",
+                    first.size.height
+                );
+                let y0 = first.origin.y;
+                let scroll_pt = point(first.origin.x + px(40.), first.origin.y + px(10.));
+                cx.simulate_event(ScrollEvent {
+                    position: scroll_pt,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+                    ..Default::default()
+                });
+                draw(cx);
+
+                let moved = cx
+                    .debug_bounds("agent-model-opt-0")
+                    .map(|b| b.origin.y)
+                    .unwrap_or(y0);
+                assert!(
+                    moved < y0,
+                    "200-model agent picker list must scroll upward: y0={y0:?}, moved={moved:?}"
+                );
+                drop(exec);
+            },
+            None,
+        );
     }
 }

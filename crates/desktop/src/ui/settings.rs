@@ -32,7 +32,6 @@ use super::motion::state_layer_hover;
 use super::state::{LiveMatrix, format_bytes, format_synced_ago};
 use super::*;
 use crate::session::{Command, IssuedKeyBanner};
-use crate::updater::UpdatePreferences;
 
 thread_local! {
     static GATEWAY_SNIPPET_TAB: Cell<usize> = const { Cell::new(0) };
@@ -1100,9 +1099,6 @@ impl ShellView {
             UpdateState::Failed(err) => (Status::Error, format!("检查或下载更新失败：{err}")),
         };
 
-        let prefs_auto_check = prefs.clone();
-        let prefs_auto_dl = prefs.clone();
-
         let mut actions = div().flex().items_center().gap(px(8.)).child(
             Button::new("ota-check-now")
                 .label(if matches!(ota_state, UpdateState::Checking) {
@@ -1217,12 +1213,14 @@ impl ShellView {
                     .child(
                         Switch::new("ota-auto-check")
                             .checked(prefs.auto_check)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 if let Some(live) = &mut this.live {
-                                    let next = UpdatePreferences {
-                                        auto_check: *checked,
-                                        auto_download: prefs_auto_check.auto_download,
-                                    };
+                                    let mut next = live
+                                        .ota
+                                        .as_ref()
+                                        .map(|o| o.prefs.clone())
+                                        .unwrap_or_default();
+                                    next.auto_check = *checked;
                                     let _ = live.tx.send(Command::SetUpdatePrefs(next));
                                 }
                                 cx.notify();
@@ -1259,12 +1257,58 @@ impl ShellView {
                     .child(
                         Switch::new("ota-auto-download")
                             .checked(prefs.auto_download)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 if let Some(live) = &mut this.live {
-                                    let next = UpdatePreferences {
-                                        auto_check: prefs_auto_dl.auto_check,
-                                        auto_download: *checked,
-                                    };
+                                    let mut next = live
+                                        .ota
+                                        .as_ref()
+                                        .map(|o| o.prefs.clone())
+                                        .unwrap_or_default();
+                                    next.auto_download = *checked;
+                                    let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(c(p.outline_variant()))
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(text(
+                                type_scale::BODY,
+                                p.text_primary,
+                                "自动更新安全插件",
+                            ))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "后台同步插件市场后自动升级未锁定且无新增权限的安全补丁；涉及权限扩张或原生扩展升格仍需手动确认",
+                            )),
+                    )
+                    .child(
+                        Switch::new("ota-auto-update-plugins")
+                            .checked(prefs.auto_update_plugins)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(live) = &mut this.live {
+                                    let mut next = live
+                                        .ota
+                                        .as_ref()
+                                        .map(|o| o.prefs.clone())
+                                        .unwrap_or_default();
+                                    next.auto_update_plugins = *checked;
                                     let _ = live.tx.send(Command::SetUpdatePrefs(next));
                                 }
                                 cx.notify();

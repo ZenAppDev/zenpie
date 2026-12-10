@@ -7,6 +7,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -116,9 +117,13 @@ pub(super) fn section_divider(p: &Palette) -> Div {
 
 /// Subtle tonal section container (`surface_container`) for grouping related content without
 /// nested card-in-card borders.
+///
+/// Always carries `flex_shrink_0()` so `overflow_hidden()` tonal list containers never collapse
+/// to a `0px` automatic minimum size under Taffy / CSS Flexbox §4.5 inside scroll columns.
 pub(super) fn tonal_section(p: &Palette) -> Div {
     let alpha = if p.is_translucent() { 0.72 } else { 1.0 };
     div()
+        .flex_shrink_0()
         .rounded(px(12.))
         .bg(c(p.surface_container).opacity(alpha))
         .flex()
@@ -242,16 +247,39 @@ pub(super) fn section_heading(
         .when_some(right, |d, r| d.child(div().flex_none().child(r)))
 }
 
-/// Vertical scroll container with `min_h_0()` and generous bottom breathing room.
-pub(super) fn scroll_column(id: impl Into<ElementId>) -> Stateful<Div> {
+/// Vertical scroll container with themed scrollbar, `min_h_0()`, and generous bottom breathing room.
+///
+/// `overflow_y_scrollbar()` wraps content in `.flex_none().h_auto().min_h_full()`, preventing
+/// `overflow_hidden()` children from shrink-collapsing inside flex scroll containers.
+pub(super) fn scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
     div()
-        .id(id)
         .flex_1()
         .min_h_0()
-        .overflow_y_scroll()
+        .w_full()
         .pb(px(32.))
+        .pr(px(10.))
         .flex()
         .flex_col()
+        .overflow_y_scrollbar()
+        .id(id)
+}
+
+/// Bounded vertical scroll container with themed scrollbar for sheets, pickers, and embedded lists.
+///
+/// Uses `.h_auto().max_h(px(max_h_px)).flex_shrink_0()` so short lists stay compact while tall
+/// lists cap cleanly at `max_h_px` and scroll without shrink-collapsing inside parent flex columns.
+pub(super) fn bounded_scroll_box(id: impl Into<ElementId>, max_h_px: f32) -> Scrollable<Div> {
+    div()
+        .w_full()
+        .h_auto()
+        .min_h_0()
+        .max_h(px(max_h_px))
+        .flex_shrink_0()
+        .pr(px(10.))
+        .flex()
+        .flex_col()
+        .overflow_y_scrollbar()
+        .id(id)
 }
 
 /// Calm empty state view with centered icon, concise copy, and at most one primary action.

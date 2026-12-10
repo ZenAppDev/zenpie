@@ -74,6 +74,7 @@ pub fn register_macos_login_item_hooks(hooks: MacOsLoginItemHooks) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn current_macos_hooks() -> Option<MacOsLoginItemHooks> {
     MACOS_LOGIN_ITEM_HOOKS.read().ok().and_then(|g| *g)
 }

@@ -8,6 +8,7 @@
 //!   and persistent rolling log files under `~/.zenpie/logs/` (`LoadLogTail` + `OpenLogsDir`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::input::{Input, InputState};
@@ -22,7 +23,7 @@ use zenpie_api::{
 
 use super::components::{
     c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar, scaled_rem,
-    scroll_column, section_divider, section_heading, status_pill, text, tonal_section, weight,
+    section_divider, section_heading, status_pill, text, tonal_section, weight,
 };
 use super::key_sheet::open_add_key_sheet;
 use super::motion::{animate_sheet_enter, state_layer_hover};
@@ -222,7 +223,7 @@ fn format_effort_label(effort: &str) -> String {
         "medium" => "中".into(),
         "high" => "高".into(),
         "xhigh" => "极高".into(),
-        "max" => "最大".into(),
+        "max" => "最高".into(),
         other => other.to_string(),
     }
 }
@@ -413,29 +414,39 @@ pub(super) fn visible_quota_entries(resp: &ProviderQuotaResponse) -> Vec<&Provid
 }
 
 /// Unconfigured quota entries that merit an actionable "去填写管理密钥" prompt (for example,
-/// ZenMux Builder / PayG reporting an unconfigured `mgr` management key pool, or a provider whose
-/// plugin already has active credentials in another pool).
+/// ZenMux Builder / PayG reporting an unconfigured `zenmux-management` key pool, or a provider
+/// whose plugin already has active credentials in another pool). Multiple plans sharing the same
+/// `(plugin_id, quota_pool)` are deduplicated into one clean prompt.
 fn actionable_unconfigured_quotas<'a>(
     resp: &'a ProviderQuotaResponse,
     keypools: &[PoolStatus],
 ) -> Vec<&'a ProviderQuotaEntry> {
-    resp.entries
-        .iter()
-        .filter(|e| {
-            if !matches!(e.status, ProviderQuotaStatus::Unconfigured) {
-                return false;
-            }
-            let has_dedicated_pool = e
-                .quota_pool
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|p| !p.is_empty());
-            let plugin_already_configured = keypools
-                .iter()
-                .any(|pool| pool.plugin == e.plugin_id && !pool.keys.is_empty());
-            has_dedicated_pool || plugin_already_configured
-        })
-        .collect()
+    let mut seen_pools: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for e in &resp.entries {
+        if !matches!(e.status, ProviderQuotaStatus::Unconfigured) {
+            continue;
+        }
+        let dedicated_pool = e
+            .quota_pool
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let has_dedicated_pool = dedicated_pool.is_some();
+        let plugin_already_configured = keypools
+            .iter()
+            .any(|pool| pool.plugin == e.plugin_id && !pool.keys.is_empty());
+        if !(has_dedicated_pool || plugin_already_configured) {
+            continue;
+        }
+        if let Some(pool) = dedicated_pool
+            && !seen_pools.insert((e.plugin_id.as_str(), pool))
+        {
+            continue;
+        }
+        out.push(e);
+    }
+    out
 }
 
 fn quota_window_ratio(win: &ProviderQuotaWindow) -> Option<f32> {
@@ -648,19 +659,21 @@ fn format_quota_reset_countdown(win: &ProviderQuotaWindow, now_secs: u64) -> Opt
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Rounded tonal list container for Request Logs with `flex_shrink_0()` so CSS Flexbox §4.5 /
+/// Rounded tonal list container for Request/Log lists with `flex_shrink_0()` so CSS Flexbox §4.5 /
 /// Taffy 0.16.1 never collapses an `overflow_hidden()` flex child to `0px` automatic min-height.
 fn requests_list_section(p: &Palette) -> Div {
     tonal_section(p).flex_shrink_0().overflow_hidden()
 }
 
-/// Vertical scrollable column with themed scrollbar & non-shrinking content wrapper for Request Logs.
+/// Vertical scrollable column with themed scrollbar & non-shrinking content wrapper for Usage,
+/// Requests, Request Detail, and Logs panes.
 fn requests_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
     div()
         .flex_1()
         .min_h_0()
         .w_full()
         .pb(px(32.))
+        .pr(px(10.))
         .flex()
         .flex_col()
         .overflow_y_scrollbar()
@@ -833,7 +846,11 @@ impl ShellView {
             ),
         ];
 
-        let mut kpi_strip = tonal_section(p).flex_row().py(px(18.)).px(px(6.));
+        let mut kpi_strip = tonal_section(p)
+            .flex_shrink_0()
+            .flex_row()
+            .py(px(18.))
+            .px(px(6.));
         for (idx, (label, val, note, fg, st)) in kpis.into_iter().enumerate() {
             kpi_strip = kpi_strip.child(
                 div()
@@ -865,7 +882,7 @@ impl ShellView {
             );
         }
 
-        let mut body = scroll_column("live-usage-scroll")
+        let mut body = requests_scroll_column("live-usage-scroll")
             .gap(px(20.))
             .child(kpi_strip)
             .child(self.provider_quota_section(live, cx));
@@ -875,8 +892,10 @@ impl ShellView {
         }
 
         self.padded()
+            .min_h_0()
+            .overflow_hidden()
             .gap(px(16.))
-            .child(header)
+            .child(header.flex_shrink_0())
             .child(body)
             .into_any_element()
     }
@@ -890,6 +909,7 @@ impl ShellView {
         let Some(resp) = &live.provider_quotas else {
             if live.provider_quotas_loading {
                 return tonal_section(p)
+                    .flex_shrink_0()
                     .p(px(20.))
                     .gap(px(8.))
                     .child(section_heading(
@@ -923,6 +943,7 @@ impl ShellView {
                         .into_any_element(),
                 ),
             )
+            .flex_shrink_0()
             .into_any_element();
         };
 
@@ -947,6 +968,7 @@ impl ShellView {
                         .into_any_element(),
                 ),
             )
+            .flex_shrink_0()
             .into_any_element();
         }
 
@@ -957,6 +979,7 @@ impl ShellView {
         };
 
         let mut container = tonal_section(p)
+            .flex_shrink_0()
             .p(px(20.))
             .gap(px(14.))
             .child(section_heading(
@@ -1225,7 +1248,12 @@ impl ShellView {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("尚未填写管理密钥，补充后即可实时查看剩余套餐与账户余额。");
             let plugin_id = entry.plugin_id.clone();
-            let quota_pool = entry.quota_pool.clone();
+            let quota_pool = entry
+                .quota_pool
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let sheet_title = format!("填写管理密钥 · {raw_title}");
             let tx_add = live.tx.clone();
 
@@ -1291,6 +1319,7 @@ impl ShellView {
     fn pipeline_observer_section(&self, live: &LiveMatrix, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
         let mut section = tonal_section(p)
+            .flex_shrink_0()
             .p(px(20.))
             .gap(px(12.))
             .child(section_heading(
@@ -1775,6 +1804,7 @@ impl ShellView {
             format_timestamp_full(t.started_at_ms).unwrap_or_else(|| "时间未记录".to_string());
 
         let header = div()
+            .flex_shrink_0()
             .px(px(20.))
             .py(px(16.))
             .border_b_1()
@@ -1920,6 +1950,7 @@ impl ShellView {
         };
 
         let mut routing_section = tonal_section(p)
+            .flex_shrink_0()
             .p(px(16.))
             .gap(px(12.))
             .child(text(type_scale::GROUP, p.text_primary, "模型与路由"))
@@ -1961,7 +1992,7 @@ impl ShellView {
                         },
                         true,
                     ))
-                    .child(kv_cell("思考深度", effort_val, p.text_primary, false))
+                    .child(kv_cell("思考强度", effort_val, p.text_primary, false))
                     .child(kv_cell("接口格式", proto_val, p.text_primary, false))
                     .child(kv_cell("结束原因", stop_val, p.text_primary, false)),
             )
@@ -2062,6 +2093,7 @@ impl ShellView {
         }
 
         let perf_section = tonal_section(p)
+            .flex_shrink_0()
             .p(px(16.))
             .gap(px(12.))
             .child(text(type_scale::GROUP, p.text_primary, "Token 与性能"))
@@ -2089,11 +2121,11 @@ impl ShellView {
             ));
 
         // Section 3: 转发路径 (Hops vertical timeline).
-        let mut hops_section = tonal_section(p).p(px(16.)).gap(px(10.)).child(text(
-            type_scale::GROUP,
-            p.text_primary,
-            "转发路径",
-        ));
+        let mut hops_section = tonal_section(p)
+            .flex_shrink_0()
+            .p(px(16.))
+            .gap(px(10.))
+            .child(text(type_scale::GROUP, p.text_primary, "转发路径"));
 
         if t.hops.is_empty() {
             let chain_text = if t.chain.trim().is_empty() {
@@ -2120,6 +2152,7 @@ impl ShellView {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("上游返回异常状态，请检查上方转发路径中的失败步骤或查看运行日志。");
             let mut box_el = div()
+                .flex_shrink_0()
                 .p(px(14.))
                 .rounded(px(12.))
                 .bg(c(p.error).opacity(if p.is_dark() { 0.14 } else { 0.08 }))
@@ -2158,7 +2191,7 @@ impl ShellView {
             box_el
         });
 
-        let body = scroll_column("req-detail-scroll")
+        let body = requests_scroll_column("req-detail-scroll")
             .px(px(20.))
             .py(px(16.))
             .gap(px(14.))
@@ -2171,6 +2204,8 @@ impl ShellView {
             .w(px(520.))
             .flex_none()
             .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .bg(c(p.elevated).opacity(p.elevated_alpha))
             .border_l_1()
             .border_color(c(p.outline_variant()))
@@ -2318,7 +2353,11 @@ impl ShellView {
             v.sync(p, live);
         });
 
-        self.padded().child(view).into_any_element()
+        self.padded()
+            .min_h_0()
+            .overflow_hidden()
+            .child(view)
+            .into_any_element()
     }
 }
 
@@ -2514,10 +2553,11 @@ impl LogsWorkspaceView {
                 "可调整日志级别或清空搜索关键词，也可以切换到「本地日志文件」查看历史记录。",
                 None,
             )
+            .flex_shrink_0()
             .into_any_element();
         }
 
-        let mut list = tonal_section(p).overflow_hidden();
+        let mut list = requests_list_section(p);
         for (idx, entry) in filtered.into_iter().enumerate() {
             let level_upper = entry.level.to_ascii_uppercase();
             let st = match level_upper.as_str() {
@@ -2539,6 +2579,7 @@ impl LogsWorkspaceView {
             };
             list = list.child(
                 div()
+                    .flex_shrink_0()
                     .px(px(14.))
                     .py(px(9.))
                     .when(idx > 0, |d| {
@@ -2569,7 +2610,7 @@ impl LogsWorkspaceView {
             );
         }
 
-        scroll_column("live-logs-stream-scroll")
+        requests_scroll_column("live-logs-stream-scroll")
             .child(list)
             .into_any_element()
     }
@@ -2583,9 +2624,11 @@ impl LogsWorkspaceView {
             .w(px(272.))
             .flex_none()
             .h_full()
+            .min_h_0()
             .overflow_hidden()
             .child(
                 div()
+                    .flex_shrink_0()
                     .px(px(14.))
                     .py(px(12.))
                     .border_b_1()
@@ -2606,7 +2649,7 @@ impl LogsWorkspaceView {
                     ),
             );
 
-        let mut files_scroll = scroll_column("logs-file-list-scroll");
+        let mut files_scroll = requests_scroll_column("logs-file-list-scroll").pb(px(12.));
         if self.log_files.is_empty() {
             files_scroll = files_scroll.p(px(16.)).child(text(
                 type_scale::SUB,
@@ -2620,6 +2663,7 @@ impl LogsWorkspaceView {
                 files_scroll = files_scroll.child(
                     div()
                         .id(SharedString::from(format!("log-file-{idx}")))
+                        .flex_shrink_0()
                         .px(px(14.))
                         .py(px(10.))
                         .when(idx > 0, |d| {
@@ -2686,6 +2730,7 @@ impl LogsWorkspaceView {
         };
 
         let tail_header = div()
+            .flex_shrink_0()
             .px(px(16.))
             .py(px(10.))
             .border_b_1()
@@ -2775,7 +2820,7 @@ impl LogsWorkspaceView {
                     }),
             );
 
-        let mut tail_body = scroll_column("logs-tail-content-scroll")
+        let mut tail_body = requests_scroll_column("logs-tail-content-scroll")
             .px(px(16.))
             .py(px(12.))
             .gap(px(3.));
@@ -2811,7 +2856,7 @@ impl LogsWorkspaceView {
                 } else {
                     p.text_primary
                 };
-                tail_body = tail_body.child(mono(color, line.to_string(), cx));
+                tail_body = tail_body.child(mono(color, line.to_string(), cx).flex_shrink_0());
             }
         }
 
@@ -2819,6 +2864,7 @@ impl LogsWorkspaceView {
             .flex_1()
             .min_w_0()
             .h_full()
+            .min_h_0()
             .overflow_hidden()
             .child(tail_header)
             .child(tail_body);
@@ -2901,13 +2947,16 @@ impl Render for LogsWorkspaceView {
         };
 
         div()
+            .flex_1()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(header)
-            .child(toolbar)
-            .child(section_divider(&p))
+            .child(header.flex_shrink_0())
+            .child(toolbar.flex_shrink_0())
+            .child(section_divider(&p).flex_shrink_0())
             .child(body)
     }
 }
@@ -3017,7 +3066,7 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn actionable_unconfigured_surfaces_management_key_prompts_only() {
+    fn actionable_unconfigured_surfaces_management_key_prompts_and_deduplicates_shared_pool() {
         let resp = ProviderQuotaResponse {
             fetched_at: 1_700_000_000,
             entries: vec![
@@ -3025,7 +3074,15 @@ mod tests {
                     plugin_id: "provider-zenmux".into(),
                     provider_id: "zenmux-builder".into(),
                     label: "ZenMux Builder".into(),
-                    quota_pool: Some("mgr".into()),
+                    quota_pool: Some("zenmux-management".into()),
+                    status: ProviderQuotaStatus::Unconfigured,
+                    ..Default::default()
+                },
+                ProviderQuotaEntry {
+                    plugin_id: "provider-zenmux".into(),
+                    provider_id: "zenmux-payg".into(),
+                    label: "ZenMux PayG".into(),
+                    quota_pool: Some("zenmux-management".into()),
                     status: ProviderQuotaStatus::Unconfigured,
                     ..Default::default()
                 },
@@ -3042,6 +3099,7 @@ mod tests {
         let prompts = actionable_unconfigured_quotas(&resp, &[]);
         assert_eq!(prompts.len(), 1);
         assert_eq!(prompts[0].provider_id, "zenmux-builder");
+        assert_eq!(prompts[0].quota_pool.as_deref(), Some("zenmux-management"));
     }
 
     #[core::prelude::v1::test]
@@ -3129,6 +3187,7 @@ mod tests {
         assert_eq!(trace_cache_hit_pct(&rows[0]), Some(80));
         assert_eq!(format_effort_label("high"), "高");
         assert_eq!(format_effort_label("xhigh"), "极高");
+        assert_eq!(format_effort_label("max"), "最高");
 
         assert_eq!(format_token_count(950), "950");
         assert_eq!(format_token_count(12_400), "12.4K");

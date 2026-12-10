@@ -5,6 +5,7 @@
 //! `surface_canvas`), and Material 3 Expressive motion transitions while keeping pure layout
 //! state in [`crate::shell`] and [`crate::tokens`].
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -39,6 +40,7 @@ use crate::tokens::{
 mod agents;
 mod components;
 mod flow_canvas;
+mod font_store;
 mod hub_drawer;
 mod key_sheet;
 mod matrix;
@@ -70,6 +72,9 @@ use components::{
     state_layer_hover, status_color, text, tonal_section, weight,
 };
 use state::LiveMatrix;
+
+/// Duration after which a one-time post-update TopBar notice (`已更新到 vX.Y.Z`) auto-dismisses.
+pub use state::APPLIED_NOTICE_AUTO_DISMISS;
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
@@ -312,6 +317,12 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
     }
 }
 
+enum PendingFontSelection {
+    Ui(String),
+    Mono(String),
+    Scheme(fonts::FontScheme),
+}
+
 /// Main window shell view: single-line TopBar + 2-level collapsible drawer + rounded workspace sheet.
 pub struct ShellView {
     mode: ThemeMode,
@@ -320,6 +331,11 @@ pub struct ShellView {
     accent: AccentPreset,
     ui_font: Option<String>,
     mono_font: Option<String>,
+    fonts_initialized: bool,
+    installed_fonts: BTreeSet<String>,
+    downloading_fonts: BTreeSet<String>,
+    font_download_error: Option<String>,
+    font_download_task: Option<Task<()>>,
     text_scale: f32,
     close_to_tray: bool,
     reduce_motion: bool,
@@ -345,6 +361,8 @@ pub struct ShellView {
     filter: usize,
     live: Option<LiveMatrix>,
     ota_hint: Option<String>,
+    ota_hint_dismiss_task: Option<Task<()>>,
+    ota_hint_dismiss_pending: bool,
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
@@ -415,6 +433,11 @@ impl ShellView {
             accent,
             ui_font: None,
             mono_font: None,
+            fonts_initialized: false,
+            installed_fonts: BTreeSet::new(),
+            downloading_fonts: BTreeSet::new(),
+            font_download_error: None,
+            font_download_task: None,
             text_scale: DEFAULT_TEXT_SCALE,
             close_to_tray: true,
             reduce_motion: false,
@@ -440,6 +463,8 @@ impl ShellView {
             filter: 0,
             live: None,
             ota_hint: None,
+            ota_hint_dismiss_task: None,
+            ota_hint_dismiss_pending: false,
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -468,8 +493,45 @@ impl ShellView {
     }
 
     /// Show one-time post-update notice in the TopBar (`已更新到 vX.Y.Z`).
+    ///
+    /// Applied update notices automatically arm an 8-second one-shot dismiss timer on next render.
     pub fn set_ota_hint(&mut self, hint: Option<String>) {
+        let is_applied = hint.as_deref().is_some_and(state::is_applied_update_hint);
         self.ota_hint = hint;
+        self.ota_hint_dismiss_task = None;
+        self.ota_hint_dismiss_pending = is_applied;
+    }
+
+    /// Arm (or cancel) the one-shot auto-dismiss timer for post-update TopBar notices.
+    ///
+    /// When `ota_hint` holds `已更新到 v...`, ensures a single 8-second timer is running without
+    /// resetting an already-armed countdown. When `ota_hint` is cleared or replaced by an
+    /// actionable hint (`更新可用 v...`, `正在下载...`, `重启以更新`), cancels any pending timer.
+    pub(super) fn ensure_ota_dismiss_timer(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .ota_hint
+            .as_deref()
+            .is_some_and(state::is_applied_update_hint)
+        {
+            self.ota_hint_dismiss_task = None;
+            self.ota_hint_dismiss_pending = false;
+            return;
+        }
+        if self.ota_hint_dismiss_task.is_some() && !self.ota_hint_dismiss_pending {
+            return;
+        }
+        self.ota_hint_dismiss_pending = false;
+        self.ota_hint_dismiss_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(APPLIED_NOTICE_AUTO_DISMISS)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.ota_hint_dismiss_task = None;
+                if state::dismiss_applied_ota_hint(&mut this.ota_hint) {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Navigate directly to `page` (used by system tray deep-links) and close transient overlays.
@@ -617,7 +679,10 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Select one of the 6 curated theme presets and immediately update window backdrop & colors.
+    /// Select one of the 12 curated theme presets and immediately update window backdrop & colors.
+    ///
+    /// Dual-polarity gradient presets preserve the user's current `AppearanceMode` polarity so
+    /// clicking a dark gradient preview never flashes back to light mode.
     pub(super) fn set_theme_preset(
         &mut self,
         preset: ThemePreset,
@@ -626,16 +691,23 @@ impl ShellView {
     ) {
         self.theme_preset = preset;
         match preset {
-            ThemePreset::GoogleDark | ThemePreset::FrostedObsidian => {
+            ThemePreset::GoogleDark
+            | ThemePreset::EspressoDark
+            | ThemePreset::MidnightNord
+            | ThemePreset::FrostedObsidian => {
                 self.appearance_mode = AppearanceMode::Dark;
             }
-            ThemePreset::GoogleLight | ThemePreset::FrostedLight => {
+            ThemePreset::GoogleLight
+            | ThemePreset::WarmPaper
+            | ThemePreset::NordicFrost
+            | ThemePreset::FrostedLight => {
                 self.appearance_mode = AppearanceMode::Light;
             }
-            ThemePreset::AuroraGlass | ThemePreset::MistGradient => {
-                if self.appearance_mode == AppearanceMode::Dark {
-                    self.appearance_mode = AppearanceMode::Light;
-                }
+            ThemePreset::AuroraGlass
+            | ThemePreset::MistGradient
+            | ThemePreset::SunsetGlass
+            | ThemePreset::SakuraGlass => {
+                // Keep Light / Dark / System polarity intact for dual-polarity gradient themes.
             }
         }
         self.refresh_palette();
@@ -701,6 +773,222 @@ impl ShellView {
         self.sync_window_theme(window, cx);
         self.persist_prefs();
         cx.notify();
+    }
+
+    /// Apply a curated UI + Mono [`fonts::FontScheme`] pairing immediately and persist.
+    pub(super) fn set_font_scheme(
+        &mut self,
+        scheme: fonts::FontScheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ui_font = scheme.ui_font().map(str::to_string);
+        self.mono_font = scheme.mono_font().map(str::to_string);
+        self.sync_window_theme(window, cx);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Scan `~/.zenpie/data/fonts/` once on startup, register cached open-source TTF/OTF files
+    /// live into GPUI, and hydrate the installed font lookup set.
+    fn load_cached_fonts_once(&mut self, cx: &mut Context<Self>) {
+        self.fonts_initialized = true;
+        if let Some(dir) = font_store::fonts_dir() {
+            let cached = font_store::read_cached_font_files(&dir);
+            if !cached.is_empty() {
+                let payloads: Vec<Cow<'static, [u8]>> =
+                    cached.into_iter().map(Cow::Owned).collect();
+                if let Err(err) = cx.text_system().add_fonts(payloads) {
+                    tracing::warn!(error = %err, "failed to register cached local fonts");
+                }
+            }
+        }
+        self.refresh_installed_fonts(cx);
+    }
+
+    /// Refresh the cached case-insensitive installed-font set from GPUI's live text system.
+    fn refresh_installed_fonts(&mut self, cx: &App) {
+        let names = cx.text_system().all_font_names();
+        self.installed_fonts = font_store::installed_font_set(&names);
+    }
+
+    pub(super) fn is_font_downloading(&self, family: &str) -> bool {
+        self.downloading_fonts
+            .contains(&font_store::normalize_family(family))
+    }
+
+    pub(super) fn is_scheme_downloading(&self, scheme: fonts::FontScheme) -> bool {
+        [scheme.ui_font(), scheme.mono_font()]
+            .into_iter()
+            .flatten()
+            .any(|fam| self.is_font_downloading(fam))
+    }
+
+    /// Select a UI sans font: applies immediately if installed, or downloads & registers live
+    /// into `~/.zenpie/data/fonts/` when backed by a verified open-source font entry.
+    pub(super) fn select_ui_font(
+        &mut self,
+        font: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_download_error = None;
+        let Some(family) = font.filter(|s| !s.trim().is_empty()) else {
+            self.set_ui_font(None, window, cx);
+            return;
+        };
+        if font_store::is_font_installed(&self.installed_fonts, &family) {
+            self.set_ui_font(Some(family), window, cx);
+            return;
+        }
+        if let Some(spec) = font_store::find_downloadable(&family) {
+            self.download_and_apply_fonts(
+                vec![spec],
+                PendingFontSelection::Ui(spec.family.to_string()),
+                window,
+                cx,
+            );
+        } else {
+            self.font_download_error = Some(format!("当前系统未安装字体「{family}」"));
+            cx.notify();
+        }
+    }
+
+    /// Select a monospace font: applies immediately if installed, or downloads & registers live
+    /// into `~/.zenpie/data/fonts/` when backed by a verified open-source font entry.
+    pub(super) fn select_mono_font(
+        &mut self,
+        font: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_download_error = None;
+        let Some(family) = font.filter(|s| !s.trim().is_empty()) else {
+            self.set_mono_font(None, window, cx);
+            return;
+        };
+        if font_store::is_font_installed(&self.installed_fonts, &family) {
+            self.set_mono_font(Some(family), window, cx);
+            return;
+        }
+        if let Some(spec) = font_store::find_downloadable(&family) {
+            self.download_and_apply_fonts(
+                vec![spec],
+                PendingFontSelection::Mono(spec.family.to_string()),
+                window,
+                cx,
+            );
+        } else {
+            self.font_download_error = Some(format!("当前系统未安装字体「{family}」"));
+            cx.notify();
+        }
+    }
+
+    /// Select a curated [`fonts::FontScheme`]: applies immediately if ready, or downloads any
+    /// missing open-source fonts in the background and registers + applies them without restart.
+    pub(super) fn select_font_scheme(
+        &mut self,
+        scheme: fonts::FontScheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_download_error = None;
+        match font_store::missing_downloadables_for_scheme(scheme, &self.installed_fonts) {
+            Ok(missing) if missing.is_empty() => {
+                self.set_font_scheme(scheme, window, cx);
+            }
+            Ok(missing) => {
+                self.download_and_apply_fonts(
+                    missing,
+                    PendingFontSelection::Scheme(scheme),
+                    window,
+                    cx,
+                );
+            }
+            Err(_) if self.installed_fonts.is_empty() => {
+                // Headless / unenumerated font backend fallback.
+                self.set_font_scheme(scheme, window, cx);
+            }
+            Err(unavailable) => {
+                self.font_download_error = Some(format!(
+                    "当前系统未安装所需字体：{}",
+                    unavailable.join("、")
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    fn download_and_apply_fonts(
+        &mut self,
+        specs: Vec<&'static font_store::DownloadableFont>,
+        target: PendingFontSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dir) = font_store::fonts_dir() else {
+            self.font_download_error = Some("无法定位本地字体缓存目录 ~/.zenpie/data/fonts".into());
+            cx.notify();
+            return;
+        };
+        let keys: Vec<String> = specs
+            .iter()
+            .map(|spec| font_store::normalize_family(spec.family))
+            .collect();
+        for key in &keys {
+            self.downloading_fonts.insert(key.clone());
+        }
+        self.font_download_error = None;
+        cx.notify();
+
+        self.font_download_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let download_result = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut blobs = Vec::with_capacity(specs.len());
+                    for spec in specs {
+                        let (_path, bytes) = font_store::download_font_blocking(spec, &dir)?;
+                        blobs.push(bytes);
+                    }
+                    Ok::<Vec<Vec<u8>>, String>(blobs)
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.font_download_task = None;
+                for key in &keys {
+                    this.downloading_fonts.remove(key);
+                }
+                match download_result {
+                    Ok(blobs) => {
+                        let payloads: Vec<Cow<'static, [u8]>> =
+                            blobs.into_iter().map(Cow::Owned).collect();
+                        if let Err(err) = cx.text_system().add_fonts(payloads) {
+                            this.font_download_error = Some(format!("注册下载字体失败：{err}"));
+                            cx.notify();
+                            return;
+                        }
+                        this.refresh_installed_fonts(cx);
+                        this.font_download_error = None;
+                        match target {
+                            PendingFontSelection::Ui(fam) => {
+                                this.set_ui_font(Some(fam), window, cx);
+                            }
+                            PendingFontSelection::Mono(fam) => {
+                                this.set_mono_font(Some(fam), window, cx);
+                            }
+                            PendingFontSelection::Scheme(scheme) => {
+                                this.set_font_scheme(scheme, window, cx);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        this.font_download_error = Some(err);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
     }
 
     /// Set exact text scale (`0.90..=1.25`) and immediately update `rem_size` & `Theme`.
@@ -1130,6 +1418,10 @@ impl ShellView {
                                 .child(hint),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if state::dismiss_applied_ota_hint(&mut this.ota_hint) {
+                                this.ota_hint_dismiss_task = None;
+                                this.ota_hint_dismiss_pending = false;
+                            }
                             this.goto(PageId::Settings(SettingsSection::Storage));
                             cx.notify();
                         })),
@@ -1714,14 +2006,78 @@ impl ShellView {
         for &preset in ThemePreset::ALL {
             let active = self.theme_preset == preset;
             let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
+            let preview_grad = preset.preview_gradient(dark_preview);
             let hover_bg = state_layer_hover(p, active);
+            let mut swatch = div()
+                .h(px(56.))
+                .w_full()
+                .rounded(px(10.))
+                .p(px(5.))
+                .border_1()
+                .border_color(c(p.hairline).opacity(0.65))
+                .flex()
+                .gap(px(5.));
+            if let Some(grad) = preview_grad {
+                swatch = swatch.bg(linear_gradient(
+                    grad.angle_deg,
+                    linear_color_stop(c(grad.start_rgb), 0.0),
+                    linear_color_stop(c(grad.end_rgb), 1.0),
+                ));
+            } else {
+                swatch = swatch.bg(c(shell_rgb));
+            }
+            swatch = swatch
+                .child(
+                    div()
+                        .w(px(46.))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap(px(4.))
+                        .child(div().h(px(8.)).w_full().rounded_full().bg(c(pill_rgb)))
+                        .child(
+                            div()
+                                .h(px(6.))
+                                .w(px(32.))
+                                .rounded_full()
+                                .bg(c(canvas_rgb).opacity(0.6)),
+                        )
+                        .child(
+                            div()
+                                .h(px(6.))
+                                .w(px(26.))
+                                .rounded_full()
+                                .bg(c(canvas_rgb).opacity(0.4)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(8.))
+                        .bg(c(canvas_rgb))
+                        .p(px(6.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .h(px(6.))
+                                .w(px(54.))
+                                .rounded_full()
+                                .bg(c(p.accent).opacity(0.7)),
+                        )
+                        .child(div().h(px(5.)).w_full().rounded_full().bg(c(shell_rgb))),
+                );
+
             theme_grid = theme_grid.child(
                 div()
                     .id(SharedString::from(format!(
                         "settings-theme-{}",
                         preset.as_key()
                     )))
-                    .w(px(236.))
+                    .w(px(252.))
                     .p(px(12.))
                     .rounded(px(14.))
                     .cursor_pointer()
@@ -1736,63 +2092,7 @@ impl ShellView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(
-                        div()
-                            .h(px(56.))
-                            .w_full()
-                            .rounded(px(10.))
-                            .p(px(5.))
-                            .bg(c(shell_rgb))
-                            .border_1()
-                            .border_color(c(p.hairline).opacity(0.65))
-                            .flex()
-                            .gap(px(5.))
-                            .child(
-                                div()
-                                    .w(px(46.))
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .gap(px(4.))
-                                    .child(div().h(px(8.)).w_full().rounded_full().bg(c(pill_rgb)))
-                                    .child(
-                                        div()
-                                            .h(px(6.))
-                                            .w(px(32.))
-                                            .rounded_full()
-                                            .bg(c(canvas_rgb).opacity(0.6)),
-                                    )
-                                    .child(
-                                        div()
-                                            .h(px(6.))
-                                            .w(px(26.))
-                                            .rounded_full()
-                                            .bg(c(canvas_rgb).opacity(0.4)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .h_full()
-                                    .rounded(px(8.))
-                                    .bg(c(canvas_rgb))
-                                    .p(px(6.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .h(px(6.))
-                                            .w(px(54.))
-                                            .rounded_full()
-                                            .bg(c(p.accent).opacity(0.7)),
-                                    )
-                                    .child(
-                                        div().h(px(5.)).w_full().rounded_full().bg(c(shell_rgb)),
-                                    ),
-                            ),
-                    )
+                    .child(swatch)
                     .child(
                         div()
                             .flex()
@@ -1899,11 +2199,245 @@ impl ShellView {
             })
             .map_or(1, |(i, _)| i);
 
-        let cur_ui_font = self.ui_font.as_deref().unwrap_or("");
-        let mut ui_font_row = div().flex().flex_wrap().gap(px(8.));
-        for &(val, label) in fonts::UI_PRESETS {
-            let active = cur_ui_font == val;
+        let mut font_scheme_grid = div().flex().flex_wrap().gap(px(12.));
+        for &scheme in fonts::FontScheme::ALL {
+            let active = scheme.matches(self.ui_font.as_deref(), self.mono_font.as_deref());
+            let downloading = self.is_scheme_downloading(scheme);
+            let missing_downloadables =
+                font_store::missing_downloadables_for_scheme(scheme, &self.installed_fonts);
+            let needs_download = missing_downloadables
+                .as_ref()
+                .is_ok_and(|list| !list.is_empty());
             let hover_bg = state_layer_hover(p, active);
+            let ui_preview_family: SharedString = if font_store::is_font_installed(
+                &self.installed_fonts,
+                scheme.resolved_ui_font(),
+            ) {
+                scheme.resolved_ui_font().into()
+            } else {
+                fonts::default_ui_font().into()
+            };
+            let mono_preview_family: SharedString = if font_store::is_font_installed(
+                &self.installed_fonts,
+                scheme.resolved_mono_font(),
+            ) {
+                scheme.resolved_mono_font().into()
+            } else {
+                fonts::default_mono_font().into()
+            };
+            let status_badge: Option<AnyElement> = if active {
+                Some(
+                    Icon::new(IconName::Check)
+                        .size(px(15.))
+                        .text_color(c(p.on_primary_container))
+                        .into_any_element(),
+                )
+            } else if downloading {
+                Some(
+                    div()
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(c(p.surface_container_high))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            Icon::new(IconName::Loader)
+                                .size(px(11.))
+                                .text_color(c(p.accent_text)),
+                        )
+                        .child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .font_weight(weight(500))
+                                .text_color(c(p.accent_text))
+                                .whitespace_nowrap()
+                                .child("下载中…"),
+                        )
+                        .into_any_element(),
+                )
+            } else if needs_download {
+                Some(
+                    div()
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(c(p.surface_container_high))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .child(
+                            Icon::new(IconName::ArrowDown)
+                                .size(px(11.))
+                                .text_color(c(p.accent_text)),
+                        )
+                        .child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .font_weight(weight(500))
+                                .text_color(c(p.accent_text))
+                                .whitespace_nowrap()
+                                .child("点击下载"),
+                        )
+                        .into_any_element(),
+                )
+            } else if scheme.is_downloadable_scheme() {
+                Some(
+                    div()
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(c(p.ok).opacity(if p.is_dark() { 0.18 } else { 0.12 }))
+                        .child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .font_weight(weight(500))
+                                .text_color(c(p.ok))
+                                .whitespace_nowrap()
+                                .child("已就绪"),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                None
+            };
+
+            font_scheme_grid = font_scheme_grid.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-font-scheme-{}",
+                        scheme.as_key()
+                    )))
+                    .w(px(252.))
+                    .p(px(12.))
+                    .rounded(px(14.))
+                    .cursor_pointer()
+                    .bg(if active {
+                        c(p.primary_container)
+                    } else {
+                        c(p.surface_container)
+                    })
+                    .border_1()
+                    .border_color(if active { c(p.accent) } else { c(p.hairline) })
+                    .hover(move |d| d.bg(hover_bg))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                text(
+                                    type_scale::BODY,
+                                    if active {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    scheme.label(),
+                                )
+                                .font_weight(weight(600)),
+                            )
+                            .when_some(status_badge, |d, badge| d.child(badge)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(10.))
+                            .py(px(7.))
+                            .rounded(px(9.))
+                            .bg(if active {
+                                c(p.canvas).opacity(if p.is_dark() { 0.35 } else { 0.72 })
+                            } else {
+                                c(p.surface_container_high)
+                            })
+                            .flex()
+                            .items_baseline()
+                            .gap(px(5.))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .font_family(ui_preview_family)
+                                    .text_size(scaled_rem(15.))
+                                    .font_weight(weight(600))
+                                    .line_height(scaled_rem(20.))
+                                    .text_color(c(if active {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .whitespace_nowrap()
+                                    .child("Aa 简体中文"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(scaled_rem(12.))
+                                    .text_color(c(if active {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_tertiary
+                                    }))
+                                    .child("·"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(mono_preview_family)
+                                    .text_size(scaled_rem(13.))
+                                    .line_height(scaled_rem(18.))
+                                    .text_color(c(if active {
+                                        p.on_primary_container
+                                    } else {
+                                        p.accent_text
+                                    }))
+                                    .whitespace_nowrap()
+                                    .child("0123"),
+                            ),
+                    )
+                    .child(
+                        text(
+                            type_scale::SUB,
+                            if active {
+                                p.on_primary_container
+                            } else {
+                                p.text_secondary
+                            },
+                            scheme.subtitle(),
+                        )
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis(),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.select_font_scheme(scheme, window, cx);
+                    })),
+            );
+        }
+
+        let cur_ui_font = self.ui_font.as_deref().unwrap_or("");
+        let visible_ui_presets =
+            font_store::filter_visible_presets(fonts::UI_PRESETS, &self.installed_fonts);
+        let mut ui_font_row = div().flex().flex_wrap().gap(px(8.));
+        for (val, label, availability) in visible_ui_presets {
+            let active = cur_ui_font == val;
+            let downloading = !val.is_empty() && self.is_font_downloading(val);
+            let downloadable_spec = match availability {
+                font_store::FontAvailability::Downloadable(spec) => Some(spec),
+                _ => None,
+            };
+            let hover_bg = state_layer_hover(p, active);
+            let chip_family: SharedString = if val.is_empty() || downloadable_spec.is_some() {
+                fonts::default_ui_font().into()
+            } else {
+                val.into()
+            };
             let next_font = if val.is_empty() {
                 None
             } else {
@@ -1927,6 +2461,21 @@ impl ShellView {
                     .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .items_center()
+                    .gap(px(5.))
+                    .when(downloading, |d| {
+                        d.child(
+                            Icon::new(IconName::Loader)
+                                .size(px(12.))
+                                .text_color(c(p.accent_text)),
+                        )
+                    })
+                    .when(!downloading && downloadable_spec.is_some(), |d| {
+                        d.child(
+                            Icon::new(IconName::ArrowDown)
+                                .size(px(12.))
+                                .text_color(c(p.accent_text)),
+                        )
+                    })
                     .child(
                         text(
                             type_scale::SUB,
@@ -1937,23 +2486,54 @@ impl ShellView {
                             },
                             label,
                         )
+                        .font_family(chip_family)
                         .font_weight(weight(if active {
                             600
                         } else {
                             400
                         })),
                     )
+                    .when(downloading, |d| {
+                        d.child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .text_color(c(p.accent_text))
+                                .whitespace_nowrap()
+                                .child("下载中…"),
+                        )
+                    })
+                    .when(!downloading && downloadable_spec.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .text_color(c(p.text_tertiary))
+                                .whitespace_nowrap()
+                                .child("可下载"),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_ui_font(next_font.clone(), window, cx);
+                        this.select_ui_font(next_font.clone(), window, cx);
                     })),
             );
         }
 
         let cur_mono_font = self.mono_font.as_deref().unwrap_or("");
+        let visible_mono_presets =
+            font_store::filter_visible_presets(fonts::MONO_PRESETS, &self.installed_fonts);
         let mut mono_font_row = div().flex().flex_wrap().gap(px(8.));
-        for &(val, label) in fonts::MONO_PRESETS {
+        for (val, label, availability) in visible_mono_presets {
             let active = cur_mono_font == val;
+            let downloading = !val.is_empty() && self.is_font_downloading(val);
+            let downloadable_spec = match availability {
+                font_store::FontAvailability::Downloadable(spec) => Some(spec),
+                _ => None,
+            };
             let hover_bg = state_layer_hover(p, active);
+            let chip_family: SharedString = if val.is_empty() || downloadable_spec.is_some() {
+                fonts::default_mono_font().into()
+            } else {
+                val.into()
+            };
             let next_font = if val.is_empty() {
                 None
             } else {
@@ -1977,6 +2557,21 @@ impl ShellView {
                     .hover(move |d| d.bg(hover_bg))
                     .flex()
                     .items_center()
+                    .gap(px(5.))
+                    .when(downloading, |d| {
+                        d.child(
+                            Icon::new(IconName::Loader)
+                                .size(px(12.))
+                                .text_color(c(p.accent_text)),
+                        )
+                    })
+                    .when(!downloading && downloadable_spec.is_some(), |d| {
+                        d.child(
+                            Icon::new(IconName::ArrowDown)
+                                .size(px(12.))
+                                .text_color(c(p.accent_text)),
+                        )
+                    })
                     .child(
                         text(
                             type_scale::SUB,
@@ -1987,19 +2582,39 @@ impl ShellView {
                             },
                             label,
                         )
+                        .font_family(chip_family)
                         .font_weight(weight(if active {
                             600
                         } else {
                             400
                         })),
                     )
+                    .when(downloading, |d| {
+                        d.child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .text_color(c(p.accent_text))
+                                .whitespace_nowrap()
+                                .child("下载中…"),
+                        )
+                    })
+                    .when(!downloading && downloadable_spec.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_size(scaled_rem(11.))
+                                .text_color(c(p.text_tertiary))
+                                .whitespace_nowrap()
+                                .child("可下载"),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_mono_font(next_font.clone(), window, cx);
+                        this.select_mono_font(next_font.clone(), window, cx);
                     })),
             );
         }
 
         let specimen = tonal_section(p)
+            .flex_shrink_0()
             .p(px(16.))
             .gap(px(6.))
             .child(text(
@@ -2019,6 +2634,7 @@ impl ShellView {
             ));
 
         let centered = div()
+            .flex_shrink_0()
             .w_full()
             .max_w(px(820.))
             .mx_auto()
@@ -2098,6 +2714,14 @@ impl ShellView {
                         div()
                             .flex()
                             .flex_col()
+                            .gap(px(10.))
+                            .child(text(type_scale::SUB, p.text_secondary, "预设字体方案"))
+                            .child(font_scheme_grid),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
                             .gap(px(8.))
                             .child(text(type_scale::SUB, p.text_secondary, "界面字体"))
                             .child(ui_font_row),
@@ -2114,6 +2738,9 @@ impl ShellView {
                             ))
                             .child(mono_font_row),
                     )
+                    .when_some(self.font_download_error.clone(), |col, err| {
+                        col.child(text(type_scale::SUB, p.error, err))
+                    })
                     .child(specimen),
             )
             .child(hairline_h(p))
@@ -2501,13 +3128,21 @@ impl ShellView {
         let p = self.palette();
         match decl_render(node) {
             DeclRender::KeyValue(label, value) => div()
+                .w_full()
+                .min_w_0()
                 .flex()
-                .child(div().w(px(size::FORM_LABEL_W)).child(text(
+                .items_start()
+                .gap(px(12.))
+                .child(div().w(px(size::FORM_LABEL_W)).flex_none().child(text(
                     type_scale::SUB,
                     p.text_secondary,
                     label,
                 )))
-                .child(text(type_scale::BODY, p.text_primary, value))
+                .child(div().flex_1().min_w_0().child(text(
+                    type_scale::BODY,
+                    p.text_primary,
+                    value,
+                )))
                 .into_any_element(),
             DeclRender::Table(columns, rows) => self.table(&columns, &rows).into_any_element(),
             DeclRender::Unsupported => div()
@@ -3000,8 +3635,14 @@ impl ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.fonts_initialized {
+            self.load_cached_fonts_once(cx);
+        }
         if self.theme_sync_needed {
             self.sync_window_theme(window, cx);
+        }
+        if self.ota_hint_dismiss_pending {
+            self.ensure_ota_dismiss_timer(cx);
         }
         let p = *self.palette();
         let width = f32::from(window.viewport_size().width);
