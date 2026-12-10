@@ -62,7 +62,7 @@ use super::routing::{
 use super::trace::{TraceBuilder, TraceTelemetry, hop};
 
 /// 单次模型请求的宿主侧总预算。
-const REQUEST_BUDGET: Duration = Duration::from_secs(600);
+pub(crate) const REQUEST_BUDGET: Duration = Duration::from_secs(600);
 /// 控制面（路由、目录、工具调用）预算。
 const CONTROL_BUDGET: Duration = Duration::from_secs(60);
 

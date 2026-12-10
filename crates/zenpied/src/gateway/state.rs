@@ -309,6 +309,8 @@ impl Shared {
             .max_instances;
         let runtime_cfg = zenpie_host::wasm::RuntimeConfig {
             protocol_max_instances,
+            // provider.call 等上游回复的时间按单次推理请求的预算算
+            provider_call_timeout: super::inference::REQUEST_BUDGET,
             ..zenpie_host::wasm::RuntimeConfig::default()
         };
         let loader = Loader::new(WasmRuntime::new(runtime_cfg), Arc::clone(&bus), services)

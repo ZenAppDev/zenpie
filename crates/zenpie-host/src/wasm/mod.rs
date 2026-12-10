@@ -66,6 +66,11 @@ pub struct RuntimeConfig {
     pub default_call_timeout: Duration,
     /// 单次调用超时的宿主硬上限。
     pub max_call_timeout: Duration,
+    /// `provider` 插件的单次调用超时（缺省值兼硬上限）。
+    ///
+    /// 非流式推理要等上游生成完整个回复才拿到响应头，`provider.call` 在这之前一直挂在 `http-send` 上，
+    /// 所以按单次推理请求的预算给，不用通用的 `default_call_timeout`；调用方 `CallContext` 的预算仍会再收窄。
+    pub provider_call_timeout: Duration,
     /// 提前返回后的无进展超时（§5.6 第 4 条）。
     pub stream_idle_timeout: Duration,
     /// 默认线性内存上限（MiB，§3 默认 64）。
@@ -87,6 +92,7 @@ impl Default for RuntimeConfig {
             runtime_fuel: 50_000_000,
             default_call_timeout: Duration::from_secs(15),
             max_call_timeout: Duration::from_secs(120),
+            provider_call_timeout: Duration::from_secs(600),
             stream_idle_timeout: Duration::from_secs(60),
             default_memory_mb: 64,
             max_memory_mb: 256,
@@ -192,19 +198,15 @@ impl WasmRuntime {
         mut services: HostServices,
     ) -> Arc<WasmPlugin> {
         let limits = &manifest.limits;
-        let timeout = limits
-            .call_timeout_ms
-            .map_or(self.config.default_call_timeout, |ms| {
-                Duration::from_millis(u64::from(ms))
-            })
-            .min(self.config.max_call_timeout);
+        let slots: Vec<Slot> = manifest.modules.iter().map(|m| m.slot).collect();
+        let is_provider = slots.contains(&Slot::Provider);
+        let timeout = call_timeout(&self.config, limits.call_timeout_ms, is_provider);
         let idle = limits
             .idle_reclaim_secs
             .map_or(self.config.default_idle_reclaim, |s| {
                 Duration::from_secs(u64::from(s))
             });
         let memory_limit = self.memory_limit_mb(manifest) as usize * 1024 * 1024;
-        let slots: Vec<Slot> = manifest.modules.iter().map(|m| m.slot).collect();
         let max_permits = if slots.contains(&Slot::Protocol) {
             self.config
                 .protocol_max_instances
@@ -223,7 +225,7 @@ impl WasmRuntime {
             env: Arc::new(PluginEnv {
                 plugin_id: manifest.id.clone(),
                 caps: manifest.capabilities.clone(),
-                is_provider: slots.contains(&Slot::Provider),
+                is_provider,
                 services,
             }),
             slots,
@@ -236,6 +238,24 @@ impl WasmRuntime {
             stats: Stats::default(),
         })
     }
+}
+
+/// 解析插件的单次调用超时：`[limits].call_timeout_ms` 只是期望值，由宿主钳制。
+///
+/// `provider` 插件缺省即用 `provider_call_timeout`，硬上限取它与通用上限中较大的一个；
+/// 其他插件缺省用 `default_call_timeout`，硬上限是 `max_call_timeout`。
+fn call_timeout(config: &RuntimeConfig, declared_ms: Option<u32>, is_provider: bool) -> Duration {
+    let (default, cap) = if is_provider {
+        (
+            config.provider_call_timeout,
+            config.provider_call_timeout.max(config.max_call_timeout),
+        )
+    } else {
+        (config.default_call_timeout, config.max_call_timeout)
+    };
+    declared_ms
+        .map_or(default, |ms| Duration::from_millis(u64::from(ms)))
+        .min(cap)
 }
 
 struct ModuleInner {
@@ -663,5 +683,33 @@ impl SlotHandler for WasmSlotHandler {
 
     fn wasm_plugin(&self) -> Option<Arc<WasmPlugin>> {
         Some(Arc::clone(&self.plugin))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RuntimeConfig, call_timeout};
+    use std::time::Duration;
+
+    #[test]
+    fn provider_calls_default_to_the_request_budget() {
+        let cfg = RuntimeConfig {
+            provider_call_timeout: Duration::from_secs(600),
+            ..RuntimeConfig::default()
+        };
+        let s = Duration::from_secs;
+        // 未声明 call_timeout_ms 的 provider 插件不再落到通用的 15 s
+        assert_eq!(call_timeout(&cfg, None, true), s(600));
+        // 声明 600 s 的 provider 插件能用满预算，而不是被通用上限 120 s 钳住
+        assert_eq!(call_timeout(&cfg, Some(600_000), true), s(600));
+        assert_eq!(call_timeout(&cfg, Some(3_600_000), true), s(600));
+        // 插件自己收窄的期望照样生效
+        assert_eq!(call_timeout(&cfg, Some(5_000), true), s(5));
+        // 其他槽位不变
+        assert_eq!(call_timeout(&cfg, None, false), cfg.default_call_timeout);
+        assert_eq!(
+            call_timeout(&cfg, Some(600_000), false),
+            cfg.max_call_timeout
+        );
     }
 }

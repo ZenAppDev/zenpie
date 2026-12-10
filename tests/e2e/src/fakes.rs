@@ -22,6 +22,8 @@ pub struct FakeResponse {
     pub chunks: Vec<Bytes>,
     /// 每块之间的间隔。
     pub chunk_delay: Duration,
+    /// 返回响应头之前的等待（模拟非流式上游生成完整回复才回头）。
+    pub head_delay: Duration,
 }
 
 impl FakeResponse {
@@ -37,6 +39,7 @@ impl FakeResponse {
             headers: Vec::new(),
             chunks: vec![body.into()],
             chunk_delay: Duration::ZERO,
+            head_delay: Duration::ZERO,
         }
     }
 
@@ -47,7 +50,14 @@ impl FakeResponse {
             headers: vec![("content-type".into(), b"text/event-stream".to_vec())],
             chunks,
             chunk_delay: delay,
+            head_delay: Duration::ZERO,
         }
+    }
+
+    /// 等 `delay` 之后才返回响应头。
+    pub fn with_head_delay(mut self, delay: Duration) -> Self {
+        self.head_delay = delay;
+        self
     }
 }
 
@@ -145,6 +155,9 @@ impl HttpTransport for FakeHttp {
                 once.or_else(|| inner.fallback.get(&req.url).cloned())
             };
             let resp = resp.unwrap_or_else(|| FakeResponse::status(404, "no fake route"));
+            if !resp.head_delay.is_zero() {
+                tokio::time::sleep(resp.head_delay).await;
+            }
             let (tx, body) = Body::channel(4);
             let chunks = resp.chunks;
             let delay = resp.chunk_delay;
