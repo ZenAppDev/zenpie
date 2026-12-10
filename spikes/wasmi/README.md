@@ -1,6 +1,6 @@
 # wasmi spike
 
-验证 [Core Wasm ABI 规范](../../docs/specs/core-wasm-abi.md) 在 `wasmi` 2.0.5 上可行，并采集第 2、4、5 项待决策所需的数据。
+验证 [Core Wasm ABI 规范](../../docs/architecture/03-plugin-abi.md) 在 `wasmi` 2.0.5 上可行，并采集第 2、4、5 项待决策所需的数据。
 结论与数据见 [docs/knowledge/wasmi-spike-results.md](../../docs/knowledge/wasmi-spike-results.md)。
 
 | 目录 | 内容 |

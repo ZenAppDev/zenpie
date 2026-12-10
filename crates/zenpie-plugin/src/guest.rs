@@ -1,5 +1,5 @@
 //! Wasm 端运行时胶水（`wasm32-unknown-unknown`），严格按 Core Wasm ABI 规范实现
-//! （[`docs/specs/core-wasm-abi.md`](../../../docs/specs/core-wasm-abi.md)）。
+//! （[`docs/architecture/03-plugin-abi.md`](../../../docs/architecture/03-plugin-abi.md) §4）。
 //!
 //! 作者不直接碰指针：
 //! - ABI `1.0` 插件使用 [`crate::abi_section!`]、[`crate::export!`] 与 [`host`]；

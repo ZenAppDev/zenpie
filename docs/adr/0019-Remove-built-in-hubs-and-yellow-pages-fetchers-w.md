@@ -21,7 +21,7 @@ ADR-0018 将 `core/mcp-hub` 与 `core/skills-hub` 恢复为 `ZenAppDev/zenpie-pl
 
 彻底删除宿主内置 MCP/Skills 运行时、黄页抓取器和共用磁盘 `CatalogCache`，将全部中枢逻辑与多源黄页下沉至独立插件。同时不新增第 9 槽位，建立“原生透传/互转 + 插件模拟回退”的混合 WebSearch 架构：
 
-1. **彻底移除宿主内置 MCP/Skills 回退与 `CatalogCache`**：删除网关内置 `mcp_hub.rs`、宿主 `catalog_cache.rs`、硬编码精选 MCP 清单、`skills.sh`/GitHub 发现逻辑与桌面端“预装核心功能”内置开关；`GatewayConfig::load`（`crates/zenpie-core/src/config.rs`）仅保留一次性单向只读迁移垫片，将旧 `mcp`/`search` 配置迁入 `plugin_settings["mcp-hub"]["default"]` 且不再写回旧段。未激活对应独占插件时，`/mcp` 与 `LocalHost::call_skills` 返回明确拒绝错误，桌面端展示一键前往插件中心安装的空态引导。
+1. **彻底移除宿主内置 MCP/Skills 回退与 `CatalogCache`**：删除网关内置 `mcp_hub.rs`、宿主 `catalog_cache.rs`、硬编码精选 MCP 清单、`skills.sh`/GitHub 发现逻辑与桌面端“预装核心功能”内置开关。未激活对应独占插件时，`/mcp` 与 `LocalHost::call_skills` 返回明确拒绝错误，桌面端展示一键前往插件市场安装的空态引导。
 2. **多源黄页 100% 下沉至独立插件（零 ABI 破坏）**：
    - `core/mcp-hub`（v1.2.0）接管 Curated（`catalogs/mcp-curated.json`）、Official MCP Registry、Glama 与 Smithery 全部 4 个黄页源的检索与预览，通过 `ui-decl::invoke-action`（`registry-capabilities`/`registry-sources`/`registry-search`/`registry-preview`）对外提供；`crates/zenpie-gateway/src/gateway/mcp_registry.rs` 仅保留宿主 `HttpPolicy` / 安全头二次复核与基于 `sha256` 的防 TOCTOU `confirm` 提交原语。
    - `core/skills-hub`（v1.2.0）接管 `skills.sh` 搜索与 GitHub 仓库/提交发现（`skills-capabilities`/`skills-search`/`skills-discover`），且刻意不申请 `raw.githubusercontent.com` 权限；`crates/zenpie-agent/src/host.rs` 为 `LocalHost` 接线可热替换的 `ReqwestTransport` 并注入 `now_unix_secs`，由 `crates/zenpie-agent/src/skills_discovery.rs` 直接按固定 40 位 commit SHA 拉取有界原始文件并执行静态安全审阅与落盘锁提交。

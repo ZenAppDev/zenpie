@@ -132,13 +132,13 @@
 </head>
 <body>
   <div class="frame">
-    <p class="eyebrow">Architecture · Pure Rust Microkernel</p>
-    <h1>ZenPie dual-host plugin loader and agent hub</h1>
+    <p class="eyebrow">Architecture · Pure Rust Microkernel · <a href="https://zenappdev.com/" style="color:inherit;text-decoration:none;">zenappdev.com</a></p>
+    <h1>ZenPie unified single-binary plugin loader and agent hub</h1>
 
     <div class="diagram-container">
       <svg viewBox="0 0 1280 700" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="zenpie-architecture-title zenpie-architecture-desc">
-        <title id="zenpie-architecture-title">ZenPie dual-host plugin loader and agent hub</title>
-        <desc id="zenpie-architecture-desc">Architecture overview. Left: ZenPie Desktop at the bottom hosts the local zenpie-agent, which runs skills-hub and agent.* plugins and syncs your coding agents. Middle: the zero-C Rust zenpied Core at the bottom serves the agents' /v1/* and /mcp data plane on :3625, takes desktop admin calls on :3626, and drives the mcp-hub with WebSearch and the router with provider plugins. Right: discovery registries, upstream LLM and MCP services, and peer nodes. zenpied Core exchanges single-hop, non-transitive traffic with peer nodes in both directions on :3625. ZenPie Desktop manages peer nodes directly through their admin planes only after the user opts in.</desc>
+        <title id="zenpie-architecture-title">ZenPie unified single-binary plugin loader and agent hub</title>
+        <desc id="zenpie-architecture-desc">Architecture overview (https://zenappdev.com/). Left: ZenPie Desktop (--gui) hosts the local zenpie-agent running skills-hub and agent.* plugins and syncs your coding tools. Middle: the zero-C Rust ZENPIE GATEWAY (zenpie serve) serves /v1/* and /mcp on :3625, takes admin calls on :3626, and runs all 7 gateway slots (router, mcp, protocol, provider, tools, middleware, observer; 9 slots total with skills and agent). Right: discovery registries, upstream LLM and MCP services, and remote Docker servers paired via zenpie://connect.</desc>
         <defs>
           <linearGradient id="g-core" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" class="stop-top"/>
@@ -168,24 +168,24 @@
         <text class="t-zone" x="192" y="103.5" text-anchor="middle">LOCAL DESKTOP · ZENPIE-AGENT</text>
         <rect class="zone" x="448" y="100" width="416" height="456" rx="14" filter="url(#soft)"/>
         <rect class="chip" x="558.5" y="91" width="195" height="18" rx="9"/>
-        <text class="t-zone" x="656" y="103.5" text-anchor="middle">ZENPIED GATEWAY · ZERO-C RUST</text>
+        <text class="t-zone" x="656" y="103.5" text-anchor="middle">ZENPIE GATEWAY · ZERO-C RUST</text>
         <rect class="zone" x="984" y="100" width="272" height="456" rx="14" filter="url(#soft)"/>
-        <rect class="chip" x="1043" y="91" width="154" height="18" rx="9"/>
-        <text class="t-zone" x="1120" y="103.5" text-anchor="middle">ECOSYSTEM &amp; FEDERATION</text>
+        <rect class="chip" x="1035" y="91" width="170" height="18" rx="9"/>
+        <text class="t-zone" x="1120" y="103.5" text-anchor="middle">ECOSYSTEM &amp; REMOTE SERVERS</text>
         <!-- Connectors (13 orthogonal routes, zero crossings; drawn before nodes) -->
         <!-- 1. ZenPie Desktop -> skills-hub (local host) -->
         <path class="l l-admin" d="M 192,436 V 358" marker-end="url(#arrow-steel)"/>
         <!-- 2. skills-hub -> Your Agents (plan-only sync) -->
         <path class="l l-admin" d="M 192,284 V 214" marker-end="url(#arrow-steel)"/>
-        <!-- 3. ZenPie Desktop -> zenpied Core (admin plane :3626) -->
+        <!-- 3. ZenPie Desktop -> ZENPIE GATEWAY (admin plane :3626) -->
         <path class="l l-admin" d="M 320,480 H 470" marker-end="url(#arrow-steel)"/>
-        <!-- 4. skills-hub -> zenpied Core (local read-only skills index) -->
+        <!-- 4. skills-hub -> ZENPIE GATEWAY (local read-only skills index) -->
         <path class="l l-disc" d="M 320,320 H 512 Q 520,320 520,328 V 434" marker-end="url(#arrow-steel)"/>
-        <!-- 5. Your Agents -> zenpied Core (primary data plane /v1/* + /mcp) -->
+        <!-- 5. Your Agents -> ZENPIE GATEWAY (primary data plane /v1/* + /mcp) -->
         <path class="l l-primary" d="M 320,176 H 552 Q 560,176 560,184 V 434" marker-end="url(#arrow-cobalt)"/>
-        <!-- 6. zenpied Core -> router + provider.* -->
+        <!-- 6. ZENPIE GATEWAY -> router + provider.* -->
         <path class="l l-admin" d="M 748,436 V 358" marker-end="url(#arrow-steel)"/>
-        <!-- 7. zenpied Core -> mcp-hub + WebSearch -->
+        <!-- 7. ZENPIE GATEWAY -> mcp-hub + WebSearch -->
         <path class="l l-admin" d="M 608,436 V 184 Q 608,176 616,176 H 654" marker-end="url(#arrow-steel)"/>
         <!-- 8. mcp-hub -> Discovery Registries (MCP Registry) -->
         <path class="l l-disc" d="M 840,168 H 998" marker-end="url(#arrow-steel)"/>
@@ -193,12 +193,12 @@
         <path class="l l-admin" d="M 840,196 H 884 Q 892,196 892,204 V 232 Q 892,240 900,240 H 1112 Q 1120,240 1120,248 V 282" marker-end="url(#arrow-steel)"/>
         <!-- 10. router -> Upstream LLMs & MCP (HTTPS SSE) -->
         <path class="l l-admin" d="M 840,320 H 998" marker-end="url(#arrow-steel)"/>
-        <!-- 11. zenpied Core <-> Peer Nodes (bidirectional 1-hop data plane) -->
+        <!-- 11. ZENPIE GATEWAY <-> Remote Servers (bidirectional 1-hop data plane) -->
         <path class="l l-peer" d="M 842,480 H 998" marker-start="url(#arrow-cobalt-start)" marker-end="url(#arrow-cobalt)"/>
-        <!-- 12. ZenPie Desktop -> Peer Nodes (opt-in direct admin plane, bottom corridor) -->
+        <!-- 12. ZenPie Desktop -> Remote Servers (opt-in direct admin plane, bottom corridor) -->
         <path class="l l-direct" d="M 192,524 V 580 Q 192,588 200,588 H 1112 Q 1120,588 1120,580 V 526" marker-end="url(#arrow-steel)"/>
         <!-- 13. ZenPie Desktop -> Discovery Registries (ETag discovery, outer left + top corridor) -->
-        <path class="l l-disc" d="M 64,480 H 28 Q 20,480 20,472 V 68 Q 20,60 28,60 H 1188 Q 1196,60 1196,68 V 138" marker-end="url(#arrow-steel)"/>
+        <path class="l l-disc" d="M 64,480 H 28 Q 20,480 20,472 V 68 Q 20,60 28,60 H 1212 Q 1220,60 1220,68 V 138" marker-end="url(#arrow-steel)"/>
         <!-- Connector labels -->
         <rect class="chip" x="202.5" y="391" width="67" height="14" rx="7"/>
         <text class="t-label" x="236" y="401" text-anchor="middle">LOCAL HOST</text>
@@ -220,8 +220,8 @@
         <text class="t-label" x="1040" y="243" text-anchor="middle">MCP / SEARCH</text>
         <rect class="chip" x="893" y="299" width="62" height="14" rx="7"/>
         <text class="t-label" x="924" y="309" text-anchor="middle">HTTPS SSE</text>
-        <rect class="chip" x="869.5" y="459" width="109" height="14" rx="7"/>
-        <text class="t-label c-cobalt" x="924" y="469" text-anchor="middle">1-HOP PEER · :3625</text>
+        <rect class="chip" x="865.5" y="459" width="117" height="14" rx="7"/>
+        <text class="t-label c-cobalt" x="924" y="469" text-anchor="middle">1-HOP REMOTE · :3625</text>
         <rect class="chip" x="593.5" y="581" width="125" height="14" rx="7"/>
         <text class="t-label" x="656" y="591" text-anchor="middle">ADMIN DIRECT · OPT-IN</text>
         <rect class="chip" x="556" y="53" width="88" height="14" rx="7"/>
@@ -240,24 +240,24 @@
         <rect class="card card-core" x="64" y="436" width="256" height="88" rx="10" fill="url(#g-core)" filter="url(#glow)"/>
         <rect class="tag tag-core" x="74" y="445" width="29" height="13" rx="6.5"/>
         <text class="t-tag on-core" x="88.5" y="454" text-anchor="middle">GUI</text>
-        <text class="t-title on-core" x="192" y="482" text-anchor="middle">ZenPie Desktop</text>
-        <text class="t-sub on-core-sub" x="192" y="499" text-anchor="middle">gpui-kit · 4 templates · full GUI</text>
+        <text class="t-title on-core" x="192" y="482" text-anchor="middle">ZenPie Desktop (--gui)</text>
+        <text class="t-sub on-core-sub" x="192" y="499" text-anchor="middle">gpui-kit · 9 slots · 2D matrix</text>
         <rect class="card card-plugin" x="656" y="140" width="184" height="72" rx="10" filter="url(#soft)"/>
         <rect class="tag tag-base" x="666" y="149" width="34" height="13" rx="6.5"/>
-        <text class="t-tag" x="683" y="158" text-anchor="middle">EXCL</text>
+        <text class="t-tag" x="683" y="158" text-anchor="middle">CORE</text>
         <text class="t-title" x="748" y="178" text-anchor="middle">mcp-hub + WebSearch</text>
-        <text class="t-sub" x="748" y="195" text-anchor="middle">HTTP/stdio · static/dynamic</text>
+        <text class="t-sub" x="748" y="195" text-anchor="middle">4 yellow pages · tools.*</text>
         <rect class="card card-plugin" x="656" y="284" width="184" height="72" rx="10" filter="url(#soft)"/>
         <rect class="tag tag-base" x="666" y="293" width="39" height="13" rx="6.5"/>
         <text class="t-tag" x="685.5" y="302" text-anchor="middle">ROUTE</text>
         <text class="t-title" x="748" y="322" text-anchor="middle">router + provider.*</text>
-        <text class="t-sub" x="748" y="339" text-anchor="middle">KeyPool failover · SSE</text>
+        <text class="t-sub" x="748" y="339" text-anchor="middle">protocol · middleware · observer</text>
         <rect class="card card-core" x="472" y="436" width="368" height="88" rx="10" fill="url(#g-core)" filter="url(#glow)"/>
         <rect class="tag tag-core" x="482" y="445" width="34" height="13" rx="6.5"/>
         <text class="t-tag on-core" x="499" y="454" text-anchor="middle">CORE</text>
-        <text class="t-title on-core" x="656" y="476" text-anchor="middle">zenpied Core</text>
-        <text class="t-sub on-core-sub" x="656" y="493" text-anchor="middle">wasmi · ~/.zenpie/ · enc:v1:</text>
-        <text class="t-sub on-core-sub" x="656" y="507" text-anchor="middle">1-entry progressive · :3625</text>
+        <text class="t-title on-core" x="656" y="476" text-anchor="middle">ZENPIE GATEWAY (serve)</text>
+        <text class="t-sub on-core-sub" x="656" y="493" text-anchor="middle">wasmi · ~/.zenpie/ · enc:v1: · zenpie key</text>
+        <text class="t-sub on-core-sub" x="656" y="507" text-anchor="middle">:3625 AI API / MCP · :3626 Admin · zenappdev.com</text>
         <rect class="card card-ext" x="1000" y="140" width="240" height="72" rx="10" filter="url(#soft)"/>
         <rect class="tag tag-base" x="1010" y="149" width="39" height="13" rx="6.5"/>
         <text class="t-tag" x="1029.5" y="158" text-anchor="middle">INDEX</text>
@@ -269,10 +269,10 @@
         <text class="t-title" x="1120" y="322" text-anchor="middle">Upstream LLMs &amp; MCP</text>
         <text class="t-sub" x="1120" y="339" text-anchor="middle">model APIs · remote/stdio · search</text>
         <rect class="card card-peer" x="1000" y="436" width="240" height="88" rx="10" filter="url(#soft)"/>
-        <rect class="tag tag-base" x="1010" y="445" width="34" height="13" rx="6.5"/>
-        <text class="t-tag" x="1027" y="454" text-anchor="middle">PEER</text>
-        <text class="t-title" x="1120" y="482" text-anchor="middle">Peer Nodes (1-Hop)</text>
-        <text class="t-sub" x="1120" y="499" text-anchor="middle">symmetric zenpied · zone-isolated</text>
+        <rect class="tag tag-base" x="1010" y="445" width="44" height="13" rx="6.5"/>
+        <text class="t-tag" x="1032" y="454" text-anchor="middle">REMOTE</text>
+        <text class="t-title" x="1120" y="482" text-anchor="middle">Remote Servers (1-Hop)</text>
+        <text class="t-sub" x="1120" y="499" text-anchor="middle">Docker zenpie · zenpie://connect</text>
         <!-- Legend -->
         <line class="rule" x1="40" y1="626" x2="1240" y2="626"/>
         <text class="t-legend-h" x="40" y="646">LEGEND</text>
@@ -285,7 +285,7 @@
         <rect class="card card-ext" x="350" y="659" width="16" height="11" rx="3"/>
         <text class="t-legend" x="372" y="668">External service</text>
         <rect class="card card-peer" x="474" y="659" width="16" height="11" rx="3"/>
-        <text class="t-legend" x="496" y="668">Optional peer</text>
+        <text class="t-legend" x="496" y="668">Remote server</text>
         <line class="l l-primary" x1="584" y1="664" x2="614" y2="664" marker-end="url(#arrow-cobalt)"/>
         <text class="t-legend" x="622" y="668">Inference / MCP</text>
         <line class="l l-admin" x1="720" y1="664" x2="750" y2="664" marker-end="url(#arrow-steel)"/>
@@ -293,9 +293,9 @@
         <line class="l l-disc" x1="846" y1="664" x2="876" y2="664" marker-end="url(#arrow-steel)"/>
         <text class="t-legend" x="884" y="668">Discovery</text>
         <line class="l l-peer" x1="952" y1="664" x2="982" y2="664" marker-end="url(#arrow-cobalt)"/>
-        <text class="t-legend" x="990" y="668">1-hop peer</text>
-        <line class="l l-direct" x1="1063" y1="664" x2="1093" y2="664" marker-end="url(#arrow-steel)"/>
-        <text class="t-legend" x="1101" y="668">Admin direct (opt-in)</text>
+        <text class="t-legend" x="990" y="668">1-hop remote</text>
+        <line class="l l-direct" x1="1072" y1="664" x2="1102" y2="664" marker-end="url(#arrow-steel)"/>
+        <text class="t-legend" x="1110" y="668">Admin direct (opt-in)</text>
       </svg>
     </div>
   </div>
