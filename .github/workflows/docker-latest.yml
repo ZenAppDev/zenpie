@@ -1,6 +1,6 @@
 name: Docker latest
 
-# 04-cicd-ota.md §3.6：ghcr.io/zenappdev/zenpie/zenpie:latest 始终跟随 GitHub 上标为 Latest 的 Release。
+# 04-cicd-ota.md §3.6：ghcr.io/zenappdev/zenpie:latest 始终跟随 GitHub 上标为 Latest 的 Release。
 # - workflow_call：ci.yml 发版挂完 vX.Y.Z 后调用（GITHUB_TOKEN 创建的 Release 不会再触发 release 事件）；
 # - release：维护者在网页上把预发布转为正式、或手动勾选「Set as the latest release」时触发；
 # - workflow_dispatch：手动对齐。
@@ -16,7 +16,7 @@ permissions:
   packages: write
 
 env:
-  IMAGE: ghcr.io/zenappdev/zenpie/zenpie
+  IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
   sync-latest:

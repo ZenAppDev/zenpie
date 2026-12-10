@@ -295,17 +295,218 @@ fn mcp_stdio_bridges_to_gateway() {
     assert_eq!(lines[2]["id"], 3);
     assert!(lines[2]["result"]["tools"].is_array());
 
-    // 临时 API Key 应在退出时被自动清理
+    // 临时 API Key 应在退出时被自动清理（仅保留首次启动自动签发的 initial-api）
     let cfg: serde_json::Value = serde_json::from_slice(
         &std::fs::read(home.path().join("data/gateway.json")).expect("gateway.json"),
     )
     .expect("cfg");
+    let api_keys = cfg["api_keys"].as_array().expect("api_keys array");
     assert!(
-        cfg["api_keys"].as_array().is_some_and(Vec::is_empty),
+        !api_keys.iter().any(|k| {
+            k["label"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("mcp-stdio:"))
+        }),
         "临时 API Key 未清理：{cfg}"
     );
+    assert_eq!(api_keys.len(), 1, "{cfg}");
+    assert_eq!(api_keys[0]["label"], "initial-api");
 
     let (ok, stop_out) = zenpie(&["--home", home_str, "stop"]);
     assert!(ok, "{stop_out}");
     let _ = daemon.wait();
+}
+
+#[test]
+fn headless_first_boot_generates_master_key_and_prints_pairing_box_once() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+
+    let home = tempfile::tempdir().expect("home");
+    let home_str = home.path().to_str().expect("utf8");
+
+    let spawn_headless = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zenpie"))
+            .args([
+                "--home",
+                home_str,
+                "serve",
+                "--headless",
+                "--inference-addr",
+                "127.0.0.1:0",
+                "--admin-addr",
+                "127.0.0.1:0",
+            ])
+            .env_remove("ZENPIE_MASTER_KEY")
+            .env_remove("ZENPIE_ADMIN_KEY")
+            .env("ZENPIE_ENV", "docker-nas")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn headless zenpie");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read ready");
+        let v: serde_json::Value = serde_json::from_str(&line).expect("ready json");
+        assert_eq!(v["event"], "ready", "{line}");
+        child
+    };
+
+    // 第 1 次启动：自动生成 master.key + 初始密钥，输出一次连接配对框
+    let child1 = spawn_headless();
+    assert!(
+        home.path().join("data/master.key").is_file(),
+        "无头首次启动应自动生成 data/master.key"
+    );
+    let (ok, stop_out) = zenpie(&["--home", home_str, "stop"]);
+    assert!(ok, "{stop_out}");
+    let out1 = child1.wait_with_output().expect("wait 1");
+    let stderr1 = String::from_utf8_lossy(&out1.stderr);
+    assert!(
+        stderr1.contains("zenpie://connect?url=http://127.0.0.1:"),
+        "首次启动应打印配对 URI：{stderr1}"
+    );
+    assert!(stderr1.contains("&key=zpa_"), "{stderr1}");
+    assert!(stderr1.contains("&api_key=zpk_"), "{stderr1}");
+    assert!(stderr1.contains("&name=docker-nas"), "{stderr1}");
+    assert!(stderr1.contains("zenpie key pair"), "{stderr1}");
+    assert!(stderr1.contains("zenpie key add"), "{stderr1}");
+
+    // 第 2 次启动：已有密钥，不再打印首次启动配对框且不重复创建密钥
+    let child2 = spawn_headless();
+    let (ok, stop_out) = zenpie(&["--home", home_str, "stop"]);
+    assert!(ok, "{stop_out}");
+    let out2 = child2.wait_with_output().expect("wait 2");
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        !stderr2.contains("zenpie://connect?"),
+        "二次启动不得重复打印首次配对框：{stderr2}"
+    );
+
+    let (ok, list_out) = zenpie(&["--home", home_str, "key", "list", "--json"]);
+    assert!(ok, "{list_out}");
+    let listed: serde_json::Value = serde_json::from_str(&list_out).expect("list json");
+    assert_eq!(listed["admin_keys"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed["api_keys"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn key_cli_subcommands_live_ipc_offline_fallback_and_hidden_alias() {
+    let (_, help_out) = zenpie(&["--help"]);
+    assert!(help_out.contains("key"), "{help_out}");
+    assert!(
+        !help_out.contains("admin-header"),
+        "admin-header 应隐藏为兼容别名：{help_out}"
+    );
+
+    let home = tempfile::tempdir().expect("home");
+    let mut daemon = spawn_daemon(home.path());
+    let home_str = home.path().to_str().expect("utf8");
+
+    let (ok, add_adm) = zenpie(&[
+        "--home", home_str, "key", "add", "--admin", "--label", "ops", "--json",
+    ]);
+    assert!(ok, "{add_adm}");
+    let adm: serde_json::Value = serde_json::from_str(&add_adm).expect("adm json");
+    assert_eq!(adm["kind"], "admin");
+    assert!(adm["secret"].as_str().expect("s").starts_with("zpa_"));
+    let ops_id = adm["id"].as_str().expect("id").to_string();
+
+    let (ok, add_api) = zenpie(&[
+        "--home", home_str, "key", "add", "--api", "--label", "cursor", "--json",
+    ]);
+    assert!(ok, "{add_api}");
+    let api: serde_json::Value = serde_json::from_str(&add_api).expect("api json");
+    assert_eq!(api["kind"], "api");
+    assert!(api["secret"].as_str().expect("s").starts_with("zpk_"));
+    let cursor_id = api["id"].as_str().expect("id").to_string();
+
+    let (ok, pair_out) = zenpie(&[
+        "--home",
+        home_str,
+        "key",
+        "pair",
+        "--url",
+        "http://192.168.1.50:3626",
+        "--label",
+        "macbook",
+        "--json",
+    ]);
+    assert!(ok, "{pair_out}");
+    let paired: serde_json::Value = serde_json::from_str(&pair_out).expect("pair json");
+    assert_eq!(paired["admin_url"], "http://192.168.1.50:3626");
+    assert!(
+        paired["inference_url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("http://192.168.1.50:")),
+        "{paired}"
+    );
+    let uri = paired["pairing_uri"].as_str().expect("uri");
+    assert!(
+        uri.starts_with("zenpie://connect?url=http://192.168.1.50:3626&key=zpa_"),
+        "{uri}"
+    );
+    assert!(uri.contains("&api_key=zpk_"), "{uri}");
+
+    let (ok, rot_out) = zenpie(&["--home", home_str, "key", "rotate", &cursor_id, "--json"]);
+    assert!(ok, "{rot_out}");
+    let rotated: serde_json::Value = serde_json::from_str(&rot_out).expect("rot json");
+    assert_eq!(rotated["kind"], "api");
+    assert_eq!(rotated["replaced_id"], cursor_id);
+    assert_ne!(rotated["id"].as_str(), Some(cursor_id.as_str()));
+    assert!(rotated["secret"].as_str().expect("s").starts_with("zpk_"));
+
+    let (ok, rm_out) = zenpie(&["--home", home_str, "key", "remove", &ops_id]);
+    assert!(ok, "{rm_out}");
+
+    // 隐藏兼容别名 admin-header 仍然可用
+    let (ok, alias_out) = zenpie(&["--home", home_str, "admin-header", "list"]);
+    assert!(ok, "{alias_out}");
+    let alias_list: Vec<serde_json::Value> = serde_json::from_str(&alias_out).expect("alias json");
+    assert_eq!(alias_list.len(), 2, "{alias_out}");
+
+    let (ok, stop_out) = zenpie(&["--home", home_str, "stop"]);
+    assert!(ok, "{stop_out}");
+    let _ = daemon.wait();
+
+    // 网关停止后的离线回退模式
+    let (ok, off_add) = zenpie(&[
+        "--home",
+        home_str,
+        "key",
+        "add",
+        "--api",
+        "--label",
+        "offline-cli",
+        "--json",
+    ]);
+    assert!(ok, "{off_add}");
+    let (ok, off_list) = zenpie(&["--home", home_str, "key", "list", "--json"]);
+    assert!(ok, "{off_list}");
+    let off_json: serde_json::Value = serde_json::from_str(&off_list).expect("off list");
+    assert!(
+        off_json["api_keys"]
+            .as_array()
+            .expect("arr")
+            .iter()
+            .any(|k| k["label"] == "offline-cli"),
+        "{off_list}"
+    );
+
+    let (ok, off_pair) = zenpie(&[
+        "--home",
+        home_str,
+        "key",
+        "pair",
+        "--url",
+        "192.168.1.50:3626",
+        "--label",
+        "offline-nas",
+        "--json",
+    ]);
+    assert!(ok, "{off_pair}");
+    let off_paired: serde_json::Value = serde_json::from_str(&off_pair).expect("off pair");
+    assert_eq!(off_paired["admin_url"], "http://192.168.1.50:3626");
+    assert_eq!(off_paired["inference_url"], "http://192.168.1.50:3625");
 }

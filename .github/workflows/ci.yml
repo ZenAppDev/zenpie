@@ -5,7 +5,6 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/architecture/assets/**'
-      - 'docs/archive/assets/m0-desktop/**'
       - 'assets/brand/web/**'
       - 'assets/brand/svg/logo/**'
       - 'assets/brand/svg/symbol/**'
@@ -32,8 +31,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # 04-cicd-ota.md §3.6：无头 zenpie 官方镜像（GHCR 仓库名必须小写）
-  IMAGE: ghcr.io/zenappdev/zenpie/zenpie
+  # 04-cicd-ota.md §3.6：无头 zenpie 官方多架构 Docker 镜像（GHCR 仓库名必须小写）
+  IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
   fmt:
@@ -252,8 +251,6 @@ jobs:
           - {os: macos-latest, target: aarch64-apple-darwin}
           - {os: windows-latest, target: x86_64-pc-windows-msvc}
           - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
-          - {os: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
@@ -320,14 +317,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-auditable
-      - name: Build zenpie (GUI+CLI on macOS/Windows, headless on Linux)
-        run: |
-          set -euo pipefail
-          if [[ "$TARGET" == *linux* ]]; then
-            python scripts/release/cargo_release_build.py --target "$TARGET" -p zenpie --no-default-features --bin zenpie
-          else
-            python scripts/release/cargo_release_build.py --target "$TARGET" -p zenpie --bin zenpie
-          fi
+      - name: Build zenpie (macOS and Windows)
+        run: python scripts/release/cargo_release_build.py --target "$TARGET" -p zenpie --bin zenpie
       - name: Sign and notarize macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         env:
@@ -442,7 +433,7 @@ jobs:
           python3 scripts/release/verify_assets.py dist "$VERSION"
           python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
           python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
-          gh release create "$TAG" dist/* --verify-tag --prerelease --title "ZenPie $TAG" --notes-file release-notes.md
+          gh release create "$TAG" dist/* --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md
           python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
 
   release-image-tags:

@@ -89,6 +89,22 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 admin::delete_admin_key(&s, id, true).map_err(|e| e.to_string())?;
                 Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
             }
+            "api-key.list" => Ok(json!(
+                s.config()
+                    .api_keys
+                    .iter()
+                    .map(|k| json!({
+                        "id": k.id,
+                        "label": k.label,
+                        "agent": k.agent,
+                        "models": k.models,
+                        "allowed_zones": k.allowed_zones,
+                        "allowed_envs": k.allowed_envs,
+                        "profile": k.profile,
+                        "created_at": k.created_at,
+                    }))
+                    .collect::<Vec<_>>()
+            )),
             "api-key.add" => {
                 let label = req
                     .get("label")
@@ -96,28 +112,30 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .unwrap_or("cli")
                     .to_string();
                 let agent = req.get("agent").and_then(Value::as_str).map(str::to_string);
-                let models = req
-                    .get("models")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let str_vec = |field: &str| {
+                    req.get(field)
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
                 admin::create_api_key(
                     &s,
                     admin::ApiKeySpec {
                         label,
                         agent,
-                        models,
+                        models: str_vec("models"),
+                        allowed_zones: str_vec("allowed_zones"),
+                        allowed_envs: str_vec("allowed_envs"),
                         profile: req
                             .get("profile")
                             .and_then(Value::as_str)
                             .filter(|p| !p.is_empty())
                             .map(str::to_string),
-                        ..admin::ApiKeySpec::default()
                     },
                 )
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
@@ -126,6 +144,26 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
             "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
                 .map(|()| json!("removed"))
                 .map_err(|e| e.to_string()),
+            "api-key.rotate" => {
+                let id = str_arg(&req, "id")?;
+                let spec = s
+                    .config()
+                    .api_keys
+                    .iter()
+                    .find(|k| k.id == id)
+                    .map(|k| admin::ApiKeySpec {
+                        label: k.label.clone(),
+                        agent: k.agent.clone(),
+                        models: k.models.clone(),
+                        allowed_zones: k.allowed_zones.clone(),
+                        allowed_envs: k.allowed_envs.clone(),
+                        profile: k.profile.clone(),
+                    })
+                    .ok_or_else(|| format!("AI 调用密钥 {id} 不存在"))?;
+                let fresh = admin::create_api_key(&s, spec).map_err(|e| e.to_string())?;
+                admin::delete_api_key(&s, id).map_err(|e| e.to_string())?;
+                Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
+            }
             "plugins.list" => Ok(serde_json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
             "plugins.confirm" => s
                 .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
@@ -296,6 +334,53 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     }
 }
 
+/// 首次空库启动自动签发的初始管理密钥与 AI 调用密钥。
+#[derive(Debug, Clone)]
+pub struct InitialBootstrap {
+    /// 初始管理密钥（`label = "initial-admin"`，明文仅首次返回）。
+    pub admin_key: zenpie_api::NewKeyResponse,
+    /// 初始 AI 调用密钥（`label = "initial-api"`，明文仅首次返回）。
+    pub api_key: zenpie_api::NewKeyResponse,
+    /// 本节点网络范围（`local` / `intranet` / `external`）。
+    pub zone: String,
+    /// 可选节点环境标签。
+    pub env: Option<String>,
+}
+
+impl Shared {
+    /// 当且仅当当前没有任何管理密钥且没有任何 AI 调用密钥时，
+    /// 自动签发一把初始管理密钥（`initial-admin`）和一把初始 AI 调用密钥（`initial-api`）。
+    pub fn bootstrap_initial_keys_if_empty(
+        &self,
+    ) -> Result<Option<InitialBootstrap>, super::GatewayError> {
+        let (is_empty, zone, env) = {
+            let cfg = self.config();
+            (
+                cfg.admin_keys.is_empty() && cfg.api_keys.is_empty(),
+                cfg.zone.clone(),
+                cfg.env.clone(),
+            )
+        };
+        if !is_empty {
+            return Ok(None);
+        }
+        let admin_key = admin::create_admin_key(self, "initial-admin")?;
+        let api_key = admin::create_api_key(
+            self,
+            admin::ApiKeySpec {
+                label: "initial-api".to_string(),
+                ..admin::ApiKeySpec::default()
+            },
+        )?;
+        Ok(Some(InitialBootstrap {
+            admin_key,
+            api_key,
+            zone,
+            env,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +440,76 @@ mod tests {
         let now_ms = resp["ok"]["now_ms"].as_u64().expect("now_ms");
         assert!(now_ms >= before + 30_000);
         assert_eq!(shared.clock.offset_ms(), 30_000);
+    }
+
+    #[test]
+    fn bootstrap_initial_keys_mints_once_when_both_key_lists_empty() {
+        let (_tmp, shared) = make_shared(HttpPolicy::default());
+        let first = shared
+            .bootstrap_initial_keys_if_empty()
+            .expect("bootstrap")
+            .expect("should mint on empty config");
+        assert!(first.admin_key.secret.starts_with("zpa_"));
+        assert!(first.api_key.secret.starts_with("zpk_"));
+        assert_eq!(shared.config().admin_keys.len(), 1);
+        assert_eq!(shared.config().admin_keys[0].label, "initial-admin");
+        assert_eq!(shared.config().api_keys.len(), 1);
+        assert_eq!(shared.config().api_keys[0].label, "initial-api");
+
+        let second = shared
+            .bootstrap_initial_keys_if_empty()
+            .expect("second check");
+        assert!(second.is_none(), "已有密钥时不得重复签发");
+    }
+
+    #[tokio::test]
+    async fn api_key_list_and_rotate_work_over_ipc() {
+        let (_tmp, shared) = make_shared(HttpPolicy::default());
+        let add_raw = serde_json::to_vec(&json!({
+            "cmd": "api-key.add",
+            "label": "cursor-dev",
+            "agent": "cursor",
+            "models": ["gpt-5"],
+        }))
+        .expect("json");
+        let added: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), add_raw).await).expect("resp");
+        let old_id = added["ok"]["id"].as_str().expect("id").to_string();
+        let old_secret = added["ok"]["secret"].as_str().expect("secret").to_string();
+        assert!(old_secret.starts_with("zpk_"));
+
+        let list_raw = serde_json::to_vec(&json!({"cmd": "api-key.list"})).expect("json");
+        let listed: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), list_raw).await).expect("resp");
+        let arr = listed["ok"].as_array().expect("array");
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["id"], old_id);
+        assert_eq!(arr[0]["label"], "cursor-dev");
+        assert_eq!(arr[0]["agent"], "cursor");
+
+        let rot_raw =
+            serde_json::to_vec(&json!({"cmd": "api-key.rotate", "id": old_id})).expect("json");
+        let rotated: Value =
+            serde_json::from_slice(&handle(Arc::clone(&shared), rot_raw).await).expect("resp");
+        let new_id = rotated["ok"]["id"].as_str().expect("new id");
+        let new_secret = rotated["ok"]["secret"].as_str().expect("new secret");
+        assert_ne!(new_id, old_id);
+        assert_ne!(new_secret, old_secret);
+        assert!(new_secret.starts_with("zpk_"));
+
+        let list_after: Value = serde_json::from_slice(
+            &handle(
+                Arc::clone(&shared),
+                serde_json::to_vec(&json!({"cmd": "api-key.list"})).expect("json"),
+            )
+            .await,
+        )
+        .expect("resp");
+        let arr_after = list_after["ok"].as_array().expect("array");
+        assert_eq!(arr_after.len(), 1);
+        assert_eq!(arr_after[0]["id"], new_id);
+        assert_eq!(arr_after[0]["label"], "cursor-dev");
+        assert_eq!(arr_after[0]["agent"], "cursor");
+        assert_eq!(arr_after[0]["models"], json!(["gpt-5"]));
     }
 }

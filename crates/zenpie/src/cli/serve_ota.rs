@@ -1,0 +1,387 @@
+//! `zenpie serve` 网关启动引导与单二进制 OTA 更新流程。
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use zenpie_host::HostPolicy;
+
+use super::{UpdateCommand, dirs, fail, print_json, runtime};
+
+pub(super) fn serve(
+    home: Option<&PathBuf>,
+    inference_addr: SocketAddr,
+    admin_addr: SocketAddr,
+    headless: bool,
+    zone: Option<String>,
+    env_label: Option<String>,
+    dev_allow_private_network: bool,
+) -> ExitCode {
+    let d = match dirs(home) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let _log_guard = zenpie_x::logging::init_file_logging(&d.logs, "zenpie-gateway", true);
+    if !zenpie_x::ota::is_update_disabled()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = zenpie_x::ota::cleanup_stale_stages(&std::env::temp_dir());
+        zenpie_x::ota::cleanup_previous_binaries(&d.data, std::slice::from_ref(&exe));
+        match zenpie_x::ota::reconcile_pending_update(
+            &d.data,
+            env!("CARGO_PKG_VERSION"),
+            |manifest_path, manifest| {
+                // 保留本次 `zenpie serve` 的全部命令行参数（如 --home / 端口 / --headless），
+                // 确保替换器重拉起时不会因缺少 `serve` 子命令直接退出
+                let mut updated = manifest.clone();
+                updated.relaunch_args = std::env::args().skip(1).collect();
+                if let Ok(bytes) = serde_json::to_vec_pretty(&updated) {
+                    let _ = zenpie_x::atomic_write(manifest_path, &bytes);
+                }
+                #[cfg(windows)]
+                crate::win_console::clear_std_handle_inheritance();
+                let armed =
+                    zenpie_x::ota::replace::arm_replacer(&d.data, manifest_path, &exe, true)?;
+                armed.keep_until_exit();
+                Ok(())
+            },
+        ) {
+            zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
+            zenpie_x::ota::PendingUpdate::Applied(ver) => {
+                tracing::info!(version = %ver, "zenpie 网关已完成 OTA 更新");
+            }
+            zenpie_x::ota::PendingUpdate::None => {}
+        }
+    }
+    let mut opts = zenpie_gateway::gateway::GatewayOptions::local(d);
+    opts.inference_addr = inference_addr;
+    opts.admin_addr = admin_addr;
+    opts.zone = zone;
+    opts.env = env_label;
+    if headless {
+        opts.host_policy = HostPolicy::headless();
+    }
+    if dev_allow_private_network {
+        opts.http_policy = zenpie_host::wasm::HttpPolicy::permissive_for_tests();
+    }
+    opts.bootstrap_admin_key = std::env::var("ZENPIE_ADMIN_KEY")
+        .ok()
+        .filter(|k| !k.is_empty());
+    runtime().block_on(async move {
+        let running = match zenpie_gateway::gateway::start(opts).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::error!("zenpie 网关启动失败：{e}");
+                return fail(e);
+            }
+        };
+        let first_boot = match running.shared.bootstrap_initial_keys_if_empty() {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("首次启动自动签发初始密钥失败：{e}");
+                None
+            }
+        };
+        if let Some(boot) = &first_boot {
+            let banner = super::keys::format_first_boot_box(
+                boot,
+                running.admin_addr,
+                running.inference_addr,
+            );
+            eprintln!("{banner}");
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+        }
+        // 机器可读的就绪行：daemonctl / e2e 读取 stdout 首行 JSON 获取实际端口与不可变节点身份
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "ready",
+                "instance_id": running.shared.instance_id(),
+                "inference": running.inference_addr.to_string(),
+                "admin": running.admin_addr.to_string(),
+            })
+        );
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let shared = std::sync::Arc::clone(&running.shared);
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            shared.request_shutdown();
+        });
+        running.wait().await;
+        zenpie_x::logging::set_runtime_log_sink(None);
+        ExitCode::SUCCESS
+    })
+}
+
+const fn current_asset_family() -> zenpie_x::ota::AssetFamily {
+    zenpie_x::ota::AssetFamily::Zenpie
+}
+
+pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
+    let make_cfg = |api_base: Option<String>, download_base: Option<String>| {
+        let mut cfg =
+            zenpie_x::ota::OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"));
+        if let Some(api) = api_base {
+            cfg.allow_http_for_tests = api.starts_with("http://");
+            cfg.api_base = api;
+        }
+        if let Some(dl) = download_base {
+            cfg.allow_http_for_tests |= dl.starts_with("http://");
+            cfg.download_base = dl;
+        }
+        cfg
+    };
+
+    let net_cfg = dirs(home)
+        .ok()
+        .and_then(|d| zenpie_x::proxy::load_network_config(&d).ok())
+        .unwrap_or_else(zenpie_x::proxy::load_default_network_config);
+    let client = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+
+    match command {
+        UpdateCommand::Check {
+            json,
+            api_base,
+            download_base,
+        } => {
+            let cfg = make_cfg(api_base, download_base);
+            let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
+                Ok(o) => o,
+                Err(e) => return fail(e),
+            };
+            if json {
+                return print_json(&serde_json::json!({
+                    "current_version": cfg.current_version,
+                    "update_available": offer.is_some(),
+                    "offer": offer,
+                }));
+            }
+            match offer {
+                Some(o) => println!(
+                    "发现新版本 v{}（资产：{}，地址：{}）",
+                    o.version, o.asset_name, o.download_url
+                ),
+                None => println!("当前已是最新版本（v{}）", cfg.current_version),
+            }
+            ExitCode::SUCCESS
+        }
+        UpdateCommand::Apply {
+            yes,
+            no_relaunch,
+            api_base,
+            download_base,
+        } => {
+            if api_base.is_none() && zenpie_x::ota::is_update_disabled() {
+                return fail("当前处于开发环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自更新");
+            }
+            let cfg = make_cfg(api_base, download_base);
+            let d = match dirs(home) {
+                Ok(d) => d,
+                Err(e) => return fail(e),
+            };
+            let exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(e) => return fail(format!("无法确定当前可执行文件路径：{e}")),
+            };
+            let Some(target_dir) = exe.parent().map(PathBuf::from) else {
+                return fail("无法确定安装目录");
+            };
+            let offer = match runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
+                Ok(Some(o)) => o,
+                Ok(None) => {
+                    println!("当前已是最新版本（v{}）", cfg.current_version);
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) => return fail(e),
+            };
+            if !yes {
+                println!(
+                    "待更新版本：v{} -> v{}\n资产：{}\n校验文件：{}\n请附加 --yes 确认下载并原子替换。",
+                    cfg.current_version, offer.version, offer.asset_name, offer.checksum_url
+                );
+                return ExitCode::SUCCESS;
+            }
+            if let Err(e) = zenpie_x::ota::replace::ensure_target_writable(&target_dir) {
+                return fail(e);
+            }
+            let mut prepared = match runtime().block_on(zenpie_x::ota::download_and_stage(
+                &client,
+                &cfg,
+                &offer,
+                &d.data,
+                &target_dir,
+            )) {
+                Ok(p) => p,
+                Err(e) => return fail(e),
+            };
+            let prev_daemon =
+                stop_running_daemon_and_wait(home, std::time::Duration::from_secs(15));
+            let should_relaunch = !no_relaunch && prev_daemon.is_some();
+            if let Some(prev) = prev_daemon
+                && should_relaunch
+            {
+                let mut relaunch_args = Vec::new();
+                if let Some(h) = home {
+                    relaunch_args.push("--home".to_string());
+                    relaunch_args.push(h.to_string_lossy().into_owned());
+                }
+                relaunch_args.push("serve".to_string());
+                if let Some(addr) = prev.inference_addr {
+                    relaunch_args.push("--inference-addr".to_string());
+                    relaunch_args.push(addr);
+                }
+                if let Some(addr) = prev.admin_addr {
+                    relaunch_args.push("--admin-addr".to_string());
+                    relaunch_args.push(addr);
+                }
+                prepared.manifest.relaunch_args = relaunch_args;
+                if let Ok(bytes) = serde_json::to_vec_pretty(&prepared.manifest)
+                    && let Err(e) = zenpie_x::atomic_write(&prepared.manifest_path, &bytes)
+                {
+                    return fail(format!("更新 manifest 重启参数失败：{e}"));
+                }
+            }
+            #[cfg(windows)]
+            crate::win_console::clear_std_handle_inheritance();
+            match zenpie_x::ota::replace::arm_replacer(
+                &d.data,
+                &prepared.manifest_path,
+                &exe,
+                should_relaunch,
+            ) {
+                Ok(armed) => {
+                    armed.keep_until_exit();
+                    println!("已就绪更新至 v{}，正在完成原子替换…", prepared.version);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+    }
+}
+
+struct RunningDaemonAddresses {
+    inference_addr: Option<String>,
+    admin_addr: Option<String>,
+}
+
+/// 经本机 IPC 读取运行中网关的监听地址与 PID、下发 `stop` 排空并轮询等待 IPC 端点、回环端口与 PID 完全退出。
+fn stop_running_daemon_and_wait(
+    home: Option<&PathBuf>,
+    deadline: std::time::Duration,
+) -> Option<RunningDaemonAddresses> {
+    let d = dirs(home).ok()?;
+    stop_daemon_at_runtime(&d.runtime, deadline)
+}
+
+fn stop_daemon_at_runtime(
+    runtime_dir: &Path,
+    deadline: std::time::Duration,
+) -> Option<RunningDaemonAddresses> {
+    let endpoint = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
+    let rt = runtime();
+    let status_raw = rt
+        .block_on(zenpie_x::ipc::call_with_timeout(
+            &endpoint,
+            br#"{"cmd":"status"}"#,
+            std::time::Duration::from_secs(3),
+        ))
+        .ok()?;
+    let status_val: serde_json::Value = serde_json::from_slice(&status_raw).ok()?;
+    let status = status_val.get("ok")?;
+    let addrs = RunningDaemonAddresses {
+        inference_addr: status
+            .get("inference_addr")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        admin_addr: status
+            .get("admin_addr")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+    let prev_pid = status
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p != 0 && p != std::process::id());
+    let loopback_addrs: Vec<SocketAddr> = addrs
+        .inference_addr
+        .iter()
+        .chain(addrs.admin_addr.iter())
+        .filter_map(|raw| raw.trim().parse::<SocketAddr>().ok())
+        .filter(|addr| addr.ip().is_loopback() && addr.port() != 0)
+        .collect();
+    let _ = rt.block_on(zenpie_x::ipc::call_with_timeout(
+        &endpoint,
+        br#"{"cmd":"stop"}"#,
+        std::time::Duration::from_secs(3),
+    ));
+
+    rt.block_on(async move {
+        let started = tokio::time::Instant::now();
+        while started.elapsed() < deadline {
+            let ipc_alive = zenpie_x::ipc::call_with_timeout(
+                &endpoint,
+                br#"{"cmd":"status"}"#,
+                std::time::Duration::from_secs(2),
+            )
+            .await
+            .is_ok();
+            let mut ports_busy = false;
+            if !ipc_alive {
+                for addr in &loopback_addrs {
+                    match tokio::net::TcpListener::bind(*addr).await {
+                        Ok(l) => drop(l),
+                        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                            ports_busy = true;
+                            break;
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            if !ipc_alive && !ports_busy {
+                if let Some(pid) = prev_pid {
+                    let exit_started = tokio::time::Instant::now();
+                    let remaining = deadline.saturating_sub(started.elapsed());
+                    let budget = remaining.min(std::time::Duration::from_secs(5));
+                    while exit_started.elapsed() < budget {
+                        let alive = tokio::task::spawn_blocking(move || {
+                            zenpie_x::ota::replace::is_pid_alive(pid)
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if !alive {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    });
+    Some(addrs)
+}
+
+/// `--zenpie-apply-update` 替换前的兜底排空：从 `<root>/data/update/manifest.json` 推导 `<root>/run`，
+/// 若仍有残留的本地 `zenpie serve` 进程运行则经 IPC 排空停止。
+pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
+    let Some(runtime_dir) = manifest_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|root| root.join("run"))
+    else {
+        return;
+    };
+    let _ = stop_daemon_at_runtime(&runtime_dir, std::time::Duration::from_secs(15));
+}
