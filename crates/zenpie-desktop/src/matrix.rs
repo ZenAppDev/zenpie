@@ -1,14 +1,19 @@
-//! 能力中心三维矩阵控制器（02-layout.md §4.1，E2E-DESKTOP-002）。
+//! 能力分配二维矩阵控制器与纯函数模型（02-layout.md §4.1，E2E-DESKTOP-002）。
 //!
-//! 每个条目三个维度：加载什么（`enabled`）× 给谁（`targets`）× 静态还是动态（`load_mode`），
-//! 统一存成独占总控插件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
+//! 每个条目包含三个控制维度：是否启用（`enabled`）× 分配给哪些 AI 工具（`targets`）× 常驻或按需加载（`load_mode`），
+//! 统一保存在核心组件模块设置里的 `assignments`（`zenpie_decl::Assignment`）。
 //!
-//! - MCP（含反射为 MCP 工具的 `web_search` / `fetch`，07-websearch.md）在网关跑：经管理 API 写 `zenpied` 的插件设置，
-//!   网关随即广播 `plugin.settings_changed`；
-//! - 对等节点导出的 MCP 工具（08-multi-instance-federation.md §5.1）按节点一行 `peer:<peer_id>` 进同一矩阵，
-//!   未分配时默认不可见（§7.3：新增对等节点不会自动扩大任何 Agent 的可见范围）；
-//! - Skills 在本机跑：写内嵌 `zenpie-agent` 的插件设置（落盘持久化），下次 `list-index` 即生效。
+//! - MCP（含反射为 MCP 工具的 `web_search` / `fetch`，07-websearch.md）在本地服务或当前服务器运行：
+//!   经管理接口写入插件设置后广播 `plugin.settings_changed`；
+//! - 远程服务器导出的 MCP 工具（08-multi-instance-federation.md §5.1）按服务器生成 `peer:<peer_id>` 行，
+//!   未分配时默认不加载（§7.3：新增远程服务器不会自动扩大任何 AI 工具的可见范围）；
+//! - 技能库在本机运行：写入内嵌 `zenpie-agent` 的插件设置并持久化落盘，下次 `list-index` 即刻生效。
 
+pub mod catalog;
+pub mod paste;
+pub mod skills_catalog;
+
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -21,11 +26,11 @@ use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 pub const MODULE: &str = "default";
 
 /// 矩阵的一类能力。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
-    /// MCP 服务与内置搜索工具（网关 `mcp` 槽位）。
+    /// MCP 服务与内置联网搜索工具（`mcp` 核心组件槽位）。
     Mcp,
-    /// Skills（本机 `skills` 槽位）。
+    /// 技能库（本机 `skills` 核心组件槽位）。
     Skills,
 }
 
@@ -37,16 +42,24 @@ impl Capability {
             Capability::Skills => "skills",
         }
     }
+
+    /// 页面主标题。
+    pub fn page_title(self) -> &'static str {
+        match self {
+            Capability::Mcp => "MCP 服务",
+            Capability::Skills => "技能库",
+        }
+    }
 }
 
 /// 矩阵的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatrixRow {
-    /// 能力。
+    /// 能力类别。
     pub capability: Capability,
-    /// 承载它的独占插件 id。
+    /// 承载该能力的核心组件插件 ID。
     pub plugin_id: String,
-    /// 当前分配（未配置时为「全局默认、静态常驻」）。
+    /// 当前分配（未配置时默认「全部 AI 工具、常驻加载」）。
     pub assignment: Assignment,
 }
 
@@ -54,21 +67,56 @@ pub struct MatrixRow {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum MatrixError {
-    /// 该能力没有上线的总控插件。
-    #[error("没有上线的 {0} 总控插件")]
+    /// 该能力尚未启用核心组件。
+    #[error("尚未启用 {0} 核心组件")]
     NoHub(&'static str),
     /// 条目不存在。
     #[error("条目 {0} 不存在")]
     UnknownEntry(String),
-    /// 管理 API。
-    #[error("管理 API 失败：{0}")]
+    /// 服务请求失败。
+    #[error("服务请求失败：{0}")]
     Api(String),
-    /// 本机宿主。
-    #[error("本机宿主失败：{0}")]
+    /// 本机插件运行异常。
+    #[error("本机插件运行异常：{0}")]
     Local(String),
 }
 
-/// 对等节点在 MCP 矩阵里的分配 id 前缀（与 `Slot::Mcp` 插件约定一致）。
+/// 「已添加与分配」二维矩阵顶部筛选条件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MatrixFilter {
+    /// 全部条目。
+    #[default]
+    All,
+    /// 连接异常、缺少必填密钥、同步报错或已移除的远程服务器。
+    Unhealthy,
+    /// 已停用或未勾选任何 AI 工具。
+    Unassigned,
+}
+
+impl MatrixFilter {
+    /// 固定顺序的全部筛选项。
+    pub const ALL: [Self; 3] = [Self::All, Self::Unhealthy, Self::Unassigned];
+
+    /// 平实中文标签。
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Unhealthy => "连接异常",
+            Self::Unassigned => "未分配工具",
+        }
+    }
+
+    /// 稳定键值。
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Unhealthy => "unhealthy",
+            Self::Unassigned => "unassigned",
+        }
+    }
+}
+
+/// 远程服务器在 MCP 矩阵里的分配 ID 前缀（与 `Slot::Mcp` 插件约定一致）。
 pub const PEER_PREFIX: &str = "peer:";
 
 /// `Slot::Mcp` 反射的联网搜索 MCP 工具（07-websearch.md §2.1）：`(工具 id, 展示名)`。
@@ -84,8 +132,8 @@ fn default_assignment(id: &str, label: &str) -> Assignment {
     }
 }
 
-/// 未分配时的默认值：上游 MCP Server 与 Skills 为「全局默认、静态常驻」；
-/// 搜索工具（07-websearch.md §5）与对等节点工具（08 规范 §7.3）默认不可见，需要在矩阵里显式开启并勾选 Agent。
+/// 未分配时的默认值：外部 MCP 服务与技能为「全部 AI 工具、常驻加载」；
+/// 内置搜索工具（07-websearch.md §5）与远程服务器工具（08 规范 §7.3）默认关闭，需在矩阵中显式开启。
 fn unassigned(id: &str, label: &str) -> Assignment {
     if SEARCH_TOOLS.iter().any(|(t, _)| *t == id) || id.starts_with(PEER_PREFIX) {
         Assignment {
@@ -97,14 +145,155 @@ fn unassigned(id: &str, label: &str) -> Assignment {
     }
 }
 
-/// 从插件设置里列出条目（纯函数）：MCP 取 `servers` 并附加内置搜索工具 `web_search` / `fetch`，Skills 取 `skills`。
+/// 规范化 AI 工具标识（去掉可选 `agent-` 前缀并转小写）。
+pub fn canonical_agent_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("agent-")
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// 判断单条分配对指定 `agent_id` 是否处于启用可见状态。
+pub fn is_agent_enabled_on_assignment(assignment: &Assignment, agent_id: &str) -> bool {
+    if !assignment.enabled {
+        return false;
+    }
+    let needle = canonical_agent_id(agent_id);
+    if needle.is_empty() {
+        return false;
+    }
+    match &assignment.targets {
+        Targets::Global => true,
+        Targets::Specific { agents } => agents.iter().any(|a| canonical_agent_id(a) == needle),
+        _ => false,
+    }
+}
+
+/// 判断单条分配是否处于「未分配工具」状态（已停用，或指定模式下未命中任何已知 AI 工具）。
+pub fn assignment_is_unassigned(assignment: &Assignment, known_agents: &[String]) -> bool {
+    if !assignment.enabled {
+        return true;
+    }
+    match &assignment.targets {
+        Targets::Global => false,
+        Targets::Specific { agents } => {
+            if agents.is_empty() {
+                return true;
+            }
+            if known_agents.is_empty() {
+                return false;
+            }
+            !known_agents
+                .iter()
+                .any(|col| is_agent_enabled_on_assignment(assignment, col))
+        }
+        _ => true,
+    }
+}
+
+/// 在二维矩阵单元格中切换单个 AI 工具的开关状态，返回新的 [`Assignment`]。
+///
+/// - 若条目原先为停用（`!enabled`）且用户点击某个 AI 工具开启：自动启用该条目并仅勾选该工具；
+/// - 若条目原先为 `Targets::Global` 且用户点击取消某个 AI 工具：自动转为 `Targets::Specific`，保留其余全部列工具；
+/// - 若 `Targets::Specific` 勾选齐了当前全部已检测 AI 工具列（且无额外旧工具）：保持显式列表或按需完整保留。
+pub fn toggle_agent_on_assignment(
+    assignment: &Assignment,
+    agent_id: &str,
+    column_agents: &[String],
+) -> Assignment {
+    let target_norm = canonical_agent_id(agent_id);
+    if target_norm.is_empty() {
+        return assignment.clone();
+    }
+    let currently_on = is_agent_enabled_on_assignment(assignment, &target_norm);
+    set_agent_on_assignment(assignment, &target_norm, column_agents, !currently_on)
+}
+
+/// 显式将单条分配在 `agent_id` 列上设为开启或关闭。
+pub fn set_agent_on_assignment(
+    assignment: &Assignment,
+    agent_id: &str,
+    column_agents: &[String],
+    enable_cell: bool,
+) -> Assignment {
+    let target_norm = canonical_agent_id(agent_id);
+    if target_norm.is_empty() {
+        return assignment.clone();
+    }
+    let mut next = assignment.clone();
+    if !next.enabled {
+        if !enable_cell {
+            return next;
+        }
+        next.enabled = true;
+        next.targets = Targets::Specific {
+            agents: vec![target_norm],
+        };
+        return next;
+    }
+
+    let mut set: BTreeSet<String> = match &next.targets {
+        Targets::Global => column_agents
+            .iter()
+            .map(|a| canonical_agent_id(a))
+            .filter(|a| !a.is_empty())
+            .collect(),
+        Targets::Specific { agents } => agents
+            .iter()
+            .map(|a| canonical_agent_id(a))
+            .filter(|a| !a.is_empty())
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+
+    if enable_cell {
+        set.insert(target_norm);
+    } else {
+        set.remove(&target_norm);
+    }
+
+    next.targets = Targets::Specific {
+        agents: set.into_iter().collect(),
+    };
+    next
+}
+
+/// 统计当前可见行中在 `agent_id` 列处于启用状态的行数。
+pub fn column_enabled_count(rows: &[&MatrixRow], agent_id: &str) -> usize {
+    rows.iter()
+        .filter(|r| is_agent_enabled_on_assignment(&r.assignment, agent_id))
+        .count()
+}
+
+/// 针对当前筛选结果执行整列「全部开启 / 全部关闭」，返回发生变化的待保存行批次。
+pub fn apply_column_bulk_toggle(
+    rows: &[MatrixRow],
+    agent_id: &str,
+    column_agents: &[String],
+    enable_cell: bool,
+) -> Vec<MatrixRow> {
+    let mut changed = Vec::new();
+    for row in rows {
+        let updated =
+            set_agent_on_assignment(&row.assignment, agent_id, column_agents, enable_cell);
+        if updated != row.assignment {
+            let mut next_row = row.clone();
+            next_row.assignment = updated;
+            changed.push(next_row);
+        }
+    }
+    changed
+}
+
+/// 从插件设置里列出条目（纯函数）：MCP 取 `servers` 并附加内置搜索工具 `web_search` / `fetch`，技能库取 `skills`。
 pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
     rows_with_peers(capability, plugin_id, settings, &[])
 }
 
-/// 同 [`rows_of`]，MCP 再附加已关联对等节点各一行（`peer:<peer_id>`，展示名 `节点 · <名称>`）。
+/// 同 [`rows_of`]，MCP 再附加已关联远程服务器各一行（`peer:<peer_id>`，展示名 `远程服务器 · <名称>`）。
 ///
-/// `peers` 为 `(peer_id, 展示名)`；已有分配记录但节点已解绑的 `peer:*` 行也保留，便于用户看到并清理。
+/// `peers` 为 `(peer_id, 展示名)`；已有分配记录但服务器已移除的 `peer:*` 行也保留，便于用户查看并清理。
 pub fn rows_with_peers(
     capability: Capability,
     plugin_id: &str,
@@ -139,13 +328,13 @@ pub fn rows_with_peers(
         );
         let mut peer_ids: Vec<(String, String)> = peers
             .iter()
-            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("节点 · {name}")))
+            .map(|(id, name)| (format!("{PEER_PREFIX}{id}"), format!("远程服务器 · {name}")))
             .collect();
         for a in &assigned {
             if let Some(id) = a.id.strip_prefix(PEER_PREFIX)
                 && !peer_ids.iter().any(|(pid, _)| pid == &a.id)
             {
-                peer_ids.push((a.id.clone(), format!("节点 · {id}（已解绑）")));
+                peer_ids.push((a.id.clone(), format!("远程服务器 · {id}（已移除）")));
             }
         }
         entries.extend(peer_ids);
@@ -156,7 +345,6 @@ pub fn rows_with_peers(
             capability,
             plugin_id: plugin_id.to_string(),
             assignment: match assigned.iter().find(|a| a.id == id) {
-                // 分配记录不一定带展示名：沿用条目自身的名称
                 Some(a) if a.label.is_empty() => Assignment {
                     label: label.clone(),
                     ..a.clone()
@@ -184,7 +372,7 @@ pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
     out
 }
 
-/// 矩阵控制器：管理 API（网关侧）+ 内嵌 `zenpie-agent`（本机侧）。
+/// 矩阵控制器：管理接口（服务侧）+ 内嵌 `zenpie-agent`（本机侧）。
 #[derive(Debug, Clone)]
 pub struct Matrix {
     admin: AdminClient,
@@ -192,7 +380,7 @@ pub struct Matrix {
 }
 
 impl Matrix {
-    /// `agent` 为 `None` 时只管理网关侧（远端无头实例没有本机插件）。
+    /// `agent` 为 `None` 时只管理服务侧（远程无界面服务器不含本机插件）。
     pub fn new(admin: AdminClient, agent: Option<Arc<LocalHost>>) -> Self {
         Self { admin, agent }
     }
@@ -232,7 +420,7 @@ impl Matrix {
         }
     }
 
-    /// 网关已关联的对等节点 `(peer_id, 展示名)`（读取失败时视为没有，矩阵其余部分照常可用）。
+    /// 服务已关联的远程服务器 `(peer_id, 展示名)`（读取失败时视为空，矩阵其余部分照常可用）。
     async fn peers(&self) -> Vec<(String, String)> {
         self.admin
             .peers()
@@ -257,7 +445,7 @@ impl Matrix {
         }
     }
 
-    /// 全部能力的当前矩阵（没有总控插件的能力跳过）。
+    /// 全部能力的当前矩阵（尚未启用核心组件的能力跳过）。
     pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
         let mut out = Vec::new();
         for c in [Capability::Mcp, Capability::Skills] {
@@ -269,12 +457,12 @@ impl Matrix {
         Ok(out)
     }
 
-    /// 修改一个条目的三维分配，同步到承载它的宿主。返回写入后的设置。
+    /// 修改单条目的分配，同步到承载它的服务或本机环境。返回写入后的设置。
     pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
         self.set_batch(c, &[assignment]).await
     }
 
-    /// 原子批量更新同能力下的多条三维分配（如 Skills 一键全选应用默认配置），只落盘一次。
+    /// 原子批量更新同一能力下的多条分配，只落盘一次。
     pub async fn set_batch(
         &self,
         c: Capability,
@@ -375,13 +563,68 @@ mod tests {
                 "peer:old-node"
             ]
         );
-        assert_eq!(rows[2].assignment.label, "节点 · 公司机房");
-        assert!(rows[2].assignment.enabled, "已分配的节点沿用分配记录");
-        assert!(!rows[3].assignment.enabled, "未分配的节点默认不可见");
-        assert!(rows[4].assignment.label.contains("已解绑"));
+        assert_eq!(rows[2].assignment.label, "远程服务器 · 公司机房");
+        assert!(rows[2].assignment.enabled, "已分配的远程服务器沿用分配记录");
+        assert!(!rows[3].assignment.enabled, "未分配的远程服务器默认不可见");
+        assert!(rows[4].assignment.label.contains("已移除"));
         assert!(
             rows_with_peers(Capability::Skills, "s", &s, &peers).is_empty(),
-            "Skills 矩阵不含对等节点"
+            "技能库矩阵不含远程服务器"
         );
+    }
+
+    #[test]
+    fn per_agent_cell_toggle_and_column_bulk_operations_preserve_other_columns() {
+        let cols = vec!["claude".to_string(), "codex".to_string(), "zed".to_string()];
+        let global = default_assignment("context7", "Context7");
+        assert!(is_agent_enabled_on_assignment(&global, "agent-claude"));
+        assert!(!assignment_is_unassigned(&global, &cols));
+
+        // Unchecking `codex` on a Global row narrows cleanly to `claude` + `zed`.
+        let without_codex = toggle_agent_on_assignment(&global, "codex", &cols);
+        assert!(is_agent_enabled_on_assignment(&without_codex, "claude"));
+        assert!(!is_agent_enabled_on_assignment(&without_codex, "codex"));
+        assert!(is_agent_enabled_on_assignment(&without_codex, "zed"));
+
+        // Toggling `claude` on a disabled row enables the row specifically for `claude`.
+        let disabled = Assignment {
+            enabled: false,
+            ..global.clone()
+        };
+        assert!(assignment_is_unassigned(&disabled, &cols));
+        let single_on = toggle_agent_on_assignment(&disabled, "agent-claude", &cols);
+        assert!(single_on.enabled);
+        assert!(is_agent_enabled_on_assignment(&single_on, "claude"));
+        assert!(!is_agent_enabled_on_assignment(&single_on, "codex"));
+
+        // Bulk column enable / disable updates only rows that actually change.
+        let r1 = MatrixRow {
+            capability: Capability::Mcp,
+            plugin_id: "mcp-hub".into(),
+            assignment: without_codex,
+        };
+        let r2 = MatrixRow {
+            capability: Capability::Mcp,
+            plugin_id: "mcp-hub".into(),
+            assignment: disabled,
+        };
+        let refs = vec![&r1, &r2];
+        assert_eq!(column_enabled_count(&refs, "claude"), 1);
+        assert_eq!(column_enabled_count(&refs, "codex"), 0);
+
+        let enabled_batch = apply_column_bulk_toggle(&[r1.clone(), r2], "codex", &cols, true);
+        assert_eq!(enabled_batch.len(), 2);
+        assert!(
+            enabled_batch
+                .iter()
+                .all(|r| is_agent_enabled_on_assignment(&r.assignment, "codex"))
+        );
+
+        let disabled_batch = apply_column_bulk_toggle(&enabled_batch, "claude", &cols, false);
+        assert_eq!(disabled_batch.len(), 1);
+        assert!(!is_agent_enabled_on_assignment(
+            &disabled_batch[0].assignment,
+            "claude"
+        ));
     }
 }
