@@ -215,7 +215,7 @@ fn e2e_desktop_001_window_breakpoints() {
 /// Exhaustive WCAG contrast check across ALL 12 themes x 10 accents (plus 4 dark gradient variants = 160 palettes).
 #[test]
 fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
-    assert_eq!(ThemePreset::ALL.len(), 12);
+    assert_eq!(ThemePreset::ALL.len(), 14);
     assert_eq!(AccentPreset::ALL.len(), 10);
 
     // Every theme key roundtrips through ThemePreset::parse
@@ -243,8 +243,10 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
         ThemePreset::NordicFrost
     );
 
-    // Verify backdrop & gradient metadata on all 12 curated themes
+    // Verify backdrop & gradient metadata on all 14 curated themes
     for opaque in [
+        ThemePreset::GraphiteLight,
+        ThemePreset::GraphiteDark,
         ThemePreset::GoogleLight,
         ThemePreset::GoogleDark,
         ThemePreset::WarmPaper,
@@ -368,8 +370,8 @@ fn e2e_desktop_001_all_themes_and_accents_wcag_contrast() {
         }
     }
     assert_eq!(
-        checked_palettes, 160,
-        "must verify all 16 surfaces x 10 accents = 160 palettes"
+        checked_palettes, 180,
+        "must verify all 18 surfaces x 10 accents = 180 palettes"
     );
 }
 

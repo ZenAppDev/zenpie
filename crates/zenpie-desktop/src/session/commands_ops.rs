@@ -1,0 +1,814 @@
+//! 会话命令分发器（下半部）：服务密钥、模型路线、本机 AI 工具同步、登录自启、OTA、多设备同步与诊断日志。
+
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_api::RefreshProviderModelsRequest;
+use zenpie_x::ota::UpdateState;
+
+use super::commands::CommandFlow;
+use super::commands_sync::dispatch_sync_and_io_command;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::plugin_sync::{push_plugins_local, run_safe_plugin_updates};
+use super::views::{
+    live_agent_rows, manual_ota_check_feedback, ota_snapshot, push_runtime_views, snapshot,
+};
+use super::worker::{OtaBgEvent, WorkspaceRuntime};
+use super::{Command, IssuedKeyBanner, Update, ZedCredentialUpdate};
+use crate::autostart::{self, EnableOutcome};
+use crate::daemonctl::{DaemonCtl, DaemonOptions};
+use crate::matrix::Matrix;
+use crate::plugins::{PluginCenter, is_safe_batch_update_candidate};
+
+fn reject_if_remote_for_local_files(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) -> bool {
+    if !rt.active_workspace.is_local() {
+        let _ = tx.send(Update::Error(
+            "当前正在操作远程服务器；为保护本机 AI 编程工具配置不被误改，请先切回「本机」".into(),
+        ));
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) async fn dispatch_ops_command(
+    rt: &mut WorkspaceRuntime,
+    cmd: Command,
+    tx: &UnboundedSender<Update>,
+) -> CommandFlow {
+    match cmd {
+        Command::ProbePeer { id } => match rt.admin.probe_peer(&id).await {
+            Ok(info) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "远程服务器 {} 连接测试完成（{:?}）",
+                    info.name, info.health
+                )));
+                if rt.active_workspace.is_local() {
+                    rt.refresh_local_peers().await;
+                    rt.emit_workspace_state(tx);
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::AddPeer(req) => match rt.admin.add_peer(&req).await {
+            Ok(info) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "已添加远程服务器 {}（{}）",
+                    info.name, info.id
+                )));
+                if rt.active_workspace.is_local() {
+                    rt.refresh_local_peers().await;
+                    rt.emit_workspace_state(tx);
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::UpdatePeer { id, req } => match rt.admin.update_peer(&id, &req).await {
+            Ok(info) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "已更新远程服务器 {}（{}）",
+                    info.name, info.id
+                )));
+                if rt.active_workspace.is_local() {
+                    rt.refresh_local_peers().await;
+                    rt.emit_workspace_state(tx);
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::RemovePeer { id } => match rt.admin.remove_peer(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已移除远程服务器 {id}")));
+                if rt.active_workspace.is_local() {
+                    rt.refresh_local_peers().await;
+                    rt.emit_workspace_state(tx);
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::CreateApiKey(req) => {
+            let label = req.label.clone();
+            match rt.admin.add_api_key(&req).await {
+                Ok(resp) => {
+                    let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                        kind: "AI 调用密钥".into(),
+                        id: resp.id,
+                        label,
+                        secret: resp.secret,
+                    }));
+                    let _ = tx.send(Update::Notice(
+                        "已签发新 AI 调用密钥（请及时保存明文）".into(),
+                    ));
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+        Command::RemoveApiKey { id } => match rt.admin.remove_api_key(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已吊销 AI 调用密钥 {id}")));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::CreateAdminKey { label } => match rt.admin.add_admin_key(&label).await {
+            Ok(resp) => {
+                let _ = tx.send(Update::IssuedKey(IssuedKeyBanner {
+                    kind: "管理密钥".into(),
+                    id: resp.id,
+                    label,
+                    secret: resp.secret,
+                }));
+                let _ = tx.send(Update::Notice("已签发新管理密钥（请及时保存明文）".into()));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::RemoveAdminKey { id } => match rt.admin.remove_admin_key(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已吊销管理密钥 {id}")));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::AddZoneProfile(profile) => match rt.admin.add_zone_profile(&profile).await {
+            Ok(saved) => {
+                let _ = tx.send(Update::Notice(format!("已新增访问范围规则 {}", saved.id)));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::UpdateZoneProfile(profile) => match rt.admin.update_zone_profile(&profile).await {
+            Ok(saved) => {
+                let _ = tx.send(Update::Notice(format!("已更新访问范围规则 {}", saved.id)));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::RemoveZoneProfile { id } => match rt.admin.remove_zone_profile(&id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!("已删除访问范围规则 {id}")));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::RestartDaemon => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Error(
+                    "当前正在操作远程服务器；如需重启本地服务，请先切回「本机」工作区".into(),
+                ));
+                return CommandFlow::Continue;
+            }
+            let _ = tx.send(Update::Notice("正在重启本地服务…".into()));
+            if let Some(c) = rt.ctl.take() {
+                let _ = c.stop().await;
+            } else {
+                let _ = rt.local_admin.shutdown().await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            match DaemonCtl::start(&DaemonOptions::new(rt.daemon_path.clone())).await {
+                Ok(new_ctl) => {
+                    rt.local_inference_url = new_ctl.inference_url().to_string();
+                    rt.local_admin = new_ctl.admin().clone();
+                    rt.inference_url = rt.local_inference_url.clone();
+                    rt.admin = rt.local_admin.clone();
+                    rt.ctl = Some(new_ctl);
+                    rt.matrix = Matrix::new(rt.admin.clone(), Some(Arc::clone(&rt.host)));
+                    rt.plugins = PluginCenter::new(
+                        rt.admin.clone(),
+                        Some(Arc::clone(&rt.host)),
+                        rt.data_dir.clone(),
+                        rt.cache_dir.clone(),
+                    );
+                    rt.stream = None;
+                    rt.sse_reconnect_at = None;
+                    let _ = tx.send(Update::SseConnected(false));
+                    rt.refresh_local_peers().await;
+                    rt.emit_workspace_state(tx);
+                    if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
+                        let _ = tx.send(s);
+                    }
+                    push_plugins_local(&rt.plugins, false, tx).await;
+                    push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+                    let _ = tx.send(Update::Notice("本地服务已重启".into()));
+                }
+                Err(e) => {
+                    rt.stream = None;
+                    rt.sse_reconnect_at =
+                        Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                    let _ = tx.send(Update::SseConnected(false));
+                    let _ = tx.send(Update::Error(format!("重启本地服务失败：{e}")));
+                }
+            }
+        }
+        Command::ShutdownDaemon => {
+            if !rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Error(
+                    "当前正在操作远程服务器；如需停止本地服务，请先切回「本机」工作区".into(),
+                ));
+                return CommandFlow::Continue;
+            }
+            let res = if let Some(c) = rt.ctl.take() {
+                c.stop().await.map_err(|e| e.to_string())
+            } else {
+                rt.local_admin
+                    .shutdown()
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            };
+            match res {
+                Ok(()) => {
+                    rt.stream = None;
+                    rt.sse_reconnect_at =
+                        Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                    let _ = tx.send(Update::SseConnected(false));
+                    let _ = tx.send(Update::Notice("本地服务已停止".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(format!("停止本地服务失败：{e}")));
+                }
+            }
+        }
+        Command::SetPoolStrategy {
+            plugin,
+            pool,
+            strategy,
+        } => match rt.admin.set_pool_strategy(&plugin, &pool, &strategy).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "{plugin}/{pool} 轮换方式已设为 {strategy}"
+                )));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::RemovePoolKey {
+            plugin,
+            pool,
+            key_id,
+        } => match rt.admin.remove_pool_key(&plugin, &pool, key_id).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Notice(format!(
+                    "已从 {plugin}/{pool} 移除密钥 #{key_id}"
+                )));
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                if let Ok(quotas) = rt.admin.provider_quotas_configured().await {
+                    let _ = tx.send(Update::ProviderQuotas(quotas));
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::RefreshProviderModels {
+            plugin_id,
+            provider_id,
+            sync_routes,
+        } => {
+            let _ = tx.send(Update::ProviderModelsRefreshing(true));
+            let m_admin = rt.admin.clone();
+            let m_host = rt.active_local_host_arc();
+            let m_data = rt.data_dir.clone();
+            let m_tx = tx.clone();
+            tokio::spawn(async move {
+                let req = RefreshProviderModelsRequest {
+                    plugin_id,
+                    provider_id,
+                    sync_routes,
+                };
+                match m_admin.refresh_provider_models(&req).await {
+                    Ok(resp) => {
+                        let total: usize = resp.providers.iter().map(|p| p.models.len()).sum();
+                        let added_routes = resp.routes_added.len();
+                        let msg = if added_routes > 0 {
+                            format!(
+                                "模型列表已刷新（共 {total} 个模型，已自动补充 {added_routes} 条模型路线）"
+                            )
+                        } else {
+                            format!("模型列表已刷新（共 {total} 个模型）")
+                        };
+                        let _ = m_tx.send(Update::ProviderModels(resp));
+                        push_runtime_views(&m_admin, m_host.as_deref(), &m_data, &m_tx).await;
+                        let _ = m_tx.send(Update::Notice(msg));
+                    }
+                    Err(e) => {
+                        let _ = m_tx.send(Update::Error(format!("刷新模型供应商列表失败：{e}")));
+                    }
+                }
+                let _ = m_tx.send(Update::ProviderModelsRefreshing(false));
+            });
+        }
+        Command::TestMcpServer { id } => {
+            let t_admin = rt.admin.clone();
+            let t_tx = tx.clone();
+            tokio::spawn(async move {
+                match t_admin.test_mcp_server(&id).await {
+                    Ok(res) => {
+                        let msg = if res.ok {
+                            match res.tool_count {
+                                Some(n) => format!(
+                                    "MCP 服务「{id}」连接正常（{n} 个工具 · {}ms）",
+                                    res.latency_ms
+                                ),
+                                None => format!("MCP 服务「{id}」连接正常（{}ms）", res.latency_ms),
+                            }
+                        } else {
+                            format!(
+                                "MCP 服务「{id}」连接测试失败：{}",
+                                res.message.as_deref().unwrap_or("未知错误")
+                            )
+                        };
+                        let _ = t_tx.send(Update::McpServerTested(res));
+                        let _ = t_tx.send(Update::Notice(msg));
+                    }
+                    Err(e) => {
+                        let _ = t_tx.send(Update::Error(format!("测试 MCP 服务「{id}」失败：{e}")));
+                    }
+                }
+            });
+        }
+        Command::DeleteMcpServer { id } => match rt.admin.delete_mcp_server(&id).await {
+            Ok(_) => {
+                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                    let _ = tx.send(update);
+                }
+                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                let _ = tx.send(Update::Notice(format!(
+                    "已删除 MCP 服务「{id}」并清理已保存的密钥"
+                )));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SaveMcpSearchSources { plugin_id, sources } => {
+            let custom_hosts = crate::hub::custom_search_hosts(&sources);
+            match crate::hub::ensure_hosts_granted(&rt.admin, &plugin_id, &custom_hosts).await {
+                Ok(()) => {
+                    let current = rt
+                        .admin
+                        .settings(&plugin_id, "default")
+                        .await
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let next = crate::hub::apply_search_sources_to_settings(&current, &sources);
+                    match rt.admin.put_settings(&plugin_id, "default", &next).await {
+                        Ok(_) => {
+                            push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
+                                .await;
+                            let _ = tx.send(Update::Notice("联网搜索源配置已保存".into()));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e.to_string()));
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e));
+                }
+            }
+        }
+        Command::SaveRouterSettings(next) => {
+            match rt.admin.put_settings("router-core", "default", &next).await {
+                Ok(_) => {
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    let _ = tx.send(Update::Notice("模型路线与默认模型已保存".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+        Command::SavePipeline(cfg) => match rt.admin.put_pipeline(&cfg).await {
+            Ok(status) => {
+                let _ = tx.send(Update::Pipeline(status));
+                let _ = tx.send(Update::Notice("请求处理与用量统计配置已更新".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SaveProtocol(cfg) => match rt.admin.put_protocol(&cfg).await {
+            Ok(status) => {
+                let _ = tx.send(Update::Protocol(status));
+                let _ = tx.send(Update::Notice("接口格式转换配置已更新".into()));
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::FlushObserver { id } => match rt.admin.flush_observer(&id).await {
+            Ok(res) => {
+                let msg = if res.flushed {
+                    format!(
+                        "用量统计插件 {id} 导出完成（累计送达 {} 条）",
+                        res.delivered_events
+                    )
+                } else {
+                    format!(
+                        "用量统计插件 {id} 导出失败：{}",
+                        res.error.unwrap_or_default()
+                    )
+                };
+                let _ = tx.send(Update::Notice(msg));
+                if let Ok(p) = rt.admin.pipeline().await {
+                    let _ = tx.send(Update::Pipeline(p));
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Update::Error(e.to_string()));
+            }
+        },
+        Command::SaveGlobalRules { content } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            match crate::agent_sync::save_global_rules(&rt.config_dir, &content) {
+                Ok(snap) => {
+                    let _ = tx.send(Update::GlobalRules(snap));
+                    let _ = tx.send(Update::Agents(live_agent_rows(
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                    )));
+                    if let Ok(st) = rt.admin.sync_status().await {
+                        let _ = tx.send(Update::Sync(st));
+                    }
+                    let _ = tx.send(Update::Notice("全局指令规则（AGENTS.md）已保存".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e));
+                }
+            }
+        }
+        Command::SaveAgentSyncPolicy { plugin_id, policy } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            match crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy) {
+                Ok(_) => {
+                    let _ = tx.send(Update::Agents(live_agent_rows(
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                    )));
+                    let _ = tx.send(Update::Notice(format!("已保存 {plugin_id} 同步方式与范围")));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e));
+                }
+            }
+        }
+        Command::PlanAgentSync { plugin_id, policy } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            let _ = crate::agent_sync::save_agent_sync_policy(
+                &rt.config_dir,
+                &plugin_id,
+                policy.clone(),
+            );
+            match crate::agent_sync::plan_agent_sync_with_policy(
+                &rt.local_admin,
+                &rt.host,
+                &rt.config_dir,
+                &rt.data_dir,
+                &rt.local_inference_url,
+                &plugin_id,
+                &policy,
+            )
+            .await
+            {
+                Ok(preview) => {
+                    let _ = tx.send(Update::AgentPreview { plugin_id, preview });
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e));
+                }
+            }
+        }
+        Command::PlanAgentUnsync { plugin_id } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            match crate::agent_sync::plan_agent_unsync(&rt.host, &plugin_id, None, None).await {
+                Ok(preview) => {
+                    let _ = tx.send(Update::AgentPreview { plugin_id, preview });
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e));
+                }
+            }
+        }
+        Command::ApplyAgentSync { plugin_id, preview } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            let digest = preview.digest.clone();
+            match rt.host.apply(&preview, &digest) {
+                Ok(snap_id) => {
+                    let mut notice = format!("{plugin_id} 配置已保存并写入");
+                    if let Some(action) = crate::agent_sync::zed_credential_sync_for_preview(
+                        &plugin_id,
+                        &preview,
+                        &rt.local_inference_url,
+                    ) {
+                        match action {
+                            crate::agent_sync::ZedCredentialSync::Write { api_url } => {
+                                let store =
+                                    crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
+                                match crate::agent_sync::ensure_agent_api_key(
+                                    &rt.local_admin,
+                                    &store,
+                                    "zed",
+                                )
+                                .await
+                                {
+                                    Ok(key) => {
+                                        let _ =
+                                            tx.send(Update::ZedCredentials(ZedCredentialUpdate {
+                                                api_url,
+                                                api_key: Some(key),
+                                            }));
+                                        notice = format!(
+                                            "{plugin_id} 配置已保存并写入，并已同步 Zed 系统钥匙串密钥（重启 Zed 即可看到全部 ZenPie 模型）"
+                                        );
+                                    }
+                                    Err(err) => {
+                                        notice = format!(
+                                            "{plugin_id} 配置已保存并写入，但同步 Zed 钥匙串密钥失败：{err}"
+                                        );
+                                    }
+                                }
+                            }
+                            crate::agent_sync::ZedCredentialSync::Delete { api_url } => {
+                                let _ = tx.send(Update::ZedCredentials(ZedCredentialUpdate {
+                                    api_url,
+                                    api_key: None,
+                                }));
+                                notice = format!("{plugin_id} 已解除同步并清理 Zed 系统钥匙串密钥");
+                            }
+                        }
+                    }
+                    let _ = tx.send(Update::AgentSynced {
+                        plugin_id: plugin_id.clone(),
+                        snapshot: snap_id,
+                    });
+                    let _ = tx.send(Update::Agents(live_agent_rows(
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                    )));
+                    let _ = tx.send(Update::Notice(notice));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+        Command::RollbackAgentSync {
+            plugin_id,
+            snapshot: snap_id,
+        } => {
+            if reject_if_remote_for_local_files(rt, tx) {
+                return CommandFlow::Continue;
+            }
+            match rt.host.rollback(&snap_id) {
+                Ok(()) => {
+                    let _ = tx.send(Update::Agents(live_agent_rows(
+                        &rt.host,
+                        &rt.config_dir,
+                        &rt.data_dir,
+                    )));
+                    let _ = tx.send(Update::Notice(format!(
+                        "{plugin_id} 已回退至备份快照 {snap_id}"
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Error(e.to_string()));
+                }
+            }
+        }
+        Command::RedetectAgents => {
+            let detections = rt.host.redetect_agents();
+            let rows = live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir);
+            let detected_active = rows.iter().filter(|r| r.active && r.detected).count();
+            let detected_total = detections.values().filter(|(d, _)| *d).count();
+            let _ = tx.send(Update::Agents(rows));
+            if rt.active_workspace.is_local() {
+                if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
+                    let _ = tx.send(s);
+                }
+                push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+            }
+            let notice = if detected_total == 0 {
+                "重新检测完成：本机暂未检测到已安装的 AI 工具".to_string()
+            } else if detected_active == detected_total {
+                format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
+            } else {
+                format!(
+                    "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
+                )
+            };
+            let _ = tx.send(Update::Notice(notice));
+        }
+        Command::SetAutostart(enabled) => {
+            if enabled {
+                match autostart::enable(&rt.autostart_cfg) {
+                    Ok(EnableOutcome::Enabled) => {
+                        let _ = tx.send(Update::Autostart(true));
+                        let _ = tx.send(Update::Notice("已开启登录自启".into()));
+                    }
+                    Ok(EnableOutcome::RequiresApproval) => {
+                        let _ = tx.send(Update::Autostart(false));
+                        let _ = tx.send(Update::Notice(
+                            "已提交登录项，请在系统设置「登录项与扩展」中允许 ZenPie".into(),
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Autostart(
+                            autostart::is_enabled(&rt.autostart_cfg).unwrap_or(false),
+                        ));
+                        let _ = tx.send(Update::Error(e));
+                    }
+                }
+            } else {
+                match autostart::disable(&rt.autostart_cfg) {
+                    Ok(()) => {
+                        let _ = tx.send(Update::Autostart(false));
+                        let _ = tx.send(Update::Notice("已关闭登录自启".into()));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Autostart(
+                            autostart::is_enabled(&rt.autostart_cfg).unwrap_or(false),
+                        ));
+                        let _ = tx.send(Update::Error(e));
+                    }
+                }
+            }
+        }
+        Command::SetUpdatePrefs(prefs) => {
+            let prev_auto_plugins = rt.auto_update_plugins.load(Ordering::Acquire);
+            let next_auto_plugins = prefs.auto_update_plugins;
+            let saved_ok = if let Some(u) = &mut rt.updater {
+                match u.set_prefs(prefs) {
+                    Ok(()) => {
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        true
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                        false
+                    }
+                }
+            } else {
+                match prefs.save(&rt.config_dir) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                        false
+                    }
+                }
+            };
+            if saved_ok {
+                rt.auto_update_plugins
+                    .store(next_auto_plugins, Ordering::Release);
+                let _ = tx.send(Update::Notice("更新偏好已保存".into()));
+                if !prev_auto_plugins && next_auto_plugins {
+                    let ctx = rt.make_sync_ctx(tx);
+                    tokio::spawn(async move {
+                        if let Ok(local) = ctx.plugins.local_snapshot().await
+                            && local.installed.iter().any(is_safe_batch_update_candidate)
+                        {
+                            run_safe_plugin_updates(&ctx, false).await;
+                        }
+                    });
+                }
+            }
+        }
+        Command::OtaCheck => {
+            if let Some(u) = &mut rt.updater {
+                match u.begin_background_check() {
+                    Ok(Some((bg_client, bg_cfg, bg_cache))) => {
+                        rt.manual_check_in_flight = true;
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        let bg_ota_tx = rt.ota_bg_tx.clone();
+                        tokio::spawn(async move {
+                            let result = zenpie_x::ota::check_latest_cached(
+                                &bg_client, &bg_cfg, &bg_cache, true,
+                            )
+                            .await;
+                            let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+                                manual: true,
+                                result,
+                            });
+                        });
+                    }
+                    Ok(None) => {
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        if matches!(u.state(), UpdateState::Checking) {
+                            rt.manual_check_in_flight = true;
+                        } else if let Some(feedback) = manual_ota_check_feedback(u.state(), false) {
+                            let _ = tx.send(feedback);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        let _ = tx.send(Update::Error(format!("检查更新失败：{e}")));
+                    }
+                }
+            } else {
+                let _ = tx.send(Update::Error("更新器未初始化，无法检查更新".into()));
+            }
+        }
+        Command::OtaDownload(offer) => {
+            if let Some(u) = &mut rt.updater {
+                if matches!(u.state(), UpdateState::Downloading { .. }) {
+                    rt.pending_manual_download = true;
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                } else if let UpdateState::Ready(prep) = u.state() {
+                    let ready_ver = prep.version.clone();
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                    let _ = tx.send(Update::Notice(format!(
+                        "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                    )));
+                } else {
+                    let version = offer.version.clone();
+                    match u.begin_background_download(version.clone()) {
+                        Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            let bg_ota_tx = rt.ota_bg_tx.clone();
+                            tokio::spawn(async move {
+                                let result = zenpie_x::ota::download_and_stage(
+                                    &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
+                                )
+                                .await;
+                                let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                                    manual: true,
+                                    version,
+                                    result,
+                                });
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                            let _ = tx.send(Update::Error(format!("无法开始下载更新：{e}")));
+                        }
+                    }
+                }
+            } else {
+                let _ = tx.send(Update::Error("更新器未初始化，无法下载更新".into()));
+            }
+        }
+        Command::OtaRestartAndApply => {
+            if let Some(u) = &mut rt.updater {
+                if !u.is_ready() {
+                    let _ = tx.send(Update::Error("尚未下载就绪，无法重启更新".into()));
+                    return CommandFlow::Continue;
+                }
+                match u.restart_to_apply(rt.ctl.take()).await {
+                    Ok(armed) => {
+                        armed.keep_until_exit();
+                        rt.restarting_for_update = true;
+                        let _ = tx.send(Update::QuitApp);
+                        return CommandFlow::Break;
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Error(e.to_string()));
+                    }
+                }
+            }
+        }
+        other => return dispatch_sync_and_io_command(rt, other, tx).await,
+    }
+    CommandFlow::Continue
+}

@@ -1,0 +1,878 @@
+//! 会话主后台循环：本地服务启动、实时 SSE 事件流监听、OTA 后台检查与本机/远程服务器工作区热切换。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use zenpie_agent::LocalHost;
+use zenpie_api::PeerInfo;
+use zenpie_client::{AdminClient, EventStream};
+use zenpie_x::ota::{OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
+
+use super::commands::{CommandFlow, dispatch_command};
+use super::plugin_sync::{PluginSyncContext, push_plugins_local, spawn_catalog_sync};
+use super::remote::{
+    RemoteHealthEntry, build_workspace_summaries, probe_all_managed_servers, probe_remote_server,
+};
+use super::views::{
+    list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
+    manual_ota_check_feedback, open_directory_in_explorer, ota_snapshot, push_global_rules,
+    push_monitor_views, push_runtime_views, push_traces, session_autostart_config, snapshot,
+};
+use super::{Command, Update, WorkspaceTarget};
+use crate::autostart;
+use crate::daemonctl::{DaemonCtl, DaemonOptions};
+use crate::federation::{DesktopNodeRecord, FederationError};
+use crate::matrix::Matrix;
+use crate::plugins::PluginCenter;
+use crate::prefs::DesktopPrefs;
+use crate::updater::{DesktopUpdater, UpdatePreferences};
+
+/// 后端 SSE 事件到本地视图刷新动作的纯分类映射。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SseAction {
+    Monitor,
+    Storage,
+    Pipeline,
+    Full { refresh_traces: bool },
+    Ignore,
+}
+
+pub(super) fn classify_sse_event(event: &str) -> SseAction {
+    match event {
+        "monitor.updated" => SseAction::Monitor,
+        "storage.changed" => SseAction::Storage,
+        "observer.health_changed" => SseAction::Pipeline,
+        "hello" | "resync" => SseAction::Full {
+            refresh_traces: true,
+        },
+        "config.changed"
+        | "keypool.changed"
+        | "provider.models_updated"
+        | "models.policy_updated"
+        | "web_search.policy_changed"
+        | "network.updated"
+        | "router.changed"
+        | "mcp.changed"
+        | "skills.changed"
+        | "plugin.settings_changed"
+        | "plugin.state_changed"
+        | "plugin.reloaded"
+        | "plugin.catalog_updated"
+        | "plugin.index_refreshed"
+        | "plugin.updates_checked"
+        | "plugin.updated"
+        | "plugin.rolled_back"
+        | "plugin.removed"
+        | "plugin.sources_changed"
+        | "plugin.exclusive_switched"
+        | "peer.state_changed"
+        | "peer.catalog_changed"
+        | "pipeline.updated"
+        | "protocol.updated"
+        | "sync.status_changed" => SseAction::Full {
+            refresh_traces: false,
+        },
+        _ => SseAction::Ignore,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartupBackoffOutcome {
+    RetryNow,
+    Exit,
+}
+
+pub(super) fn startup_retry_delay_secs(attempt: u32) -> u64 {
+    u64::from(attempt.clamp(1, 3))
+}
+
+pub(super) async fn wait_startup_retry_backoff(
+    delay: Duration,
+    commands: &mut UnboundedReceiver<Command>,
+    tx: &UnboundedSender<Update>,
+    autostart_cfg: &zenpie_x::autostart::AutostartConfig,
+    logs_dir: Option<&Path>,
+) -> StartupBackoffOutcome {
+    wait_startup_retry_backoff_with_opener(
+        delay,
+        commands,
+        tx,
+        autostart_cfg,
+        logs_dir,
+        open_directory_in_explorer,
+    )
+    .await
+}
+
+pub(super) async fn wait_startup_retry_backoff_with_opener(
+    delay: Duration,
+    commands: &mut UnboundedReceiver<Command>,
+    tx: &UnboundedSender<Update>,
+    autostart_cfg: &zenpie_x::autostart::AutostartConfig,
+    logs_dir: Option<&Path>,
+    open_dir_fn: impl Fn(&Path) -> Result<(), String>,
+) -> StartupBackoffOutcome {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            _ = tx.closed() => return StartupBackoffOutcome::Exit,
+            _ = &mut sleep => return StartupBackoffOutcome::RetryNow,
+            cmd = commands.recv() => match cmd {
+                None | Some(Command::CloseForTray) => return StartupBackoffOutcome::Exit,
+                Some(Command::RestartDaemon) => {
+                    let _ = tx.send(Update::Notice("正在重试启动本地服务…".into()));
+                    return StartupBackoffOutcome::RetryNow;
+                }
+                Some(Command::SetAutostart(enabled)) => {
+                    let res = if enabled {
+                        autostart::enable(autostart_cfg).map(|_| ())
+                    } else {
+                        autostart::disable(autostart_cfg)
+                    };
+                    match res {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Autostart(enabled));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Update::Error(err.to_string()));
+                        }
+                    }
+                }
+                Some(Command::OpenLogsDir) => match logs_dir {
+                    Some(dir) => match open_dir_fn(dir) {
+                        Ok(()) => {
+                            let _ = tx.send(Update::Notice(format!(
+                                "已打开日志目录：{}",
+                                dir.display()
+                            )));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Error(e));
+                        }
+                    },
+                    None => {
+                        let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
+                    }
+                },
+                Some(Command::LoadLogFiles) => {
+                    if let Some(dir) = logs_dir {
+                        let d = dir.to_path_buf();
+                        let files = tokio::task::spawn_blocking(move || list_local_only_log_files(&d))
+                            .await
+                            .unwrap_or_default();
+                        let _ = tx.send(Update::LogFiles(files));
+                    }
+                }
+                Some(Command::LoadLogTail { file, lines }) => {
+                    if let Some(dir) = logs_dir {
+                        let _ = tx.send(Update::LogTailLoading(true));
+                        let d = dir.to_path_buf();
+                        let fname = file.clone();
+                        let max_lines = if lines == 0 { 200 } else { lines.min(5000) };
+                        let res = tokio::task::spawn_blocking(move || {
+                            zenpie_x::logging::read_log_tail(&d, Path::new(&fname), max_lines)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
+                        match res {
+                            Ok(content) => {
+                                let _ = tx.send(Update::LogTail { file, content });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "读取日志文件「{file}」失败：{e}"
+                                )));
+                            }
+                        }
+                        let _ = tx.send(Update::LogTailLoading(false));
+                    } else {
+                        let _ = tx.send(Update::Error("无法定位本地日志目录".into()));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+pub(super) enum OtaBgEvent {
+    Checked {
+        manual: bool,
+        result: Result<Option<ReleaseOffer>, OtaError>,
+    },
+    Staged {
+        manual: bool,
+        version: String,
+        result: Result<PreparedUpdate, OtaError>,
+    },
+}
+
+pub(super) struct WorkspaceRuntime {
+    pub(super) dirs: zenpie_x::dirs::Dirs,
+    pub(super) config_dir: PathBuf,
+    pub(super) data_dir: PathBuf,
+    pub(super) cache_dir: PathBuf,
+    pub(super) daemon_path: PathBuf,
+    pub(super) autostart_cfg: zenpie_x::autostart::AutostartConfig,
+    pub(super) ctl: Option<DaemonCtl>,
+    pub(super) local_admin: AdminClient,
+    pub(super) local_inference_url: String,
+    pub(super) local_peers: Vec<PeerInfo>,
+    pub(super) host: Arc<LocalHost>,
+    pub(super) active_workspace: WorkspaceTarget,
+    pub(super) admin: AdminClient,
+    pub(super) inference_url: String,
+    pub(super) matrix: Matrix,
+    pub(super) plugins: PluginCenter,
+    pub(super) managed_nodes: Vec<DesktopNodeRecord>,
+    pub(super) remote_health: BTreeMap<String, RemoteHealthEntry>,
+    pub(super) updater: Option<DesktopUpdater>,
+    pub(super) ota_bg_tx: UnboundedSender<OtaBgEvent>,
+    pub(super) manual_check_in_flight: bool,
+    pub(super) pending_manual_download: bool,
+    pub(super) restarting_for_update: bool,
+    pub(super) closing_for_tray: bool,
+    pub(super) auto_update_plugins: Arc<AtomicBool>,
+    pub(super) plugin_batch_update_in_flight: Arc<AtomicBool>,
+    pub(super) quota_in_flight: Arc<AtomicBool>,
+    pub(super) stream: Option<EventStream>,
+    pub(super) sse_reconnect_at: Option<tokio::time::Instant>,
+}
+
+impl WorkspaceRuntime {
+    pub(super) fn active_local_host(&self) -> Option<&LocalHost> {
+        if self.active_workspace.is_local() {
+            Some(&self.host)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn active_local_host_arc(&self) -> Option<Arc<LocalHost>> {
+        if self.active_workspace.is_local() {
+            Some(Arc::clone(&self.host))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn active_local_logs_dir(&self) -> Option<&Path> {
+        if self.active_workspace.is_local() {
+            Some(&self.dirs.logs)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn make_sync_ctx(&self, tx: &UnboundedSender<Update>) -> PluginSyncContext {
+        PluginSyncContext {
+            plugins: self.plugins.clone(),
+            admin: self.admin.clone(),
+            local_host: self.active_local_host_arc(),
+            matrix: self.matrix.clone(),
+            config_dir: self.config_dir.clone(),
+            data_dir: self.data_dir.clone(),
+            tx: tx.clone(),
+            auto_update_plugins: Arc::clone(&self.auto_update_plugins),
+            batch_update_in_flight: Arc::clone(&self.plugin_batch_update_in_flight),
+        }
+    }
+
+    pub(super) async fn refresh_local_peers(&mut self) {
+        if let Ok(peers) = self.local_admin.peers().await {
+            self.local_peers = peers;
+        }
+    }
+
+    pub(super) fn emit_workspace_state(&self, tx: &UnboundedSender<Update>) {
+        let servers =
+            build_workspace_summaries(&self.managed_nodes, &self.local_peers, &self.remote_health);
+        let _ = tx.send(Update::WorkspaceState {
+            active: self.active_workspace.clone(),
+            local_inference_url: self.local_inference_url.clone(),
+            servers,
+        });
+    }
+
+    fn persist_workspace_scope(&self) {
+        let (mut prefs, _) = DesktopPrefs::load(&self.config_dir);
+        let next_key = self.active_workspace.to_scope_key();
+        if prefs.last_scope != next_key {
+            prefs.last_scope = next_key;
+            let _ = prefs.save(&self.config_dir);
+        }
+    }
+
+    /// 将当前桌面端会话的工作区切换至 `本机` 或某台受管 `远程服务器`（重指 `AdminClient` 与实时 SSE 流）。
+    pub(super) async fn switch_workspace(
+        &mut self,
+        target: WorkspaceTarget,
+        announce: bool,
+        tx: &UnboundedSender<Update>,
+    ) -> Result<(), String> {
+        match target {
+            WorkspaceTarget::Local => {
+                self.active_workspace = WorkspaceTarget::Local;
+                self.admin = self.local_admin.clone();
+                self.inference_url = self.local_inference_url.clone();
+                self.matrix = Matrix::new(self.admin.clone(), Some(Arc::clone(&self.host)));
+                self.plugins = PluginCenter::new(
+                    self.admin.clone(),
+                    Some(Arc::clone(&self.host)),
+                    self.data_dir.clone(),
+                    self.cache_dir.clone(),
+                );
+                self.stream = None;
+                self.sse_reconnect_at = None;
+                let _ = tx.send(Update::SseConnected(false));
+                self.persist_workspace_scope();
+                self.refresh_local_peers().await;
+                self.emit_workspace_state(tx);
+
+                push_global_rules(&self.config_dir, tx);
+                let _ = tx.send(Update::Agents(live_agent_rows(
+                    &self.host,
+                    &self.config_dir,
+                    &self.data_dir,
+                )));
+                if let Ok(s) = snapshot(&self.admin, Some(&self.host), &self.matrix).await {
+                    let _ = tx.send(s);
+                }
+                push_plugins_local(&self.plugins, false, tx).await;
+                push_runtime_views(&self.admin, Some(&self.host), &self.data_dir, tx).await;
+                let _ = tx.send(Update::LogFiles(
+                    load_workspace_log_files(&self.admin, Some(&self.dirs.logs)).await,
+                ));
+                push_traces(&self.admin, &self.managed_nodes, tx).await;
+                if announce {
+                    let _ = tx.send(Update::Notice("已切回本机服务".into()));
+                }
+                Ok(())
+            }
+            WorkspaceTarget::Remote(id) => {
+                let Some(record) = self.managed_nodes.iter().find(|r| r.id == id).cloned() else {
+                    return Err(FederationError::UnknownNode(id).to_string());
+                };
+                let (Some(admin_url), Some(admin_key)) =
+                    (record.admin_url.clone(), record.admin_key.clone())
+                else {
+                    return Err(FederationError::ReadOnlyNode(record.name).to_string());
+                };
+                if admin_url.trim().is_empty() || admin_key.trim().is_empty() {
+                    return Err(FederationError::ReadOnlyNode(record.name).to_string());
+                }
+
+                let probe = match probe_remote_server(&admin_url, &admin_key).await {
+                    Ok(rep) => {
+                        self.remote_health.insert(
+                            record.id.clone(),
+                            RemoteHealthEntry {
+                                online: true,
+                                latency_ms: Some(rep.latency_ms),
+                                version: Some(rep.version.clone()),
+                                last_error: None,
+                            },
+                        );
+                        rep
+                    }
+                    Err(err) => {
+                        self.remote_health.insert(
+                            record.id.clone(),
+                            RemoteHealthEntry {
+                                online: false,
+                                latency_ms: None,
+                                version: None,
+                                last_error: Some(err.clone()),
+                            },
+                        );
+                        self.emit_workspace_state(tx);
+                        return Err(format!("无法连接远程服务器「{}」：{err}", record.name));
+                    }
+                };
+
+                let remote_client = AdminClient::new(probe.admin_url.clone(), admin_key)
+                    .map_err(|e| format!("初始化远程服务器连接失败：{e}"))?;
+
+                self.active_workspace = WorkspaceTarget::Remote(record.id.clone());
+                self.admin = remote_client;
+                self.inference_url = probe.inference_url;
+                self.matrix = Matrix::new(self.admin.clone(), None);
+                self.plugins = PluginCenter::new(
+                    self.admin.clone(),
+                    None,
+                    self.data_dir.clone(),
+                    self.cache_dir.clone(),
+                );
+                self.stream = None;
+                self.sse_reconnect_at = None;
+                let _ = tx.send(Update::SseConnected(false));
+                self.persist_workspace_scope();
+                self.emit_workspace_state(tx);
+
+                if let Ok(s) = snapshot(&self.admin, None, &self.matrix).await {
+                    let _ = tx.send(s);
+                }
+                push_plugins_local(&self.plugins, false, tx).await;
+                push_runtime_views(&self.admin, None, &self.data_dir, tx).await;
+                let _ = tx.send(Update::LogFiles(
+                    load_workspace_log_files(&self.admin, None).await,
+                ));
+                push_traces(&self.admin, &[], tx).await;
+                if announce {
+                    let _ = tx.send(Update::Notice(format!(
+                        "已切换到远程服务器「{}」（{} ms）",
+                        record.name, probe.latency_ms
+                    )));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+pub(super) async fn run(
+    mut commands: UnboundedReceiver<Command>,
+    tx: &UnboundedSender<Update>,
+) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let autostart_cfg = session_autostart_config(&exe);
+    let _ = tx.send(Update::Autostart(
+        autostart::is_enabled(&autostart_cfg).unwrap_or(false),
+    ));
+    let fallback_logs_dir = zenpie_x::dirs::Dirs::resolve(None).ok().map(|d| d.logs);
+
+    let daemon_path = exe.clone();
+    let mut start_attempt: u32 = 0;
+    let ctl = loop {
+        match DaemonCtl::start(&DaemonOptions::new(daemon_path.clone())).await {
+            Ok(c) => break c,
+            Err(e) => {
+                start_attempt = start_attempt.saturating_add(1);
+                if start_attempt == 1
+                    && let Some(dir) = fallback_logs_dir.as_deref()
+                {
+                    let d = dir.to_path_buf();
+                    if let Ok(files) =
+                        tokio::task::spawn_blocking(move || list_local_only_log_files(&d)).await
+                    {
+                        let _ = tx.send(Update::LogFiles(files));
+                    }
+                }
+                let delay = Duration::from_secs(startup_retry_delay_secs(start_attempt));
+                if tx
+                    .send(Update::Error(format!(
+                        "本地服务暂未就绪，正在自动重试：{e}"
+                    )))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                if wait_startup_retry_backoff(
+                    delay,
+                    &mut commands,
+                    tx,
+                    &autostart_cfg,
+                    fallback_logs_dir.as_deref(),
+                )
+                .await
+                    == StartupBackoffOutcome::Exit
+                {
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let recovered_after_retry = start_attempt > 0;
+    let dirs = ctl.dirs().clone();
+    let _ = tx.send(Update::InstallInfo(
+        crate::win_install::windows_install_info(&dirs),
+    ));
+    let config_dir = dirs.config.clone();
+    let data_dir = dirs.data.clone();
+    let cache_dir = dirs.cache.clone();
+    let local_inference_url = ctl.inference_url().to_string();
+    let local_admin = ctl.admin().clone();
+
+    let (loaded_prefs, quarantined) = DesktopPrefs::load(&config_dir);
+    let initial_scope = WorkspaceTarget::from_scope_key(&loaded_prefs.last_scope);
+    let _ = tx.send(Update::DesktopPrefs(loaded_prefs));
+    if let Some(backup) = quarantined {
+        let _ = tx.send(Update::Notice(format!(
+            "desktop.json 已损坏并备份至 {}，已恢复默认布局",
+            backup
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("backup")
+        )));
+    }
+
+    let host =
+        Arc::new(LocalHost::open_for_current_user_dirs(dirs.clone()).map_err(|e| e.to_string())?);
+    host.refresh().await.map_err(|e| e.to_string())?;
+    let matrix = Matrix::new(local_admin.clone(), Some(Arc::clone(&host)));
+    let plugins = PluginCenter::new(
+        local_admin.clone(),
+        Some(Arc::clone(&host)),
+        data_dir.clone(),
+        cache_dir.clone(),
+    );
+
+    let managed_nodes = load_managed_nodes(data_dir.clone()).await;
+    let local_peers = local_admin.peers().await.unwrap_or_default();
+
+    let mut updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
+    let hydrated_ota = updater
+        .as_mut()
+        .is_some_and(DesktopUpdater::hydrate_from_shared_or_staged);
+    if let Some(u) = &updater {
+        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+    }
+    let auto_update_plugins = Arc::new(AtomicBool::new(updater.as_ref().map_or_else(
+        || UpdatePreferences::load_from_dirs(&dirs).auto_update_plugins,
+        |u| u.prefs().auto_update_plugins,
+    )));
+    let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel::<OtaBgEvent>();
+
+    let mut rt = WorkspaceRuntime {
+        dirs: dirs.clone(),
+        config_dir: config_dir.clone(),
+        data_dir: data_dir.clone(),
+        cache_dir,
+        daemon_path,
+        autostart_cfg,
+        ctl: Some(ctl),
+        local_admin: local_admin.clone(),
+        local_inference_url: local_inference_url.clone(),
+        local_peers,
+        host: Arc::clone(&host),
+        active_workspace: WorkspaceTarget::Local,
+        admin: local_admin,
+        inference_url: local_inference_url,
+        matrix,
+        plugins,
+        managed_nodes,
+        remote_health: BTreeMap::new(),
+        updater,
+        ota_bg_tx: ota_bg_tx.clone(),
+        manual_check_in_flight: false,
+        pending_manual_download: false,
+        restarting_for_update: false,
+        closing_for_tray: false,
+        auto_update_plugins,
+        plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
+        quota_in_flight: Arc::new(AtomicBool::new(false)),
+        stream: None,
+        sse_reconnect_at: None,
+    };
+
+    // 首帧立即推送本地状态与工作区列表
+    rt.emit_workspace_state(tx);
+    push_global_rules(&rt.config_dir, tx);
+    let _ = tx.send(Update::Agents(live_agent_rows(
+        &rt.host,
+        &rt.config_dir,
+        &rt.data_dir,
+    )));
+    if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
+        let _ = tx.send(s);
+    }
+    push_plugins_local(&rt.plugins, false, tx).await;
+    push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+    let _ = tx.send(Update::LogFiles(
+        load_workspace_log_files(&rt.admin, Some(&rt.dirs.logs)).await,
+    ));
+    if recovered_after_retry {
+        let _ = tx.send(Update::Notice("本地服务已就绪".into()));
+    }
+
+    // 若上次退出时聚焦在某台受管远程服务器，尝试平滑恢复；若服务器离线则自动回退本机，绝不卡住首帧
+    if !initial_scope.is_local()
+        && let Err(err) = rt.switch_workspace(initial_scope, false, tx).await
+    {
+        let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机服务")));
+    }
+
+    // Phase 1：冷启动后台延后任务（1.5s 后异步运行 SWR 索引同步、远程服务器在线状态探测与 6h 缓存 OTA 检查）
+    {
+        let bg_ctx = rt.make_sync_ctx(tx);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            spawn_catalog_sync(bg_ctx, false, false);
+        });
+    }
+    if !rt.managed_nodes.is_empty() {
+        let cmd_probe_nodes = rt.managed_nodes.clone();
+        let probe_tx = tx.clone();
+        let active_clone = rt.active_workspace.clone();
+        let local_inf_clone = rt.local_inference_url.clone();
+        let peers_clone = rt.local_peers.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            let health = probe_all_managed_servers(&cmd_probe_nodes).await;
+            let servers = build_workspace_summaries(&cmd_probe_nodes, &peers_clone, &health);
+            let _ = probe_tx.send(Update::WorkspaceState {
+                active: active_clone,
+                local_inference_url: local_inf_clone,
+                servers,
+            });
+        });
+    }
+    if !hydrated_ota
+        && let Some(u) = &rt.updater
+        && !DesktopUpdater::auto_disabled()
+        && u.prefs().auto_check
+    {
+        let (_, bg_cfg, bg_cache) = u.background_check_params();
+        let bg_dirs = dirs.clone();
+        let bg_ota_tx = ota_bg_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
+            let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
+                Ok(bg_client) => {
+                    zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, false).await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = bg_ota_tx.send(OtaBgEvent::Checked {
+                manual: false,
+                result,
+            });
+        });
+    }
+
+    loop {
+        if rt.stream.is_none()
+            && rt
+                .sse_reconnect_at
+                .is_none_or(|at| tokio::time::Instant::now() >= at)
+        {
+            match tokio::time::timeout(Duration::from_secs(5), rt.admin.events()).await {
+                Ok(Ok(s)) => {
+                    rt.stream = Some(s);
+                    rt.sse_reconnect_at = None;
+                    let _ = tx.send(Update::SseConnected(true));
+                }
+                Ok(Err(e)) => {
+                    let _ = tx.send(Update::SseConnected(false));
+                    if tx.send(Update::Error(e.to_string())).is_err() {
+                        break;
+                    }
+                    rt.sse_reconnect_at =
+                        Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                }
+                Err(_) => {
+                    let _ = tx.send(Update::SseConnected(false));
+                    if tx
+                        .send(Update::Error("连接实时事件流超时，正在自动重试…".into()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    rt.sse_reconnect_at =
+                        Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                }
+            }
+        }
+        let reconnect_deadline = rt.sse_reconnect_at;
+        let has_stream = rt.stream.is_some();
+        tokio::select! {
+            _ = tx.closed() => break,
+            _ = async {
+                if let Some(at) = reconnect_deadline {
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if !has_stream => {}
+            Some(bg) = ota_bg_rx.recv() => {
+                handle_ota_bg_event(&mut rt, bg, tx);
+            }
+            req = commands.recv() => {
+                let Some(cmd) = req else { break };
+                if dispatch_command(&mut rt, cmd, tx).await == CommandFlow::Break {
+                    break;
+                }
+            }
+            ev = async {
+                match rt.stream.as_mut() {
+                    Some(sse) => sse.next().await,
+                    None => std::future::pending().await,
+                }
+            }, if has_stream => match ev {
+                Some(Ok(e)) => match classify_sse_event(&e.event) {
+                    SseAction::Monitor => {
+                        let trace_nodes: &[DesktopNodeRecord] = if rt.active_workspace.is_local() {
+                            &rt.managed_nodes
+                        } else {
+                            &[]
+                        };
+                        push_monitor_views(&rt.admin, rt.active_local_host(), trace_nodes, tx).await;
+                    }
+                    SseAction::Storage => {
+                        if let Ok(stats) = rt.admin.storage_stats().await {
+                            let _ = tx.send(Update::Storage(stats));
+                        }
+                    }
+                    SseAction::Pipeline => {
+                        if let Ok(pipeline) = rt.admin.pipeline().await {
+                            let _ = tx.send(Update::Pipeline(pipeline));
+                        }
+                    }
+                    SseAction::Full { refresh_traces } => {
+                        let update = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix)
+                            .await
+                            .unwrap_or_else(Update::Error);
+                        if tx.send(update).is_err() { break; }
+                        if rt.active_workspace.is_local() {
+                            push_global_rules(&rt.config_dir, tx);
+                            let _ = tx.send(Update::Agents(live_agent_rows(
+                                &rt.host,
+                                &rt.config_dir,
+                                &rt.data_dir,
+                            )));
+                            rt.refresh_local_peers().await;
+                            rt.emit_workspace_state(tx);
+                        }
+                        push_runtime_views(
+                            &rt.admin,
+                            rt.active_local_host(),
+                            &rt.data_dir,
+                            tx,
+                        )
+                        .await;
+                        if refresh_traces {
+                            if rt.active_workspace.is_local() {
+                                rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
+                                rt.emit_workspace_state(tx);
+                                push_traces(&rt.admin, &rt.managed_nodes, tx).await;
+                            } else {
+                                push_traces(&rt.admin, &[], tx).await;
+                            }
+                        }
+                        push_plugins_local(&rt.plugins, false, tx).await;
+                    }
+                    SseAction::Ignore => {}
+                },
+                _ => {
+                    rt.stream = None;
+                    rt.sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                    let _ = tx.send(Update::SseConnected(false));
+                }
+            }
+        }
+    }
+
+    if !rt.restarting_for_update
+        && !rt.closing_for_tray
+        && let Some(u) = &mut rt.updater
+        && u.is_ready()
+    {
+        if let Some(c) = rt.ctl.take() {
+            let _ = c.stop().await;
+        }
+        u.keep_armed_until_exit();
+    }
+    Ok(())
+}
+
+fn handle_ota_bg_event(rt: &mut WorkspaceRuntime, bg: OtaBgEvent, tx: &UnboundedSender<Update>) {
+    let Some(u) = &mut rt.updater else {
+        return;
+    };
+    match bg {
+        OtaBgEvent::Checked { manual, result } => {
+            if !manual && rt.manual_check_in_flight {
+                return;
+            }
+            if manual {
+                rt.manual_check_in_flight = false;
+            }
+            let _ = u.apply_check_result(result);
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            let auto_download_offer = if u.prefs().auto_download
+                && let UpdateState::Available(offer) = u.state().clone()
+            {
+                Some(offer)
+            } else {
+                None
+            };
+            if manual
+                && let Some(feedback) =
+                    manual_ota_check_feedback(u.state(), auto_download_offer.is_some())
+            {
+                let _ = tx.send(feedback);
+            }
+            if let Some(offer) = auto_download_offer {
+                let version = offer.version.clone();
+                match u.begin_background_download(version.clone()) {
+                    Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        let bg_ota_tx = rt.ota_bg_tx.clone();
+                        tokio::spawn(async move {
+                            let result = zenpie_x::ota::download_and_stage(
+                                &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
+                            )
+                            .await;
+                            let _ = bg_ota_tx.send(OtaBgEvent::Staged {
+                                manual,
+                                version,
+                                result,
+                            });
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                        if manual {
+                            let _ = tx.send(Update::Error(format!("启动自动下载失败：{e}")));
+                        }
+                    }
+                }
+            }
+        }
+        OtaBgEvent::Staged {
+            manual,
+            version,
+            result: Ok(prepared),
+        } => {
+            let is_manual = manual || std::mem::take(&mut rt.pending_manual_download);
+            match u.arm_staged(prepared) {
+                Ok(prep) => {
+                    let ready_ver = prep.version.clone();
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                    if is_manual {
+                        let _ = tx.send(Update::Notice(format!(
+                            "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
+                        )));
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                    if is_manual {
+                        let _ = tx.send(Update::Error(format!("准备更新包 v{version} 失败：{e}")));
+                    }
+                }
+            }
+        }
+        OtaBgEvent::Staged {
+            manual,
+            version,
+            result: Err(e),
+        } => {
+            let is_manual = manual || std::mem::take(&mut rt.pending_manual_download);
+            u.apply_stage_error(&e);
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            if is_manual {
+                let _ = tx.send(Update::Error(format!(
+                    "下载或校验更新包 v{version} 失败：{e}"
+                )));
+            }
+        }
+    }
+}

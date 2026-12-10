@@ -1,4 +1,5 @@
-//! App Shell 2-level collapsible Google Material 3 navigation model & template mapping.
+//! App Shell 2-level collapsible navigation model, orthogonal 2-axis Plugin Management
+//! categories, and template mapping.
 //!
 //! Pure Rust with zero `gpui` dependency so headless layout tests verify navigation hierarchy,
 //! dynamic capability visibility (`mcp_enabled` / `skills_enabled`), and template routing directly.
@@ -15,11 +16,11 @@ pub enum SettingsSection {
     /// 外观与字体 (themes, accents, UI/Mono fonts, text scale).
     #[default]
     Appearance,
-    /// 网络与代理 (proxy, gateway listen addresses, federation access).
+    /// 网络与代理 (proxy, listen addresses, remote server access rules).
     Network,
-    /// 通用与托盘 (autostart, close-to-tray, daemon lifecycle).
+    /// 常规与托盘 (autostart, close-to-tray, local service lifecycle).
     General,
-    /// 同步与联邦 (cross-device git sync & federation peers).
+    /// 多设备同步 (cross-device git sync & remote servers).
     Sync,
     /// 存储与更新 (`~/.zenpie` disk usage, cache cleanup, pure-Rust OTA).
     Storage,
@@ -70,7 +71,154 @@ impl SettingsSection {
     }
 }
 
-/// Plugin Center category sub-tab (`All / Provider / Agent / Middleware / Observer / Catalog`).
+/// Primary 2-way view axis in `插件管理` (`已安装的插件` vs `插件市场`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSection {
+    /// 已安装的插件。
+    #[default]
+    Installed,
+    /// 官方与自定义来源插件市场。
+    Marketplace,
+}
+
+impl PluginSection {
+    /// Ordered list of primary plugin sections.
+    pub const ALL: &'static [Self] = &[Self::Installed, Self::Marketplace];
+
+    /// Stable key for scroll IDs & persistence (`installed` / `marketplace`).
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Installed => "installed",
+            Self::Marketplace => "marketplace",
+        }
+    }
+
+    /// Alias of [`Self::as_key`] for scroll/state helpers.
+    pub const fn key(self) -> &'static str {
+        self.as_key()
+    }
+
+    /// Plain-Chinese display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "已安装的插件",
+            Self::Marketplace => "插件市场",
+        }
+    }
+}
+
+/// Shared 7-category filter axis orthogonal to [`PluginSection`], partitioning all canonical slots.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCategory {
+    /// 全部插件（含未知/未来社区槽位）。
+    #[default]
+    All,
+    /// 核心组件（独占槽位：`mcp`、`skills`、`router`、`protocol`）。
+    Core,
+    /// 模型供应商（`provider`）。
+    Provider,
+    /// AI 工具（`agent`）。
+    Agent,
+    /// 实用工具（`tools`）。
+    Tools,
+    /// 请求处理（`middleware`）。
+    Middleware,
+    /// 用量统计（`observer`）。
+    Observer,
+}
+
+impl PluginCategory {
+    /// Ordered list of all 7 plugin categories.
+    pub const ALL: &'static [Self] = &[
+        Self::All,
+        Self::Core,
+        Self::Provider,
+        Self::Agent,
+        Self::Tools,
+        Self::Middleware,
+        Self::Observer,
+    ];
+
+    /// Stable key (`all`, `core`, `provider`, `agent`, `tools`, `middleware`, `observer`).
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Core => "core",
+            Self::Provider => "provider",
+            Self::Agent => "agent",
+            Self::Tools => "tools",
+            Self::Middleware => "middleware",
+            Self::Observer => "observer",
+        }
+    }
+
+    /// Alias of [`Self::as_key`] for scroll/state helpers.
+    pub const fn key(self) -> &'static str {
+        self.as_key()
+    }
+
+    /// Plain-Chinese product label (`全部 / 核心组件 / 模型供应商 / AI 工具 / 实用工具 / 请求处理 / 用量统计`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Core => "核心组件",
+            Self::Provider => "模型供应商",
+            Self::Agent => "AI 工具",
+            Self::Tools => "实用工具",
+            Self::Middleware => "请求处理",
+            Self::Observer => "用量统计",
+        }
+    }
+
+    /// Map a single canonical slot identifier to its unique [`PluginCategory`].
+    pub fn from_slot(slot: &str) -> Self {
+        match slot.trim() {
+            "mcp" | "skills" | "router" | "protocol" => Self::Core,
+            "provider" => Self::Provider,
+            "agent" => Self::Agent,
+            "tools" | "tool" => Self::Tools,
+            "middleware" => Self::Middleware,
+            "observer" => Self::Observer,
+            _ => Self::All,
+        }
+    }
+
+    /// Check whether a plugin declaring `slots` belongs to this category.
+    pub fn matches_slots(self, slots: &[String]) -> bool {
+        match self {
+            Self::All => true,
+            target => slots.iter().any(|s| Self::from_slot(s) == target),
+        }
+    }
+
+    /// Plain-Chinese slot badge label for a plugin's declared `slots`.
+    pub fn slot_label(slots: &[String]) -> &'static str {
+        for slot in slots {
+            match slot.trim() {
+                "mcp" => return "MCP 工具",
+                "skills" => return "技能库",
+                "router" => return "模型路由",
+                "protocol" => return "接口格式转换",
+                "provider" => return "模型供应商",
+                "agent" => return "AI 工具",
+                "tools" | "tool" => return "实用工具",
+                "middleware" => return "请求处理",
+                "observer" => return "用量统计",
+                _ => {}
+            }
+        }
+        "扩展插件"
+    }
+}
+
+/// Legacy Plugin Management tab kept temporarily for zero-conflict compilation with untouched pages
+/// until `impl-ui-plugins` migrates all call sites to [`PluginSection`] + [`PluginCategory`].
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
@@ -79,20 +227,20 @@ pub enum PluginTab {
     /// 全部插件。
     #[default]
     All,
-    /// Provider 供应商插件。
+    /// 模型供应商插件。
     Provider,
-    /// Agent 接入插件。
+    /// AI 工具插件。
     Agent,
-    /// Middleware 中间件插件。
+    /// 请求处理插件。
     Middleware,
-    /// Observer 观测器插件。
+    /// 用量统计插件。
     Observer,
-    /// 官方与社区仓库目录。
+    /// 官方与社区插件市场。
     Catalog,
 }
 
 impl PluginTab {
-    /// Ordered list of all Plugin Center tabs.
+    /// Ordered list of all legacy Plugin Management tabs.
     pub const ALL: &'static [Self] = &[
         Self::All,
         Self::Provider,
@@ -114,14 +262,14 @@ impl PluginTab {
         }
     }
 
-    /// Concise display label.
+    /// Concise plain-Chinese display label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "全部",
-            Self::Provider => "模型源",
+            Self::Provider => "模型供应商",
             Self::Agent => "AI 工具",
             Self::Middleware => "请求处理",
-            Self::Observer => "数据统计",
+            Self::Observer => "用量统计",
             Self::Catalog => "插件市场",
         }
     }
@@ -132,27 +280,27 @@ impl PluginTab {
 pub enum PageId {
     /// 总览 (top-level).
     Overview,
-    /// 工作台 · Agent 接入.
+    /// 工作台 · AI 工具.
     Agents,
-    /// 能力中心 · MCP (strictly omitted when `!mcp_enabled`).
+    /// 工具与技能 · MCP 工具 (strictly omitted when `!mcp_enabled`).
     Mcp,
-    /// 能力中心 · Skills (strictly omitted when `!skills_enabled`).
+    /// 工具与技能 · 技能库 (strictly omitted when `!skills_enabled`).
     Skills,
-    /// 能力中心 · 社区扩展独占总控插件 (e.g. `translate-hub`).
+    /// 工具与技能 · 社区扩展核心组件 (e.g. `translate-hub`).
     Capability(String),
-    /// 模型与网关 · 供应商与模型.
+    /// 模型与服务 · 模型供应商.
     Providers,
-    /// 模型与网关 · 路由与策略.
+    /// 模型与服务 · 路由与限制.
     Routing,
-    /// 模型与网关 · 网关与 API Keys.
+    /// 模型与服务 · 服务与密钥.
     Gateway,
-    /// 洞察 · 配额与用量.
+    /// 使用情况 · 用量与额度.
     Usage,
-    /// 洞察 · 请求明细.
+    /// 使用情况 · 请求记录.
     Requests,
-    /// 洞察 · 实时日志.
+    /// 使用情况 · 运行日志.
     Logs,
-    /// 扩展 · 插件中心.
+    /// 扩展 · 插件管理.
     Plugins,
     /// 设置（含二级子页）.
     Settings(SettingsSection),
@@ -217,7 +365,7 @@ impl PageId {
     }
 }
 
-/// Active exclusive capability plugin descriptor reported by the gateway / local host.
+/// Active exclusive capability plugin descriptor reported by the service / local environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityPlugin {
     /// Plugin identifier (e.g. `mcp-hub`, `skills-hub`, `translate-hub`).
@@ -235,20 +383,20 @@ pub struct CapabilityPlugin {
 pub enum NavSection {
     /// Top-level entry (`总览`).
     Top,
-    /// 工作台 (`Agent 接入` + collapsible `能力中心` when enabled).
+    /// 工作台 (`AI 工具` + collapsible `工具与技能` when enabled).
     Work,
-    /// 模型与网关 (`供应商与模型`, `路由与策略`, `网关与 API Keys`).
+    /// 模型与服务 (`模型供应商`, `路由与限制`, `服务与密钥`).
     ModelsGateway,
-    /// 洞察 (`配额与用量`, `请求明细`, `实时日志`).
+    /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
     Insights,
-    /// 扩展 (`插件中心`).
+    /// 扩展 (`插件管理`).
     Extend,
-    /// Pinned bottom footer (`设置` + gateway pill).
+    /// Pinned bottom footer (`设置` + service alert pill).
     Footer,
 }
 
 impl NavSection {
-    /// Section heading shown only for grouped workspace regions (sentence-case, no eyebrow clutter).
+    /// Section heading shown only for grouped workspace regions.
     pub const fn heading(self) -> Option<&'static str> {
         match self {
             Self::Work => Some("工作台"),
@@ -261,13 +409,13 @@ impl NavSection {
 /// Collapsible 2-level navigation parent group identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavGroupId {
-    /// 能力中心 (`MCP`, `Skills`, and any active community capability slots).
+    /// 工具与技能 (`MCP 工具`, `技能库`, and any active community capability slots).
     Capabilities,
-    /// 模型与网关 (`供应商与模型`, `路由与策略`, `网关与 API Keys`).
+    /// 模型与服务 (`模型供应商`, `路由与限制`, `服务与密钥`).
     ModelsGateway,
-    /// 洞察 (`配额与用量`, `请求明细`, `实时日志`).
+    /// 使用情况 (`用量与额度`, `请求记录`, `运行日志`).
     Insights,
-    /// 设置 (`外观与字体`, `网络与代理`, `通用与托盘`, `同步与联邦`, `存储与更新`).
+    /// 设置 (`外观与字体`, `网络与代理`, `常规与托盘`, `多设备同步`, `存储与更新`).
     Settings,
 }
 
@@ -345,7 +493,7 @@ impl NavNode {
     }
 }
 
-/// Complete 2-level Google-style navigation model.
+/// Complete 2-level navigation model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavModel {
     /// Structured 2-level tree (main scrollable area + pinned footer).
@@ -374,13 +522,6 @@ impl NavModel {
     }
 
     /// Build 2-level navigation using authoritative `mcp_enabled` and `skills_enabled` flags.
-    ///
-    /// Rules:
-    /// - `Mcp` is strictly omitted when `!mcp_enabled`.
-    /// - `Skills` is strictly omitted when `!skills_enabled`.
-    /// - `Capabilities` collapsible parent is strictly omitted when no capability child is enabled
-    ///   (neither MCP, Skills, nor any active community exclusive capability plugin).
-    /// - Duplicate exclusive slots are deduplicated (first by sorted `(slot, plugin_id)` wins).
     pub fn build_with_visibility(
         capabilities: &[CapabilityPlugin],
         mcp_enabled: bool,
@@ -474,8 +615,8 @@ impl NavModel {
                 ),
                 leaf(
                     PageId::Gateway,
-                    "本地网关与密钥",
-                    "网",
+                    "服务与密钥",
+                    "服",
                     NavSection::ModelsGateway,
                 ),
             ],
@@ -595,7 +736,7 @@ pub fn title_for(page: &PageId, nav: &NavModel) -> String {
         PageId::Skills => "技能库".into(),
         PageId::Providers => "模型供应商".into(),
         PageId::Routing => "路由与限制".into(),
-        PageId::Gateway => "本地网关与密钥".into(),
+        PageId::Gateway => "服务与密钥".into(),
         PageId::Usage => "用量与额度".into(),
         PageId::Requests => "请求记录".into(),
         PageId::Logs => "运行日志".into(),
@@ -649,6 +790,57 @@ mod tests {
         assert_eq!(PageId::parse("capability:mcp-hub"), Some(PageId::Mcp));
         assert_eq!(PageId::parse("capability:skills-hub"), Some(PageId::Skills));
         assert_eq!(PageId::parse("nope"), None);
+    }
+
+    #[test]
+    fn plugin_category_partitions_all_canonical_slots_with_plain_labels() {
+        assert_eq!(PluginSection::ALL.len(), 2);
+        assert_eq!(PluginSection::Installed.label(), "已安装的插件");
+        assert_eq!(PluginSection::Marketplace.label(), "插件市场");
+
+        assert_eq!(PluginCategory::ALL.len(), 7);
+        let labels: Vec<&str> = PluginCategory::ALL.iter().map(|c| c.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "全部",
+                "核心组件",
+                "模型供应商",
+                "AI 工具",
+                "实用工具",
+                "请求处理",
+                "用量统计",
+            ]
+        );
+
+        let canonical_slots = [
+            ("mcp", PluginCategory::Core, "MCP 工具"),
+            ("skills", PluginCategory::Core, "技能库"),
+            ("router", PluginCategory::Core, "模型路由"),
+            ("protocol", PluginCategory::Core, "接口格式转换"),
+            ("provider", PluginCategory::Provider, "模型供应商"),
+            ("agent", PluginCategory::Agent, "AI 工具"),
+            ("tools", PluginCategory::Tools, "实用工具"),
+            ("middleware", PluginCategory::Middleware, "请求处理"),
+            ("observer", PluginCategory::Observer, "用量统计"),
+        ];
+        for (slot, expected_cat, expected_slot_label) in canonical_slots {
+            assert_eq!(PluginCategory::from_slot(slot), expected_cat);
+            let slots = vec![slot.to_string()];
+            assert!(PluginCategory::All.matches_slots(&slots));
+            assert_eq!(PluginCategory::slot_label(&slots), expected_slot_label);
+
+            let matching_non_all: Vec<PluginCategory> = PluginCategory::ALL
+                .iter()
+                .copied()
+                .filter(|&c| c != PluginCategory::All && c.matches_slots(&slots))
+                .collect();
+            assert_eq!(
+                matching_non_all,
+                vec![expected_cat],
+                "slot `{slot}` must map to exactly one non-All category"
+            );
+        }
     }
 
     #[test]

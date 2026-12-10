@@ -1,0 +1,701 @@
+//! 会话视图快照、运行时状态推送、日志文件聚合与插件 `zenpie-decl 1.1` UI 读取。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use tokio::sync::mpsc::UnboundedSender;
+use zenpie_agent::{LocalHost, LocalState};
+use zenpie_api::{
+    LogFileInfo, ModelPolicyDto, PluginState, PluginUiDescribe, ProviderDescriptorInfo,
+    ProviderModelsResponse, StatusView,
+};
+use zenpie_client::{AdminClient, InstanceConfig, InstanceManager};
+use zenpie_decl::PageLayout;
+use zenpie_x::ota::UpdateState;
+
+use super::models::{DetailedModelsQuery, fetch_detailed_models, synthesize_detailed_models};
+use super::{LiveAgentRow, LiveOverview, OtaSnapshot, Update};
+use crate::federation::{DesktopNodeRecord, DesktopNodeStore, TraceRow, trace_row};
+use crate::matrix::{Capability, Matrix};
+use crate::shell::CapabilityPlugin;
+use crate::updater::DesktopUpdater;
+
+/// 「用量与日志」最多展示的入口请求数。
+const TRACE_ROWS: usize = 60;
+/// 最多向受管远程服务器追查调用链的条数。
+const TRACE_LINK_LOOKUPS: usize = 20;
+
+fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
+    plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
+        })
+        .map(|p| p.id.clone())
+}
+
+pub(super) async fn snapshot(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    matrix: &Matrix,
+) -> Result<Update, String> {
+    let gw_plugins = admin.plugins().await.map_err(|e| e.to_string())?;
+    let active_mcp_id = active_mcp_plugin_id(&gw_plugins);
+    let active_skills_id = local_host.and_then(LocalHost::active_skills_plugin);
+    let mut caps = Vec::new();
+    for plugin in &gw_plugins {
+        if !matches!(plugin.state, PluginState::Active { .. }) {
+            continue;
+        }
+        let Some(ui) = plugin.ui.as_ref().filter(|ui| ui.nav_slot == "capability") else {
+            continue;
+        };
+        if let Some(slot) = plugin.slots.iter().find(|s| s.cardinality == "exclusive") {
+            caps.push(CapabilityPlugin {
+                label: ui.label.clone().unwrap_or_else(|| plugin.name.clone()),
+                plugin_id: plugin.id.clone(),
+                slot: slot.slot.clone(),
+                layout: PageLayout::MasterDetail,
+            });
+        }
+    }
+    if let Some(mcp_id) = active_mcp_id
+        && !caps.iter().any(|c| c.slot == "mcp")
+    {
+        caps.push(CapabilityPlugin {
+            label: "MCP 工具".into(),
+            plugin_id: mcp_id,
+            slot: "mcp".into(),
+            layout: PageLayout::MasterDetail,
+        });
+    }
+    if let Some(id) = active_skills_id.clone() {
+        caps.push(CapabilityPlugin {
+            label: "技能库".into(),
+            plugin_id: id,
+            slot: "skills".into(),
+            layout: PageLayout::MasterDetail,
+        });
+    }
+    let agents = local_host
+        .map(LocalHost::detected_agent_ids)
+        .unwrap_or_default();
+    let mut rows = matrix.rows().await.map_err(|e| e.to_string())?;
+    if active_skills_id.is_none() {
+        rows.retain(|r| r.capability != Capability::Skills);
+    }
+    Ok(Update::Snapshot(caps, rows, agents))
+}
+
+pub(super) fn merge_log_files(
+    remote: Vec<LogFileInfo>,
+    local: Vec<zenpie_x::logging::LogFileEntry>,
+) -> Vec<LogFileInfo> {
+    let mut by_name: BTreeMap<String, LogFileInfo> = BTreeMap::new();
+    for item in remote {
+        by_name.insert(item.name.clone(), item);
+    }
+    for entry in local {
+        let info = LogFileInfo {
+            name: entry.name.clone(),
+            path: entry.path.display().to_string(),
+            size_bytes: entry.size_bytes,
+            modified_at: entry.modified_at,
+        };
+        match by_name.get_mut(&entry.name) {
+            Some(existing) => {
+                if info.modified_at > existing.modified_at
+                    || (info.modified_at == existing.modified_at
+                        && info.size_bytes > existing.size_bytes)
+                {
+                    *existing = info;
+                }
+            }
+            None => {
+                by_name.insert(entry.name, info);
+            }
+        }
+    }
+    let mut out: Vec<LogFileInfo> = by_name.into_values().collect();
+    out.sort_by(|a, b| {
+        b.modified_at
+            .cmp(&a.modified_at)
+            .then_with(|| b.name.cmp(&a.name))
+    });
+    out
+}
+
+/// 加载当前工作区的日志文件：本机工作区合并后台服务与桌面端日志，远程工作区只展示远程服务器日志。
+pub(super) async fn load_workspace_log_files(
+    admin: &AdminClient,
+    local_logs_dir: Option<&Path>,
+) -> Vec<LogFileInfo> {
+    let remote = admin.log_files().await.unwrap_or_default();
+    if let Some(logs_dir) = local_logs_dir {
+        let dir = logs_dir.to_path_buf();
+        let local = tokio::task::spawn_blocking(move || zenpie_x::logging::list_log_files(&dir))
+            .await
+            .unwrap_or_default();
+        merge_log_files(remote, local)
+    } else {
+        merge_log_files(remote, Vec::new())
+    }
+}
+
+pub(super) fn list_local_only_log_files(logs_dir: &Path) -> Vec<LogFileInfo> {
+    merge_log_files(Vec::new(), zenpie_x::logging::list_log_files(logs_dir))
+}
+
+pub(super) fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(dir);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(dir);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
+    };
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开目录 {}：{e}", dir.display()))
+}
+
+pub(super) fn parse_status_view(
+    raw: &serde_json::Value,
+    fallback: Option<&StatusView>,
+) -> Option<StatusView> {
+    if let Some(nested) = raw.get("status").filter(|v| v.is_object())
+        && let Ok(view) = serde_json::from_value::<StatusView>(nested.clone())
+        && (view.summary.is_some() || !view.items.is_empty() || !view.notices.is_empty())
+    {
+        return Some(view);
+    }
+    if let Some(obj) = raw.as_object() {
+        let looks_like_status = obj.contains_key("summary")
+            || obj.contains_key("items")
+            || obj.contains_key("notices")
+            || obj.contains_key("tone");
+        if looks_like_status && let Ok(view) = serde_json::from_value::<StatusView>(raw.clone()) {
+            return Some(view);
+        }
+    }
+    fallback.cloned()
+}
+
+pub(super) fn build_plugin_action_call(
+    action_id: &str,
+    payload: serde_json::Value,
+) -> serde_json::Value {
+    match payload {
+        serde_json::Value::Object(mut map) => {
+            map.insert(
+                "action".into(),
+                serde_json::Value::String(action_id.to_string()),
+            );
+            serde_json::Value::Object(map)
+        }
+        serde_json::Value::Null => serde_json::json!({ "action": action_id }),
+        other => serde_json::json!({ "action": action_id, "payload": other }),
+    }
+}
+
+pub(super) async fn fetch_plugin_ui(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
+    let is_local = local_host.is_some_and(|h| h.plugins().iter().any(|p| p.id == plugin_id));
+    let describe_res: Result<PluginUiDescribe, String> = if is_local {
+        let host = local_host.expect("checked is_local");
+        match host
+            .ui_call(
+                plugin_id,
+                "describe",
+                serde_json::json!({ "module": "default" }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string()))
+        {
+            Ok(d) => Ok(d),
+            Err(local_err) => admin
+                .plugin_ui_describe(plugin_id, "default")
+                .await
+                .map_err(|_| local_err),
+        }
+    } else {
+        match admin.plugin_ui_describe(plugin_id, "default").await {
+            Ok(d) => Ok(d),
+            Err(gw_err) => {
+                if let Some(host) = local_host {
+                    host.ui_call(
+                        plugin_id,
+                        "describe",
+                        serde_json::json!({ "module": "default" }),
+                    )
+                    .await
+                    .map_err(|_| gw_err.to_string())
+                    .and_then(|v| {
+                        serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
+                    })
+                } else {
+                    Err(gw_err.to_string())
+                }
+            }
+        }
+    };
+
+    let render_res: Result<serde_json::Value, String> = if is_local {
+        let host = local_host.expect("checked is_local");
+        match host
+            .ui_call(
+                plugin_id,
+                "render-view",
+                serde_json::json!({ "module": "default", "query": {} }),
+            )
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(local_err) => admin
+                .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
+                .await
+                .map_err(|_| local_err.to_string()),
+        }
+    } else {
+        match admin
+            .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
+            .await
+        {
+            Ok(v) => Ok(v),
+            Err(gw_err) => {
+                if let Some(host) = local_host {
+                    host.ui_call(
+                        plugin_id,
+                        "render-view",
+                        serde_json::json!({ "module": "default", "query": {} }),
+                    )
+                    .await
+                    .map_err(|_| gw_err.to_string())
+                } else {
+                    Err(gw_err.to_string())
+                }
+            }
+        }
+    };
+
+    let (describe, desc_err) = match describe_res {
+        Ok(d) => (Some(d), None),
+        Err(e) => (None, Some(e)),
+    };
+    let fallback_status = describe.as_ref().and_then(|d| d.status.as_ref());
+    let (status_view, render_err) = match render_res {
+        Ok(raw) => (parse_status_view(&raw, fallback_status), None),
+        Err(e) => (fallback_status.cloned(), Some(e)),
+    };
+    let error = if describe.is_none() && status_view.is_none() {
+        desc_err.or(render_err)
+    } else {
+        None
+    };
+    (describe, status_view, error)
+}
+
+pub(super) fn live_agent_rows(
+    host: &LocalHost,
+    config_dir: &Path,
+    data_dir: &Path,
+) -> Vec<LiveAgentRow> {
+    let states = host.agent_sync_states();
+    let detections = host.detect_agents();
+    let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
+    let plugins_dir = data_dir.join("plugins");
+    host.plugins()
+        .into_iter()
+        .filter(|p| p.slots.iter().any(|s| s == "agent"))
+        .map(|p| {
+            let (detected, binary_path) = detections.get(&p.id).cloned().unwrap_or((false, None));
+            let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
+            let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
+            let private_state = crate::agent_sync::inspect_agent_private_state(&plugins_dir, &p.id);
+            let policy = policies.get(&p.id).cloned().unwrap_or_default();
+            LiveAgentRow {
+                plugin_id: p.id,
+                name: p.name,
+                version: p.version,
+                active: p.state == LocalState::Active,
+                detected,
+                binary_path,
+                last_snapshot,
+                rules_support,
+                private_state,
+                policy,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn push_global_rules(config_dir: &Path, tx: &UnboundedSender<Update>) {
+    if let Ok(snap) = crate::agent_sync::load_global_rules_snapshot(config_dir) {
+        let _ = tx.send(Update::GlobalRules(snap));
+    }
+}
+
+pub(super) fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
+    OtaSnapshot {
+        prefs: updater.prefs().clone(),
+        state: updater.state().clone(),
+        topbar_hint: updater.topbar_hint(),
+        auto_disabled: DesktopUpdater::auto_disabled(),
+    }
+}
+
+pub(super) fn session_autostart_config(exe: &Path) -> zenpie_x::autostart::AutostartConfig {
+    crate::win_install::autostart_desktop_config(exe)
+}
+
+pub(super) fn manual_ota_check_feedback(
+    state: &UpdateState,
+    auto_downloading: bool,
+) -> Option<Update> {
+    match state {
+        UpdateState::UpToDate => Some(Update::Notice(format!(
+            "当前已是最新版本 v{}",
+            env!("CARGO_PKG_VERSION")
+        ))),
+        UpdateState::Available(offer) => Some(Update::Notice(if auto_downloading {
+            format!("发现新版本 v{}，正在后台自动下载…", offer.version)
+        } else {
+            format!("发现新版本 v{}，可前往设置页下载更新", offer.version)
+        })),
+        UpdateState::Failed(err) => Some(Update::Error(format!("检查更新失败：{err}"))),
+        UpdateState::Ready(prep) => Some(Update::Notice(format!(
+            "更新包 v{} 已校验就绪，点击「立即重启更新」应用",
+            prep.version
+        ))),
+        UpdateState::Downloading { version } => {
+            Some(Update::Notice(format!("正在下载并校验更新 v{version}…")))
+        }
+        UpdateState::Idle | UpdateState::Checking => None,
+    }
+}
+
+pub(super) async fn load_managed_nodes(data_dir: PathBuf) -> Vec<DesktopNodeRecord> {
+    tokio::task::spawn_blocking(move || {
+        DesktopNodeStore::in_data_dir(data_dir)
+            .load()
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+pub(super) async fn federated_traces(
+    admin: &AdminClient,
+    nodes: &[DesktopNodeRecord],
+) -> Vec<TraceRow> {
+    let entries: Vec<_> = admin
+        .requests(None, TRACE_ROWS * 2)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.via.is_empty())
+        .take(TRACE_ROWS)
+        .collect();
+    let mut remotes = InstanceManager::new();
+    for n in nodes {
+        let (Some(url), Some(key)) = (&n.admin_url, &n.admin_key) else {
+            continue;
+        };
+        if let Ok(client) = AdminClient::new(url.clone(), key.clone()) {
+            remotes.register_managed(
+                InstanceConfig {
+                    id: n.id.clone(),
+                    name: n.name.clone(),
+                    zone: n.zone,
+                    env: n.env.clone(),
+                    inference_url: n.inference_url.clone(),
+                    admin_url: n.admin_url.clone(),
+                    is_local: false,
+                },
+                client,
+            );
+        }
+    }
+    let mut lookups = 0;
+    let mut rows = Vec::with_capacity(entries.len());
+    for e in &entries {
+        let forwarded = e
+            .hops
+            .iter()
+            .any(|h| h.target == "peer" && h.status.is_some());
+        let linked = if forwarded && !nodes.is_empty() && lookups < TRACE_LINK_LOOKUPS {
+            lookups += 1;
+            remotes.trace_request(&e.request_id).await
+        } else {
+            Vec::new()
+        };
+        rows.push(trace_row(e, &linked));
+    }
+    rows
+}
+
+pub(super) async fn push_traces(
+    admin: &AdminClient,
+    nodes: &[DesktopNodeRecord],
+    tx: &UnboundedSender<Update>,
+) {
+    let _ = tx.send(Update::Traces(federated_traces(admin, nodes).await));
+}
+
+pub(super) async fn push_runtime_views(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    data_dir: &Path,
+    tx: &UnboundedSender<Update>,
+) {
+    let pools = admin.keypools().await.unwrap_or_default();
+    let peers = admin.peers().await.unwrap_or_default();
+    let logs = admin.logs().await.unwrap_or_default();
+    let plugins = admin.plugins().await.unwrap_or_default();
+    let local_plugins = local_host.map(LocalHost::plugins).unwrap_or_default();
+    let mut inference_url: Option<String> = None;
+    if let Ok(mut status) = admin.status().await {
+        status.skills_enabled = local_host
+            .and_then(LocalHost::active_skills_plugin)
+            .is_some();
+        inference_url = Some(
+            if status.inference_addr.starts_with("http://")
+                || status.inference_addr.starts_with("https://")
+            {
+                status.inference_addr.clone()
+            } else {
+                format!("http://{}", status.inference_addr)
+            },
+        );
+        let active_gw = plugins
+            .iter()
+            .filter(|p| matches!(p.state, PluginState::Active { .. }))
+            .count();
+        let active_local = local_plugins
+            .iter()
+            .filter(|p| p.state == LocalState::Active)
+            .count();
+        let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
+        let healthy_keys: usize = pools
+            .iter()
+            .flat_map(|p| &p.keys)
+            .filter(|k| k.health == "healthy")
+            .count();
+        let _ = tx.send(Update::Overview(LiveOverview {
+            status,
+            active_plugins: active_gw + active_local,
+            total_plugins: plugins.len() + local_plugins.len(),
+            agent_count: local_host
+                .map(|h| h.detected_agent_ids().len())
+                .unwrap_or(0),
+            pool_count: pools.len(),
+            key_count,
+            healthy_keys,
+        }));
+    }
+    let _ = tx.send(Update::KeyPools(pools));
+    let mut custom_instances_pid: Option<String> = None;
+    if let Ok(caps) = admin.provider_capabilities().await {
+        custom_instances_pid = caps
+            .iter()
+            .find(|c| c.supports_custom_instances)
+            .map(|c| c.plugin_id.clone());
+        let descriptors: Vec<ProviderDescriptorInfo> = caps
+            .iter()
+            .cloned()
+            .map(ProviderDescriptorInfo::from)
+            .collect();
+        let _ = tx.send(Update::Providers(descriptors));
+        let _ = tx.send(Update::ProviderCapabilities(caps));
+    } else if let Ok(providers) = admin.providers().await {
+        let _ = tx.send(Update::Providers(providers));
+    }
+    let provider_models = match admin.provider_models().await {
+        Ok(models) => {
+            let _ = tx.send(Update::ProviderModels(models.clone()));
+            models
+        }
+        Err(_) => ProviderModelsResponse::default(),
+    };
+    if let Ok(policy) = admin.web_search_policy().await {
+        let _ = tx.send(Update::WebSearchPolicy(policy));
+    }
+    if let Ok(servers) = admin.mcp_servers().await {
+        let _ = tx.send(Update::McpServers(servers));
+    }
+    if let Some(active_mcp) = active_mcp_plugin_id(&plugins) {
+        if let Ok(mcp_settings) = admin.settings(&active_mcp, "default").await {
+            let _ = tx.send(Update::McpSettings(mcp_settings));
+        }
+    } else {
+        let _ = tx.send(Update::McpSettings(serde_json::Value::Null));
+    }
+    let router_cfg_opt = admin.router_config().await.ok();
+    if let Some(router_cfg) = &router_cfg_opt {
+        let _ = tx.send(Update::RouterConfig(router_cfg.clone()));
+    }
+    let active_router = plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "router")
+        })
+        .map(|p| p.id.as_str())
+        .unwrap_or("router-core");
+    let router_settings = match admin.settings(active_router, "default").await {
+        Ok(val) if val.as_object().is_some_and(|o| !o.is_empty()) => val,
+        Ok(val) => router_cfg_opt
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok())
+            .unwrap_or(val),
+        Err(_) => router_cfg_opt
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok())
+            .unwrap_or(serde_json::Value::Null),
+    };
+    if !router_settings.is_null() {
+        let _ = tx.send(Update::RouterSettings(router_settings.clone()));
+    }
+    let std_plugin_id = custom_instances_pid.as_deref().unwrap_or("provider-std");
+    if plugins.iter().any(|p| p.id == std_plugin_id)
+        && let Ok(mut std_settings) = admin.settings(std_plugin_id, "default").await
+    {
+        if let Some(migrated) = crate::hub::migrate_provider_std_settings(&std_settings) {
+            match admin
+                .put_settings(std_plugin_id, "default", &migrated)
+                .await
+            {
+                Ok(_) => std_settings = migrated,
+                Err(e) => tracing::warn!("{std_plugin_id} 自定义接口迁移失败，下次刷新重试：{e}"),
+            }
+        }
+        let _ = tx.send(Update::ProviderStdSettings(std_settings));
+    }
+    let _ = tx.send(Update::Peers(peers));
+    let api_keys = match admin.api_keys().await {
+        Ok(keys) => {
+            let _ = tx.send(Update::ApiKeys(keys.clone()));
+            keys
+        }
+        Err(_) => Vec::new(),
+    };
+    if let Ok(keys) = admin.admin_keys().await {
+        let _ = tx.send(Update::AdminKeys(keys));
+    }
+    if let Ok(profiles) = admin.zone_profiles().await {
+        let _ = tx.send(Update::ZoneProfiles(profiles));
+    }
+    let model_policy = match admin.model_policy().await {
+        Ok(policy) => {
+            let _ = tx.send(Update::ModelPolicy(policy.clone()));
+            policy
+        }
+        Err(_) => ModelPolicyDto::default(),
+    };
+    let detailed_models = if let Some(inf_url) = inference_url.as_deref() {
+        fetch_detailed_models(DetailedModelsQuery {
+            admin,
+            local_host,
+            data_dir,
+            inference_url: inf_url,
+            api_keys: &api_keys,
+            provider_models: &provider_models,
+            router_settings: &router_settings,
+            model_policy: &model_policy,
+        })
+        .await
+    } else {
+        synthesize_detailed_models(&provider_models, &router_settings, &model_policy)
+    };
+    let _ = tx.send(Update::DetailedModels(detailed_models));
+    if let Ok(net_cfg) = admin.network_config().await {
+        let _ = tx.send(Update::NetworkConfig(net_cfg));
+    }
+    let _ = tx.send(Update::Logs(logs));
+    if let Ok(pipeline) = admin.pipeline().await {
+        let _ = tx.send(Update::Pipeline(pipeline));
+    }
+    if let Ok(protocol) = admin.protocol().await {
+        let _ = tx.send(Update::Protocol(protocol));
+    }
+    if let Ok(stats) = admin.storage_stats().await {
+        let _ = tx.send(Update::Storage(stats));
+    }
+    if let Ok(sync) = admin.sync_status().await {
+        let _ = tx.send(Update::Sync(sync));
+    }
+}
+
+pub(super) async fn push_monitor_views(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    nodes: &[DesktopNodeRecord],
+    tx: &UnboundedSender<Update>,
+) {
+    let (pools, logs, plugins, status, pipeline, traces) = tokio::join!(
+        admin.keypools(),
+        admin.logs(),
+        admin.plugins(),
+        admin.status(),
+        admin.pipeline(),
+        federated_traces(admin, nodes),
+    );
+    if let Ok(pools) = pools {
+        if let Ok(mut status) = status {
+            status.skills_enabled = local_host
+                .and_then(LocalHost::active_skills_plugin)
+                .is_some();
+            let plugins = plugins.unwrap_or_default();
+            let local_plugins = local_host.map(LocalHost::plugins).unwrap_or_default();
+            let active_gw = plugins
+                .iter()
+                .filter(|p| matches!(p.state, PluginState::Active { .. }))
+                .count();
+            let active_local = local_plugins
+                .iter()
+                .filter(|p| p.state == LocalState::Active)
+                .count();
+            let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
+            let healthy_keys: usize = pools
+                .iter()
+                .flat_map(|p| &p.keys)
+                .filter(|k| k.health == "healthy")
+                .count();
+            let _ = tx.send(Update::Overview(LiveOverview {
+                status,
+                active_plugins: active_gw + active_local,
+                total_plugins: plugins.len() + local_plugins.len(),
+                agent_count: local_host
+                    .map(|h| h.detected_agent_ids().len())
+                    .unwrap_or(0),
+                pool_count: pools.len(),
+                key_count,
+                healthy_keys,
+            }));
+        }
+        let _ = tx.send(Update::KeyPools(pools));
+    }
+    if let Ok(logs) = logs {
+        let _ = tx.send(Update::Logs(logs));
+    }
+    let _ = tx.send(Update::Traces(traces));
+    if let Ok(pipeline) = pipeline {
+        let _ = tx.send(Update::Pipeline(pipeline));
+    }
+}

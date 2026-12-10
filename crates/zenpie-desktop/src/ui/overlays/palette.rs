@@ -1,0 +1,575 @@
+//! `⌘K / Ctrl+K` 命令面板：平实中文快捷导航、一键识别 `zenpie://connect` 配对串与 `Presence` 退场动效。
+
+use gpui_kit::component::{Icon, IconName};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use super::with_test_selector;
+use crate::federation::{
+    looks_like_pairing_uri, mask_secret_preview, parse_pairing_uri, zone_label,
+};
+use crate::session::{Command, WorkspaceTarget};
+use crate::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
+use crate::tokens::{ThemeMode, ThemePreset, format_text_scale, size, type_scale};
+use crate::ui::ShellView;
+use crate::ui::components::{bounded_scroll_box, c, mono_chip, shadow_overlay, text, weight};
+use crate::ui::motion::{ModalSheetSpec, presence_modal_sheet, state_layer_hover};
+use crate::ui::state::{OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem, filter_palette_items};
+
+fn pairing_uri_palette_item(query: &str) -> Option<PaletteItem> {
+    if !looks_like_pairing_uri(query) {
+        return None;
+    }
+    match parse_pairing_uri(query) {
+        Ok(parsed) => {
+            let target_label = if parsed.name.is_empty() {
+                parsed.admin_url.clone()
+            } else {
+                parsed.name
+            };
+            let masked = parsed
+                .admin_key
+                .as_deref()
+                .map(mask_secret_preview)
+                .unwrap_or_else(|| "待补充密钥".into());
+            Some(PaletteItem {
+                title: format!("一键连接远程服务器 · {target_label}"),
+                subtitle: format!(
+                    "已识别管理地址 {} 与配对密钥 {}（按 Enter 打开确认并加密保存）",
+                    parsed.admin_url, masked
+                ),
+                keywords: "zenpie connect remote docker pairing".into(),
+                action: PaletteAction::OpenRemotePairing(Some(query.trim().to_string())),
+            })
+        }
+        Err(err) => Some(PaletteItem {
+            title: "打开「连接远程服务器」修正配对码".into(),
+            subtitle: format!("配对串提示：{err}"),
+            keywords: "zenpie connect remote docker pairing".into(),
+            action: PaletteAction::OpenRemotePairing(None),
+        }),
+    }
+}
+
+impl ShellView {
+    /// 构建 `⌘K / Ctrl+K` 命令面板全量搜索条目（纯日常中文，自动按启用状态隐藏 MCP / 技能库）。
+    pub(in crate::ui) fn command_palette_items(&self) -> Vec<PaletteItem> {
+        let detected_agent_count = self
+            .live
+            .as_ref()
+            .and_then(|l| l.overview.as_ref())
+            .map(|o| o.agent_count)
+            .unwrap_or(0);
+        let overview_subtitle = if detected_agent_count > 0 {
+            format!("查看当前服务运行状态、已检测到的 {detected_agent_count} 款 AI 工具与近期摘要")
+        } else {
+            "查看当前服务运行状态、常用入口与近期运行摘要".into()
+        };
+
+        let mut agent_keywords = String::from("agents tools sync claude codex opencode pi dsh zed");
+        if let Some(live) = &self.live {
+            for row in &live.agent_rows {
+                if let Some(bin) = &row.binary_path {
+                    agent_keywords.push(' ');
+                    agent_keywords.push_str(bin);
+                }
+            }
+        }
+
+        let mut items = vec![
+            PaletteItem {
+                title: "总览".into(),
+                subtitle: overview_subtitle,
+                keywords: "overview dashboard home status".into(),
+                action: PaletteAction::Goto(PageId::Overview),
+            },
+            PaletteItem {
+                title: "AI 工具".into(),
+                subtitle: "一键同步常用 AI 编程工具配置，支持预览变更与随时还原".into(),
+                keywords: agent_keywords,
+                action: PaletteAction::Goto(PageId::Agents),
+            },
+            PaletteItem {
+                title: "连接远程服务器…".into(),
+                subtitle: "一键粘贴 zenpie://connect 配对码连接云服务器或局域网 Docker".into(),
+                keywords: "remote server docker connect pairing nas".into(),
+                action: PaletteAction::OpenRemotePairing(None),
+            },
+        ];
+
+        if let Some(live) = &self.live {
+            if !live.active_workspace.is_local() {
+                items.push(PaletteItem {
+                    title: "切回本机服务".into(),
+                    subtitle: "退出当前远程服务器视角，回到本机服务管理".into(),
+                    keywords: "workspace local back switch".into(),
+                    action: PaletteAction::SelectWorkspace(WorkspaceTarget::Local),
+                });
+            }
+            for srv in &live.workspace_servers {
+                if srv.manageable
+                    && live.active_workspace != WorkspaceTarget::Remote(srv.id.clone())
+                {
+                    items.push(PaletteItem {
+                        title: format!("切换到远程服务器 · {}", srv.name),
+                        subtitle: format!("{} · {}", zone_label(srv.zone), srv.inference_url),
+                        keywords: format!("workspace remote server {} {}", srv.id, srv.name),
+                        action: PaletteAction::SelectWorkspace(WorkspaceTarget::Remote(
+                            srv.id.clone(),
+                        )),
+                    });
+                }
+            }
+        }
+
+        if self.is_mcp_enabled() {
+            items.push(PaletteItem {
+                title: "工具与技能 · MCP 工具".into(),
+                subtitle: "管理内置与远程 MCP 工具、联网搜索源及可用工具分配".into(),
+                keywords: "capability mcp tools search web_search".into(),
+                action: PaletteAction::Goto(PageId::Mcp),
+            });
+        }
+        if self.is_skills_enabled() {
+            items.push(PaletteItem {
+                title: "工具与技能 · 技能库".into(),
+                subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 AI 工具".into(),
+                keywords: "capability skills library markdown".into(),
+                action: PaletteAction::Goto(PageId::Skills),
+            });
+        }
+        for cap in &self.capabilities {
+            if matches!(cap.slot.as_str(), "mcp" | "skills") {
+                continue;
+            }
+            items.push(PaletteItem {
+                title: format!("工具与技能 · {}", cap.label),
+                subtitle: format!("已启用的扩展能力（{}）", cap.plugin_id),
+                keywords: format!("capability {} {}", cap.plugin_id, cap.slot),
+                action: PaletteAction::Goto(PageId::Capability(cap.plugin_id.clone())),
+            });
+        }
+
+        items.extend([
+            PaletteItem {
+                title: "模型供应商".into(),
+                subtitle: "添加与管理各平台账号、API 密钥与可用模型列表".into(),
+                keywords: "models providers keys openai anthropic gemini".into(),
+                action: PaletteAction::Goto(PageId::Providers),
+            },
+            PaletteItem {
+                title: "模型路线与限制".into(),
+                subtitle: "设置默认模型、模型别名与主备故障自动切换顺序".into(),
+                keywords: "routing router strategy fallback alias".into(),
+                action: PaletteAction::Goto(PageId::Routing),
+            },
+            PaletteItem {
+                title: "服务与密钥".into(),
+                subtitle: "查看服务接口地址、签发 AI 调用密钥与访问范围规则".into(),
+                keywords: "gateway api keys token access".into(),
+                action: PaletteAction::Goto(PageId::Gateway),
+            },
+            PaletteItem {
+                title: "用量与额度".into(),
+                subtitle: "查看各平台余额、配额窗口与消耗趋势".into(),
+                keywords: "usage quota balance tokens cost metrics".into(),
+                action: PaletteAction::Goto(PageId::Usage),
+            },
+            PaletteItem {
+                title: "请求记录".into(),
+                subtitle: "查看近期模型调用记录、耗时与返回状态".into(),
+                keywords: "requests traces latency inspect".into(),
+                action: PaletteAction::Goto(PageId::Requests),
+            },
+            PaletteItem {
+                title: "运行日志".into(),
+                subtitle: "查看当前服务的实时运行日志与排查信息".into(),
+                keywords: "logs stream tail diagnostics".into(),
+                action: PaletteAction::Goto(PageId::Logs),
+            },
+            PaletteItem {
+                title: "插件管理 · 已安装".into(),
+                subtitle: "管理已安装的核心组件与扩展插件，支持更新、权限设置与回退".into(),
+                keywords: "plugins installed manage update rollback uninstall".into(),
+                action: PaletteAction::OpenPlugins(PluginSection::Installed, PluginCategory::All),
+            },
+            PaletteItem {
+                title: "插件管理 · 插件市场".into(),
+                subtitle: "浏览并一键安装官方与自定义来源的模型供应商、工具和统计插件".into(),
+                keywords: "plugins marketplace catalog install official".into(),
+                action: PaletteAction::OpenPlugins(PluginSection::Marketplace, PluginCategory::All),
+            },
+            PaletteItem {
+                title: "设置 · 外观与字体".into(),
+                subtitle: "切换主题风格、强调色、字体方案、字号缩放与界面动效".into(),
+                keywords: "settings appearance theme font scale zoom motion glass graphite".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Appearance)),
+            },
+            PaletteItem {
+                title: "设置 · 网络与代理".into(),
+                subtitle: "配置系统、自定义或直连代理并测试连通性".into(),
+                keywords: "settings network proxy http socks gateway".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Network)),
+            },
+            PaletteItem {
+                title: "设置 · 常规与托盘".into(),
+                subtitle: "设置开机启动、关闭时隐藏到托盘及重启本地服务".into(),
+                keywords: "settings general tray autostart service".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::General)),
+            },
+            PaletteItem {
+                title: "设置 · 多设备同步".into(),
+                subtitle: "通过私有 Git 仓库在多台电脑间同步配置".into(),
+                keywords: "settings sync remote git".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Sync)),
+            },
+            PaletteItem {
+                title: "设置 · 存储与更新".into(),
+                subtitle: "查看本地占用空间、清理缓存与检查软件更新".into(),
+                keywords: "settings storage cache ota update version".into(),
+                action: PaletteAction::Goto(PageId::Settings(SettingsSection::Storage)),
+            },
+            PaletteItem {
+                title: "切换浅色 / 深色模式".into(),
+                subtitle: "在当前主题系列的浅色与深色外观间即时切换".into(),
+                keywords: "theme dark light toggle mode".into(),
+                action: PaletteAction::ToggleTheme,
+            },
+            PaletteItem {
+                title: "放大界面文字".into(),
+                subtitle: format!(
+                    "当前缩放 {}（Ctrl/Cmd +）",
+                    format_text_scale(self.text_scale)
+                ),
+                keywords: "zoom in larger text scale font".into(),
+                action: PaletteAction::ZoomIn,
+            },
+            PaletteItem {
+                title: "缩小界面文字".into(),
+                subtitle: format!(
+                    "当前缩放 {}（Ctrl/Cmd -）",
+                    format_text_scale(self.text_scale)
+                ),
+                keywords: "zoom out smaller text scale font".into(),
+                action: PaletteAction::ZoomOut,
+            },
+            PaletteItem {
+                title: "重置文字缩放为 100%".into(),
+                subtitle: "恢复默认排版字号（Ctrl/Cmd 0）".into(),
+                keywords: "zoom reset default 100% text scale".into(),
+                action: PaletteAction::ZoomReset,
+            },
+            PaletteItem {
+                title: if self.hide_accounts {
+                    "显示账号与敏感信息".into()
+                } else {
+                    "隐藏账号与敏感信息（隐私模式）".into()
+                },
+                subtitle: "一键遮罩页面中的账号、邮箱与密钥备注，便于录屏或分享".into(),
+                keywords: "privacy hide accounts mask eye".into(),
+                action: PaletteAction::ToggleHideAccounts,
+            },
+            PaletteItem {
+                title: if self.sidebar_collapsed {
+                    "展开左侧导航栏".into()
+                } else {
+                    "折叠左侧导航栏为图标栏".into()
+                },
+                subtitle: "在 228px 抽屉与 64px 紧凑图标栏间切换（Ctrl/Cmd B）".into(),
+                keywords: "sidebar collapse expand drawer rail".into(),
+                action: PaletteAction::ToggleSidebar,
+            },
+        ]);
+
+        for &preset in ThemePreset::ALL {
+            items.push(PaletteItem {
+                title: format!("切换主题 · {}", preset.label()),
+                subtitle: preset.subtitle().into(),
+                keywords: format!(
+                    "theme preset {} {} {}",
+                    preset.as_key(),
+                    preset.label(),
+                    preset.subtitle()
+                ),
+                action: PaletteAction::SetThemePreset(preset),
+            });
+        }
+
+        if self.live.is_some() {
+            items.push(PaletteItem {
+                title: "刷新插件市场".into(),
+                subtitle: "刷新官方与自定义来源的最新插件列表".into(),
+                keywords: "refresh plugins market discover".into(),
+                action: PaletteAction::RefreshPlugins,
+            });
+            items.push(PaletteItem {
+                title: "检查软件更新".into(),
+                subtitle: "检查是否有新版 ZenPie 可用".into(),
+                keywords: "check ota update version".into(),
+                action: PaletteAction::CheckUpdates,
+            });
+        }
+        items
+    }
+
+    /// 返回当前搜索词下的有效候选列表（若粘贴了 `zenpie://connect` 配对串，优先返回一键连接动作）。
+    pub(in crate::ui) fn effective_palette_items(&self) -> Vec<PaletteItem> {
+        if let Some(pairing_item) = pairing_uri_palette_item(&self.palette_query) {
+            return vec![pairing_item];
+        }
+        let all = self.command_palette_items();
+        filter_palette_items(&self.palette_query, &all)
+    }
+
+    pub(in crate::ui) fn execute_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        match action {
+            PaletteAction::Goto(page) => {
+                self.goto(page);
+                self.drawer = false;
+            }
+            PaletteAction::OpenPlugins(section, category) => {
+                self.open_plugins(section, category, cx);
+                self.drawer = false;
+                return;
+            }
+            PaletteAction::OpenRemotePairing(prefill) => {
+                self.open_remote_pairing_sheet(prefill, cx);
+                return;
+            }
+            PaletteAction::SelectWorkspace(target) => {
+                if let Some(live) = &this_live_ref(&self.live) {
+                    let _ = live.tx.send(Command::SelectWorkspaceScope(target));
+                }
+            }
+            PaletteAction::ToggleTheme => {
+                let next = if self.palette().is_dark() {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                };
+                self.set_theme(next, window, cx);
+                return;
+            }
+            PaletteAction::SetThemePreset(preset) => {
+                self.set_theme_preset(preset, window, cx);
+                return;
+            }
+            PaletteAction::ZoomIn => {
+                self.step_zoom(1, window, cx);
+                return;
+            }
+            PaletteAction::ZoomOut => {
+                self.step_zoom(-1, window, cx);
+                return;
+            }
+            PaletteAction::ZoomReset => {
+                self.set_text_scale(1.0, window, cx);
+                return;
+            }
+            PaletteAction::ToggleHideAccounts => {
+                self.toggle_hide_accounts(cx);
+                return;
+            }
+            PaletteAction::ToggleSidebar => {
+                self.toggle_sidebar_collapsed(cx);
+                return;
+            }
+            PaletteAction::RefreshPlugins => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::SyncPlugins {
+                        force: true,
+                        mark_seen: false,
+                    });
+                    live.message = Some("正在刷新插件列表…".into());
+                }
+            }
+            PaletteAction::CheckUpdates => {
+                if let Some(live) = &mut self.live {
+                    let _ = live.tx.send(Command::OtaCheck);
+                    live.message = Some(OTA_CHECKING_MESSAGE.into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// `⌘K / Ctrl+K` 命令面板浮层（`Presence` 动效退场即完全卸载，粘贴配对串时自动遮罩明文密钥）。
+    pub(in crate::ui) fn command_palette_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = *self.palette();
+        let filtered = self.effective_palette_items();
+        let selected = self.palette_selected.min(filtered.len().saturating_sub(1));
+        let is_pairing_query = looks_like_pairing_uri(&self.palette_query);
+        let query_empty = self.palette_query.is_empty();
+        let query_display = if query_empty {
+            "搜索页面、插件、主题，或粘贴 zenpie://connect 配对码…".to_string()
+        } else if is_pairing_query {
+            "zenpie://connect?…（已自动隐藏配对密钥）".to_string()
+        } else {
+            self.palette_query.clone()
+        };
+        let query_color = if query_empty {
+            p.text_secondary
+        } else if is_pairing_query {
+            p.info
+        } else {
+            p.text_primary
+        };
+
+        presence_modal_sheet(
+            ModalSheetSpec {
+                presence_id: "command-palette-presence",
+                backdrop_id: "palette-backdrop",
+                is_open: self.palette_open,
+                top_pad: 80.,
+                palette: &p,
+            },
+            window,
+            cx,
+            |this, _: &ClickEvent, _, cx| {
+                this.palette_open = false;
+                this.palette_query.clear();
+                cx.notify();
+            },
+            |_window, cx| {
+                let mut list = bounded_scroll_box("palette-list", 340.).gap(px(2.));
+                if filtered.is_empty() {
+                    list = list.child(div().flex_shrink_0().p(px(16.)).child(text(
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "未找到匹配条目",
+                    )));
+                } else {
+                    for (idx, item) in filtered.into_iter().enumerate() {
+                        let is_sel = idx == selected;
+                        let act = item.action.clone();
+                        let hover_bg = state_layer_hover(&p, is_sel);
+                        let row_el = div()
+                            .id(SharedString::from(format!("palette-item-{idx}")))
+                            .flex_shrink_0()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(size::COMPACT_TRACK_RADIUS))
+                            .cursor_pointer()
+                            .when(is_sel, |d| d.bg(c(p.primary_container)))
+                            .hover(move |d| d.bg(hover_bg))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                text(
+                                    type_scale::BODY,
+                                    if is_sel {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    },
+                                    item.title,
+                                )
+                                .when(is_sel, |d| d.font_weight(weight(600))),
+                            )
+                            .child(text(
+                                type_scale::SUB,
+                                if is_sel {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_secondary
+                                },
+                                item.subtitle,
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.execute_palette_action(act.clone(), window, cx);
+                            }));
+                        list = list.child(with_test_selector(row_el, move || {
+                            format!("palette-item-{idx}")
+                        }));
+                    }
+                }
+
+                div()
+                    .occlude()
+                    .w(px(560.))
+                    .p(px(14.))
+                    .rounded(px(size::SHEET_RADIUS))
+                    .bg(c(p.elevated).opacity(p.elevated_alpha))
+                    .border_1()
+                    .border_color(c(p.border_strong))
+                    .shadow(shadow_overlay(&p))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(size::TRACK_RADIUS))
+                            .bg(c(p.surface_container_high))
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(9.))
+                                    .child(
+                                        Icon::new(if is_pairing_query {
+                                            IconName::Globe
+                                        } else {
+                                            IconName::Search
+                                        })
+                                        .size(px(15.))
+                                        .text_color(c(
+                                            if is_pairing_query {
+                                                p.info
+                                            } else {
+                                                p.text_secondary
+                                            },
+                                        )),
+                                    )
+                                    .child(
+                                        text(type_scale::BODY, query_color, query_display)
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("palette-close")
+                                    .cursor_pointer()
+                                    .child(mono_chip(&p, "Esc", cx))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.palette_open = false;
+                                        this.palette_query.clear();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(list)
+            },
+        )
+    }
+}
+
+fn this_live_ref(
+    live: &Option<crate::ui::state::LiveMatrix>,
+) -> Option<&crate::ui::state::LiveMatrix> {
+    live.as_ref()
+}
