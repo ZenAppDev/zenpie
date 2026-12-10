@@ -542,3 +542,61 @@ fn combined_hash_is_deterministic_across_scans() {
     assert_eq!(first, second);
     assert_eq!(first.len(), 64, "SHA-256 十六进制应为 64 字符");
 }
+
+#[test]
+fn accepts_valid_replaces_and_rejects_self_or_invalid_id() {
+    let valid = format!("replaces = [\"legacy-mcp\"]\n{MCP_HUB}");
+    let m = parse_ok(&valid);
+    assert_eq!(m.replaces, vec!["legacy-mcp".to_string()]);
+
+    let self_rep = format!("replaces = [\"mcp-hub\"]\n{MCP_HUB}");
+    let m_self = Manifest::parse(&self_rep).expect("parse");
+    assert!(matches!(
+        m_self.validate(&HostPolicy::default()).expect_err("self replace"),
+        ManifestError::InvalidField { field, .. } if field == "replaces"
+    ));
+
+    let bad_rep = format!("replaces = [\"BAD_ID\"]\n{MCP_HUB}");
+    let m_bad = Manifest::parse(&bad_rep).expect("parse");
+    assert!(matches!(
+        m_bad.validate(&HostPolicy::default()).expect_err("bad replace id"),
+        ManifestError::InvalidField { field, .. } if field == "replaces"
+    ));
+}
+
+#[test]
+fn zenpie_skills_virtual_root_is_restricted_to_skills_slot() {
+    let skills_manifest = r#"
+schema_version = 1
+id = "skills-hub"
+name = "Skills Hub"
+version = "1.1.0"
+abi_version = "1.0"
+decl_version = "1.0"
+kind = "wasm"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "Skills hub with read-only lazy skill store access"
+
+[[modules]]
+slot = "skills"
+name = "default"
+cardinality = "exclusive"
+
+[capabilities]
+agent_paths = ["$ZENPIE_SKILLS/**"]
+"#;
+    parse_ok(skills_manifest);
+
+    // agent 槽位不得声明 $ZENPIE_SKILLS/
+    let agent_with_skills_root = AGENT_CODEX.replace(
+        r#"agent_paths = ["$HOME/.codex/**"]"#,
+        r#"agent_paths = ["$HOME/.codex/**", "$ZENPIE_SKILLS/**"]"#,
+    );
+    let m = Manifest::parse(&agent_with_skills_root).expect("parse");
+    assert!(matches!(
+        m.validate(&HostPolicy::default())
+            .expect_err("agent cannot claim $ZENPIE_SKILLS"),
+        ManifestError::CapabilityNotAllowedForSlot { .. }
+    ));
+}

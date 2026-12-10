@@ -533,6 +533,7 @@ async fn e2e_mw_002_passthrough_wasm_linear_memory_zero_growth() {
         abi_version: "1.0".into(),
         decl_version: None,
         min_host_version: None,
+        replaces: Vec::new(),
         kind: PluginKind::Wasm,
         description: String::new(),
         license: None,

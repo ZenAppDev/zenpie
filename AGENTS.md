@@ -71,7 +71,7 @@ ZenPie 是用纯 Rust 实现的插件加载器和 Agent 接入中心。官方插
 - ADR-0011 Version contract crates at 1.0 and retire ABI 0.1 · `crates/zenpie-abi/**` +5
 - ADR-0012 Allow mimalloc and vc-ltl with core zero-C guard · `crates/**` +5
 - ADR-0013 Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2
-- ADR-0014 Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · `PRODUCT.md` +8
 - ADR-0017 Redact then restore with host local detection · `docs/architecture/12-middleware-and-observer.md` +2
+- ADR-0018 Decouple MCP and Skills hubs into standalone plugins · `PRODUCT.md` +12
 
 <!-- docstrata:end -->

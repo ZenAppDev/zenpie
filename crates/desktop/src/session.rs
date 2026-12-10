@@ -45,6 +45,9 @@ pub(crate) struct LiveAgentRow {
     pub(crate) name: String,
     pub(crate) version: String,
     pub(crate) active: bool,
+    pub(crate) detected: bool,
+    #[allow(dead_code)]
+    pub(crate) binary_path: Option<String>,
     pub(crate) last_snapshot: Option<String>,
     pub(crate) rules_support: AgentRulesSupport,
     pub(crate) private_state: AgentPrivateState,
@@ -80,6 +83,7 @@ pub(crate) struct LiveOverview {
     pub(crate) status: GatewayStatus,
     pub(crate) active_plugins: usize,
     pub(crate) total_plugins: usize,
+    #[allow(dead_code)]
     pub(crate) agent_count: usize,
     pub(crate) pool_count: usize,
     pub(crate) key_count: usize,
@@ -156,6 +160,11 @@ pub(crate) enum Command {
         id: String,
         host: PluginHost,
         pinned: bool,
+    },
+    /// 显式将 `LocalOnly` 插件（如 `dev_dir` / `local_archive`）切换回同仓库的已启用订阅源以启用更新检测（ADR-0013）。
+    SwitchPluginToRegistrySource {
+        id: String,
+        host: PluginHost,
     },
     ReloadPlugin {
         id: String,
@@ -256,6 +265,8 @@ pub(crate) enum Command {
         plugin_id: String,
         snapshot: String,
     },
+    /// 重新探测本机已安装的 AI 工具二进制并刷新列表。
+    RedetectAgents,
     SetAutostart(bool),
     SetUpdatePrefs(UpdatePreferences),
     OtaCheck,
@@ -504,6 +515,15 @@ async fn save_builtin_mcp_assignments(
         .map_err(|e| e.to_string())
 }
 
+fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
+    plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "mcp")
+        })
+        .map(|p| p.id.clone())
+}
+
 fn effective_skills_enabled(gateway_skills_enabled: bool, host: &LocalHost) -> bool {
     host.skills_enabled() || (!host.has_installed_skills_plugin() && gateway_skills_enabled)
 }
@@ -517,18 +537,20 @@ async fn snapshot(
     let mcp_enabled = status.as_ref().is_some_and(|s| s.mcp_enabled);
     let skills_enabled =
         effective_skills_enabled(status.as_ref().is_some_and(|s| s.skills_enabled), host);
+    let gw_plugins = admin.plugins().await.map_err(|e| e.to_string())?;
+    let active_mcp_id = active_mcp_plugin_id(&gw_plugins);
     let mut caps = Vec::new();
-    for plugin in admin.plugins().await.map_err(|e| e.to_string())? {
+    for plugin in &gw_plugins {
         if !matches!(plugin.state, PluginState::Active { .. }) {
             continue;
         }
-        let Some(ui) = plugin.ui.filter(|ui| ui.nav_slot == "capability") else {
+        let Some(ui) = plugin.ui.as_ref().filter(|ui| ui.nav_slot == "capability") else {
             continue;
         };
         if let Some(slot) = plugin.slots.iter().find(|s| s.cardinality == "exclusive") {
             caps.push(CapabilityPlugin {
-                label: ui.label.unwrap_or(plugin.name),
-                plugin_id: plugin.id,
+                label: ui.label.clone().unwrap_or_else(|| plugin.name.clone()),
+                plugin_id: plugin.id.clone(),
                 slot: slot.slot.clone(),
                 layout: PageLayout::MasterDetail,
             });
@@ -537,14 +559,17 @@ async fn snapshot(
     if mcp_enabled && !caps.iter().any(|c| c.slot == "mcp") {
         caps.push(CapabilityPlugin {
             label: "MCP 工具".into(),
-            plugin_id: BUILTIN_MCP_HUB_ID.into(),
+            plugin_id: active_mcp_id
+                .clone()
+                .unwrap_or_else(|| BUILTIN_MCP_HUB_ID.into()),
             slot: "mcp".into(),
             layout: PageLayout::MasterDetail,
         });
     }
     if skills_enabled {
         let id = host
-            .skills_hub()
+            .active_skills_plugin()
+            .or_else(|| host.skills_hub())
             .unwrap_or_else(|| zenpie_agent::BUILTIN_SKILLS_HUB_ID.to_string());
         caps.push(CapabilityPlugin {
             label: "技能库".into(),
@@ -553,17 +578,18 @@ async fn snapshot(
             layout: PageLayout::MasterDetail,
         });
     }
-    let agents = host.agent_ids();
+    let agents = host.detected_agent_ids();
     let mut rows = matrix.rows().await.map_err(|e| e.to_string())?;
     if mcp_enabled && !rows.iter().any(|r| r.capability == Capability::Mcp) {
+        let mcp_id = active_mcp_id.as_deref().unwrap_or(BUILTIN_MCP_HUB_ID);
         let settings = admin
-            .settings(BUILTIN_MCP_HUB_ID, crate::matrix::MODULE)
+            .settings(mcp_id, crate::matrix::MODULE)
             .await
             .unwrap_or_else(|_| serde_json::json!({}));
         let peers = peer_display_pairs(&admin.peers().await.unwrap_or_default());
         rows.extend(crate::matrix::rows_with_peers(
             Capability::Mcp,
-            BUILTIN_MCP_HUB_ID,
+            mcp_id,
             &settings,
             &peers,
         ));
@@ -1106,12 +1132,14 @@ async fn fetch_plugin_ui(
 
 fn live_agent_rows(host: &LocalHost, config_dir: &Path, data_dir: &Path) -> Vec<LiveAgentRow> {
     let states = host.agent_sync_states();
+    let detections = host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
     let plugins_dir = data_dir.join("plugins");
     host.plugins()
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
         .map(|p| {
+            let (detected, binary_path) = detections.get(&p.id).cloned().unwrap_or((false, None));
             let last_snapshot = states.get(&p.id).map(|s| s.last_snapshot_id.clone());
             let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
             let private_state = crate::agent_sync::inspect_agent_private_state(&plugins_dir, &p.id);
@@ -1121,6 +1149,8 @@ fn live_agent_rows(host: &LocalHost, config_dir: &Path, data_dir: &Path) -> Vec<
                 name: p.name,
                 version: p.version,
                 active: p.state == LocalState::Active,
+                detected,
+                binary_path,
                 last_snapshot,
                 rules_support,
                 private_state,
@@ -1272,7 +1302,7 @@ async fn push_runtime_views(admin: &AdminClient, host: &LocalHost, tx: &Unbounde
             status,
             active_plugins: active_gw + active_local,
             total_plugins: plugins.len() + local_plugins.len(),
-            agent_count: host.agent_ids().len(),
+            agent_count: host.detected_agent_ids().len(),
             pool_count: pools.len(),
             key_count,
             healthy_keys,
@@ -1570,10 +1600,25 @@ fn spawn_catalog_sync(ctx: PluginSyncContext, force: bool, mark_seen: bool) {
         let mut has_candidates = false;
         match res {
             Ok(remote) => {
+                let offline_sources: Vec<String> = remote
+                    .sources
+                    .iter()
+                    .filter(|s| s.outcome == "offline" || s.error.is_some())
+                    .map(|s| match &s.error {
+                        Some(err) => format!("{}（{}）", s.source, err),
+                        None => s.source.clone(),
+                    })
+                    .collect();
                 let _ = ctx.tx.send(Update::RemoteCatalog(remote));
                 if let Ok(local) = ctx.plugins.local_snapshot().await {
                     has_candidates = local.installed.iter().any(is_safe_batch_update_candidate);
                     let _ = ctx.tx.send(Update::LocalPlugins(local));
+                }
+                if force && !offline_sources.is_empty() {
+                    let _ = ctx.tx.send(Update::Notice(format!(
+                        "无法连接插件订阅源（{}），当前展示本地缓存结果，请检查网络或代理设置",
+                        offline_sources.join("、")
+                    )));
                 }
             }
             Err(e) => {
@@ -1636,7 +1681,7 @@ async fn push_monitor_views(
                 status,
                 active_plugins: active_gw + active_local,
                 total_plugins: plugins.len() + local_plugins.len(),
-                agent_count: host.agent_ids().len(),
+                agent_count: host.detected_agent_ids().len(),
                 pool_count: pools.len(),
                 key_count,
                 healthy_keys,
@@ -1847,6 +1892,9 @@ async fn run(
     let mut managed_nodes = load_managed_nodes(data_dir.clone()).await;
 
     let mut updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
+    let hydrated_ota = updater
+        .as_mut()
+        .is_some_and(DesktopUpdater::hydrate_from_shared_or_staged);
     if let Some(u) = &updater {
         let _ = tx.send(Update::Ota(ota_snapshot(u)));
     }
@@ -1889,7 +1937,8 @@ async fn run(
             spawn_catalog_sync(bg_ctx, false, false);
         });
     }
-    if let Some(u) = &updater
+    if !hydrated_ota
+        && let Some(u) = &updater
         && !DesktopUpdater::auto_disabled()
         && u.prefs().auto_check
     {
@@ -2345,6 +2394,22 @@ async fn run(
                         }
                         Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                     },
+                    Command::SwitchPluginToRegistrySource { id, host: h } => {
+                        tracing::debug!(plugin = %id, host = ?h, "switching local plugin to subscribed registry source");
+                        match plugins.switch_plugin_to_registry_source(&id) {
+                            Ok(source_id) => {
+                                let _ = tx.send(Update::Notice(format!(
+                                    "已将 {id} 切换回 {source_id} 订阅源，可立即检测更新"
+                                )));
+                                push_plugins_local(&plugins, false, tx).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Update::Error(format!(
+                                    "切换 {id} 订阅源失败：{e}"
+                                )));
+                            }
+                        }
+                    }
                     Command::ReloadPlugin { id, host: h } => match plugins.reload_plugin(&id, h).await {
                         Ok(()) => {
                             let _ = tx.send(Update::Notice(format!("已热重载插件 {id}")));
@@ -2733,7 +2798,20 @@ async fn run(
                             .await
                         {
                             Ok(()) => {
-                                let save_res = if plugin_id == BUILTIN_MCP_HUB_ID {
+                                let has_active_external_mcp = admin
+                                    .plugins()
+                                    .await
+                                    .ok()
+                                    .is_some_and(|ps| {
+                                        ps.iter().any(|p| {
+                                            p.id == plugin_id
+                                                && matches!(p.state, PluginState::Active { .. })
+                                                && p.slots.iter().any(|s| s.slot == "mcp")
+                                        })
+                                    });
+                                let save_res = if !has_active_external_mcp
+                                    && plugin_id == BUILTIN_MCP_HUB_ID
+                                {
                                     let dto = crate::hub::search_sources_to_dto(&sources);
                                     admin.put_mcp_search(&dto).await
                                 } else {
@@ -2966,6 +3044,28 @@ async fn run(
                             }
                             Err(e) => { let _ = tx.send(Update::Error(e.to_string())); }
                         }
+                    }
+                    Command::RedetectAgents => {
+                        let detections = host.redetect_agents();
+                        let rows = live_agent_rows(&host, &config_dir, &data_dir);
+                        let detected_active =
+                            rows.iter().filter(|r| r.active && r.detected).count();
+                        let detected_total = detections.values().filter(|(d, _)| *d).count();
+                        let _ = tx.send(Update::Agents(rows));
+                        if let Ok(s) = snapshot(&admin, &host, &matrix).await {
+                            let _ = tx.send(s);
+                        }
+                        push_runtime_views(&admin, &host, tx).await;
+                        let notice = if detected_total == 0 {
+                            "重新检测完成：本机暂未检测到已安装的 AI 工具".to_string()
+                        } else if detected_active == detected_total {
+                            format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
+                        } else {
+                            format!(
+                                "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
+                            )
+                        };
+                        let _ = tx.send(Update::Notice(notice));
                     }
                     Command::SetAutostart(enabled) => {
                         if enabled {
@@ -3369,9 +3469,15 @@ async fn run(
                     }
                     Command::SaveMcpSearch(cfg) => {
                         let custom_hosts = crate::hub::custom_search_dto_hosts(&cfg);
+                        let mcp_plugin_id = admin
+                            .plugins()
+                            .await
+                            .ok()
+                            .and_then(|ps| active_mcp_plugin_id(&ps))
+                            .unwrap_or_else(|| BUILTIN_MCP_HUB_ID.to_string());
                         match crate::hub::ensure_hosts_granted(
                             &admin,
-                            BUILTIN_MCP_HUB_ID,
+                            &mcp_plugin_id,
                             &custom_hosts,
                         )
                         .await
@@ -3448,6 +3554,11 @@ async fn run(
                                 {
                                     tracing::warn!(
                                         "刷新桌面端更新器 HTTP 代理客户端失败：{err}"
+                                    );
+                                }
+                                if let Err(err) = host.refresh_http_client() {
+                                    tracing::warn!(
+                                        "刷新本机插件宿主 HTTP 代理客户端失败：{err}"
                                     );
                                 }
                                 let _ = tx.send(Update::NetworkConfig(saved));
@@ -4268,5 +4379,85 @@ mod tests {
         )
         .await;
         assert_eq!(outcome, StartupBackoffOutcome::Exit);
+    }
+
+    #[tokio::test]
+    async fn live_agent_rows_populates_real_binary_detection_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = zenpie_x::dirs::Dirs::under(dir.path());
+        dirs.ensure().expect("ensure dirs");
+
+        let present_bin = if cfg!(windows) { "cmd" } else { "sh" };
+        let manifest = |id: &str, name: &str, module: &str, binary: &str| {
+            format!(
+                r#"
+schema_version = 1
+id = "{id}"
+name = "{name}"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test agent"
+
+[[modules]]
+slot = "agent"
+name = "{module}"
+cardinality = "multi"
+
+[capabilities]
+probe_binaries = ["{binary}"]
+"#
+            )
+        };
+
+        for (id, name, module, binary) in [
+            ("agent-present", "Present CLI", "present", present_bin),
+            (
+                "agent-missing",
+                "Missing CLI",
+                "missing",
+                "zenpie-definitely-missing-cli-9999",
+            ),
+        ] {
+            let pdir = dirs.plugins().join(id);
+            std::fs::create_dir_all(&pdir).expect("mkdir plugin");
+            std::fs::write(pdir.join("plugin.toml"), manifest(id, name, module, binary))
+                .expect("write manifest");
+        }
+
+        let host =
+            zenpie_agent::LocalHost::open_for_current_user_dirs(dirs.clone()).expect("open host");
+        host.refresh().await.expect("refresh");
+        for id in ["agent-present", "agent-missing"] {
+            let sha = host
+                .plugins()
+                .into_iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.sha256)
+                .expect("sha");
+            host.confirm(id, &sha).await.expect("confirm");
+            host.set_enabled(id, true).await.expect("enable");
+        }
+
+        let rows = super::live_agent_rows(&host, &dirs.config, &dirs.data);
+        let present = rows
+            .iter()
+            .find(|r| r.plugin_id == "agent-present")
+            .expect("present row");
+        assert!(present.active);
+        assert!(present.detected);
+        assert!(present.binary_path.is_some());
+
+        let missing = rows
+            .iter()
+            .find(|r| r.plugin_id == "agent-missing")
+            .expect("missing row");
+        assert!(missing.active);
+        assert!(!missing.detected);
+        assert!(missing.binary_path.is_none());
+
+        assert_eq!(host.detected_agent_ids(), vec!["present"]);
     }
 }

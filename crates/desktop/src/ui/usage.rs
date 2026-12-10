@@ -12,7 +12,6 @@ use std::collections::BTreeSet;
 
 use gpui_kit::base::Disableable;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 use gpui_kit::component::{Icon, IconName};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
@@ -22,8 +21,9 @@ use zenpie_api::{
 };
 
 use super::components::{
-    c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar, scaled_rem,
-    section_divider, section_heading, status_pill, text, tonal_section, weight,
+    CleanScrollColumn, c, dot, empty_state_card, mask_account, metric_text, mono, page_header_bar,
+    scaled_rem, scroll_column, section_divider, section_heading, status_pill, text, tonal_section,
+    weight,
 };
 use super::key_sheet::open_add_key_sheet;
 use super::motion::{animate_sheet_enter, state_layer_hover};
@@ -157,7 +157,11 @@ fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64) -> u64 {
 fn trace_output_tps(t: &TraceRow) -> Option<f64> {
     let out = t.output_tokens?;
     let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms);
-    (out > 0 && gen_ms > 0).then(|| out as f64 / (gen_ms as f64 / 1000.0))
+    if out > 0 && gen_ms > 0 {
+        Some(out as f64 / (gen_ms as f64 / 1000.0))
+    } else {
+        None
+    }
 }
 
 fn trace_cache_hit_pct(t: &TraceRow) -> Option<u32> {
@@ -217,13 +221,13 @@ fn trace_status_kind(t: &TraceRow) -> Status {
 
 fn format_effort_label(effort: &str) -> String {
     match effort.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => "关".into(),
-        "minimal" => "极低".into(),
-        "low" => "低".into(),
-        "medium" => "中".into(),
-        "high" => "高".into(),
-        "xhigh" => "极高".into(),
-        "max" => "最高".into(),
+        "off" | "none" => "off".into(),
+        "minimal" => "minimal".into(),
+        "low" => "low".into(),
+        "medium" => "medium".into(),
+        "high" => "high".into(),
+        "xhigh" => "xhigh".into(),
+        "max" => "max".into(),
         other => other.to_string(),
     }
 }
@@ -668,19 +672,10 @@ fn requests_list_section(p: &Palette) -> Div {
     tonal_section(p).flex_shrink_0().overflow_hidden()
 }
 
-/// Vertical scrollable column with themed scrollbar & non-shrinking content wrapper for Usage,
-/// Requests, Request Detail, and Logs panes.
-fn requests_scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .pb(px(32.))
-        .pr(px(10.))
-        .flex()
-        .flex_col()
-        .overflow_y_scrollbar()
-        .id(id)
+/// Vertical wheel-only scrollable column with zero scrollbar chrome for Usage, Requests,
+/// Request Detail, and Logs panes.
+fn requests_scroll_column(id: impl Into<ElementId>) -> CleanScrollColumn {
+    scroll_column(id)
 }
 
 impl ShellView {
@@ -1251,6 +1246,7 @@ impl ShellView {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("尚未填写管理密钥，补充后即可实时查看剩余套餐与账户余额。");
             let plugin_id = entry.plugin_id.clone();
+            let provider_id = entry.provider_id.clone();
             let quota_pool = entry
                 .quota_pool
                 .as_deref()
@@ -1306,6 +1302,7 @@ impl ShellView {
                                         sheet_title.clone(),
                                     );
                                 } else {
+                                    super::models::select_provider_group(provider_id.clone(), cx);
                                     this.goto(PageId::Providers);
                                     cx.notify();
                                 }
@@ -1915,7 +1912,7 @@ impl ShellView {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(e) => format!("{} ({e})", format_effort_label(e)),
+            Some(e) => format_effort_label(e),
             None => "未指定 / 默认".into(),
         };
 
@@ -3188,9 +3185,9 @@ mod tests {
             Some("OpenAI → Anthropic")
         );
         assert_eq!(trace_cache_hit_pct(&rows[0]), Some(80));
-        assert_eq!(format_effort_label("high"), "高");
-        assert_eq!(format_effort_label("xhigh"), "极高");
-        assert_eq!(format_effort_label("max"), "最高");
+        assert_eq!(format_effort_label("high"), "high");
+        assert_eq!(format_effort_label("xhigh"), "xhigh");
+        assert_eq!(format_effort_label("max"), "max");
 
         assert_eq!(format_token_count(950), "950");
         assert_eq!(format_token_count(12_400), "12.4K");

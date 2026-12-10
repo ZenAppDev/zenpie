@@ -20,7 +20,6 @@ use std::time::Duration;
 use gpui_kit::base::{Disableable, StyledExt};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use zenpie_api::{
@@ -731,18 +730,18 @@ pub(super) fn format_context_tokens(tokens: u64) -> String {
 
 pub(super) fn effort_label_zh(effort: &str) -> Option<&'static str> {
     match effort.trim().to_ascii_lowercase().as_str() {
-        "off" | "none" => Some("关闭"),
-        "minimal" => Some("极低"),
-        "low" => Some("低"),
-        "medium" => Some("中"),
-        "high" => Some("高"),
-        "xhigh" => Some("极高"),
-        "max" => Some("最高"),
+        "off" | "none" => Some("off"),
+        "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
         _ => None,
     }
 }
 
-/// Format plugin-declared reasoning effort list into concise everyday Chinese (omitted if empty).
+/// Format plugin-declared reasoning effort list with canonical English tokens (omitted if empty).
 pub(super) fn format_reasoning_summary(efforts: &[String]) -> Option<String> {
     let mut labels: Vec<&'static str> = Vec::new();
     for raw in efforts {
@@ -2075,16 +2074,7 @@ impl Render for ProviderModelsSheetView {
                     ),
             );
 
-        let mut list = div()
-            .h(px(430.))
-            .w_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .pr(px(10.))
-            .flex()
-            .flex_col()
-            .overflow_y_scrollbar()
-            .id("provider-models-sheet-scroll");
+        let mut list = bounded_scroll_box("provider-models-sheet-scroll", 430.).min_h(px(430.));
 
         if self.models.is_empty() {
             let empty_msg = match entry_status {
@@ -6218,13 +6208,13 @@ mod tests {
         assert_eq!(format_context_tokens(200_000), "200K");
         assert_eq!(format_context_tokens(524_288), "512K");
         assert_eq!(format_context_tokens(1_048_576), "1M");
-        assert_eq!(effort_label_zh("off"), Some("关闭"));
-        assert_eq!(effort_label_zh("minimal"), Some("极低"));
-        assert_eq!(effort_label_zh("low"), Some("低"));
-        assert_eq!(effort_label_zh("medium"), Some("中"));
-        assert_eq!(effort_label_zh("high"), Some("高"));
-        assert_eq!(effort_label_zh("xhigh"), Some("极高"));
-        assert_eq!(effort_label_zh("max"), Some("最高"));
+        assert_eq!(effort_label_zh("off"), Some("off"));
+        assert_eq!(effort_label_zh("minimal"), Some("minimal"));
+        assert_eq!(effort_label_zh("low"), Some("low"));
+        assert_eq!(effort_label_zh("medium"), Some("medium"));
+        assert_eq!(effort_label_zh("high"), Some("high"));
+        assert_eq!(effort_label_zh("xhigh"), Some("xhigh"));
+        assert_eq!(effort_label_zh("max"), Some("max"));
         assert_eq!(format_reasoning_summary(&[]), None);
         assert_eq!(
             format_reasoning_summary(&[
@@ -6234,7 +6224,7 @@ mod tests {
                 "xhigh".into(),
                 "max".into(),
             ]),
-            Some("思考强度: 低/中/高/极高/最高".to_string())
+            Some("思考强度: low/medium/high/xhigh/max".to_string())
         );
     }
 
@@ -6441,13 +6431,13 @@ mod visual_tests {
                 .flex_col()
                 .child(
                     div()
+                        .id("test-sheet-outer-body")
                         .flex_1()
                         .min_h_0()
                         .w_full()
                         .flex()
                         .flex_col()
-                        .overflow_y_scrollbar()
-                        .id("test-sheet-outer-body")
+                        .overflow_y_scroll()
                         .p(px(16.))
                         .child(self.inner.clone()),
                 )

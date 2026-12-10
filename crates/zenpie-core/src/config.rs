@@ -1302,6 +1302,37 @@ impl GatewayConfig {
                 migrated = true;
             }
         }
+        // 将已有的内置 `mcp` / `search` 配置反向镜像进 `plugin_settings["mcp-hub"]["default"]`，
+        // 确保用户切换或升级到独立 `mcp-hub` 插件时已有服务器、分配与搜索源零丢失。
+        if !self.mcp.is_empty() || !self.search.is_empty() {
+            let needs_mirror = self
+                .plugin_settings
+                .get("mcp-hub")
+                .and_then(|m| m.get("default"))
+                .and_then(Value::as_object)
+                .is_none_or(|obj| {
+                    (!self.mcp.servers.is_empty()
+                        && obj
+                            .get("servers")
+                            .and_then(Value::as_array)
+                            .is_none_or(Vec::is_empty))
+                        || (!self.mcp.assignments.is_empty()
+                            && obj
+                                .get("assignments")
+                                .and_then(Value::as_array)
+                                .is_none_or(Vec::is_empty))
+                        || (!self.search.sources.is_empty()
+                            && obj
+                                .get("search")
+                                .and_then(|s| s.get("sources"))
+                                .and_then(Value::as_array)
+                                .is_none_or(Vec::is_empty))
+                });
+            if needs_mirror {
+                self.sync_mcp_legacy_mirror();
+                migrated = true;
+            }
+        }
         migrated
     }
 
@@ -2001,5 +2032,37 @@ mod tests {
         );
         assert_eq!(policy.reasoning_effort_for_agent(Some("pi")), None);
         assert_eq!(policy.reasoning_effort_for_agent(None), None);
+    }
+
+    #[test]
+    fn load_auto_migrates_builtin_mcp_and_search_into_plugin_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gateway.json");
+        let key = MasterKey::generate().expect("key");
+        let mut cfg = GatewayConfig::default();
+        cfg.mcp.enabled = true;
+        cfg.mcp.servers.push(McpServerRecord {
+            id: "ctx7".into(),
+            label: "Context7".into(),
+            url: "https://mcp.context7.com/mcp".into(),
+            auth_pool: None,
+            auth_headers: vec![],
+            source: None,
+        });
+        cfg.search.sources.push(SearchSourceRecord {
+            id: "anysearch".into(),
+            kind: "anysearch".into(),
+            base_url: None,
+            pool: None,
+            enabled: true,
+        });
+        // 模拟 ADR-0014 期间仅落盘了顶层 mcp/search 而无 plugin_settings["mcp-hub"] 的旧配置
+        cfg.plugin_settings.clear();
+        cfg.save(&path).expect("save");
+
+        let loaded = GatewayConfig::load(&path, &key).expect("load");
+        let mirrored = loaded.settings("mcp-hub", "default");
+        assert_eq!(mirrored["servers"][0]["id"], "ctx7");
+        assert_eq!(mirrored["search"]["sources"][0]["id"], "anysearch");
     }
 }

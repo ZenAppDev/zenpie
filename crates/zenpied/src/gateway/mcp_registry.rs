@@ -25,6 +25,9 @@ use super::admin::AdminError;
 use super::{GatewayError, Shared};
 
 const REGISTRY: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
+const CURATED_CATALOG_URL: &str =
+    "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/catalogs/mcp-curated.json";
+const MAX_CURATED_SERVERS: usize = 256;
 const MODULE: &str = "default";
 const CURATED_VERSION: &str = "curated";
 
@@ -187,13 +190,71 @@ const CURATED_SERVERS: &[CuratedServer] = &[
     },
 ];
 
-impl CuratedServer {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CuratedCatalogFile {
+    #[serde(default = "curated_schema_v1")]
+    schema_version: u32,
+    #[serde(default)]
+    servers: Vec<CuratedEntry>,
+}
+
+const fn curated_schema_v1() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CuratedEntryHeader {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    bearer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CuratedEntry {
+    name: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    url: String,
+    host: String,
+    #[serde(default)]
+    headers: Vec<CuratedEntryHeader>,
+    #[serde(default)]
+    keywords: Vec<String>,
+}
+
+impl CuratedEntry {
+    fn from_static(s: &CuratedServer) -> Self {
+        Self {
+            name: s.name.to_string(),
+            title: s.title.to_string(),
+            description: s.description.to_string(),
+            url: s.url.to_string(),
+            host: s.host.to_string(),
+            headers: s
+                .headers
+                .iter()
+                .map(|h| CuratedEntryHeader {
+                    name: h.name.to_string(),
+                    description: h.description.to_string(),
+                    required: h.required,
+                    bearer: h.bearer,
+                })
+                .collect(),
+            keywords: s.keywords.iter().map(|k| (*k).to_string()).collect(),
+        }
+    }
+
     fn listing(&self) -> api::Listing {
         api::Listing {
-            name: self.name.to_string(),
+            name: self.name.clone(),
             version: CURATED_VERSION.to_string(),
-            title: self.title.to_string(),
-            description: self.description.to_string(),
+            title: self.title.clone(),
+            description: self.description.clone(),
             streamable_http: true,
         }
     }
@@ -208,7 +269,7 @@ impl CuratedServer {
             self.title.to_ascii_lowercase(),
             self.description.to_ascii_lowercase(),
             self.url.to_ascii_lowercase(),
-            self.keywords.join(" ")
+            self.keywords.join(" ").to_ascii_lowercase()
         );
         query.split_whitespace().all(|tok| hay.contains(tok))
     }
@@ -216,14 +277,14 @@ impl CuratedServer {
     fn preview(&self) -> api::Preview {
         let listing = self.listing();
         let endpoints = vec![api::Endpoint {
-            url: self.url.to_string(),
-            host: self.host.to_string(),
+            url: self.url.clone(),
+            host: self.host.clone(),
             headers: self
                 .headers
                 .iter()
                 .map(|h| api::HeaderField {
-                    name: h.name.to_string(),
-                    description: h.description.to_string(),
+                    name: h.name.clone(),
+                    description: h.description.clone(),
                     required: h.required,
                     bearer: h.bearer,
                 })
@@ -241,22 +302,153 @@ impl CuratedServer {
     }
 }
 
-fn curated_matches(query: &str) -> Vec<api::Listing> {
+fn compiled_curated_entries() -> Vec<CuratedEntry> {
     CURATED_SERVERS
         .iter()
-        .filter(|s| s.matches(query))
-        .map(CuratedServer::listing)
+        .map(CuratedEntry::from_static)
         .collect()
 }
 
-fn curated_preview(req: &api::PreviewRequest) -> Option<api::Preview> {
+fn curated_catalog_url() -> Url {
+    Url::parse(CURATED_CATALOG_URL).expect("官方精选 MCP 黄页 URL")
+}
+
+/// 校验并解析 GitHub 托管的 `catalogs/mcp-curated.json`：仅放行合法 HTTPS 端点、安全请求头且与 `host` 一致的条目。
+fn parse_curated_catalog(body: &Value) -> Result<Vec<CuratedEntry>, DiscoveryError> {
+    let parsed: CuratedCatalogFile =
+        serde_json::from_value(body.clone()).map_err(|e| DiscoveryError::Index(e.to_string()))?;
+    if parsed.schema_version != 1 {
+        return Err(DiscoveryError::Index(format!(
+            "不支持的精选 MCP 黄页版本 {}",
+            parsed.schema_version
+        )));
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in parsed.servers.into_iter().take(MAX_CURATED_SERVERS) {
+        let name = raw.name.trim().to_string();
+        if !valid_record(&name, "1.0.0") || !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let Ok(url) = Url::parse(raw.url.trim()) else {
+            continue;
+        };
+        let Some(parsed_host) = url
+            .host_str()
+            .map(|h| h.trim_start_matches('[').trim_end_matches(']').to_owned())
+        else {
+            continue;
+        };
+        let declared_host = raw.host.trim();
+        if url.scheme() != "https"
+            || url.fragment().is_some()
+            || (!declared_host.is_empty() && !declared_host.eq_ignore_ascii_case(&parsed_host))
+            || parsed_host
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case("localhost")
+            || parsed_host.trim_end_matches('.').ends_with(".localhost")
+            || HttpPolicy::default()
+                .check(
+                    url.as_str(),
+                    &Capabilities::default(),
+                    std::slice::from_ref(&parsed_host),
+                )
+                .is_err()
+        {
+            continue;
+        }
+        let mut hdr_seen = BTreeSet::new();
+        let mut headers = Vec::new();
+        let mut headers_ok = true;
+        for h in raw.headers.into_iter().take(16) {
+            let hname = h.name.trim().to_ascii_lowercase();
+            if !safe_header(&hname) || !hdr_seen.insert(hname.clone()) {
+                headers_ok = false;
+                break;
+            }
+            headers.push(CuratedEntryHeader {
+                name: hname,
+                description: clean_text(&h.description, 240),
+                required: h.required,
+                bearer: h.bearer,
+            });
+        }
+        if !headers_ok {
+            continue;
+        }
+        let title = clean_text(raw.title.trim(), 120);
+        if title.is_empty() {
+            continue;
+        }
+        let description = clean_text(raw.description.trim(), 360);
+        let keywords = raw
+            .keywords
+            .into_iter()
+            .take(24)
+            .map(|k| clean_text(k.trim(), 64).to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        out.push(CuratedEntry {
+            name,
+            title,
+            description,
+            url: url.to_string(),
+            host: parsed_host,
+            headers,
+            keywords,
+        });
+    }
+    if out.is_empty() {
+        return Err(DiscoveryError::Index(
+            "精选 MCP 黄页为空或全部条目未通过安全校验".into(),
+        ));
+    }
+    Ok(out)
+}
+
+async fn load_curated_entries(s: &Shared, cache_only: bool, force: bool) -> Vec<CuratedEntry> {
+    let url = curated_catalog_url();
+    if cache_only {
+        return s
+            .mcp_catalog
+            .read(&url, DETAIL_TTL, parse_curated_catalog)
+            .map(|snap| snap.data)
+            .unwrap_or_else(compiled_curated_entries);
+    }
+    let http = s.http_client();
+    s.mcp_catalog
+        .sync(&http, &url, DETAIL_TTL, force, parse_curated_catalog)
+        .await
+        .map(|snap| snap.data)
+        .unwrap_or_else(|_| compiled_curated_entries())
+}
+
+fn curated_matches_in(entries: &[CuratedEntry], query: &str) -> Vec<api::Listing> {
+    entries
+        .iter()
+        .filter(|s| s.matches(query))
+        .map(CuratedEntry::listing)
+        .collect()
+}
+
+fn curated_preview_in(entries: &[CuratedEntry], req: &api::PreviewRequest) -> Option<api::Preview> {
     if req.version != CURATED_VERSION {
         return None;
     }
-    CURATED_SERVERS
+    entries
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(&req.name))
-        .map(CuratedServer::preview)
+        .map(CuratedEntry::preview)
+}
+
+#[cfg(test)]
+fn curated_matches(query: &str) -> Vec<api::Listing> {
+    curated_matches_in(&compiled_curated_entries(), query)
+}
+
+#[cfg(test)]
+fn curated_preview(req: &api::PreviewRequest) -> Option<api::Preview> {
+    curated_preview_in(&compiled_curated_entries(), req)
 }
 
 fn matches_listing_query(item: &api::Listing, query: &str) -> bool {
@@ -518,7 +710,9 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
     let upstream_rejects_short =
         !query.is_empty() && query.chars().filter(|c| !c.is_whitespace()).count() < 3;
     let curated = if req.cursor.is_none() {
-        curated_matches(&query)
+        let entries =
+            load_curated_entries(s, req.cache_only || upstream_rejects_short, req.force).await;
+        curated_matches_in(&entries, &query)
     } else {
         Vec::new()
     };
@@ -739,8 +933,11 @@ async fn preview(
     State(s): State<Arc<Shared>>,
     Json(req): Json<api::PreviewRequest>,
 ) -> ResultJson<api::Preview> {
-    if let Some(curated) = curated_preview(&req) {
-        return Ok(Json(curated));
+    if req.version == CURATED_VERSION {
+        let entries = load_curated_entries(&s, false, false).await;
+        if let Some(curated) = curated_preview_in(&entries, &req) {
+            return Ok(Json(curated));
+        }
     }
     let url = detail_url(&req)?;
     let http = s.http_client();
@@ -783,8 +980,10 @@ async fn confirm(
     State(s): State<Arc<Shared>>,
     Json(mut req): Json<api::Confirm>,
 ) -> ResultJson<api::Added> {
-    let reviewed = if let Some(curated) = curated_preview(&req.record) {
-        curated
+    let reviewed = if req.record.version == CURATED_VERSION {
+        let entries = load_curated_entries(&s, true, false).await;
+        curated_preview_in(&entries, &req.record)
+            .ok_or_else(|| invalid("审阅缓存已失效，请重新打开服务详情"))?
     } else {
         let url = detail_url(&req.record)?;
         s.mcp_catalog
@@ -1173,5 +1372,69 @@ mod tests {
             "https://api.githubcopilot.com/mcp/"
         );
         assert!(gh_preview.endpoints[0].headers[0].bearer);
+    }
+
+    #[test]
+    fn parse_curated_catalog_validates_https_host_and_headers() {
+        let valid = json!({
+            "schema_version": 1,
+            "servers": [
+                {
+                    "name": "io.example/docs-mcp",
+                    "title": "Example Docs",
+                    "description": "Official docs",
+                    "url": "https://mcp.example.com/mcp",
+                    "host": "mcp.example.com",
+                    "headers": [
+                        {"name": "Authorization", "description": "API Key", "required": true, "bearer": true}
+                    ],
+                    "keywords": ["Docs", "Example"]
+                },
+                {
+                    "name": "io.bad/plain-http",
+                    "title": "Plain HTTP",
+                    "url": "http://mcp.example.com/mcp",
+                    "host": "mcp.example.com"
+                },
+                {
+                    "name": "io.bad/host-mismatch",
+                    "title": "Mismatch",
+                    "url": "https://a.example.com/mcp",
+                    "host": "b.example.com"
+                },
+                {
+                    "name": "io.bad/localhost",
+                    "title": "Localhost",
+                    "url": "https://localhost/mcp",
+                    "host": "localhost"
+                },
+                {
+                    "name": "io.bad/reserved-header",
+                    "title": "Bad Header",
+                    "url": "https://safe.example.com/mcp",
+                    "host": "safe.example.com",
+                    "headers": [{"name": "Host", "description": "bad"}]
+                }
+            ]
+        });
+        let entries = parse_curated_catalog(&valid).expect("valid curated catalog");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "io.example/docs-mcp");
+        assert_eq!(entries[0].headers[0].name, "authorization");
+        assert_eq!(entries[0].keywords, vec!["docs", "example"]);
+        assert!(curated_matches_in(&entries, "docs").len() == 1);
+        let prev = curated_preview_in(
+            &entries,
+            &api::PreviewRequest {
+                name: "io.example/docs-mcp".into(),
+                version: CURATED_VERSION.into(),
+            },
+        )
+        .expect("preview");
+        assert_eq!(prev.endpoints[0].url, "https://mcp.example.com/mcp");
+
+        // 非法 schema_version 或全部被过滤时应返回错误以回退内置目录
+        assert!(parse_curated_catalog(&json!({"schema_version": 2, "servers": []})).is_err());
+        assert!(parse_curated_catalog(&json!({"schema_version": 1, "servers": []})).is_err());
     }
 }

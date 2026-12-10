@@ -7,7 +7,6 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use gpui_kit::component::scroll::{Scrollable, ScrollableElement};
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -247,39 +246,88 @@ pub(super) fn section_heading(
         .when_some(right, |d, r| d.child(div().flex_none().child(r)))
 }
 
-/// Vertical scroll container with themed scrollbar, `min_h_0()`, and generous bottom breathing room.
+/// Wheel-only vertical scroll container with zero visible scrollbar chrome and zero right gutter.
 ///
-/// `overflow_y_scrollbar()` wraps content in `.flex_none().h_auto().min_h_full()`, preventing
-/// `overflow_hidden()` children from shrink-collapsing inside flex scroll containers.
-pub(super) fn scroll_column(id: impl Into<ElementId>) -> Scrollable<Div> {
-    div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .pb(px(32.))
-        .pr(px(10.))
-        .flex()
-        .flex_col()
-        .overflow_y_scrollbar()
-        .id(id)
+/// Wraps children inside a `.flex_none().h_auto()` inner column so `overflow_hidden()` cards
+/// never shrink-collapse inside flex scroll containers while keeping the UI free of scrollbars.
+#[derive(IntoElement)]
+pub(super) struct CleanScrollColumn {
+    id: ElementId,
+    max_h_px: Option<f32>,
+    content: Div,
 }
 
-/// Bounded vertical scroll container with themed scrollbar for sheets, pickers, and embedded lists.
+impl Styled for CleanScrollColumn {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.content.style()
+    }
+}
+
+impl ParentElement for CleanScrollColumn {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for CleanScrollColumn {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        if let Some(max_h) = self.max_h_px {
+            div()
+                .id(self.id)
+                .w_full()
+                .h_auto()
+                .min_h_0()
+                .max_h(px(max_h))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .child(self.content)
+        } else {
+            div()
+                .id(self.id)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .child(self.content)
+        }
+    }
+}
+
+/// Vertical wheel-only scroll container with `min_h_0()`, generous bottom breathing room, and zero
+/// visible scrollbar chrome.
+///
+/// Wraps content in `.flex_none().h_auto().min_h_full()`, preventing `overflow_hidden()` children
+/// from shrink-collapsing inside flex scroll containers.
+pub(super) fn scroll_column(id: impl Into<ElementId>) -> CleanScrollColumn {
+    CleanScrollColumn {
+        id: id.into(),
+        max_h_px: None,
+        content: div()
+            .flex_none()
+            .w_full()
+            .h_auto()
+            .min_h_full()
+            .pb(px(32.))
+            .flex()
+            .flex_col(),
+    }
+}
+
+/// Bounded vertical wheel-only scroll container with zero visible scrollbar chrome for sheets,
+/// pickers, and embedded lists.
 ///
 /// Uses `.h_auto().max_h(px(max_h_px)).flex_shrink_0()` so short lists stay compact while tall
-/// lists cap cleanly at `max_h_px` and scroll without shrink-collapsing inside parent flex columns.
-pub(super) fn bounded_scroll_box(id: impl Into<ElementId>, max_h_px: f32) -> Scrollable<Div> {
-    div()
-        .w_full()
-        .h_auto()
-        .min_h_0()
-        .max_h(px(max_h_px))
-        .flex_shrink_0()
-        .pr(px(10.))
-        .flex()
-        .flex_col()
-        .overflow_y_scrollbar()
-        .id(id)
+/// lists cap cleanly at `max_h_px` without shrink-collapsing inside parent flex columns.
+pub(super) fn bounded_scroll_box(id: impl Into<ElementId>, max_h_px: f32) -> CleanScrollColumn {
+    CleanScrollColumn {
+        id: id.into(),
+        max_h_px: Some(max_h_px),
+        content: div().flex_none().w_full().h_auto().flex().flex_col(),
+    }
 }
 
 /// Calm empty state view with centered icon, concise copy, and at most one primary action.

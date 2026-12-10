@@ -862,6 +862,8 @@ enum VirtualRoot {
     Home,
     Config,
     Workspace,
+    /// 只读技能库根目录（`<data>/skills/`，仅 `skills` 槽位插件只读懒读使用）。
+    ZenpieSkills,
 }
 
 fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
@@ -870,6 +872,7 @@ fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
         ("~", VirtualRoot::Home),
         ("$CONFIG_DIR", VirtualRoot::Config),
         ("$WORKSPACE", VirtualRoot::Workspace),
+        ("$ZENPIE_SKILLS", VirtualRoot::ZenpieSkills),
     ] {
         if p == prefix {
             return Some((root, ""));
@@ -886,7 +889,10 @@ fn split_virtual(p: &str) -> Option<(VirtualRoot, &str)> {
 pub struct FsLocalProbe {
     home: PathBuf,
     config_dir: PathBuf,
+    local_app_data: PathBuf,
+    allow_system_app_dirs: bool,
     workspace: Option<PathBuf>,
+    skills_dir: Option<PathBuf>,
     path_env: Option<std::ffi::OsString>,
 }
 
@@ -904,14 +910,27 @@ fn default_config_dir(home: &Path) -> PathBuf {
         .map_or_else(|| home.join(".config"), PathBuf::from)
 }
 
+fn default_local_app_data_dir(home: &Path) -> PathBuf {
+    if cfg!(windows)
+        && let Some(a) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
+    {
+        return PathBuf::from(a);
+    }
+    home.join("AppData").join("Local")
+}
+
 impl FsLocalProbe {
     /// 以指定的 `$HOME` 构造（测试传沙箱目录，严禁触碰真实用户目录）。
     pub fn new(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
+        let skills_dir = home.join(".zenpie/data/skills");
         Self {
             config_dir: home.join(".config"),
+            local_app_data: home.join("AppData").join("Local"),
+            allow_system_app_dirs: false,
             home,
             workspace: None,
+            skills_dir: Some(skills_dir),
             path_env: std::env::var_os("PATH"),
         }
     }
@@ -919,10 +938,75 @@ impl FsLocalProbe {
     /// 以当前用户真实目录构造（`$CONFIG_DIR` 按平台规则解析）。生产路径专用。
     pub fn for_current_user(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
+        let skills_dir = zenpie_x::dirs::Dirs::resolve(None)
+            .map(|d| d.data.join("skills"))
+            .unwrap_or_else(|_| home.join(".zenpie/data/skills"));
         Self {
             config_dir: default_config_dir(&home),
+            local_app_data: default_local_app_data_dir(&home),
+            allow_system_app_dirs: true,
+            skills_dir: Some(skills_dir),
             ..Self::new(home)
         }
+    }
+
+    /// Standard non-PATH executable install locations for whitelisted binaries.
+    ///
+    /// Strictly checks executable binary files only — NEVER inspects config directories or
+    /// config files so leftover/third-party configs can never trigger false positives.
+    fn standard_binary_candidates(&self, binary: &str, exts: &[String]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let push_in = |out: &mut Vec<PathBuf>, dir: PathBuf| {
+            for ext in exts {
+                out.push(dir.join(format!("{binary}{ext}")));
+            }
+        };
+        match binary {
+            "zed" => {
+                if cfg!(windows) {
+                    out.push(
+                        self.local_app_data
+                            .join("Programs")
+                            .join("Zed")
+                            .join("bin")
+                            .join("Zed.exe"),
+                    );
+                    out.push(
+                        self.local_app_data
+                            .join("Programs")
+                            .join("Zed")
+                            .join("Zed.exe"),
+                    );
+                } else if cfg!(target_os = "macos") && self.allow_system_app_dirs {
+                    out.push(PathBuf::from("/Applications/Zed.app/Contents/MacOS/cli"));
+                }
+                push_in(&mut out, self.home.join(".local").join("bin"));
+            }
+            "pi" => {
+                push_in(&mut out, self.home.join(".pi").join("agent").join("bin"));
+                push_in(&mut out, self.home.join(".local").join("bin"));
+            }
+            "claude" => {
+                push_in(&mut out, self.home.join(".local").join("bin"));
+                push_in(&mut out, self.home.join(".claude").join("local"));
+            }
+            "opencode" => {
+                push_in(&mut out, self.home.join(".opencode").join("bin"));
+                push_in(&mut out, self.home.join(".local").join("bin"));
+            }
+            "codex" | "dsh" => {
+                push_in(&mut out, self.home.join(".local").join("bin"));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// 覆盖 `$ZENPIE_SKILLS` 技能库根目录（只读，供 `zenpie-agent` 按实际 `<data>/skills` 绑定）。
+    #[must_use]
+    pub fn with_skills_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.skills_dir = Some(dir.into());
+        self
     }
 
     /// 覆盖 `$CONFIG_DIR`。
@@ -946,11 +1030,11 @@ impl FsLocalProbe {
         self
     }
 
-    /// 把 `$HOME/` / `~/` / `$CONFIG_DIR/` / `$WORKSPACE/` 开头的虚拟路径展开成真实路径；拒绝 `..` 与绝对路径。
+    /// 把 `$HOME/` / `~/` / `$CONFIG_DIR/` / `$WORKSPACE/` / `$ZENPIE_SKILLS/` 开头的虚拟路径展开成真实路径；拒绝 `..` 与绝对路径。
     fn expand(&self, virtual_path: &str) -> Result<PathBuf, PluginError> {
         let (base, rest) = split_virtual(virtual_path).ok_or_else(|| {
             PluginError::invalid_input(
-                "虚拟路径必须以 $HOME/、~/、$CONFIG_DIR/ 或 $WORKSPACE/ 开头",
+                "虚拟路径必须以 $HOME/、~/、$CONFIG_DIR/、$WORKSPACE/ 或 $ZENPIE_SKILLS/ 开头",
             )
         })?;
         let base = match base {
@@ -958,6 +1042,9 @@ impl FsLocalProbe {
             VirtualRoot::Config => self.config_dir.clone(),
             VirtualRoot::Workspace => self.workspace.clone().ok_or_else(|| {
                 PluginError::capability_denied("当前没有打开项目（$WORKSPACE 未设置）")
+            })?,
+            VirtualRoot::ZenpieSkills => self.skills_dir.clone().ok_or_else(|| {
+                PluginError::capability_denied("技能库只读目录（$ZENPIE_SKILLS）未配置")
             })?,
         };
         let rel = Path::new(rest);
@@ -1052,6 +1139,14 @@ impl FsLocalProbe {
         caps: &Capabilities,
         virtual_path: &str,
     ) -> Result<PathBuf, PluginError> {
+        if matches!(
+            split_virtual(virtual_path),
+            Some((VirtualRoot::ZenpieSkills, _))
+        ) {
+            return Err(PluginError::capability_denied(
+                "`$ZENPIE_SKILLS/` 仅允许只读访问，禁止写入",
+            ));
+        }
         let path = self.expand(virtual_path)?;
         // (根, 是否目录通配)：通配条目只放行其下的路径，精确条目只放行它自己
         let entries: Vec<(PathBuf, bool)> = caps
@@ -1137,27 +1232,35 @@ impl LocalProbe for FsLocalProbe {
             )));
         }
         // M0 只定位、不执行：执行外部二进制取版本号需要子进程回收与超时（zenpie-x，M2）。
-        let Some(path_env) = &self.path_env else {
-            return Ok(None);
-        };
         let exts: Vec<String> = if cfg!(windows) {
             std::env::var("PATHEXT")
                 .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
                 .split(';')
                 .map(str::to_ascii_lowercase)
+                .filter(|s| !s.is_empty())
                 .collect()
         } else {
             vec![String::new()]
         };
-        for dir in std::env::split_paths(path_env) {
-            for ext in &exts {
-                let candidate = dir.join(format!("{binary}{ext}"));
-                if candidate.is_file() {
-                    return Ok(Some(serde_json::json!({
-                        "name": binary,
-                        "path": candidate.display().to_string(),
-                    })));
+        if let Some(path_env) = &self.path_env {
+            for dir in std::env::split_paths(path_env) {
+                for ext in &exts {
+                    let candidate = dir.join(format!("{binary}{ext}"));
+                    if candidate.is_file() {
+                        return Ok(Some(serde_json::json!({
+                            "name": binary,
+                            "path": candidate.display().to_string(),
+                        })));
+                    }
                 }
+            }
+        }
+        for candidate in self.standard_binary_candidates(binary, &exts) {
+            if candidate.is_file() {
+                return Ok(Some(serde_json::json!({
+                    "name": binary,
+                    "path": candidate.display().to_string(),
+                })));
             }
         }
         Ok(None)
@@ -1508,6 +1611,91 @@ mod virtual_root_tests {
     }
 
     #[test]
+    fn probe_binary_checks_standard_install_paths_and_ignores_orphan_configs() {
+        let home = tempfile::tempdir().expect("home");
+        // Orphan config files WITHOUT binaries MUST NOT trigger binary detection
+        std::fs::create_dir_all(home.path().join(".config/opencode")).expect("mkdir oc");
+        std::fs::write(home.path().join(".config/opencode/opencode.json"), "{}").expect("oc cfg");
+        std::fs::create_dir_all(home.path().join(".claude")).expect("mkdir claude");
+        std::fs::write(home.path().join(".claude/settings.json"), "{}").expect("claude cfg");
+        std::fs::create_dir_all(home.path().join(".codex")).expect("mkdir codex");
+        std::fs::write(home.path().join(".codex/config.toml"), "").expect("codex cfg");
+
+        // Place real non-PATH binaries under standard self-managed install locations
+        let pi_bin = if cfg!(windows) {
+            home.path()
+                .join(".pi")
+                .join("agent")
+                .join("bin")
+                .join("pi.cmd")
+        } else {
+            home.path().join(".pi").join("agent").join("bin").join("pi")
+        };
+        std::fs::create_dir_all(pi_bin.parent().expect("pi dir")).expect("mkdir pi");
+        std::fs::write(&pi_bin, "echo pi").expect("write pi");
+
+        let zed_bin = if cfg!(windows) {
+            home.path()
+                .join("AppData")
+                .join("Local")
+                .join("Programs")
+                .join("Zed")
+                .join("bin")
+                .join("Zed.exe")
+        } else {
+            home.path().join(".local").join("bin").join("zed")
+        };
+        std::fs::create_dir_all(zed_bin.parent().expect("zed dir")).expect("mkdir zed");
+        std::fs::write(&zed_bin, "zed").expect("write zed");
+
+        let caps = Capabilities {
+            probe_binaries: vec![
+                "pi".into(),
+                "zed".into(),
+                "claude".into(),
+                "codex".into(),
+                "opencode".into(),
+            ],
+            ..Capabilities::default()
+        };
+        let probe = FsLocalProbe::new(home.path()).with_path_env(None);
+
+        let pi_found = probe
+            .probe_binary(&caps, "pi")
+            .expect("probe pi")
+            .expect("pi found");
+        assert_eq!(pi_found["name"], "pi");
+        assert_eq!(pi_found["path"], pi_bin.display().to_string());
+
+        let zed_found = probe
+            .probe_binary(&caps, "zed")
+            .expect("probe zed")
+            .expect("zed found");
+        assert_eq!(zed_found["name"], "zed");
+        assert_eq!(zed_found["path"], zed_bin.display().to_string());
+
+        // Orphan configs alone MUST return None
+        assert!(
+            probe
+                .probe_binary(&caps, "claude")
+                .expect("claude")
+                .is_none()
+        );
+        assert!(probe.probe_binary(&caps, "codex").expect("codex").is_none());
+        assert!(
+            probe
+                .probe_binary(&caps, "opencode")
+                .expect("opencode")
+                .is_none()
+        );
+        // Non-whitelisted binary still rejected
+        assert_eq!(
+            probe.probe_binary(&caps, "dsh").expect_err("unlisted").code,
+            ErrorCode::CapabilityDenied
+        );
+    }
+
+    #[test]
     fn host_keypools_remove_retain_and_reset_health() {
         let pools = HostKeyPools::default();
         let clock: Arc<dyn zenpie_core::Clock> = Arc::new(zenpie_core::SystemClock);
@@ -1785,5 +1973,70 @@ mod volatile_storage_tests {
         let list: Vec<String> = serde_json::from_slice(body).expect("final json");
         assert_eq!(list.len(), 400, "400 条并发写入必须零丢失");
         assert_eq!(final_ver, 400);
+    }
+
+    #[test]
+    fn local_probe_zenpie_skills_is_read_only_and_sandboxed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skills_root = tmp.path().join("custom-data/skills");
+        std::fs::create_dir_all(skills_root.join("pdf/scripts")).expect("mkdir");
+        std::fs::write(skills_root.join("pdf/SKILL.md"), "# PDF Skill").expect("write skill");
+        std::fs::write(skills_root.join("pdf/scripts/run.sh"), "echo hi").expect("write asset");
+        std::fs::write(tmp.path().join("custom-data/secret.txt"), "top-secret")
+            .expect("write secret");
+
+        let probe = FsLocalProbe::new(tmp.path()).with_skills_dir(&skills_root);
+        let allowed_caps = Capabilities {
+            agent_paths: vec!["$ZENPIE_SKILLS/**".into()],
+            ..Capabilities::default()
+        };
+        let empty_caps = Capabilities::default();
+
+        // 允许声明了 $ZENPIE_SKILLS/** 的插件只读探测与读取。
+        assert!(
+            probe
+                .path_exists(&allowed_caps, "$ZENPIE_SKILLS/pdf/SKILL.md")
+                .expect("exists")
+        );
+        assert_eq!(
+            probe
+                .read_text_file(&allowed_caps, "$ZENPIE_SKILLS/pdf/SKILL.md", 1024)
+                .expect("read")
+                .as_deref(),
+            Some("# PDF Skill")
+        );
+        assert_eq!(
+            probe
+                .list_dir(&allowed_caps, "$ZENPIE_SKILLS/pdf")
+                .expect("list_dir"),
+            vec!["SKILL.md".to_string(), "scripts".to_string()]
+        );
+
+        // 未声明 $ZENPIE_SKILLS/** 时拒绝访问。
+        assert_eq!(
+            probe
+                .read_text_file(&empty_caps, "$ZENPIE_SKILLS/pdf/SKILL.md", 1024)
+                .expect_err("denied")
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+
+        // 拒绝 `..` 路径穿越。
+        assert_eq!(
+            probe
+                .read_text_file(&allowed_caps, "$ZENPIE_SKILLS/../secret.txt", 1024)
+                .expect_err("traversal")
+                .code,
+            ErrorCode::InvalidInput
+        );
+
+        // 即使在白名单内，$ZENPIE_SKILLS/ 也绝对禁止写入。
+        assert_eq!(
+            probe
+                .resolve_for_write(&allowed_caps, "$ZENPIE_SKILLS/pdf/SKILL.md")
+                .expect_err("read-only")
+                .code,
+            ErrorCode::CapabilityDenied
+        );
     }
 }

@@ -38,7 +38,7 @@
 
 ```text
 ~/.zenpie/
-├── bin/                                 # [仅 Windows 自安装] zenpie-desktop.exe + zenpied.exe（04 规范 / ADR-0014）
+├── bin/                                 # [仅 Windows 自安装] zenpie-desktop.exe + zenpied.exe（04 规范 / ADR-0018）
 ├── config/                              # [真源] 用户偏好与外部源清单（纯明文配置，可备份迁移）
 │   ├── desktop.json                     # 桌面端 UI 持久化（主题、窗口尺寸/位置、上次页面/页签、筛选态）
 │   ├── network.toml                     # 本机网络代理配置（System/Custom/Direct，0600，硬排除出 Git 同步）

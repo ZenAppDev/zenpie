@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +23,9 @@ use zenpie_host::bus::{CallContext, SlotBus};
 use zenpie_host::catalog_cache::CatalogCache;
 use zenpie_host::discovery::{self, DEFAULT_FRESH_TTL_SECS, InstallState, Sources, Staged};
 use zenpie_host::loader::Loader;
-use zenpie_host::wasm::{DirStorage, FsLocalProbe, HostServices, SettingsProvider, WasmRuntime};
+use zenpie_host::wasm::{
+    DirStorage, FsLocalProbe, HostServices, LocalProbe, SettingsProvider, WasmRuntime,
+};
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, TrustLedger,
     TrustRecord, Version, digest_dir, digest_dir_cached, gate, scan_root,
@@ -185,6 +187,8 @@ impl Default for AgentSyncStateFile {
 
 struct Record {
     candidate: Option<Candidate>,
+    rejected_manifest: Option<Manifest>,
+    rejected_source: Option<String>,
     dir: PathBuf,
     state: LocalState,
 }
@@ -286,16 +290,18 @@ pub struct LocalHost {
     dirs: Dirs,
     data_dir: PathBuf,
     loader: Loader,
+    probe: FsLocalProbe,
     executor: SyncExecutor,
     ledger: Mutex<TrustLedger>,
     active: Mutex<BTreeSet<String>>,
     records: Mutex<BTreeMap<String, Record>>,
+    agent_detections: Mutex<BTreeMap<String, (bool, Option<String>)>>,
     refresh_lock: tokio::sync::Mutex<()>,
     settings: Arc<LocalSettings>,
     skill_catalog: CatalogCache,
     saved_settings: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
     sync_state: Mutex<AgentSyncStateFile>,
-    http: zenpie_x::ota::HttpClient,
+    http: RwLock<zenpie_x::ota::HttpClient>,
     staged: Mutex<BTreeMap<String, Staged>>,
     host_policy: HostPolicy,
 }
@@ -331,6 +337,98 @@ impl LocalHost {
             .collect()
     }
 
+    /// 当前已启用且在本机真实检测到可执行二进制的 Agent 模块名。
+    pub fn detected_agent_ids(&self) -> Vec<String> {
+        let detections = lock(&self.agent_detections).clone();
+        lock(&self.records)
+            .iter()
+            .filter(|(id, r)| {
+                r.state == LocalState::Active
+                    && detections.get(*id).is_some_and(|(detected, _)| *detected)
+            })
+            .filter_map(|(_, r)| r.candidate.as_ref())
+            .flat_map(|c| &c.manifest.modules)
+            .filter(|m| m.slot == Slot::Agent)
+            .map(|m| m.name.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// 严格按 `manifest.capabilities.probe_binaries` 执行本机二进制探测（绝不以残留配置文件误判已安装）。
+    fn probe_manifest_binary(probe: &FsLocalProbe, manifest: &Manifest) -> (bool, Option<String>) {
+        for binary in &manifest.capabilities.probe_binaries {
+            if let Ok(Some(val)) = probe.probe_binary(&manifest.capabilities, binary) {
+                let path = val
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                return (true, path);
+            }
+        }
+        (false, None)
+    }
+
+    fn compute_agent_detections(
+        probe: &FsLocalProbe,
+        records: &BTreeMap<String, Record>,
+    ) -> BTreeMap<String, (bool, Option<String>)> {
+        let mut out = BTreeMap::new();
+        for (id, rec) in records {
+            let Some(manifest) = rec
+                .candidate
+                .as_ref()
+                .map(|c| &c.manifest)
+                .or(rec.rejected_manifest.as_ref())
+            else {
+                continue;
+            };
+            if manifest.modules.iter().any(|m| m.slot == Slot::Agent) {
+                out.insert(id.clone(), Self::probe_manifest_binary(probe, manifest));
+            }
+        }
+        out
+    }
+
+    /// 返回所有已装 `agent` 槽位插件缓存的本机二进制探测结果 `plugin_id → (detected, binary_path)`。
+    /// 在 [`LocalHost::refresh`] 与 [`LocalHost::redetect_agents`] 时更新，读取零阻塞、零 Wasm 冷启动开销。
+    pub fn detect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
+        lock(&self.agent_detections).clone()
+    }
+
+    /// 返回单个 `agent` 插件的本机二进制探测结果 `(detected, binary_path)`。
+    pub fn detect_agent_binary(&self, id: &str) -> (bool, Option<String>) {
+        lock(&self.agent_detections)
+            .get(id)
+            .cloned()
+            .unwrap_or((false, None))
+    }
+
+    /// 立即重新探测所有已装 `agent` 插件声明的本机二进制并刷新缓存（不持锁做文件系统 I/O）。
+    pub fn redetect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
+        let manifests: Vec<(String, Manifest)> = lock(&self.records)
+            .iter()
+            .filter_map(|(id, rec)| {
+                let manifest = rec
+                    .candidate
+                    .as_ref()
+                    .map(|c| &c.manifest)
+                    .or(rec.rejected_manifest.as_ref())?;
+                manifest
+                    .modules
+                    .iter()
+                    .any(|m| m.slot == Slot::Agent)
+                    .then(|| (id.clone(), manifest.clone()))
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        for (id, manifest) in manifests {
+            out.insert(id, Self::probe_manifest_binary(&self.probe, &manifest));
+        }
+        *lock(&self.agent_detections) = out.clone();
+        out
+    }
+
     /// 以当前用户的配置目录和完整 `Dirs` 启动本机插件宿主。
     pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
         let home =
@@ -348,6 +446,7 @@ impl LocalHost {
     /// 以完整 `Dirs` 打开本机插件宿主（支持 `~/.zenpie/` 的 `config/`、`data/`、`state/`、`cache/` 分层）。
     pub fn open_with_dirs(dirs: Dirs, probe: FsLocalProbe) -> Result<Self, HostError> {
         let data_dir = dirs.data.clone();
+        let probe = probe.with_skills_dir(data_dir.join("skills"));
         let ledger = match std::fs::read_to_string(data_dir.join(LEDGER_FILE)) {
             Ok(t) => TrustLedger::from_toml(&t).map_err(io)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
@@ -399,9 +498,13 @@ impl LocalHost {
             ..HostServices::default()
         };
         let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
-        let http = zenpie_x::ota::http_client().map_err(io)?;
+        let http = zenpie_x::proxy::load_network_config(&dirs)
+            .ok()
+            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], &cfg).ok())
+            .map_or_else(|| zenpie_x::ota::http_client().map_err(io), Ok)?;
         let host = Self {
             skill_catalog: CatalogCache::new(dirs.cache.join("skills-registries")),
+            probe: probe.clone(),
             executor: SyncExecutor::new(probe, data_dir.join(SNAPSHOT_DIR)),
             dirs,
             data_dir,
@@ -409,11 +512,12 @@ impl LocalHost {
             ledger: Mutex::new(ledger),
             active: Mutex::new(active),
             records: Mutex::new(BTreeMap::new()),
+            agent_detections: Mutex::new(BTreeMap::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
             settings,
             saved_settings: Mutex::new(saved),
             sync_state: Mutex::new(sync_state),
-            http,
+            http: RwLock::new(http),
             staged: Mutex::new(staged),
             host_policy,
         };
@@ -421,10 +525,26 @@ impl LocalHost {
         Ok(host)
     }
 
+    fn http_client(&self) -> zenpie_x::ota::HttpClient {
+        self.http
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// 替换出站索引/下载 HTTP 客户端（如追加企业自签 CA 或测试 CA）。
-    pub fn with_http_client(mut self, http: zenpie_x::ota::HttpClient) -> Self {
-        self.http = http;
+    pub fn with_http_client(self, http: zenpie_x::ota::HttpClient) -> Self {
+        *self.http.write().unwrap_or_else(PoisonError::into_inner) = http;
         self
+    }
+
+    /// 重新读取 `<config>/network.toml` 并热替换本机宿主的出站 HTTP 客户端，
+    /// 使更新代理配置后无需重启即可影响本机插件更新检查与技能发现。
+    pub fn refresh_http_client(&self) -> Result<(), HostError> {
+        let cfg = zenpie_x::proxy::load_network_config(&self.dirs).map_err(io)?;
+        let next = zenpie_x::ota::http_client_with_network_config(&[], &cfg).map_err(io)?;
+        *self.http.write().unwrap_or_else(PoisonError::into_inner) = next;
+        Ok(())
     }
 
     /// 写入插件某个模块的设置（桌面端能力中心同步过来的配置，插件经 `settings` 导入读取）。
@@ -482,7 +602,8 @@ impl LocalHost {
         query: &str,
         force: bool,
     ) -> Result<Option<SearchPage>, HostError> {
-        skills_discovery::search(&self.skill_catalog, &self.http, query, force).await
+        let http = self.http_client();
+        skills_discovery::search(&self.skill_catalog, &http, query, force).await
     }
 
     /// 解析 GitHub 仓库及可选子目录，并列出固定提交中的候选技能。
@@ -491,7 +612,8 @@ impl LocalHost {
         repository: &str,
         skill: Option<&str>,
     ) -> Result<RepositorySkills, HostError> {
-        skills_discovery::discover(&self.skill_catalog, &self.http, repository, skill).await
+        let http = self.http_client();
+        skills_discovery::discover(&self.skill_catalog, &http, repository, skill).await
     }
 
     /// 拉取固定提交的文件，生成只读审阅。
@@ -500,7 +622,8 @@ impl LocalHost {
         repository: &RepositorySkills,
         path: &str,
     ) -> Result<Review, HostError> {
-        skills_discovery::review(&self.http, repository, path).await
+        let http = self.http_client();
+        skills_discovery::review(&http, repository, path).await
     }
 
     /// 将用户确认过的同一份字节写入本机技能库。
@@ -598,7 +721,7 @@ impl LocalHost {
     /// 若已启用外部 `skills` 插件则委派给它，否则直接在宿主内运行内置 Skills Hub（零插件开箱即用）。
     pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
         if let Some(id) = self.active_skills_plugin() {
-            self.settings.view(&id, "default", true)?;
+            self.settings.view(&id, "default", false)?;
             let plugin = self
                 .loader
                 .plugin(&id)
@@ -693,16 +816,23 @@ impl LocalHost {
                         id,
                         Record {
                             candidate: Some(c),
+                            rejected_manifest: None,
+                            rejected_source: None,
                             dir: dir.path,
                             state: LocalState::Inactive,
                         },
                     );
                 }
                 Err(e) => {
+                    let source = InstallState::load(&self.data_dir, &id)
+                        .map(|s| s.source_label())
+                        .unwrap_or_else(|| dir.manifest.repository.clone());
                     records.insert(
                         id,
                         Record {
                             candidate: None,
+                            rejected_manifest: Some(dir.manifest),
+                            rejected_source: Some(source),
                             dir: dir.path,
                             state: LocalState::Rejected {
                                 reason: e.to_string(),
@@ -711,6 +841,37 @@ impl LocalHost {
                     );
                 }
             }
+        }
+        // 保留 ABI / decl 不兼容（如旧版 0.1.0）的本机插件为 Rejected 展示项：
+        // `candidate: None` 保证绝不进入 `gate`/`Loader`，同时让桌面端与更新检查能发现并升级至 1.0.x。
+        for (dir, err) in scan.incompatible {
+            if records.contains_key(&dir.manifest.id) {
+                continue;
+            }
+            let local = dir
+                .manifest
+                .modules
+                .iter()
+                .any(|m| !m.slot.runs_in_gateway());
+            if !local {
+                continue;
+            }
+            let id = dir.manifest.id.clone();
+            let source = InstallState::load(&self.data_dir, &id)
+                .map(|s| s.source_label())
+                .unwrap_or_else(|| dir.manifest.repository.clone());
+            records.insert(
+                id,
+                Record {
+                    candidate: None,
+                    rejected_manifest: Some(dir.manifest),
+                    rejected_source: Some(source),
+                    dir: dir.path,
+                    state: LocalState::Rejected {
+                        reason: err.to_string(),
+                    },
+                },
+            );
         }
         let before_entries = scan_index.entries.len();
         scan_index.retain_plugins(&seen_ids);
@@ -767,7 +928,9 @@ impl LocalHost {
                 self.loader.deactivate(id).await;
             }
         }
+        let detections = Self::compute_agent_detections(&self.probe, &records);
         *lock(&self.records) = records;
+        *lock(&self.agent_detections) = detections;
         self.settings.set_active_skills(self.skills_hub());
         Ok(())
     }
@@ -778,7 +941,11 @@ impl LocalHost {
         lock(&self.records)
             .iter()
             .map(|(id, r)| {
-                let m = r.candidate.as_ref().map(|c| &c.manifest);
+                let m = r
+                    .candidate
+                    .as_ref()
+                    .map(|c| &c.manifest)
+                    .or(r.rejected_manifest.as_ref());
                 let kind = m
                     .map(|m| match m.kind {
                         PluginKind::Declarative => "declarative",
@@ -805,6 +972,7 @@ impl LocalHost {
                         .candidate
                         .as_ref()
                         .map(|c| c.source.clone())
+                        .or_else(|| r.rejected_source.clone())
                         .unwrap_or_default(),
                     enabled: active.contains(id),
                     can_rollback: self.has_rollback(id),
@@ -891,7 +1059,12 @@ impl LocalHost {
         let mut out = Vec::new();
         let manifests: Vec<Manifest> = lock(&self.records)
             .values()
-            .filter_map(|r| r.candidate.as_ref().map(|c| c.manifest.clone()))
+            .filter_map(|r| {
+                r.candidate
+                    .as_ref()
+                    .map(|c| c.manifest.clone())
+                    .or_else(|| r.rejected_manifest.clone())
+            })
             .collect();
         for m in manifests {
             let state = InstallState::load(&self.data_dir, &m.id);
@@ -906,19 +1079,101 @@ impl LocalHost {
         serde_json::to_value(out).map_err(io)
     }
 
+    /// 纯本地只读计算已安装插件的诊断与迁移提示（零外网请求）：
+    /// - `switchable_source_id`：`LocalOnly` 插件若声明仓库严格匹配已启用订阅源且包含该 id，返回可切换源 id；
+    /// - `replacement_*`：旧插件已更名或被取代（如 `protocol-hub` -> `protocol-bridge`）时返回替代插件元数据。
+    pub fn plugin_update_diagnostics_json(&self, cache_dir: &Path, ids: &[String]) -> Value {
+        let Ok(sources) = Sources::load(&self.dirs.plugin_sources_read_path()) else {
+            return Value::Object(serde_json::Map::new());
+        };
+        let now = zenpie_x::now_unix_secs();
+        let mut indexes = BTreeMap::new();
+        for src in sources.sources.iter().filter(|s| s.enabled) {
+            if let Some(cached) =
+                discovery::read_cached_index(src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
+            {
+                indexes.insert(src.id.clone(), cached.index);
+            }
+        }
+        let installed = discovery::find_installed_plugins(&self.plugins_dir());
+        let mut out = serde_json::Map::new();
+        for id in ids {
+            let switchable_source_id = installed.get(id).and_then(|(_, manifest)| {
+                let state = InstallState::load(&self.data_dir, id);
+                discovery::matching_registry_source_for_local(
+                    manifest,
+                    state.as_ref(),
+                    &sources,
+                    &indexes,
+                )
+                .map(|s| s.id.clone())
+            });
+            let replacement = discovery::find_replacement_entry(id, &indexes);
+            if switchable_source_id.is_none() && replacement.is_none() {
+                continue;
+            }
+            let (replacement_id, replacement_name, replacement_source_id, replacement_is_local) =
+                match replacement {
+                    Some((src_id, entry)) => (
+                        Some(entry.id.clone()),
+                        Some(entry.name.clone()),
+                        Some(src_id.to_string()),
+                        entry
+                            .slots
+                            .iter()
+                            .any(|s| s.slot == "skills" || s.slot == "agent"),
+                    ),
+                    None => (None, None, None, false),
+                };
+            out.insert(
+                id.clone(),
+                json!({
+                    "switchable_source_id": switchable_source_id,
+                    "replacement_id": replacement_id,
+                    "replacement_name": replacement_name,
+                    "replacement_source_id": replacement_source_id,
+                    "replacement_is_local": replacement_is_local,
+                }),
+            );
+        }
+        Value::Object(out)
+    }
+
+    /// 显式把本地安装插件（`dev_dir` / `local_archive` / 历史无记录）切换回同仓库的已启用订阅源
+    /// （严格校验规范化 `repository` 一致，符合 ADR-0013，绝不跨仓库劫持），返回绑定的订阅源 id。
+    pub fn rebind_plugin_to_registry_source(&self, id: &str) -> Result<String, HostError> {
+        let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let st = discovery::rebind_installed_to_registry(
+            &self.plugins_dir(),
+            &self.data_dir,
+            id,
+            &sources,
+        )
+        .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        Ok(st
+            .source_id
+            .unwrap_or_else(|| discovery::OFFICIAL_SOURCE_ID.to_string()))
+    }
+
     /// 按订阅源清单检查全部已安装本机插件的更新状态（JSON 格式与 `zenpie-api::PluginUpdateStatus` 一致）。
     pub async fn check_updates_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
         let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
+        let http = self.http_client();
         let mut indexes = BTreeMap::new();
         for src in sources.sources.into_iter().filter(|s| s.enabled) {
-            if let Ok(fetched) = discovery::fetch_index(&self.http, &src, cache_dir).await {
+            if let Ok(fetched) = discovery::fetch_index(&http, &src, cache_dir).await {
                 indexes.insert(src.id.clone(), fetched.index);
             }
         }
         let mut out = Vec::new();
         let manifests: Vec<Manifest> = lock(&self.records)
             .values()
-            .filter_map(|r| r.candidate.as_ref().map(|c| c.manifest.clone()))
+            .filter_map(|r| {
+                r.candidate
+                    .as_ref()
+                    .map(|c| c.manifest.clone())
+                    .or_else(|| r.rejected_manifest.clone())
+            })
             .collect();
         for m in manifests {
             let state = InstallState::load(&self.data_dir, &m.id);
@@ -941,10 +1196,10 @@ impl LocalHost {
         source: Option<&str>,
     ) -> Result<Value, HostError> {
         discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        let dir = self.plugins_dir().join(id);
-        let current = std::fs::read_to_string(dir.join("plugin.toml"))
-            .ok()
-            .and_then(|t| Manifest::parse(&t).ok());
+        let (dir, current) = match discovery::find_installed_plugin_dir(&self.plugins_dir(), id) {
+            Some((d, m)) => (d, Some(m)),
+            None => (self.plugins_dir().join(id), None),
+        };
         let state = InstallState::load(&self.data_dir, id);
         let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
         let source_id = match &current {
@@ -961,8 +1216,9 @@ impl LocalHost {
             .get(&source_id)
             .cloned()
             .ok_or_else(|| HostError::NotFound(format!("订阅源 {source_id}")))?;
+        let http = self.http_client();
         // 用户显式触发暂存预览：走 ETag 条件刷新（未变 304 复用，离线自动回落共享缓存）
-        let fetched = discovery::fetch_index(&self.http, &src, cache_dir)
+        let fetched = discovery::fetch_index(&http, &src, cache_dir)
             .await
             .map_err(io)?;
         let entry = fetched
@@ -984,7 +1240,7 @@ impl LocalHost {
         discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
             .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         let (archive, _) =
-            discovery::download_cached(&self.http, &entry.download_url, &entry.sha256, cache_dir)
+            discovery::download_cached(&http, &entry.download_url, &entry.sha256, cache_dir)
                 .await
                 .map_err(io)?;
         let current_sha = current
@@ -1024,7 +1280,7 @@ impl LocalHost {
         discovery::remove_staged_meta(&self.dirs.state, id);
         let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
         let rollback_root = self.plugins_dir().join(".rollback").join(id);
-        let was_installed = self.plugins_dir().join(id).join("plugin.toml").is_file();
+        let was_installed = discovery::find_installed_plugin_dir(&self.plugins_dir(), id).is_some();
 
         discovery::apply(
             &self.plugins_dir(),
@@ -1199,8 +1455,7 @@ impl LocalHost {
         let mut st = match InstallState::load(&self.data_dir, id) {
             Some(st) => st,
             None => {
-                let dir = self.plugins_dir().join(id);
-                let manifest = read_manifest(&dir)
+                let (dir, manifest) = discovery::find_installed_plugin_dir(&self.plugins_dir(), id)
                     .ok_or_else(|| HostError::NotFound(format!("插件 {id} 的安装记录")))?;
                 let sources = Sources::load(&self.dirs.plugin_sources_read_path()).map_err(io)?;
                 let source_id = discovery::resolve_installed_source_id(&manifest, None, &sources)
@@ -2268,5 +2523,335 @@ cardinality = "multi"
             .find(|u| u["id"] == "agent-opencode")
             .expect("opencode pinned");
         assert_eq!(pinned_entry["status"], "pinned");
+    }
+
+    #[tokio::test]
+    async fn abi_0_1_non_canonical_local_agent_surfaces_detects_update_and_upgrades() {
+        use zenpie_host::discovery::{
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, Source,
+            Sources,
+        };
+        use zenpie_host::package;
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = Dirs::under(tmp.path());
+        dirs.ensure().expect("dirs");
+
+        let pkg_v101 = tmp.path().join("pkg-claude-v101");
+        std::fs::create_dir_all(&pkg_v101).expect("mkdir pkg");
+        std::fs::write(
+            pkg_v101.join("plugin.toml"),
+            format!(
+                r#"
+schema_version = 1
+id = "agent-claude"
+name = "Claude Code Adapter"
+version = "1.0.1"
+abi_version = "1.0"
+decl_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{OFFICIAL_REPOSITORY}"
+description = "claude 1.0.1"
+
+[[modules]]
+slot = "agent"
+name = "claude"
+cardinality = "multi"
+"#
+            ),
+        )
+        .expect("write v101");
+        let (archive_bytes, archive_sha) = package::pack(&pkg_v101).expect("pack v101");
+        discovery::package_cache_put(
+            &dirs.cache,
+            &archive_sha,
+            &archive_bytes,
+            DEFAULT_PACKAGE_CACHE_MAX_BYTES,
+        )
+        .expect("cache put");
+
+        let index_body = serde_json::json!({
+            "schema_version": 1,
+            "repository": OFFICIAL_REPOSITORY,
+            "revision": 21,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "plugins": [
+                {
+                    "id": "agent-claude",
+                    "name": "Claude Code Adapter",
+                    "description": "claude",
+                    "path": "agents/claude",
+                    "version": "1.0.1",
+                    "tag": "agent-claude-v1.0.1",
+                    "abi_version": "1.0",
+                    "decl_version": "1.0",
+                    "kind": "declarative",
+                    "targets": ["*"],
+                    "slots": [{"slot": "agent", "cardinality": "multi"}],
+                    "download_url": format!("{OFFICIAL_REPOSITORY}/releases/download/agent-claude-v1.0.1/agent-claude-1.0.1.zenpie-plugin"),
+                    "sha256": archive_sha
+                },
+                {
+                    "id": "protocol-bridge",
+                    "name": "Protocol Bridge",
+                    "description": "replaces protocol-hub",
+                    "path": "core/protocol-bridge",
+                    "version": "1.0.1",
+                    "tag": "protocol-bridge-v1.0.1",
+                    "abi_version": "1.1",
+                    "decl_version": "1.0",
+                    "kind": "wasm",
+                    "targets": ["*"],
+                    "slots": [{"slot": "protocol", "cardinality": "exclusive"}],
+                    "download_url": format!("{OFFICIAL_REPOSITORY}/releases/download/protocol-bridge-v1.0.1/protocol-bridge-1.0.1.zenpie-plugin"),
+                    "sha256": "0".repeat(64),
+                    "replaces": ["protocol-hub"]
+                }
+            ]
+        })
+        .to_string();
+
+        let sources = Sources {
+            schema_version: 1,
+            sources: vec![Source {
+                id: OFFICIAL_SOURCE_ID.into(),
+                name: "Official".into(),
+                repository: OFFICIAL_REPOSITORY.into(),
+                index_url: "https://example.invalid/official/registry.json".into(),
+                enabled: true,
+            }],
+        };
+        sources
+            .save(&dirs.plugin_sources_path())
+            .expect("save sources");
+        let now = zenpie_x::now_unix_secs();
+        let cache_json = serde_json::json!({
+            "etag": null,
+            "body": index_body,
+            "revision": 21,
+            "fetched_at": now,
+            "last_seen_ids": []
+        });
+        zenpie_x::atomic_write(
+            &dirs.cache.join("discovery/official.json"),
+            &serde_json::to_vec(&cache_json).expect("cache json"),
+        )
+        .expect("write discovery cache");
+
+        // Install legacy 0.1.0 with ABI 0.1 inside non-canonical folder `plugins/claude`
+        let non_canonical = dirs.plugins().join("claude");
+        std::fs::create_dir_all(non_canonical.join("data")).expect("mkdir legacy");
+        std::fs::write(
+            non_canonical.join("plugin.toml"),
+            format!(
+                r#"
+schema_version = 1
+id = "agent-claude"
+name = "Claude Code Adapter"
+version = "0.1.0"
+abi_version = "0.1"
+decl_version = "0.1"
+kind = "declarative"
+activation = "lazy"
+repository = "{OFFICIAL_REPOSITORY}"
+description = "legacy claude 0.1.0"
+
+[[modules]]
+slot = "agent"
+name = "claude"
+cardinality = "multi"
+"#
+            ),
+        )
+        .expect("write legacy toml");
+        std::fs::write(non_canonical.join("data/sync.json"), r#"{"ok":1}"#).expect("keep data");
+
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).expect("home");
+        let host = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::for_current_user(home))
+            .expect("open host");
+        host.refresh_http_client().expect("refresh http client");
+        host.refresh().await.expect("refresh");
+
+        // 1. ABI 0.1 local agent surfaces as Rejected and is checked for updates
+        let plugins = host.plugins();
+        let claude = plugins
+            .iter()
+            .find(|p| p.id == "agent-claude")
+            .expect("ABI 0.1 local plugin must appear in plugins()");
+        assert_eq!(claude.version, "0.1.0");
+        assert!(matches!(claude.state, LocalState::Rejected { .. }));
+
+        let updates = host
+            .check_updates_from_cache_json(&dirs.cache)
+            .expect("check_updates_from_cache_json");
+        let claude_upd = updates
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|u| u["id"] == "agent-claude")
+            .expect("agent-claude update");
+        assert_eq!(claude_upd["status"], "update_available");
+        assert_eq!(claude_upd["installed"], "0.1.0");
+        assert_eq!(claude_upd["latest"], "1.0.1");
+
+        // 2. Diagnostics detect replacement for `protocol-hub` -> `protocol-bridge`
+        let diags = host.plugin_update_diagnostics_json(
+            &dirs.cache,
+            &["protocol-hub".into(), "agent-claude".into()],
+        );
+        assert_eq!(diags["protocol-hub"]["replacement_id"], "protocol-bridge");
+        assert_eq!(diags["protocol-hub"]["replacement_source_id"], "official");
+
+        // 3. Preview + apply upgrades cleanly to canonical directory, keeps data/, cleans old folder
+        let diff = host
+            .preview_update_json(&dirs.cache, "agent-claude", None)
+            .await
+            .expect("preview upgrade");
+        assert_eq!(diff["from_version"], "0.1.0");
+        assert_eq!(diff["to_version"], "1.0.1");
+        let new_sha = diff["new_combined_sha256"]
+            .as_str()
+            .expect("new sha")
+            .to_string();
+        let applied = host
+            .apply_staged("agent-claude", &new_sha)
+            .await
+            .expect("apply upgrade");
+        assert!(applied.applied);
+        assert!(
+            !non_canonical.exists(),
+            "old non-canonical directory must be removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dirs.plugins().join("agent-claude/data/sync.json"))
+                .expect("data kept"),
+            r#"{"ok":1}"#
+        );
+        let upgraded = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.id == "agent-claude")
+            .expect("upgraded");
+        assert_eq!(upgraded.version, "1.0.1");
+        assert!(!matches!(upgraded.state, LocalState::Rejected { .. }));
+    }
+
+    #[tokio::test]
+    async fn agent_binary_detection_ignores_orphan_configs_and_tracks_redetect() {
+        let root = tempfile::tempdir().expect("root");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let bin_dir = sandbox.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        let dirs = Dirs::under(root.path());
+        dirs.ensure().expect("ensure dirs");
+
+        let agent_manifest = |id: &str, module_name: &str, binary: &str, cfg_glob: &str| {
+            format!(
+                r#"
+schema_version = 1
+id = "{id}"
+name = "{id}"
+version = "1.0.0"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/example/{id}"
+description = "test agent plugin"
+
+[[modules]]
+slot = "agent"
+name = "{module_name}"
+cardinality = "multi"
+
+[capabilities]
+agent_paths = ["{cfg_glob}"]
+probe_binaries = ["{binary}"]
+"#
+            )
+        };
+
+        // Install two agent plugins: `agent-pi` (binary present) and `agent-opencode`
+        // (ONLY an orphan config file exists, NO binary!).
+        for (id, module_name, binary, cfg_glob) in [
+            ("agent-pi", "pi", "pi", "$HOME/.pi/agent/**"),
+            (
+                "agent-opencode",
+                "opencode",
+                "opencode",
+                "$HOME/.config/opencode/**",
+            ),
+        ] {
+            let pdir = dirs.plugins().join(id);
+            std::fs::create_dir_all(&pdir).expect("mkdir plugin");
+            std::fs::write(
+                pdir.join("plugin.toml"),
+                agent_manifest(id, module_name, binary, cfg_glob),
+            )
+            .expect("write manifest");
+        }
+
+        // Create orphan config file for opencode without any opencode binary.
+        let orphan_cfg = sandbox.path().join(".config/opencode/opencode.json");
+        std::fs::create_dir_all(orphan_cfg.parent().expect("parent")).expect("mkdir orphan");
+        std::fs::write(&orphan_cfg, r#"{"mcp":{}}"#).expect("write orphan cfg");
+
+        // Place only `pi` executable in sandbox PATH.
+        let pi_file = if cfg!(windows) { "pi.cmd" } else { "pi" };
+        let pi_bin = bin_dir.join(pi_file);
+        std::fs::write(&pi_bin, "@echo off\n").expect("write pi bin");
+
+        let probe = FsLocalProbe::new(sandbox.path())
+            .with_path_env(Some(bin_dir.as_os_str().to_os_string()));
+        let host = LocalHost::open_with_dirs(dirs, probe).expect("open host");
+        host.refresh().await.expect("refresh");
+
+        // Confirm and activate BOTH plugins so both are LocalState::Active.
+        for id in ["agent-pi", "agent-opencode"] {
+            let sha = host
+                .plugins()
+                .into_iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.sha256)
+                .expect("sha");
+            host.confirm(id, &sha).await.expect("confirm");
+            host.set_enabled(id, true).await.expect("enable");
+        }
+
+        let (pi_found, pi_path) = host.detect_agent_binary("agent-pi");
+        assert!(pi_found, "pi binary in sandbox PATH must be detected");
+        assert!(
+            pi_path.as_deref().is_some_and(|p| p.ends_with(pi_file)),
+            "unexpected pi_path: {pi_path:?}"
+        );
+
+        let (oc_found, oc_path) = host.detect_agent_binary("agent-opencode");
+        assert!(
+            !oc_found && oc_path.is_none(),
+            "orphan config file must NEVER flip opencode detection to true"
+        );
+        assert_eq!(host.detect_agent_binary("agent-unknown"), (false, None));
+        assert_eq!(host.agent_ids(), vec!["opencode", "pi"]);
+        assert_eq!(host.detected_agent_ids(), vec!["pi"]);
+
+        // Now install opencode binary and invoke explicit `redetect_agents()`.
+        let oc_file = if cfg!(windows) {
+            "opencode.exe"
+        } else {
+            "opencode"
+        };
+        let oc_bin = bin_dir.join(oc_file);
+        std::fs::write(&oc_bin, b"fake").expect("write opencode bin");
+
+        let refreshed = host.redetect_agents();
+        assert!(refreshed.get("agent-opencode").is_some_and(|(d, _)| *d));
+        assert_eq!(host.detected_agent_ids(), vec!["opencode", "pi"]);
+
+        // Remove opencode binary again and verify redetect clears it.
+        std::fs::remove_file(&oc_bin).expect("remove opencode bin");
+        let after_remove = host.redetect_agents();
+        assert_eq!(after_remove.get("agent-opencode"), Some(&(false, None)));
+        assert_eq!(host.detected_agent_ids(), vec!["pi"]);
     }
 }

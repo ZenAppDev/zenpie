@@ -4,6 +4,7 @@
 //! 以及点击「立即重启更新」时的 `daemonctl` 优雅排空 + 双二进制替换装弹（`relaunch = true`）。
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,61 @@ use crate::daemonctl::{
 };
 
 const PREFS_FILE: &str = "update-prefs.json";
+/// 进程内共享「已是最新」检查结果的有效期（秒），避免托盘刚检查完打开主窗口又重复拉网。
+const SHARED_UP_TO_DATE_TTL_SECS: u64 = 10 * 60;
+
+#[derive(Debug, Clone)]
+enum SharedOtaState {
+    Available(ReleaseOffer),
+    UpToDate,
+}
+
+#[derive(Debug, Clone)]
+struct SharedOtaEntry {
+    api_base: String,
+    current_version: String,
+    checked_at: u64,
+    state: SharedOtaState,
+}
+
+static SHARED_OTA_CHECK: OnceLock<Mutex<Option<SharedOtaEntry>>> = OnceLock::new();
+
+fn shared_ota_slot() -> &'static Mutex<Option<SharedOtaEntry>> {
+    SHARED_OTA_CHECK.get_or_init(|| Mutex::new(None))
+}
+
+fn record_shared_ota(api_base: &str, current_version: &str, state: SharedOtaState) {
+    let mut guard = shared_ota_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *guard = Some(SharedOtaEntry {
+        api_base: api_base.to_string(),
+        current_version: current_version.to_string(),
+        checked_at: zenpie_x::now_unix_secs(),
+        state,
+    });
+}
+
+fn read_shared_ota(api_base: &str, current_version: &str) -> Option<SharedOtaState> {
+    let guard = shared_ota_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let entry = guard.as_ref()?;
+    if entry.api_base != api_base || entry.current_version != current_version {
+        return None;
+    }
+    match &entry.state {
+        SharedOtaState::Available(offer) => {
+            let cur = zenpie_x::ota::SemVer::parse(current_version)?;
+            let target = zenpie_x::ota::SemVer::parse(&offer.version)?;
+            (target > cur).then(|| SharedOtaState::Available(offer.clone()))
+        }
+        SharedOtaState::UpToDate => {
+            let age = zenpie_x::now_unix_secs().saturating_sub(entry.checked_at);
+            (age < SHARED_UP_TO_DATE_TTL_SECS).then_some(SharedOtaState::UpToDate)
+        }
+    }
+}
 
 /// 设置页可控的更新偏好（04-cicd-ota.md §5.6）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,9 +276,19 @@ impl DesktopUpdater {
         }
         match result {
             Ok(Some(offer)) => {
+                record_shared_ota(
+                    &self.config.api_base,
+                    &self.config.current_version,
+                    SharedOtaState::Available(offer.clone()),
+                );
                 self.state = UpdateState::Available(offer);
             }
             Ok(None) => {
+                record_shared_ota(
+                    &self.config.api_base,
+                    &self.config.current_version,
+                    SharedOtaState::UpToDate,
+                );
                 self.state = UpdateState::UpToDate;
             }
             Err(e) => {
@@ -230,6 +296,78 @@ impl DesktopUpdater {
             }
         }
         &self.state
+    }
+
+    /// 显式向当前控制器注入已知的 `ReleaseOffer`（仅在 `Idle` 且目标版本更新时生效），
+    /// 并同步更新进程内共享记录，供托盘与主窗口之间无缝衔接。
+    pub fn seed_offer(&mut self, offer: ReleaseOffer) -> bool {
+        if !matches!(self.state, UpdateState::Idle) {
+            return false;
+        }
+        let Some(cur) = zenpie_x::ota::SemVer::parse(&self.config.current_version) else {
+            return false;
+        };
+        let Some(target) = zenpie_x::ota::SemVer::parse(&offer.version) else {
+            return false;
+        };
+        if target <= cur {
+            return false;
+        }
+        record_shared_ota(
+            &self.config.api_base,
+            &self.config.current_version,
+            SharedOtaState::Available(offer.clone()),
+        );
+        self.state = UpdateState::Available(offer);
+        true
+    }
+
+    /// 从磁盘 `<data>/update/manifest.json` 读取已校验暂存且版本更新的更新包元数据（纯本地零网络）。
+    pub fn load_staged_prepared(&self) -> Option<PreparedUpdate> {
+        let update_dir = self.dirs.data.join("update");
+        let manifest_path = update_dir.join("manifest.json");
+        let raw = std::fs::read(&manifest_path).ok()?;
+        let manifest: zenpie_x::ota::PendingManifest = serde_json::from_slice(&raw).ok()?;
+        let cur = zenpie_x::ota::SemVer::parse(&self.config.current_version)?;
+        let target = zenpie_x::ota::SemVer::parse(&manifest.version)?;
+        if target <= cur || manifest.entries.is_empty() {
+            return None;
+        }
+        if !manifest
+            .entries
+            .iter()
+            .all(|e| update_dir.join(&e.pending_file).is_file())
+        {
+            return None;
+        }
+        Some(PreparedUpdate {
+            version: manifest.version.clone(),
+            manifest_path,
+            manifest,
+        })
+    }
+
+    /// 在窗口会话初始化时回填已有暂存更新或进程内共享检查结果（如托盘已发现的新版本），
+    /// 返回 `true` 表示状态机已就绪，调用方可跳过冗余的启动后台重复检查。
+    pub fn hydrate_from_shared_or_staged(&mut self) -> bool {
+        if !matches!(self.state, UpdateState::Idle) {
+            return true;
+        }
+        if let Some(prepared) = self.load_staged_prepared() {
+            self.state = UpdateState::Ready(prepared);
+            return true;
+        }
+        match read_shared_ota(&self.config.api_base, &self.config.current_version) {
+            Some(SharedOtaState::Available(offer)) => {
+                self.state = UpdateState::Available(offer);
+                true
+            }
+            Some(SharedOtaState::UpToDate) => {
+                self.state = UpdateState::UpToDate;
+                true
+            }
+            None => false,
+        }
     }
 
     /// 校验目标安装目录可写、刷新网络代理并切换至 `Downloading` 状态，返回后台异步下载所需参数。
@@ -859,5 +997,74 @@ mod tests {
         custom.save(&dirs.config).expect("save prefs");
         let reloaded = UpdatePreferences::load_from_dirs(&dirs);
         assert_eq!(reloaded, custom);
+    }
+
+    #[test]
+    fn shared_offer_hydrates_new_updater_without_redundant_check() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("dirs");
+        let exe = dir.path().join("bin/zenpie-desktop.exe");
+
+        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.5");
+        cfg.api_base = "https://shared-hydration-test.invalid/repos/zenpie".into();
+
+        // Simulate tray updater discovering an update and then being dropped
+        let mut tray_updater =
+            DesktopUpdater::new_with_dirs(cfg.clone(), dirs.clone(), exe.clone())
+                .expect("tray updater");
+        tray_updater.apply_check_result(Ok(Some(sample_offer())));
+        drop(tray_updater);
+
+        // New main-window updater hydrates immediately from shared state
+        let mut main_updater = DesktopUpdater::new_with_dirs(cfg, dirs, exe).expect("main updater");
+        assert!(
+            main_updater.hydrate_from_shared_or_staged(),
+            "main window updater must hydrate previously discovered tray offer"
+        );
+        assert!(matches!(
+            main_updater.state(),
+            UpdateState::Available(o) if o.version == "99.0.0"
+        ));
+        assert_eq!(
+            main_updater.topbar_hint().as_deref(),
+            Some("更新可用 v99.0.0")
+        );
+    }
+
+    #[test]
+    fn staged_manifest_on_disk_hydrates_ready_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(dir.path());
+        dirs.ensure().expect("dirs");
+        let exe = dir.path().join("bin/zenpie-desktop.exe");
+        let update_dir = dirs.data.join("update");
+        std::fs::create_dir_all(&update_dir).expect("mkdir update");
+        let pending_file = "zenpie-desktop.exe.pending";
+        std::fs::write(update_dir.join(pending_file), b"MZfake").expect("write pending");
+        let manifest = zenpie_x::ota::PendingManifest {
+            version: "0.4.9".into(),
+            family: AssetFamily::Desktop,
+            entries: vec![zenpie_x::ota::PendingBinary {
+                name: "zenpie-desktop.exe".into(),
+                pending_file: pending_file.into(),
+                target_path: exe.clone(),
+                sha256: "0".repeat(64),
+            }],
+            relaunch_target: Some(exe.clone()),
+            relaunch_args: Vec::new(),
+        };
+        std::fs::write(
+            update_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).expect("manifest json"),
+        )
+        .expect("write manifest");
+
+        let mut cfg = OtaConfig::official(AssetFamily::Desktop, "0.4.6");
+        cfg.api_base = "https://staged-hydration-test.invalid/repos/zenpie".into();
+        let mut updater = DesktopUpdater::new_with_dirs(cfg, dirs, exe).expect("updater");
+        assert!(updater.hydrate_from_shared_or_staged());
+        assert!(updater.is_ready());
+        assert_eq!(updater.topbar_hint().as_deref(), Some("重启以更新"));
     }
 }

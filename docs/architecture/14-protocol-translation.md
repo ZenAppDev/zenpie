@@ -1,6 +1,6 @@
 # zenpie M×N 协议转换架构规范（独占 `protocol` 槽位）
 
-> 状态：v1（2026-12-09，已落地 ABI `1.1` 与内置四协议兜底转换，核心选型见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）。
+> 状态：v1（2026-12-09，已落地 ABI `1.1` 与内置四协议兜底转换，核心选型见 [ADR-0010](../adr/0010-Add-exclusive-protocol-slot-with-ABI-1-1-for-MxN.md)、[ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）。
 > 配套文档：总体架构见 [01-architecture.md](01-architecture.md)，桌面端布局见 [02-layout.md](02-layout.md)，插件 ABI 与加载器见 [03-plugin-abi.md](03-plugin-abi.md)，端到端测试规范见 [06-e2e-testing.md](06-e2e-testing.md)，多实例对等联邦规范见 [08-multi-instance-federation.md](08-multi-instance-federation.md)，本地优先持久化与多层缓存见 [11-persistence-and-caching.md](11-persistence-and-caching.md)，中间件与观察者管线见 [12-middleware-and-observer.md](12-middleware-and-observer.md)，跨设备同步规范见 [13-cross-device-sync.md](13-cross-device-sync.md)，Core Wasm ABI 细节见 [core-wasm-abi.md](../specs/core-wasm-abi.md)。
 > 适用范围：定义 ZenPie 网关侧独占槽位 `protocol`（M×N 推理协议转换）的职责边界、Core Wasm ABI `1.1` 次版本契约、`wasmi` 并发与热切换排空语义、候选级异构回退、多实例对等联邦协作、有损特性降级规则、桌面端归位及 E2E 验收锚点。
 
@@ -10,7 +10,7 @@
 
 | # | 决策 |
 | --- | --- |
-| D1 | **槽位命名、内置兜底与首批 4 协议全量互转**：新增网关侧独占槽位 **`protocol`**（`cardinality = "exclusive"`，world `protocol-plugin`，官方外部插件 `protocol-bridge`）；首批覆盖 **`openai_chat`**（`/v1/chat/completions`，兼容别名 `openai`）、**`openai_responses`**（`/v1/responses`）、**`anthropic`**（`/v1/messages`）与 **`gemini`**（`/v1beta/models/{m}:(stream)GenerateContent`）四套公开协议 12 组有向互转。磁盘未安装外部 `protocol` 插件时，宿主自动激活纯 Rust 内置兜底编解码器（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)，`active_plugin = Some("builtin")`）；安装外部插件后外部插件保持完全优先权（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)） |
+| D1 | **槽位命名、内置兜底与首批 4 协议全量互转**：新增网关侧独占槽位 **`protocol`**（`cardinality = "exclusive"`，world `protocol-plugin`，官方外部插件 `protocol-bridge`）；首批覆盖 **`openai_chat`**（`/v1/chat/completions`，兼容别名 `openai`）、**`openai_responses`**（`/v1/responses`）、**`anthropic`**（`/v1/messages`）与 **`gemini`**（`/v1beta/models/{m}:(stream)GenerateContent`）四套公开协议 12 组有向互转。磁盘未安装外部 `protocol` 插件时，宿主自动激活纯 Rust 内置兜底编解码器（[`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs)，`active_plugin = Some("builtin")`）；安装外部插件后外部插件保持完全优先权（[ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)） |
 | D2 | **同协议优先 + 激活即启用跨协议**：同协议候选始终排在最前并走 `BodyHandle` 零拷贝直通；内置兜底或外部 `protocol` 插件生效时，路由默认允许同协议优先 + 异协议次选，同时在路由组/候选级提供 `allow_protocol_translation: bool`（缺省 `true`）用于显式禁转；`/v1/models` 与 `/v1beta/models` 同步按能力矩阵暴露可经转换到达的模型 |
 | D3 | **ABI `1.1` 黑盒契约 + IR 封装在转换层内部**：WIT 包次版本升至 `zenpie:plugin@1.1.0`（宿主 `GENERATIONS` 保留 `1.1` 与 `1.0` 兼容代，预发布 `0.1` 已按 [ADR-0011](../adr/0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) 退役，存量 `1.0` 插件零重编）；WIT 仅暴露 `capabilities`、`translate-request`、`translate-response`，规范中间表示（Canonical IR）不锁死 ABI；对最终返回给客户端的非 2xx 上游错误体亦经 `translate-response` 转回入站协议格式（Failover 判定仍基于原始状态码） |
 | D4 | **双档有损降级（默认 `best_effort` + 可选 `strict`）**：默认 `best_effort` 尽力映射核心语义、安全丢弃不可表达字段并在 `RequestTrace` 与可选诊断头记录有损警告；开启 `strict` 时遇到不可无损表达的关键特性返回 `400 (unsupported_feature)` 明确拒绝 |
@@ -28,7 +28,7 @@ ZenPie 推理面默认奉行 **“同协议零拷贝直通”**，但在多 Agen
 
 - **不放入 `middleware.*`**：`middleware.on-request` 在 `router.select-candidates` **之前**执行（[12-middleware-and-observer.md §2](12-middleware-and-observer.md)），此时尚未确定命中的候选及其上游协议 `N`，且无法在主候选 `429/5xx` 触发跨源 Failover 到另一协议备候选时基于原始请求 `M` 重新转换。
 - **不散落在各 `provider.*` 插件**：避免 `provider-std`、`provider-zenmux`、`provider-minimax`、`provider-glm`、`provider-opendesign`、`provider-copilot` 及社区插件重复维护 M×N 编解码，保持 provider 聚焦鉴权、KeyPool、端点映射、额度与极少量上游 quirk 修补。
-- **保留独占 `protocol` 插件覆写与内置兜底双轨（[ADR-0014](../adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）**：在未安装外部 `protocol` 插件时，宿主内置的 [`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs) 自动提供四协议 12 组有向流式/非流式兜底转换；一旦用户在磁盘安装外部 `protocol` 插件（如官方 `protocol-bridge` 或社区替代插件），外部插件立即取得优先权（启用或显式禁用均以外部插件状态为准）。
+- **保留独占 `protocol` 插件覆写与内置兜底双轨（[ADR-0018](../adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）**：在未安装外部 `protocol` 插件时，宿主内置的 [`crates/zenpied/src/gateway/protocol_codec.rs`](../../crates/zenpied/src/gateway/protocol_codec.rs) 自动提供四协议 12 组有向流式/非流式兜底转换；一旦用户在磁盘安装外部 `protocol` 插件（如官方 `protocol-bridge` 或社区替代插件），外部插件立即取得优先权（启用或显式禁用均以外部插件状态为准）。
 
 ### 1.2 六条硬原则
 

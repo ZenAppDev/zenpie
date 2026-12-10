@@ -256,6 +256,9 @@ pub struct RegistryEntry {
     /// 弃用提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<serde_json::Value>,
+    /// 该插件取代的旧插件 id 列表（例如 `protocol-bridge` 声明 `replaces = ["protocol-hub"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
 }
 
 /// `registry.json`。
@@ -296,6 +299,9 @@ impl RegistryIndex {
         let mut ids = BTreeSet::new();
         for p in &index.plugins {
             check_plugin_id(&p.id)?;
+            for old_id in &p.replaces {
+                check_plugin_id(old_id)?;
+            }
             if !ids.insert(p.id.as_str()) {
                 return Err(DiscoveryError::Index(format!("索引中 id {} 重复", p.id)));
             }
@@ -702,9 +708,9 @@ fn update_summary_path(cache_dir: &Path) -> PathBuf {
 impl UpdateSummaryCache {
     /// Current `update-summary.json` schema version.
     ///
-    /// Bumping to `2` automatically invalidates stale v1 caches written before legacy
-    /// `plugin.toml` repository fallback and full input fingerprinting.
-    pub const SCHEMA_VERSION: u32 = 2;
+    /// Bumping to `3` automatically invalidates stale v1/v2 caches written before
+    /// same-repository `repo_release` update checks and non-canonical folder resolution.
+    pub const SCHEMA_VERSION: u32 = 3;
 
     /// 计算输入指纹（旧签名兼容入口）。
     pub fn fingerprint(
@@ -1349,12 +1355,180 @@ fn find_matching_source<'a>(repository: &str, sources: &'a Sources) -> Option<&'
         .find(|s| s.enabled && repositories_match(&s.repository, repository))
 }
 
+/// Scan immediate subdirectories of `plugins_dir` and index every valid `plugin.toml` by
+/// `manifest.id` (Stage 0 parse only — never executes plugin code and includes legacy ABI `0.1`
+/// plugins so they can detect `1.0.x` upgrades).
+///
+/// When both a canonical `<plugins_dir>/<id>` directory and a non-canonical directory declare
+/// the same `manifest.id`, the canonical directory takes precedence.
+pub fn find_installed_plugins(plugins_dir: &Path) -> BTreeMap<String, (PathBuf, Manifest)> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(plugins_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+        })
+        .collect();
+    dirs.sort();
+    let mut out: BTreeMap<String, (PathBuf, Manifest)> = BTreeMap::new();
+    for dir in dirs {
+        let toml_path = dir.join("plugin.toml");
+        if !toml_path.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&toml_path) else {
+            continue;
+        };
+        let Ok(manifest) = Manifest::parse(&text) else {
+            continue;
+        };
+        if check_plugin_id(&manifest.id).is_err() {
+            continue;
+        }
+        let is_canonical = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == manifest.id);
+        match out.get(&manifest.id) {
+            Some((existing, _))
+                if existing
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == manifest.id) => {}
+            Some(_) if !is_canonical => {}
+            _ => {
+                out.insert(manifest.id.clone(), (dir, manifest));
+            }
+        }
+    }
+    out
+}
+
+/// Resolve an installed plugin's actual directory and parsed manifest by `manifest.id`,
+/// preferring `<plugins_dir>/<id>` and falling back to scanning non-canonical folder names.
+pub fn find_installed_plugin_dir(plugins_dir: &Path, id: &str) -> Option<(PathBuf, Manifest)> {
+    check_plugin_id(id).ok()?;
+    let canonical = plugins_dir.join(id);
+    if canonical.join("plugin.toml").is_file()
+        && let Ok(text) = std::fs::read_to_string(canonical.join("plugin.toml"))
+        && let Ok(manifest) = Manifest::parse(&text)
+        && manifest.id == id
+    {
+        return Some((canonical, manifest));
+    }
+    find_installed_plugins(plugins_dir).remove(id)
+}
+
+/// Check whether an installed `LocalOnly` plugin (`dev_dir`, `local_archive`, or missing state)
+/// declares a normalized `repository` matching an enabled subscribed source whose cached index
+/// ships `manifest.id`, allowing an explicit user-triggered switch back to registry updates
+/// without violating ADR-0013 source binding.
+pub fn matching_registry_source_for_local<'a>(
+    manifest: &Manifest,
+    state: Option<&InstallState>,
+    sources: &'a Sources,
+    indexes: &BTreeMap<String, RegistryIndex>,
+) -> Option<&'a Source> {
+    if state.is_some_and(|st| st.origin_kind == "registry") {
+        return None;
+    }
+    let src = find_matching_source(&manifest.repository, sources)?;
+    let index = indexes.get(&src.id)?;
+    if !repositories_match(&index.repository, &src.repository) {
+        return None;
+    }
+    index.get(&manifest.id)?;
+    Some(src)
+}
+
+/// Explicitly rebind a locally installed plugin (`dev_dir` / `local_archive` / legacy) to an
+/// enabled subscribed registry source whose normalized `repository` matches `manifest.repository`
+/// (ADR-0013 strict source binding; never switches across repositories).
+pub fn rebind_installed_to_registry(
+    plugins_dir: &Path,
+    data_dir: &Path,
+    id: &str,
+    sources: &Sources,
+) -> Result<InstallState, DiscoveryError> {
+    check_plugin_id(id)?;
+    let (dir, manifest) = find_installed_plugin_dir(plugins_dir, id)
+        .ok_or_else(|| DiscoveryError::State(format!("未找到已安装插件 {id}")))?;
+    let src = find_matching_source(&manifest.repository, sources).ok_or_else(|| {
+        DiscoveryError::State(format!(
+            "插件 {id} 声明的仓库未匹配任何已启用的订阅源，无法切换为订阅源更新"
+        ))
+    })?;
+    let prev = InstallState::load(data_dir, id);
+    let combined_sha256 = digest_dir(&dir, &manifest)
+        .ok()
+        .or_else(|| prev.as_ref().map(|p| p.combined_sha256.clone()))
+        .unwrap_or_default();
+    let next = InstallState {
+        source_id: Some(src.id.clone()),
+        repository: src.repository.clone(),
+        installed_version: manifest.version.clone(),
+        installed_tag: None,
+        package_sha256: None,
+        combined_sha256,
+        pinned: prev.is_some_and(|p| p.pinned),
+        origin_kind: "registry".into(),
+    };
+    next.save(data_dir, id)?;
+    Ok(next)
+}
+
+/// Look up a replacement plugin entry in cached subscribed indexes when an installed plugin ID
+/// was renamed or superseded (e.g. `protocol-hub` -> `protocol-bridge`).
+pub fn find_replacement_entry<'a>(
+    old_id: &str,
+    indexes: &'a BTreeMap<String, RegistryIndex>,
+) -> Option<(&'a str, &'a RegistryEntry)> {
+    // Prefer the official source when multiple sources declare a replacement.
+    if let Some(official) = indexes.get(OFFICIAL_SOURCE_ID)
+        && let Some(entry) = official
+            .plugins
+            .iter()
+            .find(|p| p.replaces.iter().any(|r| r == old_id))
+    {
+        return Some((OFFICIAL_SOURCE_ID, entry));
+    }
+    for (sid, idx) in indexes {
+        if let Some(entry) = idx
+            .plugins
+            .iter()
+            .find(|p| p.replaces.iter().any(|r| r == old_id))
+        {
+            return Some((sid.as_str(), entry));
+        }
+    }
+    // Fallback for official `protocol-hub` -> `protocol-bridge` rename before `replaces`
+    // metadata is published into live `registry.json`.
+    if old_id == "protocol-hub"
+        && let Some(official) = indexes.get(OFFICIAL_SOURCE_ID)
+        && repositories_match(&official.repository, OFFICIAL_REPOSITORY)
+        && let Some(entry) = official.get("protocol-bridge")
+    {
+        return Some((OFFICIAL_SOURCE_ID, entry));
+    }
+    None
+}
+
 /// Resolve the bound registry `source_id` for an already-installed plugin (ADR-0013 source binding).
 ///
-/// - When [`InstallState`] is present: only `origin_kind == "registry"` with a recorded `source_id`
-///   is allowed; if that source still exists in `sources`, its normalized `repository` must also
-///   match `state.repository` so source-id reuse can never hijack updates across repositories.
-///   Explicit local installs (`dev_dir`, `local_archive`, `repo_release`) are always rejected.
+/// - When [`InstallState`] is present:
+///   - `origin_kind == "registry"` with a recorded `source_id` is allowed; if that source still
+///     exists in `sources`, its normalized `repository` must match `state.repository`.
+///   - `origin_kind == "repo_release"` is allowed **only** when `state.repository` and
+///     `manifest.repository` match and resolve to an enabled subscribed source with the exact
+///     same normalized `repository` (zero cross-repo switching).
+///   - Explicit local installs (`dev_dir`, `local_archive`) are rejected unless the user
+///     explicitly rebinds via [`rebind_installed_to_registry`].
 /// - When [`InstallState`] is absent (legacy install without `plugin-state/<id>.json`): fall back
 ///   strictly to an enabled subscribed source whose normalized `repository` equals
 ///   `manifest.repository`. Empty or non-matching repositories are rejected to block cross-repo
@@ -1366,6 +1540,21 @@ pub fn resolve_installed_source_id(
 ) -> Result<String, DiscoveryError> {
     match state {
         Some(st) => {
+            if st.origin_kind == "repo_release" {
+                if !repositories_match(&st.repository, &manifest.repository) {
+                    return Err(DiscoveryError::Mismatch(format!(
+                        "插件 {} 的安装仓库 {} 与清单仓库 {} 不一致",
+                        manifest.id, st.repository, manifest.repository
+                    )));
+                }
+                let src = find_matching_source(&st.repository, sources).ok_or_else(|| {
+                    DiscoveryError::State(format!(
+                        "插件 {} 来自独立仓库，未匹配已启用的同源订阅源，不能从索引更新",
+                        manifest.id
+                    ))
+                })?;
+                return Ok(src.id.clone());
+            }
             if st.origin_kind != "registry" {
                 return Err(DiscoveryError::State(format!(
                     "插件 {} 是本地安装，不能从索引更新",
@@ -1400,10 +1589,12 @@ pub fn resolve_installed_source_id(
 
 /// 比对一个已安装插件。**只认它最初安装的来源仓库**：其他源出现同名 id 绝不会被当作更新（ADR-0013 防跨源劫持）。
 ///
-/// 若历史旧版安装的插件缺少 `plugin-state/<id>.json`（`state == None`），仅当其 `plugin.toml`
-/// 声明的 `repository` 与某个已启用订阅源的规范化仓库地址完全一致且该索引包含该插件 `id` 时，
-/// 才回落绑定到该同源仓库检查更新；明确记录为 `dev_dir` / `local_archive` / `repo_release`
-/// 或仓库地址不匹配的插件一律保持 [`UpdateStatus::LocalOnly`]。
+/// - `origin_kind == "registry"`：严格比对原 `source_id` 且验证仓库一致；
+/// - `origin_kind == "repo_release"`：仅当 `state.repository`、`manifest.repository` 与某个已启用订阅源的
+///   规范化仓库地址完全一致且该索引包含该插件 `id` 时，才从该同源索引检查更新，否则保持 [`UpdateStatus::LocalOnly`]；
+/// - `state == None`（历史旧版缺少 `plugin-state/<id>.json`）：仅当 `manifest.repository` 与某个已启用订阅源
+///   完全一致且包含该插件 `id` 时回落同源比对；
+/// - `dev_dir` / `local_archive` 默认保持 [`UpdateStatus::LocalOnly`]，绝不静默覆盖开发构建。
 pub fn check_update(
     manifest: &Manifest,
     state: Option<&InstallState>,
@@ -1414,36 +1605,55 @@ pub fn check_update(
     let id = manifest.id.clone();
     let entry = match state {
         Some(st) => {
-            if st.origin_kind != "registry" {
-                return UpdateStatus::LocalOnly { id };
+            if st.origin_kind == "repo_release" {
+                if st.pinned {
+                    return UpdateStatus::Pinned {
+                        id,
+                        installed: manifest.version.clone(),
+                    };
+                }
+                if !repositories_match(&st.repository, &manifest.repository) {
+                    return UpdateStatus::LocalOnly { id };
+                }
+                let Some(index) = find_matching_index(&id, &st.repository, indexes) else {
+                    return UpdateStatus::LocalOnly { id };
+                };
+                let Some(entry) = index.get(&id) else {
+                    return UpdateStatus::LocalOnly { id };
+                };
+                entry
+            } else {
+                if st.origin_kind != "registry" {
+                    return UpdateStatus::LocalOnly { id };
+                }
+                if st.pinned {
+                    return UpdateStatus::Pinned {
+                        id,
+                        installed: manifest.version.clone(),
+                    };
+                }
+                let Some(index) = st.source_id.as_ref().and_then(|s| indexes.get(s)) else {
+                    return UpdateStatus::SourceUnavailable {
+                        id,
+                        reason: "来源订阅源不可用".into(),
+                    };
+                };
+                if !normalize_repository(&st.repository).is_empty()
+                    && !repositories_match(&index.repository, &st.repository)
+                {
+                    return UpdateStatus::SourceUnavailable {
+                        id,
+                        reason: "来源订阅源仓库与安装记录不一致".into(),
+                    };
+                }
+                let Some(entry) = index.get(&id) else {
+                    return UpdateStatus::SourceUnavailable {
+                        id,
+                        reason: "来源索引中已没有该插件".into(),
+                    };
+                };
+                entry
             }
-            if st.pinned {
-                return UpdateStatus::Pinned {
-                    id,
-                    installed: manifest.version.clone(),
-                };
-            }
-            let Some(index) = st.source_id.as_ref().and_then(|s| indexes.get(s)) else {
-                return UpdateStatus::SourceUnavailable {
-                    id,
-                    reason: "来源订阅源不可用".into(),
-                };
-            };
-            if !normalize_repository(&st.repository).is_empty()
-                && !repositories_match(&index.repository, &st.repository)
-            {
-                return UpdateStatus::SourceUnavailable {
-                    id,
-                    reason: "来源订阅源仓库与安装记录不一致".into(),
-                };
-            }
-            let Some(entry) = index.get(&id) else {
-                return UpdateStatus::SourceUnavailable {
-                    id,
-                    reason: "来源索引中已没有该插件".into(),
-                };
-            };
-            entry
         }
         None => {
             let Some(index) = find_matching_index(&id, &manifest.repository, indexes) else {
@@ -1980,11 +2190,22 @@ pub fn apply(
     let id = &staged.manifest.id;
     check_plugin_id(id)?;
     let target = plugins_dir.join(id);
+    // Support upgrading a plugin previously unpacked into a non-canonical directory name
+    // (e.g. `plugins/zenmux` declaring `id = "provider-zenmux"`): snapshot its runtime files,
+    // migrate its `data/` into the canonical `<plugins_dir>/<id>/data`, and remove the legacy
+    // directory so Stage 2 never rejects the upgraded plugin with `DuplicatePluginId`.
+    let existing_dir = if target.join("plugin.toml").is_file() {
+        Some(target.clone())
+    } else {
+        find_installed_plugin_dir(plugins_dir, id).map(|(dir, _)| dir)
+    };
+    let legacy_non_canonical = existing_dir.as_ref().filter(|d| **d != target).cloned();
     let previous = InstallState::load(data_dir, id);
     let mut snapshot = None;
-    if target.join("plugin.toml").is_file() {
+    let mut migrated_data_from_legacy = false;
+    if let Some(old_dir) = &existing_dir {
         let old_version =
-            Manifest::parse(&std::fs::read_to_string(target.join("plugin.toml")).map_err(io)?)
+            Manifest::parse(&std::fs::read_to_string(old_dir.join("plugin.toml")).map_err(io)?)
                 .map(|m| m.version)
                 .unwrap_or_else(|_| "unknown".into());
         if !old_version
@@ -2002,7 +2223,7 @@ pub fn apply(
             std::fs::remove_dir_all(&root).map_err(io)?;
         }
         let snap = root.join(&old_version);
-        move_runtime_files(&target, &snap)?;
+        move_runtime_files(old_dir, &snap)?;
         if let Some(prev) = &previous {
             zenpie_x::atomic_write(
                 &root.join("state.json"),
@@ -2013,6 +2234,14 @@ pub fn apply(
         snapshot = Some(snap);
     }
     std::fs::create_dir_all(&target).map_err(io)?;
+    if let Some(legacy_dir) = &legacy_non_canonical {
+        let legacy_data = legacy_dir.join("data");
+        let target_data = target.join("data");
+        if legacy_data.exists() && !target_data.exists() {
+            std::fs::rename(&legacy_data, &target_data).map_err(io)?;
+            migrated_data_from_legacy = true;
+        }
+    }
     if let Err(e) = move_runtime_files(&staged.dir, &target) {
         // 失败：清掉半成品，还原旧版
         for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
@@ -2025,10 +2254,17 @@ pub fn apply(
                 };
             }
         }
+        if migrated_data_from_legacy && let Some(legacy_dir) = &legacy_non_canonical {
+            let _ = std::fs::rename(target.join("data"), legacy_dir.join("data"));
+        }
         if let Some(snap) = &snapshot {
-            let _ = move_runtime_files(snap, &target);
+            let restore_dir = legacy_non_canonical.as_deref().unwrap_or(&target);
+            let _ = move_runtime_files(snap, restore_dir);
         }
         return Err(e);
+    }
+    if let Some(legacy_dir) = &legacy_non_canonical {
+        let _ = std::fs::remove_dir_all(legacy_dir);
     }
     let _ = std::fs::remove_dir_all(&staged.dir);
     staged.state.save(data_dir, id)?;
@@ -2103,6 +2339,7 @@ mod tests {
             summary: None,
             changelog_url: None,
             deprecated: None,
+            replaces: Vec::new(),
         }
     }
 
@@ -2270,6 +2507,7 @@ cardinality = "multi"
             summary: Some(format!("release {version}")),
             changelog_url: None,
             deprecated: None,
+            replaces: Vec::new(),
         }
     }
 
@@ -2686,5 +2924,251 @@ cardinality = "multi"
             std::fs::read_to_string(installed_dir.join("data/keep.txt")).expect("keep data"),
             "user-data"
         );
+    }
+
+    #[test]
+    fn repo_release_matching_official_repo_detects_update_while_foreign_stays_local_only() {
+        let mut indexes = BTreeMap::new();
+        indexes.insert(
+            OFFICIAL_SOURCE_ID.to_string(),
+            RegistryIndex {
+                schema_version: 1,
+                repository: OFFICIAL_REPOSITORY.into(),
+                revision: 15,
+                updated_at: String::new(),
+                plugins: vec![provider_entry(
+                    "provider-zenmux",
+                    "1.0.2",
+                    OFFICIAL_REPOSITORY,
+                )],
+            },
+        );
+        let sources = Sources::default();
+        let host_ver = Version::new(0, 4, 6);
+        let policy = HostPolicy::default();
+
+        // 1. repo_release from the exact same official repository detects 0.1.0 -> 1.0.2
+        let official_manifest = provider_manifest("provider-zenmux", "0.1.0", OFFICIAL_REPOSITORY);
+        let official_repo_state = InstallState {
+            source_id: None,
+            repository: format!("{OFFICIAL_REPOSITORY}/"),
+            installed_version: "0.1.0".into(),
+            installed_tag: Some("provider-zenmux-v0.1.0".into()),
+            package_sha256: None,
+            combined_sha256: "e".repeat(64),
+            pinned: false,
+            origin_kind: "repo_release".into(),
+        };
+        assert_eq!(
+            check_update(
+                &official_manifest,
+                Some(&official_repo_state),
+                &indexes,
+                host_ver,
+                &policy,
+            ),
+            UpdateStatus::UpdateAvailable {
+                id: "provider-zenmux".into(),
+                installed: "0.1.0".into(),
+                latest: "1.0.2".into(),
+                summary: Some("release 1.0.2".into()),
+                changelog_url: None,
+            }
+        );
+        assert_eq!(
+            resolve_installed_source_id(&official_manifest, Some(&official_repo_state), &sources)
+                .expect("resolve same-repo repo_release"),
+            OFFICIAL_SOURCE_ID
+        );
+
+        // 2. Foreign repo_release stays LocalOnly and refuses cross-repo resolution
+        let foreign_manifest = provider_manifest(
+            "provider-zenmux",
+            "0.1.0",
+            "https://github.com/other/provider-zenmux",
+        );
+        let foreign_repo_state = InstallState {
+            repository: "https://github.com/other/provider-zenmux".into(),
+            ..official_repo_state.clone()
+        };
+        assert_eq!(
+            check_update(
+                &foreign_manifest,
+                Some(&foreign_repo_state),
+                &indexes,
+                host_ver,
+                &policy,
+            ),
+            UpdateStatus::LocalOnly {
+                id: "provider-zenmux".into(),
+            }
+        );
+        assert!(
+            resolve_installed_source_id(&foreign_manifest, Some(&foreign_repo_state), &sources)
+                .is_err()
+        );
+
+        // 3. dev_dir stays LocalOnly by default, but exposes matching registry source for opt-in rebind
+        let dev_state = InstallState {
+            origin_kind: "dev_dir".into(),
+            ..official_repo_state
+        };
+        assert_eq!(
+            check_update(
+                &official_manifest,
+                Some(&dev_state),
+                &indexes,
+                host_ver,
+                &policy,
+            ),
+            UpdateStatus::LocalOnly {
+                id: "provider-zenmux".into(),
+            }
+        );
+        assert_eq!(
+            matching_registry_source_for_local(
+                &official_manifest,
+                Some(&dev_state),
+                &sources,
+                &indexes,
+            )
+            .map(|s| s.id.as_str()),
+            Some(OFFICIAL_SOURCE_ID)
+        );
+        assert!(
+            matching_registry_source_for_local(
+                &foreign_manifest,
+                Some(&foreign_repo_state),
+                &sources,
+                &indexes,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn non_canonical_dir_upgrade_cleans_old_folder_preserves_data_and_replaces_hint() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let plugins_dir = tmp.path().join("plugins");
+        let data_dir = tmp.path().join("data");
+        let src_v2 = tmp.path().join("src-v2");
+        // Installed in non-canonical `plugins/zenmux` instead of `plugins/provider-zenmux`
+        let non_canonical = plugins_dir.join("zenmux");
+        std::fs::create_dir_all(non_canonical.join("data")).expect("mkdir legacy");
+        std::fs::write(non_canonical.join("data/state.json"), r#"{"ok":true}"#).expect("data");
+
+        let write_pkg = |dir: &Path, version: &str, abi: &str| {
+            std::fs::create_dir_all(dir).expect("mkdir");
+            std::fs::write(
+                dir.join("plugin.toml"),
+                format!(
+                    r#"
+schema_version = 1
+id = "provider-zenmux"
+name = "ZenMux"
+version = "{version}"
+abi_version = "{abi}"
+kind = "wasm"
+activation = "lazy"
+repository = "{OFFICIAL_REPOSITORY}"
+description = "zenmux fixture"
+
+[[modules]]
+slot = "provider"
+name = "default"
+cardinality = "multi"
+"#
+                ),
+            )
+            .expect("write toml");
+            std::fs::write(dir.join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("write wasm");
+        };
+
+        // Legacy 0.1.0 with ABI 0.1 inside non-canonical folder name
+        write_pkg(&non_canonical, "0.1.0", "0.1");
+        let found = find_installed_plugins(&plugins_dir);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["provider-zenmux"].0, non_canonical);
+        assert_eq!(found["provider-zenmux"].1.version, "0.1.0");
+
+        // Upgrade to canonical 1.0.2 (ABI 1.0)
+        write_pkg(&src_v2, "1.0.2", "1.0");
+        let (archive, pkg_sha) = package::pack(&src_v2).expect("pack v2");
+        let mut entry = provider_entry("provider-zenmux", "1.0.2", OFFICIAL_REPOSITORY);
+        entry.sha256 = pkg_sha;
+        let old_manifest = &found["provider-zenmux"].1;
+        let old_sha = digest_dir(&non_canonical, old_manifest).expect("old digest");
+        let src = Sources::default().sources[0].clone();
+        let staged = stage_archive(
+            &archive,
+            &entry,
+            &src,
+            &plugins_dir,
+            Some((old_manifest, old_sha.as_str())),
+            &HostPolicy::default(),
+        )
+        .expect("stage archive");
+        apply(
+            &plugins_dir,
+            &data_dir,
+            &staged,
+            &staged.diff.new_combined_sha256,
+        )
+        .expect("apply");
+
+        let canonical = plugins_dir.join("provider-zenmux");
+        assert!(canonical.join("plugin.toml").is_file());
+        assert!(
+            !non_canonical.exists(),
+            "old non-canonical folder must be removed to prevent DuplicatePluginId"
+        );
+        assert_eq!(
+            std::fs::read_to_string(canonical.join("data/state.json")).expect("keep data"),
+            r#"{"ok":true}"#
+        );
+
+        // Verify explicit rebind helper works on dev_dir and rejects foreign repos
+        let dev_state = InstallState {
+            source_id: None,
+            repository: OFFICIAL_REPOSITORY.into(),
+            installed_version: "1.0.2".into(),
+            installed_tag: None,
+            package_sha256: None,
+            combined_sha256: "f".repeat(64),
+            pinned: true,
+            origin_kind: "dev_dir".into(),
+        };
+        dev_state
+            .save(&data_dir, "provider-zenmux")
+            .expect("save dev");
+        let rebound = rebind_installed_to_registry(
+            &plugins_dir,
+            &data_dir,
+            "provider-zenmux",
+            &Sources::default(),
+        )
+        .expect("rebind");
+        assert_eq!(rebound.origin_kind, "registry");
+        assert_eq!(rebound.source_id.as_deref(), Some(OFFICIAL_SOURCE_ID));
+        assert!(rebound.pinned, "rebind must preserve pinned flag");
+
+        // Verify `replaces` parsing and replacement hint resolution
+        let mut bridge = provider_entry("protocol-bridge", "1.0.1", OFFICIAL_REPOSITORY);
+        bridge.replaces = vec!["protocol-hub".into()];
+        let mut indexes = BTreeMap::new();
+        indexes.insert(
+            OFFICIAL_SOURCE_ID.to_string(),
+            RegistryIndex {
+                schema_version: 1,
+                repository: OFFICIAL_REPOSITORY.into(),
+                revision: 15,
+                updated_at: String::new(),
+                plugins: vec![bridge],
+            },
+        );
+        let (rep_src, rep_entry) =
+            find_replacement_entry("protocol-hub", &indexes).expect("replacement");
+        assert_eq!(rep_src, OFFICIAL_SOURCE_ID);
+        assert_eq!(rep_entry.id, "protocol-bridge");
     }
 }

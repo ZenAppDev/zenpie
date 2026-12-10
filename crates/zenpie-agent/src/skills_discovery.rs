@@ -835,26 +835,47 @@ mod tests {
         );
         let settings = LocalSettings::new(data.into());
         settings.set_active_skills(Some("skills-hub".into()));
-        let hydrated = settings
+        let meta_only = settings
             .settings("skills-hub", "default", None)
             .expect("read after restart");
-        assert_eq!(hydrated["skills"][0]["files"]["SKILL.md"], body);
-        assert_eq!(
-            hydrated["assignments"][0]["targets"],
-            serde_json::json!({"mode":"specific", "agents":["claude"]})
-        );
+        assert_eq!(meta_only["skills"][0]["path"], "demo-skill");
+        assert_eq!(meta_only["skills"][0]["origin"], "remote");
         assert!(
-            !settings
-                .view("skills-hub", "default", false)
-                .expect("local UI")["skills"][0]
+            !meta_only["skills"][0]
                 .as_object()
                 .expect("skill entry")
-                .contains_key("files")
+                .contains_key("files"),
+            "外部 skills-hub Wasm 插件读取 settings() 时不内联 files，正文按需走 $ZENPIE_SKILLS/ 懒读"
         );
+        assert_eq!(
+            meta_only["assignments"][0]["targets"],
+            serde_json::json!({"mode":"specific", "agents":["claude"]})
+        );
+        let loaded = settings
+            .builtin_call(
+                "skills-hub",
+                "load-skill",
+                &serde_json::json!({"skill-id": "demo-skill"}),
+            )
+            .expect("load skill from disk");
+        assert_eq!(loaded["body"], body);
+        let hydrated = settings
+            .view("skills-hub", "default", true)
+            .expect("verified disk hydration");
+        assert_eq!(hydrated["skills"][0]["files"]["SKILL.md"], body);
         assert!(settings.install("skills-hub", &review, vec![]).is_err());
         std::fs::write(data.join("skills/demo-skill/SKILL.md"), "changed")
             .expect("simulate external edit");
-        assert!(settings.settings("skills-hub", "default", None).is_err());
+        assert!(
+            settings
+                .builtin_call(
+                    "skills-hub",
+                    "load-skill",
+                    &serde_json::json!({"skill-id": "demo-skill"}),
+                )
+                .is_err()
+        );
+        assert!(settings.view("skills-hub", "default", true).is_err());
     }
 
     #[tokio::test]

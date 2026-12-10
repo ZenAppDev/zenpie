@@ -28,7 +28,7 @@ pub(crate) struct SearchKindSpec {
     pub(crate) multi_instance: bool,
 }
 
-/// Authoritative list of WebSearch engine kinds supported by built-in `mcp-hub`.
+/// Authoritative list of WebSearch engine kinds supported by the MCP Hub (`Slot::Mcp`).
 pub(crate) const SEARCH_KIND_SPECS: [SearchKindSpec; 5] = [
     SearchKindSpec {
         kind: "anysearch",
@@ -1519,7 +1519,14 @@ pub(crate) async fn run(
             let custom_hosts = custom_search_hosts(&sources);
             match ensure_hosts_granted(admin, &plugin_id, &custom_hosts).await {
                 Ok(()) => {
-                    let save_res = if plugin_id == "mcp-hub" {
+                    let has_external_mcp = admin.plugins().await.ok().is_some_and(|plugins| {
+                        plugins.iter().any(|p| {
+                            p.id == plugin_id
+                                && matches!(p.state, zenpie_api::PluginState::Active { .. })
+                                && p.slots.iter().any(|s| s.slot == "mcp")
+                        })
+                    });
+                    let save_res = if !has_external_mcp && plugin_id == "mcp-hub" {
                         let dto = search_sources_to_dto(&sources);
                         admin.put_mcp_search(&dto).await
                     } else {

@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use desktop::prefs::DesktopPrefs;
 use desktop::shell::PageId;
@@ -39,7 +39,7 @@ use desktop::tray::{CloseAction, CloseDecisionInput, decide_window_close};
 use desktop::tray::{
     POPUP_TOGGLE_DEBOUNCE, QuitScope, RectF, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
     TraySyncHandle, compute_popover_placement, compute_quick_menu_placement, infer_anchor_edge,
-    normalize_scale_factor, resolve_anchor, spawn_tray_sync_worker_with_options,
+    normalize_scale_factor, resolve_anchor, spawn_tray_sync_worker_with_callbacks,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::tray_memory::{
@@ -48,8 +48,8 @@ use desktop::tray_memory::{
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::tray_popover::{
-    PopoverTab, TrayMenuView, TrayPopoverView, desired_popover_height_scaled,
-    desired_quick_menu_height, popover_backdrop,
+    TrayMenuView, TrayPopoverView, desired_quick_menu_height, fixed_popover_height,
+    popover_backdrop,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use desktop::ui::window_background_appearance;
@@ -146,37 +146,25 @@ mod win_console {
 
 #[allow(
     unsafe_code,
-    reason = "Invokes linked mimalloc mi_collect(true) and Win32 SetProcessWorkingSetSize to return freed pages to the OS when idle in the system tray"
+    reason = "Invokes linked mimalloc mi_collect to reclaim freed allocator arenas when idle in the system tray"
 )]
 mod process_memory {
     unsafe extern "C" {
         fn mi_collect(force: bool);
     }
 
-    #[cfg(windows)]
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
-        fn SetProcessWorkingSetSize(
-            h_process: *mut std::ffi::c_void,
-            dw_minimum_working_set_size: usize,
-            dw_maximum_working_set_size: usize,
-        ) -> i32;
-    }
-
     fn collect_allocator() {
         // SAFETY: `mimalloc::MiMalloc` is this binary's `#[global_allocator]` and
         // `libmimalloc-sys` compiles `mi_collect` unconditionally in `static.c`.
-        unsafe { mi_collect(true) };
+        // On Windows, pass `force = false` so warm pages stay mapped and opening the tray
+        // popup never stalls on hard page faults.
+        unsafe { mi_collect(!cfg!(windows)) };
     }
 
     fn trim_working_set() {
-        #[cfg(windows)]
-        unsafe {
-            // Passing `usize::MAX` (-1) for both min/max asks Windows to trim unreferenced
-            // resident pages from the process working set without lowering any hard limit.
-            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        }
+        // Intentionally a no-op on Windows: calling `SetProcessWorkingSetSize(-1, -1)` right
+        // after closing the tray popup evicts resident D3D11/DXGI driver DLLs and DirectWrite
+        // font tables, turning subsequent tray clicks into multi-second page-fault stalls.
     }
 
     pub(super) fn register_hooks() {
@@ -885,14 +873,112 @@ mod win_tray_anchor {
         let _ = unsafe { AllowSetForegroundWindow(std::process::id()) };
     }
 
-    /// Strip the implicit `WS_CAPTION` non-client frame and any `WS_EX_NOACTIVATE` bit from the
-    /// visible GPUI `WindowKind::PopUp` HWND, snap it to `target_physical_rect` if provided (for
-    /// pixel-accurate HiDPI / multi-monitor placement), and optionally bring it into the OS
-    /// foreground so `WM_ACTIVATE(WA_INACTIVE)` and `Esc` work reliably.
+    /// Strip `WS_CAPTION`/`WS_EX_NOACTIVATE` once on `hwnd`, snap it to `target_rect` if given
+    /// (without re-firing `SWP_FRAMECHANGED` once borderless), and optionally activate it.
+    fn apply_popup_window_placement(
+        hwnd: HWND,
+        target_rect: Option<(i32, i32, i32, i32)>,
+        activate: bool,
+    ) -> isize {
+        let cur_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        let next_style = strip_popup_frame_style(cur_style);
+        let style_changed = next_style != cur_style;
+
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        let next_ex_style = strip_popup_noactivate_ex_style(ex_style);
+        let ex_style_changed = next_ex_style != ex_style;
+        let frame_changed = style_changed || ex_style_changed;
+
+        let mut client = RECT::default();
+        let has_client = unsafe { GetClientRect(hwnd, &mut client) }.is_ok();
+        let mut origin = POINT {
+            x: client.left,
+            y: client.top,
+        };
+        let mapped = has_client && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool();
+
+        if style_changed {
+            unsafe {
+                let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
+            }
+        }
+        if ex_style_changed {
+            unsafe {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex_style as i32);
+            }
+        }
+
+        if let Some((x, y, w, h)) = target_rect {
+            let (insert_after, mut flags) = if activate {
+                (Some(HWND_TOPMOST), SWP_SHOWWINDOW)
+            } else {
+                (None, SWP_NOACTIVATE | SWP_NOZORDER)
+            };
+            if frame_changed {
+                flags |= SWP_FRAMECHANGED;
+            }
+            let _ = unsafe { SetWindowPos(hwnd, insert_after, x, y, w.max(1), h.max(1), flags) };
+        } else if frame_changed {
+            let flags = if activate {
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW
+            } else {
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            };
+            if mapped
+                && let Some((x, y, w, h)) = popup_client_screen_rect(
+                    (origin.x, origin.y),
+                    (client.right - client.left, client.bottom - client.top),
+                )
+            {
+                let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, flags) };
+            } else {
+                let _ = unsafe {
+                    SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | flags)
+                };
+            }
+        } else if activate {
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                )
+            };
+        }
+
+        if activate {
+            allow_foreground_for_self();
+            unsafe {
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetActiveWindow(hwnd.0);
+                let _ = SetFocus(hwnd.0);
+            }
+        }
+
+        hwnd.0 as isize
+    }
+
+    /// Strip the implicit `WS_CAPTION` non-client frame and any `WS_EX_NOACTIVATE` bit from
+    /// `known_hwnd` (or the visible GPUI `WindowKind::PopUp` HWND on initial discovery when
+    /// `known_hwnd == 0`), snap it to `target_physical_rect` if provided, and optionally show and
+    /// bring it into the OS foreground.
     fn configure_and_place_popup(
+        known_hwnd: isize,
         target_physical_rect: Option<(i32, i32, i32, i32)>,
         activate: bool,
     ) -> isize {
+        if known_hwnd != 0 {
+            let hwnd = HWND(known_hwnd as *mut c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                return apply_popup_window_placement(hwnd, target_physical_rect, activate);
+            }
+        }
+
         struct EnumState {
             pid: u32,
             target_rect: Option<(i32, i32, i32, i32)>,
@@ -924,71 +1010,8 @@ mod win_tray_anchor {
                 return BOOL(1);
             }
 
-            let cur_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-            let next_style = strip_popup_frame_style(cur_style);
-            let style_changed = next_style != cur_style;
-
-            let next_ex_style = strip_popup_noactivate_ex_style(ex_style);
-            let ex_style_changed = next_ex_style != ex_style;
-
-            let mut client = RECT::default();
-            let has_client = unsafe { GetClientRect(hwnd, &mut client) }.is_ok();
-            let mut origin = POINT {
-                x: client.left,
-                y: client.top,
-            };
-            let mapped = has_client && unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool();
-
-            if style_changed {
-                unsafe {
-                    let _ = SetWindowLongW(hwnd, GWL_STYLE, next_style as i32);
-                }
-            }
-            if ex_style_changed {
-                unsafe {
-                    let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, next_ex_style as i32);
-                }
-            }
-
-            if let Some((x, y, w, h)) = state.target_rect {
-                let (insert_after, flags) = if state.activate {
-                    (Some(HWND_TOPMOST), SWP_FRAMECHANGED | SWP_SHOWWINDOW)
-                } else {
-                    (None, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED)
-                };
-                let _ =
-                    unsafe { SetWindowPos(hwnd, insert_after, x, y, w.max(1), h.max(1), flags) };
-            } else if style_changed || ex_style_changed {
-                let flags = if state.activate {
-                    SWP_FRAMECHANGED | SWP_SHOWWINDOW
-                } else {
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-                };
-                if mapped
-                    && let Some((x, y, w, h)) = popup_client_screen_rect(
-                        (origin.x, origin.y),
-                        (client.right - client.left, client.bottom - client.top),
-                    )
-                {
-                    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, flags) };
-                } else {
-                    let _ = unsafe {
-                        SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | flags)
-                    };
-                }
-            }
-
-            if state.activate {
-                allow_foreground_for_self();
-                unsafe {
-                    let _ = BringWindowToTop(hwnd);
-                    let _ = SetForegroundWindow(hwnd);
-                    let _ = SetActiveWindow(hwnd.0);
-                    let _ = SetFocus(hwnd.0);
-                }
-            }
-
-            state.found_hwnd = hwnd.0 as isize;
+            state.found_hwnd =
+                apply_popup_window_placement(hwnd, state.target_rect, state.activate);
             BOOL(0)
         }
 
@@ -1003,7 +1026,7 @@ mod win_tray_anchor {
     }
 
     fn configure_popup_windows_legacy() {
-        let _ = configure_and_place_popup(None, false);
+        let _ = configure_and_place_popup(0, None, false);
     }
 
     fn hide_popup_hwnd(popup_hwnd: isize) {
@@ -1106,6 +1129,18 @@ mod win_tray_anchor {
             1.0
         };
         Some((hmon, info, scale))
+    }
+
+    /// Query the real per-monitor DPI scale factor at a physical screen point via `GetDpiForMonitor`.
+    pub(super) fn scale_for_physical_point(x: f64, y: f64) -> f32 {
+        if !x.is_finite() || !y.is_finite() {
+            return 1.0;
+        }
+        let pt = POINT {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        };
+        monitor_scale_for_point(pt).map_or(1.0, |(_, _, scale)| scale)
     }
 
     pub(super) fn probe_anchor(
@@ -1213,6 +1248,8 @@ mod native_tray {
         RightClick(Option<(f64, f64, f64, f64)>),
         DoubleClick,
         SnapshotUpdated,
+        #[cfg(windows)]
+        PopupHidden(super::TrayPopupKind),
     }
 
     pub(super) struct NativeTray {
@@ -1270,9 +1307,11 @@ mod native_tray {
             f64::from(rect.size.width),
             f64::from(rect.size.height),
         ));
-        // Use a conservative 2.0x physical tolerance at raw capture time so authentic icon rects
-        // are preserved verbatim while stale `(0, 0)` overflow rects fall back to exact click pos.
-        desktop::tray::reconcile_tray_icon_rect(icon, Some((position.x, position.y)), 2.0)
+        #[cfg(windows)]
+        let scale = super::win_tray_anchor::scale_for_physical_point(position.x, position.y);
+        #[cfg(not(windows))]
+        let scale = 2.0;
+        desktop::tray::reconcile_tray_icon_rect(icon, Some((position.x, position.y)), scale)
     }
 
     impl NativeTray {
@@ -2015,6 +2054,7 @@ struct MainWindowLauncher {
     applied_notice: Rc<RefCell<Option<String>>>,
     resume_page: Rc<RefCell<Option<PageId>>>,
     pending_open_page: Rc<RefCell<Option<PageId>>>,
+    pending_focus_agent: Rc<RefCell<Option<String>>>,
     main_window_handle: Rc<Cell<Option<AnyWindowHandle>>>,
     main_window_opening: Rc<Cell<bool>>,
     main_scale_hint: Rc<Cell<f32>>,
@@ -2106,14 +2146,17 @@ impl MainWindowLauncher {
                 .is_ok()
             {
                 #[cfg(any(target_os = "windows", target_os = "macos"))]
-                if let Some(page) = target_page
-                    && let Some(entity) = self
-                        .main_shell
-                        .borrow()
-                        .as_ref()
-                        .and_then(WeakEntity::upgrade)
+                if let Some(entity) = self
+                    .main_shell
+                    .borrow()
+                    .as_ref()
+                    .and_then(WeakEntity::upgrade)
                 {
-                    entity.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                    if let Some(focus_pid) = self.pending_focus_agent.borrow_mut().take() {
+                        entity.update(cx, |shell, cx| shell.navigate_to_agent(focus_pid, cx));
+                    } else if let Some(page) = target_page {
+                        entity.update(cx, |shell, cx| shell.navigate_to(page, cx));
+                    }
                 }
                 if show {
                     #[cfg(windows)]
@@ -2165,7 +2208,7 @@ impl MainWindowLauncher {
             let prefs = loaded_prefs.unwrap_or_default();
             let page = target_page
                 .or_else(|| self.resume_page.borrow().clone())
-                .unwrap_or_else(|| prefs.resolve_page(&[]));
+                .unwrap_or_else(|| PageId::parse(&prefs.last_page).unwrap_or(PageId::Overview));
             let theme = prefs.theme_mode();
             (prefs.window, false, theme, page, false)
         };
@@ -2186,6 +2229,7 @@ impl MainWindowLauncher {
         let daemon_preexisting = self.daemon_preexisting;
         let notice = self.applied_notice.borrow_mut().take();
         let pending_page = self.pending_open_page.clone();
+        let pending_focus = self.pending_focus_agent.clone();
         let resume_page_close = self.resume_page.clone();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         let close_tray_coord = tray_coord.clone();
@@ -2304,6 +2348,9 @@ impl MainWindowLauncher {
                 if !demo {
                     view.connect_local(cx);
                 }
+                if let Some(focus_pid) = pending_focus.borrow_mut().take() {
+                    view.navigate_to_agent(focus_pid, cx);
+                }
                 view.observe_window(window, cx);
                 view
             });
@@ -2355,6 +2402,20 @@ enum TrayPopupKind {
     QuickMenu,
 }
 
+#[cfg(windows)]
+struct WarmPopup<V> {
+    window: AnyWindowHandle,
+    view: Entity<V>,
+    display_id_raw: Option<u64>,
+    scale_factor: f32,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct CachedDesktopPrefs {
+    mtime: Option<SystemTime>,
+    prefs: DesktopPrefs,
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Clone)]
 struct TrayCoordinator {
@@ -2362,7 +2423,16 @@ struct TrayCoordinator {
     sync: Arc<TraySyncHandle>,
     dirs: zenpie_x::dirs::Dirs,
     event_tx: tokio::sync::mpsc::UnboundedSender<TrayEvent>,
+    #[cfg(windows)]
+    raw_tx: tokio::sync::mpsc::UnboundedSender<native_tray::RawTraySignal>,
+    cached_prefs: Rc<RefCell<Option<CachedDesktopPrefs>>>,
     active_popup: Rc<Cell<Option<(TrayPopupKind, AnyWindowHandle)>>>,
+    #[cfg(windows)]
+    warm_popover: Rc<RefCell<Option<WarmPopup<TrayPopoverView>>>>,
+    #[cfg(windows)]
+    warm_quick_menu: Rc<RefCell<Option<WarmPopup<TrayMenuView>>>>,
+    #[cfg(windows)]
+    warm_dismissed_sync: Arc<std::sync::Mutex<Option<(TrayPopupKind, Instant)>>>,
     popup_dismissed: Rc<Cell<Option<(TrayPopupKind, Instant)>>>,
     suppress_next_up: Rc<Cell<Option<(TrayPopupKind, Instant)>>>,
     popup_dismiss_flag: Arc<AtomicBool>,
@@ -2378,6 +2448,51 @@ struct TrayCoordinator {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl TrayCoordinator {
+    /// Load `DesktopPrefs` from memory cache unless `config/desktop.json`'s modification timestamp
+    /// changed on disk, avoiding redundant file reads and JSON parses on every tray click.
+    fn load_prefs_cached(&self) -> DesktopPrefs {
+        let mtime = std::fs::metadata(self.dirs.config.join(desktop::prefs::DESKTOP_PREFS_FILE))
+            .and_then(|m| m.modified())
+            .ok();
+        if let Some(cached) = self.cached_prefs.borrow().as_ref()
+            && cached.mtime == mtime
+        {
+            return cached.prefs.clone();
+        }
+        let prefs = DesktopPrefs::load(&self.dirs.config).0;
+        *self.cached_prefs.borrow_mut() = Some(CachedDesktopPrefs {
+            mtime,
+            prefs: prefs.clone(),
+        });
+        prefs
+    }
+
+    fn recent_dismissed(&self) -> Option<(TrayPopupKind, Instant)> {
+        let local = self.popup_dismissed.get();
+        #[cfg(windows)]
+        {
+            let synced = self.warm_dismissed_sync.lock().ok().and_then(|g| *g);
+            match (local, synced) {
+                (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            local
+        }
+    }
+
+    fn clear_recent_dismissed(&self) {
+        self.popup_dismissed.set(None);
+        #[cfg(windows)]
+        if let Ok(mut guard) = self.warm_dismissed_sync.lock() {
+            *guard = None;
+        }
+    }
+
     fn ensure_windowed_for_open(&self, opening_main: bool, cx: &mut App) {
         let needs_attach = self
             .lifecycle
@@ -2410,14 +2525,20 @@ impl TrayCoordinator {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(GPU_DETACH_DELAY).await;
             let should_continue = cx.update(|cx| {
-                if coord.quit_started.get() || !cx.windows().is_empty() {
+                // On Windows, warm hidden tray popup HWNDs stay alive in `cx.windows()`, so
+                // idle status is governed strictly by `TrayWindowLifecycle::is_tray_idle()`.
+                if coord.quit_started.get() || (!cfg!(windows) && !cx.windows().is_empty()) {
                     return false;
                 }
                 if !coord.lifecycle.borrow().should_reclaim_memory(expected_gen) {
                     return false;
                 }
                 coord.sync.set_idle(true);
-                if coord.lifecycle.borrow().should_detach_gpu(expected_gen)
+                if coord
+                    .lifecycle
+                    .borrow()
+                    .should_detach_gpu_for_platform(expected_gen, cfg!(windows))
+                    && cx.windows().is_empty()
                     && cx.graphical_environment().is_some()
                 {
                     cx.request_windowing(WindowingRequest::Headless).detach();
@@ -2432,7 +2553,7 @@ impl TrayCoordinator {
             }
             cx.background_executor().timer(MEMORY_RECLAIM_DELAY).await;
             cx.update(|cx| {
-                if coord.quit_started.get() || !cx.windows().is_empty() {
+                if coord.quit_started.get() || (!cfg!(windows) && !cx.windows().is_empty()) {
                     return;
                 }
                 if coord.lifecycle.borrow().should_reclaim_memory(expected_gen) {
@@ -2458,13 +2579,87 @@ impl TrayCoordinator {
         });
     }
 
+    /// Hide the active tray popup (keeping its warm HWND alive on Windows for instant <15ms
+    /// reopen, or destroying the transient popup window on macOS).
     fn close_popup(&self, cx: &mut App) {
         if let Some((kind, h)) = self.active_popup.take() {
             self.popup_dismissed.set(Some((kind, Instant::now())));
             self.lifecycle.borrow_mut().on_popup_closed();
             #[cfg(windows)]
-            win_tray_anchor::hide_visible_popups();
-            let _ = h.update(cx, |_, window, _| window.remove_window());
+            {
+                let hid_warm = match kind {
+                    TrayPopupKind::MiniPopover => {
+                        let view = self
+                            .warm_popover
+                            .borrow()
+                            .as_ref()
+                            .filter(|w| w.window == h)
+                            .map(|w| w.view.clone());
+                        if let Some(view) = view {
+                            let _ = h.update(cx, |_, window, cx| {
+                                view.update(cx, |v, cx| v.hide_warm(window, cx));
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    TrayPopupKind::QuickMenu => {
+                        let view = self
+                            .warm_quick_menu
+                            .borrow()
+                            .as_ref()
+                            .filter(|w| w.window == h)
+                            .map(|w| w.view.clone());
+                        if let Some(view) = view {
+                            let _ = h.update(cx, |_, window, cx| {
+                                view.update(cx, |v, cx| v.hide_warm(window, cx));
+                            });
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if !hid_warm {
+                    win_tray_anchor::hide_visible_popups();
+                    let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+    }
+
+    /// Permanently destroy all active and warm-cached tray popup windows during app shutdown.
+    fn destroy_all_popups(&self, cx: &mut App) {
+        self.close_popup(cx);
+        #[cfg(windows)]
+        {
+            if let Some(warm) = self.warm_popover.borrow_mut().take() {
+                let _ = warm
+                    .window
+                    .update(cx, |_, window, _| window.remove_window());
+            }
+            if let Some(warm) = self.warm_quick_menu.borrow_mut().take() {
+                let _ = warm
+                    .window
+                    .update(cx, |_, window, _| window.remove_window());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn on_warm_popup_hidden(&self, kind: TrayPopupKind, cx: &mut App) {
+        if let Some((active_kind, _)) = self.active_popup.get()
+            && active_kind == kind
+        {
+            self.active_popup.set(None);
+            self.popup_dismissed.set(Some((kind, Instant::now())));
+            self.lifecycle.borrow_mut().on_popup_closed();
+            self.schedule_idle_cleanup_if_needed(cx);
         }
     }
 
@@ -2505,7 +2700,7 @@ impl TrayCoordinator {
                 self.suppress_next_up.set(Some((kind, Instant::now())));
                 self.schedule_idle_cleanup_if_needed(cx);
             }
-        } else if let Some((dismissed_kind, at)) = self.popup_dismissed.get()
+        } else if let Some((dismissed_kind, at)) = self.recent_dismissed()
             && dismissed_kind == kind
             && at.elapsed() < POPUP_TOGGLE_DEBOUNCE
         {
@@ -2520,42 +2715,111 @@ impl TrayCoordinator {
             && suppressed_kind == kind
             && at.elapsed() < Duration::from_secs(5)
         {
-            self.popup_dismissed.set(None);
+            self.clear_recent_dismissed();
             return;
         }
-        if let Some((existing_kind, handle)) = self.active_popup.take() {
-            self.lifecycle.borrow_mut().on_popup_closed();
-            #[cfg(windows)]
-            win_tray_anchor::hide_visible_popups();
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        if let Some((existing_kind, _)) = self.active_popup.get() {
+            self.close_popup(cx);
             if existing_kind == kind {
-                self.popup_dismissed
-                    .set(Some((existing_kind, Instant::now())));
                 self.schedule_idle_cleanup_if_needed(cx);
                 return;
             }
             // Switching between left-click popover and right-click quick menu: open the new one immediately.
-            self.popup_dismissed.set(None);
-        } else if let Some((dismissed_kind, at)) = self.popup_dismissed.get()
+            self.clear_recent_dismissed();
+        } else if let Some((dismissed_kind, at)) = self.recent_dismissed()
             && dismissed_kind == kind
             && at.elapsed() < POPUP_TOGGLE_DEBOUNCE
         {
             // Debounce blur-then-tray-click of the same popup kind so clicking the tray icon
             // cleanly toggles it closed rather than immediately reopening.
-            self.popup_dismissed.set(None);
+            self.clear_recent_dismissed();
             return;
         }
 
+        self.clear_recent_dismissed();
         self.lifecycle.borrow_mut().on_popup_opening();
         self.sync.set_idle(false);
         self.ensure_windowed_for_open(false, cx);
         self.sync.refresh_all();
-        let prefs = DesktopPrefs::load(&self.dirs.config).0;
-        let snap = self.store.snapshot();
+        let prefs = self.load_prefs_cached();
+
+        let epoch = self.popup_epoch.get().wrapping_add(1);
+        self.popup_epoch.set(epoch);
+
+        // Windows warm fast-path: reuse the existing hidden HWND + D3D11Renderer + DirectComposition
+        // visual + populated glyph/SVG atlas (<15ms open, zero DXGI/shader rebuild!). Only rebuild
+        // when moving to a different display or DPI scale.
+        #[cfg(windows)]
+        {
+            let reuse_ok =
+                match kind {
+                    TrayPopupKind::MiniPopover => {
+                        let existing =
+                            self.warm_popover.borrow().as_ref().map(|w| {
+                                (w.window, w.view.clone(), w.display_id_raw, w.scale_factor)
+                            });
+                        if let Some((win, view, disp, scale)) = existing {
+                            let alive = cx.windows().contains(&win);
+                            let same_monitor = disp == anchor.display_id_raw
+                                && (scale - anchor.scale_factor).abs() < 0.01;
+                            if alive && same_monitor {
+                                self.active_popup.set(Some((kind, win)));
+                                self.popup_dismiss_flag.store(false, Ordering::SeqCst);
+                                let res = win.update(cx, |_, window, cx| {
+                                    view.update(cx, |v, cx| {
+                                        v.present_warm(prefs.clone(), anchor, epoch, window, cx);
+                                    });
+                                });
+                                res.is_ok()
+                            } else {
+                                let _ = self.warm_popover.borrow_mut().take();
+                                if alive {
+                                    let _ = win.update(cx, |_, window, _| window.remove_window());
+                                }
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    TrayPopupKind::QuickMenu => {
+                        let existing =
+                            self.warm_quick_menu.borrow().as_ref().map(|w| {
+                                (w.window, w.view.clone(), w.display_id_raw, w.scale_factor)
+                            });
+                        if let Some((win, view, disp, scale)) = existing {
+                            let alive = cx.windows().contains(&win);
+                            let same_monitor = disp == anchor.display_id_raw
+                                && (scale - anchor.scale_factor).abs() < 0.01;
+                            if alive && same_monitor {
+                                self.active_popup.set(Some((kind, win)));
+                                self.popup_dismiss_flag.store(false, Ordering::SeqCst);
+                                let res = win.update(cx, |_, window, cx| {
+                                    view.update(cx, |v, cx| {
+                                        v.present_warm(prefs.clone(), anchor, epoch, window, cx);
+                                    });
+                                });
+                                res.is_ok()
+                            } else {
+                                let _ = self.warm_quick_menu.borrow_mut().take();
+                                if alive {
+                                    let _ = win.update(cx, |_, window, _| window.remove_window());
+                                }
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+            if reuse_ok {
+                return;
+            }
+        }
+
         let placed = match kind {
             TrayPopupKind::MiniPopover => {
-                let desired_h =
-                    desired_popover_height_scaled(&snap, PopoverTab::Agents, prefs.text_scale);
+                let desired_h = fixed_popover_height(prefs.text_scale);
                 compute_popover_placement(&anchor, desired_h)
             }
             TrayPopupKind::QuickMenu => {
@@ -2589,9 +2853,6 @@ impl TrayCoordinator {
             ..WindowOptions::default()
         };
 
-        let epoch = self.popup_epoch.get().wrapping_add(1);
-        self.popup_epoch.set(epoch);
-
         let store = self.store.clone();
         let event_tx = self.event_tx.clone();
         let handle_slot = self.active_popup.clone();
@@ -2599,9 +2860,15 @@ impl TrayCoordinator {
         dismiss_flag.store(false, Ordering::SeqCst);
         let edge = placed.edge;
         let coord_fail = self.clone();
+        #[cfg(windows)]
+        let raw_tx_dismiss = self.raw_tx.clone();
+        #[cfg(windows)]
+        let warm_dismissed_sync = self.warm_dismissed_sync.clone();
 
         match kind {
             TrayPopupKind::MiniPopover => {
+                #[cfg(windows)]
+                let warm_slot = self.warm_popover.clone();
                 let task = gpui_kit::open_window(options, cx, move |window, cx| {
                     handle_slot.set(Some((TrayPopupKind::MiniPopover, window.window_handle())));
                     let on_event: Arc<dyn Fn(TrayEvent) + Send + Sync> = Arc::new(move |ev| {
@@ -2609,15 +2876,35 @@ impl TrayCoordinator {
                     });
                     let on_dismiss: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                         dismiss_flag.store(true, Ordering::SeqCst);
+                        #[cfg(windows)]
+                        {
+                            if let Ok(mut guard) = warm_dismissed_sync.lock() {
+                                *guard = Some((TrayPopupKind::MiniPopover, Instant::now()));
+                            }
+                            let _ = raw_tx_dismiss.send(native_tray::RawTraySignal::PopupHidden(
+                                TrayPopupKind::MiniPopover,
+                            ));
+                        }
                     });
-                    cx.new(|cx| {
+                    let view = cx.new(|cx| {
                         let mut view = TrayPopoverView::new(
                             store, prefs, edge, epoch, on_event, on_dismiss, cx,
                         )
-                        .with_anchor(anchor);
+                        .with_anchor(anchor)
+                        .with_keep_warm(cfg!(windows));
                         view.observe_window(window, cx);
                         view
-                    })
+                    });
+                    #[cfg(windows)]
+                    {
+                        *warm_slot.borrow_mut() = Some(WarmPopup {
+                            window: window.window_handle(),
+                            view: view.clone(),
+                            display_id_raw: anchor.display_id_raw,
+                            scale_factor: anchor.scale_factor,
+                        });
+                    }
+                    view
                 });
                 cx.spawn(async move |cx| {
                     if let Err(err) = task.await {
@@ -2631,6 +2918,8 @@ impl TrayCoordinator {
                 .detach();
             }
             TrayPopupKind::QuickMenu => {
+                #[cfg(windows)]
+                let warm_slot = self.warm_quick_menu.clone();
                 let task = gpui_kit::open_window(options, cx, move |window, cx| {
                     handle_slot.set(Some((TrayPopupKind::QuickMenu, window.window_handle())));
                     let on_event: Arc<dyn Fn(TrayEvent) + Send + Sync> = Arc::new(move |ev| {
@@ -2638,14 +2927,34 @@ impl TrayCoordinator {
                     });
                     let on_dismiss: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                         dismiss_flag.store(true, Ordering::SeqCst);
+                        #[cfg(windows)]
+                        {
+                            if let Ok(mut guard) = warm_dismissed_sync.lock() {
+                                *guard = Some((TrayPopupKind::QuickMenu, Instant::now()));
+                            }
+                            let _ = raw_tx_dismiss.send(native_tray::RawTraySignal::PopupHidden(
+                                TrayPopupKind::QuickMenu,
+                            ));
+                        }
                     });
-                    cx.new(|cx| {
+                    let view = cx.new(|cx| {
                         let mut view =
                             TrayMenuView::new(store, prefs, epoch, on_event, on_dismiss, cx)
-                                .with_anchor(anchor);
+                                .with_anchor(anchor)
+                                .with_keep_warm(cfg!(windows));
                         view.observe_window(window, cx);
                         view
-                    })
+                    });
+                    #[cfg(windows)]
+                    {
+                        *warm_slot.borrow_mut() = Some(WarmPopup {
+                            window: window.window_handle(),
+                            view: view.clone(),
+                            display_id_raw: anchor.display_id_raw,
+                            scale_factor: anchor.scale_factor,
+                        });
+                    }
+                    view
                 });
                 cx.spawn(async move |cx| {
                     if let Err(err) = task.await {
@@ -2669,7 +2978,7 @@ impl TrayCoordinator {
         // Release single-instance IPC immediately so a quick reopen never collides with this
         // exiting process while `zenpied` finishes draining in the background.
         self.single_instance_release.release();
-        self.close_popup(cx);
+        self.destroy_all_popups(cx);
         // Close the main GPUI window cleanly so `ShellView` drops and tears down its SSE stream
         // before stopping local `zenpied`.
         self.hide_main_window_to_tray(cx);
@@ -2717,14 +3026,49 @@ impl TrayCoordinator {
                 self.toggle_popup(TrayPopupKind::QuickMenu, anchor, cx);
             }
             TrayEvent::OpenMainWindow(target_page) => {
+                *self.launcher.pending_focus_agent.borrow_mut() = None;
                 self.launcher
                     .open_or_focus(target_page, true, Some(self.clone()), cx);
+            }
+            TrayEvent::OpenAgentInMainWindow(plugin_id) => {
+                *self.launcher.pending_focus_agent.borrow_mut() = Some(plugin_id);
+                self.launcher
+                    .open_or_focus(Some(PageId::Agents), true, Some(self.clone()), cx);
+            }
+            TrayEvent::SetAgentContextCap { agent_id, cap } => {
+                self.sync.set_agent_context_cap(agent_id, cap);
             }
             TrayEvent::ToggleGateway => {
                 self.sync.toggle_gateway();
             }
             TrayEvent::CheckUpdates => {
                 self.sync.check_updates();
+            }
+            TrayEvent::UpdateNow => {
+                self.sync.update_now();
+            }
+            TrayEvent::QuitForUpdate => {
+                if !self.quit_started.replace(true) {
+                    self.explicit_quit.store(true, Ordering::SeqCst);
+                    self.single_instance_release.release();
+                    self.destroy_all_popups(cx);
+                    self.hide_main_window_to_tray(cx);
+                    let _ = win_install::hide_main_window();
+                    let _ = self.native_tray.borrow_mut().take();
+                    let sync = self.sync.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .spawn(async move {
+                                // `DesktopUpdater::restart_to_apply` already drained local
+                                // `zenpied` and armed a single `--relaunch` replacer; detach
+                                // the tray worker cleanly and exit immediately so the swap runs.
+                                sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(2));
+                            })
+                            .await;
+                        cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                }
             }
             TrayEvent::RefreshQuotas => {
                 self.sync.refresh_quotas();
@@ -2865,10 +3209,13 @@ fn main() -> ExitCode {
         desktop::prefs::DesktopPrefs::default()
     };
     let initial_theme = args.theme.unwrap_or_else(|| saved_prefs.theme_mode());
-    let initial_page = args
-        .page
-        .clone()
-        .unwrap_or_else(|| saved_prefs.resolve_page(&[]));
+    let initial_page = args.page.clone().unwrap_or_else(|| {
+        if args.demo {
+            saved_prefs.resolve_page(&[])
+        } else {
+            PageId::parse(&saved_prefs.last_page).unwrap_or(PageId::Overview)
+        }
+    });
     let initial_window = if let Some((w, h)) = args.size {
         desktop::prefs::WindowPrefs {
             x: None,
@@ -3039,6 +3386,7 @@ fn main() -> ExitCode {
             applied_notice: Rc::new(RefCell::new(applied_notice.clone())),
             resume_page: Rc::new(RefCell::new(None)),
             pending_open_page: Rc::new(RefCell::new(None)),
+            pending_focus_agent: Rc::new(RefCell::new(None)),
             main_window_handle: main_window_handle.clone(),
             main_window_opening: Rc::new(Cell::new(false)),
             main_scale_hint: main_scale_hint.clone(),
@@ -3061,7 +3409,8 @@ fn main() -> ExitCode {
                 let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
 
                 let notify_tx = raw_tx.clone();
-                let sync = Arc::new(spawn_tray_sync_worker_with_options(
+                let quit_for_update_tx = event_tx.clone();
+                let sync = Arc::new(spawn_tray_sync_worker_with_callbacks(
                     store.clone(),
                     dirs.clone(),
                     daemon_preexisting,
@@ -3070,8 +3419,13 @@ fn main() -> ExitCode {
                     Arc::new(move || {
                         let _ = notify_tx.send(native_tray::RawTraySignal::SnapshotUpdated);
                     }),
+                    Some(Arc::new(move || {
+                        let _ = quit_for_update_tx.send(TrayEvent::QuitForUpdate);
+                    })),
                 ));
 
+                #[cfg(windows)]
+                let coord_raw_tx = raw_tx.clone();
                 match native_tray::NativeTray::create(&initial_snap, raw_tx, cx) {
                     Ok(native) => {
                         #[cfg(windows)]
@@ -3085,7 +3439,16 @@ fn main() -> ExitCode {
                             sync,
                             dirs: dirs.clone(),
                             event_tx,
+                            #[cfg(windows)]
+                            raw_tx: coord_raw_tx,
+                            cached_prefs: Rc::new(RefCell::new(None)),
                             active_popup: Rc::new(Cell::new(None)),
+                            #[cfg(windows)]
+                            warm_popover: Rc::new(RefCell::new(None)),
+                            #[cfg(windows)]
+                            warm_quick_menu: Rc::new(RefCell::new(None)),
+                            #[cfg(windows)]
+                            warm_dismissed_sync: Arc::new(std::sync::Mutex::new(None)),
                             popup_dismissed: Rc::new(Cell::new(None)),
                             suppress_next_up: Rc::new(Cell::new(None)),
                             popup_dismiss_flag: Arc::new(AtomicBool::new(false)),
@@ -3103,6 +3466,25 @@ fn main() -> ExitCode {
                         let coord_closed = coord.clone();
                         cx.on_window_closed(move |cx, closed_id| {
                             let mut state_changed = false;
+                            #[cfg(windows)]
+                            {
+                                if coord_closed
+                                    .warm_popover
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|w| w.window.window_id() == closed_id)
+                                {
+                                    *coord_closed.warm_popover.borrow_mut() = None;
+                                }
+                                if coord_closed
+                                    .warm_quick_menu
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|w| w.window.window_id() == closed_id)
+                                {
+                                    *coord_closed.warm_quick_menu.borrow_mut() = None;
+                                }
+                            }
                             if let Some((kind, handle)) = coord_closed.active_popup.get()
                                 && handle.window_id() == closed_id
                             {
@@ -3166,6 +3548,10 @@ fn main() -> ExitCode {
                                             tray.sync_from_snapshot(&snap);
                                         }
                                     }
+                                    #[cfg(windows)]
+                                    native_tray::RawTraySignal::PopupHidden(kind) => {
+                                        c.on_warm_popup_hidden(kind, cx);
+                                    }
                                 });
                             }
                         })
@@ -3190,7 +3576,7 @@ fn main() -> ExitCode {
                             let already = coord_quit.quit_started.replace(true);
                             coord_quit.explicit_quit.store(true, Ordering::SeqCst);
                             coord_quit.single_instance_release.release();
-                            coord_quit.close_popup(cx);
+                            coord_quit.destroy_all_popups(cx);
                             coord_quit.hide_main_window_to_tray(cx);
                             let _ = coord_quit.native_tray.borrow_mut().take();
                             let sync = coord_quit.sync.clone();

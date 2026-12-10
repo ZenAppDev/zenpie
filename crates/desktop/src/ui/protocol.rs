@@ -702,6 +702,18 @@ impl ProtocolDetailSheetView {
         window.close_sheet(cx);
     }
 
+    fn navigate_to_plugins_and_close(
+        &self,
+        tab: PluginTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell.update(cx, |shell, cx| {
+            shell.open_plugins_tab(tab, cx);
+        });
+        window.close_sheet(cx);
+    }
+
     fn render_matrix_section(
         &self,
         p: &Palette,
@@ -1126,11 +1138,11 @@ impl ProtocolDetailSheetView {
                     )
                     .child(
                         Button::new("proto-sheet-open-plugins")
-                            .label("前往插件管理")
+                            .label("前往插件市场")
                             .outline()
                             .compact()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.navigate_and_close(PageId::Plugins, window, cx);
+                                this.navigate_to_plugins_and_close(PluginTab::Catalog, window, cx);
                             })),
                     ),
             );
@@ -1223,7 +1235,7 @@ impl ProtocolDetailSheetView {
                         .ghost()
                         .compact()
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate_and_close(PageId::Plugins, window, cx);
+                            this.navigate_to_plugins_and_close(PluginTab::Middleware, window, cx);
                         })),
                 ),
             );
@@ -1824,8 +1836,7 @@ impl ShellView {
                     .outline()
                     .compact()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.goto(PageId::Plugins);
-                        cx.notify();
+                        this.open_plugins_tab(PluginTab::Middleware, cx);
                     })),
             );
             warn_row = warn_row.child(warn_actions);
@@ -1967,8 +1978,7 @@ impl ShellView {
                             .outline()
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.goto(PageId::Plugins);
-                                cx.notify();
+                                this.open_plugins_tab(PluginTab::Middleware, cx);
                             })),
                     ),
             );

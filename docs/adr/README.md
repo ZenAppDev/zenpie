@@ -16,7 +16,7 @@
 - [ADR-0011](0011-Version-contract-crates-at-1-0-and-retire-ABI-0-1.md) Version contract crates at 1.0 and retire ABI 0.1 · 别名 ADR-0009 · `crates/zenpie-abi/**` +5 · 重查：wasmi gains native Component Model support, ABI introduces a 1.1 minor generation, or a contract crate must release in lockstep with the host
 - [ADR-0012](0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) Allow mimalloc and vc-ltl with core zero-C guard · 别名 ADR-0001、ADR-0004 · `crates/**` +5 · 重查：mimalloc or vc-ltl changes build requirements, gpui-kit changes desktop C sources, or core/host requires a C dependency
 - [ADR-0013](0013-Use-static-registry-json-with-source-bound-SHA-2.md) Use static registry.json with source-bound SHA-256 and Stage 0 permission diff · `crates/zenpie-host/src/discovery.rs` +2 · 重查：plugin distribution needs third-party cryptographic signing PKI or a hosted central marketplace
-- [ADR-0014](0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md) Ship built-in core hubs with zenpie-decl 1.1 and Windows self-install · `PRODUCT.md` +8 · 重查：third-party hubs routinely replace core routing or MCP/Skills, or Windows adopts MSI/MSIX signing
 - [ADR-0017](0017-Redact-then-restore-with-host-local-detection.md) Redact then restore with host local detection · 别名 ADR-0015 · `docs/architecture/12-middleware-and-observer.md` +2 · 重查：the host adds a random-number import, a pure Rust ONNX runtime passes CC=/bin/false, or PRODUCT.md admits GB-scale local inference
+- [ADR-0018](0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md) Decouple MCP and Skills hubs into standalone plugins · 别名 ADR-0014 · `PRODUCT.md` +12 · 重查：local stdio MCP subprocess pool requires new host RPC primitives, or Windows adopts MSI/MSIX signing
 
 <!-- docstrata:end -->

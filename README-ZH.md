@@ -87,7 +87,7 @@ Windows 上运行 `.\zenpied.exe serve`。打开 `http://127.0.0.1:3625/healthz`
 | **ZenPie Desktop** | 内置本机 Skills Hub，运行 `agent.*` 插件（可由外部 `skills` 插件覆写），渲染 `zenpie-decl 1.1` 声明式界面，应用经用户确认的本地 Agent 配置变更。 |
 | **`zenpied`** | 内置模型路由、MCP 与联网搜索 Hub 及四协议兜底转换，承载 `provider.*`、`middleware.*`、`observer.*` 及可选的外部 `router`/`mcp`/`protocol` 覆写插件，可在本机或服务器上独立运行。推理与 MCP 共用一个监听端口，需鉴权的管理 API 使用独立端口。核心与宿主库（`zenpie-core` / `zenpie-host` / `wasmi` / TLS）保持严格零 C 编译；可执行入口按审计白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl` 共享系统 CRT），桌面端有各平台的图形依赖。[构建依赖审计](docs/adr/0012-Allow-mimalloc-and-vc-ltl-with-core-zero-C-guard.md) |
 
-核心内置中枢在零插件状态下即可开箱工作（[ADR-0014](docs/adr/0014-Ship-built-in-core-hubs-with-zenpie-decl-1-1-and.md)）；若在 `router`、`mcp`、`protocol`、`skills` 独占槽位安装了外部插件，外部插件仍优先接管。多个 `provider`、`agent`、`middleware` 和 `observer` 插件可在同一权限门禁下并行运行。
+内核内置路由与四协议兜底转换，并保留 MCP / Skills 的薄宿主安全原语；`mcp-hub`、`skills-hub` 及任意安装到 `router`、`mcp`、`protocol`、`skills` 独占槽位的外部插件均优先接管（[ADR-0018](docs/adr/0018-Decouple-MCP-and-Skills-hubs-into-standalone-plu.md)）。多个 `provider`、`agent`、`middleware` 和 `observer` 插件可在同一权限门禁下并行运行。
 
 ## 插件生态
 

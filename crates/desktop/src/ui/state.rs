@@ -313,9 +313,14 @@ pub(super) struct LiveMatrix {
     pub(super) generated_sync_key: Option<String>,
     /// 桌面端 UI 持久化偏好（`config/desktop.json`）。
     pub(super) prefs: DesktopPrefs,
-    pub(super) plugin_tab: usize,
     /// Plugin Center category sub-tab (`All / Provider / Agent / Middleware / Observer / Catalog`), synced with `prefs`.
     pub(super) selected_plugin_tab: PluginTab,
+    /// Whether the first `Update::Snapshot` has arrived (guards `PageId::Capability(_)` fallback during cold-open).
+    pub(super) snapshot_loaded: bool,
+    /// One-shot agent plugin/tool ID to expand & highlight upon entering `PageId::Agents`.
+    pub(super) pending_focus_agent: Option<String>,
+    /// One-shot flag to open the global `AGENTS.md` editor sheet upon entering `PageId::Agents`.
+    pub(super) pending_open_agents_md: bool,
     /// Authoritative `mcp_enabled` flag from `Status`.
     pub(super) mcp_enabled: bool,
     /// Authoritative `skills_enabled` flag from `Status` + `LocalHost::skills_enabled()`.
@@ -563,19 +568,6 @@ impl ShellView {
     /// 连接本机网关，通过纯事件驱动 SSE 订阅能力分配、插件中心、实时监控与状态变更（零前端轮询）。
     pub fn connect_local(&mut self, cx: &mut Context<Self>) {
         let (tx, mut updates) = session::connect();
-        let start_on_usage = self.page == PageId::Usage;
-        if start_on_usage {
-            let _ = tx.send(Command::RefreshProviderQuotas);
-        }
-        if self.page == PageId::Logs {
-            let _ = tx.send(Command::LoadLogFiles);
-        }
-        if self.page == PageId::Settings(SettingsSection::Network) {
-            let _ = tx.send(Command::LoadNetworkConfig);
-        }
-        if let PageId::Capability(pid) = &self.page {
-            let _ = tx.send(Command::LoadPluginUi(pid.clone()));
-        }
         self.capabilities.clear();
         self.live = Some(LiveMatrix {
             tx,
@@ -619,7 +611,7 @@ impl ShellView {
             network_test_result: None,
             network_testing: false,
             provider_quotas: None,
-            provider_quotas_loading: start_on_usage,
+            provider_quotas_loading: false,
             sse_connected: false,
             usage_last_refreshed: None,
             pipeline: PipelineStatus::default(),
@@ -634,8 +626,10 @@ impl ShellView {
             sync: None,
             generated_sync_key: None,
             prefs: DesktopPrefs::default(),
-            plugin_tab: 1,
             selected_plugin_tab: PluginTab::All,
+            snapshot_loaded: false,
+            pending_focus_agent: None,
+            pending_open_agents_md: false,
             mcp_enabled: false,
             skills_enabled: false,
             plugin_ui_cache: BTreeMap::new(),
@@ -652,6 +646,7 @@ impl ShellView {
             message: Some("正在连接网关…".into()),
         });
         self.rebuild_nav();
+        self.on_page_entered();
 
         cx.spawn(async move |this, cx| {
             while let Some(update) = updates.recv().await {
@@ -663,6 +658,7 @@ impl ShellView {
                                 this.capabilities = caps;
                                 live.rows = rows;
                                 live.agents = agents;
+                                live.snapshot_loaded = true;
                                 // 清除初始连接或启动重试失败残留的状态提示，不覆盖已连接后用户操作产生的错误提示
                                 recover_startup_connection_status(
                                     &mut live.status,
@@ -892,7 +888,6 @@ impl ShellView {
                                 live.generated_sync_key = Some(phrase);
                             }
                             Update::DesktopPrefs(prefs) => {
-                                live.plugin_tab = prefs.plugin_center_tab.min(2);
                                 live.selected_plugin_tab = prefs.plugin_filter_tab;
                                 live.selected = prefs.selections.clone();
                                 let snapshot_prefs = prefs.clone();
@@ -1071,7 +1066,6 @@ impl ShellView {
                 },
             };
             live.prefs.set_last_page(&page);
-            live.prefs.plugin_center_tab = live.plugin_tab.min(2);
             live.prefs.plugin_filter_tab = live.selected_plugin_tab;
             live.prefs.selections = live.selected.clone();
             let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));

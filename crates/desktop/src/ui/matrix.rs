@@ -36,8 +36,46 @@ use crate::hub::{
 use crate::matrix::{Capability, MatrixRow};
 use crate::session::Command;
 
-const BUILTIN_MCP_HUB_ID: &str = "mcp-hub";
-const BUILTIN_SKILLS_HUB_ID: &str = "skills-hub";
+/// Default fallback plugin ID when no external `Slot::Mcp` plugin overrides built-in MCP.
+const DEFAULT_MCP_HUB_ID: &str = "mcp-hub";
+/// Default fallback plugin ID when no external `Slot::Skills` plugin overrides built-in Skills.
+const DEFAULT_SKILLS_HUB_ID: &str = "skills-hub";
+
+fn has_active_external_slot(live: &LiveMatrix, slot: &str, plugin_id: &str) -> bool {
+    live.local_plugins.as_ref().is_some_and(|snap| {
+        snap.installed.iter().any(|row| {
+            row.id == plugin_id && row.enabled && row.active && row.slots.iter().any(|s| s == slot)
+        })
+    })
+}
+
+fn slot_for_plugin_in_live(
+    capabilities: &[crate::shell::CapabilityPlugin],
+    live: &LiveMatrix,
+    plugin_id: &str,
+) -> Option<Capability> {
+    if let Some(entry) = capabilities.iter().find(|e| e.plugin_id == plugin_id) {
+        return match entry.slot.as_str() {
+            "mcp" => Some(Capability::Mcp),
+            "skills" => Some(Capability::Skills),
+            _ => None,
+        };
+    }
+    if let Some(snap) = &live.local_plugins
+        && let Some(row) = snap.installed.iter().find(|r| r.id == plugin_id)
+    {
+        if row.slots.iter().any(|s| s == "mcp") {
+            return Some(Capability::Mcp);
+        }
+        if row.slots.iter().any(|s| s == "skills") {
+            return Some(Capability::Skills);
+        }
+    }
+    live.rows
+        .iter()
+        .find(|r| r.plugin_id == plugin_id)
+        .map(|r| r.capability)
+}
 const WEBSEARCH_PRIMARY_ID: &str = "web_search";
 const WEBSEARCH_FETCH_ID: &str = "fetch";
 const LEFT_LIST_W: f32 = 260.0;
@@ -332,8 +370,8 @@ fn parse_skills_metadata_from_json(
             let entry_plugin = entry
                 .get("plugin")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or(BUILTIN_SKILLS_HUB_ID);
-            if entry_plugin != plugin_id && plugin_id != BUILTIN_SKILLS_HUB_ID {
+                .unwrap_or(DEFAULT_SKILLS_HUB_ID);
+            if entry_plugin != plugin_id && entry_plugin != DEFAULT_SKILLS_HUB_ID {
                 continue;
             }
             let raw_path = entry.get("path").and_then(serde_json::Value::as_str);
@@ -457,7 +495,8 @@ fn drafts_from_search_config(cfg: &SearchConfigDto) -> Vec<SearchSourceDraft> {
 }
 
 fn effective_search_sources(live: &LiveMatrix, plugin_id: &str) -> Vec<SearchSourceDraft> {
-    if plugin_id == BUILTIN_MCP_HUB_ID {
+    let uses_external = has_active_external_slot(live, "mcp", plugin_id);
+    if !uses_external {
         if live.mcp_search_loaded {
             // Authoritative typed snapshot: honor empty list when user removes the last source.
             return drafts_from_search_config(&live.mcp_search);
@@ -471,7 +510,11 @@ fn effective_search_sources(live: &LiveMatrix, plugin_id: &str) -> Vec<SearchSou
             return from_cfg;
         }
     }
-    search_sources_from_settings(&live.mcp_settings)
+    let from_settings = search_sources_from_settings(&live.mcp_settings);
+    if !from_settings.is_empty() || uses_external {
+        return from_settings;
+    }
+    drafts_from_search_config(&live.mcp_search)
 }
 
 fn send_save_search_sources(
@@ -480,7 +523,8 @@ fn send_save_search_sources(
     sources: Vec<SearchSourceDraft>,
 ) {
     let dto = search_sources_to_dto(&sources);
-    if plugin_id == BUILTIN_MCP_HUB_ID {
+    let uses_external = has_active_external_slot(live, "mcp", plugin_id);
+    if !uses_external && plugin_id == DEFAULT_MCP_HUB_ID {
         live.mcp_search_loaded = true;
         live.mcp_search = dto.clone();
         live.mcp_config.search = dto.clone();
@@ -573,7 +617,7 @@ fn edit_matrix_row(
         .find(|r| r.plugin_id == plugin && r.assignment.id == id)
         .cloned()
         .or_else(|| {
-            (plugin == BUILTIN_MCP_HUB_ID)
+            (!has_active_external_slot(live, "mcp", plugin) && live.mcp_enabled)
                 .then(|| {
                     synthesize_builtin_mcp_rows(live, plugin)
                         .into_iter()
@@ -708,20 +752,10 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette();
-        let capability = self
-            .capabilities
-            .iter()
-            .find(|entry| entry.plugin_id == plugin)
-            .and_then(|entry| match entry.slot.as_str() {
-                "mcp" => Some(Capability::Mcp),
-                "skills" => Some(Capability::Skills),
-                _ => None,
-            })
-            .or_else(|| match &self.page {
+        let capability =
+            slot_for_plugin_in_live(&self.capabilities, live, plugin).or(match &self.page {
                 PageId::Mcp => Some(Capability::Mcp),
                 PageId::Skills => Some(Capability::Skills),
-                _ if plugin == BUILTIN_MCP_HUB_ID => Some(Capability::Mcp),
-                _ if plugin == BUILTIN_SKILLS_HUB_ID => Some(Capability::Skills),
                 _ => None,
             });
 
@@ -732,6 +766,27 @@ impl ShellView {
 
         let is_mcp = capability == Some(Capability::Mcp);
         let is_skills = capability == Some(Capability::Skills);
+        let active_slot_plugin = capability.and_then(|cap| {
+            let slot = cap.slot();
+            self.capabilities
+                .iter()
+                .find(|entry| entry.slot == slot)
+                .map(|entry| entry.plugin_id.as_str())
+                .or_else(|| {
+                    live.local_plugins.as_ref().and_then(|snap| {
+                        snap.installed
+                            .iter()
+                            .find(|r| r.enabled && r.active && r.slots.iter().any(|s| s == slot))
+                            .map(|r| r.id.as_str())
+                    })
+                })
+        });
+        let plugin = active_slot_plugin.unwrap_or(plugin);
+        let hub_active = match capability {
+            Some(Capability::Mcp) => live.mcp_enabled || active_slot_plugin.is_some(),
+            Some(Capability::Skills) => live.skills_enabled || active_slot_plugin.is_some(),
+            None => true,
+        };
         let page_title = match capability {
             Some(Capability::Mcp) => "MCP 工具",
             Some(Capability::Skills) => "技能库 Skills",
@@ -955,6 +1010,56 @@ impl ShellView {
                     "关闭后将从侧边栏隐藏，可在设置中随时重新开启",
                 ))
             });
+
+        // When neither an external exclusive plugin nor built-in fallback is active, guide the user
+        // straight to Plugin Center Catalog to install `mcp-hub` / `skills-hub` in 1 click.
+        if !hub_active && let Some(cap) = capability {
+            let install_cta = Button::new(match cap {
+                Capability::Mcp => "install-mcp-hub-cta",
+                Capability::Skills => "install-skills-hub-cta",
+            })
+            .label("前往插件中心安装")
+            .icon(IconName::Plus)
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(live) = &mut this.live {
+                    live.selected_plugin_tab = PluginTab::Catalog;
+                    let _ = live.tx.send(Command::SyncPlugins {
+                        force: false,
+                        mark_seen: false,
+                    });
+                }
+                this.goto(PageId::Plugins);
+                cx.notify();
+            }));
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(top_header)
+                .child(
+                    self.padded().child(empty_state_card(
+                        p,
+                        if is_skills {
+                            IconName::BookOpen
+                        } else {
+                            IconName::Network
+                        },
+                        if is_skills {
+                            "尚未安装 Skills 插件"
+                        } else {
+                            "尚未安装 MCP 插件"
+                        },
+                        if is_skills {
+                            "在插件中心一键安装官方「Skills Hub」或兼容的 skills 插件后，即可管理本地与远端技能库并按需同步给各 AI 工具。"
+                        } else {
+                            "在插件中心一键安装官方「MCP Hub」或兼容的 mcp 插件后，即可接入远程 MCP 服务与联网搜索工具。"
+                        },
+                        Some(install_cta.into_any_element()),
+                    )),
+                )
+                .into_any_element();
+        }
 
         // Empty state when zero entries exist
         let saved_opt = live
@@ -3278,8 +3383,10 @@ mod tests {
             sync: None,
             generated_sync_key: None,
             prefs: Default::default(),
-            plugin_tab: 0,
             selected_plugin_tab: PluginTab::All,
+            snapshot_loaded: false,
+            pending_focus_agent: None,
+            pending_open_agents_md: false,
             mcp_enabled: true,
             skills_enabled: false,
             plugin_ui_cache: BTreeMap::new(),
@@ -3316,17 +3423,17 @@ mod tests {
         assert!(live.rows.is_empty());
 
         // Toggling WebSearch when live.rows hasn't populated yet must draft both built-in tools.
-        edit_websearch_group(&mut live, BUILTIN_MCP_HUB_ID, |r| {
+        edit_websearch_group(&mut live, DEFAULT_MCP_HUB_ID, |r| {
             r.assignment.enabled = true;
         });
         assert!(
             live.drafts
-                .get(&(BUILTIN_MCP_HUB_ID.into(), WEBSEARCH_PRIMARY_ID.into()))
+                .get(&(DEFAULT_MCP_HUB_ID.into(), WEBSEARCH_PRIMARY_ID.into()))
                 .is_some_and(|r| r.assignment.enabled)
         );
         assert!(
             live.drafts
-                .get(&(BUILTIN_MCP_HUB_ID.into(), WEBSEARCH_FETCH_ID.into()))
+                .get(&(DEFAULT_MCP_HUB_ID.into(), WEBSEARCH_FETCH_ID.into()))
                 .is_some_and(|r| r.assignment.enabled)
         );
     }
@@ -3348,12 +3455,12 @@ mod tests {
         };
 
         // Before mcp_search_loaded, falls back to mcp_config.search.
-        assert_eq!(effective_search_sources(&live, BUILTIN_MCP_HUB_ID).len(), 1);
+        assert_eq!(effective_search_sources(&live, DEFAULT_MCP_HUB_ID).len(), 1);
 
         // Removing the last source optimistically clears state and does not resurrect stale settings.
-        send_save_search_sources(&mut live, BUILTIN_MCP_HUB_ID, vec![]);
+        send_save_search_sources(&mut live, DEFAULT_MCP_HUB_ID, vec![]);
         assert!(live.mcp_search_loaded);
-        assert!(effective_search_sources(&live, BUILTIN_MCP_HUB_ID).is_empty());
+        assert!(effective_search_sources(&live, DEFAULT_MCP_HUB_ID).is_empty());
         assert!(matches!(
             rx.try_recv(),
             Ok(Command::SaveMcpSearch(cfg)) if cfg.sources.is_empty()

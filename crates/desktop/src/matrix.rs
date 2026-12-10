@@ -68,10 +68,10 @@ pub enum MatrixError {
     Local(String),
 }
 
-/// 对等节点在 MCP 矩阵里的分配 id 前缀（与 `mcp-hub` 约定一致）。
+/// 对等节点在 MCP 矩阵里的分配 id 前缀（与 `Slot::Mcp` 插件约定一致）。
 pub const PEER_PREFIX: &str = "peer:";
 
-/// `mcp-hub` 内置的联网搜索 MCP 工具（07-websearch.md §2.1）：`(工具 id, 展示名)`。
+/// `Slot::Mcp` 反射的联网搜索 MCP 工具（07-websearch.md §2.1）：`(工具 id, 展示名)`。
 pub const SEARCH_TOOLS: [(&str, &str); 2] = [("web_search", "Web Search"), ("fetch", "Fetch")];
 
 fn default_assignment(id: &str, label: &str) -> Assignment {

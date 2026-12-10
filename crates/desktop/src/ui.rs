@@ -68,8 +68,8 @@ mod live {
 
 use components::{
     animate_page_enter, animate_rail_width, animate_sheet_enter, animate_subnav_reveal, c, dot,
-    hairline_h, mono, page_header_bar, scaled_rem, scroll_column, section_heading,
-    state_layer_hover, status_color, text, tonal_section, weight,
+    hairline_h, mono, page_header_bar, scaled_rem, scroll_column, state_layer_hover, status_color,
+    text, tonal_section, weight,
 };
 use state::LiveMatrix;
 
@@ -256,12 +256,13 @@ pub fn apply_theme_spec(
     theme.link_hover = c(p.accent_text).opacity(0.84);
     theme.link_active = c(p.accent);
 
-    // Switches, scrollbars, tabs, tables
+    // Switches, scrollbars (kept fully transparent so built-in sheets/dialogs never paint ugly
+    // vertical scrollbar chrome), tabs, tables
     theme.switch = c(p.border_strong);
     theme.switch_thumb = c(0xFFFFFF);
     theme.scrollbar = Hsla::transparent_black();
-    theme.scrollbar_thumb = c(p.text_secondary).opacity(if dark_mode { 0.28 } else { 0.22 });
-    theme.scrollbar_thumb_hover = c(p.text_secondary).opacity(if dark_mode { 0.46 } else { 0.40 });
+    theme.scrollbar_thumb = Hsla::transparent_black();
+    theme.scrollbar_thumb_hover = Hsla::transparent_black();
     theme.tab = c(p.sidebar);
     theme.tab_bar = c(p.sidebar);
     theme.tab_active = c(p.elevated);
@@ -331,6 +332,7 @@ pub struct ShellView {
     accent: AccentPreset,
     ui_font: Option<String>,
     mono_font: Option<String>,
+    custom_fonts_expanded: bool,
     fonts_initialized: bool,
     installed_fonts: BTreeSet<String>,
     downloading_fonts: BTreeSet<String>,
@@ -433,6 +435,7 @@ impl ShellView {
             accent,
             ui_font: None,
             mono_font: None,
+            custom_fonts_expanded: false,
             fonts_initialized: false,
             installed_fonts: BTreeSet::new(),
             downloading_fonts: BTreeSet::new(),
@@ -605,15 +608,23 @@ impl ShellView {
     }
 
     /// Rebuild 2-level navigation model from current capabilities + `mcp_enabled` / `skills_enabled`.
+    ///
+    /// Gates `invalid_page` fallback behind live hydration (`live.overview.is_some()` for MCP/Skills
+    /// and `live.snapshot_loaded` for Capability pages) so cold opens and tray deep-links never get
+    /// bounced to `Overview` before the first gateway snapshot arrives.
     pub(super) fn rebuild_nav(&mut self) {
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
         self.nav = NavModel::build_with_visibility(&self.capabilities, mcp_enabled, skills_enabled);
 
+        let overview_hydrated = self.live.as_ref().is_none_or(|l| l.overview.is_some());
+        let snapshot_hydrated = self.live.as_ref().is_none_or(|l| l.snapshot_loaded);
         let invalid_page = match &self.page {
-            PageId::Mcp => !mcp_enabled,
-            PageId::Skills => !skills_enabled,
-            PageId::Capability(pid) => !self.capabilities.iter().any(|c| &c.plugin_id == pid),
+            PageId::Mcp => overview_hydrated && !mcp_enabled,
+            PageId::Skills => overview_hydrated && !skills_enabled,
+            PageId::Capability(pid) => {
+                snapshot_hydrated && !self.capabilities.iter().any(|c| &c.plugin_id == pid)
+            }
             _ => false,
         };
         if invalid_page {
@@ -1055,10 +1066,44 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Trigger page-entry lazy loads & sub-tab sync for the currently active `self.page`.
+    ///
+    /// Shared by [`Self::goto`] and [`Self::connect_local`] so cold-opening directly to `Usage`,
+    /// `Logs`, `Settings(Network)`, `Routing`, or `Capability(pid)` always hydrates immediately.
+    pub(super) fn on_page_entered(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        match &self.page {
+            PageId::Providers => live.models_tab = 0,
+            PageId::Routing => live.models_tab = 1,
+            PageId::Usage if live.provider_quotas.is_none() && !live.provider_quotas_loading => {
+                live.provider_quotas_loading = true;
+                let _ = live.tx.send(crate::session::Command::RefreshProviderQuotas);
+            }
+            PageId::Logs => {
+                let _ = live.tx.send(crate::session::Command::LoadLogFiles);
+            }
+            PageId::Settings(SettingsSection::Network) => {
+                let _ = live.tx.send(crate::session::Command::LoadNetworkConfig);
+            }
+            PageId::Capability(pid)
+                if !live.plugin_ui_cache.contains_key(pid)
+                    && !live.plugin_ui_loading.contains(pid) =>
+            {
+                let _ = live
+                    .tx
+                    .send(crate::session::Command::LoadPluginUi(pid.clone()));
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn goto(&mut self, page: PageId) {
+        let overview_hydrated = self.live.as_ref().is_some_and(|l| l.overview.is_some());
         let page = match page {
-            PageId::Mcp if self.live.is_some() && !self.is_mcp_enabled() => PageId::Overview,
-            PageId::Skills if self.live.is_some() && !self.is_skills_enabled() => PageId::Overview,
+            PageId::Mcp if overview_hydrated && !self.is_mcp_enabled() => PageId::Overview,
+            PageId::Skills if overview_hydrated && !self.is_skills_enabled() => PageId::Overview,
             other => other,
         };
         if let PageContent::MasterDetail(md) = demo_page(&page, false) {
@@ -1079,33 +1124,7 @@ impl ShellView {
         if self.page != PageId::Plugins {
             self.clear_plugin_inspector();
         }
-        if let Some(live) = &mut self.live {
-            match &self.page {
-                PageId::Providers => live.models_tab = 0,
-                PageId::Routing => live.models_tab = 1,
-                PageId::Usage
-                    if live.provider_quotas.is_none() && !live.provider_quotas_loading =>
-                {
-                    live.provider_quotas_loading = true;
-                    let _ = live.tx.send(crate::session::Command::RefreshProviderQuotas);
-                }
-                PageId::Logs => {
-                    let _ = live.tx.send(crate::session::Command::LoadLogFiles);
-                }
-                PageId::Settings(SettingsSection::Network) => {
-                    let _ = live.tx.send(crate::session::Command::LoadNetworkConfig);
-                }
-                PageId::Capability(pid)
-                    if !live.plugin_ui_cache.contains_key(pid)
-                        && !live.plugin_ui_loading.contains(pid) =>
-                {
-                    let _ = live
-                        .tx
-                        .send(crate::session::Command::LoadPluginUi(pid.clone()));
-                }
-                _ => {}
-            }
-        }
+        self.on_page_entered();
         self.persist_prefs();
     }
 
@@ -1938,12 +1957,12 @@ impl ShellView {
         text(type_scale::H1, p.text_primary, title.to_string())
     }
 
-    fn resolve_capability_plugin_id(&self, slot: &str, fallback: &'static str) -> String {
+    fn resolve_capability_plugin_id(&self, slot: &str) -> String {
         self.capabilities
             .iter()
             .find(|c| c.slot == slot)
             .map(|c| c.plugin_id.clone())
-            .unwrap_or_else(|| fallback.to_string())
+            .unwrap_or_default()
     }
 
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1952,11 +1971,11 @@ impl ShellView {
                 PageId::Overview => self.live_overview(live, cx),
                 PageId::Agents => self.live_agents(live, cx),
                 PageId::Mcp => {
-                    let pid = self.resolve_capability_plugin_id("mcp", "mcp-hub");
+                    let pid = self.resolve_capability_plugin_id("mcp");
                     self.live_matrix(live, &pid, cx)
                 }
                 PageId::Skills => {
-                    let pid = self.resolve_capability_plugin_id("skills", "skills-hub");
+                    let pid = self.resolve_capability_plugin_id("skills");
                     self.live_matrix(live, &pid, cx)
                 }
                 PageId::Capability(plugin) => self.live_matrix(live, plugin, cx),
@@ -1987,7 +2006,11 @@ impl ShellView {
         }
     }
 
-    /// Interactive Material 3 Appearance & Typography settings panel (`Settings -> 外观与字体`).
+    /// Compact Material 3 Appearance & Typography settings panel (`Settings -> 外观与字体`).
+    ///
+    /// Fits all 12 themes, 10 dynamic accents, 7 font schemes, live preview, text scale, and
+    /// interface preferences cleanly inside a single `960×640` viewport without scrolling; fine
+    /// per-family UI/Mono font pickers tuck cleanly inside a collapsible `自定义字体` drawer.
     #[inline(never)]
     pub(super) fn live_appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
@@ -2002,188 +2025,143 @@ impl ShellView {
             .position(|&m| m == self.appearance_mode)
             .unwrap_or(1);
 
-        let mut theme_grid = div().flex().flex_wrap().gap(px(12.));
-        for &preset in ThemePreset::ALL {
-            let active = self.theme_preset == preset;
-            let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
-            let preview_grad = preset.preview_gradient(dark_preview);
-            let hover_bg = state_layer_hover(p, active);
-            let mut swatch = div()
-                .h(px(56.))
-                .w_full()
-                .rounded(px(10.))
-                .p(px(5.))
-                .border_1()
-                .border_color(c(p.hairline).opacity(0.65))
-                .flex()
-                .gap(px(5.));
-            if let Some(grad) = preview_grad {
-                swatch = swatch.bg(linear_gradient(
-                    grad.angle_deg,
-                    linear_color_stop(c(grad.start_rgb), 0.0),
-                    linear_color_stop(c(grad.end_rgb), 1.0),
-                ));
-            } else {
-                swatch = swatch.bg(c(shell_rgb));
-            }
-            swatch = swatch
-                .child(
-                    div()
-                        .w(px(46.))
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .gap(px(4.))
-                        .child(div().h(px(8.)).w_full().rounded_full().bg(c(pill_rgb)))
-                        .child(
-                            div()
-                                .h(px(6.))
-                                .w(px(32.))
-                                .rounded_full()
-                                .bg(c(canvas_rgb).opacity(0.6)),
-                        )
-                        .child(
-                            div()
-                                .h(px(6.))
-                                .w(px(26.))
-                                .rounded_full()
-                                .bg(c(canvas_rgb).opacity(0.4)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .rounded(px(8.))
-                        .bg(c(canvas_rgb))
-                        .p(px(6.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .h(px(6.))
-                                .w(px(54.))
-                                .rounded_full()
-                                .bg(c(p.accent).opacity(0.7)),
-                        )
-                        .child(div().h(px(5.)).w_full().rounded_full().bg(c(shell_rgb))),
-                );
-
-            theme_grid = theme_grid.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "settings-theme-{}",
-                        preset.as_key()
-                    )))
-                    .w(px(252.))
-                    .p(px(12.))
-                    .rounded(px(14.))
-                    .cursor_pointer()
-                    .bg(if active {
-                        c(p.primary_container)
-                    } else {
-                        c(p.surface_container)
-                    })
+        // Card 1 body: 6×2 compact swatch grid showing all 12 curated themes simultaneously.
+        let mut theme_grid = div().w_full().flex().flex_col().gap(px(8.));
+        for row_presets in ThemePreset::ALL.chunks(6) {
+            let mut row = div().w_full().flex().gap(px(8.));
+            for &preset in row_presets {
+                let active = self.theme_preset == preset;
+                let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
+                let preview_grad = preset.preview_gradient(dark_preview);
+                let hover_bg = state_layer_hover(p, active);
+                let mut swatch = div()
+                    .h(px(22.))
+                    .w_full()
+                    .rounded(px(6.))
+                    .p(px(2.5))
                     .border_1()
-                    .border_color(if active { c(p.accent) } else { c(p.hairline) })
-                    .hover(move |d| d.bg(hover_bg))
+                    .border_color(c(p.hairline).opacity(0.6))
                     .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(swatch)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.))
-                                    .child(
-                                        text(
-                                            type_scale::BODY,
-                                            if active {
-                                                p.on_primary_container
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            preset.label(),
-                                        )
-                                        .font_weight(weight(600)),
-                                    )
-                                    .child(text(
-                                        type_scale::SUB,
-                                        if active {
+                    .items_center()
+                    .gap(px(3.));
+                if let Some(grad) = preview_grad {
+                    swatch = swatch.bg(linear_gradient(
+                        grad.angle_deg,
+                        linear_color_stop(c(grad.start_rgb), 0.0),
+                        linear_color_stop(c(grad.end_rgb), 1.0),
+                    ));
+                } else {
+                    swatch = swatch.bg(c(shell_rgb));
+                }
+                swatch = swatch
+                    .child(div().w(px(14.)).h(px(6.)).rounded_full().bg(c(pill_rgb)))
+                    .child(div().flex_1().h_full().rounded(px(4.)).bg(c(canvas_rgb)));
+
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "settings-theme-{}",
+                            preset.as_key()
+                        )))
+                        .flex_1()
+                        .min_w_0()
+                        .p(px(6.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .bg(if active {
+                            c(p.primary_container)
+                        } else {
+                            c(p.surface_container)
+                        })
+                        .border_1()
+                        .border_color(if active { c(p.accent) } else { c(p.hairline) })
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(swatch)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(scaled_rem(12.))
+                                        .font_weight(weight(if active { 600 } else { 500 }))
+                                        .line_height(scaled_rem(15.))
+                                        .text_color(c(if active {
                                             p.on_primary_container
                                         } else {
-                                            p.text_secondary
-                                        },
-                                        preset.subtitle(),
-                                    )),
-                            )
-                            .when(active, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(16.))
-                                        .text_color(c(p.on_primary_container)),
+                                            p.text_primary
+                                        }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(preset.label()),
                                 )
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_theme_preset(preset, window, cx);
-                    })),
-            );
+                                .when(active, |d| {
+                                    d.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(12.))
+                                            .text_color(c(p.on_primary_container)),
+                                    )
+                                }),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.set_theme_preset(preset, window, cx);
+                        })),
+                );
+            }
+            theme_grid = theme_grid.child(row);
         }
 
-        let mut accent_row = div().flex().flex_wrap().items_center().gap(px(10.));
+        // Single-row 10 circular accent dots + active color tag.
+        let mut accent_dots = div().flex().items_center().gap(px(5.));
         for &acc in AccentPreset::ALL {
             let active = self.accent == acc;
-            let hover_bg = state_layer_hover(p, active);
-            accent_row = accent_row.child(
+            accent_dots = accent_dots.child(
                 div()
                     .id(SharedString::from(format!(
                         "settings-accent-{}",
                         acc.as_key()
                     )))
-                    .h(px(34.))
-                    .px(px(12.))
+                    .size(px(20.))
                     .rounded_full()
                     .cursor_pointer()
-                    .bg(if active {
-                        c(p.primary_container)
-                    } else {
-                        c(p.surface_container_high)
-                    })
-                    .hover(move |d| d.bg(hover_bg))
+                    .bg(c(acc.swatch()))
+                    .when(active, |d| d.border_2().border_color(c(p.text_primary)))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(div().size(px(14.)).rounded_full().bg(c(acc.swatch())))
-                    .child(
-                        text(
-                            type_scale::SUB,
-                            if active {
-                                p.on_primary_container
-                            } else {
-                                p.text_primary
-                            },
-                            acc.label(),
+                    .justify_center()
+                    .when(active, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .size(px(10.))
+                                .text_color(c(0xFFFFFF)),
                         )
-                        .font_weight(weight(if active {
-                            600
-                        } else {
-                            500
-                        })),
-                    )
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.set_accent(acc, window, cx);
                     })),
             );
         }
+        accent_dots = accent_dots.child(
+            div()
+                .ml(px(3.))
+                .px(px(7.))
+                .py(px(1.))
+                .rounded_full()
+                .bg(c(p.surface_container_high))
+                .text_size(scaled_rem(11.))
+                .font_weight(weight(500))
+                .text_color(c(p.text_secondary))
+                .whitespace_nowrap()
+                .child(self.accent.label()),
+        );
 
         let scale_options: Vec<String> = TEXT_SCALE_STEPS
             .iter()
@@ -2199,530 +2177,319 @@ impl ShellView {
             })
             .map_or(1, |(i, _)| i);
 
-        let mut font_scheme_grid = div().flex().flex_wrap().gap(px(12.));
-        for &scheme in fonts::FontScheme::ALL {
-            let active = scheme.matches(self.ui_font.as_deref(), self.mono_font.as_deref());
-            let downloading = self.is_scheme_downloading(scheme);
-            let missing_downloadables =
-                font_store::missing_downloadables_for_scheme(scheme, &self.installed_fonts);
-            let needs_download = missing_downloadables
-                .as_ref()
-                .is_ok_and(|list| !list.is_empty());
-            let hover_bg = state_layer_hover(p, active);
-            let ui_preview_family: SharedString = if font_store::is_font_installed(
-                &self.installed_fonts,
-                scheme.resolved_ui_font(),
-            ) {
-                scheme.resolved_ui_font().into()
-            } else {
-                fonts::default_ui_font().into()
-            };
-            let mono_preview_family: SharedString = if font_store::is_font_installed(
-                &self.installed_fonts,
-                scheme.resolved_mono_font(),
-            ) {
-                scheme.resolved_mono_font().into()
-            } else {
-                fonts::default_mono_font().into()
-            };
-            let status_badge: Option<AnyElement> = if active {
-                Some(
-                    Icon::new(IconName::Check)
-                        .size(px(15.))
-                        .text_color(c(p.on_primary_container))
-                        .into_any_element(),
-                )
-            } else if downloading {
-                Some(
+        // Card 2 body: compact 4+3 grid for all 7 curated FontSchemes (preserving 1-click download).
+        let mut font_scheme_grid = div().w_full().flex().flex_col().gap(px(7.));
+        for row_schemes in fonts::FontScheme::ALL.chunks(4) {
+            let mut row = div().w_full().flex().gap(px(8.));
+            for &scheme in row_schemes {
+                let active = scheme.matches(self.ui_font.as_deref(), self.mono_font.as_deref());
+                let downloading = self.is_scheme_downloading(scheme);
+                let needs_download =
+                    font_store::missing_downloadables_for_scheme(scheme, &self.installed_fonts)
+                        .is_ok_and(|list| !list.is_empty());
+                let hover_bg = state_layer_hover(p, active);
+                let ui_preview_family: SharedString = if font_store::is_font_installed(
+                    &self.installed_fonts,
+                    scheme.resolved_ui_font(),
+                ) {
+                    scheme.resolved_ui_font().into()
+                } else {
+                    fonts::default_ui_font().into()
+                };
+                let meta_tag = if downloading {
+                    "下载中…"
+                } else if needs_download {
+                    "点击下载"
+                } else if scheme.is_downloadable_scheme() {
+                    "已就绪"
+                } else {
+                    "系统内置"
+                };
+                let trailing_icon: Option<AnyElement> = if active {
+                    Some(
+                        Icon::new(IconName::Check)
+                            .size(px(13.))
+                            .text_color(c(p.on_primary_container))
+                            .into_any_element(),
+                    )
+                } else if downloading {
+                    Some(
+                        Icon::new(IconName::Loader)
+                            .size(px(12.))
+                            .text_color(c(p.accent_text))
+                            .into_any_element(),
+                    )
+                } else if needs_download {
+                    Some(
+                        Icon::new(IconName::ArrowDown)
+                            .size(px(12.))
+                            .text_color(c(p.accent_text))
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                };
+
+                row = row.child(
                     div()
-                        .flex_none()
-                        .px(px(7.))
-                        .py(px(1.))
+                        .id(SharedString::from(format!(
+                            "settings-font-scheme-{}",
+                            scheme.as_key()
+                        )))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(42.))
+                        .px(px(8.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .bg(if active {
+                            c(p.primary_container)
+                        } else {
+                            c(p.surface_container)
+                        })
+                        .border_1()
+                        .border_color(if active { c(p.accent) } else { c(p.hairline) })
+                        .hover(move |d| d.bg(hover_bg))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(26.))
+                                .rounded(px(7.))
+                                .bg(if active {
+                                    c(p.canvas).opacity(if p.is_dark() { 0.35 } else { 0.78 })
+                                } else {
+                                    c(p.surface_container_high)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(ui_preview_family)
+                                .text_size(scaled_rem(12.5))
+                                .font_weight(weight(600))
+                                .text_color(c(if active {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_primary
+                                }))
+                                .child("Aa"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(scaled_rem(12.))
+                                        .font_weight(weight(if active { 600 } else { 500 }))
+                                        .line_height(scaled_rem(15.))
+                                        .text_color(c(if active {
+                                            p.on_primary_container
+                                        } else {
+                                            p.text_primary
+                                        }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(scheme.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(scaled_rem(10.5))
+                                        .line_height(scaled_rem(13.))
+                                        .text_color(c(if active {
+                                            p.on_primary_container
+                                        } else if needs_download || downloading {
+                                            p.accent_text
+                                        } else {
+                                            p.text_tertiary
+                                        }))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(meta_tag),
+                                ),
+                        )
+                        .when_some(trailing_icon, |d, ic| d.child(ic))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.select_font_scheme(scheme, window, cx);
+                        })),
+                );
+            }
+            // Keep the second 3-item row aligned on the same 4-column grid.
+            for _ in row_schemes.len()..4 {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            font_scheme_grid = font_scheme_grid.child(row);
+        }
+
+        let custom_fonts_drawer: Option<Div> = if self.custom_fonts_expanded {
+            let cur_ui_font = self.ui_font.as_deref().unwrap_or("");
+            let visible_ui_presets =
+                font_store::filter_visible_presets(fonts::UI_PRESETS, &self.installed_fonts);
+            let mut ui_font_row = div().flex().flex_wrap().gap(px(6.));
+            for (val, label, availability) in visible_ui_presets {
+                let active = cur_ui_font == val;
+                let downloading = !val.is_empty() && self.is_font_downloading(val);
+                let downloadable_spec = match availability {
+                    font_store::FontAvailability::Downloadable(spec) => Some(spec),
+                    _ => None,
+                };
+                let hover_bg = state_layer_hover(p, active);
+                let chip_family: SharedString = if val.is_empty() || downloadable_spec.is_some() {
+                    fonts::default_ui_font().into()
+                } else {
+                    val.into()
+                };
+                let next_font = if val.is_empty() {
+                    None
+                } else {
+                    Some(val.to_string())
+                };
+                ui_font_row = ui_font_row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "settings-ui-font-{}",
+                            if val.is_empty() { "default" } else { val }
+                        )))
+                        .h(px(26.))
+                        .px(px(10.))
                         .rounded_full()
-                        .bg(c(p.surface_container_high))
+                        .cursor_pointer()
+                        .bg(if active {
+                            c(p.primary_container)
+                        } else {
+                            c(p.surface_container_high)
+                        })
+                        .hover(move |d| d.bg(hover_bg))
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .child(
-                            Icon::new(IconName::Loader)
-                                .size(px(11.))
-                                .text_color(c(p.accent_text)),
-                        )
+                        .when(downloading, |d| {
+                            d.child(
+                                Icon::new(IconName::Loader)
+                                    .size(px(11.))
+                                    .text_color(c(p.accent_text)),
+                            )
+                        })
+                        .when(!downloading && downloadable_spec.is_some(), |d| {
+                            d.child(
+                                Icon::new(IconName::ArrowDown)
+                                    .size(px(11.))
+                                    .text_color(c(p.accent_text)),
+                            )
+                        })
                         .child(
                             div()
-                                .text_size(scaled_rem(11.))
-                                .font_weight(weight(500))
-                                .text_color(c(p.accent_text))
+                                .font_family(chip_family)
+                                .text_size(scaled_rem(11.5))
+                                .font_weight(weight(if active { 600 } else { 400 }))
+                                .text_color(c(if active {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_primary
+                                }))
                                 .whitespace_nowrap()
-                                .child("下载中…"),
+                                .child(label),
                         )
-                        .into_any_element(),
-                )
-            } else if needs_download {
-                Some(
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.select_ui_font(next_font.clone(), window, cx);
+                        })),
+                );
+            }
+
+            let cur_mono_font = self.mono_font.as_deref().unwrap_or("");
+            let visible_mono_presets =
+                font_store::filter_visible_presets(fonts::MONO_PRESETS, &self.installed_fonts);
+            let mut mono_font_row = div().flex().flex_wrap().gap(px(6.));
+            for (val, label, availability) in visible_mono_presets {
+                let active = cur_mono_font == val;
+                let downloading = !val.is_empty() && self.is_font_downloading(val);
+                let downloadable_spec = match availability {
+                    font_store::FontAvailability::Downloadable(spec) => Some(spec),
+                    _ => None,
+                };
+                let hover_bg = state_layer_hover(p, active);
+                let chip_family: SharedString = if val.is_empty() || downloadable_spec.is_some() {
+                    fonts::default_mono_font().into()
+                } else {
+                    val.into()
+                };
+                let next_font = if val.is_empty() {
+                    None
+                } else {
+                    Some(val.to_string())
+                };
+                mono_font_row = mono_font_row.child(
                     div()
-                        .flex_none()
-                        .px(px(7.))
-                        .py(px(1.))
+                        .id(SharedString::from(format!(
+                            "settings-mono-font-{}",
+                            if val.is_empty() { "default" } else { val }
+                        )))
+                        .h(px(26.))
+                        .px(px(10.))
                         .rounded_full()
-                        .bg(c(p.surface_container_high))
+                        .cursor_pointer()
+                        .bg(if active {
+                            c(p.primary_container)
+                        } else {
+                            c(p.surface_container_high)
+                        })
+                        .hover(move |d| d.bg(hover_bg))
                         .flex()
                         .items_center()
-                        .gap(px(3.))
-                        .child(
-                            Icon::new(IconName::ArrowDown)
-                                .size(px(11.))
-                                .text_color(c(p.accent_text)),
-                        )
-                        .child(
-                            div()
-                                .text_size(scaled_rem(11.))
-                                .font_weight(weight(500))
-                                .text_color(c(p.accent_text))
-                                .whitespace_nowrap()
-                                .child("点击下载"),
-                        )
-                        .into_any_element(),
-                )
-            } else if scheme.is_downloadable_scheme() {
-                Some(
-                    div()
-                        .flex_none()
-                        .px(px(7.))
-                        .py(px(1.))
-                        .rounded_full()
-                        .bg(c(p.ok).opacity(if p.is_dark() { 0.18 } else { 0.12 }))
+                        .gap(px(4.))
+                        .when(downloading, |d| {
+                            d.child(
+                                Icon::new(IconName::Loader)
+                                    .size(px(11.))
+                                    .text_color(c(p.accent_text)),
+                            )
+                        })
+                        .when(!downloading && downloadable_spec.is_some(), |d| {
+                            d.child(
+                                Icon::new(IconName::ArrowDown)
+                                    .size(px(11.))
+                                    .text_color(c(p.accent_text)),
+                            )
+                        })
                         .child(
                             div()
-                                .text_size(scaled_rem(11.))
-                                .font_weight(weight(500))
-                                .text_color(c(p.ok))
+                                .font_family(chip_family)
+                                .text_size(scaled_rem(11.5))
+                                .font_weight(weight(if active { 600 } else { 400 }))
+                                .text_color(c(if active {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_primary
+                                }))
                                 .whitespace_nowrap()
-                                .child("已就绪"),
+                                .child(label),
                         )
-                        .into_any_element(),
-                )
-            } else {
-                None
-            };
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.select_mono_font(next_font.clone(), window, cx);
+                        })),
+                );
+            }
 
-            font_scheme_grid = font_scheme_grid.child(
+            Some(
                 div()
-                    .id(SharedString::from(format!(
-                        "settings-font-scheme-{}",
-                        scheme.as_key()
-                    )))
-                    .w(px(252.))
-                    .p(px(12.))
-                    .rounded(px(14.))
-                    .cursor_pointer()
-                    .bg(if active {
-                        c(p.primary_container)
-                    } else {
-                        c(p.surface_container)
-                    })
-                    .border_1()
-                    .border_color(if active { c(p.accent) } else { c(p.hairline) })
-                    .hover(move |d| d.bg(hover_bg))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(c(p.hairline))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(
-                                text(
-                                    type_scale::BODY,
-                                    if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    },
-                                    scheme.label(),
-                                )
-                                .font_weight(weight(600)),
-                            )
-                            .when_some(status_badge, |d, badge| d.child(badge)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .px(px(10.))
-                            .py(px(7.))
-                            .rounded(px(9.))
-                            .bg(if active {
-                                c(p.canvas).opacity(if p.is_dark() { 0.35 } else { 0.72 })
-                            } else {
-                                c(p.surface_container_high)
-                            })
-                            .flex()
-                            .items_baseline()
+                            .flex_col()
                             .gap(px(5.))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .font_family(ui_preview_family)
-                                    .text_size(scaled_rem(15.))
-                                    .font_weight(weight(600))
-                                    .line_height(scaled_rem(20.))
-                                    .text_color(c(if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .whitespace_nowrap()
-                                    .child("Aa 简体中文"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(scaled_rem(12.))
-                                    .text_color(c(if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_tertiary
-                                    }))
-                                    .child("·"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(mono_preview_family)
-                                    .text_size(scaled_rem(13.))
-                                    .line_height(scaled_rem(18.))
-                                    .text_color(c(if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.accent_text
-                                    }))
-                                    .whitespace_nowrap()
-                                    .child("0123"),
-                            ),
-                    )
-                    .child(
-                        text(
-                            type_scale::SUB,
-                            if active {
-                                p.on_primary_container
-                            } else {
-                                p.text_secondary
-                            },
-                            scheme.subtitle(),
-                        )
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis(),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_font_scheme(scheme, window, cx);
-                    })),
-            );
-        }
-
-        let cur_ui_font = self.ui_font.as_deref().unwrap_or("");
-        let visible_ui_presets =
-            font_store::filter_visible_presets(fonts::UI_PRESETS, &self.installed_fonts);
-        let mut ui_font_row = div().flex().flex_wrap().gap(px(8.));
-        for (val, label, availability) in visible_ui_presets {
-            let active = cur_ui_font == val;
-            let downloading = !val.is_empty() && self.is_font_downloading(val);
-            let downloadable_spec = match availability {
-                font_store::FontAvailability::Downloadable(spec) => Some(spec),
-                _ => None,
-            };
-            let hover_bg = state_layer_hover(p, active);
-            let chip_family: SharedString = if val.is_empty() || downloadable_spec.is_some() {
-                fonts::default_ui_font().into()
-            } else {
-                val.into()
-            };
-            let next_font = if val.is_empty() {
-                None
-            } else {
-                Some(val.to_string())
-            };
-            ui_font_row = ui_font_row.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "settings-ui-font-{}",
-                        if val.is_empty() { "default" } else { val }
-                    )))
-                    .h(px(32.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(if active {
-                        c(p.primary_container)
-                    } else {
-                        c(p.surface_container_high)
-                    })
-                    .hover(move |d| d.bg(hover_bg))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .when(downloading, |d| {
-                        d.child(
-                            Icon::new(IconName::Loader)
-                                .size(px(12.))
-                                .text_color(c(p.accent_text)),
-                        )
-                    })
-                    .when(!downloading && downloadable_spec.is_some(), |d| {
-                        d.child(
-                            Icon::new(IconName::ArrowDown)
-                                .size(px(12.))
-                                .text_color(c(p.accent_text)),
-                        )
-                    })
-                    .child(
-                        text(
-                            type_scale::SUB,
-                            if active {
-                                p.on_primary_container
-                            } else {
-                                p.text_primary
-                            },
-                            label,
-                        )
-                        .font_family(chip_family)
-                        .font_weight(weight(if active {
-                            600
-                        } else {
-                            400
-                        })),
-                    )
-                    .when(downloading, |d| {
-                        d.child(
-                            div()
-                                .text_size(scaled_rem(11.))
-                                .text_color(c(p.accent_text))
-                                .whitespace_nowrap()
-                                .child("下载中…"),
-                        )
-                    })
-                    .when(!downloading && downloadable_spec.is_some(), |d| {
-                        d.child(
-                            div()
-                                .text_size(scaled_rem(11.))
-                                .text_color(c(p.text_tertiary))
-                                .whitespace_nowrap()
-                                .child("可下载"),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_ui_font(next_font.clone(), window, cx);
-                    })),
-            );
-        }
-
-        let cur_mono_font = self.mono_font.as_deref().unwrap_or("");
-        let visible_mono_presets =
-            font_store::filter_visible_presets(fonts::MONO_PRESETS, &self.installed_fonts);
-        let mut mono_font_row = div().flex().flex_wrap().gap(px(8.));
-        for (val, label, availability) in visible_mono_presets {
-            let active = cur_mono_font == val;
-            let downloading = !val.is_empty() && self.is_font_downloading(val);
-            let downloadable_spec = match availability {
-                font_store::FontAvailability::Downloadable(spec) => Some(spec),
-                _ => None,
-            };
-            let hover_bg = state_layer_hover(p, active);
-            let chip_family: SharedString = if val.is_empty() || downloadable_spec.is_some() {
-                fonts::default_mono_font().into()
-            } else {
-                val.into()
-            };
-            let next_font = if val.is_empty() {
-                None
-            } else {
-                Some(val.to_string())
-            };
-            mono_font_row = mono_font_row.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "settings-mono-font-{}",
-                        if val.is_empty() { "default" } else { val }
-                    )))
-                    .h(px(32.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(if active {
-                        c(p.primary_container)
-                    } else {
-                        c(p.surface_container_high)
-                    })
-                    .hover(move |d| d.bg(hover_bg))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .when(downloading, |d| {
-                        d.child(
-                            Icon::new(IconName::Loader)
-                                .size(px(12.))
-                                .text_color(c(p.accent_text)),
-                        )
-                    })
-                    .when(!downloading && downloadable_spec.is_some(), |d| {
-                        d.child(
-                            Icon::new(IconName::ArrowDown)
-                                .size(px(12.))
-                                .text_color(c(p.accent_text)),
-                        )
-                    })
-                    .child(
-                        text(
-                            type_scale::SUB,
-                            if active {
-                                p.on_primary_container
-                            } else {
-                                p.text_primary
-                            },
-                            label,
-                        )
-                        .font_family(chip_family)
-                        .font_weight(weight(if active {
-                            600
-                        } else {
-                            400
-                        })),
-                    )
-                    .when(downloading, |d| {
-                        d.child(
-                            div()
-                                .text_size(scaled_rem(11.))
-                                .text_color(c(p.accent_text))
-                                .whitespace_nowrap()
-                                .child("下载中…"),
-                        )
-                    })
-                    .when(!downloading && downloadable_spec.is_some(), |d| {
-                        d.child(
-                            div()
-                                .text_size(scaled_rem(11.))
-                                .text_color(c(p.text_tertiary))
-                                .whitespace_nowrap()
-                                .child("可下载"),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select_mono_font(next_font.clone(), window, cx);
-                    })),
-            );
-        }
-
-        let specimen = tonal_section(p)
-            .flex_shrink_0()
-            .p(px(16.))
-            .gap(px(6.))
-            .child(text(
-                type_scale::H1,
-                p.text_primary,
-                "Aa 0123456789 · 清晰舒适的阅读节奏",
-            ))
-            .child(text(
-                type_scale::BODY,
-                p.text_secondary,
-                "正文与控件统一按缩放比例调整，可用 Ctrl/Cmd +、-、0 随时缩放。",
-            ))
-            .child(mono(
-                p.accent_text,
-                "http://127.0.0.1:3625/v1/chat/completions  ·  claude-sonnet-4-5",
-                cx,
-            ));
-
-        let centered = div()
-            .flex_shrink_0()
-            .w_full()
-            .max_w(px(820.))
-            .mx_auto()
-            .flex()
-            .flex_col()
-            .gap(px(22.))
-            .child(page_header_bar(
-                p,
-                "外观与字体",
-                Some("自定义主题风格、强调色、界面字体、文字缩放与界面动效".into()),
-                None,
-            ))
-            // Theme & Polarity section (tonal framing, no nested boxes)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(section_heading(
-                        p,
-                        IconName::Palette,
-                        "主题风格",
-                        Some(
-                            self.segmented(
-                                "settings-appearance-mode",
-                                &mode_options,
-                                mode_idx,
-                                |this, idx, window, cx| {
-                                    if let Some(&mode) = AppearanceMode::ALL.get(idx) {
-                                        this.set_appearance_mode(mode, window, cx);
-                                    }
-                                },
-                                cx,
-                            )
-                            .into_any_element(),
-                        ),
-                    ))
-                    .child(theme_grid),
-            )
-            .child(hairline_h(p))
-            // Dynamic Accent section
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(section_heading(p, IconName::Palette, "动态强调色", None))
-                    .child(accent_row),
-            )
-            .child(hairline_h(p))
-            // Typography & Scaling section
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(section_heading(
-                        p,
-                        IconName::ALargeSmall,
-                        "字体与文字缩放",
-                        Some(
-                            self.segmented(
-                                "settings-text-scale",
-                                &scale_options,
-                                scale_idx,
-                                |this, idx, window, cx| {
-                                    if let Some(&scale) = TEXT_SCALE_STEPS.get(idx) {
-                                        this.set_text_scale(scale, window, cx);
-                                    }
-                                },
-                                cx,
-                            )
-                            .into_any_element(),
-                        ),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child(text(type_scale::SUB, p.text_secondary, "预设字体方案"))
-                            .child(font_scheme_grid),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
                             .child(text(type_scale::SUB, p.text_secondary, "界面字体"))
                             .child(ui_font_row),
                     )
@@ -2730,44 +2497,240 @@ impl ShellView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
-                            .child(text(
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "等宽字体（仅用于接口地址、密钥标识与日志）",
-                            ))
+                            .gap(px(5.))
+                            .child(text(type_scale::SUB, p.text_secondary, "等宽字体"))
                             .child(mono_font_row),
-                    )
-                    .when_some(self.font_download_error.clone(), |col, err| {
-                        col.child(text(type_scale::SUB, p.error, err))
-                    })
-                    .child(specimen),
+                    ),
             )
-            .child(hairline_h(p))
-            // Motion & Privacy toggles
+        } else {
+            None
+        };
+
+        let custom_toggle_hover = state_layer_hover(p, false);
+        let custom_expanded = self.custom_fonts_expanded;
+
+        let live_preview_strip = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(c(p.surface_container))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(scaled_rem(12.5))
+                    .font_weight(weight(500))
+                    .text_color(c(p.text_primary))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child("Aa 简体中文 0123 · Ctrl/Cmd + / - / 0 随时缩放"),
+            )
+            .child(mono(p.accent_text, "http://127.0.0.1:3625/v1", cx).flex_none());
+
+        let centered = div()
+            .debug_selector(|| "appearance-page-content".to_string())
+            .flex_shrink_0()
+            .w_full()
+            .max_w(px(860.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            // Compact single-line page header
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(14.))
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
                             .flex()
+                            .items_baseline()
+                            .gap(px(10.))
+                            .child(text(type_scale::H1, p.text_primary, "外观与字体"))
+                            .child(text(
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "主题风格、强调色、字体方案与界面偏好",
+                            )),
+                    ),
+            )
+            // Card 1: Theme polarity + 10 circular accent dots + 6×2 theme swatch grid
+            .child(
+                tonal_section(p)
+                    .flex_shrink_0()
+                    .p(px(12.))
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .gap(px(16.))
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                Icon::new(IconName::Palette)
+                                                    .size(px(14.))
+                                                    .text_color(c(p.text_secondary)),
+                                            )
+                                            .child(text(
+                                                type_scale::GROUP,
+                                                p.text_primary,
+                                                "外观与配色",
+                                            )),
+                                    )
+                                    .child(self.segmented(
+                                        "settings-appearance-mode",
+                                        &mode_options,
+                                        mode_idx,
+                                        |this, idx, window, cx| {
+                                            if let Some(&mode) = AppearanceMode::ALL.get(idx) {
+                                                this.set_appearance_mode(mode, window, cx);
+                                            }
+                                        },
+                                        cx,
+                                    )),
+                            )
+                            .child(accent_dots),
+                    )
+                    .child(theme_grid),
+            )
+            // Card 2: Scale + 4+3 font schemes + single-line live preview + collapsible custom fonts
+            .child(
+                tonal_section(p)
+                    .flex_shrink_0()
+                    .p(px(12.))
+                    .gap(px(9.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                Icon::new(IconName::ALargeSmall)
+                                                    .size(px(14.))
+                                                    .text_color(c(p.text_secondary)),
+                                            )
+                                            .child(text(
+                                                type_scale::GROUP,
+                                                p.text_primary,
+                                                "字体与缩放",
+                                            )),
+                                    )
+                                    .child(self.segmented(
+                                        "settings-text-scale",
+                                        &scale_options,
+                                        scale_idx,
+                                        |this, idx, window, cx| {
+                                            if let Some(&scale) = TEXT_SCALE_STEPS.get(idx) {
+                                                this.set_text_scale(scale, window, cx);
+                                            }
+                                        },
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-toggle-custom-fonts")
+                                    .h(px(26.))
+                                    .px(px(10.))
+                                    .rounded_full()
+                                    .bg(c(p.surface_container_high))
+                                    .hover(move |d| d.bg(custom_toggle_hover))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(text(
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        if custom_expanded {
+                                            "收起自定义"
+                                        } else {
+                                            "自定义字体"
+                                        },
+                                    ))
+                                    .child(
+                                        Icon::new(if custom_expanded {
+                                            IconName::ChevronUp
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
+                                        .size(px(12.))
+                                        .text_color(c(p.text_secondary)),
+                                    )
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.custom_fonts_expanded = !this.custom_fonts_expanded;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(font_scheme_grid)
+                    .when_some(self.font_download_error.clone(), |col, err| {
+                        col.child(text(type_scale::SUB, p.error, err))
+                    })
+                    .child(live_preview_strip)
+                    .when_some(custom_fonts_drawer, |col, drawer| col.child(drawer)),
+            )
+            // Card 3: Horizontal 2-column strip for interface preferences
+            .child(
+                tonal_section(p)
+                    .flex_shrink_0()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.))
                                     .child(text(type_scale::BODY, p.text_primary, "减弱界面动效"))
                                     .child(text(
                                         type_scale::SUB,
                                         p.text_secondary,
-                                        "关闭页面切换、侧栏折叠与浮层入场过渡动画",
+                                        "关闭页面与浮层过渡动画",
                                     )),
                             )
                             .child(
@@ -2778,28 +2741,26 @@ impl ShellView {
                                     })),
                             ),
                     )
+                    .child(div().w(px(1.)).h(px(28.)).bg(c(p.hairline)))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(16.))
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.))
-                                    .child(text(
-                                        type_scale::BODY,
-                                        p.text_primary,
-                                        "隐私模式（隐藏账号与敏感标识）",
-                                    ))
+                                    .child(text(type_scale::BODY, p.text_primary, "隐私模式"))
                                     .child(text(
                                         type_scale::SUB,
                                         p.text_secondary,
-                                        "遮罩账号邮箱与凭据标签，方便演示或截屏分享，也可通过顶栏眼睛图标随时切换",
+                                        "遮罩账号邮箱与敏感凭据标签",
                                     )),
                             )
                             .child(
@@ -2815,7 +2776,11 @@ impl ShellView {
             );
 
         self.padded()
-            .child(scroll_column("live-appearance-scroll").child(centered))
+            .child(
+                scroll_column("live-appearance-scroll")
+                    .pb(px(16.))
+                    .child(centered),
+            )
             .into_any_element()
     }
 
