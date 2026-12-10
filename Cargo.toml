@@ -99,6 +99,7 @@ vc-ltl = "5.3.1"
 
 # 桌面 UI 与系统钥匙串（ADR-0012：仅桌面树允许 gpui 的 C 来源白名单；ADR-0005：keyring 纯 Rust zbus）
 gpui-kit = "=0.13.0"
+image = { version = "0.25", default-features = false }
 keyring = { version = "4.2", default-features = false, features = ["v1"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 similar = "2"

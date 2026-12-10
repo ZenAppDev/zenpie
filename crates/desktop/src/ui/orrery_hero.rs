@@ -14,25 +14,28 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    App, BorderStyle, Bounds, BoxShadow, Context, EventEmitter, Font, FontWeight, Hitbox,
+    App, BorderStyle, Bounds, BoxShadow, Context, Corners, EventEmitter, Font, FontWeight, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Point, Render, Rgba, ShapedLine,
-    SharedString, StatefulInteractiveElement as _, Styled, Task, TestSupportExt as _, TextAlign,
-    TextRun, Window, canvas, div, fill, font, outline, point, px, size,
+    MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Point, Render, RenderImage, Rgba,
+    ShapedLine, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    TestSupportExt as _, TextAlign, TextRun, Window, canvas, div, fill, font, outline, point, px,
+    size,
 };
+use image::{Frame, RgbaImage};
 
 pub use crate::orrery::AgentOrreryMeta;
 use crate::orrery::{
-    CachedBaseDotGrid, CameraPose, CubicBezier2D, DirectionalRipple, HERO_HEIGHT_OPERATIONAL_PX,
-    HitRegion, HitTarget, NodeStatus, OPERATIONAL_SLAB_WIDTH_PX, OrreryFrame, OrreryPalette,
-    OrrerySceneInput, OrrerySimulation, ProjectedAgent, ProjectedPool, ProjectedRoute,
-    ProjectedTool, RgbaColor, RingId, RingSnapshot, RouteRequest, Vec2, VernierSpring,
-    ring_point_3d, snap_to_device_pixel, vernier_metrics,
+    CachedBaseDotGrid, CameraPose, CubicBezier2D, DOT_GRID_SPACING_PX, DirectionalRipple,
+    HERO_HEIGHT_OPERATIONAL_PX, HitRegion, HitTarget, NodeStatus, OPERATIONAL_SLAB_WIDTH_PX,
+    OrreryFrame, OrreryPalette, OrrerySceneInput, OrrerySimulation, ProjectedAgent, ProjectedPool,
+    ProjectedRoute, ProjectedTool, RgbaColor, RingId, RingSnapshot, RouteRequest, Vec2,
+    VernierSpring, ring_point_3d, snap_to_device_pixel, vernier_metrics,
 };
 use crate::theme::{FontFamilies, zp_fonts, zp_mode, zp_tokens};
 use crate::tokens::{ColorTokens, DesignTokens, ThemeMode, px_to_rems};
@@ -52,9 +55,6 @@ const MAX_RECENT_CALLS_DISPLAY: usize = 3;
 /// 单帧时间增量安全上限（秒），避免系统休眠恢复时产生巨幅跳变。
 const MAX_FRAME_DT_SECS: f64 = 0.10;
 
-/// 椭圆背景视场分级层数（10 层平滑步进纯色椭圆带，兼顾平滑视场与极低 GPU 过度绘制，零模糊/零光晕）。
-const BACKDROP_ELLIPSE_BANDS: usize = 10;
-
 /// 环弧几何分段数量（180 段平滑三维椭圆弧 + 连续景深透明度）。
 const RING_ARC_SEGMENTS: usize = 180;
 
@@ -70,14 +70,15 @@ const ELLIPSE_KAPPA: f64 = 0.552_284_749_830_793_6;
 /// 画布排版文字缓存上限（采用 LRU 分批淘汰，避免淡入淡出期间整表清空抖动）。
 const MAX_TEXT_CACHE_ENTRIES: usize = 512;
 
-/// 展开态静默巡航帧间隔（~30fps，避免空闲/滚动期持续 60–120Hz 争抢主线程）。
-const CRUISE_INTERVAL_EXPANDED: Duration = Duration::from_millis(33);
-
-/// 操作态（86px 收起）静默巡航帧间隔（~20fps，释放滚动主线程与 GPU 带宽）。
-const CRUISE_INTERVAL_OPERATIONAL: Duration = Duration::from_millis(50);
-
 /// 悬停切换后的短时高频过渡窗口（匹配 `DESIGN.md` 110–140ms 悬停反馈）。
 const HOVER_TRANSITION_WINDOW: Duration = Duration::from_millis(160);
+
+/// 120Hz ProMotion 检测阈值：当实测 VSync 帧间隔低于 `1/90s` 时，静默巡航可按整数 2 分频锁定 60fps（零抖动且减半 GPU 唤醒）。
+const HIGH_REFRESH_DT_THRESHOLD_SECS: f64 = 1.0 / 90.0;
+
+/// 离屏 2× Retina 底图纹理最大物理尺寸上限（单张专属纹理，避免极端屏幕内存膨胀）。
+const MAX_BACKDROP_TEX_WIDTH: u32 = 4096;
+const MAX_BACKDROP_TEX_HEIGHT: u32 = 2048;
 
 type StringCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type HoverAgentCallback = Rc<dyn Fn(Option<&str>, &mut Window, &mut App)>;
@@ -227,10 +228,34 @@ impl ShapedTextCache {
     }
 }
 
-/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局缓存、排版缓存与悬停状态）。
+/// 离屏 2× Retina 天体仪静态底图缓存键（仅视口尺寸、姿态桶、主题、缩放或实面色变化时重建；稳态 100% 命中）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BackdropCacheKey {
+    width_px: i32,
+    height_px: i32,
+    morph_bucket: i32,
+    is_dark: bool,
+    scale_hundredths: i32,
+    slab_rgba_bits: u32,
+}
+
+/// 预烘焙的 2× Retina 离屏静态底图缓存（封装平滑逐像素椭圆视场 + ~5000 颗引力透镜点阵 + 176px/132px 零切缝半色调底板）。
+#[derive(Default)]
+struct CachedBackdropImage {
+    key: Option<BackdropCacheKey>,
+    image: Option<Arc<RenderImage>>,
+    rebuild_count: usize,
+}
+
+/// 在 `prepaint` / `paint` 与鼠标命中之间共享的轻量帧缓存（复用点阵布局、离屏底图、排版缓存与涟漪访问标记）。
 struct CanvasSharedState {
     dot_grid: CachedBaseDotGrid,
+    backdrop: CachedBackdropImage,
     text_cache: ShapedTextCache,
+    ripple_visit_marks: Vec<u32>,
+    ripple_visit_gen: u32,
+    last_frame_dot_quads: usize,
+    last_frame_dynamic_quads: usize,
     last_bounds: Bounds<Pixels>,
     last_hit_regions: Vec<HitRegion>,
     last_hovered_target: Option<HitTarget>,
@@ -241,7 +266,12 @@ impl Default for CanvasSharedState {
     fn default() -> Self {
         Self {
             dot_grid: CachedBaseDotGrid::default(),
+            backdrop: CachedBackdropImage::default(),
             text_cache: ShapedTextCache::default(),
+            ripple_visit_marks: Vec::new(),
+            ripple_visit_gen: 0,
+            last_frame_dot_quads: 0,
+            last_frame_dynamic_quads: 0,
             last_bounds: Bounds::default(),
             last_hit_regions: Vec::new(),
             last_hovered_target: None,
@@ -288,10 +318,12 @@ pub struct OrreryHeroView {
     hovered_target: Option<HitTarget>,
     hover_changed_at: Option<Instant>,
     reduced_motion_override: Option<bool>,
+    window_active: bool,
+    activation_subscription: Option<Subscription>,
     last_frame_instant: Option<Instant>,
+    ema_frame_dt_secs: f64,
     frame_scheduled: bool,
-    cruise_timer_scheduled: bool,
-    cruise_task: Option<Task<()>>,
+    cruise_skip_next: bool,
     shared: Rc<RefCell<CanvasSharedState>>,
     on_pool_click: Option<StringCallback>,
     on_agent_click: Option<StringCallback>,
@@ -348,10 +380,12 @@ impl OrreryHeroView {
             hovered_target: None,
             hover_changed_at: None,
             reduced_motion_override: override_flag,
+            window_active: true,
+            activation_subscription: None,
             last_frame_instant: None,
+            ema_frame_dt_secs: 1.0 / 60.0,
             frame_scheduled: false,
-            cruise_timer_scheduled: false,
-            cruise_task: None,
+            cruise_skip_next: false,
             shared: Rc::new(RefCell::new(CanvasSharedState::default())),
             on_pool_click: None,
             on_agent_click: None,
@@ -720,32 +754,42 @@ impl OrreryHeroView {
         self.simulation.reduced_motion()
     }
 
-    /// 当前是否需要继续调度下一帧动画（`reduced_motion == true` 且静态时返回 `false`，零空转）。
+    /// 当前是否需要继续调度下一帧动画（失焦休眠或 `reduced_motion` 静态下返回 `false`，真正 0 FPS / 0 CPU）。
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        self.should_animate()
+        self.window_active && self.should_animate()
     }
 
-    /// 当前是否处于高频 60–120Hz 活跃动画状态（开场、姿态过渡、弹簧未整定、路由/星芒/涟漪或悬停过渡）。
+    /// 当前窗口是否处于前台聚焦状态（失焦时天体仪进入 0 FPS 休眠，零 CPU/GPU 占用）。
+    #[must_use]
+    pub fn is_window_active(&self) -> bool {
+        self.window_active
+    }
+
+    /// 当前是否处于高频原生 VSync（60–120Hz）活跃动画状态（开场、姿态过渡、弹簧未整定、路由/星芒/涟漪或悬停过渡）。
     #[must_use]
     pub fn is_high_rate_animating(&self) -> bool {
         self.needs_high_rate_frame()
     }
 
-    /// 当前是否已排入单个合并后的低频巡航定时器。
-    #[must_use]
-    pub fn is_cruise_timer_scheduled(&self) -> bool {
-        self.cruise_timer_scheduled
+    #[cfg(test)]
+    pub(crate) fn last_frame_dot_quads(&self) -> usize {
+        self.shared.borrow().last_frame_dot_quads
     }
 
-    /// 当前静默巡航定时器间隔（展开态 33ms ≈ 30fps，操作态 50ms ≈ 20fps）。
-    #[must_use]
-    pub fn cruise_interval(&self) -> Duration {
-        if self.simulation.morph_m() > 0.99 && self.simulation.pose() == CameraPose::Operational {
-            CRUISE_INTERVAL_OPERATIONAL
-        } else {
-            CRUISE_INTERVAL_EXPANDED
-        }
+    #[cfg(test)]
+    pub(crate) fn last_frame_dynamic_quads(&self) -> usize {
+        self.shared.borrow().last_frame_dynamic_quads
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdrop_rebuild_count(&self) -> usize {
+        self.shared.borrow().backdrop.rebuild_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_backdrop_image(&self) -> Option<Arc<RenderImage>> {
+        self.shared.borrow().backdrop.image.clone()
     }
 
     /// 当前游标指针显示的 TPS 数值。
@@ -836,8 +880,7 @@ impl OrreryHeroView {
             self.tps_spring.step(0.0, true);
             self.last_frame_instant = None;
             self.hover_changed_at = None;
-            self.cruise_timer_scheduled = false;
-            self.cruise_task = None;
+            self.cruise_skip_next = false;
         }
     }
 
@@ -874,7 +917,7 @@ impl OrreryHeroView {
         {
             self.hover_changed_at = None;
         }
-        if !self.should_animate() {
+        if !self.window_active || !self.should_animate() {
             self.last_frame_instant = None;
             return;
         }
@@ -888,11 +931,52 @@ impl OrreryHeroView {
         };
         self.last_frame_instant = Some(now);
         if dt > 0.0 {
+            // 仅用连续原生 VSync 帧间隔平滑估计屏幕刷新率（用于 120Hz ProMotion 巡航 2 分频锁 60fps）
+            if (0.004..=0.05).contains(&dt) && self.needs_high_rate_frame() {
+                self.ema_frame_dt_secs = self.ema_frame_dt_secs * 0.85 + dt * 0.15;
+            }
             let width = self.shared.borrow().last_viewport_width;
             let rm = self.simulation.reduced_motion();
             self.simulation.step(dt, width);
             self.tps_spring.step(dt, rm);
         }
+    }
+
+    /// 安排下一帧原生 VSync 回调：
+    /// - 失焦或 `reduced_motion` 静态：零排帧、零定时器（真正 0 FPS / 0% CPU / 0% GPU）；
+    /// - 聚焦高频活跃态：全速原生 VSync（60/120Hz）；
+    /// - 聚焦静默巡航态：原生 VSync 锁帧（彻底消除 33ms/50ms 非对齐定时器的 30fps/20fps 抖动；
+    ///   若检测到 >90Hz ProMotion 屏则按精确整数 2 分频稳锁 60fps）。
+    fn schedule_vsync_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.window_active || !self.should_animate() || self.frame_scheduled {
+            return;
+        }
+        self.frame_scheduled = true;
+        let weak = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.frame_scheduled = false;
+                this.window_active = window.is_window_active();
+                if !this.window_active || !this.should_animate() {
+                    this.last_frame_instant = None;
+                    this.cruise_skip_next = false;
+                    return;
+                }
+                if !this.needs_high_rate_frame()
+                    && this.ema_frame_dt_secs < HIGH_REFRESH_DT_THRESHOLD_SECS
+                {
+                    this.cruise_skip_next = !this.cruise_skip_next;
+                    if this.cruise_skip_next {
+                        // 120Hz ProMotion 静默巡航：跳过奇数帧，立即挂载下一 VSync（精准 60fps 零抖动）
+                        this.schedule_vsync_frame(window, cx);
+                        return;
+                    }
+                } else {
+                    this.cruise_skip_next = false;
+                }
+                cx.notify();
+            });
+        });
     }
 
     fn handle_hit_click(&mut self, target: HitTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -956,49 +1040,33 @@ impl OrreryHeroView {
 
 impl Render for OrreryHeroView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 首次渲染时订阅窗口激活/失焦事件，确保失焦立刻 0 FPS 休眠、回焦瞬间无缝唤醒
+        if self.activation_subscription.is_none() {
+            self.activation_subscription =
+                Some(cx.observe_window_activation(window, |this, window, cx| {
+                    let active = window.is_window_active();
+                    if this.window_active != active {
+                        this.window_active = active;
+                        this.last_frame_instant = None;
+                        this.cruise_skip_next = false;
+                        if active && this.should_animate() {
+                            cx.notify();
+                        }
+                    }
+                }));
+        }
+        self.window_active = window.is_window_active();
+
         let effective_rm = self
             .reduced_motion_override
             .unwrap_or_else(|| cx.reduce_motion());
         self.apply_effective_reduced_motion(effective_rm);
         self.advance_wall_clock();
 
-        if self.needs_high_rate_frame() {
-            // 活跃交互/动画期取消低频巡航定时器，切回 60–120Hz `on_next_frame`
-            if self.cruise_timer_scheduled {
-                self.cruise_timer_scheduled = false;
-                self.cruise_task = None;
-            }
-            if !self.frame_scheduled {
-                self.frame_scheduled = true;
-                let weak = cx.weak_entity();
-                window.on_next_frame(move |_window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.frame_scheduled = false;
-                        if this.should_animate() {
-                            cx.notify();
-                        }
-                    });
-                });
-            }
-        } else if self.should_animate() {
-            // 静默巡航期：单次合并后台定时器（展开 ~30fps / 操作 86px ~20fps），严禁定时器堆叠
-            if !self.cruise_timer_scheduled && !self.frame_scheduled {
-                self.cruise_timer_scheduled = true;
-                let delay = self.cruise_interval();
-                self.cruise_task = Some(cx.spawn(async move |weak, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = weak.update(cx, |this, cx| {
-                        this.cruise_timer_scheduled = false;
-                        this.cruise_task = None;
-                        if this.should_animate() {
-                            cx.notify();
-                        }
-                    });
-                }));
-            }
+        if self.window_active && self.should_animate() {
+            self.schedule_vsync_frame(window, cx);
         } else {
-            self.cruise_timer_scheduled = false;
-            self.cruise_task = None;
+            self.cruise_skip_next = false;
         }
 
         let tokens = zp_tokens(cx);
@@ -1096,28 +1164,43 @@ impl Render for OrreryHeroView {
                         }
                     };
 
-                    // 1. 椭圆视场底色（10 层平滑步进纯色椭圆带，零光晕/零模糊）
-                    paint_void_backdrop(bounds, &palette, window);
+                    let mut state_guard = shared_paint.borrow_mut();
+                    let state = &mut *state_guard;
 
-                    // 2. 缓存的 10px 测量点阵 + 零切缝半色调过渡带（仅在活跃涟漪半径内局部扰动）
-                    {
-                        let state = shared_paint.borrow();
-                        paint_dot_matrix_and_halftone(
-                            bounds,
-                            &state.dot_grid,
-                            &prepaint.ripples,
-                            prepaint.frame.plate_x,
-                            prepaint.frame.morph_m,
-                            prepaint.scale_factor,
-                            &palette,
-                            &tokens.colors,
-                            window,
-                        );
-                    }
+                    // 1. 预烘焙 2× Retina 离屏底图（逐像素平滑椭圆视场 + ~5000 引力透镜点阵 + 176px/132px 零切缝半色调底板）：
+                    //    稳态每帧仅 1 次 `window.paint_image`（< 0.05ms GPU），0 `paint_quad`、0 `paint_path`！
+                    paint_prebaked_backdrop(
+                        bounds,
+                        &mut state.backdrop,
+                        &state.dot_grid,
+                        prepaint.frame.plate_x,
+                        prepaint.frame.morph_m,
+                        prepaint.scale_factor,
+                        mode.is_dark(),
+                        &palette,
+                        &tokens.colors,
+                        window,
+                    );
 
-                    // 3. 三环后半段（depth < 0：三维倾角合批弧 + 6 桶合批刻度 + 360 粒子带）
-                    paint_rings_half(
-                        bounds.origin,
+                    // 2. 活跃涟漪局部包围盒叠加层（无涟漪时直接返回，发射 0 个点阵 quad！）
+                    let dot_quads = paint_ripple_dot_overlay(
+                        bounds,
+                        &state.dot_grid,
+                        &mut state.ripple_visit_marks,
+                        &mut state.ripple_visit_gen,
+                        &prepaint.ripples,
+                        prepaint.frame.morph_m,
+                        prepaint.scale_factor,
+                        &palette,
+                        &tokens.colors,
+                        window,
+                    );
+                    state.last_frame_dot_quads = dot_quads;
+                    let mut dynamic_quads = dot_quads;
+
+                    // 3. 三环后半段（depth < 0：三维倾角合批弧 + 6 桶合批刻度 + 精简粒子带）
+                    dynamic_quads += paint_rings_half(
+                        bounds,
                         &prepaint.frame,
                         mode,
                         &tokens.colors,
@@ -1145,8 +1228,7 @@ impl Render for OrreryHeroView {
                     );
 
                     // 6. ZenPie 4-Path 折面点云核心（2 暗面 + 2 实面 + 对角高光带 + :3625 端口读数）
-                    let mut state = shared_paint.borrow_mut();
-                    paint_core_point_cloud(
+                    dynamic_quads += paint_core_point_cloud(
                         bounds,
                         &prepaint.frame,
                         &palette,
@@ -1159,8 +1241,8 @@ impl Render for OrreryHeroView {
                     );
 
                     // 7. 三环前半段（depth >= 0）与合批纪元对齐线
-                    paint_rings_half(
-                        bounds.origin,
+                    dynamic_quads += paint_rings_half(
+                        bounds,
                         &prepaint.frame,
                         mode,
                         &tokens.colors,
@@ -1236,7 +1318,17 @@ impl Render for OrreryHeroView {
                         window,
                         cx,
                     );
-                    drop(state);
+                    dynamic_quads += prepaint.frame.tools.len()
+                        + prepaint
+                            .frame
+                            .pools
+                            .iter()
+                            .map(|p| p.satellites.len())
+                            .sum::<usize>()
+                        + prepaint.frame.agents.len()
+                        + VERNIER_TICK_COUNT;
+                    state.last_frame_dynamic_quads = dynamic_quads;
+                    drop(state_guard);
 
                     // 13. 节流指针悬停与点击分发（仅在命中目标变化时通知视图重绘，空白移动零重绘）
                     let hitbox_move = prepaint.hitbox.clone();
@@ -1657,88 +1749,190 @@ fn build_filled_ellipse(center: Point<Pixels>, rx: f64, ry: f64) -> Option<gpui_
     builder.build().ok()
 }
 
-/// Layer 0: 绘制铺满整个 Hero 的弱椭圆视场底色（10 层平滑步进纯色椭圆带，零光晕/零模糊）。
-fn paint_void_backdrop(bounds: Bounds<Pixels>, palette: &OrreryPalette, window: &mut Window) {
-    window.paint_quad(fill(bounds, rgba_to_hsla(palette.backdrop_edge)));
+/// 将 sRGB `[r, g, b, a]` 打包为 GPUI `RenderImage` 所需的直通 Alpha BGRA `[b, g, r, a]` 字节序。
+///
+/// 经对照 `gpui-pre-0.3.16/src/assets.rs:42`（"A cached and processed image, in BGRA format"）、
+/// `gpui-pre-0.3.16/src/platform.rs:3562-3567`（`pixel.swap(0, 2)`）与
+/// `gpui-pre-apple-0.3.16/src/metal_atlas.rs:308`（`MTLPixelFormat::BGRA8Unorm` + 直通 Alpha 混合）核实，
+/// 确保浅色/深色主题离屏渲染 100% 像素级准确。
+#[inline]
+pub(crate) const fn pack_rgba_to_gpui_bgra(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
+    [b, g, r, a]
+}
 
-    let w = f64::from(bounds.size.width);
-    let h = f64::from(bounds.size.height);
-    if w <= 1.0 || h <= 1.0 {
+#[inline]
+fn hsla_to_rgb_u8(c: Hsla) -> [u8; 3] {
+    let rgba: Rgba = c.into();
+    [
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+#[inline]
+fn rgb_u8_bits(rgb: [u8; 3]) -> u32 {
+    (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
+}
+
+/// 将 100% 不透明矩形 `[x0, y0, x1, y1]` 直接盖印到 BGRA 离屏缓冲（用于实面底板与半色调过渡方格）。
+#[inline]
+fn stamp_opaque_rect_bgra(
+    buf: &mut [u8],
+    w_dev: usize,
+    h_dev: usize,
+    rect: [i32; 4],
+    bgra: [u8; 4],
+) {
+    let min_x = rect[0].clamp(0, w_dev as i32) as usize;
+    let min_y = rect[1].clamp(0, h_dev as i32) as usize;
+    let max_x = rect[2].clamp(0, w_dev as i32) as usize;
+    let max_y = rect[3].clamp(0, h_dev as i32) as usize;
+    if min_x >= max_x || min_y >= max_y {
         return;
     }
-
-    let center = point(
-        bounds.origin.x + px((w * f64::from(palette.backdrop_center_x_ratio)) as f32),
-        bounds.origin.y + px((h * 0.50) as f32),
-    );
-    let max_rx = w * f64::from(palette.backdrop_ellipse_width_ratio);
-    let max_ry = h * f64::from(palette.backdrop_ellipse_height_ratio);
-    let mid_stop = palette.backdrop_mid_stop.clamp(0.1, 0.9);
-
-    for band in (0..BACKDROP_ELLIPSE_BANDS).rev() {
-        let frac = (band as f32 + 1.0) / (BACKDROP_ELLIPSE_BANDS as f32);
-        // 轻微平滑步进：外环稍疏、中心稍密，10 层即可保持柔顺的视场亮度渐变
-        let r_norm = frac.powf(0.92);
-        let rgba = if r_norm <= mid_stop {
-            let local_t = r_norm / mid_stop;
-            lerp_rgba(palette.backdrop_center, palette.backdrop_mid, local_t)
-        } else {
-            let local_t = (r_norm - mid_stop) / (1.0 - mid_stop);
-            lerp_rgba(palette.backdrop_mid, palette.backdrop_edge, local_t)
-        };
-        let rx = max_rx * f64::from(r_norm);
-        let ry = max_ry * f64::from(r_norm);
-        if let Some(path) = build_filled_ellipse(center, rx, ry) {
-            window.paint_path(path, rgba_to_hsla(rgba));
+    for y in min_y..max_y {
+        let row_start = y * w_dev;
+        for x in min_x..max_x {
+            let off = (row_start + x) * 4;
+            buf[off..off + 4].copy_from_slice(&bgra);
         }
     }
 }
 
-/// Layer 1: 绘制缓存的 10px 测量点阵与零切缝半色调过渡带（静默帧零三角/开方计算，仅在活跃涟漪半径内局部扰动）。
+/// 将半透明点阵方点 `[x0, y0, x1, y1]` 以精确直通 Alpha-Over 混合进不透明 BGRA 离屏缓冲（2× Retina 像素锐利）。
+#[inline]
+fn blend_rect_bgra(
+    buf: &mut [u8],
+    w_dev: usize,
+    h_dev: usize,
+    rect: [i32; 4],
+    src_bgr: [f32; 3],
+    alpha: f32,
+) {
+    let min_x = rect[0].clamp(0, w_dev as i32) as usize;
+    let min_y = rect[1].clamp(0, h_dev as i32) as usize;
+    let max_x = rect[2].clamp(0, w_dev as i32) as usize;
+    let max_y = rect[3].clamp(0, h_dev as i32) as usize;
+    if min_x >= max_x || min_y >= max_y || alpha <= 0.001 {
+        return;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    let inv_a = 1.0 - a;
+    let sb = src_bgr[0] * a;
+    let sg = src_bgr[1] * a;
+    let sr = src_bgr[2] * a;
+    for y in min_y..max_y {
+        let row_start = y * w_dev;
+        for x in min_x..max_x {
+            let off = (row_start + x) * 4;
+            buf[off] = (sb + f32::from(buf[off]) * inv_a).round() as u8;
+            buf[off + 1] = (sg + f32::from(buf[off + 1]) * inv_a).round() as u8;
+            buf[off + 2] = (sr + f32::from(buf[off + 2]) * inv_a).round() as u8;
+            buf[off + 3] = 255;
+        }
+    }
+}
+
+/// 离屏预烘焙完整 2× Retina 天体仪静态背景（单张 `Arc<RenderImage>`，直通 BGRA 格式）：
+/// 1. 逐像素平滑径向椭圆视场渐变（彻底消除 10 层离散贝塞尔阶梯感，且每帧 0 `paint_path`）；
+/// 2. 全部 ~5,000 颗引力透镜 10px 测量点阵（确定性 CMB 颗粒，2× Retina 像素锐利）；
+/// 3. 100% 不透明 `176px` 实面底板 + `132px` 零切缝半色调过渡带。
 #[allow(clippy::too_many_arguments)]
-fn paint_dot_matrix_and_halftone(
-    bounds: Bounds<Pixels>,
-    dot_grid: &CachedBaseDotGrid,
-    ripples: &[DirectionalRipple],
-    plate_x: f64,
-    morph_m: f64,
+pub(crate) fn bake_backdrop_render_image(
+    width_px: f64,
+    height_px: f64,
     scale_factor: f64,
     palette: &OrreryPalette,
-    colors: &ColorTokens,
-    window: &mut Window,
-) {
-    let base_dot = rgba_to_hsla(palette.grid_dot);
-    let base_alpha = palette.grid_dot.a;
-    let origin = bounds.origin;
-    let viewport_w = f64::from(bounds.size.width);
+    slab_rgb: [u8; 3],
+    dot_grid: &CachedBaseDotGrid,
+    plate_x: f64,
+    morph_m: f64,
+) -> Arc<RenderImage> {
+    let w_logical = width_px.max(1.0);
+    let h_logical = height_px.max(1.0);
+    let bake_scale = scale_factor.clamp(1.0, 2.0);
+    let w_dev = ((w_logical * bake_scale).round() as u32).clamp(1, MAX_BACKDROP_TEX_WIDTH) as usize;
+    let h_dev =
+        ((h_logical * bake_scale).round() as u32).clamp(1, MAX_BACKDROP_TEX_HEIGHT) as usize;
+    let sx = (w_dev as f64) / w_logical;
+    let sy = (h_dev as f64) / h_logical;
+
+    let mut raw = vec![0u8; w_dev * h_dev * 4];
+
+    // Pass 1: 逐像素平滑径向椭圆视场渐变（预计算 nx² / ny²，内层零除法）
+    let cx = w_logical * f64::from(palette.backdrop_center_x_ratio);
+    let cy = h_logical * 0.50;
+    let inv_rx = 1.0 / (w_logical * f64::from(palette.backdrop_ellipse_width_ratio)).max(1.0);
+    let inv_ry = 1.0 / (h_logical * f64::from(palette.backdrop_ellipse_height_ratio)).max(1.0);
+    let mid_stop = palette.backdrop_mid_stop.clamp(0.1, 0.9);
+    let inv_mid = 1.0 / mid_stop;
+    let inv_tail = 1.0 / (1.0 - mid_stop);
+
+    let c0_r = palette.backdrop_center.r * 255.0;
+    let c0_g = palette.backdrop_center.g * 255.0;
+    let c0_b = palette.backdrop_center.b * 255.0;
+    let c1_r = palette.backdrop_mid.r * 255.0;
+    let c1_g = palette.backdrop_mid.g * 255.0;
+    let c1_b = palette.backdrop_mid.b * 255.0;
+    let c2_r = palette.backdrop_edge.r * 255.0;
+    let c2_g = palette.backdrop_edge.g * 255.0;
+    let c2_b = palette.backdrop_edge.b * 255.0;
+
+    let mut nx_sq = Vec::with_capacity(w_dev);
+    for x in 0..w_dev {
+        let lx = (x as f64 + 0.5) / sx;
+        let nx = ((lx - cx) * inv_rx) as f32;
+        nx_sq.push(nx * nx);
+    }
+    let mut ny_sq = Vec::with_capacity(h_dev);
+    for y in 0..h_dev {
+        let ly = (y as f64 + 0.5) / sy;
+        let ny = ((ly - cy) * inv_ry) as f32;
+        ny_sq.push(ny * ny);
+    }
+
+    for (y, &ny2) in ny_sq.iter().enumerate() {
+        let row_off = y * w_dev * 4;
+        for (x, &nx2) in nx_sq.iter().enumerate() {
+            let r_norm = (nx2 + ny2).sqrt().min(1.0);
+            let (r, g, b) = if r_norm <= mid_stop {
+                let t = r_norm * inv_mid;
+                (
+                    c0_r + (c1_r - c0_r) * t,
+                    c0_g + (c1_g - c0_g) * t,
+                    c0_b + (c1_b - c0_b) * t,
+                )
+            } else {
+                let t = (r_norm - mid_stop) * inv_tail;
+                (
+                    c1_r + (c2_r - c1_r) * t,
+                    c1_g + (c2_g - c1_g) * t,
+                    c1_b + (c2_b - c1_b) * t,
+                )
+            };
+            let px_bytes = pack_rgba_to_gpui_bgra(
+                r.round().clamp(0.0, 255.0) as u8,
+                g.round().clamp(0.0, 255.0) as u8,
+                b.round().clamp(0.0, 255.0) as u8,
+                255,
+            );
+            let off = row_off + x * 4;
+            raw[off..off + 4].copy_from_slice(&px_bytes);
+        }
+    }
+
+    // Pass 2: 将全部 ~5,000 颗引力透镜点阵与零切缝半色调方格直接烘焙进同一离屏底图
+    let dot_r = (palette.grid_dot.r * 255.0).clamp(0.0, 255.0);
+    let dot_g = (palette.grid_dot.g * 255.0).clamp(0.0, 255.0);
+    let dot_b = (palette.grid_dot.b * 255.0).clamp(0.0, 255.0);
+    let slab_bgra = pack_rgba_to_gpui_bgra(slab_rgb[0], slab_rgb[1], slab_rgb[2], 255);
     let max_paint_y = if morph_m > 0.99 {
         HERO_HEIGHT_OPERATIONAL_PX as f32
     } else {
-        f32::from(bounds.size.height) + 5.0
+        h_logical as f32 + 5.0
     };
 
-    // 1. 实面底板随 morph_m 从左侧平滑滑入（plate_x: -132 -> +176），彻底消除 morph_m >= 0.99 的硬跳变
-    if plate_x > 0.0 {
-        let slab_w = plate_x.min(viewport_w) as f32;
-        let slab_rect = Bounds::new(origin, size(px(slab_w), bounds.size.height));
-        window.paint_quad(fill(slab_rect, colors.slab));
-    }
-
-    // 2. 预计算全部活跃涟漪的总包围盒（无涟漪时直接走纯缓存快路径）
-    let mut rip_min_x = f32::INFINITY;
-    let mut rip_max_x = f32::NEG_INFINITY;
-    let mut rip_min_y = f32::INFINITY;
-    let mut rip_max_y = f32::NEG_INFINITY;
-    for ripple in ripples {
-        let reach = ripple.max_influence_radius() as f32;
-        rip_min_x = rip_min_x.min(ripple.origin.x as f32 - reach);
-        rip_max_x = rip_max_x.max(ripple.origin.x as f32 + reach);
-        rip_min_y = rip_min_y.min(ripple.origin.y as f32 - reach);
-        rip_max_y = rip_max_y.max(ripple.origin.y as f32 + reach);
-    }
-    let has_ripples = !ripples.is_empty() && rip_min_x <= rip_max_x;
-
-    // 3. 半色调过渡带（100% 不透明 slab 方格 10px -> 0px）+ 虚材质宇宙点阵（跳过 alpha < 0.015 与操作态越界点）
     for dot in &dot_grid.dots {
         if dot.grid_y > max_paint_y {
             continue;
@@ -1749,117 +1943,284 @@ fn paint_dot_matrix_and_halftone(
                 continue;
             }
             if dot.halftone_side_px >= 0.25 {
-                let rect = square_bounds_centered(
-                    origin,
-                    Vec2::new(f64::from(dot.grid_x), f64::from(dot.grid_y)),
-                    f64::from(dot.halftone_side_px),
-                );
-                window.paint_quad(fill(rect, colors.slab));
+                let cx_dev = f64::from(dot.grid_x) * sx;
+                let cy_dev = f64::from(dot.grid_y) * sy;
+                let half_w = f64::from(dot.halftone_side_px) * 0.5 * sx;
+                let half_h = f64::from(dot.halftone_side_px) * 0.5 * sy;
+                let x0 = (cx_dev - half_w).round() as i32;
+                let y0 = (cy_dev - half_h).round() as i32;
+                let x1 = ((cx_dev + half_w).round() as i32).max(x0 + 1);
+                let y1 = ((cy_dev + half_h).round() as i32).max(y0 + 1);
+                stamp_opaque_rect_bgra(&mut raw, w_dev, h_dev, [x0, y0, x1, y1], slab_bgra);
             }
             if u > 0.92 {
                 continue;
             }
         }
-
-        // 位于全部活跃涟漪包围盒之外：直接复用预计算缓存，零三角/开方/指数运算
-        if !has_ripples
-            || dot.grid_x < rip_min_x
-            || dot.grid_x > rip_max_x
-            || dot.grid_y < rip_min_y
-            || dot.grid_y > rip_max_y
-        {
-            if dot.base_alpha < 0.015 {
-                continue;
-            }
-            let rect = square_bounds_centered(
-                origin,
-                Vec2::new(f64::from(dot.lensed_x), f64::from(dot.lensed_y)),
-                f64::from(dot.base_size_px),
-            );
-            window.paint_quad(fill(rect, base_dot.alpha(dot.base_alpha)));
+        if dot.base_alpha < 0.015 {
             continue;
         }
-
-        // 仅对落在活跃涟漪半径内的局部点评估波动位移、增亮与状态染色
-        let base_pos = Vec2::new(f64::from(dot.grid_x), f64::from(dot.grid_y));
-        let mut disp = Vec2::default();
-        let mut ripple_boost = 0.0_f64;
-        let mut best_ripple_energy = 0.0_f64;
-        let mut tint = NodeStatus::Neutral;
-        for ripple in ripples {
-            let (r_disp, r_energy) = ripple.sample_at(base_pos);
-            if r_energy > 1e-4 {
-                disp = disp + r_disp;
-                ripple_boost += r_energy;
-                if ripple.status != NodeStatus::Neutral && r_energy > best_ripple_energy {
-                    best_ripple_energy = r_energy;
-                    tint = ripple.status;
-                }
-            }
-        }
-
-        if ripple_boost <= 1e-4 {
-            if dot.base_alpha < 0.015 {
-                continue;
-            }
-            let rect = square_bounds_centered(
-                origin,
-                Vec2::new(f64::from(dot.lensed_x), f64::from(dot.lensed_y)),
-                f64::from(dot.base_size_px),
-            );
-            window.paint_quad(fill(rect, base_dot.alpha(dot.base_alpha)));
-            continue;
-        }
-
-        let fade_out = (1.0 - u).clamp(0.0, 1.0);
-        let core_a = dot.core_alpha;
-        let color = match tint {
-            NodeStatus::Neutral => {
-                let boosted = (dot.base_alpha
-                    + base_alpha * (ripple_boost as f32) * 1.55 * core_a * fade_out)
-                    .clamp(0.0, 0.78);
-                base_dot.alpha(boosted)
-            }
-            status => {
-                let s_color = status_color(status, colors, base_dot);
-                let ripple_alpha = ((base_alpha * 1.4
-                    + (ripple_boost as f32 * 1.55 * core_a).max(0.0) * 0.42)
-                    * fade_out)
-                    .clamp(0.0, 0.78);
-                s_color.alpha(ripple_alpha)
-            }
-        };
-        if color.a < 0.015 {
-            continue;
-        }
-        let side = if ripple_boost > 0.40 {
-            2.0_f64
-        } else if ripple_boost > 0.16 {
-            f64::from(dot.base_size_px).max(1.5)
-        } else {
-            f64::from(dot.base_size_px)
-        };
-        let pos = Vec2::new(
-            snap_to_device_pixel(f64::from(dot.lensed_x) + disp.x, scale_factor),
-            snap_to_device_pixel(f64::from(dot.lensed_y) + disp.y, scale_factor),
+        let cx_dev = f64::from(dot.lensed_x) * sx;
+        let cy_dev = f64::from(dot.lensed_y) * sy;
+        let side_w = (f64::from(dot.base_size_px) * sx).round().max(1.0) as i32;
+        let side_h = (f64::from(dot.base_size_px) * sy).round().max(1.0) as i32;
+        let x0 = (cx_dev - f64::from(side_w) * 0.5).round() as i32;
+        let y0 = (cy_dev - f64::from(side_h) * 0.5).round() as i32;
+        blend_rect_bgra(
+            &mut raw,
+            w_dev,
+            h_dev,
+            [x0, y0, x0 + side_w, y0 + side_h],
+            [dot_b, dot_g, dot_r],
+            dot.base_alpha,
         );
-        let rect = square_bounds_centered(origin, pos, side);
-        window.paint_quad(fill(rect, color));
     }
+
+    // Pass 3: 100% 不透明实面底板（plate_x > 0 时平滑滑入，精确裁齐右边界）
+    if plate_x > 0.0 {
+        let slab_right = (plate_x.min(w_logical) * sx).round() as i32;
+        stamp_opaque_rect_bgra(
+            &mut raw,
+            w_dev,
+            h_dev,
+            [0, 0, slab_right, h_dev as i32],
+            slab_bgra,
+        );
+    }
+
+    let rgba_img = RgbaImage::from_raw(w_dev as u32, h_dev as u32, raw)
+        .expect("backdrop BGRA buffer size matches w_dev * h_dev * 4");
+    Arc::new(RenderImage::new(vec![Frame::new(rgba_img)]))
 }
 
-/// 按前后深度（`front_half == false` 为核心后方，`true` 为核心前方）绘制三维倾角三环、6 桶合批精密刻度与 360 粒子带。
+/// Layer 0+1: 绘制预烘焙 2× Retina 离屏静态底图（每帧仅 1 次 `window.paint_image`，稳态 0 重建、0 quad、0 path）。
+#[allow(clippy::too_many_arguments)]
+fn paint_prebaked_backdrop(
+    bounds: Bounds<Pixels>,
+    cache: &mut CachedBackdropImage,
+    dot_grid: &CachedBaseDotGrid,
+    plate_x: f64,
+    morph_m: f64,
+    scale_factor: f64,
+    is_dark: bool,
+    palette: &OrreryPalette,
+    colors: &ColorTokens,
+    window: &mut Window,
+) {
+    let w = f64::from(bounds.size.width);
+    let h = f64::from(bounds.size.height);
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+
+    let slab_rgb = hsla_to_rgb_u8(colors.slab);
+    let morph_bucket = if morph_m <= 0.005 {
+        0
+    } else if morph_m >= 0.995 {
+        100
+    } else {
+        (morph_m.clamp(0.0, 1.0) * 100.0).round() as i32
+    };
+    let key = BackdropCacheKey {
+        width_px: w.round() as i32,
+        height_px: h.round() as i32,
+        morph_bucket,
+        is_dark,
+        scale_hundredths: (scale_factor.clamp(1.0, 2.0) * 100.0).round() as i32,
+        slab_rgba_bits: rgb_u8_bits(slab_rgb),
+    };
+
+    let image = if cache.key == Some(key)
+        && let Some(existing) = cache.image.as_ref()
+    {
+        existing.clone()
+    } else {
+        let baked = bake_backdrop_render_image(
+            w,
+            h,
+            scale_factor,
+            palette,
+            slab_rgb,
+            dot_grid,
+            plate_x,
+            morph_m,
+        );
+        if let Some(old_img) = cache.image.replace(baked.clone()) {
+            let _ = window.drop_image(old_img);
+        }
+        cache.key = Some(key);
+        cache.rebuild_count += 1;
+        baked
+    };
+
+    let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+}
+
+/// Layer 1b: 仅在活跃涟漪的紧凑包围盒 `[cx - r_outer, cx + r_outer] × [cy - r_outer, cy + r_outer]` 内叠加局部扰动点阵；
+/// 无活跃涟漪时直接返回 `0`（静默帧发射 **0** 个点阵 quad！）。
+#[allow(clippy::too_many_arguments)]
+fn paint_ripple_dot_overlay(
+    bounds: Bounds<Pixels>,
+    dot_grid: &CachedBaseDotGrid,
+    visit_marks: &mut Vec<u32>,
+    visit_gen: &mut u32,
+    ripples: &[DirectionalRipple],
+    morph_m: f64,
+    scale_factor: f64,
+    palette: &OrreryPalette,
+    colors: &ColorTokens,
+    window: &mut Window,
+) -> usize {
+    if ripples.is_empty() || dot_grid.cols == 0 || dot_grid.rows == 0 {
+        return 0;
+    }
+
+    let base_dot = rgba_to_hsla(palette.grid_dot);
+    let base_alpha = palette.grid_dot.a;
+    let origin = bounds.origin;
+    let max_paint_y = if morph_m > 0.99 {
+        HERO_HEIGHT_OPERATIONAL_PX as f32
+    } else {
+        f32::from(bounds.size.height) + 5.0
+    };
+
+    let total_cells = dot_grid.cols * dot_grid.rows;
+    if visit_marks.len() < total_cells {
+        visit_marks.resize(total_cells, 0);
+    }
+    *visit_gen = visit_gen.wrapping_add(1);
+    if *visit_gen == 0 {
+        visit_marks.fill(0);
+        *visit_gen = 1;
+    }
+    let gen_tag = *visit_gen;
+    let max_col = dot_grid.cols - 1;
+    let max_row = dot_grid.rows - 1;
+    let mut emitted_quads = 0usize;
+
+    for active_ripple in ripples {
+        let reach = active_ripple.max_influence_radius();
+        if reach <= 0.5 {
+            continue;
+        }
+        let min_x = active_ripple.origin.x - reach;
+        let max_x = active_ripple.origin.x + reach;
+        let min_y = active_ripple.origin.y - reach;
+        let max_y = active_ripple.origin.y + reach;
+
+        let col_start = ((min_x - dot_grid.ox) / DOT_GRID_SPACING_PX)
+            .floor()
+            .max(0.0) as usize;
+        let col_end = (((max_x - dot_grid.ox) / DOT_GRID_SPACING_PX)
+            .ceil()
+            .max(0.0) as usize)
+            .min(max_col);
+        let row_start = ((min_y - dot_grid.oy) / DOT_GRID_SPACING_PX)
+            .floor()
+            .max(0.0) as usize;
+        let row_end = (((max_y - dot_grid.oy) / DOT_GRID_SPACING_PX)
+            .ceil()
+            .max(0.0) as usize)
+            .min(max_row);
+
+        if col_start > col_end || row_start > row_end {
+            continue;
+        }
+
+        for row in row_start..=row_end {
+            let row_offset = row * dot_grid.cols;
+            for col in col_start..=col_end {
+                let cell_idx = row_offset + col;
+                if visit_marks[cell_idx] == gen_tag {
+                    continue;
+                }
+                visit_marks[cell_idx] = gen_tag;
+
+                let Some(dot) = dot_grid.dot_at(col, row) else {
+                    continue;
+                };
+                if dot.grid_y > max_paint_y || dot.halftone_coverage > 0.92 {
+                    continue;
+                }
+
+                let base_pos = Vec2::new(f64::from(dot.grid_x), f64::from(dot.grid_y));
+                let mut disp = Vec2::default();
+                let mut ripple_boost = 0.0_f64;
+                let mut best_ripple_energy = 0.0_f64;
+                let mut tint = NodeStatus::Neutral;
+                for ripple in ripples {
+                    let (r_disp, r_energy) = ripple.sample_at(base_pos);
+                    if r_energy > 1e-4 {
+                        disp = disp + r_disp;
+                        ripple_boost += r_energy;
+                        if ripple.status != NodeStatus::Neutral && r_energy > best_ripple_energy {
+                            best_ripple_energy = r_energy;
+                            tint = ripple.status;
+                        }
+                    }
+                }
+                if ripple_boost <= 1e-4 {
+                    continue;
+                }
+
+                let fade_out = (1.0 - dot.halftone_coverage).clamp(0.0, 1.0);
+                let core_a = dot.core_alpha;
+                let color = match tint {
+                    NodeStatus::Neutral => {
+                        let boosted = (dot.base_alpha
+                            + base_alpha * (ripple_boost as f32) * 1.55 * core_a * fade_out)
+                            .clamp(0.0, 0.78);
+                        base_dot.alpha(boosted)
+                    }
+                    status => {
+                        let s_color = status_color(status, colors, base_dot);
+                        let ripple_alpha = ((base_alpha * 1.4
+                            + (ripple_boost as f32 * 1.55 * core_a).max(0.0) * 0.42)
+                            * fade_out)
+                            .clamp(0.0, 0.78);
+                        s_color.alpha(ripple_alpha)
+                    }
+                };
+                if color.a < 0.015 {
+                    continue;
+                }
+                let side = if ripple_boost > 0.40 {
+                    2.0_f64
+                } else if ripple_boost > 0.16 {
+                    f64::from(dot.base_size_px).max(1.5)
+                } else {
+                    f64::from(dot.base_size_px)
+                };
+                let pos = Vec2::new(
+                    snap_to_device_pixel(f64::from(dot.lensed_x) + disp.x, scale_factor),
+                    snap_to_device_pixel(f64::from(dot.lensed_y) + disp.y, scale_factor),
+                );
+                let rect = square_bounds_centered(origin, pos, side);
+                window.paint_quad(fill(rect, color));
+                emitted_quads += 1;
+            }
+        }
+    }
+
+    emitted_quads
+}
+
+/// 按前后深度（`front_half == false` 为核心后方，`true` 为核心前方）绘制三维倾角三环、6 桶合批精密刻度与精简粒子带。
+///
+/// 返回本半球绘制的粒子 quad 数量（供稳态原语预算校验）。
 fn paint_rings_half(
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     frame: &OrreryFrame,
     mode: ThemeMode,
     colors: &ColorTokens,
     front_half: bool,
     window: &mut Window,
-) {
+) -> usize {
+    let origin = bounds.origin;
     let fade_ops = (1.0 - 0.68 * frame.morph_m) as f32;
     let light_k = light_weight_boost(mode);
     let tick_ops = (1.0 - frame.morph_m).clamp(0.0, 1.0) as f32;
+    let mut emitted_quads = 0usize;
 
     // 6 档刻度合批桶（单半球最多 6 次 paint_path，双半球合计 ≤ 12 次，替代 ~121 次逐条提交）：
     // 0..=2: minor (0.7px) 低/中/高景深；3..=4: major (1.0px) 低/高景深；5: epoch (1.2px)
@@ -1876,8 +2237,8 @@ fn paint_rings_half(
                 origin, frame, ring, front_half, fade_ops, light_k, colors.ink, window,
             );
         } else {
-            paint_ring_ii_particles_half(
-                origin, frame, ring, front_half, light_k, colors.ink, window,
+            emitted_quads += paint_ring_ii_particles_half(
+                bounds, frame, ring, front_half, light_k, colors.ink, window,
             );
         }
 
@@ -1969,6 +2330,7 @@ fn paint_rings_half(
             window.paint_path(path, colors.ink.alpha(bucket_alpha.clamp(0.0, 0.95)));
         }
     }
+    emitted_quads
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2058,35 +2420,51 @@ fn paint_stroked_ring_half(
 }
 
 fn paint_ring_ii_particles_half(
-    origin: Point<Pixels>,
+    bounds: Bounds<Pixels>,
     frame: &OrreryFrame,
     ring: &RingSnapshot,
     front_half: bool,
     light_k: f32,
     ink: Hsla,
     window: &mut Window,
-) {
+) -> usize {
+    let origin = bounds.origin;
+    let max_x = f64::from(bounds.size.width) + 2.0;
+    let max_y = f64::from(bounds.size.height) + 2.0;
+    let min_x = frame.plate_x.max(-2.0);
     let belt_fade = ((1.0 - 0.7 * frame.morph_m) * ring.draw_progress) as f32;
     if belt_fade <= 0.01 {
-        return;
+        return 0;
     }
+    let mut emitted = 0usize;
     for particle in &ring.particles {
         if (particle.depth >= 0.0) != front_half {
+            continue;
+        }
+        if particle.position.x < min_x
+            || particle.position.x > max_x
+            || particle.position.y < -2.0
+            || particle.position.y > max_y
+        {
             continue;
         }
         let facing = particle.depth as f32;
         let al = if particle.depth >= 0.0 {
             0.15 + 0.28 * facing
         } else {
-            0.06 + 0.04 * (1.0 + facing)
+            // 后半球按二次景深平滑衰减并跳过不可见微粒（alpha < 0.03），保持前景粒子带锐利且稳态总 quad 远低于 900
+            let back = (1.0 + facing).clamp(0.0, 1.0);
+            0.045 * back * back
         };
         let alpha = (al * belt_fade * light_k).clamp(0.0, 0.85);
-        if alpha < 0.008 {
+        if alpha < 0.03 {
             continue;
         }
         let rect = square_bounds_centered(origin, particle.position, particle.size.as_px());
         window.paint_quad(fill(rect, ink.alpha(alpha)));
+        emitted += 1;
     }
+    emitted
 }
 
 /// 绘制西侧子午弧（锚定西侧 Agent 节点，操作态随 1 - m 平滑淡出）。
@@ -2377,6 +2755,8 @@ fn stroke_dashed_polyline(
 }
 
 /// Layer 5: 绘制 ZenPie 4-Path 折面点云核心与 `:3625` 端口读数（无底座、无徽章、无外环）。
+///
+/// 返回绘制的核心点云 quad 数量（供稳态原语预算校验）。
 #[allow(clippy::too_many_arguments)]
 fn paint_core_point_cloud(
     bounds: Bounds<Pixels>,
@@ -2388,11 +2768,12 @@ fn paint_core_point_cloud(
     text_cache: &mut ShapedTextCache,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> usize {
     let origin = bounds.origin;
     let colors = &tokens.colors;
+    let mut emitted = 0usize;
     for pt in &frame.core_points {
-        if pt.alpha <= 0.01 {
+        if pt.alpha <= 0.03 {
             continue;
         }
         let color = if pt.illumination > 0.02 {
@@ -2408,6 +2789,7 @@ fn paint_core_point_cloud(
         let side = pt.render_size_px.max(0.65);
         let rect = square_bounds_centered(origin, pt.position, side);
         window.paint_quad(fill(rect, color));
+        emitted += 1;
     }
 
     // `:3625` 端口读数：展开态位于核心下方居中，操作态位于核心右侧，均带 textHalo 擦除背衬
@@ -2458,6 +2840,7 @@ fn paint_core_point_cloud(
             );
         }
     }
+    emitted
 }
 
 /// Layer 10: 绘制在途请求路由（虚线 `[1, 4]` 转移螺线 + 22 段 420ms 彗尾 + 双层 5px/2px 像素光子）。
@@ -4393,9 +4776,15 @@ mod tests {
             view
         });
 
+        vcx.update(|window, _cx| {
+            window.activate_window();
+        });
+        vcx.run_until_parked();
+
         vcx.update(|window, cx| {
-            // 正常模式下应安排下一帧动画，且不重复排帧
+            // 聚焦正常模式下应安排下一帧原生 VSync 动画，且不重复排帧
             window.draw(cx).clear(cx);
+            assert!(hero.read(cx).is_window_active());
             assert!(hero.read(cx).is_animating());
             assert_eq!(window.simulate_next_frame(cx), 1);
 
@@ -4426,13 +4815,12 @@ mod tests {
             });
             window.draw(cx).clear(cx);
 
-            // 运行期切入 reduced_motion：立即停止后续排帧与巡航定时器
+            // 运行期切入 reduced_motion：立即停止后续排帧（真正 0 FPS）
             hero.update(cx, |h, cx| {
                 h.set_reduced_motion(Some(true), cx);
             });
             window.draw(cx).clear(cx);
             assert!(!hero.read(cx).is_animating());
-            assert!(!hero.read(cx).is_cruise_timer_scheduled());
             // 先前遗留帧清空后再次渲染应为 0
             let _ = window.simulate_next_frame(cx);
             window.draw(cx).clear(cx);
@@ -4482,9 +4870,137 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn adaptive_frame_pacing_switches_to_coalesced_cruise_when_idle(
+    fn unfocused_window_sleeps_at_zero_fps_and_focused_cruise_locks_to_vsync(
         cx: &mut gpui_kit::TestAppContext,
     ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+        });
+
+        let main_handle = cx
+            .add_window(|_window, cx| {
+                let mut view = OrreryHeroView::with_reduced_motion(false, cx);
+                view.complete_startup(cx);
+                view.sync_scene(&sample_scene(), cx);
+                view.set_tps(120.0, cx);
+                // 推进至弹簧整定、无路由/涟漪 -> 进入静默巡航态
+                view.tick(0.65, 1200.0, cx);
+                view
+            })
+            .into();
+        let hero = cx
+            .update_window(main_handle, |root, _window, _cx| {
+                root.downcast::<OrreryHeroView>().expect("orrery root view")
+            })
+            .expect("read main hero handle");
+
+        // 1. 失焦后台窗口：严格 0 FPS 休眠，不得调度任何 on_next_frame
+        cx.update_window(main_handle, |_, window, cx| {
+            assert!(!window.is_window_active());
+            window.draw(cx).clear(cx);
+            let h = hero.read(cx);
+            assert!(!h.is_window_active());
+            assert!(!h.is_animating());
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        })
+        .expect("check unfocused sleep");
+
+        // 2. 窗口获焦：observe_window_activation 立即唤醒，静默巡航切入原生 VSync on_next_frame（零 33ms/50ms 抖动定时器）
+        cx.update_window(main_handle, |_, window, _cx| {
+            window.activate_window();
+        })
+        .expect("activate main window");
+        cx.run_until_parked();
+
+        cx.update_window(main_handle, |_, window, cx| {
+            assert!(window.is_window_active());
+            window.draw(cx).clear(cx);
+            let h = hero.read(cx);
+            assert!(h.is_window_active());
+            assert!(h.is_animating());
+            assert!(!h.is_high_rate_animating());
+            assert_eq!(window.simulate_next_frame(cx), 1);
+
+            // 操作态静默巡航同样锁定原生 VSync
+            hero.update(cx, |h, cx| {
+                h.set_pose(CameraPose::Operational, cx);
+                h.tick(0.45, 1200.0, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(!hero.read(cx).is_high_rate_animating());
+            assert_eq!(window.simulate_next_frame(cx), 1);
+        })
+        .expect("check focused vsync cruise");
+
+        // 3. 切到另一窗口（主窗口失焦）：清空失焦前遗留的最后一拍 VSync 回调后立即进入永久 0 FPS 休眠
+        let other_handle = cx
+            .add_window(|_window, cx| OrreryHeroView::with_reduced_motion(true, cx))
+            .into();
+        cx.update_window(other_handle, |_, window, _cx| {
+            window.activate_window();
+        })
+        .expect("activate other window");
+        cx.run_until_parked();
+
+        cx.update_window(main_handle, |_, window, cx| {
+            assert!(!window.is_window_active());
+            // 若失焦瞬间恰有上一帧挂载的回调，该回调检测到失焦后自行退出、绝不续排
+            let _ = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            assert!(!hero.read(cx).is_window_active());
+            assert!(!hero.read(cx).is_animating());
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        })
+        .expect("check re-entered unfocused 0fps sleep");
+    }
+
+    #[gpui_kit::test]
+    fn prebaked_backdrop_bgra_byte_order_cache_hits_and_zero_steady_dot_quads(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        // 1. 验证 GPUI Metal/WGPU BGRA8Unorm 字节序打包 [B, G, R, A]
+        assert_eq!(
+            pack_rgba_to_gpui_bgra(0x14, 0x28, 0x3C, 0xFF),
+            [0x3C, 0x28, 0x14, 0xFF]
+        );
+
+        // 2. 验证深/浅主题与操作态实面底板的离屏 BGRA 像素精确性
+        let mut grid = CachedBaseDotGrid::default();
+        grid.ensure_synced(640.0, 0.0, 0.0, false, 2.0);
+        let light_pal = OrreryPalette::light();
+        let light_img = bake_backdrop_render_image(
+            640.0,
+            344.0,
+            2.0,
+            &light_pal,
+            [0xF7, 0xF7, 0xF8],
+            &grid,
+            -132.0,
+            0.0,
+        );
+        let light_size = light_img.size(0);
+        assert_eq!(light_size.width.0, 1280);
+        assert_eq!(light_size.height.0, 688);
+        let light_bytes = light_img.as_bytes(0).expect("light backdrop bytes");
+        // 浅色边缘 (0, 0) 应为 #ECECEE -> BGRA [0xEE, 0xEC, 0xEC, 0xFF]（允许点阵微弱混色误差 <= 8）
+        assert!((i16::from(light_bytes[0]) - 0xEE).abs() <= 8);
+        assert!((i16::from(light_bytes[1]) - 0xEC).abs() <= 8);
+        assert!((i16::from(light_bytes[2]) - 0xEC).abs() <= 8);
+        assert_eq!(light_bytes[3], 255);
+
+        grid.ensure_synced(640.0, 1.0, 0.0, true, 2.0);
+        let dark_pal = OrreryPalette::dark();
+        let slab_rgb = [0x11, 0x12, 0x16];
+        let dark_ops_img =
+            bake_backdrop_render_image(640.0, 86.0, 2.0, &dark_pal, slab_rgb, &grid, 176.0, 1.0);
+        let dark_bytes = dark_ops_img.as_bytes(0).expect("dark ops backdrop bytes");
+        // 实面底板内像素 (10, 10) 必须精确等于 pack_rgba_to_gpui_bgra(0x11, 0x12, 0x16, 0xFF)
+        let off = (10 * 1280 + 10) * 4;
+        assert_eq!(&dark_bytes[off..off + 4], &[0x16, 0x12, 0x11, 0xFF]);
+
+        // 3. GPUI 无头窗口验证：稳态零重建、零点阵 quad、总动态 quad < 900，活跃涟漪仅局部绘制
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_fonts(cx);
@@ -4495,45 +5011,80 @@ mod tests {
             let mut view = OrreryHeroView::with_reduced_motion(false, cx);
             view.complete_startup(cx);
             view.sync_scene(&sample_scene(), cx);
-            view.set_tps(120.0, cx);
-            // 推进至弹簧彻底整定、无路由/涟漪/姿态过渡 -> 进入静默巡航
+            view.set_tps(142.0, cx);
             view.tick(0.65, 1200.0, cx);
             view
         });
 
         vcx.update(|window, cx| {
+            // 浅色展开态首帧构建底图，二次渲染命中缓存（0 重建）且发射 0 点阵 quad、总动态 quad < 900
             window.draw(cx).clear(cx);
-            let h = hero.read(cx);
-            assert!(h.is_animating());
-            assert!(!h.is_high_rate_animating());
-            assert!(h.is_cruise_timer_scheduled());
-            assert_eq!(h.cruise_interval(), CRUISE_INTERVAL_EXPANDED);
-            // 静默巡航期不得通过 window.on_next_frame 空转 60–120Hz
-            assert_eq!(window.simulate_next_frame(cx), 0);
+            let builds_after_first = hero.read(cx).backdrop_rebuild_count();
+            assert_eq!(builds_after_first, 1);
+            assert!(hero.read(cx).cached_backdrop_image().is_some());
+            assert_eq!(
+                hero.read(cx).last_frame_dot_quads(),
+                0,
+                "steady non-ripple frame must emit 0 dot quads"
+            );
+            assert!(
+                hero.read(cx).last_frame_dynamic_quads() < 900,
+                "steady frame dynamic quads must stay < 900, got {}",
+                hero.read(cx).last_frame_dynamic_quads()
+            );
 
-            // 连续重绘不得叠加多个巡航定时器
+            // 连续稳态帧不得重建底图
+            hero.update(cx, |h, cx| h.tick(0.5, 1200.0, cx));
             window.draw(cx).clear(cx);
-            assert!(hero.read(cx).is_cruise_timer_scheduled());
-            assert_eq!(window.simulate_next_frame(cx), 0);
+            assert_eq!(
+                hero.read(cx).backdrop_rebuild_count(),
+                builds_after_first,
+                "steady expanded frame must hit prebaked RenderImage cache with 0 rebuilds"
+            );
+            assert_eq!(hero.read(cx).last_frame_dot_quads(), 0);
 
-            // 切入操作态：过渡期切回高频 on_next_frame，完成后操作态静默巡航降频至 50ms (~20fps)
+            // 切深色主题触发一次底图重建，随后稳态零重建
+            apply_theme(ThemeMode::Dark, cx);
+            window.draw(cx).clear(cx);
+            let builds_dark = hero.read(cx).backdrop_rebuild_count();
+            assert_eq!(builds_dark, builds_after_first + 1);
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).backdrop_rebuild_count(), builds_dark);
+
+            // 切操作态触发一次重建，稳态零重建且点阵 quad = 0
             hero.update(cx, |h, cx| {
                 h.set_pose(CameraPose::Operational, cx);
-            });
-            window.draw(cx).clear(cx);
-            assert!(hero.read(cx).is_high_rate_animating());
-            assert!(!hero.read(cx).is_cruise_timer_scheduled());
-            assert_eq!(window.simulate_next_frame(cx), 1);
-
-            hero.update(cx, |h, cx| {
                 h.tick(0.45, 1200.0, cx);
             });
             window.draw(cx).clear(cx);
-            let h = hero.read(cx);
-            assert!(!h.is_high_rate_animating());
-            assert!(h.is_cruise_timer_scheduled());
-            assert_eq!(h.cruise_interval(), CRUISE_INTERVAL_OPERATIONAL);
-            assert_eq!(window.simulate_next_frame(cx), 0);
+            let builds_ops = hero.read(cx).backdrop_rebuild_count();
+            assert_eq!(builds_ops, builds_dark + 1);
+            assert_eq!(hero.read(cx).last_frame_dot_quads(), 0);
+            window.draw(cx).clear(cx);
+            assert_eq!(hero.read(cx).backdrop_rebuild_count(), builds_ops);
+
+            // 回到展开态并发射路由激发局部有向涟漪：仅包围盒内少量点阵 quad 发射（远小于全量 ~5,000）
+            hero.update(cx, |h, cx| {
+                h.set_pose(CameraPose::Expanded, cx);
+                h.tick(0.50, 1200.0, cx);
+                assert!(h.launch_route(
+                    RouteRequest {
+                        id: 88,
+                        agent_id: "claude".into(),
+                        pool_id: "anthropic".into(),
+                        tool_id: None,
+                        status: NodeStatus::Live,
+                    },
+                    cx,
+                ));
+                h.tick(0.25, 1200.0, cx);
+            });
+            window.draw(cx).clear(cx);
+            let ripple_quads = hero.read(cx).last_frame_dot_quads();
+            assert!(
+                ripple_quads > 0 && ripple_quads < 800,
+                "active ripple overlay should emit only local bounding-box dots (0 < n < 800), got {ripple_quads}"
+            );
         });
     }
 

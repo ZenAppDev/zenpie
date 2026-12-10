@@ -35,6 +35,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 # gpui + gpui-component + 默认图标资源；版本锁定理由见 docs/guides/dev-environment.md
 gpui-kit = { workspace = true }
+# 离屏 2× Retina 天体仪视场与点阵底图（RgbaImage / Frame，纯 Rust，零编解码依赖，已锁定在 Cargo.lock）
+image.workspace = true
 # 内嵌品牌图标（RustEmbed）与结构化文本 Diff（Wave 2 diff_util 接线），均已存在于 Cargo.lock
 rust-embed.workspace = true
 similar.workspace = true

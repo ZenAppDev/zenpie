@@ -149,6 +149,12 @@ pub const RING_I_INCLINATION_DEG: f64 = 0.0;
 pub const RING_II_INCLINATION_DEG: f64 = 10.0;
 pub const RING_III_INCLINATION_DEG: f64 = -6.0;
 
+/// 三环工具起始经度基角（度，1:1 对齐 `zenpie-orrery.html:1728-1731`）：
+/// I 环 0°、II 环 -46°、III 环 +112°。
+pub const RING_I_BASE_DEG: f64 = 0.0;
+pub const RING_II_BASE_DEG: f64 = -46.0;
+pub const RING_III_BASE_DEG: f64 = 112.0;
+
 /// ZenPie 核心展开态基准半径缩放（px）及操作态缩放比例（0.44×）。
 pub const CORE_SCALE_EXPANDED_PX: f64 = 24.5;
 pub const CORE_OPERATIONAL_SCALE_RATIO: f64 = 0.44;
@@ -523,6 +529,27 @@ impl RingId {
             RingId::RingII => RING_II_INCLINATION_DEG,
             RingId::RingIII => RING_III_INCLINATION_DEG,
         }
+    }
+
+    /// 环的工具起始经度基角（度，1:1 对齐 `zenpie-orrery.html:1728-1731`）：0° / -46° / +112°。
+    #[must_use]
+    pub const fn base_deg(self) -> f64 {
+        match self {
+            RingId::RingI => RING_I_BASE_DEG,
+            RingId::RingII => RING_II_BASE_DEG,
+            RingId::RingIII => RING_III_BASE_DEG,
+        }
+    }
+
+    /// 工具星点在时刻 `orbit_time_secs` 的真实经度（rad，`[0, 2π)`），
+    /// 1:1 匹配 `zenpie-orrery.html:1971` 的 `starTheta(s, T)`：
+    /// `base_deg.to_radians() + golden_index * GOLDEN_ANGLE_RAD + angular_velocity * orbit_time_secs`。
+    #[must_use]
+    pub fn tool_longitude_rad(self, golden_index: usize, orbit_time_secs: f64) -> f64 {
+        (self.base_deg().to_radians()
+            + (golden_index as f64) * GOLDEN_ANGLE_RAD
+            + self.angular_velocity() * orbit_time_secs)
+            .rem_euclid(TAU)
     }
 
     /// 角速度（rad/s）。
@@ -1392,7 +1419,7 @@ pub struct CachedBaseDot {
     pub base_size_px: f32,
 }
 
-/// 缓存的基础点阵布局与低开销可分离背景波表。
+/// 缓存的基础点阵布局与 O(1) 网格空间索引（稳态零重建、零 4Hz 跳变漂移）。
 #[derive(Debug, Clone, Default)]
 pub struct CachedBaseDotGrid {
     pub key: Option<BaseDotGridKey>,
@@ -1403,12 +1430,9 @@ pub struct CachedBaseDotGrid {
     pub plate_x: f64,
     pub morph_m: f64,
     pub is_dark: bool,
-    pub last_wave_orbit_time: f64,
     pub dots: Vec<CachedBaseDot>,
-    col_sin: Vec<f32>,
-    col_cos: Vec<f32>,
-    row_sin: Vec<f32>,
-    row_cos: Vec<f32>,
+    /// `(row * cols + col) -> dots` 下标，`u32::MAX` 表示该格被裁剪跳过，供涟漪局部包围盒 O(1) 索引。
+    dot_index: Vec<u32>,
 }
 
 impl CachedBaseDotGrid {
@@ -1440,15 +1464,29 @@ impl CachedBaseDotGrid {
         }
     }
 
-    /// 确保点阵基础布局与当前视口/姿态/主题同步；静止帧命中缓存时零几何重建，
-    /// 仅在轨道时间推进 `>= 0.25s` 时以 `O(cols + rows)` 可分离查表刷新缓慢背景漂移。
+    /// O(1) 查询 `(col, row)` 网格单元对应的预计算点（供活跃涟漪局部包围盒直接遍历，免扫描全表）。
+    #[inline]
+    #[must_use]
+    pub fn dot_at(&self, col: usize, row: usize) -> Option<&CachedBaseDot> {
+        if col >= self.cols || row >= self.rows {
+            return None;
+        }
+        let idx = *self.dot_index.get(row * self.cols + col)?;
+        if idx == u32::MAX {
+            None
+        } else {
+            self.dots.get(idx as usize)
+        }
+    }
+
+    /// 确保点阵基础布局与当前视口/姿态/主题同步；稳态命中缓存时彻底零计算、零 4Hz 步进漂移。
     ///
-    /// 返回 `true` 表示本次触发了完整几何重建（用于测试校验缓存命中）。
+    /// 返回 `true` 表示本次触发了完整几何重建（用于离屏底图重建与缓存命中校验）。
     pub fn ensure_synced(
         &mut self,
         viewport_width: f64,
         morph_m: f64,
-        orbit_time_secs: f64,
+        _orbit_time_secs: f64,
         is_dark: bool,
         scale_factor: f64,
     ) -> bool {
@@ -1459,9 +1497,6 @@ impl CachedBaseDotGrid {
         };
         let key = Self::make_key(width, morph_m, is_dark, scale_factor);
         if self.key == Some(key) {
-            if (orbit_time_secs - self.last_wave_orbit_time).abs() >= 0.25 {
-                self.refresh_slow_drift(orbit_time_secs);
-            }
             return false;
         }
 
@@ -1494,8 +1529,32 @@ impl CachedBaseDotGrid {
             height + DOT_GRID_SPACING_PX * 0.5
         };
 
+        // 展开态适度提升点阵对比度，对齐 hero-light.png / hero-dark.png（操作态保持轻柔克制）
+        let base_dot_a = if is_dark { 0.075_f32 } else { 0.085_f32 };
+        let expanded_boost = 1.0 + 0.24 * (1.0 - m as f32);
+        let scale_a = base_dot_a * expanded_boost;
+
+        let mut col_sin = Vec::with_capacity(cols);
+        let mut col_cos = Vec::with_capacity(cols);
+        for col in 0..cols {
+            let gx = ox + (col as f64) * DOT_GRID_SPACING_PX;
+            let (s, c) = (gx * 0.019).sin_cos();
+            col_sin.push(s as f32);
+            col_cos.push(c as f32);
+        }
+        let mut row_sin = Vec::with_capacity(rows);
+        let mut row_cos = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let gy = oy + (row as f64) * DOT_GRID_SPACING_PX;
+            let (s, c) = (gy * 0.026).sin_cos();
+            row_sin.push(s as f32);
+            row_cos.push(c as f32);
+        }
+
         self.dots.clear();
         self.dots.reserve(cols * rows);
+        self.dot_index.clear();
+        self.dot_index.resize(cols * rows, u32::MAX);
         self.key = Some(key);
         self.cols = cols;
         self.rows = rows;
@@ -1510,6 +1569,10 @@ impl CachedBaseDotGrid {
             if base_y > max_y {
                 break;
             }
+            let r_sin = row_sin[row];
+            let r_cos = row_cos[row];
+            let row_offset = row * cols;
+
             for col in 0..cols {
                 let base_x = ox + (col as f64) * DOT_GRID_SPACING_PX;
                 if base_x > width + DOT_GRID_SPACING_PX * 0.5 {
@@ -1564,6 +1627,25 @@ impl CachedBaseDotGrid {
                     42,
                 ) as f32;
 
+                let n1 = col_sin[col] * r_cos;
+                let n2 = col_cos[col] * r_sin;
+                let bg_wave = 0.5 + 0.5 * (0.58 * n1 + 0.42 * n2);
+                let cmb = bg_wave * 0.75 + grain * 0.25;
+                let core_a = core_alpha as f32;
+                let ht_cov = halftone_coverage as f32;
+                let intensity = (0.58 + 0.62 * cmb) * core_a;
+                let fade_out = (1.0 - ht_cov).clamp(0.0, 1.0);
+                let base_alpha = (scale_a * intensity * fade_out).clamp(0.0, 0.78);
+                let base_size_px = if intensity > 1.48 {
+                    2.0
+                } else if cmb > 0.72 {
+                    1.5
+                } else {
+                    1.0
+                };
+
+                let dot_idx = self.dots.len() as u32;
+                self.dot_index[row_offset + col] = dot_idx;
                 self.dots.push(CachedBaseDot {
                     grid_x: base_x as f32,
                     grid_y: base_y as f32,
@@ -1572,64 +1654,16 @@ impl CachedBaseDotGrid {
                     col: col as u16,
                     row: row as u16,
                     grain,
-                    core_alpha: core_alpha as f32,
-                    halftone_coverage: halftone_coverage as f32,
+                    core_alpha: core_a,
+                    halftone_coverage: ht_cov,
                     halftone_side_px: halftone_side_px as f32,
-                    base_alpha: 0.0,
-                    base_size_px: 1.0,
+                    base_alpha,
+                    base_size_px,
                 });
             }
         }
 
-        self.refresh_slow_drift(orbit_time_secs);
         true
-    }
-
-    fn refresh_slow_drift(&mut self, orbit_time_secs: f64) {
-        self.last_wave_orbit_time = orbit_time_secs;
-        self.col_sin.resize(self.cols, 0.0);
-        self.col_cos.resize(self.cols, 0.0);
-        self.row_sin.resize(self.rows, 0.0);
-        self.row_cos.resize(self.rows, 0.0);
-
-        let phase_x = TAU * orbit_time_secs / BACKGROUND_NOISE_MIN_PERIOD_SECS;
-        let phase_y = TAU * orbit_time_secs / 31.0;
-        for col in 0..self.cols {
-            let gx = self.ox + (col as f64) * DOT_GRID_SPACING_PX;
-            let (s, c) = (gx * 0.019 + phase_x).sin_cos();
-            self.col_sin[col] = s as f32;
-            self.col_cos[col] = c as f32;
-        }
-        for row in 0..self.rows {
-            let gy = self.oy + (row as f64) * DOT_GRID_SPACING_PX;
-            let (s, c) = (gy * 0.026 - phase_y).sin_cos();
-            self.row_sin[row] = s as f32;
-            self.row_cos[row] = c as f32;
-        }
-
-        // 展开态适度提升点阵对比度，对齐 hero-light.png / hero-dark.png（操作态保持轻柔克制）
-        let base_dot_a = if self.is_dark { 0.075_f32 } else { 0.085_f32 };
-        let expanded_boost = 1.0 + 0.24 * (1.0 - self.morph_m as f32);
-        let scale_a = base_dot_a * expanded_boost;
-
-        for dot in &mut self.dots {
-            let c_ix = usize::from(dot.col);
-            let r_ix = usize::from(dot.row);
-            let n1 = self.col_sin[c_ix] * self.row_cos[r_ix];
-            let n2 = self.col_cos[c_ix] * self.row_sin[r_ix];
-            let bg_wave = 0.5 + 0.5 * (0.58 * n1 + 0.42 * n2);
-            let cmb = bg_wave * 0.75 + dot.grain * 0.25;
-            let intensity = (0.58 + 0.62 * cmb) * dot.core_alpha;
-            let fade_out = (1.0 - dot.halftone_coverage).clamp(0.0, 1.0);
-            dot.base_alpha = (scale_a * intensity * fade_out).clamp(0.0, 0.78);
-            dot.base_size_px = if intensity > 1.48 {
-                2.0
-            } else if cmb > 0.72 {
-                1.5
-            } else {
-                1.0
-            };
-        }
     }
 }
 
@@ -1968,23 +2002,61 @@ struct TrackedTool {
     starburst_age: Option<f64>,
 }
 
+/// 连续引力井弧长轨迹上的单个采样点（1:1 对齐 `zenpie-orrery.html:2044-2088`）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RouteSample {
+    pub x: f64,
+    pub y: f64,
+    /// 从起点累积的弧长（px）。
+    pub s: f64,
+    /// 经引力井速度场积分并叠加 200ms 核心停留后的到达时刻（秒）。
+    pub tau: f64,
+    /// 单位切线方向 X 分量。
+    pub hx: f64,
+    /// 单位切线方向 Y 分量。
+    pub hy: f64,
+    /// 该采样点处的瞬时速率（px/s）。
+    pub v: f64,
+    /// 是否正穿越 ZenPie 标志内部（200ms 固定停留段）。
+    pub inside: bool,
+    /// 是否处于三维轨道前半球（用于外环螺线后半球衰减）。
+    pub front: bool,
+    /// 轨迹段标识：`1` = Agent→Core，`0` = Core 内部，`2` = Core→Pool，`3` = Pool→Tool 等角螺线。
+    pub leg: u8,
+}
+
+#[derive(Debug, Clone)]
+struct TimedRoutePath {
+    samples: Vec<RouteSample>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    in_idx: usize,
+    out_idx: usize,
+    pool_idx: usize,
+    tau_in: f64,
+    tau_out: f64,
+    tau_pool: f64,
+}
+
 #[derive(Debug, Clone)]
 struct ActiveRouteState {
     request: RouteRequest,
     elapsed: f64,
     total_duration: f64,
-    inbound_duration: f64,
-    core_duration: f64,
-    outbound_duration: f64,
-    spiral_duration: f64,
+    has_tool_leg: bool,
     /// 目标工具到达时刻的预测经度（rad），在路由出发时锁定。
     predicted_tool_longitude_rad: Option<f64>,
     predicted_tool_ring: Option<RingId>,
+    /// 缓存的连续弧长轨迹采样（稳态每帧 O(log N) 二分查询，视口/姿态变化时自动无缝重采样）。
+    path: Option<TimedRoutePath>,
+    cached_width_px: i32,
+    cached_morph_milli: i32,
+    cached_agent_pos: Vec2,
+    cached_pool_pos: Vec2,
     emitted_departure_wave: bool,
     emitted_core_exit_wave: bool,
+    emitted_pool_hit: bool,
     emitted_arrival_wave: bool,
-    bow_wave_accum: f64,
-    last_head_pos: Option<Vec2>,
+    next_bow_emit_secs: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2251,6 +2323,10 @@ impl OrrerySimulation {
     /// 切换镜头姿态：收起 360ms、展开 440ms，曲线 `ease-drawer`；途中反向时按剩余距离比例缩放时长；`reduced_motion` 下直切。
     pub fn set_pose(&mut self, target: CameraPose) {
         self.pose = target;
+        if target == CameraPose::Operational {
+            // 匹配 `zenpie-orrery.html:1613`：操作态（86px）抑制外环工具转移段
+            self.active_routes.retain(|r| !r.has_tool_leg);
+        }
         let target_m = target.target_morph();
         let remaining_fraction = (target_m - self.morph_m).abs();
         if self.reduced_motion || remaining_fraction < 1e-6 {
@@ -2659,18 +2735,20 @@ impl OrrerySimulation {
         );
 
         // 5. 工具星点（II/III 环黄金角排布，三维倾角投影）
-        let (tools, tool_map) = self.project_tools(center, ring_base_radius, ez, tk);
+        let (tools, _tool_map) = self.project_tools(center, ring_base_radius, ez, tk);
 
-        // 6. 在途连续路由（22 段 420ms 拖尾 + 三维转移螺线）+ 核心斜穿照明段
+        // 6. 在途连续路由（22 段 420ms 拖尾 + 连续弧长引力井轨迹）+ 核心斜穿照明段
         let mut core_highlights = Vec::new();
         let routes = self.project_routes(
+            width,
+            m,
             center,
+            core_k,
             ring_base_radius,
             ez,
             tk,
             &agent_map,
             &pool_map,
-            &tool_map,
             &mut core_highlights,
         );
 
@@ -2919,76 +2997,44 @@ impl OrrerySimulation {
     // ------------------------------------------------------------------------
 
     fn spawn_route_now(&mut self, request: RouteRequest) {
-        let has_tool = request
-            .tool_id
-            .as_ref()
-            .is_some_and(|tid| self.tools.contains_key(tid));
+        // 匹配 `zenpie-orrery.html:2037`：仅展开态（morph_m < 0.5）启用外环工具转移段
+        let has_tool_leg = self.morph_m < 0.5
+            && request
+                .tool_id
+                .as_ref()
+                .is_some_and(|tid| self.tools.contains_key(tid));
 
-        let (total_duration, inbound_duration, core_duration, outbound_duration, spiral_duration) =
-            if has_tool {
-                (ROUTE_TOOL_SECS, 0.75, CORE_TRAVERSAL_SECS, 0.85, 1.60)
-            } else {
-                let model_total = ROUTE_MODEL_EXPANDED_SECS
-                    + (ROUTE_MODEL_OPERATIONAL_SECS - ROUTE_MODEL_EXPANDED_SECS) * self.morph_m;
-                let rest = (model_total - CORE_TRAVERSAL_SECS).max(0.4);
-                (
-                    model_total,
-                    rest * 0.45,
-                    CORE_TRAVERSAL_SECS,
-                    rest * 0.55,
-                    0.0,
-                )
-            };
+        let total_duration = if has_tool_leg {
+            ROUTE_TOOL_SECS
+        } else if self.morph_m > 0.5 {
+            ROUTE_MODEL_OPERATIONAL_SECS
+        } else {
+            ROUTE_MODEL_EXPANDED_SECS
+                + (ROUTE_MODEL_OPERATIONAL_SECS - ROUTE_MODEL_EXPANDED_SECS) * self.morph_m
+        };
 
-        // 若目标含工具星点，锁定到达时刻的预测经度（而不是出发时的经度）。
-        let (predicted_tool_longitude_rad, predicted_tool_ring) =
-            if let Some(tid) = request.tool_id.as_ref() {
-                if let Some(tool) = self.tools.get(tid) {
-                    let arrival_orbit_time = self.orbit_time_secs + total_duration;
-                    let base_lon = golden_angle_longitude_rad(tool.golden_index);
-                    let pred_lon = (base_lon + tool.ring.epoch_longitude_rad(arrival_orbit_time))
-                        .rem_euclid(TAU);
-                    (Some(pred_lon), Some(tool.ring))
-                } else {
-                    (None, None)
-                }
+        // 若目标含工具星点，按 `starTheta(star, T + dur)` 锁定到达时刻的预测经度。
+        let (predicted_tool_longitude_rad, predicted_tool_ring) = if has_tool_leg {
+            if let Some(tid) = request.tool_id.as_ref()
+                && let Some(tool) = self.tools.get(tid)
+            {
+                let arrival_orbit_time = self.orbit_time_secs + total_duration;
+                let pred_lon = tool
+                    .ring
+                    .tool_longitude_rad(tool.golden_index, arrival_orbit_time);
+                (Some(pred_lon), Some(tool.ring))
             } else {
                 (None, None)
-            };
+            }
+        } else {
+            (None, None)
+        };
 
-        self.active_routes.push(ActiveRouteState {
-            request,
-            elapsed: 0.0,
-            total_duration,
-            inbound_duration,
-            core_duration,
-            outbound_duration,
-            spiral_duration,
-            predicted_tool_longitude_rad,
-            predicted_tool_ring,
-            emitted_departure_wave: false,
-            emitted_core_exit_wave: false,
-            emitted_arrival_wave: false,
-            bow_wave_accum: 0.0,
-            last_head_pos: None,
-        });
-    }
-
-    fn step_routes_and_ripples(&mut self, dt: f64) {
-        // 先老化现有涟漪并移除过期项
-        for ripple in &mut self.ripples {
-            ripple.age_secs += dt;
-        }
-        self.ripples.retain(|r| r.age_secs < r.lifetime_secs);
-
-        if self.active_routes.is_empty() {
-            return;
-        }
-
-        // 先计算一次当前节点几何，确保弓形波和冲量波方向严格对应实时轨迹。
+        // 立即用当前几何构建并积分连续弧长轨迹，保证首帧投影即可精准定位与发出出发涟漪
         let width = self.last_viewport_width;
         let m = self.morph_m;
         let height = hero_height_for_morph(m);
+        let core_k = core_k_for_morph(m);
         let ez = ez_for_morph(m);
         let tk = tk_for_morph(m);
         let center = orrery_center(width, height, m);
@@ -3019,14 +3065,117 @@ impl OrrerySimulation {
             rot_y,
             rot_x,
         );
-        let (_, tool_map) = self.project_tools(center, ring_base_radius, ez, tk);
+
+        let mut cached_agent_pos = Vec2::default();
+        let mut cached_pool_pos = Vec2::default();
+        let path = if let (Some(agent), Some(pool)) = (
+            agent_map.get(&request.agent_id),
+            pool_map.get(&request.pool_id),
+        ) {
+            cached_agent_pos = agent.position;
+            cached_pool_pos = pool.position;
+            let tool_target = if has_tool_leg {
+                predicted_tool_ring.zip(predicted_tool_longitude_rad)
+            } else {
+                None
+            };
+            Some(build_and_time_route_path(
+                center,
+                core_k,
+                ring_base_radius,
+                ez,
+                tk,
+                m,
+                agent,
+                pool,
+                tool_target,
+                total_duration,
+            ))
+        } else {
+            None
+        };
+
+        self.active_routes.push(ActiveRouteState {
+            request,
+            elapsed: 0.0,
+            total_duration,
+            has_tool_leg,
+            predicted_tool_longitude_rad,
+            predicted_tool_ring,
+            path,
+            cached_width_px: width.round() as i32,
+            cached_morph_milli: (m * 1000.0).round() as i32,
+            cached_agent_pos,
+            cached_pool_pos,
+            emitted_departure_wave: false,
+            emitted_core_exit_wave: false,
+            emitted_pool_hit: false,
+            emitted_arrival_wave: false,
+            next_bow_emit_secs: 0.0,
+        });
+    }
+
+    fn step_routes_and_ripples(&mut self, dt: f64) {
+        // 先老化现有涟漪并移除过期项
+        for ripple in &mut self.ripples {
+            ripple.age_secs += dt;
+        }
+        self.ripples.retain(|r| r.age_secs < r.lifetime_secs);
+
+        // 操作态（morph_m >= 0.5）抑制外环工具转移段，防止收起过程悬空
+        if self.morph_m >= 0.5 {
+            self.active_routes.retain(|r| !r.has_tool_leg);
+        }
+
+        if self.active_routes.is_empty() {
+            return;
+        }
+
+        // 先计算一次当前节点几何，确保弓形波和冲量波方向严格对应实时连续弧长轨迹。
+        let width = self.last_viewport_width;
+        let m = self.morph_m;
+        let height = hero_height_for_morph(m);
+        let core_k = core_k_for_morph(m);
+        let ez = ez_for_morph(m);
+        let tk = tk_for_morph(m);
+        let center = orrery_center(width, height, m);
+        let ring_base_radius = ring_base_radius_px(width, m);
+        let core_scale = core_scale_for_morph(m);
+        let (rot_y, rot_x) =
+            ZenPiePointCloud::sway_angles(self.orbit_time_secs, self.reduced_motion);
+
+        let (_, agent_map, _) = self.project_agents(
+            width,
+            height,
+            center,
+            ring_base_radius,
+            m,
+            core_scale,
+            rot_y,
+            rot_x,
+        );
+        let (_, pool_map) = self.project_pools(
+            width,
+            height,
+            center,
+            ring_base_radius,
+            ez,
+            tk,
+            m,
+            core_scale,
+            rot_y,
+            rot_x,
+        );
+
+        let width_px = width.round() as i32;
+        let morph_milli = (m * 1000.0).round() as i32;
+        let quiet = if m > 0.5 { 0.45 } else { 1.0 };
 
         let mut new_ripples = Vec::new();
         let mut starburst_tools = Vec::new();
         let mut arrived_pools = Vec::new();
 
         for route in &mut self.active_routes {
-            let prev_elapsed = route.elapsed;
             route.elapsed += dt;
             let Some(agent) = agent_map.get(&route.request.agent_id) else {
                 continue;
@@ -3035,107 +3184,148 @@ impl OrrerySimulation {
                 continue;
             };
 
-            let eval = evaluate_route_kinematics(
-                route,
-                route.elapsed.min(route.total_duration),
-                center,
-                ring_base_radius,
-                ez,
-                tk,
-                agent,
-                pool,
-                &tool_map,
-            );
-
-            // 触达密钥池瞬间记录行星微闪（900ms 衰减）
-            let t_pool = route.inbound_duration + route.core_duration + route.outbound_duration;
-            if prev_elapsed < t_pool && route.elapsed >= t_pool {
-                arrived_pools.push(route.request.pool_id.clone());
+            // 视口宽度、姿态 morph_m 或端点因 300ms 重排发生位移时，无缝重采样连续轨迹（绝不脱锚）
+            let needs_rebuild = route.path.is_none()
+                || route.cached_width_px != width_px
+                || route.cached_morph_milli != morph_milli
+                || route.cached_agent_pos.distance(agent.position) > 1.0
+                || route.cached_pool_pos.distance(pool.position) > 1.0;
+            if needs_rebuild {
+                let tool_target = if route.has_tool_leg && m < 0.5 {
+                    route
+                        .predicted_tool_ring
+                        .zip(route.predicted_tool_longitude_rad)
+                } else {
+                    None
+                };
+                route.path = Some(build_and_time_route_path(
+                    center,
+                    core_k,
+                    ring_base_radius,
+                    ez,
+                    tk,
+                    m,
+                    agent,
+                    pool,
+                    tool_target,
+                    route.total_duration,
+                ));
+                route.cached_width_px = width_px;
+                route.cached_morph_milli = morph_milli;
+                route.cached_agent_pos = agent.position;
+                route.cached_pool_pos = pool.position;
             }
 
-            // 出发弧形波
+            let Some(path) = route.path.as_ref() else {
+                continue;
+            };
+
+            // 1. 出发有向弧形波（`dir: [hx, hy], lobe: 2`）
             if !route.emitted_departure_wave {
                 route.emitted_departure_wave = true;
+                let p0 = path.samples[0];
                 new_ripples.push(DirectionalRipple {
-                    origin: agent.position,
-                    direction: eval.velocity_dir,
+                    origin: Vec2::new(p0.x, p0.y),
+                    direction: Vec2::new(p0.hx, p0.hy).normalized_or(Vec2::new(1.0, 0.0)),
                     age_secs: 0.0,
                     lifetime_secs: 0.85,
-                    speed_px_per_sec: 165.0,
-                    amplitude: 0.90,
-                    width_px: 18.0,
+                    speed_px_per_sec: 150.0,
+                    amplitude: 0.95 * quiet,
+                    width_px: 16.0,
                     has_back_rebound: false,
                     status: route.request.status,
                 });
             }
 
-            // 核心出口波
-            if !route.emitted_core_exit_wave
-                && route.elapsed >= route.inbound_duration + route.core_duration
+            // 2. 飞行途中每 72ms 发射 1.3× 弓形波（始终跑在光点前面）
+            while route.elapsed >= route.next_bow_emit_secs
+                && route.next_bow_emit_secs < route.total_duration
             {
-                route.emitted_core_exit_wave = true;
-                new_ripples.push(DirectionalRipple {
-                    origin: pool.conduit_exit,
-                    direction: eval.velocity_dir,
-                    age_secs: 0.0,
-                    lifetime_secs: 0.90,
-                    speed_px_per_sec: 210.0,
-                    amplitude: 1.0,
-                    width_px: 20.0,
-                    has_back_rebound: false,
-                    status: route.request.status,
-                });
-            }
-
-            // 飞行途中每 72ms 发射弓形波（波速 = 光点瞬时速度 × 1.3，始终跑在光点前面）
-            let photon_speed = if let Some(prev) = route.last_head_pos {
-                prev.distance(eval.position) / dt.max(1e-4)
-            } else {
-                120.0
-            };
-            route.last_head_pos = Some(eval.position);
-
-            if eval.phase != RoutePhase::CoreTraversal && route.elapsed < route.total_duration {
-                route.bow_wave_accum += dt;
-                while route.bow_wave_accum >= BOW_WAVE_INTERVAL_SECS {
-                    route.bow_wave_accum -= BOW_WAVE_INTERVAL_SECS;
-                    let bow_speed = (photon_speed * BOW_WAVE_SPEED_MULTIPLIER).max(90.0);
+                let emit_t = route.next_bow_emit_secs;
+                let q = sample_route_at(&path.samples, route.total_duration, emit_t);
+                if q.phase != RoutePhase::CoreTraversal && emit_t > 0.040 {
+                    let bow_speed =
+                        (q.speed_px_per_sec * BOW_WAVE_SPEED_MULTIPLIER).clamp(150.0, 560.0);
+                    let amp = 0.50 * quiet * (0.55 + q.speed_px_per_sec / 450.0).min(1.0);
                     new_ripples.push(DirectionalRipple {
-                        origin: eval.position,
-                        direction: eval.velocity_dir,
-                        age_secs: 0.0,
+                        origin: q.position,
+                        direction: q.velocity_dir,
+                        age_secs: (route.elapsed - emit_t).max(0.0),
                         lifetime_secs: 0.42,
                         speed_px_per_sec: bow_speed,
-                        amplitude: 0.42,
-                        width_px: 13.0,
+                        amplitude: amp,
+                        width_px: 11.0,
                         has_back_rebound: false,
                         status: route.request.status,
                     });
                 }
+                route.next_bow_emit_secs += BOW_WAVE_INTERVAL_SECS;
             }
 
-            // 抵达波（沿到达方向继续前进 + 小幅回落）与工具星芒触发
-            if !route.emitted_arrival_wave && route.elapsed >= route.total_duration {
-                route.emitted_arrival_wave = true;
+            // 3. 核心出口波（`tau_out`）
+            if !route.emitted_core_exit_wave && route.elapsed >= path.tau_out {
+                route.emitted_core_exit_wave = true;
+                let p = path.samples[path.out_idx];
                 new_ripples.push(DirectionalRipple {
-                    origin: eval.position,
-                    direction: eval.velocity_dir,
+                    origin: Vec2::new(p.x, p.y),
+                    direction: Vec2::new(p.hx, p.hy).normalized_or(Vec2::new(1.0, 0.0)),
                     age_secs: 0.0,
-                    lifetime_secs: 1.05,
-                    speed_px_per_sec: 155.0,
-                    amplitude: 0.95,
-                    width_px: 22.0,
-                    has_back_rebound: true,
+                    lifetime_secs: 0.90,
+                    speed_px_per_sec: 175.0,
+                    amplitude: 0.85 * quiet,
+                    width_px: 16.0,
+                    has_back_rebound: false,
                     status: route.request.status,
                 });
-                if let Some(tid) = route.request.tool_id.as_ref() {
-                    let post_impact_age = (route.elapsed - route.total_duration).max(1e-4);
-                    starburst_tools.push((tid.clone(), post_impact_age));
+            }
+
+            // 4. 触达/掠过密钥池（`tau_pool`）：记录行星微闪 + 惯性动量波与小回落环
+            if !route.emitted_pool_hit && route.elapsed >= path.tau_pool {
+                route.emitted_pool_hit = true;
+                arrived_pools.push(route.request.pool_id.clone());
+                let p = path.samples[path.pool_idx];
+                new_ripples.push(DirectionalRipple {
+                    origin: Vec2::new(p.x, p.y),
+                    direction: Vec2::new(p.hx, p.hy).normalized_or(Vec2::new(1.0, 0.0)),
+                    age_secs: 0.0,
+                    lifetime_secs: if route.has_tool_leg { 0.70 } else { 1.05 },
+                    speed_px_per_sec: 140.0,
+                    amplitude: (if route.has_tool_leg { 0.45 } else { 0.85 }) * quiet,
+                    width_px: 14.0,
+                    has_back_rebound: !route.has_tool_leg,
+                    status: route.request.status,
+                });
+            }
+
+            // 5. 抵达外环工具星点（`total_duration`）：激发抵达波与 140ms+3s 衍射星芒
+            if !route.emitted_arrival_wave && route.elapsed >= route.total_duration {
+                route.emitted_arrival_wave = true;
+                if route.has_tool_leg {
+                    let p = *path.samples.last().expect("route path non-empty");
+                    new_ripples.push(DirectionalRipple {
+                        origin: Vec2::new(p.x, p.y),
+                        direction: Vec2::new(p.hx, p.hy).normalized_or(Vec2::new(1.0, 0.0)),
+                        age_secs: 0.0,
+                        lifetime_secs: 1.05,
+                        speed_px_per_sec: 140.0,
+                        amplitude: 0.80 * quiet,
+                        width_px: 16.0,
+                        has_back_rebound: true,
+                        status: route.request.status,
+                    });
+                    if let Some(tid) = route.request.tool_id.as_ref() {
+                        let post_impact_age = (route.elapsed - route.total_duration).max(1e-4);
+                        starburst_tools.push((tid.clone(), post_impact_age));
+                    }
                 }
             }
         }
 
         self.ripples.extend(new_ripples);
+        if self.ripples.len() > 56 {
+            let excess = self.ripples.len() - 56;
+            self.ripples.drain(0..excess);
+        }
         for pool_id in arrived_pools {
             self.pool_glints.insert(pool_id, 0.0);
         }
@@ -3514,9 +3704,10 @@ impl OrrerySimulation {
         let mut map = HashMap::with_capacity(ordered.len());
 
         for tool in ordered {
-            let base_lon = golden_angle_longitude_rad(tool.golden_index);
-            let lon =
-                (base_lon + tool.ring.epoch_longitude_rad(self.orbit_time_secs)).rem_euclid(TAU);
+            // 1:1 对齐 HTML 原型 `starTheta`：`base_deg + golden_index * GOLDEN_ANGLE + w * T`
+            let lon = tool
+                .ring
+                .tool_longitude_rad(tool.golden_index, self.orbit_time_secs);
             let r = ring_base_radius * tool.ring.radius_ratio();
             let (position, depth, _) =
                 ring_point_3d(center, r, tool.ring.inclination_deg(), lon, ez, tk);
@@ -3544,18 +3735,22 @@ impl OrrerySimulation {
     #[allow(clippy::too_many_arguments)]
     fn project_routes(
         &self,
+        viewport_width: f64,
+        morph_m: f64,
         center: Vec2,
+        core_k: f64,
         ring_base_radius: f64,
         ez: f64,
         tk: f64,
         agent_map: &HashMap<String, ProjectedAgent>,
         pool_map: &HashMap<String, ProjectedPool>,
-        tool_map: &HashMap<String, ProjectedTool>,
         core_highlights: &mut Vec<CoreTraversalHighlight>,
     ) -> Vec<ProjectedRoute> {
         const TRAIL_SEGMENTS: usize = 22;
         const TRAIL_STEP_SECS: f64 = 0.019; // 22 * 19ms ≈ 418ms 彗尾
 
+        let width_px = viewport_width.round() as i32;
+        let morph_milli = (morph_m * 1000.0).round() as i32;
         let mut out = Vec::with_capacity(self.active_routes.len());
         for route in &self.active_routes {
             let Some(agent) = agent_map.get(&route.request.agent_id) else {
@@ -3565,22 +3760,45 @@ impl OrrerySimulation {
                 continue;
             };
 
-            let eval = evaluate_route_kinematics(
-                route,
-                route.elapsed,
-                center,
-                ring_base_radius,
-                ez,
-                tk,
-                agent,
-                pool,
-                tool_map,
-            );
+            // 视口尺寸/姿态未变时零拷贝复用缓存路径；resize/morph 首帧即无缝重投影，绝不脱锚
+            let temp_path;
+            let cache_valid = route.path.is_some()
+                && route.cached_width_px == width_px
+                && route.cached_morph_milli == morph_milli
+                && route.cached_agent_pos.distance(agent.position) <= 1.0
+                && route.cached_pool_pos.distance(pool.position) <= 1.0;
+            let path = if cache_valid {
+                route.path.as_ref().expect("checked cache_valid")
+            } else {
+                let tool_target = if route.has_tool_leg && morph_m < 0.5 {
+                    route
+                        .predicted_tool_ring
+                        .zip(route.predicted_tool_longitude_rad)
+                } else {
+                    None
+                };
+                temp_path = build_and_time_route_path(
+                    center,
+                    core_k,
+                    ring_base_radius,
+                    ez,
+                    tk,
+                    morph_m,
+                    agent,
+                    pool,
+                    tool_target,
+                    route.total_duration,
+                );
+                &temp_path
+            };
 
-            let t_in = route.inbound_duration;
-            let t_out = t_in + route.core_duration;
+            let eval = sample_route_at(&path.samples, route.total_duration, route.elapsed);
+
+            let t_in = path.tau_in;
+            let t_out = path.tau_out;
+            let dwell_span = (t_out - t_in).max(1e-4);
             if route.elapsed >= t_in - 0.02 && route.elapsed <= t_out + 0.14 {
-                let seg_t = ((route.elapsed - t_in) / route.core_duration).clamp(0.0, 1.0);
+                let seg_t = ((route.elapsed - t_in) / dwell_span).clamp(0.0, 1.0);
                 core_highlights.push(CoreTraversalHighlight {
                     entry: agent.conduit_entry,
                     exit: pool.conduit_exit,
@@ -3589,22 +3807,12 @@ impl OrrerySimulation {
                 });
             }
 
-            // 22 段 420ms 彗尾采样（新 → 旧），记录每点可见度（核心内部隐藏，外环后半球衰减 0.5）
+            // 22 段 420ms 彗尾采样（新 → 旧），O(log N) 二分查询，核心内部隐藏，外环后半球衰减 0.5
             let mut trail = Vec::with_capacity(TRAIL_SEGMENTS + 1);
             let mut trail_vis = Vec::with_capacity(TRAIL_SEGMENTS + 1);
             for k in 0..=TRAIL_SEGMENTS {
                 let sample_t = (route.elapsed - (k as f64) * TRAIL_STEP_SECS).max(0.0);
-                let sample = evaluate_route_kinematics(
-                    route,
-                    sample_t,
-                    center,
-                    ring_base_radius,
-                    ez,
-                    tk,
-                    agent,
-                    pool,
-                    tool_map,
-                );
+                let sample = sample_route_at(&path.samples, route.total_duration, sample_t);
                 let vis = if sample.phase == RoutePhase::CoreTraversal {
                     0.0
                 } else if sample.phase == RoutePhase::SpiralToTool && !sample.front {
@@ -3624,10 +3832,11 @@ impl OrrerySimulation {
                     ring_point_3d(center, r, ring.inclination_deg(), lon, ez, tk).0
                 });
 
-            // 若指向外环工具且临近/处于转移阶段，生成 64 点三维等角转移螺线虚线路径
-            let t_pool = t_out + route.outbound_duration;
+            // 若指向外环工具且临近/处于转移阶段，直接复用已采样的 110 点三维等角转移螺线（零重复三角计算）
+            let t_pool = path.tau_pool;
+            let has_spiral_samples = path.samples.len() > path.pool_idx + 1;
             let (spiral_path, spiral_opacity) =
-                if route.spiral_duration > 1e-6 && route.elapsed > t_pool - 0.30 {
+                if route.has_tool_leg && has_spiral_samples && route.elapsed > t_pool - 0.30 {
                     let fade_in = smoothstep(t_pool - 0.30, t_pool + 0.10, route.elapsed);
                     let fade_out = if route.elapsed > route.total_duration {
                         (1.0 - (route.elapsed - route.total_duration) / 0.40).clamp(0.0, 1.0)
@@ -3635,30 +3844,10 @@ impl OrrerySimulation {
                         1.0
                     };
                     let opacity = fade_in.min(fade_out);
-                    let start_r = ring_base_radius * RingId::RingI.radius_ratio();
-                    let start_theta = pool.base_longitude_rad + pool.libration_deg.to_radians();
-                    let (end_ring, end_theta) = resolve_spiral_target(route, tool_map, start_theta);
-                    let end_r = ring_base_radius * end_ring.radius_ratio();
-                    let end_inc = end_ring.inclination_deg();
-
-                    let samples = 64usize;
-                    let mut path_pts = Vec::with_capacity(samples + 1);
-                    for i in 0..=samples {
-                        let u = (i as f64) / (samples as f64);
-                        let (pt, _, front) = evaluate_logarithmic_spiral_3d(
-                            center,
-                            start_r,
-                            start_theta,
-                            RingId::RingI.inclination_deg(),
-                            end_r,
-                            end_theta,
-                            end_inc,
-                            ez,
-                            tk,
-                            u,
-                        );
-                        path_pts.push((pt, front));
-                    }
+                    let path_pts: Vec<(Vec2, bool)> = path.samples[path.pool_idx..]
+                        .iter()
+                        .map(|s| (Vec2::new(s.x, s.y), s.front))
+                        .collect();
                     (path_pts, opacity)
                 } else {
                     (Vec::new(), 0.0)
@@ -3791,7 +3980,7 @@ impl OrrerySimulation {
 }
 
 // ============================================================================
-// 路由轨迹数学与辅助函数
+// 路由轨迹数学与连续引力井弧长速度场（1:1 匹配 `zenpie-orrery.html:1990-2156`）
 // ============================================================================
 
 #[derive(Debug, Clone, Copy)]
@@ -3799,165 +3988,272 @@ struct RouteKinematics {
     phase: RoutePhase,
     position: Vec2,
     velocity_dir: Vec2,
+    speed_px_per_sec: f64,
     front: bool,
 }
 
-fn resolve_spiral_target(
-    route: &ActiveRouteState,
-    tool_map: &HashMap<String, ProjectedTool>,
-    start_theta: f64,
-) -> (RingId, f64) {
-    match (
-        route.predicted_tool_ring,
-        route.predicted_tool_longitude_rad,
-    ) {
-        (Some(ring), Some(lon)) => (ring, lon),
-        _ => {
-            if let Some(tool) = route
-                .request
-                .tool_id
-                .as_ref()
-                .and_then(|tid| tool_map.get(tid))
-            {
-                (tool.ring, tool.longitude_rad)
-            } else {
-                (RingId::RingII, start_theta + 1.5)
-            }
-        }
-    }
+#[inline]
+fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
 }
 
+/// 计算等角转移螺线的有符号角跨度（rad），1:1 匹配 `zenpie-orrery.html:2113-2114`：
+/// 先取最短角差 `[-π, π]`，当 `|dth| < 0.35` 时沿同向微推 `±0.5` rad（绝不加 `±2π` 甩圈）。
+#[must_use]
+pub fn spiral_delta_theta_rad(theta0: f64, theta1: f64) -> f64 {
+    let mut dth = shortest_angle_diff_rad(theta1, theta0);
+    if dth.abs() < 0.35 {
+        dth += if dth >= 0.0 { 0.5 } else { -0.5 };
+    }
+    dth
+}
+
+/// 构建一条连续采样路由路径并按 HTML 原型 `timeVoyage` 积分引力井弧长速度场：
+/// - Leg 1 (`Agent -> Core inlet`)：70 段水平三次贝塞尔采样（`HANDLE = 1/φ²`）
+/// - Leg 0 (`inlet -> outlet`)：13 个核心内部线性采样点，固定 `200ms` 停留依次点亮核心点云
+/// - Leg 2 (`Core outlet -> Pool`)：70 段水平三次贝塞尔采样
+/// - Leg 3（可选，仅 `tool_target.is_some()` 且 `morph_m < 0.5`）：110 段三维倾角等角螺线采样
 #[allow(clippy::too_many_arguments)]
-fn evaluate_route_kinematics(
-    route: &ActiveRouteState,
-    t: f64,
+fn build_and_time_route_path(
     center: Vec2,
+    core_k: f64,
     ring_base_radius: f64,
     ez: f64,
     tk: f64,
+    morph_m: f64,
     agent: &ProjectedAgent,
     pool: &ProjectedPool,
-    tool_map: &HashMap<String, ProjectedTool>,
-) -> RouteKinematics {
-    let t = t.clamp(0.0, route.total_duration);
-    let t1 = route.inbound_duration;
-    let t2 = t1 + route.core_duration;
-    let t3 = t2 + route.outbound_duration;
+    tool_target: Option<(RingId, f64)>,
+    dur_secs: f64,
+) -> TimedRoutePath {
+    const LEG1_SEGMENTS: usize = 70;
+    const CORE_SEGMENTS: usize = 14;
+    const LEG2_SEGMENTS: usize = 70;
+    const SPIRAL_SEGMENTS: usize = 110;
 
-    if t < t1 {
-        // 阶段 1：落入引力井，慢 → 快（s(u) = u^1.85）
-        let u = (t / t1).clamp(0.0, 1.0);
-        let s = u.powf(1.85);
-        let pos = agent.conduit_curve.eval(s);
-        let dir = agent
-            .conduit_curve
-            .tangent(s)
-            .normalized_or(Vec2::new(1.0, 0.0));
-        RouteKinematics {
-            phase: RoutePhase::InboundGravityWell,
-            position: pos,
-            velocity_dir: dir,
-            front: true,
-        }
-    } else if t < t2 {
-        // 阶段 2：200ms 斜穿 ZenPie 标志
-        let u = ((t - t1) / route.core_duration).clamp(0.0, 1.0);
-        let pos = agent.conduit_entry.lerp(pool.conduit_exit, u);
-        let dir = (pool.conduit_exit - agent.conduit_entry).normalized_or(Vec2::new(1.0, -0.5));
-        RouteKinematics {
-            phase: RoutePhase::CoreTraversal,
-            position: pos,
-            velocity_dir: dir,
-            front: true,
-        }
-    } else if t < t3 || route.spiral_duration <= 1e-6 {
-        // 阶段 3：从出口射出并减速入轨至模型行星
-        let u = ((t - t2) / route.outbound_duration).clamp(0.0, 1.0);
-        let s = if route.spiral_duration > 1e-6 {
-            // 去外环工具的请求掠过行星时保持顺滑速度
-            1.0 - (1.0 - u).powf(1.45)
-        } else {
-            // 只到模型的请求明显减速入轨
-            1.0 - (1.0 - u).powf(1.85)
-        };
-        let pos = pool.conduit_curve.eval(s);
-        let dir = pool
-            .conduit_curve
-            .tangent(s)
-            .normalized_or(Vec2::new(1.0, 0.0));
-        RouteKinematics {
-            phase: RoutePhase::OutboundToModel,
-            position: pos,
-            velocity_dir: dir,
-            front: true,
-        }
-    } else {
-        // 阶段 4：三维倾角等角螺线转移轨道，瞄准目标星点到达时刻的预测位置
-        let u = ((t - t3) / route.spiral_duration).clamp(0.0, 1.0);
-        let start_r = ring_base_radius * RingId::RingI.radius_ratio();
-        let start_theta = pool.base_longitude_rad + pool.libration_deg.to_radians();
-        let (end_ring, end_theta) = resolve_spiral_target(route, tool_map, start_theta);
-        let end_r = ring_base_radius * end_ring.radius_ratio();
+    let has_tool = tool_target.is_some() && morph_m < 0.5;
+    let capacity = (LEG1_SEGMENTS + 1)
+        + (CORE_SEGMENTS - 1)
+        + (LEG2_SEGMENTS + 1)
+        + if has_tool { SPIRAL_SEGMENTS } else { 0 };
+    let mut pts = Vec::with_capacity(capacity);
 
-        let (pos, dir, front) = evaluate_logarithmic_spiral_3d(
-            center,
-            start_r,
-            start_theta,
-            RingId::RingI.inclination_deg(),
-            end_r,
-            end_theta,
-            end_ring.inclination_deg(),
-            ez,
-            tk,
-            u,
-        );
-        RouteKinematics {
-            phase: RoutePhase::SpiralToTool,
-            position: pos,
-            velocity_dir: dir,
-            front,
+    let blank = |x: f64, y: f64, inside: bool, front: bool, leg: u8| RouteSample {
+        x,
+        y,
+        s: 0.0,
+        tau: 0.0,
+        hx: 1.0,
+        hy: 0.0,
+        v: 0.0,
+        inside,
+        front,
+        leg,
+    };
+
+    // Leg 1: Agent -> Core inlet (70 segments = 71 samples)
+    for i in 0..=LEG1_SEGMENTS {
+        let t = (i as f64) / (LEG1_SEGMENTS as f64);
+        let p = agent.conduit_curve.eval(t);
+        pts.push(blank(p.x, p.y, false, true, 1));
+    }
+    let in_idx = pts.len() - 1;
+
+    // Leg 0: inlet -> outlet inside ZenPie mark (13 interior linear samples)
+    for i in 1..CORE_SEGMENTS {
+        let t = (i as f64) / (CORE_SEGMENTS as f64);
+        let p = agent.conduit_entry.lerp(pool.conduit_exit, t);
+        pts.push(blank(p.x, p.y, true, true, 0));
+    }
+
+    // Leg 2: Core outlet -> Pool (70 segments = 71 samples)
+    let out_idx = pts.len();
+    for i in 0..=LEG2_SEGMENTS {
+        let t = (i as f64) / (LEG2_SEGMENTS as f64);
+        let p = pool.conduit_curve.eval(t);
+        pts.push(blank(p.x, p.y, false, true, 2));
+    }
+    let pool_idx = pts.len() - 1;
+
+    // Leg 3: Pool -> predicted tool star (110 3D inclined equiangular spiral samples)
+    if let Some((end_ring, end_theta)) = tool_target
+        && morph_m < 0.5
+    {
+        let r0 = (ring_base_radius * RingId::RingI.radius_ratio()).max(1.0);
+        let r1 = (ring_base_radius * end_ring.radius_ratio()).max(1.0);
+        let inc0 = RingId::RingI.inclination_deg();
+        let inc1 = end_ring.inclination_deg();
+        let pool_theta = pool.base_longitude_rad + pool.libration_deg.to_radians();
+        let raw_dth = shortest_angle_diff_rad(end_theta, pool_theta);
+        let nudged_dth = spiral_delta_theta_rad(pool_theta, end_theta);
+        // 短角跨度（|raw_dth| < 0.35）时按 ±0.5 rad 做切向弧形微推（绝不加 ±TAU 甩圈），
+        // 同时经 sin(πu) 包络自然收敛回预测目标星点经度，确保精准拦截移动星点。
+        let bow_rad = nudged_dth - raw_dth;
+
+        for i in 1..=SPIRAL_SEGMENTS {
+            let u = (i as f64) / (SPIRAL_SEGMENTS as f64);
+            let th = pool_theta + raw_dth * u + bow_rad * 0.5 * (PI * u).sin();
+            let a = r0 * (r1 / r0).powf(u);
+            let inc = lerp_f64(inc0, inc1, u);
+            let (p, depth, _) = ring_point_3d(center, a, inc, th, ez, tk);
+            pts.push(blank(p.x, p.y, false, depth >= 0.0, 3));
         }
+    }
+
+    // 1. 累积弧长 s
+    let mut s = 0.0_f64;
+    pts[0].s = 0.0;
+    for i in 1..pts.len() {
+        s += (pts[i].x - pts[i - 1].x).hypot(pts[i].y - pts[i - 1].y);
+        pts[i].s = s;
+    }
+    let total_s = if s > 1e-6 { s } else { 1.0 };
+    let s_pool = pts[pool_idx].s;
+
+    // 2. 积分连续引力井速度场 tau += ds / w（1:1 匹配 `zenpie-orrery.html:2054-2068`）
+    let mut raw = Vec::with_capacity(pts.len());
+    raw.push(0.0);
+    let mut tau = 0.0_f64;
+    let mut n_in = 0usize;
+    let well_r = 95.0 * core_k + 20.0;
+
+    for i in 1..pts.len() {
+        let p = pts[i];
+        if p.inside {
+            raw.push(tau);
+            n_in += 1;
+            continue;
+        }
+        let ds = p.s - pts[i - 1].s;
+        let d_core = (p.x - center.x).hypot(p.y - center.y);
+        // 引力井加速：越靠近核心越快
+        let mut w = 0.55 + 1.55 * (-(d_core / well_r).powi(2)).exp();
+        let u = p.s / total_s;
+        // 起步缓入
+        w *= lerp_f64(0.30, 1.0, smoothstep(0.0, 0.10, u));
+        // 入轨减速（u ∈ [0.80, 1.0] 平滑降速）
+        w *= lerp_f64(0.22, 1.0, smoothstep(1.0, 0.80, u));
+        // 飞往外环工具时在密钥池附近短暂停顿掠过
+        if has_tool {
+            w *= lerp_f64(0.42, 1.0, smoothstep(0.0, 46.0, (p.s - s_pool).abs()));
+        }
+        tau += ds / w.max(1e-6);
+        raw.push(tau);
+    }
+
+    // 3. 归一化到 dur_secs 并插入固定 200ms 核心停留（1:1 匹配 `zenpie-orrery.html:2070-2077`）
+    let tau_total = tau.max(1e-6);
+    let dwell = CORE_TRAVERSAL_SECS;
+    let travel = (dur_secs - dwell).max(0.05);
+    let mut extra = 0.0_f64;
+    for (i, sample) in pts.iter_mut().enumerate() {
+        if sample.inside {
+            extra += dwell / ((n_in + 1) as f64);
+        }
+        if i == out_idx {
+            extra = dwell;
+        }
+        sample.tau = (raw[i] / tau_total) * travel + extra;
+    }
+
+    // 4. 中心差分计算单位切线 (hx, hy) 与瞬时速率 v（px/s）
+    let last = pts.len() - 1;
+    for i in 0..pts.len() {
+        let b = pts[(i + 1).min(last)];
+        let c = pts[i.saturating_sub(1)];
+        let dx = b.x - c.x;
+        let dy = b.y - c.y;
+        let d = dx.hypot(dy).max(1e-6);
+        let dt = (b.tau - c.tau).max(1e-6);
+        pts[i].hx = dx / d;
+        pts[i].hy = dy / d;
+        pts[i].v = d / dt;
+    }
+
+    let tau_in = pts[in_idx].tau;
+    let tau_out = pts[out_idx].tau;
+    let tau_pool = pts[pool_idx].tau;
+
+    TimedRoutePath {
+        samples: pts,
+        in_idx,
+        out_idx,
+        pool_idx,
+        tau_in,
+        tau_out,
+        tau_pool,
     }
 }
 
-/// 在三维倾角轨道之间计算等角（对数）转移螺线并投影到屏幕。
-#[allow(clippy::too_many_arguments)]
-fn evaluate_logarithmic_spiral_3d(
-    center: Vec2,
-    r0: f64,
-    theta0: f64,
-    inc0_deg: f64,
-    r1: f64,
-    theta1: f64,
-    inc1_deg: f64,
-    ez: f64,
-    tk: f64,
-    u: f64,
-) -> (Vec2, Vec2, bool) {
-    let u = u.clamp(0.0, 1.0);
-    let r0 = r0.max(1.0);
-    let r1 = r1.max(1.0);
-
-    let mut delta_theta = shortest_angle_diff_rad(theta1, theta0);
-    if delta_theta.abs() < 0.35 {
-        delta_theta += if delta_theta >= 0.0 { TAU } else { -TAU };
+/// O(log N) 二分查找连续轨迹上时刻 `e`（秒）的位置、方向、速率与前后半球标志（1:1 匹配 `voyagePos`）。
+fn sample_route_at(pts: &[RouteSample], dur_secs: f64, e: f64) -> RouteKinematics {
+    if pts.is_empty() {
+        return RouteKinematics {
+            phase: RoutePhase::InboundGravityWell,
+            position: Vec2::default(),
+            velocity_dir: Vec2::new(1.0, 0.0),
+            speed_px_per_sec: 0.0,
+            front: true,
+        };
     }
-
-    let sample = |t_u: f64| {
-        let r = r0 * (r1 / r0).powf(t_u);
-        let theta = theta0 + delta_theta * t_u;
-        let inc = inc0_deg + (inc1_deg - inc0_deg) * t_u;
-        ring_point_3d(center, r, inc, theta, ez, tk)
+    let to_phase = |inside: bool, leg: u8| {
+        if inside || leg == 0 {
+            RoutePhase::CoreTraversal
+        } else if leg == 1 {
+            RoutePhase::InboundGravityWell
+        } else if leg == 2 {
+            RoutePhase::OutboundToModel
+        } else {
+            RoutePhase::SpiralToTool
+        }
     };
 
-    let (pos, depth, _) = sample(u);
-    let du = 1e-3;
-    let u_a = (u - du).max(0.0);
-    let u_b = (u + du).min(1.0);
-    let (pa, _, _) = sample(u_a);
-    let (pb, _, _) = sample(u_b);
-    let dir = (pb - pa).normalized_or(Vec2::new(1.0, 0.0));
-    (pos, dir, depth >= 0.0)
+    if e <= 0.0 {
+        let p = pts[0];
+        return RouteKinematics {
+            phase: to_phase(p.inside, p.leg),
+            position: Vec2::new(p.x, p.y),
+            velocity_dir: Vec2::new(p.hx, p.hy).normalized_or(Vec2::new(1.0, 0.0)),
+            speed_px_per_sec: p.v,
+            front: p.front,
+        };
+    }
+    let last = pts.len() - 1;
+    if e >= dur_secs {
+        let p = pts[last];
+        return RouteKinematics {
+            phase: to_phase(p.inside, p.leg),
+            position: Vec2::new(p.x, p.y),
+            velocity_dir: Vec2::new(p.hx, p.hy).normalized_or(Vec2::new(1.0, 0.0)),
+            speed_px_per_sec: p.v,
+            front: p.front,
+        };
+    }
+
+    let mut lo = 0usize;
+    let mut hi = last;
+    while hi - lo > 1 {
+        let mid = (lo + hi) >> 1;
+        if pts[mid].tau <= e {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+
+    let a = pts[lo];
+    let b = pts[hi];
+    let t = ((e - a.tau) / (b.tau - a.tau).max(1e-6)).clamp(0.0, 1.0);
+    let inside = a.inside || b.inside;
+    let dir = Vec2::new(lerp_f64(a.hx, b.hx, t), lerp_f64(a.hy, b.hy, t))
+        .normalized_or(Vec2::new(1.0, 0.0));
+    RouteKinematics {
+        phase: to_phase(inside, b.leg),
+        position: Vec2::new(lerp_f64(a.x, b.x, t), lerp_f64(a.y, b.y, t)),
+        velocity_dir: dir,
+        speed_px_per_sec: lerp_f64(a.v, b.v, t),
+        front: b.front,
+    }
 }
 
 /// 在轨道平面上计算从 `(r0, theta0)` 到 `(r1, theta1)` 的等角（对数）螺线，并按镜头俯角投影。
@@ -3978,11 +4274,8 @@ pub fn evaluate_logarithmic_spiral(
     let r0 = r0.max(1.0);
     let r1 = r1.max(1.0);
 
-    // 沿顺行方向扫过至少 ~20°，保证螺线自然展开。
-    let mut delta_theta = (theta1 - theta0).rem_euclid(TAU);
-    if delta_theta < 0.35 {
-        delta_theta += TAU;
-    }
+    // 匹配 `zenpie-orrery.html:2114`：短角跨度（|dth| < 0.35）仅微推 ±0.5 rad，避免 360° 甩圈。
+    let delta_theta = spiral_delta_theta_rad(theta0, theta1);
 
     let ratio = r1 / r0;
     let ln_ratio = ratio.ln();
@@ -4984,8 +5277,8 @@ mod tests {
             status: NodeStatus::Live,
         }));
 
-        // Advance into SpiralToTool phase (after inbound 0.75 + core 0.20 + outbound 0.85 = 1.80s)
-        sim.step(2.2, 1280.0);
+        // 连续弧长速度场下推进至 Leg 3（SpiralToTool）阶段（含密钥池掠过减速后的螺线转移段）
+        sim.step(2.7, 1280.0);
         let frame = sim.project_frame(1280.0, 2.0);
         let route = frame.routes.first().expect("route active in spiral phase");
         assert_eq!(route.phase, RoutePhase::SpiralToTool);
@@ -5066,6 +5359,145 @@ mod tests {
                 .expect("zenmux")
                 .is_active
         );
+        // 确认悬停恢复后测试持续有效
         assert!(sim.set_hovered_agent(None));
+    }
+
+    #[test]
+    fn short_angle_spiral_nudges_by_half_radian_never_tau() {
+        // 1:1 匹配 zenpie-orrery.html:2114：|dth| < 0.35 时仅微推 ±0.5 rad，绝不加 ±TAU 甩圈
+        let pos_small = spiral_delta_theta_rad(0.0, 0.12);
+        assert!(
+            (pos_small - 0.62).abs() < 1e-12,
+            "expected +0.62 rad, got {pos_small}"
+        );
+        let zero_delta = spiral_delta_theta_rad(1.0, 1.0);
+        assert!(
+            (zero_delta - 0.5).abs() < 1e-12,
+            "expected +0.5 rad for zero delta, got {zero_delta}"
+        );
+        let neg_small = spiral_delta_theta_rad(0.0, -0.20);
+        assert!(
+            (neg_small - (-0.70)).abs() < 1e-12,
+            "expected -0.70 rad, got {neg_small}"
+        );
+
+        // |dth| >= 0.35 时原样保留最短角差
+        let normal_pos = spiral_delta_theta_rad(0.0, 1.2);
+        assert!((normal_pos - 1.2).abs() < 1e-12);
+        let normal_neg = spiral_delta_theta_rad(0.0, -1.5);
+        assert!((normal_neg - (-1.5)).abs() < 1e-12);
+
+        // 2D 公开辅助函数同样禁止 360° 过旋转
+        let center = Vec2::new(600.0, 172.0);
+        let (p_end, _) = evaluate_logarithmic_spiral(center, 100.0, 0.0, 200.0, 0.12, 1.0, 1.0);
+        let end_angle = (p_end.y - center.y).atan2(p_end.x - center.x);
+        assert!(
+            (end_angle - 0.62).abs() < 1e-9,
+            "short-angle spiral must end at 0.62 rad (never +TAU), got {end_angle}"
+        );
+    }
+
+    #[test]
+    fn star_theta_base_angles_and_continuous_gravity_well_speed_profile() {
+        // 1. 核对三环工具起始经度基角与 starTheta 公式
+        assert_eq!(RingId::RingI.base_deg(), 0.0);
+        assert_eq!(RingId::RingII.base_deg(), -46.0);
+        assert_eq!(RingId::RingIII.base_deg(), 112.0);
+
+        let t = 15.0;
+        let expected_r2 = (-46.0_f64.to_radians()
+            + 2.0 * GOLDEN_ANGLE_RAD
+            + RingId::RingII.angular_velocity() * t)
+            .rem_euclid(TAU);
+        assert!((RingId::RingII.tool_longitude_rad(2, t) - expected_r2).abs() < 1e-12);
+
+        let expected_r3 = (112.0_f64.to_radians()
+            + 1.0 * GOLDEN_ANGLE_RAD
+            + RingId::RingIII.angular_velocity() * t)
+            .rem_euclid(TAU);
+        assert!((RingId::RingIII.tool_longitude_rad(1, t) - expected_r3).abs() < 1e-12);
+
+        // 2. 核对连续引力井弧长速度场（核心附近最快、核心内部固定 200ms 停留、u ∈ [0.80, 1.0] 入轨减速、命中移动星点）
+        let mut sim = OrrerySimulation::new(false);
+        sim.complete_startup();
+        sim.sync_scene(&sample_scene_input());
+        // 使用 anthropic (+18°) -> skill-git (Ring III, +112°): |dth| ≈ 1.64 rad >= 0.35，精确直击移动星点
+        assert!(sim.launch_route(RouteRequest {
+            id: 501,
+            agent_id: "claude".into(),
+            pool_id: "anthropic".into(),
+            tool_id: Some("skill-git".into()),
+            status: NodeStatus::Live,
+        }));
+
+        let route = sim.active_routes.first().expect("active route");
+        let path = route.path.as_ref().expect("pre-built continuous path");
+        assert_eq!(path.samples.len(), 71 + 13 + 71 + 110);
+
+        // 核心停留严格约 200ms
+        let core_dwell = path.tau_out - path.tau_in;
+        assert!(
+            (core_dwell - CORE_TRAVERSAL_SECS).abs() < 0.025,
+            "core dwell should be ~200ms, got {core_dwell:.4}s"
+        );
+
+        // 起步缓入（u ≈ 0.03）明显慢于引力井核心入口前（in_idx - 2）
+        let v_launch = path.samples[2].v;
+        let v_near_core = path.samples[path.in_idx - 2].v;
+        assert!(
+            v_near_core > v_launch * 2.0,
+            "gravity well must accelerate strongly near core (launch={v_launch:.1}, core={v_near_core:.1})"
+        );
+
+        // 轨道切入减速（u ∈ [0.80, 1.0]）：末端速度显著低于螺线中段速度
+        let total_s = path.samples.last().expect("last").s;
+        let mid_spiral = path
+            .samples
+            .iter()
+            .find(|s| s.leg == 3 && s.s / total_s >= 0.72)
+            .expect("mid spiral sample");
+        let end_spiral = path
+            .samples
+            .iter()
+            .rev()
+            .nth(1)
+            .expect("near-end spiral sample");
+        assert!(
+            end_spiral.v < mid_spiral.v * 0.55,
+            "orbit insertion at u in [0.80, 1.0] must decelerate smoothly (mid={:.1}, end={:.1})",
+            mid_spiral.v,
+            end_spiral.v
+        );
+
+        // 视口宽度中途变化时无缝重投影，终点依然贴合最新几何
+        sim.step(1.2, 1200.0);
+        let resized_frame = sim.project_frame(960.0, 2.0);
+        let r_resized = resized_frame.routes.first().expect("route still active");
+        assert!(r_resized.head_position.x.is_finite() && r_resized.head_position.y.is_finite());
+
+        // 3. 操作态（morph_m = 1.0）抑制外环工具转移段，仅保留模型段
+        let mut ops_sim = OrrerySimulation::new(false);
+        ops_sim.complete_startup();
+        ops_sim.sync_scene(&sample_scene_input());
+        ops_sim.set_pose(CameraPose::Operational);
+        ops_sim.step(0.40, 1200.0);
+        assert!(ops_sim.launch_route(RouteRequest {
+            id: 502,
+            agent_id: "claude".into(),
+            pool_id: "anthropic".into(),
+            tool_id: Some("skill-git".into()),
+            status: NodeStatus::Live,
+        }));
+        let ops_route = ops_sim.active_routes.first().expect("ops route");
+        assert!(
+            !ops_route.has_tool_leg,
+            "operational 86px mode must suppress outer tool transfer leg"
+        );
+        let ops_path = ops_route.path.as_ref().expect("ops path");
+        assert!(
+            ops_path.samples.iter().all(|s| s.leg != 3),
+            "operational route must contain zero leg-3 spiral samples"
+        );
     }
 }
