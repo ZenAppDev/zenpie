@@ -24,9 +24,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Axis, Bounds, BoxShadow, ClickEvent, ElementId,
     Entity, Focusable as _, Font, FontFeatures, FontStyle, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Toggled,
-    Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px, size, svg,
+    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, TestSupportExt as _,
+    TextRun, Toggled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px,
+    size, svg,
 };
 
 use crate::theme::{ZpTextStyled as _, tabular_nums_features, zp_fonts, zp_tokens};
@@ -94,6 +95,138 @@ fn scale_shadows(shadows: &[BoxShadow], strength: f32) -> Vec<BoxShadow> {
             s
         })
         .collect()
+}
+
+/// 在 sRGB 空间对两种颜色做平滑插值，避免灰度/透明色在 HSLA 色相环上产生意外色偏。
+///
+/// 当 `t <= 0.0` 或 `t >= 1.0` 时直接返回原色，保证端点零浮点漂移。
+#[inline]
+pub(crate) fn smooth_lerp_hsla(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return from;
+    }
+    if t >= 1.0 {
+        return to;
+    }
+    let a = from.to_rgb();
+    let b = to.to_rgb();
+    Hsla::from(Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    })
+}
+
+/// 驱动固定短列表（`<= 10` 项）与顶栏控件的 `120ms ease-out` 悬停进度（`0.0..=1.0`）。
+///
+/// 底层复用 `gpui_kit::base::transition`，自动遵循 `cx.reduce_motion()` 并在空闲态保持零帧开销。
+/// 严禁用于 200+ 行虚拟列表（`uniform_list` / `v_virtual_list`），以免滚动期间分配过多 keyed state。
+#[inline]
+pub(crate) fn smooth_hover_progress(
+    id: impl Into<ElementId>,
+    hovered: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    smooth_hover_progress_with_motion(id, hovered, false, window, cx)
+}
+
+/// 同 [`smooth_hover_progress`]，额外允许调用方显式覆写 `reduced_motion`（供 `AppShell` 等带测试覆写视图使用）。
+#[inline]
+pub(crate) fn smooth_hover_progress_with_motion(
+    id: impl Into<ElementId>,
+    hovered: bool,
+    reduced_motion: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let target = if hovered { 1.0_f32 } else { 0.0_f32 };
+    let tokens = zp_tokens(cx);
+    let duration = if reduced_motion || cx.reduce_motion() {
+        Duration::ZERO
+    } else {
+        tokens.motion.hover
+    };
+    transition(
+        (id.into(), "smooth-hover-t"),
+        target,
+        Transition::new(duration).easing(tokens.motion.gpui_ease_out()),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0)
+}
+
+/// 可复用平滑悬停句柄（专供 `<= 10` 项固定短列表、顶栏导航、按钮与 `MeterSegments`）。
+///
+/// 结合 `window.use_keyed_state` 与 `120ms ease-out` `transition`；未悬停时零动画帧消耗。
+#[derive(Clone)]
+pub(crate) struct SmoothHover {
+    state: Entity<bool>,
+    progress: f32,
+}
+
+impl SmoothHover {
+    /// 读取当前归一化悬停进度（`0.0..=1.0`）。
+    #[inline]
+    pub(crate) fn progress(&self) -> f32 {
+        self.progress
+    }
+
+    /// 返回可直接传给 `.on_hover(...)` 的状态更新闭包。
+    pub(crate) fn on_hover(&self) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        move |hovered: &bool, _window, cx| {
+            let next = *hovered;
+            state.update(cx, |cur, cx| {
+                if *cur != next {
+                    *cur = next;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// 在静止色与悬停色之间按当前 `120ms ease-out` 进度平滑插值。
+    #[inline]
+    pub(crate) fn lerp_color(&self, rest: Hsla, hovered: Hsla) -> Hsla {
+        smooth_lerp_hsla(rest, hovered, self.progress)
+    }
+
+    /// 为半透明悬停叠层（如 `c.hover`）按当前进度缩放透明度，避免透明到暗灰的亮度跳变。
+    #[inline]
+    pub(crate) fn overlay_bg(&self, overlay: Hsla) -> Hsla {
+        overlay.alpha(overlay.a * self.progress)
+    }
+}
+
+/// 为固定短列表项或顶栏控件挂接 `120ms ease-out` 平滑悬停状态。
+///
+/// `enabled == false` 时（如已选中或禁用态）自动将目标拉回 `0.0`。
+pub(crate) fn use_smooth_hover(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> SmoothHover {
+    use_smooth_hover_with_motion(id, enabled, false, window, cx)
+}
+
+/// 同 [`use_smooth_hover`]，额外支持调用方传入 `reduced_motion` 覆写开关。
+pub(crate) fn use_smooth_hover_with_motion(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    reduced_motion: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> SmoothHover {
+    let id = id.into();
+    let state = window.use_keyed_state((id.clone(), "smooth-hover-flag"), cx, |_, _| false);
+    let hovered = enabled && *state.read(cx);
+    let progress = smooth_hover_progress_with_motion(id, hovered, reduced_motion, window, cx);
+    SmoothHover { state, progress }
 }
 
 /// 语义状态色调（遵循 `The Status-Only Color Rule`，仅用于真实状态）。
@@ -907,6 +1040,7 @@ pub struct ZpButton {
     disabled: bool,
     selected: bool,
     confirm_pending: bool,
+    smooth_hover: bool,
     tooltip_text: Option<SharedString>,
     tooltip_show_delay: Option<Duration>,
     on_click: Option<ClickHandler>,
@@ -928,6 +1062,7 @@ impl ZpButton {
             disabled: false,
             selected: false,
             confirm_pending: false,
+            smooth_hover: false,
             tooltip_text: None,
             tooltip_show_delay: None,
             on_click: None,
@@ -1028,6 +1163,12 @@ impl ZpButton {
     /// 危险按钮第二次点击确认待命态（实心 `err` 底色提示即将执行不可逆操作）。
     pub fn confirm_pending(mut self, pending: bool) -> Self {
         self.confirm_pending = pending;
+        self
+    }
+
+    /// 启用 `120ms ease-out` 平滑悬停背景与前景色过渡（专供顶栏与固定少量图标按钮，遵循 `reduced_motion`）。
+    pub fn smooth_hover(mut self, enabled: bool) -> Self {
+        self.smooth_hover = enabled;
         self
     }
 
@@ -1137,6 +1278,14 @@ impl RenderOnce for ZpButton {
 
         let disabled = self.disabled;
         let selected = self.selected && !disabled;
+        let smooth_hover_handle = self.smooth_hover.then(|| {
+            use_smooth_hover(
+                self.id.clone(),
+                !disabled && !selected && !is_pressed && press_t <= 0.01,
+                window,
+                cx,
+            )
+        });
         let icon_size = match self.size {
             ZpButtonSize::Small => px_to_rems(13.0),
             ZpButtonSize::Normal | ZpButtonSize::Icon => px_to_rems(14.0),
@@ -1155,13 +1304,29 @@ impl RenderOnce for ZpButton {
             c.ink
         };
         let focus_stroke_width = tokens.layout.focus_stroke_width;
-        let resting_bg = if selected { selected_bg } else { bg };
+        let resting_bg = if selected {
+            selected_bg
+        } else if let Some(ref sh) = smooth_hover_handle {
+            if matches!(self.variant, ZpButtonVariant::Ghost) {
+                sh.overlay_bg(hover_bg)
+            } else {
+                sh.lerp_color(bg, hover_bg)
+            }
+        } else {
+            bg
+        };
         let surface_bg = if is_pressed || press_t > 0.01 {
             active_bg
         } else {
             resting_bg
         };
-        let effective_fg = if selected { hover_fg } else { fg };
+        let effective_fg = if selected {
+            hover_fg
+        } else if let Some(ref sh) = smooth_hover_handle {
+            sh.lerp_color(fg, hover_fg)
+        } else {
+            fg
+        };
         let disabled_opacity = match self.variant {
             ZpButtonVariant::Primary => 0.30,
             _ => 0.45,
@@ -1190,7 +1355,11 @@ impl RenderOnce for ZpButton {
             .bg(surface_bg)
             .when_some(border_color, |this, bc| this.border_1().border_color(bc))
             .when(
-                !disabled && !selected && !is_pressed && press_t <= 0.01,
+                smooth_hover_handle.is_none()
+                    && !disabled
+                    && !selected
+                    && !is_pressed
+                    && press_t <= 0.01,
                 |this| this.group_hover("zp-btn", move |s| s.bg(hover_bg)),
             );
 
@@ -1216,6 +1385,8 @@ impl RenderOnce for ZpButton {
             content = content.child(label);
         }
 
+        let use_instant_hover = smooth_hover_handle.is_none();
+
         BaseButton::new(self.id)
             .disabled(disabled)
             .selected(selected)
@@ -1234,7 +1405,10 @@ impl RenderOnce for ZpButton {
                 ZpButtonSize::Icon => this.size(tokens.height.control),
             })
             .when_some(self.fixed_width, |this, w| this.w(w).overflow_hidden())
-            .hover(move |s| s.text_color(hover_fg))
+            .when(use_instant_hover, |this| {
+                this.hover(move |s| s.text_color(hover_fg))
+            })
+            .when_some(smooth_hover_handle, |this, sh| this.on_hover(sh.on_hover()))
             .active(move |s| s.text_color(hover_fg))
             .when(!disabled, |this| {
                 this.focus_visible(move |s| {
@@ -1396,6 +1570,7 @@ impl RenderOnce for ZpInput {
 
         let frame = h_flex()
             .id(self.id)
+            .test_support()
             .w_full()
             .items_center()
             .gap(tokens.spacing.xs)
@@ -1616,10 +1791,7 @@ impl RenderOnce for SegmentedUnderline {
             rendered_items.push(
                 div()
                     .id((group_id.clone(), item.id.clone()))
-                    .when(cfg!(test), {
-                        let tab_id = item.id.clone();
-                        move |this| this.debug_selector(move || format!("zp-seg-tab-{tab_id}"))
-                    })
+                    .test_support()
                     .role(Role::Tab)
                     .aria_selected(active)
                     .relative()
@@ -2339,9 +2511,8 @@ impl RenderOnce for DetailDrawer {
             // 标题栏（min_h 56px 对齐 4px 网格与 SyncDiffModal，Title 18px/600 + 可选 17px 品牌图标 + 自动换行 mono 副标题）
             .child(
                 h_flex()
-                    .when(cfg!(test), |this| {
-                        this.debug_selector(|| "zp-drawer-header".to_owned())
-                    })
+                    .id((drawer_id.clone(), "header"))
+                    .test_support()
                     .w_full()
                     .min_h(tokens.height.list_row)
                     .flex_shrink_0()
@@ -2493,17 +2664,34 @@ impl MeterSegments {
 }
 
 impl RenderOnce for MeterSegments {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let fonts = zp_fonts(cx);
 
-        // 健康竖条统一采用更克制的 c.ink_2（对齐 HTML Demo 与 DESIGN.md:225），悬停时温和提亮并纵向强调 +2px
-        let ((w, h), radius) = match self.size {
-            MeterSize::Small => (tokens.layout.meter_small, tokens.radius.px),
-            MeterSize::Large => (tokens.layout.meter_large, tokens.radius.xs),
+        // 健康竖条默认采用克制的 c.ink_2，悬停时在固定垂直槽位内以 120ms ease-out 居中抬升并提亮（零布局偏移）：
+        // - Small：固定 16px 槽位内 12px → 15px
+        // - Large：固定 18px 槽位内 16px → 18px
+        let ((w, rest_h), hover_h, slot_h, radius) = match self.size {
+            MeterSize::Small => (
+                tokens.layout.meter_small,
+                tokens.layout.meter_small.1 + px(3.0),
+                px(16.0),
+                tokens.radius.px,
+            ),
+            MeterSize::Large => (
+                tokens.layout.meter_large,
+                tokens.layout.meter_large.1 + px(2.0),
+                tokens.layout.meter_large.1 + px(2.0),
+                tokens.radius.xs,
+            ),
         };
-        let hover_h = h + px(2.0);
+        let hover = use_smooth_hover(self.id.clone(), true, window, cx);
+        let hover_t = hover.progress();
+        let lifted_h = px(f32::from(rest_h) + (f32::from(hover_h) - f32::from(rest_h)) * hover_t);
+        let active_bar_bg = hover.lerp_color(c.ink_2, c.ink);
+        let standby_opacity = 0.28 + (0.45 - 0.28) * hover_t;
+
         let has_warn = self
             .segments
             .iter()
@@ -2522,35 +2710,28 @@ impl RenderOnce for MeterSegments {
 
         h_flex()
             .id(self.id.clone())
-            .group("meter")
             .flex_shrink_0()
             .items_center()
             .gap(tokens.spacing.sm)
+            .on_hover(hover.on_hover())
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .h(hover_h)
+                    .h(slot_h)
                     .items_center()
                     .gap(tokens.layout.meter_gap)
                     .children(self.segments.into_iter().map(|state| {
-                        let base = div().w(w).h(h).rounded(radius).flex_shrink_0();
+                        let base = div().w(w).rounded(radius).flex_shrink_0();
                         match state {
-                            KeySegmentState::Active => base
-                                .bg(c.ink_2)
-                                .group_hover("meter", move |s| s.h(hover_h).bg(c.ink)),
-                            KeySegmentState::Standby => base
-                                .bg(c.ink_2)
-                                .opacity(0.28)
-                                .group_hover("meter", |s| s.opacity(0.45)),
+                            KeySegmentState::Active => base.h(lifted_h).bg(active_bar_bg),
+                            KeySegmentState::Standby => {
+                                base.h(rest_h).bg(c.ink_2).opacity(standby_opacity)
+                            }
                             KeySegmentState::Disabled => {
-                                base.border_1().border_color(c.line_strong)
+                                base.h(rest_h).border_1().border_color(c.line_strong)
                             }
-                            KeySegmentState::RateLimited => {
-                                base.bg(c.warn).group_hover("meter", move |s| s.h(hover_h))
-                            }
-                            KeySegmentState::Error => {
-                                base.bg(c.err).group_hover("meter", move |s| s.h(hover_h))
-                            }
+                            KeySegmentState::RateLimited => base.h(lifted_h).bg(c.warn),
+                            KeySegmentState::Error => base.h(lifted_h).bg(c.err),
                         }
                     })),
             )
@@ -3046,21 +3227,21 @@ impl RenderOnce for CheckboxGridCell {
                             )
                         })
                         .when_some(self.trailing_meta, |this, meta| {
-                            this.child(
-                                div()
-                                    .when(cfg!(test), |this| {
-                                        this.debug_selector(|| "zp-cell-trailing-meta".to_owned())
-                                    })
-                                    .w(px_to_rems(40.0))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .justify_end()
-                                    .whitespace_nowrap()
-                                    .text_color(c.ink_3)
-                                    .zp_text(tokens.typography.mono, &fonts)
-                                    .zp_tabular_nums()
-                                    .child(meta),
-                            )
+                            let trailing = div()
+                                .w(px_to_rems(40.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .whitespace_nowrap()
+                                .text_color(c.ink_3)
+                                .zp_text(tokens.typography.mono, &fonts)
+                                .zp_tabular_nums()
+                                .child(meta);
+                            #[cfg(test)]
+                            let trailing = trailing
+                                .id((cell_id.clone(), "trailing-meta"))
+                                .test_support();
+                            this.child(trailing)
                         })
                     })
                     .when_some(self.unsupported_reason, |this, reason| {
@@ -4492,15 +4673,18 @@ mod tests {
         let (view, vcx) = cx.add_window_view(|_, _| SegHarness { show_dot: false });
         vcx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let tab_all_before = vcx
-            .debug_bounds("zp-seg-tab-all")
-            .expect("first tab bounds");
-        let tab_skills_before = vcx
-            .debug_bounds("zp-seg-tab-skills")
-            .expect("second tab bounds");
-        let tab_cli_before = vcx
-            .debug_bounds("zp-seg-tab-cli")
-            .expect("third tab bounds");
+        let tab_bounds = |vcx: &mut gpui_kit::VisualTestContext, tab_id: &'static str| {
+            use gpui_kit::test::TestWindowExt as _;
+            vcx.update(|window, _| {
+                window
+                    .find((ElementId::from("seg-align"), SharedString::from(tab_id)))
+                    .bounds()
+            })
+        };
+
+        let tab_all_before = tab_bounds(vcx, "all");
+        let tab_skills_before = tab_bounds(vcx, "skills");
+        let tab_cli_before = tab_bounds(vcx, "cli");
 
         assert_eq!(
             tab_all_before.origin.x,
@@ -4516,12 +4700,8 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        let tab_skills_after = vcx
-            .debug_bounds("zp-seg-tab-skills")
-            .expect("second tab bounds after dot");
-        let tab_cli_after = vcx
-            .debug_bounds("zp-seg-tab-cli")
-            .expect("third tab bounds after dot");
+        let tab_skills_after = tab_bounds(vcx, "skills");
+        let tab_cli_after = tab_bounds(vcx, "cli");
 
         assert_eq!(
             tab_skills_before.size.width, tab_skills_after.size.width,
@@ -4583,10 +4763,17 @@ mod tests {
             })
         };
 
+        let meta_bounds = |vcx: &mut gpui_kit::VisualTestContext| {
+            use gpui_kit::test::TestWindowExt as _;
+            vcx.update(|window, _| {
+                window
+                    .find((ElementId::from("cell-pos"), "trailing-meta"))
+                    .bounds()
+            })
+        };
+
         assert_eq!(count_warn_4px_dots(vcx), 0);
-        let meta_before = vcx
-            .debug_bounds("zp-cell-trailing-meta")
-            .expect("trailing_meta bounds before pending");
+        let meta_before = meta_bounds(vcx);
         assert_eq!(
             meta_before.size.width,
             px(40.0),
@@ -4601,9 +4788,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        let meta_after = vcx
-            .debug_bounds("zp-cell-trailing-meta")
-            .expect("trailing_meta bounds after pending");
+        let meta_after = meta_bounds(vcx);
         assert_eq!(
             count_warn_4px_dots(vcx),
             1,
@@ -4940,9 +5125,12 @@ mod tests {
         });
         vcx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let header = vcx
-            .debug_bounds("zp-drawer-header")
-            .expect("drawer header bounds");
+        let header = vcx.update(|window, _| {
+            use gpui_kit::test::TestWindowExt as _;
+            window
+                .find((ElementId::from("drawer-56"), "header"))
+                .bounds()
+        });
         assert!(
             header.size.height >= px(56.0),
             "DetailDrawer 标题栏高度必须 >= 56px（4px 网格），实测 {:?}",
@@ -4953,6 +5141,103 @@ mod tests {
         vcx.simulate_click(point(px(8.0), px(20.0)), gpui_kit::Modifiers::default());
         vcx.simulate_click(point(px(192.0), px(20.0)), gpui_kit::Modifiers::default());
         assert_eq!(clicks.get(), 2, "ScrollEdgeFade 必须完全非交互且点击穿透");
+    }
+
+    #[gpui_kit::test]
+    fn meter_segments_smooth_hover_lifts_centered_from_12_to_15_with_zero_shift(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_theme(ThemeMode::Light, cx);
+            cx.set_reduce_motion(false);
+        });
+
+        struct MeterHarness;
+
+        impl Render for MeterHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(200.0)).h(px(40.0)).child(
+                    MeterSegments::new(
+                        "meter-hover-test",
+                        vec![
+                            KeySegmentState::Active,
+                            KeySegmentState::Standby,
+                            KeySegmentState::RateLimited,
+                        ],
+                    )
+                    .small()
+                    .summary("2/3"),
+                )
+            }
+        }
+
+        let (_view, vcx) = cx.add_window_view(|_, _| MeterHarness);
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let light = crate::tokens::DesignTokens::for_mode(ThemeMode::Light).colors;
+        let rest_active_bg: gpui_kit::Background = light.ink_2.into();
+        let hover_active_bg: gpui_kit::Background = light.ink.into();
+        let warn_bg: gpui_kit::Background = light.warn.into();
+
+        // 静止态：Active 竖条高 12px 且为 c.ink_2，Warn 竖条高 12px
+        let (has_rest_active, has_rest_warn) = vcx.update(|window, _| {
+            let scale = window.scale_factor();
+            let bar_w = px(4.0).scale(scale);
+            let rest_h = px(12.0).scale(scale);
+            let quads = window.painted_quads();
+            let active = quads.iter().any(|q| {
+                q.bounds.size.width == bar_w
+                    && q.bounds.size.height == rest_h
+                    && q.background == rest_active_bg
+            });
+            let warn = quads.iter().any(|q| {
+                q.bounds.size.width == bar_w
+                    && q.bounds.size.height == rest_h
+                    && q.background == warn_bg
+            });
+            (active, warn)
+        });
+        assert!(has_rest_active, "静止态健康竖条应为 4×12px 且着色 c.ink_2");
+        assert!(has_rest_warn, "静止态限流竖条应为 4×12px");
+
+        // 悬停到计量竖条并推进 160ms（超过 120ms ease-out 时长）
+        vcx.simulate_mouse_move(
+            point(px(6.0), px(8.0)),
+            None,
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.executor().advance_clock(Duration::from_millis(160));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 悬停完成态：Active 竖条抬升至 15px 且提亮至 c.ink，Warn 竖条同步抬升至 15px
+        let (has_hover_active, has_hover_warn) = vcx.update(|window, _| {
+            let scale = window.scale_factor();
+            let bar_w = px(4.0).scale(scale);
+            let lifted_h = px(15.0).scale(scale);
+            let quads = window.painted_quads();
+            let active = quads.iter().any(|q| {
+                q.bounds.size.width == bar_w
+                    && q.bounds.size.height == lifted_h
+                    && q.background == hover_active_bg
+            });
+            let warn = quads.iter().any(|q| {
+                q.bounds.size.width == bar_w
+                    && q.bounds.size.height == lifted_h
+                    && q.background == warn_bg
+            });
+            (active, warn)
+        });
+        assert!(
+            has_hover_active,
+            "悬停后健康竖条应在固定 16px 槽位内平滑抬升至 15px 并提亮为 c.ink"
+        );
+        assert!(has_hover_warn, "悬停后限流竖条应同步平滑抬升至 15px");
     }
 
     #[test]

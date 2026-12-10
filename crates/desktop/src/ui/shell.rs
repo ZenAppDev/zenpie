@@ -47,7 +47,7 @@ use crate::tokens::{ThemeMode, px_to_rems};
 use crate::ui::capabilities::CapabilitiesView;
 use crate::ui::components::{
     CommandPaletteItem, KeySegmentState, POPOVER_SLIDE_OFFSET_PX, StatusTone, ZpButton,
-    concentric_inner_radius, crisp_exit_easing, opacity_leads_motion,
+    concentric_inner_radius, crisp_exit_easing, opacity_leads_motion, use_smooth_hover_with_motion,
 };
 use crate::ui::models::ModelsView;
 use crate::ui::orrery_hero::{OrreryCallRecord, OrreryHeroEvent, OrreryHeroView};
@@ -1896,6 +1896,13 @@ impl AppShell {
         let gw_flipped_cell = self.gateway_popover_flipped_above.clone();
         let gw_flipped_for_content = self.gateway_popover_flipped_above.get();
         let weak_for_gw_popover = cx.weak_entity();
+        let gw_hover = use_smooth_hover_with_motion(
+            "topbar-gateway-status",
+            !gateway_popover_open,
+            reduced_motion,
+            window,
+            cx,
+        );
         let gateway_popover = BasePopover::new("topbar-gateway-popover")
             .anchor(Anchor::TopRight)
             .offset(px(6.0))
@@ -1912,6 +1919,16 @@ impl AppShell {
                 let c = tokens.colors;
                 let fonts = zp_fonts(cx);
                 let tip = gw_tip.clone();
+                let trigger_bg = if is_open {
+                    c.hover
+                } else {
+                    gw_hover.overlay_bg(c.hover)
+                };
+                let trigger_fg = if is_open {
+                    gw_hover_color
+                } else {
+                    gw_hover.lerp_color(gw_text_color, gw_hover_color)
+                };
                 h_flex()
                     .id("topbar-gateway-status")
                     .test_support()
@@ -1924,10 +1941,10 @@ impl AppShell {
                     .justify_center()
                     .gap(tokens.spacing.xs)
                     .whitespace_nowrap()
-                    .text_color(gw_text_color)
+                    .bg(trigger_bg)
+                    .text_color(trigger_fg)
                     .zp_text(tokens.typography.control, &fonts)
-                    .when(is_open, |this| this.bg(c.hover))
-                    .hover(move |s| s.bg(c.hover).text_color(gw_hover_color))
+                    .on_hover(gw_hover.on_hover())
                     .active(move |s| s.bg(c.pressed))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
@@ -2060,8 +2077,19 @@ impl AppShell {
                             })
                             .children(NavTab::ALL.into_iter().enumerate().map(|(ix, tab)| {
                                 let active = tab == active_tab;
-                                let text_color = if active { c.ink } else { c.ink_3 };
-                                let hover_color = if active { c.ink } else { c.ink_2 };
+                                let tab_id = SharedString::from(format!("topbar-tab-{}", tab.id()));
+                                let tab_hover = use_smooth_hover_with_motion(
+                                    tab_id.clone(),
+                                    !active,
+                                    reduced_motion,
+                                    window,
+                                    cx,
+                                );
+                                let text_color = if active {
+                                    c.ink
+                                } else {
+                                    tab_hover.lerp_color(c.ink_3, c.ink_2)
+                                };
                                 let badge_color = match badges.for_tab(tab) {
                                     Some(StatusTone::Warn) => Some(c.warn),
                                     Some(StatusTone::Err) => Some(c.err),
@@ -2072,7 +2100,7 @@ impl AppShell {
                                 let item_bounds = nav_bounds_rc.clone();
 
                                 div()
-                                    .id(SharedString::from(format!("topbar-tab-{}", tab.id())))
+                                    .id(tab_id)
                                     .test_support()
                                     .relative()
                                     .h_full()
@@ -2082,7 +2110,7 @@ impl AppShell {
                                     .whitespace_nowrap()
                                     .text_color(text_color)
                                     .zp_text(tokens.typography.name, &fonts)
-                                    .hover(move |s| s.text_color(hover_color))
+                                    .on_hover(tab_hover.on_hover())
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
@@ -2153,6 +2181,7 @@ impl AppShell {
                                     ZpButton::new("topbar-demo-mode-toggle")
                                         .ghost()
                                         .small()
+                                        .smooth_hover(true)
                                         .label(label)
                                         .tooltip(tip)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2166,6 +2195,7 @@ impl AppShell {
                         ZpButton::new("topbar-cmd-k")
                             .ghost()
                             .small()
+                            .smooth_hover(true)
                             .label("⌘K")
                             .tooltip("打开命令面板（⌘K）")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2187,6 +2217,7 @@ impl AppShell {
                     .child(
                         ZpButton::new("topbar-theme-toggle")
                             .icon_only()
+                            .smooth_hover(true)
                             .icon(theme_icon)
                             .tooltip(theme_tip)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2197,6 +2228,7 @@ impl AppShell {
                     .child(
                         ZpButton::new("topbar-system-drawer")
                             .icon_only()
+                            .smooth_hover(true)
                             .icon(IconName::Settings)
                             .tooltip("系统与诊断")
                             .on_click(cx.listener(|this, _, _, cx| {

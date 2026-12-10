@@ -3,7 +3,7 @@
 //! 严格遵循 `DESIGN.md` 规范：
 //! - **86px `PageHead`**：全页唯一一处 `24px` Geist Pixel Square 分子读数（如 `8`，任一密钥 429 限流时转 `warn`）+
 //!   `11px ink-3` 分母与单位（`/ 9 可用密钥`）、2 组键值（`首字延迟`、`在用供应商`）与右侧无边框全局路由策略
-//!   `SegmentedUnderline`（`故障转移` / `均衡轮询`）+ 紧凑 `FilterInput`；
+//!   `SegmentedUnderline`（`故障转移` / `均衡轮询`）+ 默认折叠的极简无边框放大镜搜索按钮（点按或 `/` 展开 `160ms ease-out` `FilterInput`）；
 //! - **44px 无边框页面内输入条**（`bench` 底 + 统一单条底线）：承接粘贴 API Key、`curl` 或 `.env` 片段，
 //!   提交反馈以非挤压浮动提示浮层呈现，零输入宽压缩、零纵向位移；
 //! - **虚拟化全宽 6 列 `56px` `ListRow` 列表**（`gpui_kit::uniform_list` + `Scrollbar::vertical`，绝不做左右分栏主从视图）：
@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{Presence, Transition};
+use gpui_kit::base::{Presence, Transition, transition};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
@@ -52,7 +52,7 @@ use crate::ui::components::{
     AgentChip, AgentChipState, AgentStrip, DetailDrawer, FilterInput, KeySegmentState, ListRow,
     MeterSegments, OverflowTooltipText, PageHead, PageHeadKv, SegmentItem, SegmentedUnderline,
     StatusTone, VernierScaleView, VernierTone, ZpButton, ZpCheckbox, compact_latency_ms,
-    strip_model_display_noise,
+    opacity_leads_motion, strip_model_display_noise,
 };
 use crate::ui::state::{
     DangerAction, DesktopModel, DesktopStore, EVENT_LIT_DURATION_MS, QUOTA_WARN_REMAINING_PCT,
@@ -168,16 +168,18 @@ actions!(
         SelectNextPool,
         OpenSelectedPoolDrawer,
         CloseModelsDrawer,
+        FocusModelsSearch,
     ]
 );
 
-/// 注册模型页键盘导航快捷键（`↑` / `↓` / `Enter` / `Esc`）。
+/// 注册模型页键盘导航快捷键（`↑` / `↓` / `Enter` / `Esc` / `/`）。
 pub fn bind_models_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectPrevPool, Some(MODELS_KEY_CONTEXT)),
         KeyBinding::new("down", SelectNextPool, Some(MODELS_KEY_CONTEXT)),
         KeyBinding::new("enter", OpenSelectedPoolDrawer, Some(MODELS_KEY_CONTEXT)),
         KeyBinding::new("escape", CloseModelsDrawer, Some(MODELS_KEY_CONTEXT)),
+        KeyBinding::new("/", FocusModelsSearch, Some("ZenPieModels && !Input")),
     ]);
 }
 
@@ -1142,6 +1144,10 @@ pub struct ModelsView {
     store: Entity<DesktopStore>,
     focus_handle: FocusHandle,
     filter_input: Entity<InputState>,
+    /// 页头筛选输入框是否处于展开态（默认折叠为安静的无边框放大镜图标按钮，点按或按 `/` 展开）。
+    search_expanded: bool,
+    /// 记录上一帧 `filter_input` 是否曾获得焦点，用于稳定检测失焦自动折叠。
+    search_was_focused: bool,
     intake_input: Entity<InputState>,
     pool_list_scroll_handle: UniformListScrollHandle,
     /// 页面内输入条提交后的非挤压浮动反馈消息（点击浮层或继续输入时自动清除）。
@@ -1214,6 +1220,19 @@ impl ModelsView {
             this.ensure_valid_selection(cx);
             cx.notify();
         });
+        let filter_event_sub = cx.subscribe_in(
+            &filter_input,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Blur)
+                    && this.search_expanded
+                    && this.filter_input.read(cx).value().trim().is_empty()
+                {
+                    this.search_expanded = false;
+                    cx.notify();
+                }
+            },
+        );
         let intake_sub = cx.subscribe_in(
             &intake_input,
             window,
@@ -1235,6 +1254,8 @@ impl ModelsView {
             store,
             focus_handle,
             filter_input,
+            search_expanded: false,
+            search_was_focused: false,
             intake_input,
             pool_list_scroll_handle: UniformListScrollHandle::new(),
             intake_feedback: None,
@@ -1251,7 +1272,7 @@ impl ModelsView {
             local_lit_starts: BTreeMap::new(),
             last_observed_toast_id: initial_toast_id,
             last_animation_tick: None,
-            _subscriptions: vec![store_sub, filter_sub, intake_sub],
+            _subscriptions: vec![store_sub, filter_sub, filter_event_sub, intake_sub],
         }
     }
 
@@ -1275,13 +1296,28 @@ impl ModelsView {
         self.filter_input.read(cx).value()
     }
 
+    /// 页头折叠式搜索框当前是否处于展开态（显式展开或包含非空筛选词）。
+    pub fn is_search_expanded(&self, cx: &App) -> bool {
+        self.search_expanded || !self.filter_input.read(cx).value().trim().is_empty()
+    }
+
+    /// 展开页头行内搜索框并自动聚焦输入光标（点击放大镜图标或按 `/` 触发）。
+    pub fn expand_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_expanded = true;
+        let fh = self.filter_input.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
     /// 读取指定密钥池当前的 `VernierSpring` 物理指针（供测试校验弹簧收敛与 `reduced_motion` 吸附）。
     pub fn quota_spring(&self, pool_id: &str) -> Option<&VernierSpring> {
         self.quota_springs.get(pool_id)
     }
 
-    /// 清空筛选框并将焦点归还列表。
+    /// 清空筛选框、收起折叠搜索并将焦点归还列表。
     pub fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_expanded = false;
+        self.search_was_focused = false;
         self.filter_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.ensure_valid_selection(cx);
@@ -1429,12 +1465,22 @@ impl ModelsView {
         }
     }
 
-    /// 响应 `Esc`：遵循 `The Topmost First Rule` 先解除二次确认，再关闭抽屉并归还焦点。
+    /// 响应 `Esc`：遵循 `The Topmost First Rule` 先解除二次确认，再处理聚焦搜索框或关闭抽屉并归还焦点。
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 1. 优先解除抽屉底部「移除供应商」二次确认武装态，不关闭抽屉
         if self.armed_remove_provider.is_some() {
             self.clear_remove_provider_arm();
             cx.notify();
+            return;
+        }
+        // 2. 若折叠式搜索框当前聚焦，优先清空并折叠回安静放大镜图标
+        if self
+            .filter_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            self.clear_filter(window, cx);
             return;
         }
         let was_open = self.is_drawer_open(cx);
@@ -1445,6 +1491,11 @@ impl ModelsView {
         }
         if handled {
             cx.notify();
+            return;
+        }
+        // 3. 无上层抽屉或危险确认时，按 Esc 收起展开态搜索框
+        if self.is_search_expanded(cx) {
+            self.clear_filter(window, cx);
         }
     }
 
@@ -1838,7 +1889,9 @@ impl ModelsView {
 
     // ---------------------------------------------------------------- 1. PageHead (86px)
 
-    fn render_page_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page_head(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = zp_tokens(cx);
+        let m = tokens.motion;
         let model = self.store.read(cx).model();
         let (healthy_keys, total_keys) = aggregate_key_counts_excluding(model, &self.removed_pools);
         let any_rate_limited = has_any_rate_limited_key_excluding(model, &self.removed_pools);
@@ -1871,6 +1924,51 @@ impl ModelsView {
         };
 
         let view_handle = cx.entity().clone();
+        let search_open = self.is_search_expanded(cx);
+        let reveal_t = transition(
+            "models-search-reveal",
+            if search_open { 1.0_f32 } else { 0.0_f32 },
+            Transition::new(m.popover_enter).easing(m.gpui_ease_out()),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let search_width_px = 28.0 + (172.0 - 28.0) * reveal_t;
+
+        let search_control = if search_open {
+            h_flex()
+                .w(px_to_rems(search_width_px))
+                .flex_shrink_0()
+                .justify_end()
+                .overflow_hidden()
+                .opacity(0.2 + 0.8 * opacity_leads_motion(reveal_t))
+                .child(
+                    div()
+                        .w(px_to_rems(172.0))
+                        .flex_shrink_0()
+                        .child(FilterInput::filter(
+                            "models-filter-input",
+                            &self.filter_input,
+                        )),
+                )
+                .into_any_element()
+        } else {
+            h_flex()
+                .w(px_to_rems(search_width_px))
+                .flex_shrink_0()
+                .justify_end()
+                .child(
+                    ZpButton::new("models-search-toggle")
+                        .icon_only()
+                        .smooth_hover(true)
+                        .icon(IconName::Search)
+                        .tooltip("筛选供应商或模型（/）")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.expand_search(window, cx);
+                        })),
+                )
+                .into_any_element()
+        };
 
         PageHead::new(healthy_keys.to_string())
             .readout_denominator(total_keys.to_string())
@@ -1898,10 +1996,7 @@ impl ModelsView {
                     }),
                 ),
             ))
-            .control(div().w(px_to_rems(172.0)).child(FilterInput::filter(
-                "models-filter-input",
-                &self.filter_input,
-            )))
+            .control(search_control)
     }
 
     // ---------------------------------------------------------------- 2. 44px Borderless Inline Intake Bar
@@ -3646,6 +3741,20 @@ impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step_animations_for_frame(window, cx);
 
+        let filter_focused = self
+            .filter_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if filter_focused {
+            self.search_was_focused = true;
+        } else if self.search_was_focused {
+            self.search_was_focused = false;
+            if self.search_expanded && self.filter_input.read(cx).value().trim().is_empty() {
+                self.search_expanded = false;
+            }
+        }
+
         let tokens = zp_tokens(cx);
         let c = tokens.colors;
         let m = tokens.motion;
@@ -3695,7 +3804,10 @@ impl Render for ModelsView {
             .on_action(cx.listener(|this, _: &CloseModelsDrawer, window, cx| {
                 this.handle_escape(window, cx);
             }))
-            .child(self.render_page_head(cx))
+            .on_action(cx.listener(|this, _: &FocusModelsSearch, window, cx| {
+                this.expand_search(window, cx);
+            }))
+            .child(self.render_page_head(window, cx))
             .child(self.render_intake_bar(cx))
             // 下方内容区：虚拟化全宽 6 列列表 + 右侧 468px 悬浮详情抽屉（无遮罩，左侧保持可点击）+ 非挤压浮动输入反馈胶囊
             .child(
@@ -4586,5 +4698,125 @@ mod tests {
             });
         })
         .expect("run models actions integration test");
+    }
+
+    #[gpui_kit::test]
+    async fn page_head_collapsible_search_toggles_via_icon_slash_esc_and_blur(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_fonts(cx);
+            apply_theme(ThemeMode::Light, cx);
+            bind_models_keys(cx);
+        });
+
+        let store = cx.new(|cx| DesktopStore::new_demo(DemoMode::Normal, NavTab::Models, cx));
+        let store_clone = store.clone();
+        let (handle, view) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(1400.0), px(880.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| cx.new(|cx| ModelsView::new(store_clone, window, cx)),
+                )
+            })
+            .await
+            .expect("open models search test window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. 默认静息态：仅显示无边框放大镜图标按钮，不渲染带边框筛选框
+            assert!(!view.read(cx).is_search_expanded(cx));
+            assert!(window.try_find("models-search-toggle").is_some());
+            assert!(window.try_find("models-filter-input").is_none());
+
+            // 2. 点击放大镜图标 -> 展开并自动聚焦筛选输入框
+            window.click("models-search-toggle", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(200));
+            window.render_frame(cx);
+            assert!(view.read(cx).is_search_expanded(cx));
+            assert!(window.try_find("models-filter-input").is_some());
+            assert!(window.try_find("models-search-toggle").is_none());
+            assert!(
+                view.read(cx)
+                    .filter_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "点击搜索图标后应自动聚焦 models-filter-input"
+            );
+
+            // 3. 按 Esc -> 收起回静息图标并归还焦点给列表视图
+            window.press("escape", cx);
+            cx.background_executor()
+                .advance_clock(Duration::from_millis(200));
+            window.render_frame(cx);
+            assert!(!view.read(cx).is_search_expanded(cx));
+            assert!(window.try_find("models-search-toggle").is_some());
+            assert!(window.try_find("models-filter-input").is_none());
+            assert!(view.read(cx).focus_handle(cx).is_focused(window));
+
+            // 4. 按 `/` 快捷键 -> 展开并自动聚焦筛选框
+            window.press("/", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).is_search_expanded(cx));
+            assert!(window.try_find("models-filter-input").is_some());
+            assert!(
+                view.read(cx)
+                    .filter_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "按 `/` 后应自动聚焦 models-filter-input"
+            );
+
+            // 5. 输入为空时失焦 -> 自动折叠回静息放大镜图标
+            let root_fh = view.read(cx).focus_handle(cx);
+            window.focus(&root_fh, cx);
+            window.render_frame(cx);
+            assert!(
+                !view.read(cx).is_search_expanded(cx),
+                "空搜索框失焦后应自动折叠回安静放大镜图标"
+            );
+            assert!(window.try_find("models-search-toggle").is_some());
+
+            // 6. 聚焦页面内输入条时按 `/` 不得劫持焦点（允许正常输入 URL/路径）
+            let intake_fh = view.read(cx).intake_input.read(cx).focus_handle(cx);
+            window.focus(&intake_fh, cx);
+            window.render_frame(cx);
+            window.press("/", cx);
+            window.render_frame(cx);
+            assert!(
+                !view.read(cx).is_search_expanded(cx),
+                "在 intake_input 中按 `/` 不得劫持展开页头筛选框"
+            );
+
+            // 7. 非空筛选词失焦时保持展开，清空后自动折叠回图标
+            window.focus(&root_fh, cx);
+            window.press("/", cx);
+            view.update(cx, |v, cx| {
+                v.filter_input
+                    .update(cx, |input, cx| input.set_value("anthropic", window, cx));
+            });
+            window.focus(&root_fh, cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).is_search_expanded(cx));
+            assert!(window.try_find("models-filter-input").is_some());
+
+            view.update(cx, |v, cx| v.clear_filter(window, cx));
+            window.render_frame(cx);
+            assert!(!view.read(cx).is_search_expanded(cx));
+            assert!(window.try_find("models-search-toggle").is_some());
+        })
+        .expect("run collapsible search test");
     }
 }

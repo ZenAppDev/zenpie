@@ -54,7 +54,8 @@ use crate::ui::components::{
     CheckboxGridCell, DetailDrawer, FilterInput, KeySegmentState, MeterSegments,
     OverflowTooltipText, POPOVER_SLIDE_OFFSET_PX, ScrollEdgeFade, SegmentItem, SegmentedUnderline,
     ZpButton, ZpButtonVariant, compact_latency_ms, crisp_exit_easing, opacity_leads_motion,
-    smart_truncate_path, strip_model_display_noise,
+    smart_truncate_path, smooth_hover_progress, smooth_lerp_hsla, strip_model_display_noise,
+    use_smooth_hover,
 };
 use crate::ui::shell::NavTab;
 use crate::ui::state::{DesktopModel, DesktopStore};
@@ -1502,10 +1503,12 @@ impl WorkbenchView {
             if self.hovered_agent_id.as_deref() != Some(agent_id) {
                 self.hovered_agent_id = Some(agent_id.to_string());
                 cx.emit(WorkbenchEvent::HoverAgent(Some(agent_id.to_string())));
+                cx.notify();
             }
         } else if self.hovered_agent_id.as_deref() == Some(agent_id) {
             self.hovered_agent_id = None;
             cx.emit(WorkbenchEvent::HoverAgent(None));
+            cx.notify();
         }
     }
 
@@ -1771,6 +1774,7 @@ impl WorkbenchView {
     fn render_sidebar(
         &self,
         rows: &[SidebarAgentRowData],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = zp_tokens(cx);
@@ -1807,19 +1811,27 @@ impl WorkbenchView {
                 let agent_id_for_click = row.agent_id.clone();
                 let agent_id_for_hover = row.agent_id.clone();
                 let icon_path = agent_icon_path(&row.plugin_id);
+                let row_id = SharedString::from(format!("wb-agent-row:{}", row.plugin_id));
+                let is_hovered =
+                    !is_selected && self.hovered_agent_id.as_deref() == Some(row.agent_id.as_str());
+                let hover_t = smooth_hover_progress(row_id.clone(), is_hovered, window, cx);
 
-                let row_bg = if is_selected { c.slab } else { c.bench };
+                let row_bg = if is_selected {
+                    c.slab
+                } else {
+                    smooth_lerp_hsla(c.bench, c.hover_on(c.bench), hover_t)
+                };
                 let name_color = if is_selected {
                     c.ink
                 } else if !is_managed {
                     c.ink_3
                 } else {
-                    c.ink_2
+                    smooth_lerp_hsla(c.ink_2, c.ink, hover_t)
                 };
                 let icon_fg = if is_selected {
                     c.ink
                 } else if is_managed {
-                    c.ink_2
+                    smooth_lerp_hsla(c.ink_2, c.ink, hover_t)
                 } else {
                     c.ink_4
                 };
@@ -1856,16 +1868,13 @@ impl WorkbenchView {
                             .bg(dot_color),
                     );
 
-                let mut name_el = OverflowTooltipText::new(
+                let name_el = OverflowTooltipText::new(
                     SharedString::from(format!("wb-agent-name:{}", row.plugin_id)),
                     row.name.clone(),
                 )
                 .role(tokens.typography.name)
                 .color(name_color)
                 .flex_1();
-                if !is_selected && is_managed {
-                    name_el = name_el.group_hover_color("wb-agent-row", c.ink);
-                }
 
                 let model_el = OverflowTooltipText::new(
                     SharedString::from(format!("wb-agent-model:{}", row.plugin_id)),
@@ -1877,10 +1886,7 @@ impl WorkbenchView {
                 .w_full();
 
                 h_flex()
-                    .id(SharedString::from(format!(
-                        "wb-agent-row:{}",
-                        row.plugin_id
-                    )))
+                    .id(row_id)
                     .group("wb-agent-row")
                     .test_support()
                     .w_full()
@@ -1894,8 +1900,7 @@ impl WorkbenchView {
                     .when(!is_last, |this| this.border_b_1().border_color(c.line))
                     .when(!is_managed && !is_selected, |this| this.opacity(0.66))
                     .when(!is_selected, |this| {
-                        this.hover(move |s| s.bg(c.hover_on(c.bench)))
-                            .active(move |s| s.bg(c.pressed_on(c.bench)))
+                        this.active(move |s| s.bg(c.pressed_on(c.bench)))
                     })
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         this.handle_sidebar_row_hover(&agent_id_for_hover, *hovered, cx);
@@ -2331,7 +2336,7 @@ impl WorkbenchView {
                     )
                     .into_any_element()
             })
-            .content(move |_pop_state, _window, pop_cx| {
+            .content(move |_pop_state, window, pop_cx| {
                 render_model_picker_popover_content(
                     picker_data.as_ref(),
                     &picker_search_entity,
@@ -2341,6 +2346,7 @@ impl WorkbenchView {
                     picker_progress,
                     picker_flip_above,
                     &weak_for_picker,
+                    window,
                     pop_cx,
                 )
             });
@@ -3187,6 +3193,7 @@ fn render_model_picker_popover_content(
     progress: f32,
     flipped_above: bool,
     weak_view: &gpui_kit::WeakEntity<WorkbenchView>,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let tokens = zp_tokens(cx);
@@ -3208,7 +3215,13 @@ fn render_model_picker_popover_content(
     let all_active = active_provider.is_none();
     let weak_for_all = weak_view.clone();
 
-    // 左侧 42px 供应商图标快筛轨
+    // 左侧 42px 供应商图标快筛轨（固定短列表，启用 120ms ease-out 平滑悬停）
+    let all_hover = use_smooth_hover("wb-picker-provider:all", !all_active, window, cx);
+    let all_fg = if all_active {
+        c.ink
+    } else {
+        all_hover.lerp_color(c.ink_3, c.ink_2)
+    };
     let provider_rail = v_flex()
         .id("wb-model-picker-rail")
         .test_support()
@@ -3232,16 +3245,12 @@ fn render_model_picker_popover_content(
                 .flex()
                 .items_center()
                 .justify_center()
+                .text_color(all_fg)
                 .when(all_active, |this| {
-                    this.bg(c.slab)
-                        .border_1()
-                        .border_color(c.line_strong)
-                        .text_color(c.ink)
+                    this.bg(c.slab).border_1().border_color(c.line_strong)
                 })
-                .when(!all_active, |this| {
-                    this.text_color(c.ink_3)
-                        .hover(move |s| s.bg(c.hover).text_color(c.ink_2))
-                })
+                .when(!all_active, |this| this.bg(all_hover.overlay_bg(c.hover)))
+                .on_hover(all_hover.on_hover())
                 .tooltip(|window, cx| Tooltip::new("全部供应商").build(window, cx))
                 .on_click(move |_, _, cx| {
                     let _ = weak_for_all.update(cx, |view, cx| {
@@ -3256,7 +3265,7 @@ fn render_model_picker_popover_content(
                     svg()
                         .path(ZENPIE_MARK_ICON)
                         .size(px_to_rems(14.0))
-                        .text_color(if all_active { c.ink } else { c.ink_3 })
+                        .text_color(all_fg)
                         .flex_shrink_0(),
                 ),
         )
@@ -3265,12 +3274,16 @@ fn render_model_picker_popover_content(
             let pid = provider.id.clone();
             let tip = SharedString::from(provider.label.clone());
             let weak_for_prov = weak_view.clone();
+            let item_id = SharedString::from(format!("wb-picker-provider:{}", provider.id));
+            let item_hover = use_smooth_hover(item_id.clone(), !is_on, window, cx);
+            let item_fg = if is_on {
+                c.ink
+            } else {
+                item_hover.lerp_color(c.ink_3, c.ink_2)
+            };
 
             div()
-                .id(SharedString::from(format!(
-                    "wb-picker-provider:{}",
-                    provider.id
-                )))
+                .id(item_id)
                 .test_support()
                 .size(tokens.height.control)
                 .flex_shrink_0()
@@ -3278,16 +3291,12 @@ fn render_model_picker_popover_content(
                 .flex()
                 .items_center()
                 .justify_center()
+                .text_color(item_fg)
                 .when(is_on, |this| {
-                    this.bg(c.slab)
-                        .border_1()
-                        .border_color(c.line_strong)
-                        .text_color(c.ink)
+                    this.bg(c.slab).border_1().border_color(c.line_strong)
                 })
-                .when(!is_on, |this| {
-                    this.text_color(c.ink_3)
-                        .hover(move |s| s.bg(c.hover).text_color(c.ink_2))
-                })
+                .when(!is_on, |this| this.bg(item_hover.overlay_bg(c.hover)))
+                .on_hover(item_hover.on_hover())
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(move |_, _, cx| {
                     let target = pid.clone();
@@ -3303,7 +3312,7 @@ fn render_model_picker_popover_content(
                     svg()
                         .path(provider_icon_path(&provider.id))
                         .size(px_to_rems(14.0))
-                        .text_color(if is_on { c.ink } else { c.ink_3 })
+                        .text_color(item_fg)
                         .flex_shrink_0(),
                 )
         }));
@@ -3857,7 +3866,7 @@ impl Render for WorkbenchView {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .child(self.render_sidebar(&snapshot.sidebar_rows, cx))
+                    .child(self.render_sidebar(&snapshot.sidebar_rows, window, cx))
                     .child(self.render_detail(&snapshot, &filter_query, window, cx)),
             )
             .when_some(snapshot.global_rules.as_ref(), |this, rules_data| {
