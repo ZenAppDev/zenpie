@@ -8,7 +8,7 @@ created: 2026-12-08
 
 ## 背景
 
-[08-multi-instance-federation.md §7.1](../architecture/08-multi-instance-federation.md) 要求桌面端把各节点的管理 Key（`X-Zenpie-Admin-Key`）存进系统安全存储，`zenpied` 绝不保存其他节点的管理 Key。M3 首版把它们明文写在 `<data-dir>/desktop-nodes.json`（`0600`）。
+[08-multi-instance-federation.md §7.1](../architecture/08-multi-instance-federation.md) 要求桌面端把远程服务器的管理密钥（`X-Zenpie-Admin-Key`）存进系统安全存储，`zenpie` 网关绝不保存其他服务器的管理密钥。早期原型曾把它们明文写在 `<data-dir>/desktop-nodes.json`（`0600`）。
 
 Linux 上访问 Secret Service 有两条路线。一条经 `libdbus`（`dbus` / `libdbus-sys`）链接系统 C 库，`vendored` 特性还会用 `cc` 现场编译 libdbus。另一条是纯 Rust 的 `zbus` D-Bus 实现。另外，无头机器、WSL、精简窗口管理器上常常没有 Secret Service 守护进程（gnome-keyring / KWallet），这时任何路线都存不进去。
 

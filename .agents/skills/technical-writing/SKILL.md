@@ -16,7 +16,7 @@ disable-model-invocation: true
 
 | 用途 | 位置 | 内容 |
 | --- | --- | --- |
-| 参考 | `docs/specs/` | 对外契约的含义和必须成立的条件。字段和函数签名链接到 `wit/` 或 `crates/` 中的源文件 |
+| 架构与契约参考 | `docs/architecture/` | 模块边界、对外契约的含义和必须成立的条件。字段和函数签名链接到 `wit/` 或 `crates/` 中的源文件 |
 | 操作指南 | `docs/guides/` | 以任务命名，只写步骤、命令和预期输出 |
 | 决策记录 | `docs/adr/` | 为什么这样选、放弃了哪些方案、什么情况下要重新评估。用 `npx docstrata record` 创建 |
 | 产品边界 | `PRODUCT.md` | 产品范围、设计原则和明确不做的事 |

@@ -12,10 +12,10 @@ created: 2026-12-09
 
 ## 背景
 
-ADR-0004 曾要求整个网关依赖树（`zenpied` / `zenpie-host` / `zenpie-core`）无任何 `cc` 调用者，仅桌面侧按平台白名单豁免 `gpui-kit` 的 C 来源。随着网关与桌面端进入 `1.0` 发布优化阶段，出现两项明确的生产需求：
+ADR-0004 曾要求整个网关依赖树无任何 `cc` 调用者，仅桌面侧按平台白名单豁免 `gpui-kit` 的 C 来源。随着项目进入统一单二进制 `zenpie` 发布优化阶段，出现两项明确需求：
 
-1. 长驻守护进程 `zenpied` 与图形客户端 `zenpie-desktop` 需要更低延迟、更低碎片的全局内存分配器（Microsoft **`mimalloc`** v3，MIT 许可）；
-2. Windows MSVC 发布产物需要消除对独立 Visual C++ Redistributable（`VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`）的运行期依赖并减小二进制体积（**`vc-ltl`**，EPL-2.0 许可），同时发布 Profile 统一升至 `opt-level = 3` + `lto = "fat"` + `codegen-units = 1` + `panic = "abort"` + `strip = "symbols"`。
+1. 统一入口 `zenpie`（承载后台网关与桌面界面）需要低延迟、低碎片的全局内存分配器（Microsoft **`mimalloc`** v3，MIT 许可）。
+2. Windows MSVC 发布产物需要消除对独立 Visual C++ Redistributable 的运行期依赖并减小体积（**`vc-ltl`**，EPL-2.0 许可）。发布 Profile 同步升至 `opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"` 与 `strip = "symbols"`。
 
 `mimalloc` 依赖 `libmimalloc-sys` 经 `cc` 编译单个 `static.c`（MSVC 下通过薄 C++17 包装文件启用原子操作），需要把零 C 红线精准收束到「核心与宿主库零豁免、可执行入口单条审计白名单」。
 
@@ -28,9 +28,9 @@ ADR-0004 曾要求整个网关依赖树（`zenpied` / `zenpie-host` / `zenpie-co
 
 ## 否决的方案
 
-- **维持 `zenpied` 零 `cc` 而放弃 `mimalloc`**：`zenpied` 是高频路由与并发 SSE/HTTP 转发守护进程，保留 `zenpie-host`/`zenpie-core` 真·零 C 即可守住核心协议与沙箱纯净度，无需为拒绝单个 MIT 分配器牺牲运行期性能。
+- **维持无头入口 `zenpie` 零 `cc` 而放弃 `mimalloc`**：网关承担高频路由与并发 SSE/HTTP 转发，守住 `zenpie-gateway`/`zenpie-host`/`zenpie-core` 真·零 C 即可保证核心协议与沙箱纯净度。
 - **使用 `thunk-rs` 等构建期外网下载封装替代 `vc-ltl` crate**：构建脚本依赖宿主机 `curl`/`7z` 并现场联网下载二进制，破坏 `--locked` 离线可复现构建与 CI 稳定性；官方 `vc-ltl` crate 自带导入库且零传递依赖。
-- **开启 `mimalloc` 的 `override` 特性**：Unix 上经符号拦截替换进程 C `malloc` 可能与 `gpui` 底层平台图形/系统库产生交互风险；Rust `#[global_allocator]` 在三平台行为一致且安全。
+- **开启 `mimalloc` 的 `override` 特性**：Unix 上经符号拦截替换进程 C `malloc` 会与 `gpui` 底层平台图形库产生潜在交互风险 [推断]；Rust `#[global_allocator]` 在三平台行为一致且安全。
 - **将 `mimalloc` 放入 `zenpie-core` / `zenpie-host`**：会污染可嵌入库 crate 的零 C 边界，并导致下游或 E2E 测试发生全局分配器冲突。
 
 ## 重查条件
@@ -39,7 +39,7 @@ ADR-0004 曾要求整个网关依赖树（`zenpied` / `zenpie-host` / `zenpie-co
 
 ## 附录
 
-实测条件：2026-12-09，Windows 11 x64（Visual Studio 2026 Insiders / MSVC 14.44），rustc 1.100.1，`mimalloc` 0.1.52（`libmimalloc-sys` 0.1.49），`vc-ltl` 5.3.1，`wasmi` 2.0.5，`reqwest` 0.13 + `rustls-graviola` 0.4，`gpui-kit` 0.13.0。
+实测条件：2026-12-09，Windows 11 x64（Visual Studio 2026 Insiders / MSVC 14.44），rustc 1.100.1。依赖版本为 `mimalloc` 0.1.52、`vc-ltl` 5.3.1、`wasmi` 2.0.5、`reqwest` 0.13 + `rustls-graviola` 0.4、`gpui-kit` 0.13.0。
 
 | crate | 作用域 | 平台 | 说明 |
 | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ ADR-0004 曾要求整个网关依赖树（`zenpied` / `zenpie-host` / `zenpie-co
 | `embed-resource` | `zenpie` 入口与 `gpui-pre` | 仅 Windows 生效 | `rc.exe` 编译 `.rc` 应用图标清单（不编 C） |
 | `vswhom-sys` | 随 `embed-resource` | 仅 Windows 构建主机 | 定位 Visual Studio 安装目录的 C++ 小文件 |
 
-Windows 实测验证：`--release`（`opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`）产出 `zenpied.exe` 体积为 12,897,792 字节（12.30 MiB），`dumpbin /dependents zenpied.exe` 仅依赖系统内置 DLL（`KERNEL32.dll`、`bcryptprimitives.dll`、`api-ms-win-core-synch-l1-2-0.dll`、`ws2_32.dll`、`ntdll.dll`、`crypt32.dll`、`advapi32.dll`、`msvcrt.dll`），无 `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`；四目标（`aarch64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`）`zenpie-host` + `zenpie-core` 的 `cargo tree -i cc` 全为空，`zenpied` 的 `cargo tree -i cc` 仅有 `libmimalloc-sys`，且 `vc-ltl` 仅出现在 Windows MSVC 目标。
+Windows 实测验证：无头 `--release` 产物仅依赖系统内置 DLL（`KERNEL32.dll`、`bcryptprimitives.dll`、`ws2_32.dll`、`ntdll.dll`、`crypt32.dll`、`advapi32.dll`、`msvcrt.dll`），无 `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`。四目标（`aarch64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`）`zenpie-gateway` + `zenpie-host` + `zenpie-core` 的 `cargo tree -i cc` 全为空，无头 `zenpie` 的 `cargo tree -i cc` 仅有白名单项，且 `vc-ltl` 仅出现在 Windows MSVC 目标。
 
 复现命令：
 
@@ -62,5 +62,3 @@ for t in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aa
 done
 cargo test -p zenpie-deps-guard && cargo deny check bans licenses sources
 ```
-
-历史对照数据见 [docs/knowledge/zero-c-dependency-audit.md](../knowledge/zero-c-dependency-audit.md)。

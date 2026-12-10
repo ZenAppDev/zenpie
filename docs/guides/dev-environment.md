@@ -12,7 +12,7 @@
 
 ### Linux
 
-桌面端使用 Wayland 或 X11，部分依赖需要 C 编译器。在 Debian 或 Ubuntu 上安装构建和图形开发包。
+Linux 官方仅发布零图形依赖的多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（内部以 `--no-default-features` 构建无头 `zenpie`）。在 Linux 上直接编译或调试无头服务无需图形库；若要在本地从源码编译带 `--gui` 的桌面模式或运行 CI 窗口冒烟测试，在 Debian 或 Ubuntu 上安装以下开发包：
 
 ```bash
 sudo apt-get update
@@ -88,7 +88,7 @@ cargo test --locked -p zenpie-e2e
 首次协作时初始化项目级 docstrata，之后用 `context:check` 校验文档和 ADR 索引。分支、PR 和评审流程见[协作指南](../../CONTRIBUTING.md)。
 
 ```bash
-npm install
+npm install --allow-remote=all
 npm run context:setup
 npm run context:check
 ```
@@ -101,7 +101,8 @@ npm run context:check
 | --- | --- |
 | 离线检查插件目录，执行加载器 Stage 0–2 | `cargo run --locked -p zenpie --no-default-features -- plugins list --plugins-dir path/to/plugins` |
 | 离线预览插件的声明式页面 | `cargo run --locked -p zenpie-preview -- path/to/plugin` |
-| 查看安全模式和插件隔离状态 | `cargo run --locked -p zenpie --no-default-features -- safe-mode --state-dir path/to/state status` |
+| 管理远程服务器配对码、管理密钥与 AI 调用密钥 | `cargo run --locked -p zenpie --no-default-features -- key list`（支持 `add` / `pair` / `remove`） |
+| 查看安全模式和插件异常停用状态 | `cargo run --locked -p zenpie --no-default-features -- safe-mode --state-dir path/to/state status` |
 | 检查依赖边界及许可证 | `cargo test --locked -p zenpie-deps-guard` 和 `cargo deny check bans licenses sources`（需安装 `cargo-deny`） |
 | 运行 Wasm 代理性能冒烟 | `cargo bench --locked -p zenpie-e2e --bench wasm_proxy_perf -- --quick` |
 
