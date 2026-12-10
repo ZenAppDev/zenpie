@@ -34,7 +34,7 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser};
 
 #[cfg(windows)]
-#[allow(
+#[expect(
     unsafe_code,
     reason = "Windows 下需调用 kernel32 AttachConsole/GetStdHandle/SetStdHandle/GetFileType/SetHandleInformation 实现父终端挂接、Explorer 双击识别与 OTA 句柄继承清理（04-cicd-ota.md §5.5.4）"
 )]
@@ -133,48 +133,48 @@ pub(crate) mod win_console {
     }
 }
 
-/// ZenPie 统一命令行入口：默认无头 CLI / 网关，`--gui` 启动桌面端。
+/// ZenPie 统一命令行入口：默认命令行模式，`--gui` 启动桌面应用。
 #[derive(Debug, Parser)]
 #[command(
     name = "zenpie",
     version,
-    about = "ZenPie 统一入口：本地 AI 网关 CLI 与桌面应用（默认 CLI，--gui 启动桌面壳）",
+    about = "ZenPie：AI 模型与工具统一管理（默认命令行模式，--gui 启动桌面应用）",
     long_about = None
 )]
 struct Cli {
-    /// 实例根目录（等价于 `ZENPIE_HOME`）。
+    /// 数据与配置目录（默认 ~/.zenpie）。
     #[arg(long, global = true, env = "ZENPIE_HOME")]
     home: Option<PathBuf>,
 
-    /// 启动桌面 GUI 并自动托管本地网关（默认不传为 CLI / 无头模式）。
+    /// 启动桌面应用并自动运行本地服务。
     #[arg(long)]
     gui: bool,
 
-    /// 启动桌面端时最小化隐藏主窗口（后台运行网关，供开机自启使用）。
+    /// 配合 --gui 启动到系统托盘（不弹出主窗口，后台运行本地服务）。
     #[arg(long, requires = "gui")]
     minimized: bool,
 
-    /// 以演示数据启动桌面端，不连接本地网关。
+    /// 配合 --gui 使用内置演示数据（不连接本地服务）。
     #[arg(long, requires = "gui")]
     demo: bool,
 
-    /// 桌面端初始页面（overview|models|agents|capability:mcp-hub|plugins|usage|settings）。
+    /// 桌面应用初始页面（overview|models|agents|capability:mcp-hub|plugins|usage|settings）。
     #[arg(long, requires = "gui", value_name = "PAGE")]
     page: Option<String>,
 
-    /// 桌面端初始主题（light|dark）。
+    /// 桌面应用初始主题（light|dark）。
     #[arg(long, requires = "gui", value_name = "light|dark")]
     theme: Option<String>,
 
-    /// 启动桌面端时展开侧边抽屉。
+    /// 启动桌面应用时展开侧边抽屉。
     #[arg(long, requires = "gui")]
     drawer: bool,
 
-    /// 桌面端初始窗口尺寸（如 1400x880）。
+    /// 桌面应用初始窗口尺寸（如 1400x880）。
     #[arg(long, requires = "gui", value_name = "WxH")]
     size: Option<String>,
 
-    /// 桌面端渲染指定毫秒后自动干净退出（用于三平台窗口冒烟与截图）。
+    /// 桌面应用渲染指定毫秒后自动退出（用于窗口冒烟测试与截图）。
     #[arg(long, requires = "gui", value_name = "MS")]
     exit_after_ms: Option<u64>,
 
@@ -235,7 +235,7 @@ fn main() -> ExitCode {
         Ok(Some(apply)) => {
             #[cfg(windows)]
             win_console::clear_std_handle_inheritance();
-            // Windows 下先等待父进程 stdin 管道 EOF（抗 PID 复用屏障），再在重启前兜底排空残留本地网关
+            // Windows 下先等待父进程 stdin 管道 EOF（抗 PID 复用屏障），再在重启前兜底停止残留本地服务
             if cfg!(windows) {
                 let mut sink = Vec::new();
                 let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
@@ -275,7 +275,7 @@ fn main() -> ExitCode {
             #[cfg(not(feature = "gui"))]
             {
                 eprintln!(
-                    "zenpie: 当前为无头构建（--no-default-features），不包含桌面 GUI；请下载完整版 `zenpie` 或使用 `zenpie serve`。"
+                    "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面 GUI；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
                 );
                 return ExitCode::FAILURE;
             }
@@ -294,7 +294,7 @@ fn main() -> ExitCode {
     if parsed.gui {
         if parsed.command.is_some() {
             attach_console_for_cli();
-            eprintln!("zenpie: `--gui` 不能与 CLI 子命令同时使用");
+            eprintln!("zenpie: `--gui` 不能与命令行子命令同时使用");
             return ExitCode::FAILURE;
         }
         #[cfg(feature = "gui")]
@@ -321,7 +321,7 @@ fn main() -> ExitCode {
         {
             attach_console_for_cli();
             eprintln!(
-                "zenpie: 当前为无头构建（--no-default-features），不包含桌面 GUI；请下载完整版 `zenpie` 或使用 `zenpie serve`。"
+                "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面 GUI；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
             );
             return ExitCode::FAILURE;
         }

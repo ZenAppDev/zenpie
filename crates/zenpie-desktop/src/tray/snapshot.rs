@@ -85,7 +85,7 @@ fn provider_badge_for_model(model: &str, router: Option<&RouterConfigDto>) -> St
     } else if lower.contains("deepseek") {
         "DeepSeek".into()
     } else {
-        "本地路由".into()
+        "本地模型".into()
     }
 }
 
@@ -98,7 +98,7 @@ fn pretty_provider_name(raw: &str) -> String {
         "openrouter" => "OpenRouter".into(),
         "github-copilot" | "copilot" => "Copilot".into(),
         "ollama" => "Ollama".into(),
-        "" => "本地路由".into(),
+        "" => "本地模型".into(),
         other => other.to_string(),
     }
 }
@@ -113,7 +113,7 @@ pub(super) fn build_agent_items(
     let default_route = router
         .and_then(|r| r.default_route.clone())
         .or_else(|| router.and_then(|r| r.routes.first().map(|rt| rt.name.clone())))
-        .unwrap_or_else(|| "默认路由".into());
+        .unwrap_or_else(|| "默认模型".into());
     let global_context_cap = model_policy.and_then(|mp| mp.global_max_context_tokens);
 
     let Some(host) = host else {

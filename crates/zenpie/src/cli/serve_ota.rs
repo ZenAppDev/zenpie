@@ -48,7 +48,7 @@ pub(super) fn serve(
         ) {
             zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
             zenpie_x::ota::PendingUpdate::Applied(ver) => {
-                tracing::info!(version = %ver, "zenpie 网关已完成 OTA 更新");
+                tracing::info!(version = %ver, "zenpie 本地服务已完成版本更新");
             }
             zenpie_x::ota::PendingUpdate::None => {}
         }
@@ -71,7 +71,7 @@ pub(super) fn serve(
         let running = match zenpie_gateway::gateway::start(opts).await {
             Ok(r) => r,
             Err(e) => {
-                tracing::error!("zenpie 网关启动失败：{e}");
+                tracing::error!("zenpie 本地服务启动失败：{e}");
                 return fail(e);
             }
         };
@@ -161,7 +161,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             }
             match offer {
                 Some(o) => println!(
-                    "发现新版本 v{}（资产：{}，地址：{}）",
+                    "发现新版本 v{}（安装包：{}，下载地址：{}）",
                     o.version, o.asset_name, o.download_url
                 ),
                 None => println!("当前已是最新版本（v{}）", cfg.current_version),
@@ -175,7 +175,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             download_base,
         } => {
             if api_base.is_none() && zenpie_x::ota::is_update_disabled() {
-                return fail("当前处于开发环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自更新");
+                return fail("当前为开发调试环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自动更新");
             }
             let cfg = make_cfg(api_base, download_base);
             let d = match dirs(home) {
@@ -199,7 +199,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             };
             if !yes {
                 println!(
-                    "待更新版本：v{} -> v{}\n资产：{}\n校验文件：{}\n请附加 --yes 确认下载并原子替换。",
+                    "可更新版本：v{} -> v{}\n安装包：{}\n校验文件：{}\n请加上 --yes 确认下载并安装新版本。",
                     cfg.current_version, offer.version, offer.asset_name, offer.checksum_url
                 );
                 return ExitCode::SUCCESS;
@@ -254,7 +254,10 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             ) {
                 Ok(armed) => {
                     armed.keep_until_exit();
-                    println!("已就绪更新至 v{}，正在完成原子替换…", prepared.version);
+                    println!(
+                        "已准备好更新至 v{}，正在替换文件并完成更新…",
+                        prepared.version
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -268,7 +271,7 @@ struct RunningDaemonAddresses {
     admin_addr: Option<String>,
 }
 
-/// 经本机 IPC 读取运行中网关的监听地址与 PID、下发 `stop` 排空并轮询等待 IPC 端点、回环端口与 PID 完全退出。
+/// 经本机 IPC 读取运行中本地服务的监听地址与 PID、下发 `stop` 并轮询等待 IPC 端点、回环端口与 PID 完全退出。
 fn stop_running_daemon_and_wait(
     home: Option<&PathBuf>,
     deadline: std::time::Duration,
@@ -372,8 +375,8 @@ fn stop_daemon_at_runtime(
     Some(addrs)
 }
 
-/// `--zenpie-apply-update` 替换前的兜底排空：从 `<root>/data/update/manifest.json` 推导 `<root>/run`，
-/// 若仍有残留的本地 `zenpie serve` 进程运行则经 IPC 排空停止。
+/// `--zenpie-apply-update` 替换前的兜底停服：从 `<root>/data/update/manifest.json` 推导 `<root>/run`，
+/// 若仍有残留的本地 `zenpie serve` 进程运行则经 IPC 等待其停止。
 pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
     let Some(runtime_dir) = manifest_path
         .parent()

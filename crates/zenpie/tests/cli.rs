@@ -80,7 +80,7 @@ fn safe_mode_status_clear_and_release() {
     let (ok, out) = zenpie(&["safe-mode", "--state-dir", state, "release", "crashy"]);
     assert!(ok, "{out}");
     let (ok, out) = zenpie(&["safe-mode", "--state-dir", state, "release", "crashy"]);
-    assert!(!ok && out.contains("不在隔离列表"), "{out}");
+    assert!(!ok && out.contains("不在异常停用列表中"), "{out}");
     let (_, out) = zenpie(&["safe-mode", "--state-dir", state, "status", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).expect("json");
     assert!(
