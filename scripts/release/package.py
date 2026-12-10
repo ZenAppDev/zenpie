@@ -8,7 +8,7 @@
 归档内是一个 `zenpie-v<version>-<target>/` 目录：
 
 - 全平台统一单一产物家族 `zenpie`，仅包含 `zenpie[.exe]`、`README.md` 与 `LICENSE`；
-- macOS / Windows 发行版包含桌面 GUI 与 CLI/网关，Linux 发行版为无头 CLI/网关（`--no-default-features`）。
+- macOS / Windows 发行版包含桌面 GUI 与 CLI/网关，Linux 统一通过多架构 Docker 镜像（`ghcr.io/zenappdev/zenpie`）发布。
 
 只用标准库（`tarfile` / `zipfile` / `hashlib`），Windows Runner 不依赖 7z / tar。
 桌面图标资产统一读取 `assets/brand/`（由 `assets/brand/build.py` 生成，默认 `graphite-light`）。
@@ -38,8 +38,6 @@ TARGETS = {
     "aarch64-apple-darwin": "tar.gz",
     "x86_64-pc-windows-msvc": "zip",
     "aarch64-pc-windows-msvc": "zip",
-    "x86_64-unknown-linux-gnu": "tar.gz",
-    "aarch64-unknown-linux-gnu": "tar.gz",
 }
 FAMILIES = {"zenpie": ["zenpie"]}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
@@ -210,12 +208,17 @@ def self_test() -> None:
                     if name.endswith(tuple(f"/{b}{exe}" for b in binaries)):
                         assert mode & 0o111, f"{name} 缺可执行位"
         print("  · 确定性：同输入同摘要")
-        a = package("zenpie", "0.0.1", "x86_64-unknown-linux-gnu", bins, os.path.join(tmp, "d1"))[1]
-        b = package("zenpie", "0.0.1", "x86_64-unknown-linux-gnu", bins, os.path.join(tmp, "d2"))[1]
+        a = package("zenpie", "0.0.1", "aarch64-apple-darwin", bins, os.path.join(tmp, "d1"))[1]
+        b = package("zenpie", "0.0.1", "aarch64-apple-darwin", bins, os.path.join(tmp, "d2"))[1]
         assert a == b
-        print("  · 非法参数")
-        for args in (("x", "0.0.1", "x86_64-unknown-linux-gnu"), ("zenpie", "v0.1", "x86_64-unknown-linux-gnu"),
-                     ("zenpie", "0.0.1", "i686-unknown-linux-gnu")):
+        print("  · 非法参数与已退役 Linux 原生归档目标拦截")
+        for args in (
+            ("x", "0.0.1", "aarch64-apple-darwin"),
+            ("zenpie", "v0.1", "aarch64-apple-darwin"),
+            ("zenpie", "0.0.1", "x86_64-unknown-linux-gnu"),
+            ("zenpie", "0.0.1", "aarch64-unknown-linux-gnu"),
+            ("zenpie", "0.0.1", "i686-unknown-linux-gnu"),
+        ):
             try:
                 archive_name(*args)
                 raise AssertionError(args)

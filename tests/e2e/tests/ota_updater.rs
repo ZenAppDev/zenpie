@@ -78,8 +78,9 @@ fn test_ota_config(base_url: &str, family: AssetFamily, current_version: &str) -
 /// 全程不触碰本机 Agent 配置。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
-    let (triple, ext) = target_spec(std::env::consts::OS, std::env::consts::ARCH)
-        .expect("CI 三平台均为官方受支持目标");
+    let Some((triple, ext)) = target_spec(std::env::consts::OS, std::env::consts::ARCH) else {
+        return;
+    };
     let is_zip = ext == "zip";
     let suffix = std::env::consts::EXE_SUFFIX;
     let bin_name = format!("zenpie{suffix}");
@@ -263,7 +264,9 @@ async fn e2e_ota_002_single_binary_update_drain_replace_and_reconcile() {
 /// 假 Release 用 `v99.0.0`：第 4 步调用的是真实 `zenpie` 二进制（当前版本取自工作区），版本必须严格高于它。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn e2e_ota_002_security_gates_cli_and_three_attempt_circuit_breaker() {
-    let (triple, ext) = target_spec(std::env::consts::OS, std::env::consts::ARCH).expect("target");
+    let Some((triple, ext)) = target_spec(std::env::consts::OS, std::env::consts::ARCH) else {
+        return;
+    };
     let is_zip = ext == "zip";
     let asset_name = format!("zenpie-v99.0.0-{triple}.{ext}");
     let client = http_client().expect("http");

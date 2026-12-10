@@ -41,6 +41,11 @@ def main():
             env.pop(key, None)
         for script in ('release_plan', 'publish_tag', 'advance_main', 'release_notes', 'cargo_release_build', 'package', 'macos_sign'):
             subprocess.run([sys.executable, SCRIPTS / (script + '.py'), '--self-test'], env=env, check=True)
+        assert set(TARGETS) == {
+            'aarch64-apple-darwin',
+            'x86_64-pc-windows-msvc',
+            'aarch64-pc-windows-msvc',
+        }, TARGETS
         bins = root / 'bin'
         bins.mkdir()
         for name in ('zenpie', 'zenpie.exe'):
