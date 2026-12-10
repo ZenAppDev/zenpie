@@ -1,21 +1,27 @@
 //! 按日轮转的持久化诊断日志与设置页日志查看辅助（纯 Rust、零 C 依赖）。
 //!
-//! 统一供 `zenpied`（`zenpied-runtime.YYYY-MM-DD.log`）与 `zenpie-desktop`（`zenpie-desktop.YYYY-MM-DD.log`）使用：
+//! 统一供 `zenpie serve`（`zenpie-gateway.YYYY-MM-DD.log`）与 `zenpie --gui`（`zenpie-gui.YYYY-MM-DD.log`）使用：
 //! - 通过 `tracing-appender` 异步非阻塞写入 `~/.zenpie/logs/<prefix>.YYYY-MM-DD.log`，保留最近 7 个文件；
 //! - `with_ansi(false)` 保证落盘文本干净可读，通过 `ZENPIE_LOG`（默认 `info`）控制过滤级别；
+//! - 内置轻量 [`RuntimeLogBridgeLayer`]，可将网关运行期 `INFO` / `WARN` / `ERROR` 事件实时转发至结构化日志汇；
 //! - 借助 `tracing-subscriber` 默认启用的 `tracing-log` 桥接，自动捕获 `gpui` / `keyring` 等 `log::*` 事件；
 //! - 目录不可写时静默降级，绝不因日志初始化失败阻塞主进程启动。
 
+use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use tracing::field::{Field, Visit};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
 
 /// 默认保留的每日滚动日志文件数量（7 天）。
@@ -63,6 +69,207 @@ pub struct LogFileEntry {
     pub modified_at: u64,
 }
 
+/// 运行期日志桥接回调：参数依次为 `(level, target, message)`。
+pub type RuntimeLogCallback = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+static RUNTIME_LOG_SINK: OnceLock<RwLock<Option<RuntimeLogCallback>>> = OnceLock::new();
+static HAS_RUNTIME_LOG_SINK: AtomicBool = AtomicBool::new(false);
+static BRIDGE_LAYER_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static IN_RUNTIME_LOG_BRIDGE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn runtime_sink_slot() -> &'static RwLock<Option<RuntimeLogCallback>> {
+    RUNTIME_LOG_SINK.get_or_init(|| RwLock::new(None))
+}
+
+fn global_runtime_log_sink() -> Option<RuntimeLogCallback> {
+    runtime_sink_slot()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// 注册或清除全局运行期 `tracing` 日志转发回调（供网关启动后挂接 `PersistentLogSink`）。
+pub fn set_runtime_log_sink(sink: Option<RuntimeLogCallback>) {
+    let has = sink.is_some();
+    *runtime_sink_slot()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = sink;
+    HAS_RUNTIME_LOG_SINK.store(has, Ordering::Release);
+}
+
+/// 全局 `tracing` 订阅器是否已安装 [`RuntimeLogBridgeLayer`] 且当前已挂接转发回调。
+#[must_use]
+pub fn is_runtime_log_bridge_active() -> bool {
+    BRIDGE_LAYER_INSTALLED.load(Ordering::Acquire) && HAS_RUNTIME_LOG_SINK.load(Ordering::Acquire)
+}
+
+/// 将 `INFO` / `WARN` / `ERROR` 级别 `tracing` 事件转发至结构化日志汇的轻量 `Layer`。
+///
+/// - 自动忽略 `DEBUG` / `TRACE` 以及 Wasm 插件 `host::log`（`zenpie_host::wasm::imports` 已直写 `LogSink`）；
+/// - 线程局部防重入守卫确保回调内部再次触发 `tracing` 时绝不递归死锁或无限重入。
+#[derive(Clone, Default)]
+pub struct RuntimeLogBridgeLayer {
+    local_sink: Option<RuntimeLogCallback>,
+}
+
+impl fmt::Debug for RuntimeLogBridgeLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RuntimeLogBridgeLayer")
+            .field("has_local_sink", &self.local_sink.is_some())
+            .finish()
+    }
+}
+
+impl RuntimeLogBridgeLayer {
+    /// 构造读取全局 [`set_runtime_log_sink`] 槽位的桥接层（由 [`init_file_logging`] 自动挂载）。
+    #[must_use]
+    pub fn global() -> Self {
+        Self { local_sink: None }
+    }
+
+    /// 构造绑定固定回调的桥接层（适用于局部 `tracing::subscriber::with_default` 隔离测试）。
+    #[must_use]
+    pub fn with_sink(sink: RuntimeLogCallback) -> Self {
+        Self {
+            local_sink: Some(sink),
+        }
+    }
+}
+
+#[derive(Default)]
+struct EventFieldVisitor {
+    message: Option<String>,
+    fields: Vec<(String, String)>,
+}
+
+impl EventFieldVisitor {
+    fn push_kv(&mut self, field: &Field, val: String) {
+        if field.name() == "message" {
+            self.message = Some(val);
+        } else {
+            self.fields.push((field.name().to_string(), val));
+        }
+    }
+
+    fn format_fields(fields: &[(String, String)]) -> String {
+        let mut out = String::new();
+        for (idx, (k, v)) in fields.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+        }
+        out
+    }
+
+    fn finish(self) -> String {
+        match (self.message, self.fields.is_empty()) {
+            (Some(msg), true) => msg,
+            (Some(msg), false) => format!("{msg} ({})", Self::format_fields(&self.fields)),
+            (None, true) => String::new(),
+            (None, false) => Self::format_fields(&self.fields),
+        }
+    }
+}
+
+impl Visit for EventFieldVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.push_kv(field, value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.push_kv(field, format!("{value:?}"));
+    }
+}
+
+impl<S> Layer<S> for RuntimeLogBridgeLayer
+where
+    S: tracing::Subscriber,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let level_str = match *event.metadata().level() {
+            tracing::Level::ERROR => "error",
+            tracing::Level::WARN => "warn",
+            tracing::Level::INFO => "info",
+            _ => return,
+        };
+        let target = event.metadata().target();
+        if target == "zenpie_host::wasm::imports" {
+            return;
+        }
+        let sink = match &self.local_sink {
+            Some(s) => Arc::clone(s),
+            None => {
+                if !HAS_RUNTIME_LOG_SINK.load(Ordering::Acquire) {
+                    return;
+                }
+                let Some(s) = global_runtime_log_sink() else {
+                    return;
+                };
+                s
+            }
+        };
+        let entered = IN_RUNTIME_LOG_BRIDGE.with(|flag| {
+            if flag.get() {
+                false
+            } else {
+                flag.set(true);
+                true
+            }
+        });
+        if !entered {
+            return;
+        }
+        struct ReentrancyReset;
+        impl Drop for ReentrancyReset {
+            fn drop(&mut self) {
+                IN_RUNTIME_LOG_BRIDGE.with(|flag| flag.set(false));
+            }
+        }
+        let _reset = ReentrancyReset;
+
+        let mut visitor = EventFieldVisitor::default();
+        event.record(&mut visitor);
+        let formatted = visitor.finish();
+        if !formatted.is_empty() {
+            sink(level_str, target, &formatted);
+        }
+    }
+}
+
 fn default_env_filter() -> EnvFilter {
     EnvFilter::try_from_env("ZENPIE_LOG").unwrap_or_else(|_| EnvFilter::new("info"))
 }
@@ -105,23 +312,31 @@ pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> Lo
                 .with(filter)
                 .with(file_layer)
                 .with(stderr_layer)
+                .with(RuntimeLogBridgeLayer::global())
                 .try_init()
                 .is_ok();
+            if init_ok {
+                BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
+            }
             LogGuard {
                 _guard: init_ok.then_some(guard),
                 file_enabled: init_ok,
             }
         }
         Err(_) => {
-            if also_stderr {
-                let _ = tracing_subscriber::registry()
-                    .with(filter)
-                    .with(
-                        tracing_subscriber::fmt::layer()
-                            .with_writer(std::io::stderr)
-                            .with_target(true),
-                    )
-                    .try_init();
+            let stderr_layer = also_stderr.then(|| {
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_target(true)
+            });
+            let init_ok = tracing_subscriber::registry()
+                .with(filter)
+                .with(stderr_layer)
+                .with(RuntimeLogBridgeLayer::global())
+                .try_init()
+                .is_ok();
+            if init_ok {
+                BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
             }
             LogGuard {
                 _guard: None,
@@ -336,5 +551,56 @@ mod tests {
 
         let guard = init_file_logging(&blocker, "zenpied-runtime", false);
         assert!(!guard.is_file_enabled());
+    }
+
+    #[test]
+    fn runtime_log_bridge_layer_filters_formats_and_guards_reentrancy() {
+        use std::sync::Mutex;
+
+        let captured: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured);
+        let sink: RuntimeLogCallback = Arc::new(move |level, target, msg| {
+            captured_cb.lock().expect("lock").push((
+                level.to_string(),
+                target.to_string(),
+                msg.to_string(),
+            ));
+            // 回调内再次触发 tracing 事件：防重入守卫必须拦截，绝不递归死锁
+            tracing::warn!(target: "zenpie::reentrant", "nested log inside callback");
+        });
+
+        let subscriber = tracing_subscriber::registry()
+            .with(EnvFilter::new("trace"))
+            .with(RuntimeLogBridgeLayer::with_sink(sink));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "zenpie::test", "ignored trace");
+            tracing::debug!(target: "zenpie::test", "ignored debug");
+            tracing::info!(
+                target: "zenpie_host::wasm::imports",
+                plugin = "demo",
+                "wasm host::log already routed to LogSink"
+            );
+            tracing::info!(target: "zenpie::boot", port = 3626u16, "gateway ready");
+            tracing::warn!(target: "zenpie::net", "proxy degraded");
+            tracing::error!(target: "zenpie::plugin", plugin = "tool-x", "load failed");
+        });
+
+        let rows = captured.lock().expect("lock").clone();
+        assert_eq!(
+            rows.len(),
+            3,
+            "only info/warn/error non-wasm-import events should bridge"
+        );
+        assert_eq!(rows[0].0, "info");
+        assert_eq!(rows[0].1, "zenpie::boot");
+        assert_eq!(rows[0].2, "gateway ready (port=3626)");
+        assert_eq!(
+            rows[1],
+            ("warn".into(), "zenpie::net".into(), "proxy degraded".into())
+        );
+        assert_eq!(rows[2].0, "error");
+        assert_eq!(rows[2].1, "zenpie::plugin");
+        assert_eq!(rows[2].2, "load failed (plugin=tool-x)");
     }
 }

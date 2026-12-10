@@ -1,7 +1,7 @@
 //! 网关结构化持久日志（11-persistence-and-caching.md §3.3）。
 //!
 //! - 内存保留最近 `500` 条环形缓冲供 `/api/v1/logs` 瞬时读取；
-//! - 独立异步刷盘协程每 `500 ms` 或每累积 `64` 条批量追加至 `~/.zenpie/logs/zenpied-YYYY-MM-DD.jsonl`（权限 `0600`）；
+//! - 独立异步刷盘协程每 `500 ms` 或每累积 `64` 条批量追加至 `~/.zenpie/logs/zenpie-YYYY-MM-DD.jsonl`（权限 `0600`）；
 //! - 写入内存与落盘前一律过宿主凭据脱敏管线（KeyPool 明文 + 常见凭证前缀），绝不落盘明文密钥；
 //! - 单文件超 `16 MiB` 自动分片滚动；启动与每日清理超过 `7 天` 或总容量超 `128 MiB` 的最旧日志；
 //! - 重启后从最新 JSONL 尾部回填最近 `500` 条，排障不断档。
@@ -101,11 +101,21 @@ impl PersistentLogSink {
     /// 供网关自身记录脱敏审计/运行日志。
     pub fn record_gateway(&self, level: &str, target: &str, message: impl AsRef<str>) {
         self.push_entry(
-            "zenpied".into(),
+            "zenpie".into(),
             level.to_string(),
             target.to_string(),
             message.as_ref(),
         );
+    }
+
+    /// 构造持有本日志汇弱引用的运行期 `tracing` 转发回调（网关释放后自动静默卸载，零内存泄漏）。
+    pub fn into_runtime_log_callback(self: &Arc<Self>) -> zenpie_x::logging::RuntimeLogCallback {
+        let weak = Arc::downgrade(self);
+        Arc::new(move |level, target, message| {
+            if let Some(sink) = weak.upgrade() {
+                sink.record_gateway(level, target, message);
+            }
+        })
     }
 
     fn push_entry(&self, plugin: String, level: String, target: String, raw_message: &str) {
@@ -239,10 +249,10 @@ fn level_name(level: u8) -> &'static str {
     }
 }
 
-/// 凭据脱敏：先替换活跃 KeyPool 明文，再遮盖常见 token/key 字面量前缀。
+/// 凭据脱敏：先替换活跃 KeyPool 明文，再遮盖常见 token/key 字面量前缀与 URL 内联认证口令。
 fn redact_message(keypools: &HostKeyPools, raw: &str) -> String {
     let mut s = keypools.redact(raw);
-    for prefix in ["zpk_", "zpa_", "sk-"] {
+    for prefix in ["zpk_", "zpa_", "sk-", "ghp_", "github_pat_", "tvly-"] {
         while let Some(pos) = s.find(prefix) {
             let tail = &s[pos + prefix.len()..];
             let token_len = tail
@@ -256,7 +266,28 @@ fn redact_message(keypools: &HostKeyPools, raw: &str) -> String {
             s.replace_range(pos..end, "[REDACTED]");
         }
     }
-    s
+    redact_inline_url_credentials(&s)
+}
+
+fn redact_inline_url_credentials(text: &str) -> String {
+    if !(text.contains("://") && text.contains('@')) {
+        return text.to_string();
+    }
+    text.split_whitespace()
+        .map(|token| {
+            if token.contains("://") && token.contains('@') {
+                let trimmed = token.trim_matches(|c: char| {
+                    matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
+                });
+                let redacted = zenpie_x::proxy::redact_proxy_url(trimmed);
+                if redacted != trimmed {
+                    return token.replacen(trimmed, &redacted, 1);
+                }
+            }
+            token.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// 将 Unix 秒转为 UTC 日期 `YYYY-MM-DD`（Howard Hinnant 纯算术日历算法，零额外依赖）。
@@ -276,17 +307,22 @@ pub(crate) fn utc_date_string(unix_secs: u64) -> String {
 }
 
 fn select_active_log_file(logs_dir: &Path, date: &str, max_bytes: u64) -> PathBuf {
-    let base = logs_dir.join(format!("zenpied-{date}.jsonl"));
+    let base = logs_dir.join(format!("zenpie-{date}.jsonl"));
     if fs::metadata(&base).map_or(true, |m| m.len() < max_bytes) {
         return base;
     }
     for idx in 1u32..1000 {
-        let shard = logs_dir.join(format!("zenpied-{date}.{idx}.jsonl"));
+        let shard = logs_dir.join(format!("zenpie-{date}.{idx}.jsonl"));
         if fs::metadata(&shard).map_or(true, |m| m.len() < max_bytes) {
             return shard;
         }
     }
     base
+}
+
+fn jsonl_date_prefix(name: &str) -> Option<&str> {
+    name.strip_prefix("zenpie-")
+        .or_else(|| name.strip_prefix("zenpied-"))
 }
 
 fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
@@ -300,7 +336,7 @@ fn list_log_files_sorted(logs_dir: &Path) -> Vec<PathBuf> {
             p.is_file()
                 && p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("zenpied-") && n.ends_with(".jsonl"))
+                    .is_some_and(|n| jsonl_date_prefix(n).is_some() && n.ends_with(".jsonl"))
         })
         .collect();
     files.sort();
@@ -337,9 +373,8 @@ fn prune_logs(logs_dir: &Path, now_secs: u64, max_total_bytes: u64) {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        // 提取 zenpied-YYYY-MM-DD
-        let date = name
-            .strip_prefix("zenpied-")
+        // 提取 zenpie-YYYY-MM-DD（兼容历史 zenpied-YYYY-MM-DD）
+        let date = jsonl_date_prefix(name)
             .and_then(|r| r.get(..10))
             .unwrap_or_default();
         if date.len() == 10 && date < cutoff_date.as_str() {
@@ -393,5 +428,68 @@ mod tests {
         assert_eq!(entries[0].level, "info");
         assert!(!entries[0].message.contains("sk-secret123456789"));
         assert!(entries[0].message.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn runtime_callback_records_gateway_logs_redacts_secrets_and_notifies() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use zenpie_core::{KeyId, KeySlot, PoolConfig};
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        let pools = Arc::new(HostKeyPools::default());
+        pools.insert(
+            "provider-demo",
+            "default",
+            PoolConfig::default(),
+            vec![(KeySlot::new(KeyId(1)), "custom-upstream-key-xyz987".into())],
+            Arc::new(crate::gateway::state::OffsetClock::default()),
+        );
+
+        let sink = Arc::new(PersistentLogSink::open(
+            tmp.path().to_path_buf(),
+            Arc::clone(&pools),
+        ));
+        let notified = Arc::new(AtomicUsize::new(0));
+        let notified_cb = Arc::clone(&notified);
+        sink.set_on_entry(Arc::new(move || {
+            notified_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let cb = sink.into_runtime_log_callback();
+        cb(
+            "warn",
+            "gateway::proxy",
+            "failed via http://alice:supersecret@127.0.0.1:7897 with custom-upstream-key-xyz987 and sk-tokenabcdef12345 and ghp_pat987654321",
+        );
+        sink.flush();
+
+        assert_eq!(notified.load(Ordering::SeqCst), 1);
+        let entries = sink.recent();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].plugin, "zenpie");
+        assert_eq!(entries[0].level, "warn");
+        assert_eq!(entries[0].target, "gateway::proxy");
+        assert!(!entries[0].message.contains("supersecret"));
+        assert!(
+            entries[0]
+                .message
+                .contains("http://alice:***@127.0.0.1:7897")
+        );
+        assert!(!entries[0].message.contains("custom-upstream-key-xyz987"));
+        assert!(!entries[0].message.contains("sk-tokenabcdef12345"));
+        assert!(!entries[0].message.contains("ghp_pat987654321"));
+
+        let files = list_log_files_sorted(tmp.path());
+        assert_eq!(files.len(), 1);
+        assert!(
+            files[0]
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("zenpie-") && n.ends_with(".jsonl"))
+        );
+
+        // 释放 sink 后调用弱引用回调必须静默空操作且不崩溃
+        drop(sink);
+        cb("error", "gateway", "after drop");
     }
 }

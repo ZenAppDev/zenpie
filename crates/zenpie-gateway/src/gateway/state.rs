@@ -30,8 +30,53 @@ use zenpie_x::dirs::Dirs;
 use super::GatewayError;
 use super::logs::PersistentLogSink;
 
-/// 设置提供者：直接读网关配置（插件经 `settings` 导入读取自己的模块设置）。
-pub(crate) struct ConfigSettings(pub(crate) Arc<RwLock<GatewayConfig>>);
+/// 设置提供者：直接读网关配置；对当前活跃 `Slot::Router` 插件的 `"default"` 模块，
+/// 直接从一等 `cfg.router` 合成路由/别名/默认路由并与 `cfg.plugin_settings[id]["default"]` 中的插件私有键合并，
+/// 使 `router-core` 及社区路由插件不再依赖 `sync_router_legacy_mirror()` 镜像副本。
+pub(crate) struct ConfigSettings {
+    pub(crate) config: Arc<RwLock<GatewayConfig>>,
+    pub(crate) bus: Arc<SlotBus>,
+}
+
+pub(crate) fn synthesize_router_settings(
+    cfg: &GatewayConfig,
+    bus: &SlotBus,
+    plugin_id: &str,
+    module_id: &str,
+) -> Value {
+    let base = cfg.settings(plugin_id, module_id);
+    if module_id != "default" || cfg.router.is_empty() {
+        return base;
+    }
+    let is_active_router = match bus.active(Slot::Router) {
+        Some(route) => route.plugin_id == plugin_id,
+        None => plugin_id == "router-core",
+    };
+    if !is_active_router {
+        return base;
+    }
+    let mut out = match base {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    out.insert(
+        "routes".into(),
+        serde_json::to_value(&cfg.router.routes).unwrap_or_else(|_| json!([])),
+    );
+    out.insert(
+        "aliases".into(),
+        serde_json::to_value(&cfg.router.aliases).unwrap_or_else(|_| json!({})),
+    );
+    match &cfg.router.default_route {
+        Some(def) => {
+            out.insert("default_route".into(), json!(def));
+        }
+        None => {
+            out.remove("default_route");
+        }
+    }
+    Value::Object(out)
+}
 
 impl SettingsProvider for ConfigSettings {
     fn settings(
@@ -40,11 +85,10 @@ impl SettingsProvider for ConfigSettings {
         module_id: &str,
         _scope: Option<&str>,
     ) -> Result<Value, PluginError> {
-        Ok(self
-            .0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .settings(plugin_id, module_id))
+        let cfg = self.config.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(synthesize_router_settings(
+            &cfg, &self.bus, plugin_id, module_id,
+        ))
     }
 }
 
@@ -290,7 +334,10 @@ impl Shared {
             ),
             http_policy,
             host_grants: Some(Arc::new(ConfigGrants(Arc::clone(&config)))),
-            settings: Some(Arc::new(ConfigSettings(Arc::clone(&config)))),
+            settings: Some(Arc::new(ConfigSettings {
+                config: Arc::clone(&config),
+                bus: Arc::clone(&bus),
+            })),
             events: Some(logs.clone()),
             logs: Some(logs.clone()),
             storage: Some(Arc::new(DirStorage::new(dirs.plugins()))),
@@ -910,9 +957,16 @@ impl Shared {
                             }));
                             PluginState::Quarantined
                         }
-                        Err(e) => PluginState::Failed {
-                            reason: e.to_string(),
-                        },
+                        Err(e) => {
+                            let reason = e.to_string();
+                            tracing::warn!(
+                                target: "gateway",
+                                plugin = %id,
+                                slot = %slot_name,
+                                "插件加载失败：{reason}"
+                            );
+                            PluginState::Failed { reason }
+                        }
                     };
                 }
                 Some(GateOutcome::PendingConfirmation(reasons)) => {
@@ -1009,8 +1063,9 @@ impl Shared {
                 PluginInfo {
                     id: id.clone(),
                     name: m.map_or_else(|| id.clone(), |m| m.name.clone()),
+                    description: m.map_or_else(String::new, |m| m.description.clone()),
                     version: m.map_or_else(String::new, |m| m.version.clone()),
-                    kind: m.map_or_else(String::new, |m| format!("{:?}", m.kind).to_lowercase()),
+                    kind: m.map_or_else(String::new, |m| m.kind.as_str().to_string()),
                     slots: m.map_or_else(Vec::new, |m| {
                         m.modules
                             .iter()
@@ -1208,5 +1263,224 @@ mod tests {
             rx.try_recv().is_err(),
             "突发写入应合并为单次尾随推送，避免事件风暴"
         );
+    }
+
+    #[test]
+    fn config_settings_synthesizes_router_for_active_router_without_legacy_mirror() {
+        use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig};
+        use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
+
+        struct DummyRouter;
+        impl SlotHandler for DummyRouter {
+            fn invoke<'a>(
+                &'a self,
+                _ctx: &'a CallContext,
+                _method: &'a str,
+                _payload: &'a [u8],
+            ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
+                Box::pin(async { Ok(b"[]".to_vec()) })
+            }
+        }
+
+        let mut cfg = GatewayConfig::default();
+        cfg.router.routes.push(RouteGroupConfig {
+            name: "gpt-4o".into(),
+            candidates: vec![RouteCandidateConfig {
+                plugin: Some("provider-std".into()),
+                provider: Some("openai".into()),
+                model: "gpt-4o-2024-11-20".into(),
+                ..RouteCandidateConfig::default()
+            }],
+            ..RouteGroupConfig::default()
+        });
+        cfg.router.aliases.insert("fast".into(), "gpt-4o".into());
+        cfg.router.default_route = Some("gpt-4o".into());
+
+        // 不调用 sync_router_legacy_mirror()，仅在 plugin_settings 中存放插件私有键与过期的 default_route
+        cfg.plugin_settings.insert(
+            "router-core".into(),
+            BTreeMap::from([(
+                "default".into(),
+                json!({
+                    "affinity_capacity": 4096,
+                    "default_route": "stale-route"
+                }),
+            )]),
+        );
+
+        let config = Arc::new(RwLock::new(cfg));
+        let bus = Arc::new(SlotBus::new());
+        let provider = ConfigSettings {
+            config: Arc::clone(&config),
+            bus: Arc::clone(&bus),
+        };
+
+        // 1. 未显式在总线上激活其它路由插件时，router-core 直接获得合成后的 cfg.router + 私有键
+        let merged = provider
+            .settings("router-core", "default", None)
+            .expect("router-core settings");
+        assert_eq!(merged["affinity_capacity"], 4096);
+        assert_eq!(merged["default_route"], "gpt-4o");
+        assert_eq!(merged["aliases"]["fast"], "gpt-4o");
+        assert_eq!(merged["routes"][0]["name"], "gpt-4o");
+
+        // 2. 清空 cfg.router.default_route 后，过期的 stale-route 不会残留泄漏
+        config.write().expect("write").router.default_route = None;
+        let cleared = provider
+            .settings("router-core", "default", None)
+            .expect("cleared default_route");
+        assert!(cleared.get("default_route").is_none());
+        assert_eq!(cleared["affinity_capacity"], 4096);
+
+        // 3. 切换激活社区 Slot::Router 插件后，社区路由插件自动获得合成后的 cfg.router，非活跃插件不受污染
+        config.write().expect("write").plugin_settings.insert(
+            "community-router".into(),
+            BTreeMap::from([("default".into(), json!({"custom_flag": true}))]),
+        );
+        bus.activate(Slot::Router, "community-router", Arc::new(DummyRouter))
+            .expect("activate community-router");
+        let comm = provider
+            .settings("community-router", "default", None)
+            .expect("community-router settings");
+        assert_eq!(comm["custom_flag"], true);
+        assert_eq!(comm["routes"][0]["name"], "gpt-4o");
+
+        // 4. 当 cfg.router 为空时，不注入空 routes 数组，保持测试夹具插件的原始 plugin_settings
+        config.write().expect("write").router = zenpie_core::router::RouterConfig::default();
+        config.write().expect("write").plugin_settings.insert(
+            "community-router".into(),
+            BTreeMap::from([("default".into(), json!({"router_mode": "decision_fixture"}))]),
+        );
+        let raw_fixture = provider
+            .settings("community-router", "default", None)
+            .expect("fixture settings");
+        assert_eq!(raw_fixture, json!({"router_mode": "decision_fixture"}));
+    }
+
+    #[tokio::test]
+    async fn gateway_accepts_tools_slot_exposes_description_and_kebab_plugin_kind() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dirs = Dirs::resolve(Some(&tmp.path().to_string_lossy())).expect("dirs");
+        dirs.ensure().expect("ensure");
+
+        // 安装一个 Slot::Tools 声明式插件和一个被无头策略拒绝的 RustDylib 插件（验证 "rust-dylib" 连字符形态）
+        let tools_dir = dirs.plugins().join("tool-migrator");
+        std::fs::create_dir_all(&tools_dir).expect("mkdir tools");
+        std::fs::write(
+            tools_dir.join("plugin.toml"),
+            r#"
+schema_version = 1
+id = "tool-migrator"
+name = "Config Migrator"
+version = "0.0.1"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "迁移旧版配置与清理孤儿插件目录的独立工具"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+"#,
+        )
+        .expect("write tools manifest");
+
+        let dylib_dir = dirs.plugins().join("tool-native");
+        std::fs::create_dir_all(&dylib_dir).expect("mkdir dylib");
+        std::fs::write(dylib_dir.join("plugin.dylib"), b"stub-dylib").expect("write stub dylib");
+        std::fs::write(
+            dylib_dir.join("plugin.toml"),
+            r#"
+schema_version = 1
+id = "tool-native"
+name = "Native Tool"
+version = "0.0.1"
+abi_version = "1.0"
+kind = "rust-dylib"
+activation = "lazy"
+repository = "https://github.com/ZenAppDev/zenpie-plugins"
+description = "原生动态库工具"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+"#,
+        )
+        .expect("write dylib manifest");
+
+        let crash_guard = Arc::new(CrashGuard::open(&dirs.state).expect("crash guard"));
+        let shared = Shared::new(
+            dirs,
+            "inst_tools_test".into(),
+            MasterKey::from_bytes([9u8; 32]),
+            GatewayConfig::default(),
+            HostPolicy::default(),
+            HttpPolicy::default(),
+            crash_guard,
+            false,
+        )
+        .expect("shared");
+        shared.refresh_plugins().await.expect("refresh");
+
+        let infos = shared.plugin_infos();
+        let tools_info = infos
+            .iter()
+            .find(|p| p.id == "tool-migrator")
+            .expect("tool-migrator listed");
+        assert_eq!(
+            tools_info.description,
+            "迁移旧版配置与清理孤儿插件目录的独立工具"
+        );
+        assert_eq!(tools_info.kind, "declarative");
+        assert_eq!(tools_info.slots.len(), 1);
+        assert_eq!(tools_info.slots[0].slot, "tools");
+        assert_eq!(tools_info.slots[0].cardinality, "multi");
+
+        let dylib_info = infos
+            .iter()
+            .find(|p| p.id == "tool-native")
+            .expect("tool-native listed");
+        assert_eq!(dylib_info.kind, "rust-dylib");
+        assert_eq!(dylib_info.description, "原生动态库工具");
+
+        // 确认并启用 tool-migrator：应正常进入 Active，且绝不污染 MCP 或中间件/观察者管线
+        let sha = tools_info.sha256.clone().expect("sha256");
+        shared
+            .confirm_plugin("tool-migrator", &sha)
+            .await
+            .expect("confirm");
+        shared
+            .set_enabled("tool-migrator", true)
+            .await
+            .expect("enable");
+
+        let active_info = shared
+            .plugin_infos()
+            .into_iter()
+            .find(|p| p.id == "tool-migrator")
+            .expect("active tool-migrator");
+        assert!(active_info.enabled);
+        assert!(matches!(
+            active_info.state,
+            PluginState::Active { instantiated: true }
+        ));
+        assert!(!shared.mcp_enabled(), "tools 槽位与 MCP 完全独立");
+        assert!(shared.config().pipeline.middlewares.is_empty());
+        assert!(shared.config().pipeline.observers.is_empty());
+
+        shared
+            .set_enabled("tool-migrator", false)
+            .await
+            .expect("disable");
+        let disabled_info = shared
+            .plugin_infos()
+            .into_iter()
+            .find(|p| p.id == "tool-migrator")
+            .expect("disabled tool-migrator");
+        assert!(!disabled_info.enabled);
+        assert_eq!(disabled_info.state, PluginState::Inactive);
     }
 }

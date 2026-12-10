@@ -2042,18 +2042,41 @@ pub fn stage_standalone_archive(
     }
     let unpacked = package::unpack(archive, &dir, policy)?;
     let m = unpacked.manifest;
-    check_plugin_id(&m.id)?;
+    if let Err(e) = check_plugin_id(&m.id) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
     if !repositories_match(&m.repository, repository) {
+        let _ = std::fs::remove_dir_all(&dir);
         return Err(DiscoveryError::Mismatch(format!(
             "包内 repository {} 与仓库地址 {} 不一致",
             m.repository, repository
         )));
     }
-    let combined = digest_dir(&dir, &m).map_err(|e| DiscoveryError::Io(e.to_string()))?;
-    let (from_version, old_sha, added, kind_escalated) = match current {
+    let resolved_current = match current {
+        Some((old, old_sha)) => Some((old.clone(), old_sha.to_string())),
+        None => find_installed_plugin_dir(plugins_dir, &m.id).map(|(inst_dir, old)| {
+            let sha = digest_dir(&inst_dir, &old).unwrap_or_default();
+            (old, sha)
+        }),
+    };
+    if let Some((old, _)) = &resolved_current
+        && !repositories_match(&old.repository, repository)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(DiscoveryError::Mismatch(format!(
+            "已安装插件 `{}` 来自 {}，不能跨仓库用 {} 覆盖",
+            m.id, old.repository, repository
+        )));
+    }
+    let combined = digest_dir(&dir, &m).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        DiscoveryError::Io(e.to_string())
+    })?;
+    let (from_version, old_sha, added, kind_escalated) = match &resolved_current {
         Some((old, old_sha)) => (
             Some(old.version.clone()),
-            Some(old_sha.to_string()),
+            Some(old_sha.clone()),
             CapabilityDelta::added(&old.capabilities, &m.capabilities),
             !old.kind.is_dylib() && m.kind.is_dylib(),
         ),

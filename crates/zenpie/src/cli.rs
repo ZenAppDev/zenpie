@@ -898,6 +898,7 @@ fn serve(
             shared.request_shutdown();
         });
         running.wait().await;
+        zenpie_x::logging::set_runtime_log_sink(None);
         ExitCode::SUCCESS
     })
 }

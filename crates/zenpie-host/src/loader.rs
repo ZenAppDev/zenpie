@@ -606,7 +606,9 @@ impl Loader {
             )
         };
         if manifest.kind != PluginKind::Wasm {
-            return Err(LoadError::UnsupportedKind(format!("{:?}", manifest.kind)));
+            return Err(LoadError::UnsupportedKind(
+                manifest.kind.as_str().to_string(),
+            ));
         }
         let shared = Arc::clone(&self.shared);
         cell.get_or_try_init(|| async move { shared.build(&dir, &manifest, &sha, active) })

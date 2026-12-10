@@ -360,13 +360,7 @@ async fn start_inner(
     let guard = Arc::new(CrashGuard::open(&opts.dirs.state).map_err(cfg_err)?);
     let startup = guard.startup(SystemTime::now()).map_err(cfg_err)?;
     cleanup.guard = Some(Arc::clone(&guard));
-    if let Some(q) = &startup.newly_quarantined {
-        tracing::warn!(plugin = %q.plugin_id, "上次初始化崩溃，已隔离");
-    }
     let safe_mode = startup.safe_mode.is_some();
-    if safe_mode {
-        tracing::warn!("处于安全模式：跳过全部插件，修复后执行 `zenpie safe-mode clear`");
-    }
 
     let key = MasterKey::load(&opts.dirs.data.join("master.key"), opts.create_master_key)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
@@ -418,6 +412,27 @@ async fn start_inner(
         guard,
         safe_mode,
     )?;
+    zenpie_x::logging::set_runtime_log_sink(Some(shared.logs.into_runtime_log_callback()));
+    if let Some(q) = &startup.newly_quarantined {
+        tracing::warn!(target: "gateway", plugin = %q.plugin_id, "上次初始化崩溃，已隔离");
+        if !zenpie_x::logging::is_runtime_log_bridge_active() {
+            shared.logs.record_gateway(
+                "warn",
+                "gateway",
+                format!("上次初始化崩溃，已隔离 (plugin={})", q.plugin_id),
+            );
+        }
+    }
+    if safe_mode {
+        tracing::warn!(target: "gateway", "处于安全模式：跳过全部插件，修复后执行 `zenpie safe-mode clear`");
+        if !zenpie_x::logging::is_runtime_log_bridge_active() {
+            shared.logs.record_gateway(
+                "warn",
+                "gateway",
+                "处于安全模式：跳过全部插件，修复后执行 `zenpie safe-mode clear`",
+            );
+        }
+    }
     shared.refresh_plugins().await?;
     if boot_cancelled.load(Ordering::SeqCst) {
         return Err(GatewayError::Invalid("启动过程中收到停机请求".into()));
@@ -526,11 +541,13 @@ async fn start_inner(
         Arc::clone(&shared),
         Arc::clone(&shared.provider_models),
     )));
-    shared.logs.record_gateway(
-        "info",
-        "gateway",
-        format!("zenpie 网关已启动（inference={inference_addr}, admin={admin_addr}）"),
-    );
+    if !zenpie_x::logging::is_runtime_log_bridge_active() {
+        shared.logs.record_gateway(
+            "info",
+            "gateway",
+            format!("zenpie 网关已启动（inference={inference_addr}, admin={admin_addr}）"),
+        );
+    }
 
     if boot_cancelled.load(Ordering::SeqCst) {
         shared.request_shutdown();
@@ -549,7 +566,7 @@ async fn start_inner(
     let ipc_stop = cleanup.ipc_stop.take();
     let ipc_task = cleanup.ipc_task.take();
 
-    tracing::info!(%inference_addr, %admin_addr, "zenpie 网关已启动");
+    tracing::info!(target: "gateway", %inference_addr, %admin_addr, "zenpie 网关已启动");
     Ok(RunningGateway {
         shared,
         inference_addr,

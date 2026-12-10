@@ -67,7 +67,7 @@ fn to_api_discovered(d: Discovered) -> DiscoveredPlugin {
             abi_version: d.entry.abi_version,
             decl_version: d.entry.decl_version,
             min_host_version: d.entry.min_host_version,
-            kind: format!("{:?}", d.entry.kind).to_lowercase(),
+            kind: d.entry.kind.as_str().to_string(),
             targets: d.entry.targets,
             slots: d
                 .entry
@@ -739,9 +739,10 @@ impl Shared {
             .iter()
             .any(|m| !m.slot.runs_in_gateway())
         {
+            let id = staged.manifest.id.clone();
+            let _ = remove_dir_all_resilient(&staged.dir);
             return Err(GatewayError::Invalid(format!(
-                "{} 是本机槽位插件，由桌面端 zenpie-agent 安装与管理",
-                staged.manifest.id
+                "{id} 是本机槽位插件，由桌面端 zenpie-agent 安装与管理"
             )));
         }
         let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
@@ -1953,5 +1954,48 @@ cardinality = "multi"
 
         gw.shutdown();
         gw.wait().await;
+    }
+
+    #[test]
+    fn to_api_discovered_formats_rust_dylib_in_kebab_case() {
+        use super::to_api_discovered;
+        use zenpie_host::discovery::{self, Discovered};
+
+        let discovered = Discovered {
+            source_id: "community".into(),
+            entry: discovery::RegistryEntry {
+                id: "tool-native".into(),
+                name: "Native Tool".into(),
+                description: "原生工具插件".into(),
+                license: Some("MIT".into()),
+                path: "tools/tool-native".into(),
+                version: "0.0.1".into(),
+                tag: "tool-native-v0.0.1".into(),
+                abi_version: "1.0".into(),
+                decl_version: None,
+                min_host_version: None,
+                replaces: Vec::new(),
+                kind: zenpie_host::PluginKind::RustDylib,
+                targets: Vec::new(),
+                slots: vec![discovery::SlotDecl {
+                    slot: "tools".into(),
+                    cardinality: "multi".into(),
+                }],
+                download_url:
+                    "https://github.com/example/repo/releases/download/v0.0.1/a.zenpie-plugin"
+                        .into(),
+                sha256: "0".repeat(64),
+                published_at: "2026-12-10T00:00:00Z".into(),
+                summary: None,
+                changelog_url: None,
+                deprecated: None,
+            },
+            installed: false,
+            new_in_registry: true,
+            incompatible: None,
+        };
+        let dto = to_api_discovered(discovered);
+        assert_eq!(dto.entry.kind, "rust-dylib");
+        assert_eq!(dto.entry.slots[0].slot, "tools");
     }
 }

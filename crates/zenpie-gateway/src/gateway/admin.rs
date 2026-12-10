@@ -321,19 +321,9 @@ async fn get_settings(
     Path((id, module)): Path<(String, String)>,
 ) -> Json<Value> {
     let cfg = s.config();
-    if module == "default" && id == "router-core" && !cfg.router.is_empty() {
-        let mut out = match cfg.settings(&id, &module) {
-            Value::Object(m) => m,
-            _ => serde_json::Map::new(),
-        };
-        if let Value::Object(router_obj) = cfg.router.to_legacy_value() {
-            for (k, v) in router_obj {
-                out.insert(k, v);
-            }
-        }
-        return Json(Value::Object(out));
-    }
-    Json(cfg.settings(&id, &module))
+    Json(super::state::synthesize_router_settings(
+        &cfg, &s.bus, &id, &module,
+    ))
 }
 
 async fn put_settings(
@@ -1788,9 +1778,18 @@ async fn test_network(
             "测试地址必须以 http:// 或 https:// 开头",
         ));
     }
-    let res = zenpie_x::proxy::test_proxy_connectivity(&net_cfg, test_url)
-        .await
-        .map_err(|msg| AdminError::new(StatusCode::BAD_GATEWAY, "proxy_test_failed", msg))?;
+    let has_explicit_custom =
+        req.config.is_some() && net_cfg.mode == zenpie_x::proxy::ProxyMode::Custom;
+    let fallback = (!has_explicit_custom)
+        .then(|| s.config().net.proxy)
+        .flatten();
+    let res = zenpie_x::proxy::test_proxy_connectivity_with_fallback(
+        &net_cfg,
+        fallback.as_deref(),
+        test_url,
+    )
+    .await
+    .map_err(|msg| AdminError::new(StatusCode::BAD_GATEWAY, "proxy_test_failed", msg))?;
     Ok(Json(NetworkTestResultDto {
         test_url: res.test_url,
         status: res.status,

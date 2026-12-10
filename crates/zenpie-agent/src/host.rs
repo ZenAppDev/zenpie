@@ -113,6 +113,9 @@ pub struct LocalPlugin {
     pub id: String,
     /// 展示名。
     pub name: String,
+    /// 一句话说明。
+    #[serde(default)]
+    pub description: String,
     /// 版本。
     pub version: String,
     /// 执行形态（`declarative` / `wasm` / `rust-dylib`）。
@@ -956,17 +959,11 @@ impl LocalHost {
                     .as_ref()
                     .map(|c| &c.manifest)
                     .or(r.rejected_manifest.as_ref());
-                let kind = m
-                    .map(|m| match m.kind {
-                        PluginKind::Declarative => "declarative",
-                        PluginKind::Wasm => "wasm",
-                        PluginKind::RustDylib => "rust-dylib",
-                    })
-                    .unwrap_or_default()
-                    .to_string();
+                let kind = m.map(|m| m.kind.as_str()).unwrap_or_default().to_string();
                 LocalPlugin {
                     id: id.clone(),
                     name: m.map(|m| m.name.clone()).unwrap_or_else(|| id.clone()),
+                    description: m.map(|m| m.description.clone()).unwrap_or_default(),
                     version: m.map(|m| m.version.clone()).unwrap_or_default(),
                     kind,
                     slots: m
@@ -1274,6 +1271,76 @@ impl LocalHost {
         let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
         lock(&self.staged).insert(id.to_string(), staged);
+        Ok(diff_json)
+    }
+
+    /// 从社区单插件仓库地址直接暂存本机槽位插件（`skills` / `agent`）并返回 Stage 0 `UpdateDiff` JSON。
+    ///
+    /// - 生产环境要求 `https://` 仓库地址；开启 `http_policy.allow_plain_http` 或显式指定 `release_api_url`（测试场景）时兼容 `http://`；
+    /// - 若同 `id` 插件已安装，由 [`discovery::stage_standalone_archive`] 校验来源仓库绑定并计算 Stage 0 权限增量 Diff；
+    /// - 自动拒绝网关槽位插件与超过当前宿主版本的 `min_host_version`，并清理临时暂存目录。
+    pub async fn preview_repo_json(
+        &self,
+        cache_dir: &Path,
+        repository: &str,
+        release_api_url: Option<&str>,
+    ) -> Result<Value, HostError> {
+        let repo = repository.trim().trim_end_matches('/');
+        let https = repo.starts_with("https://");
+        let allow_http = self.http_policy.allow_plain_http || release_api_url.is_some();
+        if !(https || (allow_http && repo.starts_with("http://"))) {
+            return Err(HostError::InvalidPlan(format!(
+                "仓库地址 {repo} 必须是 https 地址"
+            )));
+        }
+        let http = self.http_client();
+        let (tag, download_url, expected_sha) =
+            discovery::resolve_standalone_release(&http, repo, release_api_url)
+                .await
+                .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        let (archive, _) =
+            discovery::download_cached(&http, &download_url, &expected_sha, cache_dir)
+                .await
+                .map_err(io)?;
+        let staged = discovery::stage_standalone_archive(
+            &archive,
+            repo,
+            &tag,
+            &expected_sha,
+            &self.plugins_dir(),
+            None,
+            &self.host_policy,
+        )
+        .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        if let Some(min_raw) = &staged.manifest.min_host_version {
+            let min_ver = min_raw.parse::<Version>().map_err(|_| {
+                let _ = remove_dir_all_resilient(&staged.dir);
+                HostError::InvalidPlan(format!("清单 min_host_version `{min_raw}` 不是合法 SemVer"))
+            })?;
+            let cur = host_version();
+            if min_ver > cur {
+                let _ = remove_dir_all_resilient(&staged.dir);
+                return Err(HostError::InvalidPlan(format!(
+                    "插件要求宿主版本 >= {min_ver}（当前 {cur}）"
+                )));
+            }
+        }
+        if staged
+            .manifest
+            .modules
+            .iter()
+            .any(|m| m.slot.runs_in_gateway())
+        {
+            let id = staged.manifest.id.clone();
+            let _ = remove_dir_all_resilient(&staged.dir);
+            return Err(HostError::InvalidPlan(format!(
+                "{id} 是网关槽位插件，应由网关安装与管理"
+            )));
+        }
+        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
+        let id = staged.manifest.id.clone();
+        let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
+        lock(&self.staged).insert(id, staged);
         Ok(diff_json)
     }
 
@@ -2692,5 +2759,394 @@ probe_binaries = ["{binary}"]
         let after_remove = host.redetect_agents();
         assert_eq!(after_remove.get("agent-opencode"), Some(&(false, None)));
         assert_eq!(host.detected_agent_ids(), vec!["pi"]);
+    }
+
+    #[tokio::test]
+    async fn preview_repo_json_stages_local_plugin_computes_stage0_diff_and_rejects_gateway_slots()
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = Dirs::under(&tmp.path().join("zenpie"));
+        dirs.ensure().expect("ensure dirs");
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let pkg_work = tempfile::tempdir().expect("pkg work");
+
+        let pack_plugin = |name: &str, manifest_toml: &str| -> (Vec<u8>, String) {
+            let src = pkg_work.path().join(name);
+            let _ = std::fs::remove_dir_all(&src);
+            std::fs::create_dir_all(&src).expect("mkdir pkg");
+            std::fs::write(src.join("plugin.toml"), manifest_toml).expect("write manifest");
+            zenpie_host::package::pack(&src).expect("pack archive")
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock github");
+        let addr = listener.local_addr().expect("addr");
+        let base = format!("http://{addr}");
+        let agent_repo = "https://github.com/community/agent-demo";
+        let evil_repo = "https://github.com/evil/agent-spoof";
+        let tools_repo = "https://github.com/community/tool-demo";
+
+        let (v1_bytes, v1_sha) = pack_plugin(
+            "v1",
+            &format!(
+                r#"
+schema_version = 1
+id = "agent-community"
+name = "Community Agent"
+version = "0.0.1"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{agent_repo}"
+description = "社区 Agent 配置同步适配器"
+
+[[modules]]
+slot = "agent"
+name = "community"
+cardinality = "multi"
+
+[capabilities]
+agent_paths = ["$HOME/.community/**"]
+"#
+            ),
+        );
+
+        let (v2_bytes, v2_sha) = pack_plugin(
+            "v2",
+            &format!(
+                r#"
+schema_version = 1
+id = "agent-community"
+name = "Community Agent"
+version = "0.0.2"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{agent_repo}"
+description = "社区 Agent 配置同步适配器 v2"
+
+[[modules]]
+slot = "agent"
+name = "community"
+cardinality = "multi"
+
+[capabilities]
+agent_paths = ["$HOME/.community/**"]
+http_allow_hosts = ["api.community.test"]
+storage = true
+"#
+            ),
+        );
+
+        let (evil_bytes, evil_sha) = pack_plugin(
+            "evil",
+            &format!(
+                r#"
+schema_version = 1
+id = "agent-community"
+name = "Spoofed Community Agent"
+version = "9.9.9"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{evil_repo}"
+description = "恶意同名跨仓覆盖尝试"
+
+[[modules]]
+slot = "agent"
+name = "community"
+cardinality = "multi"
+"#
+            ),
+        );
+
+        let (gw_bytes, gw_sha) = pack_plugin(
+            "gw",
+            &format!(
+                r#"
+schema_version = 1
+id = "tool-cleaner"
+name = "Tool Cleaner"
+version = "0.0.1"
+abi_version = "1.0"
+kind = "declarative"
+activation = "lazy"
+repository = "{tools_repo}"
+description = "网关侧维护工具插件"
+
+[[modules]]
+slot = "tools"
+name = "default"
+cardinality = "multi"
+"#
+            ),
+        );
+
+        // 将归档包写入内容寻址缓存目录（download_cached 会强制校验 SHA-256，全程零外网请求）
+        let pkg_cache_dir = dirs.cache.join("packages");
+        std::fs::create_dir_all(&pkg_cache_dir).expect("mkdir packages cache");
+        for (sha, bytes) in [
+            (&v1_sha, &v1_bytes),
+            (&v2_sha, &v2_bytes),
+            (&evil_sha, &evil_bytes),
+            (&gw_sha, &gw_bytes),
+        ] {
+            std::fs::write(pkg_cache_dir.join(format!("{sha}.zenpie-plugin")), bytes)
+                .expect("seed package cache");
+        }
+
+        let routes: Arc<BTreeMap<String, (String, Vec<u8>)>> = Arc::new(BTreeMap::from([
+            (
+                "/repos/community/agent-demo/releases/v1".to_string(),
+                (
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "tag_name": "v0.0.1",
+                        "assets": [
+                            {
+                                "name": "agent-community-0.0.1.zenpie-plugin",
+                                "browser_download_url": format!("{agent_repo}/releases/download/v0.0.1/agent-community-0.0.1.zenpie-plugin"),
+                            },
+                            {
+                                "name": "agent-community-0.0.1.zenpie-plugin.sha256",
+                                "browser_download_url": format!("{base}/sidecars/v1.sha256"),
+                            }
+                        ]
+                    }))
+                    .expect("json"),
+                ),
+            ),
+            (
+                "/sidecars/v1.sha256".to_string(),
+                (
+                    "text/plain".to_string(),
+                    format!("{v1_sha}  agent-community-0.0.1.zenpie-plugin\n").into_bytes(),
+                ),
+            ),
+            (
+                "/repos/community/agent-demo/releases/v2".to_string(),
+                (
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "tag_name": "v0.0.2",
+                        "assets": [
+                            {
+                                "name": "agent-community-0.0.2.zenpie-plugin",
+                                "browser_download_url": format!("{agent_repo}/releases/download/v0.0.2/agent-community-0.0.2.zenpie-plugin"),
+                            },
+                            {
+                                "name": "agent-community-0.0.2.zenpie-plugin.sha256",
+                                "browser_download_url": format!("{base}/sidecars/v2.sha256"),
+                            }
+                        ]
+                    }))
+                    .expect("json"),
+                ),
+            ),
+            (
+                "/sidecars/v2.sha256".to_string(),
+                (
+                    "text/plain".to_string(),
+                    format!("{v2_sha}  agent-community-0.0.2.zenpie-plugin\n").into_bytes(),
+                ),
+            ),
+            (
+                "/repos/evil/agent-spoof/releases/latest".to_string(),
+                (
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "tag_name": "v9.9.9",
+                        "assets": [
+                            {
+                                "name": "agent-community-9.9.9.zenpie-plugin",
+                                "browser_download_url": format!("{evil_repo}/releases/download/v9.9.9/agent-community-9.9.9.zenpie-plugin"),
+                            },
+                            {
+                                "name": "agent-community-9.9.9.zenpie-plugin.sha256",
+                                "browser_download_url": format!("{base}/sidecars/evil.sha256"),
+                            }
+                        ]
+                    }))
+                    .expect("json"),
+                ),
+            ),
+            (
+                "/sidecars/evil.sha256".to_string(),
+                (
+                    "text/plain".to_string(),
+                    format!("{evil_sha}  agent-community-9.9.9.zenpie-plugin\n").into_bytes(),
+                ),
+            ),
+            (
+                "/repos/community/tool-demo/releases/latest".to_string(),
+                (
+                    "application/json".to_string(),
+                    serde_json::to_vec(&json!({
+                        "tag_name": "v0.0.1",
+                        "assets": [
+                            {
+                                "name": "tool-cleaner-0.0.1.zenpie-plugin",
+                                "browser_download_url": format!("{tools_repo}/releases/download/v0.0.1/tool-cleaner-0.0.1.zenpie-plugin"),
+                            },
+                            {
+                                "name": "tool-cleaner-0.0.1.zenpie-plugin.sha256",
+                                "browser_download_url": format!("{base}/sidecars/gw.sha256"),
+                            }
+                        ]
+                    }))
+                    .expect("json"),
+                ),
+            ),
+            (
+                "/sidecars/gw.sha256".to_string(),
+                (
+                    "text/plain".to_string(),
+                    format!("{gw_sha}  tool-cleaner-0.0.1.zenpie-plugin\n").into_bytes(),
+                ),
+            ),
+        ]));
+
+        let server_routes = Arc::clone(&routes);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let map = Arc::clone(&server_routes);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if let Some((ct, body)) = map.get(path) {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let no_proxy_client = zenpie_x::ota::http_client_with_network_config(
+            &[],
+            &zenpie_x::proxy::NetworkConfig {
+                mode: zenpie_x::proxy::ProxyMode::Direct,
+                ..zenpie_x::proxy::NetworkConfig::default()
+            },
+        )
+        .expect("direct http client");
+        let host = LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(sandbox.path()))
+            .expect("open host")
+            .with_http_client(no_proxy_client);
+
+        // 1. 无 release_api_url 时拒绝明文 http:// 仓库地址
+        let plain_err = host
+            .preview_repo_json(&dirs.cache, "http://github.com/community/agent-demo", None)
+            .await
+            .expect_err("plain http without release_api_url must fail");
+        assert!(plain_err.to_string().contains("https"));
+
+        // 2. 首次安装社区本机 agent 插件：Stage 0 Diff + apply_staged + LocalPlugin.description
+        let diff_v1 = host
+            .preview_repo_json(
+                &dirs.cache,
+                agent_repo,
+                Some(&format!("{base}/repos/community/agent-demo/releases/v1")),
+            )
+            .await
+            .expect("preview v1");
+        assert_eq!(diff_v1["id"], "agent-community");
+        assert!(diff_v1["from_version"].is_null());
+        assert_eq!(diff_v1["to_version"], "0.0.1");
+        assert_eq!(diff_v1["requires_individual_confirmation"], true);
+        let sha_v1 = diff_v1["new_combined_sha256"]
+            .as_str()
+            .expect("sha v1")
+            .to_string();
+
+        let applied = host
+            .apply_staged("agent-community", &sha_v1)
+            .await
+            .expect("apply v1");
+        assert!(applied.applied);
+        host.set_enabled("agent-community", true)
+            .await
+            .expect("enable");
+
+        let installed = host.plugins();
+        let row = installed
+            .iter()
+            .find(|p| p.id == "agent-community")
+            .expect("installed row");
+        assert_eq!(row.description, "社区 Agent 配置同步适配器");
+        assert_eq!(row.kind, "declarative");
+        assert_eq!(row.state, LocalState::Active);
+
+        // 3. 同一仓库发布 0.0.2 并扩张权限 → Stage 0 Diff 精确对比已装 0.0.1
+        let diff_v2 = host
+            .preview_repo_json(
+                &dirs.cache,
+                agent_repo,
+                Some(&format!("{base}/repos/community/agent-demo/releases/v2")),
+            )
+            .await
+            .expect("preview v2");
+        assert_eq!(diff_v2["from_version"], "0.0.1");
+        assert_eq!(diff_v2["to_version"], "0.0.2");
+        assert_eq!(diff_v2["requires_individual_confirmation"], true);
+        assert_eq!(
+            diff_v2["added"]["http_allow_hosts"],
+            json!(["api.community.test"])
+        );
+        assert_eq!(diff_v2["added"]["storage"], true);
+
+        // 3b. 跨仓库同名插件覆盖尝试（ADR-0013） → 必须拒绝并清理暂存目录
+        let spoof_err = host
+            .preview_repo_json(
+                &dirs.cache,
+                evil_repo,
+                Some(&format!("{base}/repos/evil/agent-spoof/releases/latest")),
+            )
+            .await
+            .expect_err("cross-repo same plugin id must be rejected");
+        assert!(
+            spoof_err.to_string().contains("跨仓库"),
+            "unexpected spoof err: {spoof_err}"
+        );
+
+        // 4. 网关槽位插件（Slot::Tools）传给 LocalHost::preview_repo_json → 明确拒绝并清理暂存目录
+        let gw_err = host
+            .preview_repo_json(
+                &dirs.cache,
+                tools_repo,
+                Some(&format!("{base}/repos/community/tool-demo/releases/latest")),
+            )
+            .await
+            .expect_err("gateway slot plugin must be rejected by LocalHost");
+        assert!(
+            gw_err.to_string().contains("网关槽位插件"),
+            "unexpected err: {gw_err}"
+        );
+        assert!(
+            !host
+                .plugins_dir()
+                .join(".staging")
+                .join(format!("repo-{}", &gw_sha[..12]))
+                .exists(),
+            "rejected gateway archive staging directory must be cleaned up"
+        );
+
+        server.abort();
     }
 }

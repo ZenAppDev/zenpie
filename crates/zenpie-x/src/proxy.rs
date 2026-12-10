@@ -165,6 +165,24 @@ impl ResolvedProxy {
         }
         Some(parts.join("; "))
     }
+
+    /// 返回针对具体目标 URL 实际命中的脱敏代理地址（已考虑协议匹配与 `no_proxy` 绕过规则；直连或绕过时返回 `None`）。
+    #[must_use]
+    pub fn effective_proxy_for_url(&self, target_url: &str) -> Option<String> {
+        if !self.has_proxy() {
+            return None;
+        }
+        let parsed = reqwest::Url::parse(target_url.trim()).ok()?;
+        if url_bypassed_by_no_proxy(self.no_proxy.as_deref(), &parsed) {
+            return None;
+        }
+        let raw = match parsed.scheme() {
+            "http" => self.http.as_deref().or(self.all.as_deref()),
+            "https" => self.https.as_deref().or(self.all.as_deref()),
+            _ => None,
+        }?;
+        Some(redact_proxy_url(raw))
+    }
 }
 
 /// 代理连通性探测结果（供桌面端设置页「测试代理」展示）。
@@ -874,16 +892,72 @@ pub fn apply_windows_system_proxy_if_needed(
     }
 }
 
-/// 使用指定 [`NetworkConfig`] 探测目标 URL 连通性，返回状态码、延迟与脱敏生效代理摘要。
+/// 使用指定 [`NetworkConfig`] 探测目标 URL 连通性，返回状态码、延迟与针对该 URL 实际生效的脱敏代理摘要。
 pub async fn test_proxy_connectivity(
     cfg: &NetworkConfig,
+    test_url: &str,
+) -> Result<ProxyTestResult, String> {
+    test_proxy_connectivity_with_fallback(cfg, None, test_url).await
+}
+
+/// 使用指定 [`NetworkConfig`] 与可选兜底单代理地址探测目标 URL 连通性。
+///
+/// - 严格拒绝 HTTP `407`（代理鉴权失败）与 `5xx`（代理或目标网关故障），避免误报绿色连通；
+/// - `Custom` 模式下若未配置任何代理、仅配置了与 `test_url` 协议不匹配的代理（例如仅配 `http_proxy` 却测试 `https://`），
+///   或 `test_url` 命中 `no_proxy` 绕过规则，均直接返回明确错误说明，绝不静默直连误报成功；
+/// - 返回的 `effective_proxy` 精确反映 `test_url` 协议实际命中的脱敏代理地址。
+pub async fn test_proxy_connectivity_with_fallback(
+    cfg: &NetworkConfig,
+    fallback_single_url: Option<&str>,
     test_url: &str,
 ) -> Result<ProxyTestResult, String> {
     let trimmed = test_url.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("测试地址必须以 http:// 或 https:// 开头".into());
     }
-    let resolved = resolve_proxy(cfg, None);
+    let parsed_url =
+        reqwest::Url::parse(trimmed).map_err(|e| format!("测试地址格式不合法：{e}"))?;
+    if !parsed_url.host_str().is_some_and(|h| !h.is_empty()) {
+        return Err("测试地址缺少有效主机名".into());
+    }
+    let resolved = resolve_proxy(cfg, fallback_single_url);
+    if resolved.mode == ProxyMode::Custom {
+        if !resolved.has_proxy() {
+            return Err(
+                "自定义代理模式下未填写任何代理地址，请配置 HTTP / HTTPS / 全局代理后再测试".into(),
+            );
+        }
+        let scheme_matched = match parsed_url.scheme() {
+            "https" => resolved.https.as_deref().or(resolved.all.as_deref()),
+            "http" => resolved.http.as_deref().or(resolved.all.as_deref()),
+            _ => None,
+        };
+        if scheme_matched.is_none() {
+            if parsed_url.scheme() == "https" && resolved.http.is_some() {
+                return Err(
+                    "当前仅配置了 http_proxy，不会代理由 https:// 开头的测试地址；请补充 https_proxy / all_proxy，或改用 http:// 测试地址"
+                        .into(),
+                );
+            }
+            if parsed_url.scheme() == "http" && resolved.https.is_some() {
+                return Err(
+                    "当前仅配置了 https_proxy，不会代理由 http:// 开头的测试地址；请补充 http_proxy / all_proxy，或改用 https:// 测试地址"
+                        .into(),
+                );
+            }
+            return Err(format!(
+                "当前自定义代理未覆盖 {}:// 协议，请补充对应代理或全局 all_proxy",
+                parsed_url.scheme()
+            ));
+        }
+        if url_bypassed_by_no_proxy(resolved.no_proxy.as_deref(), &parsed_url) {
+            return Err(format!(
+                "测试地址 {} 命中了 no_proxy 绕过规则，实际会直连而不经过自定义代理；请更换非绕过测试地址或调整 no_proxy",
+                parsed_url.host_str().unwrap_or(trimmed)
+            ));
+        }
+    }
+
     let tls =
         crate::tls::client_config(true, &[], false).map_err(|e| format!("TLS 初始化失败：{e}"))?;
     let builder = reqwest::Client::builder()
@@ -903,14 +977,107 @@ pub async fn test_proxy_connectivity(
         .await
         .map_err(|e| format!("连接测试地址失败：{e}"))?;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let status = resp.status().as_u16();
+    if status == 407 {
+        return Err("代理鉴权失败 (HTTP 407)，请检查代理用户名与密码".into());
+    }
+    if status >= 500 {
+        return Err(format!("代理或目标服务异常 (HTTP {status})"));
+    }
     Ok(ProxyTestResult {
         test_url: trimmed.to_string(),
-        status: resp.status().as_u16(),
+        status,
         latency_ms,
         mode: resolved.mode,
         source: resolved.source.clone(),
-        effective_proxy: resolved.summary_redacted(),
+        effective_proxy: resolved.effective_proxy_for_url(trimmed),
     })
+}
+
+fn url_bypassed_by_no_proxy(no_proxy: Option<&str>, url: &reqwest::Url) -> bool {
+    let Some(no_proxy) = no_proxy.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let port = url.port_or_known_default();
+    let host_ipv4 = host.parse::<std::net::Ipv4Addr>().ok();
+    let host_is_ip = host_ipv4.is_some() || host.parse::<std::net::Ipv6Addr>().is_ok();
+
+    for item in no_proxy.split([',', ';']) {
+        let rule = item.trim();
+        if rule.is_empty() {
+            continue;
+        }
+        if rule == "*" {
+            return true;
+        }
+        if let Some((ip_str, prefix_str)) = rule.split_once('/')
+            && let (Some(target_ip), Ok(net_ip), Ok(prefix_len)) = (
+                host_ipv4,
+                ip_str.trim().parse::<std::net::Ipv4Addr>(),
+                prefix_str.trim().parse::<u32>(),
+            )
+            && prefix_len <= 32
+        {
+            let mask = if prefix_len == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix_len)
+            };
+            if (u32::from(target_ip) & mask) == (u32::from(net_ip) & mask) {
+                return true;
+            }
+            continue;
+        }
+
+        let (rule_host_raw, rule_port) = split_no_proxy_host_port(rule);
+        if let Some(rp) = rule_port
+            && Some(rp) != port
+        {
+            continue;
+        }
+        let rule_host = rule_host_raw
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if rule_host.is_empty() {
+            continue;
+        }
+        if let Some(suffix) = rule_host.strip_prefix('.') {
+            if !suffix.is_empty() && (host == suffix || host.ends_with(&rule_host)) {
+                return true;
+            }
+        } else if host == rule_host
+            || (!host_is_ip
+                && rule_host.parse::<std::net::IpAddr>().is_err()
+                && host.ends_with(&format!(".{rule_host}")))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_no_proxy_host_port(rule: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = rule.strip_prefix('[')
+        && let Some((inside, after)) = rest.split_once(']')
+    {
+        let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (inside, port);
+    }
+    if rule.matches(':').count() == 1
+        && let Some((h, p)) = rule.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (h, Some(port));
+    }
+    (rule, None)
 }
 
 #[cfg(test)]
@@ -1231,6 +1398,157 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
             test_proxy_connectivity(&cfg, "ftp://example.com")
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_proxy_connectivity_covers_proxy_pass_407_502_custom_mismatch_and_dead_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn spawn_one_shot_http(status_line: &'static str) -> std::net::SocketAddr {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock proxy");
+            let addr = listener.local_addr().expect("local addr");
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let reply =
+                        format!("{status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            });
+            addr
+        }
+
+        // 1. Custom 模式下经本地 HTTP 代理返回 200 → 成功，且 effective_proxy 精确匹配并脱敏密码
+        let proxy_200 = spawn_one_shot_http("HTTP/1.1 200 OK").await;
+        let ok_cfg = NetworkConfig {
+            mode: ProxyMode::Custom,
+            http_proxy: Some(format!("http://alice:topsecret@{proxy_200}")),
+            https_proxy: Some("http://127.0.0.1:9".into()),
+            all_proxy: None,
+            no_proxy: "localhost,127.0.0.1".into(),
+        };
+        let ok_res = test_proxy_connectivity(&ok_cfg, "http://probe.example.test/health")
+            .await
+            .expect("200 via mock proxy must pass");
+        assert_eq!(ok_res.status, 200);
+        assert_eq!(ok_res.mode, ProxyMode::Custom);
+        assert_eq!(ok_res.source, "custom");
+        assert_eq!(
+            ok_res.effective_proxy,
+            Some(format!("http://alice:***@{proxy_200}"))
+        );
+
+        // 2. HTTP 407 Proxy Authentication Required → 必须判定失败并提示鉴权错误
+        let proxy_407 = spawn_one_shot_http("HTTP/1.1 407 Proxy Authentication Required").await;
+        let cfg_407 = NetworkConfig {
+            mode: ProxyMode::Custom,
+            http_proxy: Some(format!("http://{proxy_407}")),
+            ..NetworkConfig::default()
+        };
+        let err_407 = test_proxy_connectivity(&cfg_407, "http://probe.example.test/auth")
+            .await
+            .expect_err("HTTP 407 must fail");
+        assert!(err_407.contains("407"), "unexpected 407 msg: {err_407}");
+
+        // 3. HTTP 502 Bad Gateway → 必须判定失败，不得误报绿色成功
+        let proxy_502 = spawn_one_shot_http("HTTP/1.1 502 Bad Gateway").await;
+        let cfg_502 = NetworkConfig {
+            mode: ProxyMode::Custom,
+            http_proxy: Some(format!("http://{proxy_502}")),
+            ..NetworkConfig::default()
+        };
+        let err_502 = test_proxy_connectivity(&cfg_502, "http://probe.example.test/badgw")
+            .await
+            .expect_err("HTTP 502 must fail");
+        assert!(err_502.contains("502"), "unexpected 502 msg: {err_502}");
+
+        // 4. Custom 模式下代理字段全空 → 明确报错，绝不静默直连
+        let empty_custom = NetworkConfig {
+            mode: ProxyMode::Custom,
+            ..NetworkConfig::default()
+        };
+        let err_empty = test_proxy_connectivity(&empty_custom, "https://api.github.com")
+            .await
+            .expect_err("empty Custom must fail");
+        assert!(
+            err_empty.contains("未填写任何代理地址"),
+            "unexpected empty msg: {err_empty}"
+        );
+
+        // 5. Custom 模式下仅配置 http_proxy 却测试 https:// → 明确说明协议不匹配并给出修复建议
+        let http_only_custom = NetworkConfig {
+            mode: ProxyMode::Custom,
+            http_proxy: Some(format!("http://{proxy_200}")),
+            https_proxy: None,
+            all_proxy: None,
+            no_proxy: String::new(),
+        };
+        let err_scheme = test_proxy_connectivity(&http_only_custom, "https://api.github.com")
+            .await
+            .expect_err("http_proxy-only against https:// must fail");
+        assert!(
+            err_scheme.contains("http_proxy")
+                && err_scheme.contains("https_proxy")
+                && err_scheme.contains("all_proxy"),
+            "unexpected scheme mismatch msg: {err_scheme}"
+        );
+
+        // 6. Custom 模式下测试地址命中 no_proxy 绕过规则 → 明确报错，绝不直连伪报成功
+        let bypass_custom = NetworkConfig {
+            mode: ProxyMode::Custom,
+            http_proxy: Some(format!("http://{proxy_200}")),
+            no_proxy: "localhost,127.0.0.1,.internal.test".into(),
+            ..NetworkConfig::default()
+        };
+        let err_bypass = test_proxy_connectivity(&bypass_custom, "http://api.internal.test/ping")
+            .await
+            .expect_err("no_proxy bypassed target in Custom mode must fail");
+        assert!(
+            err_bypass.contains("no_proxy"),
+            "unexpected bypass msg: {err_bypass}"
+        );
+
+        // 7. 死代理端口（connection refused） → 明确失败
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral");
+        let dead_addr = closed_listener.local_addr().expect("dead addr");
+        drop(closed_listener);
+        let dead_cfg = NetworkConfig {
+            mode: ProxyMode::Custom,
+            all_proxy: Some(format!("http://{dead_addr}")),
+            ..NetworkConfig::default()
+        };
+        let err_dead = test_proxy_connectivity(&dead_cfg, "http://probe.example.test/dead")
+            .await
+            .expect_err("dead proxy must fail");
+        assert!(
+            err_dead.contains("连接测试地址失败"),
+            "unexpected dead proxy msg: {err_dead}"
+        );
+
+        // 8. System 模式带 fallback_single_url → 生效并精确返回脱敏 fallback 代理
+        let fallback_proxy = spawn_one_shot_http("HTTP/1.1 200 OK").await;
+        let sys_cfg = NetworkConfig {
+            mode: ProxyMode::System,
+            ..NetworkConfig::default()
+        };
+        let fb_res = test_proxy_connectivity_with_fallback(
+            &sys_cfg,
+            Some(&format!("http://bob:pw123@{fallback_proxy}")),
+            "http://probe.example.test/fb",
+        )
+        .await
+        .expect("fallback proxy pass");
+        assert_eq!(fb_res.status, 200);
+        assert_eq!(fb_res.source, "fallback");
+        assert_eq!(
+            fb_res.effective_proxy,
+            Some(format!("http://bob:***@{fallback_proxy}"))
         );
     }
 }

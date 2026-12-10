@@ -520,6 +520,9 @@ pub struct PluginInfo {
     pub id: String,
     /// 名称。
     pub name: String,
+    /// 一句话说明。
+    #[serde(default)]
+    pub description: String,
     /// 版本。
     pub version: String,
     /// 形态。
@@ -3264,6 +3267,7 @@ mod tests {
         let info = PluginInfo {
             id: "mcp-hub".into(),
             name: "MCP Hub".into(),
+            description: "MCP 工具与检索中枢".into(),
             version: "0.1.0".into(),
             kind: "wasm".into(),
             slots: vec![SlotInfo {
@@ -3282,8 +3286,14 @@ mod tests {
         let v = serde_json::to_value(&info).expect("ser");
         assert_eq!(v["state"], "active");
         assert_eq!(v["instantiated"], false);
-        let back: PluginInfo = serde_json::from_value(v).expect("de");
+        assert_eq!(v["description"], "MCP 工具与检索中枢");
+        let back: PluginInfo = serde_json::from_value(v.clone()).expect("de");
         assert_eq!(back, info);
+
+        let mut legacy = v;
+        legacy.as_object_mut().expect("obj").remove("description");
+        let legacy_back: PluginInfo = serde_json::from_value(legacy).expect("legacy de");
+        assert_eq!(legacy_back.description, "");
     }
 
     #[test]
