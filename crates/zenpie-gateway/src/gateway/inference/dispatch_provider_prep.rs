@@ -263,12 +263,14 @@ pub(super) async fn prepare_provider_candidate(
             .translate_request(
                 s,
                 ctx,
-                req_ctx,
-                "POST",
-                path,
-                forward.clone(),
-                body.clone(),
-                600_000,
+                crate::gateway::protocol::TranslateRequestInput {
+                    req_ctx,
+                    method: "POST",
+                    url: path,
+                    headers: forward.clone(),
+                    body: body.clone(),
+                    timeout_ms: 600_000,
+                },
             )
             .await
         {

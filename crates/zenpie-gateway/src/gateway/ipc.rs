@@ -397,16 +397,16 @@ mod tests {
         dirs.ensure().expect("ensure dirs");
         let key = MasterKey::from_bytes([0x42; 32]);
         let guard = Arc::new(CrashGuard::open(dirs.state.clone()).expect("guard"));
-        let shared = Shared::new(
+        let shared = Shared::new(crate::gateway::SharedInit {
             dirs,
-            "inst_test".into(),
+            instance_id: "inst_test".into(),
             key,
-            GatewayConfig::default(),
-            HostPolicy::default(),
+            config: GatewayConfig::default(),
+            host_policy: HostPolicy::default(),
             http_policy,
             guard,
-            false,
-        )
+            safe_mode: false,
+        })
         .expect("shared");
         (tmp, shared)
     }

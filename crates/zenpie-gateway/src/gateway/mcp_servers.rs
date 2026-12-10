@@ -351,7 +351,7 @@ fn resolve_mcp_plugin_id(s: &Shared, requested: Option<&str>) -> Result<String, 
         if active {
             return Ok(id.to_string());
         }
-        return Err(invalid(format!("MCP 总控插件 `{id}` 未处于激活状态")));
+        return Err(invalid(format!("MCP 工具核心组件 `{id}` 未处于启用状态")));
     }
     if let Some(p) = plugins.into_iter().find(|p| {
         matches!(p.state, PluginState::Active { .. })
@@ -360,7 +360,7 @@ fn resolve_mcp_plugin_id(s: &Shared, requested: Option<&str>) -> Result<String, 
         return Ok(p.id);
     }
     Err(invalid(
-        "当前没有激活的 MCP 总控插件，请先在插件市场安装并启用 mcp-hub",
+        "尚未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装并启用",
     ))
 }
 
@@ -605,7 +605,9 @@ async fn test_server(
                 ok: false,
                 tool_count: None,
                 latency_ms,
-                message: Some("当前 MCP 总控插件版本暂不支持在线测试，请更新 mcp-hub 插件".into()),
+                message: Some(
+                    "当前 MCP 工具核心组件（mcp-hub）版本暂不支持在线测试，请更新插件".into(),
+                ),
             },
             Err(e) => McpServerTestResult {
                 id,

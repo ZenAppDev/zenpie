@@ -214,6 +214,23 @@ fn normalize_capabilities(mut caps: ProtocolCapabilities) -> ProtocolCapabilitie
     caps
 }
 
+pub(crate) struct TranslateRequestInput<'a> {
+    pub(crate) req_ctx: Value,
+    pub(crate) method: &'a str,
+    pub(crate) url: &'a str,
+    pub(crate) headers: Vec<Value>,
+    pub(crate) body: Bytes,
+    pub(crate) timeout_ms: u64,
+}
+
+pub(crate) struct TranslateResponseInput<'a> {
+    pub(crate) resp_ctx: Value,
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<Value>,
+    pub(crate) body: Body,
+    pub(crate) drop_headers: &'a [&'a str],
+}
+
 impl ProtocolManager {
     /// 清空能力缓存（插件停用/重载时可主动调用，代数变化本身也会自动失效）。
     pub(crate) fn invalidate_cache(&self) {
@@ -326,18 +343,20 @@ impl ProtocolManager {
     }
 
     /// 执行入站请求转换 `M -> N`，并返回绑定同一插件代或内置编解码器的 [`TranslatedRequest`]。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn translate_request(
         &self,
         s: &Shared,
         ctx: &CallContext,
-        req_ctx: Value,
-        method: &str,
-        url: &str,
-        headers: Vec<Value>,
-        body: Bytes,
-        timeout_ms: u64,
+        input: TranslateRequestInput<'_>,
     ) -> Result<TranslatedRequest, TranslationError> {
+        let TranslateRequestInput {
+            req_ctx,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+        } = input;
         if self.using_builtin(s) {
             return match super::protocol_codec::translate_request(&req_ctx, &headers, &body) {
                 Ok(out) => Ok(TranslatedRequest {
@@ -445,17 +464,19 @@ impl ProtocolManager {
     }
 
     /// 使用与请求转换同一代的 [`ProtocolLease`] 执行响应转换 `N -> M`（支持流式 SSE 管道）。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn translate_response(
         &self,
         lease: ProtocolLease,
         ctx: &CallContext,
-        resp_ctx: Value,
-        status: u16,
-        headers: Vec<Value>,
-        body: Body,
-        drop_headers: &[&str],
+        input: TranslateResponseInput<'_>,
     ) -> Result<TranslatedResponse, TranslationError> {
+        let TranslateResponseInput {
+            resp_ctx,
+            status,
+            headers,
+            body,
+            drop_headers,
+        } = input;
         let lease = match lease {
             ProtocolLease::Builtin => {
                 return match super::protocol_codec::translate_response(

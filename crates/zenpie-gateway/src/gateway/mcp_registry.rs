@@ -214,11 +214,11 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
     if let Some(ref src) = source
         && !server_path_part(src, 32)
     {
-        return Err(invalid("黄页来源标识不合法"));
+        return Err(invalid("在线目录来源标识不合法"));
     }
     let Some(plugin_id) = active_mcp_plugin_id(s) else {
         return Err(plugin_unavailable(
-            "未安装或未启用 MCP 总控插件，请先在插件市场安装 mcp-hub",
+            "未安装或未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装",
         ));
     };
     let payload = json!({
@@ -237,7 +237,7 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
                 AdminError::new(
                     StatusCode::NOT_IMPLEMENTED,
                     "unsupported",
-                    "当前 MCP 总控插件版本暂不支持黄页搜索，请更新 mcp-hub 插件",
+                    "当前 MCP 工具核心组件（mcp-hub）版本暂不支持在线目录搜索，请更新插件",
                 )
             } else {
                 registry_error(e.message)
@@ -415,11 +415,11 @@ async fn preview(
         && !src.trim().is_empty()
         && !server_path_part(src.trim(), 32)
     {
-        return Err(invalid("黄页来源标识不合法"));
+        return Err(invalid("在线目录来源标识不合法"));
     }
     let Some(plugin_id) = active_mcp_plugin_id(&s) else {
         return Err(plugin_unavailable(
-            "未安装或未启用 MCP 总控插件，请先在插件市场安装 mcp-hub",
+            "未安装或未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装",
         ));
     };
     let payload = json!({
@@ -436,7 +436,7 @@ async fn preview(
                 AdminError::new(
                     StatusCode::NOT_IMPLEMENTED,
                     "unsupported",
-                    "当前 MCP 总控插件版本暂不支持黄页审阅，请更新 mcp-hub 插件",
+                    "当前 MCP 工具核心组件（mcp-hub）版本暂不支持在线目录详情审阅，请更新插件",
                 )
             } else {
                 registry_error(e.message)
@@ -509,18 +509,20 @@ async fn confirm(
         return Err(invalid(format!("请填写 {}", field.name)));
     }
     let active_id = active_mcp_plugin_id(&s).ok_or_else(|| {
-        plugin_unavailable("未安装或未启用 MCP 总控插件，请先在插件市场安装 mcp-hub")
+        plugin_unavailable("未安装或未启用 MCP 工具核心组件（mcp-hub），请先在插件市场安装")
     })?;
     if req.plugin_id.trim().is_empty() {
         req.plugin_id = active_id;
     } else if req.plugin_id != active_id {
-        return Err(invalid("MCP 总控插件已切换，请重新打开黄页"));
+        return Err(invalid(
+            "MCP 工具核心组件（mcp-hub）已切换，请重新打开在线目录",
+        ));
     }
     let plugin = s
         .loader
         .plugin(&req.plugin_id)
         .await
-        .map_err(|_| invalid("MCP 总控插件当前不可用"))?;
+        .map_err(|_| invalid("MCP 工具核心组件（mcp-hub）当前不可用"))?;
     let capabilities = plugin
         .call(
             &CallContext::host().with_budget(Duration::from_secs(5)),
@@ -535,7 +537,9 @@ async fn confirm(
         .as_ref()
         .is_some_and(|value| value["registry_http"] == true);
     if !supports_registry && !req.headers.is_empty() {
-        return Err(invalid("请更新 MCP Hub，以使用黄页声明的请求头"));
+        return Err(invalid(
+            "请更新 MCP 工具核心组件（mcp-hub），以使用在线目录声明的请求头",
+        ));
     }
     let mut conflict: Option<String> = None;
     let id = s
@@ -597,7 +601,7 @@ fn add_server(
     endpoint: &api::Endpoint,
 ) -> Result<String, super::mcp_servers::McpMutateError> {
     if !cfg.active_plugins.contains(&req.plugin_id) {
-        return Err(GatewayError::Invalid("MCP 总控插件已切换".into()).into());
+        return Err(GatewayError::Invalid("MCP 工具核心组件（mcp-hub）已切换".into()).into());
     }
     let mut settings = cfg.settings(&req.plugin_id, MODULE);
     if !settings.is_object() {

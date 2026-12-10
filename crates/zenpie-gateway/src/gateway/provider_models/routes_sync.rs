@@ -37,66 +37,6 @@ pub(super) fn diff_model_ids(
     (added, removed)
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct ProviderDesc {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) pool: String,
-    pub(super) protocols: Vec<String>,
-}
-
-pub(super) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDesc> {
-    let Some(items) = raw.as_array() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .filter_map(|item| {
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let name = item
-                .get("name")
-                .or_else(|| item.get("label"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_string();
-            let pool = item
-                .get("pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_string();
-            let mut protocols: Vec<String> = item
-                .get("protocols")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(|p| p.trim().to_ascii_lowercase())
-                        .filter(|p| !p.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if protocols.is_empty() {
-                protocols.push("openai".into());
-            }
-            Some(ProviderDesc {
-                id,
-                name,
-                pool,
-                protocols,
-            })
-        })
-        .collect()
-}
-
 /// 将 `provider.models` 返回的任意插件模型数组归一化为统一结构（兼容全部官方与社区插件）。
 pub(crate) fn normalize_provider_models(
     raw: &Value,
