@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -10096,7 +10096,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-agent"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -10124,7 +10124,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-client"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "reqwest",
  "rustls",
@@ -10138,7 +10138,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -10170,7 +10170,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-deps-guard"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "cargo_metadata",
  "serde_json",
@@ -10178,7 +10178,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-e2e"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "axum",
  "bytes",
@@ -10210,7 +10210,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-edit"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "jsonc-parser",
  "serde_json",
@@ -10221,7 +10221,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -10267,7 +10267,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-preview"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "anyhow",
  "clap",
@@ -10279,7 +10279,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -10311,7 +10311,7 @@ dependencies = [
 
 [[package]]
 name = "zenpied"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "arc-swap",
  "axum",

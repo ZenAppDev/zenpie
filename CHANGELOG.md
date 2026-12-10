@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-10
+
 - **MCP 与 Skills 中枢解耦为独立插件并开放只读 `$ZENPIE_SKILLS/` 原语（ADR-0018）**：新增只读 `$ZENPIE_SKILLS/` 虚拟路径（仅限 `skills` 槽位）与 `Manifest.replaces` 迁移声明，Skills 设置改传元数据以按需读取正文与资产，MCP 精选目录改为从官方插件仓拉取并保留离线兜底；旧版内置 MCP/搜索配置启动时自动镜像迁移至 `plugin_settings["mcp-hub"]["default"]`，桌面端按槽位动态解析并在未安装插件时提供一键前往插件中心入口。
 - **全供应商 `models.dev` 思考强度动态补全与规范英文档位**：网关新增 6 小时 TTL 的 `models.dev` 思考能力缓存与原厂优先矩阵，覆盖 `zenmux`/`provider-std`/`minimax` 等全供应商及带前缀模型名，推理前执行档位钳制并按各协议（OpenAI Chat/Responses、Anthropic、Gemini）精准注入与关闭思考参数；桌面端与 AI 工具统一展示 `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` 规范英文档位，切换模型时就近对齐而非跳至最高档。
 - **旧版 `0.1.0 -> 1.0.x` 插件更新诊断与托盘右键一键直更**：支持在本地 `plugin.toml` 匹配官方订阅源时提供一键切换官方源，依据 `replaces` 识别更名插件（如 `protocol-hub` → `protocol-bridge`）并给出替代安装入口；桌面端与托盘共享 OTA 更新快照缓存避免重复检查，托盘右键菜单与「本地服务」更新项支持单次点击直接下载、优雅排空 `zenpied` 并重启应用，客户端已是最新时自动执行无权限扩张的安全插件更新。
@@ -102,7 +104,8 @@
 - **原生跨平台桌面端 `zenpie-desktop`（gpui）**：三区侧栏与四套标准页面模板、总览 / 模型与 KeyPool / Agent 接入 / 能力中心矩阵 / 插件中心 / 用量与日志 / 通用设置全实景接入、`⌘K / Ctrl+K` 命令面板、三平台单实例锁与用户级开机自启。
 - **插件自发现、热更新与纯 Rust 双进程 OTA**：官方/社区多源 `registry.json`（ETag / 304 / 离线缓存）、Stage 0 权限 Diff 原生审批、热重载失败自动回滚（保留 `data/`）；以及四重校验、持久化暂存、三振熔断与三平台原子替换的桌面端和无头 `zenpied` 自更新闭环。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/ZenAppDev/zenpie/compare/v0.4.6...v0.4.7
 [0.4.4]: https://github.com/ZenAppDev/zenpie/compare/v0.4.3...v0.4.4
 [0.4.2]: https://github.com/ZenAppDev/zenpie/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ZenAppDev/zenpie/compare/v0.4.0...v0.4.1
